@@ -393,11 +393,19 @@ export function approvalsListText(now = Date.now()): string {
   const nowSec = Math.floor(now / 1000)
   const list = listApprovals({ status: 'pending', limit: 50 })
   if (list.length === 0) return 'nincs jóváhagyásra váró tétel'
+  // IDLATHATO1118 (owner, Telegram 14604: "Ezt az azonosító részletet én sehol
+  // sem látom, magamtól nem tudom beírni"). A decision needs the id's first
+  // digits, and until now NO channel output printed them -- only the confirm
+  // step did. So an owner whose two-word call never reached the dispatcher was
+  // asked for an argument nothing had ever shown him. Every row now carries its
+  // own ready-to-paste command, which also makes the confirm round unnecessary.
   return [
-    ...list.map((a, i) => `${i + 1}. ${a.category} · ${clip(a.action_description, 60)} · ${approvalRecipients(a)} · kérve ${formatDayClock(a.requested_at * 1000)} · ${windowText(a, nowSec)}`),
+    ...list.flatMap((a, i) => [
+      `${i + 1}. ${a.category} · ${clip(a.action_description, 60)} · ${approvalRecipients(a)} · kérve ${formatDayClock(a.requested_at * 1000)} · ${windowText(a, nowSec)}`,
+      `   jóváhagy: /approvals ${i + 1} approve ${a.id.slice(0, 4)}  ·  elutasít: /approvals ${i + 1} reject ${a.id.slice(0, 4)}`,
+    ]),
     '',
     'Részletek: /approvals <n>',
-    'Döntés: /approvals <n> approve|reject <az id első jegyei>',
   ].join('\n')
 }
 
@@ -491,6 +499,7 @@ export function approvalDetailText(n: number, now = Date.now()): string {
     `címzettek: ${approvalRecipients(a)}`,
     `ablak: ${windowText(a, nowSec)}`,
     `hash: ${a.content_hash ? a.content_hash.slice(0, 12) : 'nincs'}`,
+    `döntés: /approvals ${n} approve ${a.id.slice(0, 4)}  ·  /approvals ${n} reject ${a.id.slice(0, 4)}`,
     '',
     a.action_description,
     '',
