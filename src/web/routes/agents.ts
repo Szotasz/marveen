@@ -3510,7 +3510,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   // PUT /api/agents/:name/voice-config
   // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean,
-  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25) }
+  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25), sttLanguages?: string[] }
   if (voiceConfigMatch && method === 'PUT') {
     const name = decodeURIComponent(voiceConfigMatch[1])
     // OWNERGATE3-1104: writes the agent's voice config (reply as text or voice, which voice model, whether inbound
@@ -3521,7 +3521,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     const body = await readBody(req)
-    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown }
+    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown; sttLanguages?: unknown }
     try { data = JSON.parse(body.toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     try {
       writeAgentVoiceConfig(name, {
@@ -3531,6 +3531,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         // Type and range are validated in writeAgentVoiceConfig (a string "2" is refused, not coerced).
         pitchSemitones: data.pitchSemitones as number | undefined,
         speed: data.speed as number | undefined,
+        sttLanguages: data.sttLanguages as string[] | undefined,
       })
     } catch (err: unknown) {
       json(res, { error: err instanceof Error ? err.message : 'invalid config' }, 400)
