@@ -88,7 +88,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-release <card-id> <agent>
   kanban-comment <card-id> <author> <content-file> [--json]
                 (prints the answer without the echoed content; --json prints it whole)
-  kanban-archive <card-id>
+  kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins                         (the web logins: id, origin, username, allowed agents; never a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
@@ -673,9 +673,14 @@ def build_request(verb, args):
     if verb == 'kanban-archive':
         # KANBANARCHIVEVERB1122: the audit's archive step (POST /api/kanban/<id>/archive, empty body).
         # Without a verb the level-3 archive could only go through a raw token curl, so it did not run.
+        # KANBANARCHIVEACTOR1122: --actor names who archived, so the card's field-event row is not anonymous.
+        actor = take_opt(args, '--actor')
         (card,) = positional(args, 1, verb)
         check(card, CARD_ID_RE, 'card id')
-        return 'POST', f'/api/kanban/{card}/archive', {}, headers, {}
+        body = {}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'POST', f'/api/kanban/{card}/archive', body, headers, {}
     if verb == 'vault-login':
         # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
         # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
