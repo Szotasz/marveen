@@ -55,6 +55,7 @@ vi.mock('../notify.js', () => ({ notifyChannel: vi.fn(), notifyTelegram: vi.fn()
 const agentConfig = await import('../web/agent-config.js')
 const { dashboardTokenPathFor } = await import('../web/agent-tokens.js')
 const { startAgentProcess, stopDashboardRelay } = await import('../web/agent-process.js')
+const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const name = 'codex-pilot'
 const dir = agentConfig.agentDir(name)
 const codexConfigDir = join(sandbox, 'codex-home')
@@ -122,6 +123,35 @@ describe('Codex agent start behaviour', () => {
     expect(await startAgentProcess(name)).toEqual({ ok: true })
     expect(launcherCalls()).toEqual([{ file: 'bash', args: [join(sandbox, 'scripts/codex-agent.sh'), codexConfigDir, dir, join(dir, '.codex-overrides')], env: expect.objectContaining({ MARVEEN_CODEX_SANDBOX: 'full-access' }) }])
     expect(sessionCalls()).toHaveLength(1)
+  })
+
+  it('MCPJSON0600 narrows a pre-fix 0664 .mcp.json to 0600 before the Codex scaffold reads it', async () => {
+    const mcp = join(dir, '.mcp.json')
+    const body = '{"mcpServers":{}}\n'
+    writeFileSync(mcp, body)
+    chmodSync(mcp, 0o664)
+    let modeAtScaffold = -1
+    vi.mocked(scaffoldAgentDir).mockImplementationOnce(() => {
+      modeAtScaffold = statSync(mcp).mode & 0o777
+    })
+    expect(await startAgentProcess(name)).toEqual({ ok: true })
+    expect(statSync(mcp).mode & 0o777).toBe(0o600)
+    expect(modeAtScaffold).toBe(0o600)
+    expect(readFileSync(mcp, 'utf-8')).toBe(body)
+    expect(sessionCalls()).toHaveLength(1)
+  })
+
+  it('MCPJSON0600 never chmods through a symlinked .mcp.json on a Codex start', async () => {
+    const victim = join(sandbox, 'mcp-victim.json')
+    writeFileSync(victim, '{}\n')
+    chmodSync(victim, 0o664)
+    try {
+      symlinkSync(victim, join(dir, '.mcp.json'))
+      expect(await startAgentProcess(name)).toEqual({ ok: true })
+      expect(statSync(victim).mode & 0o777).toBe(0o664)
+    } finally {
+      rmSync(victim, { force: true })
+    }
   })
 
   it('refuses a Codex agent that owns a channel binding before launching anything', async () => {
