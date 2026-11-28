@@ -1732,11 +1732,24 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: true,
   },
+  // The proactive switch threshold of the rotation (claude-plan-rotation.ts rotationGate()), for both the 5h and the
+  // 7d window. Read at every decision, so no restart. 100 = the active plan is used up before the switch.
+  {
+    key: 'CLAUDE_ROTATION_SWITCH_AT_PERCENT',
+    type: 'int',
+    default: 90,
+    min: 50,
+    max: 100,
+    description: 'A rotáció ennél a százaléknál vált át az aktív planről (5 órás és heti keret). 100 = csak akkor vált, ha a keret teljesen elfogyott.',
+    module: 'claude-plans',
+    secret: false,
+    requiresRestart: false,
+  },
   {
     key: 'CLAUDE_PLAN_USAGE_REFRESH',
     type: 'boolean',
     default: '1',
-    description: 'Igény szerinti lekérdezés engedélyezése: a rotációs heartbeat a tétlen (épp nem használt) token-módú planek 5 órás és heti keretét CSAK akkor kérdezi le élőben, ha az aktív plan közel jár a határhoz (5 órás keret legalább 80%, vagy heti legalább 85%), közvetlenül a váltási döntés előtt, hogy az friss számokkal dolgozzon. Planenként legfeljebb 30 percenként. Minden lekérdezés egy valódi, minimális API-hívás az adott plan saját keretéből, de amíg az aktív plan rendben van, egyetlen hívás sem történik, ezért alapból BE. Kikapcsolva a tétlen planek utolsó ismert értéke marad érvényben.',
+    description: 'Igény szerinti lekérdezés engedélyezése: a rotációs heartbeat a tétlen (épp nem használt) token-módú planek 5 órás és heti keretét CSAK akkor kérdezi le élőben, ha az aktív plan közel jár a határhoz (5 órás keret legalább 80%, vagy heti legalább 85%, az alapértelmezett 90%-os váltási küszöbnél; a CLAUDE_ROTATION_SWITCH_AT_PERCENT-tel együtt mozog), közvetlenül a váltási döntés előtt, hogy az friss számokkal dolgozzon. Planenként legfeljebb 30 percenként. Minden lekérdezés egy valódi, minimális API-hívás az adott plan saját keretéből, de amíg az aktív plan rendben van, egyetlen hívás sem történik, ezért alapból BE. Kikapcsolva a tétlen planek utolsó ismert értéke marad érvényben.',
     module: 'claude-plans',
     secret: false,
     requiresRestart: false,

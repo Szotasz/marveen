@@ -17,6 +17,11 @@ import { getEffectiveSettingValue } from './settings-store.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from './config.js'
 import { readAgentAuthMode } from './web/agent-config.js'
 import { planRotationInEffect } from './claude-plan-rotation-mode.js'
+import { setRotationSwitchAtSource, ROTATION_SWITCH_AT_SETTING } from './claude-plan-rotation.js'
+
+// Every rotation path (main agent, sub-agents, dashboard backend, the script) runs through this module, so the
+// switch threshold setting is bound here; claude-plan-rotation.ts reads it at each decision (no restart needed).
+setRotationSwitchAtSource(() => getEffectiveSettingValue(ROTATION_SWITCH_AT_SETTING))
 
 function settingIsOn(key: string): boolean {
   try { return String(getEffectiveSettingValue(key)) === '1' } catch { return false }

@@ -573,3 +573,15 @@ describe('rotation on, the main agent NOT isolated (Dani 79322)', () => {
   })
 })
 
+
+describe('CLAUDE_ROTATION_SWITCH_AT_PERCENT is bound to the settings store by this module', () => {
+  it('the effective value comes from the setting, at decision time, invalid -> 90', async () => {
+    const { rotationSwitchAtPercent } = await import('../claude-plan-rotation.js')
+    settings.set('CLAUDE_ROTATION_SWITCH_AT_PERCENT', '100')
+    expect(rotationSwitchAtPercent()).toBe(100)
+    settings.set('CLAUDE_ROTATION_SWITCH_AT_PERCENT', 'x')
+    expect(rotationSwitchAtPercent()).toBe(90)
+    settings.delete('CLAUDE_ROTATION_SWITCH_AT_PERCENT')
+    expect(rotationSwitchAtPercent()).toBe(90)
+  })
+})

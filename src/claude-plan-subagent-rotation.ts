@@ -29,7 +29,7 @@
 // IO-injected (SubAgentRotationDeps): no tmux, vault or network in the tests.
 import { decideAndRecord, activeReadingFromProbe, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
 import { AGENT_NAME_RE } from './config-registry.js'
-import { IDLE_PROBE_GATE } from './claude-plan-rotation.js'
+import { idleProbeGate } from './claude-plan-rotation.js'
 import {
   observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE, type ProbeResult,
 } from './claude-plan-usage-probe.js'
@@ -72,7 +72,8 @@ function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boole
   const live = (w: { usedPercent: number; resetsAt: number } | undefined) =>
     w && w.resetsAt * 1000 > nowMs ? w.usedPercent : 0
   if (!five) return false
-  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && (seven ? live(seven) < IDLE_PROBE_GATE.sevenDayPercent : true)
+  const gate = idleProbeGate()
+  return live(five) < gate.fiveHourPercent && (seven ? live(seven) < gate.sevenDayPercent : true)
 }
 
 /** Pure: may this tick reuse the plan's last reading instead of probing (Samu 75502 (3))? */
@@ -190,8 +191,9 @@ export async function runSubAgentRotation(input: {
       for (const [planId, owner] of owners) if (owner !== name) reserved.add(planId)
 
       // Idle candidates measured on demand, as for the main agent (only when this plan is near a limit).
-      const nearLimit = reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent ||
-        (reading.sevenDay ? reading.sevenDay.usedPercent >= IDLE_PROBE_GATE.sevenDayPercent : false)
+      const gate = idleProbeGate()
+      const nearLimit = reading.fiveHour.usedPercent >= gate.fiveHourPercent ||
+        (reading.sevenDay ? reading.sevenDay.usedPercent >= gate.sevenDayPercent : false)
       if (nearLimit) {
         const due = selectPlansToProbe({ plans, state: { ...state, activePlanByAgent: { ...state.activePlanByAgent, [name]: plan.id } }, activeAgentId: name, nowMs, reservedPlanIds: reserved })
         for (const idle of due) state = (await measure(idle, state, nowMs, deps)).state

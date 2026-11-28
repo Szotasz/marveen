@@ -6,7 +6,7 @@
 // quota-gate.ts's decision logic lives under src/ instead of inside a script.
 import { parseQuotaSnapshot } from './quota-snapshot.js'
 import { oneLineField } from './heartbeat-line.js'
-import { decideRotationAction, candidateFromObservation, effectiveUsedPct, IDLE_PROBE_GATE, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
+import { decideRotationAction, candidateFromObservation, effectiveUsedPct, idleProbeGate, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
   recordObservation,
@@ -142,9 +142,10 @@ export function exhaustedReadingFrom429(input: {
  */
 export function activeReadingNearLimit(reading: ActiveReading | null, nowMs: number): boolean {
   if (!reading) return false
-  if (effectiveUsedPct(reading.fiveHour, nowMs) >= IDLE_PROBE_GATE.fiveHourPercent) return true
+  const gate = idleProbeGate()
+  if (effectiveUsedPct(reading.fiveHour, nowMs) >= gate.fiveHourPercent) return true
   if (!reading.sevenDay) return false
-  return effectiveUsedPct(reading.sevenDay, nowMs) >= IDLE_PROBE_GATE.sevenDayPercent
+  return effectiveUsedPct(reading.sevenDay, nowMs) >= gate.sevenDayPercent
 }
 
 /**

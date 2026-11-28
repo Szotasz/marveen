@@ -107,8 +107,9 @@ export function candidateHeadroom(c: RotationCandidate): number {
  * are ranked by reset time in pickRotationTarget.
  */
 export function hasSufficientHeadroom(c: RotationCandidate): boolean {
-  return 100 - c.freeFivePct < IDLE_PROBE_GATE.fiveHourPercent
-    && 100 - (c.freeSevenDayPct ?? 100) < IDLE_PROBE_GATE.sevenDayPercent
+  const gate = idleProbeGate()
+  return 100 - c.freeFivePct < gate.fiveHourPercent
+    && 100 - (c.freeSevenDayPct ?? 100) < gate.sevenDayPercent
 }
 
 /**
@@ -144,14 +145,21 @@ export function pickRotationTarget(
   })[0].planId
 }
 
+/** CLAUDE_ROTATION_SWITCH_AT_PERCENT (config-registry.ts): the proactive switch threshold, both windows. */
+export const ROTATION_SWITCH_AT_SETTING = 'CLAUDE_ROTATION_SWITCH_AT_PERCENT'
+export const ROTATION_SWITCH_AT_DEFAULT = 90
+export const ROTATION_SWITCH_AT_MIN = 50
+export const ROTATION_SWITCH_AT_MAX = 100
+
+/** The DEFAULTS. Readers use rotationGate() / idleProbeGate(), which apply the setting. */
 export const ROTATION_GATE = {
-  /** Proactive switch threshold on the active plan's 5-hour window. */
-  switchAtPercent: 90,
+  /** Proactive switch threshold on the active plan's 5-hour window (default; see rotationGate()). */
+  switchAtPercent: ROTATION_SWITCH_AT_DEFAULT,
   /** Proactive switch threshold on the active plan's 7-day window. Same
    *  number as the 5h one (no evidence for a different value); a separate
    *  key so the two can be tuned independently. The weekly limit is the one
    *  that actually took whole fleets down (every recorded outage was 7d). */
-  switchAtSevenDayPercent: 90,
+  switchAtSevenDayPercent: ROTATION_SWITCH_AT_DEFAULT,
   /** "About to reset anyway" -- rotating for less than this is not worth the
    *  Telegram noise + session interruption. Same value and rationale as
    *  quota-gate.ts's nearResetMs. Applied per window: a 7d window resetting
@@ -171,6 +179,39 @@ export const IDLE_PROBE_GATE = {
   fiveHourPercent: ROTATION_GATE.switchAtPercent - 10,
   sevenDayPercent: ROTATION_GATE.switchAtSevenDayPercent - 5,
 } as const
+
+// This module stays pure (no fs, no settings-store import): the IO layer
+// (claude-plan-rotate-check-run.ts, which every rotation path goes through)
+// registers where the setting comes from. Read at DECISION time, so a Settings
+// change applies on the next check without a restart. Unregistered -> default.
+let switchAtSource: () => unknown = () => ROTATION_SWITCH_AT_DEFAULT
+
+export function setRotationSwitchAtSource(source: () => unknown): void {
+  switchAtSource = source
+}
+
+/** The effective proactive switch threshold (both windows). Anything not an integer in 50..100 -> 90. */
+export function rotationSwitchAtPercent(): number {
+  let v: number
+  try { v = Number(switchAtSource()) } catch { return ROTATION_SWITCH_AT_DEFAULT }
+  if (!Number.isInteger(v) || v < ROTATION_SWITCH_AT_MIN || v > ROTATION_SWITCH_AT_MAX) return ROTATION_SWITCH_AT_DEFAULT
+  return v
+}
+
+/** ROTATION_GATE with the effective switch threshold applied to both windows. */
+export function rotationGate(): { switchAtPercent: number; switchAtSevenDayPercent: number; nearResetMs: number } {
+  const p = rotationSwitchAtPercent()
+  return { switchAtPercent: p, switchAtSevenDayPercent: p, nearResetMs: ROTATION_GATE.nearResetMs }
+}
+
+/** IDLE_PROBE_GATE derived from the effective thresholds, the same offsets, never below 0. */
+export function idleProbeGate(): { fiveHourPercent: number; sevenDayPercent: number } {
+  const g = rotationGate()
+  return {
+    fiveHourPercent: Math.max(0, g.switchAtPercent - (ROTATION_GATE.switchAtPercent - IDLE_PROBE_GATE.fiveHourPercent)),
+    sevenDayPercent: Math.max(0, g.switchAtSevenDayPercent - (ROTATION_GATE.switchAtSevenDayPercent - IDLE_PROBE_GATE.sevenDayPercent)),
+  }
+}
 
 /** Last-known state of a would-be rotation target, as far as candidacy is
  *  concerned. Structurally a subset of ObservedPlanState
@@ -209,7 +250,7 @@ export function candidateFromObservation(
   }
   const five = observed?.windows?.five_hour
   const seven = observed?.windows?.seven_day
-  if (effectiveUsedPct(seven, nowMs) >= ROTATION_GATE.switchAtSevenDayPercent) return null
+  if (effectiveUsedPct(seven, nowMs) >= rotationGate().switchAtSevenDayPercent) return null
   if (effectiveUsedPct(five, nowMs) >= 100) return null
   const usedFive = effectiveUsedPct(five, nowMs)
   const usedSeven = effectiveUsedPct(seven, nowMs)
@@ -254,9 +295,10 @@ export function decideRotationAction(input: {
 }): RotationDecision {
   const { activePlanId, activeFiveHour, activeSevenDay, candidates, nowMs } = input
 
+  const gate = rotationGate()
   const windows: Array<{ key: RotationTrigger; w: ObservedWindow | undefined; threshold: number }> = [
-    { key: '7d', w: activeSevenDay, threshold: ROTATION_GATE.switchAtSevenDayPercent },
-    { key: '5h', w: activeFiveHour, threshold: ROTATION_GATE.switchAtPercent },
+    { key: '7d', w: activeSevenDay, threshold: gate.switchAtSevenDayPercent },
+    { key: '5h', w: activeFiveHour, threshold: gate.switchAtPercent },
   ]
   const pressured = windows
     .map(({ key, w, threshold }) => {
