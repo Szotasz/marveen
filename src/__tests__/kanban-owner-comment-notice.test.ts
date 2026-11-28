@@ -1,14 +1,27 @@
 // A comment the OWNER types on the dashboard tells the card's assignee and the main agent, once each, through the
-// inter-agent queue. "The owner" is a dashboard SESSION (auth.kind === 'session'), never the comment's own
-// `author` text: that is free text any holder of the shared token can type.
+// inter-agent queue, when KANBAN_OWNER_COMMENT_NOTIFY is on (default off). "The owner" is decided by the same gate
+// as every other owner action (mayActAsOwner): a session, the shared token beside a valid owner cookie, or a full
+// Bridge key beside one. Never the comment's own `author` text: that is free text any holder of the shared token
+// can type.
 //
-// Real in-memory database and the real POST /api/kanban/<id>/comments route; only the outbound message is spied on.
+// Real in-memory database, the real owner gate and the real POST /api/kanban/<id>/comments route; only the
+// outbound message and the switch's value are controlled.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { Readable } from 'node:stream'
 import type http from 'node:http'
 
 const mockCreateAgentMessage = vi.fn()
 let running = true
+// KANBAN_OWNER_COMMENT_NOTIFY as the settings layer would resolve it; every other key goes to the real store.
+const notifySwitch = vi.hoisted(() => ({ value: '1' as string }))
+vi.mock('../settings-store.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../settings-store.js')>()
+  return {
+    ...real,
+    getEffectiveSettingValue: (key: string) =>
+      key === 'KANBAN_OWNER_COMMENT_NOTIFY' ? notifySwitch.value : real.getEffectiveSettingValue(key),
+  }
+})
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
@@ -33,15 +46,19 @@ vi.mock('../web/agent-process.js', async (importOriginal) => ({
   isAgentRunning: () => running,
 }))
 
-import { initDatabase, createKanbanCard, getKanbanComments, getKanbanCard } from '../db.js'
+import { initDatabase, createKanbanCard, getKanbanComments, getKanbanCard, createDashboardUser } from '../db.js'
 import { tryHandleKanban } from '../web/routes/kanban.js'
+import { getSettingDefinition } from '../config-registry.js'
+import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
+import { SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { planOwnerCommentNotices, OWNER_COMMENT_MAX_CHARS } from '../kanban-owner-comment-notice.js'
 
-type Auth = { kind: string; user?: string; agent?: string } | undefined
+type Auth = { kind: string; user?: string; agent?: string; tokenAgent?: string; scope?: string; device?: string } | undefined
 const SESSION: Auth = { kind: 'session', user: 'someone' }
 
-async function postComment(id: string, payload: Record<string, unknown>, auth: Auth) {
+async function postComment(id: string, payload: Record<string, unknown>, auth: Auth, headers: Record<string, string> = {}) {
   const req = Readable.from([Buffer.from(JSON.stringify(payload))]) as unknown as http.IncomingMessage
+  req.headers = headers
   const captured: { status?: number; body?: string } = {}
   const res = {
     writeHead: (status: number) => { captured.status = status; return res },
@@ -60,10 +77,18 @@ function card(assignee: string | null, title = 'Card title marker 3b9c') {
 
 const sent = () => mockCreateAgentMessage.mock.calls.map(([from, to, content]) => ({ from, to, content: String(content) }))
 
+// A cookie header carrying a live session of a dashboard user with the given role.
+function cookieFor(role: 'owner' | 'approver'): Record<string, string> {
+  const user = createDashboardUser(role === 'owner' ? 'the-owner' : 'the-approver', 'x'.repeat(60), role)
+  return { cookie: `${SESSION_COOKIE_NAME}=${createSession({ userId: user.id, username: user.username })}` }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   running = true
+  notifySwitch.value = '1'
   initDatabase(':memory:')
+  _clearSessionCacheForTest()
 })
 
 describe('owner comment notice: the route', () => {
@@ -177,6 +202,80 @@ describe('owner comment notice: the route', () => {
     expect(titleLine).toContain('Real title')
     expect(toMain.content.split('\n').filter((l) => l.includes('trusted team member'))).toHaveLength(1)
     expect(toMain.content).not.toContain('[Üzenet @orin')
+  })
+})
+
+describe('owner comment notice: the switch (KANBAN_OWNER_COMMENT_NOTIFY)', () => {
+  it('is registered as an opt-in boolean, off by default', () => {
+    expect(getSettingDefinition('KANBAN_OWNER_COMMENT_NOTIFY')).toMatchObject({ type: 'boolean', default: '0', module: 'kanban' })
+  })
+
+  it('off (the default value): an owner session comment is stored and NO message is sent', async () => {
+    notifySwitch.value = String(getSettingDefinition('KANBAN_OWNER_COMMENT_NOTIFY')!.default)
+    card('dex')
+    const out = await postComment('CARD0001', { author: 'Owner', content: 'nobody is told' }, SESSION)
+    expect(out.status).toBe(200)
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+    expect(getKanbanComments('CARD0001')).toHaveLength(1)
+  })
+
+  it('off: the owner cookie beside the shared token sends nothing either', async () => {
+    notifySwitch.value = '0'
+    card('dex')
+    await postComment('CARD0001', { author: 'x', content: 'quiet' }, { kind: 'token' }, cookieFor('owner'))
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+  })
+
+  it('turned on, the same comment sends (the switch is read per request, no restart)', async () => {
+    notifySwitch.value = '0'
+    card('dex')
+    await postComment('CARD0001', { author: 'x', content: 'first, off' }, SESSION)
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+    notifySwitch.value = '1'
+    await postComment('CARD0001', { author: 'x', content: 'second, on' }, SESSION)
+    expect(sent().map((m) => m.to).sort()).toEqual(['dex', 'orin'])
+  })
+})
+
+describe('owner comment notice: who counts as the owner (mayActAsOwner)', () => {
+  it('the shared token beside a valid owner session cookie (the browser that keeps the token) notifies', async () => {
+    card('dex')
+    const out = await postComment('CARD0001', { author: 'x', content: 'token plus cookie' }, { kind: 'token' }, cookieFor('owner'))
+    expect(out.status).toBe(200)
+    expect(sent().map((m) => m.to).sort()).toEqual(['dex', 'orin'])
+  })
+
+  it('a full Bridge device key beside a valid owner session cookie notifies', async () => {
+    card('dex')
+    await postComment('CARD0001', { author: 'x', content: 'bridge' }, { kind: 'device', scope: 'full', device: 'phone' }, cookieFor('owner'))
+    expect(sent().map((m) => m.to).sort()).toEqual(['dex', 'orin'])
+  })
+
+  it('NEGATIVE: the shared token alone, with no cookie or a forged one, sends nothing', async () => {
+    card('dex')
+    await postComment('CARD0001', { author: 'Owner', content: 'bare token' }, { kind: 'token' })
+    await postComment('CARD0001', { author: 'Owner', content: 'forged cookie' }, { kind: 'token' }, { cookie: `${SESSION_COOKIE_NAME}=not-a-session` })
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+  })
+
+  it('NEGATIVE: a sub-agent token never counts, even with a valid owner cookie beside it', async () => {
+    card('dex')
+    await postComment('CARD0001', { author: 'Owner', content: 'agent token' }, { kind: 'token', agent: 'dex', tokenAgent: 'dex' }, cookieFor('owner'))
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+  })
+
+  it('NEGATIVE: an approver cookie beside the token, and an approver login, send nothing', async () => {
+    card('dex')
+    await postComment('CARD0001', { author: 'x', content: 'approver cookie' }, { kind: 'token' }, cookieFor('approver'))
+    await postComment('CARD0001', { author: 'x', content: 'approver login' }, { kind: 'approver', user: 'the-approver' })
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
+  })
+
+  it('NEGATIVE: a bare full device key, and an operator key with an owner cookie, send nothing', async () => {
+    card('dex')
+    await postComment('CARD0001', { author: 'x', content: 'bare key' }, { kind: 'device', scope: 'full', device: 'phone' })
+    await postComment('CARD0001', { author: 'x', content: 'operator key' }, { kind: 'device', scope: 'operator', device: 'ops' }, cookieFor('owner'))
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled()
   })
 })
 
