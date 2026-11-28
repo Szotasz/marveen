@@ -1470,10 +1470,14 @@ if [ "$IS_HEADLESS" = "true" ]; then
   ni_answer CONTINUE_MCP fixed "" i ||
   read -rp "$(_t prompt_vps_continue)" CONTINUE_MCP
   CONTINUE_MCP=${CONTINUE_MCP:-i}
-  if [ "$CONTINUE_MCP" != "i" ]; then
-    echo -e "  ${DIM}Telepites megszakitva. Tiltsd le a felesleges MCP-ket, majd futtasd ujra.${NC}"
-    exit 0
-  fi
+  # ISSUE3219Y: the English prompt asks (y/n), so "y" continues like "i" (any case), as at the migration prompt.
+  case "$CONTINUE_MCP" in
+    i|I|y|Y) ;;
+    *)
+      echo -e "  ${DIM}$(_t linux.vps_aborted)${NC}"
+      exit 0
+      ;;
+  esac
 fi
 
 # Channel provider setup
