@@ -567,7 +567,7 @@ function moduleReferences(root, source, file) {
     const statements = pythonCode(source).replace(/\\\r?\n/g, ' ')
       .replace(/(\bfrom[ \t]+[.\w]+[ \t]+import[ \t]*\()([\s\S]*?)(\))/g,
         (_, start, names, end) => start + names.replace(/\r?\n/g, ' ') + end)
-    for (const match of statements.matchAll(/(?:^|[;:])[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
+    for (const match of statements.matchAll(/(?:^|[;:])[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import(?:[ \t]+|(?=\())([^\n;]+))/gm)) {
       if (match[1]) {
         for (const item of match[1].split(',')) {
           const name = item.trim().split(/\s+/)[0]

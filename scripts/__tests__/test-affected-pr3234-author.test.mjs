@@ -21,6 +21,17 @@ function selection(files, changed, links = {}) {
 }
 
 describe('PR3234 measured false-green dependency shapes', () => {
+  for (const statement of ['from helper import(value)', 'from helper import (value)', 'from helper import(\n    value,\n)']) {
+    it(`follows a parenthesized Python from-import: ${statement}`, () => {
+      expect(selection({
+        'src/hook.test.ts': "run('scripts/hooks/guard.py')",
+        'src/direct.test.ts': "run('scripts/hooks/helper.py')",
+        'scripts/hooks/guard.py': statement,
+        'scripts/hooks/helper.py': 'value = 1',
+      }, ['scripts/hooks/helper.py'])).toEqual(['src/direct.test.ts', 'src/hook.test.ts'])
+    })
+  }
+
   for (const statement of ['if __name__ == "__main__": import helper', 'marker = "#"; import helper']) {
     it(`follows a Python sibling import after a conditional or string: ${statement}`, () => {
       expect(selection({
