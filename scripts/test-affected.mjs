@@ -335,6 +335,12 @@ function scriptsReference(source, pieces, index, isDirectory) {
     }
     if (consumed === 0 || !token) return { ref: conservativeReference(), consumed: 0 }
   }
+  // A literal prefix followed by computation is not an exact path. Do not let
+  // another resolved reference in the same source suppress its fallback.
+  const tail = source.slice(pieces[index + consumed].end)
+  if (/^\s*(?:\+|,\s*[^'"`\s)\]])/.test(tail)) {
+    return { ref: conservativeReference(), consumed }
+  }
   const normalized = path.posix.normalize(token)
   // `scripts/../src/x.ts` leaves scripts/ and is not a script dependency.
   if (normalized === '.' || !insideScripts(normalized)) return null
@@ -499,7 +505,7 @@ export function generateScriptMap(root, testFiles) {
 function referenceMatches(ref, target) {
   if (ref.kind === 'exact') return ref.path === target
   if (ref.kind === 'pattern') {
-    return target.startsWith(ref.prefix) && target.endsWith(ref.suffix) && target.length > ref.prefix.length + ref.suffix.length
+    return target.startsWith(ref.prefix) && target.endsWith(ref.suffix) && target.length >= ref.prefix.length + ref.suffix.length
   }
   // An extensionless path may name a deleted executable, whose old type can no
   // longer be inspected. Keep both that exact path and directory descendants.
@@ -599,6 +605,7 @@ let signalHandlersInstalled = false
 let forwardedSignal = null
 
 function signalChild(child, signal) {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return
   try {
     if (process.platform === 'win32') child.kill(signal)
     else process.kill(-child.pid, signal) // Only our own detached process group.
@@ -689,6 +696,9 @@ export function execFile(command, args, { cwd, env, input, capture = true, stdou
     child.stdin?.on('error', () => {})
     if (input !== undefined) child.stdin.end(input)
     const finish = (settle) => {
+      // A leader can exit while a descendant ignores TERM and closes its pipes.
+      // Finish termination of our group before cancelling the escalation timer.
+      if (timedOut || forwardedSignal) signalChild(child, 'SIGKILL')
       clearTimeout(deadline)
       clearTimeout(forceKill)
       activeChildren.delete(child)
