@@ -37,9 +37,18 @@ The script supplement is regenerated from current Vitest candidate sources on
 every invocation, with no manually enumerated table or stored map. It recognizes
 literal paths, joined segments, templates and directory enumeration below
 `scripts/`. Exact paths respect boundaries, including deleted files. Local
-script-to-script references can reach caller tests. Ambiguous references use
+script-to-script references can reach caller tests. Python sibling `import` and
+`from ... import` statements also contribute local module and package edges.
+Spawned JS/TS scripts' local imports and re-exports are followed into `src/` and
+through their local dependencies, including `.js` specifiers backed by `.ts`
+source. Reachable modules are visited once; import cycles terminate. Local
+source traversal excludes hidden/dependency directories and symlinks.
+Ambiguous references use
 `scripts/**`; an unmapped executable script conservatively selects script-related
-tests. These reasons can select extra tests, including the generic shell suite
+tests. A changed `src/` module participates in this supplement when it reaches a
+spawned script; unrelated source changes do not trigger the scripts fallback.
+Deleted directly referenced module paths still participate. These reasons can
+select extra tests, including the generic shell suite
 runner. Selection is an aid to iteration, not a completeness guarantee.
 
 Computed paths, external files, dynamic imports, data/fixture changes and indirect

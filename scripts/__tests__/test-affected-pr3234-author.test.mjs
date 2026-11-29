@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { generateScriptMap, selectScriptTests } from '../test-affected.mjs'
 
 const roots = []
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
-function selection(files, changed) {
+function selection(files, changed, links = {}) {
   const root = mkdtempSync(join(tmpdir(), 'affected-pr3234-'))
   roots.push(root)
   for (const [name, source] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true })
     writeFileSync(join(root, name), source)
+  }
+  for (const [name, target] of Object.entries(links)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    symlinkSync(target, join(root, name))
   }
   return selectScriptTests(generateScriptMap(root, Object.keys(files).filter(p => p.endsWith('.test.ts'))), changed)
 }
@@ -52,5 +56,70 @@ describe('PR3234 measured false-green dependency shapes', () => {
       'src/reader.ts': 'export function read() {}',
     }
     expect(selection(files, ['src/reader.ts'])).toEqual(['src/upload.test.ts'])
+  })
+
+  it('handles Python aliases, relative from-imports and a sibling cycle', () => {
+    const files = {
+      'src/hook.test.ts': "run('scripts/hooks/guard.py')",
+      'scripts/hooks/guard.py': 'import helper as h, os',
+      'scripts/hooks/helper.py': 'from .leaf import value',
+      'scripts/hooks/leaf.py': 'from . import helper\nvalue = 1',
+    }
+    expect(selection(files, ['scripts/hooks/leaf.py'])).toEqual(['src/hook.test.ts'])
+  })
+
+  it('includes package initializers and multiline from-imported local submodules', () => {
+    const files = {
+      'src/hook.test.ts': "run('scripts/guard.py')",
+      'scripts/guard.py': 'from pkg import (\n    helper,\n)',
+      'scripts/pkg/__init__.py': '',
+      'scripts/pkg/helper.py': 'value = 1',
+      'src/direct.test.ts': "run('scripts/pkg/helper.py')",
+    }
+    expect(selection(files, ['scripts/pkg/__init__.py'])).toContain('src/hook.test.ts')
+    expect(selection(files, ['scripts/pkg/helper.py'])).toEqual(['src/direct.test.ts', 'src/hook.test.ts'])
+  })
+
+  it('resolves extensionless local imports and re-export cycles', () => {
+    const files = {
+      'src/upload.test.ts': "run('scripts/upload.ts')",
+      'scripts/upload.ts': "import '../src/files'",
+      'src/files.ts': "export { read } from './reader.js'",
+      'src/reader.ts': "export { read } from './files.js'",
+    }
+    expect(selection(files, ['src/reader.ts'])).toEqual(['src/upload.test.ts'])
+  })
+
+  it('keeps the direct module edge when the .ts source has been deleted', () => {
+    const files = {
+      'src/upload.test.ts': "run('scripts/upload.ts')",
+      'scripts/upload.ts': "import '../src/files.js'",
+    }
+    expect(selection(files, ['src/files.ts'])).toEqual(['src/upload.test.ts'])
+  })
+
+  it('does not broaden conservative scripts references to unrelated src modules', () => {
+    const files = {
+      'src/dynamic.test.ts': "run(['scripts', name].join('/'))",
+      'src/upload.test.ts': "run('scripts/upload.ts')",
+      'scripts/upload.ts': "import '../src/files.js'",
+      'src/files.ts': 'export {}',
+    }
+    // A reachable script still justifies its dynamic scripts/** caller.
+    expect(selection(files, ['src/files.ts'])).toEqual(['src/dynamic.test.ts', 'src/upload.test.ts'])
+    expect(selection(files, ['src/other.ts'])).toEqual([])
+  })
+
+  it('does not traverse symlinked or hidden local source modules', () => {
+    const files = {
+      'src/upload.test.ts': "run('scripts/upload.ts')",
+      'scripts/upload.ts': "import '../src/link.js'; import '../.hidden/module.js'",
+      'src/actual.ts': "import './target.js'",
+      'src/target.ts': 'export {}',
+      '.hidden/module.ts': "import '../src/target.js'",
+    }
+    expect(selection(files, ['src/target.ts'], { 'src/link.ts': 'actual.ts' })).toEqual([])
+    files['scripts/upload.ts'] = "import '../src/actual.js'"
+    expect(selection(files, ['src/target.ts'])).toEqual(['src/upload.test.ts'])
   })
 })

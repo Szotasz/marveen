@@ -471,9 +471,90 @@ function readSource(absoluteRoot, file) {
   }
 }
 
+/** Only source paths inside this checkout; do not traverse hidden/dependency or symlink trees. */
+function localSourcePath(root, file) {
+  const parts = file.split('/')
+  if (!file || file.startsWith('../') || path.posix.isAbsolute(file) || parts.some(isSkippedDirectory)) return false
+  let current = root
+  for (const part of parts) {
+    current = path.join(current, part)
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return false
+    } catch (error) {
+      // A deleted dependency still needs an edge, even though it cannot be scanned now.
+      return error.code === 'ENOENT'
+    }
+  }
+  return true
+}
+
+/** Static local module edges complement the path literals of spawned scripts. */
+function moduleReferences(root, source, file) {
+  const refs = new Set()
+  const directory = path.posix.dirname(file)
+  const add = (candidate) => {
+    const normalized = path.posix.normalize(candidate)
+    if (localSourcePath(root, normalized)) refs.add(normalized)
+  }
+  if (JS_LIKE_EXTENSION.test(file)) {
+    const { pieces } = lexStringLiterals(source)
+    for (const piece of pieces) {
+      if (piece.template || !piece.text.startsWith('.')) continue
+      const before = source.slice(0, piece.start)
+      if (!/(?:\bfrom\s*|\bimport\s*|\b(?:import|require)\s*\(\s*)$/.test(before)) continue
+      const target = path.posix.normalize(path.posix.join(directory, piece.text))
+      const extension = path.posix.extname(target)
+      if (!extension) {
+        for (const suffix of ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']) {
+          add(target + suffix)
+          add(target + '/index' + suffix)
+        }
+      } else if (JS_LIKE_EXTENSION.test(target)) {
+        add(target)
+        // TS source commonly imports its eventual JS output filename.
+        const substitutions = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] }
+        for (const suffix of substitutions[extension] ?? []) add(target.slice(0, -extension.length) + suffix)
+      }
+    }
+  } else if (file.endsWith('.py')) {
+    const modulePaths = (base, name) => {
+      const segments = name.split('.').filter(Boolean)
+      for (let i = 1; i <= segments.length; i++) add(path.posix.join(base, ...segments.slice(0, i), '__init__.py'))
+      if (segments.length) add(path.posix.join(base, ...segments) + '.py')
+    }
+    const statements = source.replace(/#[^\n]*/g, '').replace(/\\\r?\n/g, ' ')
+      .replace(/(\bfrom[ \t]+[.\w]+[ \t]+import[ \t]*\()([\s\S]*?)(\))/g,
+        (_, start, names, end) => start + names.replace(/\r?\n/g, ' ') + end)
+    for (const match of statements.matchAll(/^[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
+      if (match[1]) {
+        for (const item of match[1].split(',')) {
+          const name = item.trim().split(/\s+/)[0]
+          if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(name)) continue
+          for (const base of new Set([directory, '.'])) modulePaths(base, name)
+        }
+      } else {
+        const name = match[2]
+        const dots = /^\.+/.exec(name)?.[0].length ?? 0
+        const module = name.slice(dots)
+        let relativeBase = directory
+        for (let i = 1; i < dots; i++) relativeBase = path.posix.dirname(relativeBase)
+        for (const base of dots ? [relativeBase] : new Set([directory, '.'])) {
+          if (module) modulePaths(base, module)
+          else add(path.posix.join(base, '__init__.py'))
+          for (const item of match[3].replace(/[()]/g, '').split(',')) {
+            const imported = item.trim().split(/\s+/)[0]
+            if (/^[A-Za-z_]\w*$/.test(imported)) modulePaths(base, [module, imported].filter(Boolean).join('.'))
+          }
+        }
+      }
+    }
+  }
+  return [...refs].map((file) => ({ kind: 'exact', path: file }))
+}
+
 /**
- * Generates the script path supplement from the CURRENT source of `testFiles` and of every file
- * below scripts/. Nothing is stored: the map is rebuilt on every run.
+ * Generates the script path supplement from CURRENT test/script sources and reachable local
+ * modules. Nothing is stored: the map is rebuilt on every run.
  *
  * @param {string} root  repository root (absolute)
  * @param {string[]} testFiles  Vitest candidate test files (repo-relative POSIX, or absolute)
@@ -496,9 +577,23 @@ export function generateScriptMap(root, testFiles) {
       if (source === null) return { test: file, refs: [{ ...conservativeReference(), unresolved: true }] }
       return { test: file, refs: extractReferences(source, file, isDirectory) }
     })
-  // Script-to-script references let a helper regression reach the tests of its callers.
-  const scripts = listFilesBelow(absoluteRoot, SCRIPTS_DIRECTORY)
-    .map((file) => ({ path: file, refs: extractReferences(readSource(absoluteRoot, file) ?? '', file, isDirectory) }))
+  // Start with scripts, then visit only local modules reachable from them, once each.
+  const pending = listFilesBelow(absoluteRoot, SCRIPTS_DIRECTORY)
+  const queued = new Set(pending)
+  const scripts = []
+  for (let index = 0; index < pending.length; index++) {
+    const file = pending[index]
+    if (!localSourcePath(absoluteRoot, file)) continue
+    const source = readSource(absoluteRoot, file)
+    if (source === null) continue
+    const refs = [...extractReferences(source, file, isDirectory), ...moduleReferences(absoluteRoot, source, file)]
+    scripts.push({ path: file, refs })
+    for (const ref of refs) {
+      if (ref.kind !== 'exact' || queued.has(ref.path) || !CODE_EXTENSION.test(ref.path) || !localSourcePath(absoluteRoot, ref.path)) continue
+      queued.add(ref.path)
+      pending.push(ref.path)
+    }
+  }
   return { root: absoluteRoot, tests, testPaths: new Set(tests.map((entry) => entry.test)), scripts }
 }
 
@@ -510,7 +605,7 @@ function referenceMatches(ref, target) {
   // An extensionless path may name a deleted executable, whose old type can no
   // longer be inspected. Keep both that exact path and directory descendants.
   if (ref.kind === 'directory') return target === ref.path.slice(0, -1) || target.startsWith(ref.path)
-  return true // conservative: everything below scripts/
+  return insideScripts(target) // conservative references cover scripts/** only
 }
 
 /**
@@ -551,13 +646,13 @@ function hitLabel(ref, target, changedFile) {
 }
 
 /**
- * Tests that must run because files below scripts/ changed.
+ * Tests reached by changed scripts or their local source-module dependencies.
  *
  * @returns {Array<{ test: string, hits: Array<{ kind: string, labels: string[] }> }>}
  */
 export function selectScriptTestsWithReasons(map, changedFiles) {
   const changed = [...new Set(changedFiles.map((file) => toRepoPath(map.root, file).replace(/\/+$/, '')))]
-    .filter(insideScripts)
+    .filter(Boolean)
   const hits = new Map()
   const record = (test, kind, label) => {
     const kinds = hits.get(test) ?? new Map()
@@ -580,7 +675,7 @@ export function selectScriptTestsWithReasons(map, changedFiles) {
     }
     // A changed script that no test references specifically may feed any test that touches
     // scripts/ through a construction this map cannot see.
-    if (!mapped && !map.testPaths.has(file) && isScriptLike(map.root, file)) {
+    if (insideScripts(file) && !mapped && !map.testPaths.has(file) && isScriptLike(map.root, file)) {
       for (const entry of map.tests) {
         if (entry.refs.length > 0) record(entry.test, 'unmapped', `${file} is not referenced by any test`)
       }
@@ -591,7 +686,7 @@ export function selectScriptTestsWithReasons(map, changedFiles) {
     .map(([test, kinds]) => ({ test, hits: [...kinds].map(([kind, labels]) => ({ kind, labels: [...labels].sort() })) }))
 }
 
-/** Test files (repo-relative POSIX paths) selected by changes below scripts/. */
+/** Test files selected by changed scripts or reachable local modules (repo-relative paths). */
 export function selectScriptTests(map, changedFiles) {
   return selectScriptTestsWithReasons(map, changedFiles).map((entry) => entry.test)
 }
