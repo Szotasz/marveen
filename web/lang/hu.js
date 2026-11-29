@@ -3019,6 +3019,7 @@ window._i18n.hu = {
   'gromzo.status.link_failed': 'Az előző összekötés nem sikerült ({kind}). Kérj új kódot, és indítsd újra az összekötést.',
   'gromzo.status.not_running': 'A Gromzo chat-szolgáltatás (mxd) nem fut ezen a gépen, vagy nincs telepítve.',
   'gromzo.status.unknown': 'Az állapot most nem kérdezhető le ({code}).',
+  'gromzo.org_warn': 'A céged claude.ai-fiókján beállított Claude Code managed settings miatt a Gromzo csatorna ki van kapcsolva ezeknél az ügynököknél: {agents}. Amit a Gromzóban írsz nekik, nem jut el hozzájuk, a válaszaik viszont kimennek. Javítás: a claude.ai Admin settings > Claude Code > Managed settings mezőben állítsd a channelsEnabled értékét true-ra, és vedd fel az allowedChannelPlugins listára a gromzo-channel@gromzo-local bejegyzést, minden más használt csatornával együtt (például telegram@claude-plugins-official), majd indítsd újra az ügynököt. Ellenőrzés: a /status parancs Skipped sources sora.',
   'gromzo.owner_login.info': 'Az ügynökök kapcsolásához be kell lépned a dashboard-jelszavaddal: a tulajdonost csak a jelszó azonosítja, a Bridge vagy a hozzáférési kulcs nem. A belépés ebben az ablakban megmarad, amíg ki nem jelentkezel, vagy le nem jár.',
   'gromzo.btn.login': 'Belépés jelszóval',
   'gromzo.btn.logout': 'Tulajdonosi kijelentkezés',
