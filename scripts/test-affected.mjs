@@ -245,6 +245,7 @@ function readTemplate(source, start) {
  */
 function lexStringLiterals(source) {
   const pieces = []
+  const comments = []
   let complete = true
   let last = ''
   let word = ''
@@ -252,9 +253,15 @@ function lexStringLiterals(source) {
   while (index < source.length) {
     const character = source[index]
     const next = source[index + 1]
-    if (character === '/' && next === '/') { index = lineEnd(source, index); continue }
+    if (character === '/' && next === '/') {
+      const end = lineEnd(source, index)
+      comments.push([index, end])
+      index = end
+      continue
+    }
     if (character === '/' && next === '*') {
       const end = source.indexOf('*/', index + 2)
+      comments.push([index, end === -1 ? source.length : end + 2])
       index = end === -1 ? source.length : end + 2
       continue
     }
@@ -287,7 +294,7 @@ function lexStringLiterals(source) {
     else { last = character; word = '' }
     index++
   }
-  return { pieces, complete }
+  return { pieces, complete, comments }
 }
 
 function classifyToken(token, isDirectory) {
@@ -497,10 +504,18 @@ function moduleReferences(root, source, file) {
     if (localSourcePath(root, normalized)) refs.add(normalized)
   }
   if (JS_LIKE_EXTENSION.test(file)) {
-    const { pieces } = lexStringLiterals(source)
+    const { pieces, comments } = lexStringLiterals(source)
+    // Comments are JS whitespace; preserve offsets and quoted/regex contents.
+    let code = ''
+    let previous = 0
+    for (const [start, end] of comments) {
+      code += source.slice(previous, start) + source.slice(start, end).replace(/[^\r\n]/g, ' ')
+      previous = end
+    }
+    code += source.slice(previous)
     for (const piece of pieces) {
       if (piece.template || !piece.text.startsWith('.')) continue
-      const before = source.slice(0, piece.start)
+      const before = code.slice(0, piece.start)
       if (!/(?:\bfrom\s*|\bimport\s*|\b(?:import|require)\s*\(\s*)$/.test(before)) continue
       const target = path.posix.normalize(path.posix.join(directory, piece.text))
       const extension = path.posix.extname(target)
@@ -525,7 +540,7 @@ function moduleReferences(root, source, file) {
     const statements = source.replace(/#[^\n]*/g, '').replace(/\\\r?\n/g, ' ')
       .replace(/(\bfrom[ \t]+[.\w]+[ \t]+import[ \t]*\()([\s\S]*?)(\))/g,
         (_, start, names, end) => start + names.replace(/\r?\n/g, ' ') + end)
-    for (const match of statements.matchAll(/^[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
+    for (const match of statements.matchAll(/(?:^|;)[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
       if (match[1]) {
         for (const item of match[1].split(',')) {
           const name = item.trim().split(/\s+/)[0]
