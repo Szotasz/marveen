@@ -1552,6 +1552,45 @@ export function initDatabase(dbPathOverride?: string): void {
   `)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_team_notes_active ON team_notes(deleted_at, due_date)`)
 
+  // --- Promises (promise log v1) ---
+  // A promise an agent recorded EXPLICITLY through POST /api/promises (never one
+  // inferred from a message). The reader and writer of these rows is
+  // src/promises.ts; the schema lives here because initDatabase() is the one
+  // place every table is created, with the same idempotent CREATE IF NOT EXISTS
+  // as its neighbours: a restart, or a second startup on the same file, finds
+  // the table and changes nothing (no ALTER, no backfill, no user_version bump).
+  //
+  //   agent       the promising agent (authenticated caller; the only one who may close the row)
+  //   to_whom     an opaque label (a person, a group, an agent): never a delivery address
+  //   what        the promised work
+  //   due_at      deadline, UTC Unix seconds
+  //   card_id     loose kanban reference; NULL when there is none. Deliberately
+  //               NOT a foreign key: the promise must survive its card being
+  //               archived or deleted, and may name a card that does not exist yet
+  //   status      open -> done | withdrawn, once; a closed row is never reopened
+  //   close_reason  required on closure
+  //   nudged_at / escalated_at  the two internal reminder markers (sweepPromises):
+  //               SQL NULL until that event has been queued, then the sweep's `now`
+  //
+  // idx_promises_status_due serves the once-a-minute sweep (status = 'open' AND due_at <= now).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS promises (
+      id TEXT PRIMARY KEY,
+      agent TEXT NOT NULL,
+      to_whom TEXT NOT NULL,
+      what TEXT NOT NULL,
+      due_at INTEGER NOT NULL,
+      card_id TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done','withdrawn')),
+      close_reason TEXT,
+      nudged_at INTEGER,
+      escalated_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `)
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_promises_status_due ON promises(status, due_at)`)
+
   // --- Idea Comments ---
   db.exec(`
     CREATE TABLE IF NOT EXISTS idea_comments (

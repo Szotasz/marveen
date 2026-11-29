@@ -646,6 +646,32 @@ There is nothing to configure: both are always on. Details: [memory-system.md](m
 
 ---
 
+## Promise log v1: `/api/promises`
+
+An agent records a promise **explicitly**: to whom, what, by when, and optionally the kanban card it belongs to. There is nothing to configure. Nothing is ever inferred from a message or from any other text -- a promise exists only because an agent filed it through this API.
+
+| Route | Body | Answer |
+|-------|------|--------|
+| `POST /api/promises` | `{ "to_whom": "Dani", "what": "Send the weekly report", "due_at": 1893456000, "card_id": "a1b2c3d4" }` | `201 { "promise": { ... } }` |
+| `GET /api/promises?agent=<id>&status=<status>` | -- | `200 [ { ... }, ... ]` (a bare array) |
+| `PUT /api/promises/<id>` | `{ "status": "done", "close_reason": "Sent on Friday" }` | `200 { "promise": { ... } }` |
+
+A promise row: `id`, `agent` (who promised), `to_whom`, `what`, `due_at`, `card_id`, `status`, `close_reason`, `nudged_at`, `escalated_at`, `created_at`, `updated_at`. A field that is not set is `null`.
+
+| What | Behaviour |
+|------|-----------|
+| Fields | `to_whom` is a label (a person, a group or an agent) and never a delivery address: at most 256 bytes. `what`: at most 8192 bytes. `close_reason`: at most 2000 bytes, required to close. All three are trimmed; interior newlines are kept. `due_at` is **UTC epoch seconds**, a whole number (`0` and past deadlines are accepted; millisecond timestamps are rejected, no unit is guessed). `card_id` is a loose reference: stored exactly as sent, and the card need not exist. |
+| Listing | `GET` returns the **open** promises by default. `status` is `open`, `done` or `withdrawn`; `agent` narrows to one agent; the two combine. Order: `due_at`, then `created_at`, then `id`. There is no single-promise GET, no edit, no reopen and no DELETE. |
+| Who writes | Only a token. A sub-agent uses its own per-agent credential (`AGENT_TOKENS`), and the promise belongs to that agent whatever the request says: an `X-Agent-Id` header, and the body's `agent`, `agent_id` and `from`, are ignored. The shared dashboard token files and closes promises as the configured main agent (`MAIN_AGENT_ID`) and is refused when its `X-Agent-Id` names any other agent, so **a nonmain agent needs its own per-agent credential to write**. An owner's browser session is read-only, like every other principal. |
+| Who reads | A per-agent credential sees only its own promises. The shared token and an owner browser session see every agent's. |
+| Closing | Only the promising agent closes its promise, and only with a reason. Repeating exactly the same close answers `200` with the row as it is (nothing is rewritten); any other re-close is `409 Promise already closed`. Another agent's promise is `403`, an unknown id `404`. |
+| Reminders | A sweep runs **once a minute** in the dashboard. At the deadline it queues one internal reminder to the promising agent; still open **one hour** later, one internal escalation to the main agent. Both are agent-to-agent queue messages only -- never a human channel -- and each is queued once per promise. |
+| Storage | The `promises` table in `store/claudeclaw.db`, created at startup with `CREATE TABLE IF NOT EXISTS`; no other table is touched. Rows, close reasons and the two reminder markers survive a restart, so a deadline that passed while the dashboard was down is caught by the first sweep after start and nothing is sent twice. |
+
+The sweep is one of the dashboard's background services: with `WEB_ONLY=true`, or on a second instance, it does not run. Promises can still be filed, listed and closed there, but no reminder is queued.
+
+---
+
 ## ~/.claude/scheduled-tasks/ -- Scheduled Tasks
 
 Each task lives in its own folder with two files. Detailed description: [scheduled-tasks.md](scheduled-tasks.md).
