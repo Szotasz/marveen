@@ -680,7 +680,7 @@ The same entry point as every other verb, with the same environment and nothing 
 
 ```bash
 bash scripts/marveen-api.sh promise-add scout ops-lead 1893456000 api-promise.txt --card a1b2c3d4
-bash scripts/marveen-api.sh promise-close 0a1b2c3d4 scout done api-reason.txt
+bash scripts/marveen-api.sh promise-close 0a1b2c3d scout done api-reason.txt
 bash scripts/marveen-api.sh promise-list scout --status open
 ```
 
