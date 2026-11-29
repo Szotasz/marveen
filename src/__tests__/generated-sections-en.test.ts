@@ -496,7 +496,7 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
-  'api-helper': 'ac8937bbb8353860',
+  'api-helper': '31a8af14abf63d9c',
   'autonomy': '909f1d98acff1d70',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '9dff6e8bd9b8d64c',
@@ -511,7 +511,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'message-close': 'e29b78836bf9a895',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
-  'strict-api': 'aa744626e198c285',
+  'strict-api': 'e67a8943fcb30865',
   'system-directive-auth': '9f9b67655bf84872',
 }
 

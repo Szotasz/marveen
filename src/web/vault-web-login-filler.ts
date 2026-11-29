@@ -27,6 +27,9 @@ export interface FillRequest {
 
 export interface FillResult {
   outcome: LoginOutcome
+  /** Whether the password was submitted (set right before the Enter on the password field). A non-success after a
+   *  submit locks the entry (VAULTUNKNOWNLOCK1129): a second try could lock the account on the site. */
+  submitted: boolean
 }
 
 /**
@@ -143,16 +146,18 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
   const left = (): number => Math.max(1000, deadline - Date.now())
   const passSelector = req.passSelector || PASSWORD_SELECTOR
   const userSelector = req.userSelector || USERNAME_SELECTOR
+  let submitted = false
+  const result = (outcome: LoginOutcome): FillResult => ({ outcome, submitted })
 
   // Any DEBUG at all: Playwright's own debug log would write the typed text to the dashboard's stderr.
-  if (playwrightDebugOn(process.env.DEBUG)) return { outcome: 'browser-unavailable' }
+  if (playwrightDebugOn(process.env.DEBUG)) return result('browser-unavailable')
 
   let browser: Browser
   try {
     const doConnect = connect ?? (async (endpoint: string, timeout: number) => (await import('playwright-core')).chromium.connectOverCDP(endpoint, { timeout }))
     browser = await doConnect(req.cdpEndpoint, Math.min(left(), 15_000))
   } catch {
-    return { outcome: 'browser-unavailable' }
+    return result('browser-unavailable')
   }
 
   let page: Page | null = null
@@ -163,43 +168,45 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     await page.goto(req.loginUrl, { waitUntil: 'domcontentloaded', timeout: left() })
     await settle(page, Math.min(left(), 3000))
     // ORIGIN GATE: the top page, after every redirect, must be the entry's exact origin.
-    if (originOf(page.url()) !== req.origin) return { outcome: 'origin-mismatch' }
+    if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
 
     let pw = await findPasswordField(page, req.origin, passSelector)
-    if (pw === 'foreign') return { outcome: 'origin-mismatch' }
+    if (pw === 'foreign') return result('origin-mismatch')
     if (pw === null) {
       // A two-step login: the username first, then the password on the next view.
       const user = await firstVisible(page.mainFrame(), userSelector)
-      if (!user) return { outcome: 'no-form' }
+      if (!user) return result('no-form')
       await user.fill(req.username, { timeout: left() })
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
-      if (originOf(page.url()) !== req.origin) return { outcome: 'origin-mismatch' }
-      if (await secondFactorShown(page)) { keepOpen = true; return { outcome: '2fa' } }
+      if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
+      if (await secondFactorShown(page)) { keepOpen = true; return result('2fa') }
       pw = await findPasswordField(page, req.origin, passSelector)
-      if (pw === 'foreign') return { outcome: 'origin-mismatch' }
-      if (pw === null) return { outcome: 'no-form' }
+      if (pw === 'foreign') return result('origin-mismatch')
+      if (pw === null) return result('no-form')
     } else {
       const user = await firstVisible(pw.frame, userSelector)
       if (user) await user.fill(req.username, { timeout: left() })
     }
     // The last check before the password goes in: the field's frame is still on the entry's origin.
-    if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) return { outcome: 'origin-mismatch' }
+    if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) return result('origin-mismatch')
     await pw.field.fill(req.password, { timeout: left() })
     // The field is emptied right after the submit, before any settling (Samu #3071 M1): a submit that does not
     // navigate (a wrong password on a script-driven page, client validation, an XHR login) would otherwise leave the
     // value in the page for the whole settle. A native submit and a script handler have sent the value by the time the
     // submit's request leaves (isSubmitRequest); without one, SUBMIT_GRACE_MS bounds the wait.
     const firstRequest = page.waitForEvent('request', { predicate: (r) => isSubmitRequest(r.resourceType(), r.method()), timeout: SUBMIT_GRACE_MS }).catch(() => null)
+    submitted = true
     await pw.field.press('Enter', { timeout: left() })
     await firstRequest
     if (!page.isClosed()) await clearPasswordFields(page)
     await settle(page, Math.min(left(), 8000))
     const outcome = await classifyAfterSubmit(page, req.origin, passSelector)
     if (outcome === '2fa') keepOpen = true
-    return { outcome }
+    return result(outcome)
   } catch {
-    return { outcome: 'unknown' }
+    // An error after the submit is still a submit (submitted stays true): the caller locks on it.
+    return result('unknown')
   } finally {
     if (page && !page.isClosed()) {
       await clearPasswordFields(page)

@@ -1403,7 +1403,7 @@ window._i18n.en = {
   'vault.weblogin.card.agents': 'Allowed: {agents}',
   'vault.weblogin.card.no_agents': 'nobody',
   'vault.weblogin.card.locked': 'Locked',
-  'vault.weblogin.card.locked_title': 'Locked after a wrong password. Once unlocked, the agent may try again.',
+  'vault.weblogin.card.locked_title': 'Locked after a wrong password, or an uncertain result after the submit. Once unlocked, the agent may try again.',
   'vault.weblogin.card.unlock': 'Unlock',
   'vault.weblogin.card.last': 'Last attempt: {result}, {agent}, {time}',
   'vault.weblogin.card.never': 'Not used yet',

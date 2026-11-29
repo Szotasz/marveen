@@ -1880,7 +1880,7 @@ window._i18n.hu = {
   'vault.weblogin.card.agents': 'Használhatja: {agents}',
   'vault.weblogin.card.no_agents': 'senki',
   'vault.weblogin.card.locked': 'Zárolva',
-  'vault.weblogin.card.locked_title': 'Hibás jelszó után zárolva. Feloldás után az ügynök újra próbálhatja.',
+  'vault.weblogin.card.locked_title': 'Zárolva hibás jelszó, vagy a beküldés utáni bizonytalan eredmény miatt. Feloldás után az ügynök újra próbálhatja.',
   'vault.weblogin.card.unlock': 'Feloldás',
   'vault.weblogin.card.last': 'Utolsó próba: {result}, {agent}, {time}',
   'vault.weblogin.card.never': 'Még nem használták',
