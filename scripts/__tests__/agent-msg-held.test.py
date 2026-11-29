@@ -27,7 +27,7 @@ class HeldResponseTest(unittest.TestCase):
     def send(self, body, code=200):
         self.count.write_text('')
         env = dict(os.environ, PATH=str(self.root) + ':' + os.environ['PATH'],
-                   FIXTURE=json.dumps(body), HTTP_CODE=str(code), COUNT_FILE=str(self.count),
+                   FIXTURE=json.dumps(body).replace(': Infinity', ': 1e309'), HTTP_CODE=str(code), COUNT_FILE=str(self.count),
                    MARVEEN_TOKEN_FILE=str(self.root / 'token'), MARVEEN_API_BASE='https://api.invalid',
                    MARVEEN_HOMOGLYPH_BIN=str(self.root / 'missing'), MARVEEN_QUEUE_WARN_AT='3')
         result = subprocess.run(['bash', self.helper, '--priority', 'high', 'sender', 'peer', 'probe'],
@@ -38,7 +38,8 @@ class HeldResponseTest(unittest.TestCase):
     def test_held_is_terminal_and_overrides_delivery_metadata(self):
         for code in (200, 201):
             for reason in (None, '', 'held: pair budget', '  held:\n pair\t budget  '):
-                for extra in ({}, {'queued': True, 'warning': 'target stopped', 'downgraded': True,
+                for extra in ({}, {'queue': {'estimatedDelaySec': float('inf')}},
+                              {'queued': True, 'warning': 'target stopped', 'downgraded': True,
                                    'queue': {'queueDepth': 9, 'estimatedDelaySec': 90}}):
                     with self.subTest(code=code, reason=reason, extra=extra):
                         body = dict(id=42, held=True, **extra)

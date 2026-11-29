@@ -193,12 +193,12 @@ try:
   if not isinstance(d,dict): d={}
 except Exception:
   d={}
-q=d.get("queue") if isinstance(d.get("queue"),dict) else {}
+held=d.get("held") is True
+q={} if held else (d.get("queue") if isinstance(d.get("queue"),dict) else {})
 depth=q.get("queueDepth")
 delay=q.get("estimatedDelaySec")
 depth="-" if not isinstance(depth,int) or isinstance(depth,bool) else str(depth)
 mins="-" if not isinstance(delay,(int,float)) or isinstance(delay,bool) else str(max(1,math.ceil(delay/60)))
-held=d.get("held") is True
 w=" ".join(str((d.get("reason","") or "") if held else d.get("warning","")).split())
 qd="Q" if d.get("queued") is True else "-"
 print((d.get("id","") or "-"), depth, mins, qd, "H" if held else "-", w)' 2>/dev/null)
