@@ -138,6 +138,8 @@ beforeEach(() => {
   pairBudgetSettings.limit = process.env.AGENT_PAIR_BUDGET
   pairBudgetSettings.hours = process.env.AGENT_PAIR_BUDGET_WINDOW_HOURS
   process.env.AGENT_PAIR_BUDGET = '0'
+  // A fixed window, so the held-result assertions (window_hours=6) do not depend on the runner's own setting.
+  process.env.AGENT_PAIR_BUDGET_WINDOW_HOURS = '6'
 })
 afterEach(() => {
   delete process.env.MESSAGE_HIGH_PRIORITY_PER_HOUR
