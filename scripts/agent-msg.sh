@@ -6,7 +6,7 @@
 # gets the message and two agents can wait on each other forever. The /api/messages router itself is
 # fine (HTTP 200 + a message id); the bug is that the SENDER never checks the result. This helper checks
 # the HTTP status AND the returned message id, and RETRIES on failure. A message counts as sent only
-# when an id came back.
+# when an id came back and the server did not mark it held.
 #
 # Usage:  bash scripts/agent-msg.sh [--unblocks] [--priority high|normal] <from> <to> "<content>"
 #   content: plain text (quotes / newlines OK) -- the body is built with json.dumps (no quoting pitfalls).
@@ -14,6 +14,7 @@
 #     echo "<long text>" | bash scripts/agent-msg.sh <from> <to> -
 # Output: success -> "OK id=<n> queue=<depth> (~<n> min)"; failure -> "FAIL <reason>"
 #         + a line in store/agent-msg-failures.log, exit 1.
+#         held by pair budget -> "HELD id=<n> ...", exit 5, no retry.
 #   The queue fields come from the POST response: a message is accepted instantly
 #   but only DELIVERED into an idle gap in the recipient's pane, which on a busy
 #   agent was measured at 80+ minutes. "queue=" is the recipient's pending count
@@ -185,7 +186,7 @@ while [ "$attempt" -lt "$max" ]; do
   # `read` cannot shift the warning text into it. The delay is rounded UP to at
   # least one minute: a 20-second median printed as "~0 min" would read as
   # "instant", the same lie a NULL flattened to 0 would tell.
-  read -r ID DEPTH MINS QUEUED WARN <<EOF
+  read -r ID DEPTH MINS QUEUED HELD WARN <<EOF
 $(printf '%s' "$JSON" | python3 -c 'import sys,json,math
 try:
   d=json.load(sys.stdin)
@@ -197,14 +198,21 @@ depth=q.get("queueDepth")
 delay=q.get("estimatedDelaySec")
 depth="-" if not isinstance(depth,int) or isinstance(depth,bool) else str(depth)
 mins="-" if not isinstance(delay,(int,float)) or isinstance(delay,bool) else str(max(1,math.ceil(delay/60)))
-w=" ".join(str(d.get("warning","")).split())
+held=d.get("held") is True
+w=" ".join(str((d.get("reason","") or "") if held else d.get("warning","")).split())
 qd="Q" if d.get("queued") is True else "-"
-print((d.get("id","") or "-"), depth, mins, qd, w)' 2>/dev/null)
+print((d.get("id","") or "-"), depth, mins, qd, "H" if held else "-", w)' 2>/dev/null)
 EOF
   [ "$ID" = "-" ] && ID=""
   [ "${DEPTH:-}" = "-" ] && DEPTH=""
   [ "${MINS:-}" = "-" ] && MINS=""
   if { [ "$CODE" = "200" ] || [ "$CODE" = "201" ]; } && [ -n "$ID" ]; then
+    # A held row is persisted as failed and will never be delivered. This is a
+    # terminal answer, not a transport error: retrying creates another held row.
+    if [ "${HELD:-}" = "H" ]; then
+      echo "HELD id=$ID${WARN:+ reason=$WARN} (not queued for delivery; do not automatically retry)"
+      exit 5
+    fi
     # "OK id=<n>" stays the prefix: callers and docs grep for it.
     LINE="OK id=$ID"
     [ -n "${DEPTH:-}" ] && LINE="$LINE queue=$DEPTH"
