@@ -24488,6 +24488,14 @@ function gromzoStatusLine(s, nowMs) {
   return { key: 'gromzo.status.not_linked' }
 }
 
+// GROMZOORGWARN1129: the agents whose Gromzo channel the organization's claude.ai managed settings leave off (the
+// status's orgBlock rows). Pure so the tests run the shipped code: null when there is nothing to warn about.
+function gromzoOrgWarn(s) {
+  if (!s || !Array.isArray(s.orgBlock)) return null
+  const agents = s.orgBlock.map((r) => r && typeof r.agent === 'string' ? r.agent : '').filter(Boolean)
+  return agents.length ? { key: 'gromzo.org_warn', params: { agents: agents.join(', ') } } : null
+}
+
 // GROMZOLINKCONFIRM1106 follow-up (Dani, #2555 review): the deadline in the UI's own language (24-hour clock in both),
 // and the re-read of a pending link, both pure so the tests run the shipped code: 15 s after a pending line, once,
 // and only while the card is still on the page.
@@ -24507,6 +24515,13 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
   const card = document.getElementById('gromzoCard')
   if (!card) return
   const statusEl = document.getElementById('gromzoStatus')
+  const orgWarnEl = document.getElementById('gromzoOrgWarn')
+  function showOrgWarn(s) {
+    if (!orgWarnEl) return
+    const warn = gromzoOrgWarn(s)
+    orgWarnEl.textContent = warn ? t(warn.key, warn.params) : ''
+    orgWarnEl.hidden = !warn
+  }
 
   // While a link waits for the owner's confirmation the line is read again, so the card turns to "linked" on its
   // own once the owner confirms (or to "expired" when the 15 minutes run out). Only while the card is on the page.
@@ -24518,6 +24533,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       const r = await fetch('/api/gromzo/status', { cache: 'no-store' })
       const s = r.ok ? await r.json() : { available: false, code: 'http_' + r.status }
       const line = gromzoStatusLine(s, Date.now())
+      showOrgWarn(s)
       if (line.until) {
         statusEl.textContent = t(line.key, { until: gromzoUntilText(line.until, window._lang) })
         statusRefresh = gromzoScheduleStatusRefresh(() => statusEl.isConnected, () => { statusRefresh = null; loadStatus() }, setTimeout)
@@ -24526,6 +24542,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       }
     } catch (e) {
       statusEl.textContent = t('gromzo.status.unknown', { code: 'network' })
+      showOrgWarn(null)
     }
   }
   window.loadGromzoCard = loadStatus

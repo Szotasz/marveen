@@ -3017,6 +3017,7 @@ window._i18n.en = {
   'gromzo.status.link_failed': 'The last link did not go through ({kind}). Get a new code and start the link again.',
   'gromzo.status.not_running': 'The Gromzo chat service (mxd) is not running on this machine, or is not installed.',
   'gromzo.status.unknown': 'The status cannot be read right now ({code}).',
+  'gromzo.org_warn': 'Your organization\'s Claude Code managed settings on claude.ai leave the Gromzo channel off for these agents: {agents}. What you write to them in Gromzo does not reach them, while their replies still go out. Fix: in claude.ai Admin settings > Claude Code > Managed settings, set channelsEnabled to true and add gromzo-channel@gromzo-local to the allowedChannelPlugins list, together with every other channel you use (for example telegram@claude-plugins-official), then restart the agent. To check: the Skipped sources line of the /status command.',
   'gromzo.owner_login.info': 'To switch agents, sign in with your dashboard password: only the password identifies the owner, not the Bridge or the access key. The sign-in stays in this window until you sign out or it expires.',
   'gromzo.btn.login': 'Sign in with password',
   'gromzo.btn.logout': 'Owner sign-out',
