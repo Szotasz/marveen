@@ -23,9 +23,11 @@ import type { RouteContext } from './types.js'
 //     agent that may close its promise. It overrides ctx.auth.agent and any
 //     X-Agent-Id header; the body's agent / agent_id / from are ignored.
 //   - the shared dashboard credential acts as MAIN_AGENT_ID. On this lane a
-//     non-empty X-Agent-Id that names anything else is refused (403): there is no
-//     shared-token impersonation, so on an install without AGENT_TOKENS a nonmain
-//     agent cannot file promises under its own name at all.
+//     non-empty X-Agent-Id that names anything else is refused (403). That
+//     refusal only stops an honest caller: X-Agent-Id is self-declared, so a
+//     nonmain agent holding the shared token can still act as the main agent by
+//     naming it or by sending no header. On an install without AGENT_TOKENS a
+//     nonmain agent cannot file promises under its own name at all.
 //   - a browser session (the owner's dashboard) is read-only, and so is every
 //     other principal kind.
 // The gate (auth-gate.ts) confines a per-agent token to these three (method,
@@ -194,7 +196,8 @@ async function handleWrite(ctx: RouteContext, auth: Principal, rawId: string | n
   // Who the caller is. A per-agent credential is final: no header renames or
   // blocks it. The shared credential is the main agent -- unless the advisory
   // header claims a nonmain agent: that is a sub-agent on the shared token, which
-  // is refused rather than filed under the main agent's name.
+  // is refused rather than filed under the main agent's name. The refusal only
+  // stops an honest caller: X-Agent-Id is self-declared.
   let caller: string
   if (auth.tokenAgent) {
     caller = auth.tokenAgent

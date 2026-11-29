@@ -62,8 +62,8 @@ PROMISE_DUE_RE = re.compile(r'^[0-9]{1,12}$')
 PROMISE_MAX_DUE_AT = 253402300799
 # Text limits after the trim, in UTF-8 bytes: the server's MAX_TO_WHOM_BYTES, MAX_WHAT_BYTES, MAX_CLOSE_REASON_BYTES.
 PROMISE_TO_WHOM_BYTES = 256
-# <to-whom> is a command-line argument, so the helper takes a narrower set than the server: letters and digits (any
-# script), spaces and . - _ @, on one line. No quote, $, backtick or newline can ride in from a copied name.
+# <to-whom> is a command-line argument, so the helper takes a narrower set than the server: word characters (\w:
+# letters, digits, _ and other number signs of any script; no combining marks), spaces and . - @, on one line. No quote, $, backtick or newline can ride in from a copied name.
 PROMISE_TO_WHOM_RE = re.compile(r'[\w .@-]+')
 PROMISE_WHAT_BYTES = 8192
 PROMISE_CLOSE_REASON_BYTES = 2000

@@ -196,7 +196,7 @@ export type PromiseEventSender = (from: 'system', to: string, content: string) =
 type PromiseEvent = 'due' | 'overdue_1h'
 
 // Both texts say who may read them and that they stop there. Neither names a
-// person, a channel or an address: `to_whom` is a label inside the JSON, never a
+// person, a channel or an address: `to_whom` is not in either row, it is never a
 // destination, and the recipient is always an agent.
 const NUDGE_PREFIX =
   'Internal promise reminder. This is for an agent only; do not forward automatically to a human. ' +
@@ -210,8 +210,9 @@ const ESCALATION_PREFIX =
  *
  * Both rows are from 'system', a sender no agent can write through POST /api/messages, and a
  * system row is what a directive check accepts as server-written. So neither row carries a word
- * the caller chose: only what the server itself decided -- the event, the id, the authenticated
- * promiser and the deadline -- and never to_whom, what or card_id. Otherwise a caller holding the
+ * the caller chose: only the event, the id and the authenticated promiser, which the server
+ * decides, and the server-validated deadline (an integer the caller chose) -- and never to_whom,
+ * what or card_id. Otherwise a caller holding the
  * shared token (which files as the main agent) could put its own words into a server-origin row
  * to the main agent within a minute (a past due_at is accepted). The promiser reads the text in
  * the promise list.
