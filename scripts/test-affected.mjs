@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Marveen `test:affected` - opt-in test selection for the INNER development loop.
+ * `test:affected` - opt-in test selection for the INNER development loop.
  *
  *   npm run test:affected -- [--base <REF>] [--list]
  *   npm run test:affected -- --related <PATH>... [--list]
