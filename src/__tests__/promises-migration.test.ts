@@ -149,7 +149,7 @@ const FIXTURES: Fixture[] = [
   // open, its due reminder already queued: still waiting for the escalation
   { id: 'aaaaaaaa', agent: 'agent-a', to_whom: 'Anni', what: 'open promise', due_at: 1700000100, card_id: 'card0001', status: 'open', close_reason: null, nudged_at: 1700000100, escalated_at: null, created_at: 1700000003, updated_at: 1700000100 },
   // done after both reminders
-  { id: 'bbbbbbbb', agent: 'agent-b', to_whom: 'Bence', what: 'done promise', due_at: 1700000200, card_id: null, status: 'done', close_reason: '  shipped in 2.1  ', nudged_at: 1700000200, escalated_at: 1700000800, created_at: 1700000004, updated_at: 1700000900 },
+  { id: 'bbbbbbbb', agent: 'agent-b', to_whom: 'Alex', what: 'done promise', due_at: 1700000200, card_id: null, status: 'done', close_reason: '  shipped in 2.1  ', nudged_at: 1700000200, escalated_at: 1700000800, created_at: 1700000004, updated_at: 1700000900 },
   // withdrawn before any reminder was due, so both markers are still NULL
   { id: 'cccccccc', agent: 'agent-c', to_whom: 'Cecilia', what: 'withdrawn promise', due_at: 1700000300, card_id: 'card0003', status: 'withdrawn', close_reason: 'asked to drop it\n(no longer needed)', nudged_at: null, escalated_at: null, created_at: 1700000005, updated_at: 1700000006 },
 ]

@@ -652,7 +652,7 @@ An agent records a promise **explicitly**: to whom, what, by when, and optionall
 
 | Route | Body | Answer |
 |-------|------|--------|
-| `POST /api/promises` | `{ "to_whom": "Dani", "what": "Send the weekly report", "due_at": 1893456000, "card_id": "a1b2c3d4" }` | `201 { "promise": { ... } }` |
+| `POST /api/promises` | `{ "to_whom": "Alex", "what": "Send the weekly report", "due_at": 1893456000, "card_id": "a1b2c3d4" }` | `201 { "promise": { ... } }` |
 | `GET /api/promises?agent=<id>&status=<status>` | -- | `200 [ { ... }, ... ]` (a bare array) |
 | `PUT /api/promises/<id>` | `{ "status": "done", "close_reason": "Sent on Friday" }` | `200 { "promise": { ... } }` |
 

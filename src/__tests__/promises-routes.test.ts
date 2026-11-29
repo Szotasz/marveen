@@ -438,7 +438,7 @@ describe('POST /api/promises', () => {
 
   it('post_retries_only_a_primary_key_id_collision', async () => {
     const uuid = (head: string) => `${head}-0000-4000-8000-000000000000`
-    const holder = getDb().prepare(`INSERT INTO promises (id, agent, to_whom, what, due_at, created_at, updated_at) VALUES (?, 'agent-b', 'Bence', 'already holds this id', 1, 1, 1)`)
+    const holder = getDb().prepare(`INSERT INTO promises (id, agent, to_whom, what, due_at, created_at, updated_at) VALUES (?, 'agent-b', 'Alex', 'already holds this id', 1, 1, 1)`)
     holder.run('deadbeef')
 
     // The first id drawn is taken: one more draw, and the promise is agent-a's under the second id.
