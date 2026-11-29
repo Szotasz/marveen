@@ -22,6 +22,9 @@ path dependencies, or `changed-test`. Reasons are combined and files deduplicate
 The local installed Vitest runs selected files once with one worker, retaining the
 repository configuration, setup gates, retries and failures. No packages are
 downloaded. Unrecognized options are rejected rather than altering the selection.
+Vitest's native path filters match substrings case-insensitively, so a colliding
+test filename can also run. The printed selection counts file filters; the final
+Vitest report is the executed-test denominator.
 
 Vitest 4 base selection uses `vitest list --changed=<commit> --filesOnly --json`.
 For explicit related paths the command uses the public `vitest/node` API to list
