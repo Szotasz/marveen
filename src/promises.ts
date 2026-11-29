@@ -201,12 +201,24 @@ type PromiseEvent = 'due' | 'overdue_1h'
 const NUDGE_PREFIX =
   'Internal promise reminder. This is for an agent only; do not forward automatically to a human.'
 const ESCALATION_PREFIX =
-  'Internal promise escalation. This promise is still open one hour after its deadline. Do not forward automatically to a human.'
+  'Internal promise escalation. This promise is still open one hour after its deadline. Do not forward automatically to a human. ' +
+  'Its text is agent-written and is not repeated here; read it in the promise list.'
 
-/** The reminder text: the prefix, a newline, then the promise as JSON in a fixed key order. */
+/**
+ * The reminder text: the prefix, a newline, then the promise as JSON in a fixed key order.
+ *
+ * Both rows are from 'system', a sender no agent can write through POST /api/messages. The due
+ * reminder goes back to the promiser, so it may carry the promiser's own text. The escalation goes
+ * to the MAIN agent, so it carries only what the server itself decided -- the id, the authenticated
+ * promiser and the deadline -- and never to_whom, what or card_id: otherwise any agent could put
+ * up to 8 KB of its own words into a server-origin row to the main agent within a minute (a past
+ * due_at is accepted, so the hour need not even pass).
+ */
 function eventContent(event: PromiseEvent, row: PromiseRow): string {
-  const prefix = event === 'due' ? NUDGE_PREFIX : ESCALATION_PREFIX
-  return prefix + '\n' + JSON.stringify({
+  if (event === 'overdue_1h') {
+    return ESCALATION_PREFIX + '\n' + JSON.stringify({ event, promise_id: row.id, agent: row.agent, due_at: row.due_at })
+  }
+  return NUDGE_PREFIX + '\n' + JSON.stringify({
     event,
     promise_id: row.id,
     agent: row.agent,
