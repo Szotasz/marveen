@@ -1526,6 +1526,17 @@ window._i18n.en = {
   'notes.toast.added':           'Note added',
   'notes.toast.deleted':         'Note deleted',
   'notes.toast.error':           'Error: {msg}',
+  // --- Promise log: the open-promises list on the Notes page (read only) ---
+  'promises.title':             'Open promises',
+  'promises.col.agent':         'Promiser',
+  'promises.col.to_whom':       'To whom',
+  'promises.col.what':          'Promise',
+  'promises.col.due':           'Due',
+  'promises.col.card':          'Card',
+  'promises.empty':             'No open promises.',
+  'promises.loading':           'Loading promises...',
+  'promises.load_error':        'Could not load promises.',
+  'promises.overdue':           'Overdue',
 
   // --- Ideas ---
   'ideas.page_title':            'Ideas',

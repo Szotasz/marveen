@@ -609,7 +609,9 @@ function switchPage(pageId) {
   if (pageId === 'tokenUsage') loadTokenUsage()
   if (pageId === 'costs') loadCosts()
   if (pageId === 'ideas') loadIdeasPage()
-  if (pageId === 'notes') loadNotesPage()
+  // The Notes page lists the open promises under the notes: its own loader, started next to
+  // loadNotesPage on every visit, so a failed notes request never keeps it from loading.
+  if (pageId === 'notes') { loadNotesPage(); loadOpenPromises() }
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
   if (pageId === 'federation') loadFederationPage()
@@ -22738,6 +22740,70 @@ let ideaScope = (() => {
 })()
 const STATUS_COLORS = { new: 'var(--accent)', reviewed: '#f59e0b', kanban: '#22c55e', rejected: '#ef4444' }
 const STATUS_LABELS = { new: () => t('ideas.status.new'), reviewed: () => t('ideas.status.reviewed'), kanban: () => t('ideas.status.kanban'), rejected: () => t('ideas.status.rejected') }
+
+// === Promise list ===
+// The open promises of every agent (GET /api/promises?status=open), listed on the Notes page
+// under the notes. Read only: an agent files and closes its promises through the API, never
+// from the browser, so there is no control here that writes.
+//
+// The list is fetched again on every visit to the page -- a language switch re-enters the page
+// the same way, which is also what redraws it in the new language -- and nothing polls or caches.
+// Each load takes a sequence number and only the newest load may paint, so a slower, older
+// answer (or its error) never overwrites what a later visit has already drawn.
+
+let promisesLoadSequence = 0
+
+function formatPromiseDue(unix) {
+  // Unix seconds, in the browser's own timezone; the locale follows the UI language.
+  const locale = window._lang === 'en' ? 'en-GB' : 'hu-HU'
+  return new Date(unix * 1000).toLocaleString(locale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function renderOpenPromises(rows, now) {
+  // Open rows only, soonest deadline first, in the server's own order (due_at, then created_at,
+  // then id). filter() copies before sort(), so the array that was passed in is left as it was.
+  const open = rows
+    .filter((p) => p && p.status === 'open')
+    .sort((a, b) => a.due_at - b.due_at || a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  if (!open.length) return `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.empty'))}</td></tr>`
+  return open.map((p) => {
+    // Due this very second already counts as overdue, the same boundary the server's sweep uses.
+    const overdue = p.due_at <= now
+    const due = escapeHtml(formatPromiseDue(p.due_at)) + (overdue ? ` <span class="notes-due-tag">${escapeHtml(t('promises.overdue'))}</span>` : '')
+    const card = p.card_id == null ? '-' : escapeHtml(p.card_id)
+    // Every stored value reaches the page as text; the card is plain text, never a link.
+    return `<tr${overdue ? ' class="notes-row-overdue"' : ''}>
+      <td data-label="${escapeHtml(t('promises.col.agent'))}" class="notes-assignee">${escapeHtml(p.agent)}</td>
+      <td data-label="${escapeHtml(t('promises.col.to_whom'))}">${escapeHtml(p.to_whom)}</td>
+      <td data-label="${escapeHtml(t('promises.col.what'))}" class="notes-content"><span class="notes-muted">#${escapeHtml(p.id)}</span> ${escapeHtml(p.what)}</td>
+      <td data-label="${escapeHtml(t('promises.col.due'))}">${due}</td>
+      <td data-label="${escapeHtml(t('promises.col.card'))}" class="notes-muted">${card}</td>
+    </tr>`
+  }).join('')
+}
+
+async function loadOpenPromises() {
+  const tbody = document.getElementById('openPromisesTbody')
+  if (!tbody) return
+  const seq = ++promisesLoadSequence
+  tbody.innerHTML = `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.loading'))}</td></tr>`
+  let html
+  try {
+    const r = await fetch('/api/promises?status=open')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const rows = await r.json()
+    if (!Array.isArray(rows)) throw new Error('not an array')
+    html = renderOpenPromises(rows, Math.floor(Date.now() / 1000))
+  } catch {
+    // A fixed message only: no stored data, and nothing the server said.
+    if (seq !== promisesLoadSequence) return
+    tbody.innerHTML = `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.load_error'))}</td></tr>`
+    return
+  }
+  if (seq !== promisesLoadSequence) return
+  tbody.innerHTML = html
+}
+// === End promise list ===
 
 // ============================================================
 // === Team notes ("Jegyzetek") ===

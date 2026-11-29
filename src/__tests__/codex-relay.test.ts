@@ -538,7 +538,7 @@ describe('mcp-shim.mjs integration', () => {
     })
   }, 30_000)
 
-  it('lists the 8 tools and bridges a call through the relay files', async () => {
+  it('lists the 11 tools and bridges a call through the relay files', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-test-'))
     const relayDir = join(work, 'relay')
     const requestsDir = join(relayDir, 'requests')
@@ -595,6 +595,9 @@ describe('mcp-shim.mjs integration', () => {
         'marveen_memory_retract',
         'marveen_memory_save',
         'marveen_memory_search',
+        'marveen_promise_add',
+        'marveen_promise_close',
+        'marveen_promise_list',
       ])
 
       // Unknown tool -> -32601.

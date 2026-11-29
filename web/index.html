@@ -523,6 +523,25 @@
         </table>
       </div>
 
+      <!-- Promise log: the open promises of every agent, read only (agents file and close them through the API) -->
+      <section id="openPromisesSection">
+        <h2 data-i18n="promises.title">Nyitott ígéretek</h2>
+        <div class="ssh-table-wrap notes-table-wrap">
+          <table class="ssh-table notes-table">
+            <thead>
+              <tr>
+                <th data-i18n="promises.col.agent">Ígérettevő</th>
+                <th data-i18n="promises.col.to_whom">Kinek</th>
+                <th data-i18n="promises.col.what">Ígéret</th>
+                <th data-i18n="promises.col.due">Határidő</th>
+                <th data-i18n="promises.col.card">Kártya</th>
+              </tr>
+            </thead>
+            <tbody id="openPromisesTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
       <details class="notes-deleted" id="notesDeleted">
         <summary data-i18n="notes.deleted.title">Az elmúlt 7 napban törölve</summary>
         <div class="ssh-table-wrap notes-table-wrap">

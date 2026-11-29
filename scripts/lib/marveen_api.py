@@ -50,6 +50,28 @@ DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 # a card's assignee: an agent name, or the owner's name as the board holds it ("Szabolcs"); letters (any script),
 # digits, space, '.', '-', '_'; a JSON value in the body, never a path or a shell word
 ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
+# Promise log v1 (src/web/routes/promises.ts). A promise id is eight lowercase hex characters; the agent argument
+# is NAME_RE and the loose card reference is CARD_ID_RE, both the server's own rules.
+PROMISE_ID_RE = re.compile(r'^[0-9a-f]{8}$')
+# the statuses of the server's list filter; a promise is closed as one of the two after 'open'
+PROMISE_STATUSES = ('open', 'done', 'withdrawn')
+PROMISE_CLOSE_STATUSES = PROMISE_STATUSES[1:]
+# <due> is decimal epoch SECONDS only: 1-12 digits, leading zeroes allowed, no sign, decimal point, exponent,
+# whitespace or date text. PROMISE_MAX_DUE_AT is the server's MAX_DUE_AT (9999-12-31T23:59:59Z).
+PROMISE_DUE_RE = re.compile(r'^[0-9]{1,12}$')
+PROMISE_MAX_DUE_AT = 253402300799
+# Text limits after the trim, in UTF-8 bytes: the server's MAX_TO_WHOM_BYTES, MAX_WHAT_BYTES, MAX_CLOSE_REASON_BYTES.
+PROMISE_TO_WHOM_BYTES = 256
+PROMISE_WHAT_BYTES = 8192
+PROMISE_CLOSE_REASON_BYTES = 2000
+# JavaScript's String.prototype.trim set exactly (the server trims with it): U+0009..U+000D, U+0020, U+00A0, U+1680,
+# U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF. Python's own str.strip() knows another set (it keeps
+# U+FEFF and strips U+0085), so a promise text is never measured with it.
+PROMISE_TRIM_CHARS = (
+    '\t\n\x0b\x0c\r \xa0\u1680'
+    '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    '\u2028\u2029\u202f\u205f\u3000\ufeff'
+)
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
@@ -99,6 +121,12 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   daily-log-read <agent> [--date YYYY-MM-DD]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
+  promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
+                (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only)
+  promise-close <id> <agent> done|withdrawn <reason-file>
+                (closes one of the agent's own promises with the reason from the file; prints the row as JSON)
+  promise-list <agent> [--status open|done|withdrawn]
+                (the agent's promises as the server's raw JSON answer; without --status the open ones)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line."""
 
 
@@ -290,6 +318,43 @@ def positional(args, n, verb):
     if len(args) != n:
         fail_usage(f'{verb}: expected {n} argument(s), got {len(args)}')
     return args
+
+
+def check_promise_text(value, max_bytes, field):
+    """A promise text as the server accepts it (routes/promises.ts textField): not empty once trimmed, no NUL, and
+    at most max_bytes of UTF-8 once trimmed. The ORIGINAL string is returned for the body: the server trims."""
+    try:
+        trimmed = value.strip(PROMISE_TRIM_CHARS)
+        size = len(trimmed.encode('utf-8'))
+    except UnicodeError as e:
+        fail_usage(f'invalid {field}: the text is not valid Unicode ({e.__class__.__name__})')
+    if '\x00' in value:
+        fail_usage(f'invalid {field}: the text contains a NUL character')
+    if not trimmed:
+        fail_usage(f'invalid {field}: the text is empty')
+    if size > max_bytes:
+        fail_usage(f'invalid {field}: the text is longer than {max_bytes} bytes once trimmed (the server refuses it)')
+    return value
+
+
+def read_promise_text(path, max_bytes, field):
+    """read_text for a promise verb. A file (or stdin) that is not valid UTF-8 is a usage error here too, like any
+    text the server would refuse: exit 2, nothing is sent. The other verbs' reader is unchanged."""
+    try:
+        return check_promise_text(read_text(path), max_bytes, field)
+    except UnicodeError as e:
+        fail_usage(f'invalid {field}: {path} is not valid UTF-8 text ({e.__class__.__name__})')
+
+
+def take_promise_opt(args, opt, verb):
+    """The one value of --card / --status for a promise verb. Given twice it is a usage error, and so is a missing
+    value: take_opt alone would take a following '--status' as the card id, which CARD_ID_RE happens to allow."""
+    if args.count(opt) > 1:
+        fail_usage(f'{verb}: {opt} is given twice')
+    value = take_opt(args, opt)
+    if value is not None and value.startswith('--'):
+        fail_usage(f'{opt} needs a value')
+    return value
 
 
 SCHEDULE_ROUTE = '/api/schedules'
@@ -645,6 +710,47 @@ def build_request(verb, args):
     if verb == 'vault-logins':
         positional(args, 0, verb)
         return 'GET', '/api/vault/web-logins', None, headers, {}
+    if verb == 'promise-add':
+        # Promise log v1: POST /api/promises. The promiser is the credential itself, so the body carries no identity
+        # (the server ignores a spoofed one); <agent> only goes in X-Agent-Id. The promised work comes from a file,
+        # <to-whom> is a short label, and <due> is decimal epoch seconds: an int in the JSON, never a date text.
+        card = take_promise_opt(args, '--card', verb)
+        agent, to_whom, due, what_file = positional(args, 4, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(due, PROMISE_DUE_RE, 'due (epoch seconds)')
+        if int(due) > PROMISE_MAX_DUE_AT:
+            fail_usage(f'invalid due (epoch seconds): {due!r} is past {PROMISE_MAX_DUE_AT}')
+        if card is not None:
+            check(card, CARD_ID_RE, 'card id')
+        to_whom = check_promise_text(to_whom, PROMISE_TO_WHOM_BYTES, 'to whom')
+        body = {'to_whom': to_whom, 'what': read_promise_text(what_file, PROMISE_WHAT_BYTES, 'what'), 'due_at': int(due)}
+        if card is not None:
+            body['card_id'] = card
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/promises', body, headers, {}
+    if verb == 'promise-close':
+        # Promise log v1: PUT /api/promises/<id>. Only the agent that made a promise closes it (the server answers
+        # 403 for another agent's, 404 for an unknown id); the reason is required and comes from a file.
+        promise_id, agent, status, reason_file = positional(args, 4, verb)
+        check(promise_id, PROMISE_ID_RE, 'promise id')
+        check(agent, NAME_RE, 'agent name')
+        if status not in PROMISE_CLOSE_STATUSES:
+            fail_usage(f'invalid status: {status!r} (one of {", ".join(PROMISE_CLOSE_STATUSES)})')
+        headers['X-Agent-Id'] = agent
+        body = {'status': status, 'close_reason': read_promise_text(reason_file, PROMISE_CLOSE_REASON_BYTES, 'close reason')}
+        return 'PUT', f'/api/promises/{promise_id}', body, headers, {}
+    if verb == 'promise-list':
+        # Promise log v1: GET /api/promises. The status always goes (open without --status), like the agent, so a
+        # per-agent credential lists its own promises; the raw JSON answer is printed as it came.
+        status = take_promise_opt(args, '--status', verb)
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        if status is None:
+            status = 'open'
+        elif status not in PROMISE_STATUSES:
+            fail_usage(f'invalid status: {status!r} (one of {", ".join(PROMISE_STATUSES)})')
+        headers['X-Agent-Id'] = agent
+        return 'GET', '/api/promises?' + urllib.parse.urlencode({'agent': agent, 'status': status}), None, headers, {}
     fail_usage(f'unknown verb: {verb!r}')
 
 
