@@ -213,9 +213,10 @@ function endOfExpression(source, start) {
 function readTemplate(source, start) {
   let text = ''
   let index = start + 1
+  let unresolved = false
   while (index < source.length) {
     const character = source[index]
-    if (character === '`') return { text, end: index + 1, closed: true }
+    if (character === '`') return { text, end: index + 1, closed: true, unresolved }
     if (character === '\\') {
       const cooked = cookEscape(source, index + 1)
       text += cooked.text
@@ -225,6 +226,9 @@ function readTemplate(source, start) {
     if (character === '$' && source[index + 1] === '{') {
       const end = endOfExpression(source, index + 2)
       if (end === -1) return { text, end: source.length, closed: false }
+      // Expressions are deliberately opaque to this lexer. A hidden scripts
+      // construction needs fallback even when another literal was resolved.
+      if (SCRIPTS_MENTION.test(source.slice(index + 2, end))) unresolved = true
       text += PLACEHOLDER
       index = end + 1
       continue
@@ -272,6 +276,7 @@ function lexStringLiterals(source) {
       const literal = readTemplate(source, index)
       if (literal.closed) pieces.push({ text: literal.text, start: index, end: literal.end, template: true })
       else complete = false
+      if (literal.unresolved) complete = false
       index = literal.end
       last = character
       word = ''
@@ -496,7 +501,9 @@ function referenceMatches(ref, target) {
   if (ref.kind === 'pattern') {
     return target.startsWith(ref.prefix) && target.endsWith(ref.suffix) && target.length > ref.prefix.length + ref.suffix.length
   }
-  if (ref.kind === 'directory') return target.startsWith(ref.path)
+  // An extensionless path may name a deleted executable, whose old type can no
+  // longer be inspected. Keep both that exact path and directory descendants.
+  if (ref.kind === 'directory') return target === ref.path.slice(0, -1) || target.startsWith(ref.path)
   return true // conservative: everything below scripts/
 }
 
@@ -591,6 +598,15 @@ const activeChildren = new Set()
 let signalHandlersInstalled = false
 let forwardedSignal = null
 
+function signalChild(child, signal) {
+  try {
+    if (process.platform === 'win32') child.kill(signal)
+    else process.kill(-child.pid, signal) // Only our own detached process group.
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error
+  }
+}
+
 // The supplied cwd owns selection, even inside a hook or a linked worktree.
 // Clear overrides for both our Git calls and Vitest's internal Git calls.
 function repositoryEnvironment(source = process.env) {
@@ -611,9 +627,9 @@ function installSignalHandlers() {
       if (running.length === 0) process.exit(exitCode)
       forwardedSignal = signal
       for (const child of running) {
-        child.kill(signal)
+        signalChild(child, signal)
         // A child that ignores the signal must not outlive this command.
-        const forceKill = setTimeout(() => child.kill('SIGKILL'), 10_000)
+        const forceKill = setTimeout(() => signalChild(child, 'SIGKILL'), 10_000)
         forceKill.unref()
         child.once('close', () => clearTimeout(forceKill))
       }
@@ -634,7 +650,8 @@ function write(sink, chunk) {
  * @returns {Promise<{ code: number|null, signal: string|null, stdout: Buffer, errors: string,
  *                     interrupted: string|null }>}
  */
-function execFile(command, args, { cwd, env, input, capture = true, stdout, stderr }) {
+export function execFile(command, args, { cwd, env, input, capture = true, stdout, stderr, timeoutMs = 180_000 }) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new UsageError('A positive subprocess deadline is required.')
   installSignalHandlers()
   return new Promise((resolve, reject) => {
     let child
@@ -642,6 +659,7 @@ function execFile(command, args, { cwd, env, input, capture = true, stdout, stde
       child = spawn(command, args, {
         cwd,
         env: repositoryEnvironment(env),
+        detached: process.platform !== 'win32',
         // Selection steps never read the terminal; the test run inherits the caller's output.
         stdio: [input === undefined ? 'ignore' : 'pipe', capture ? 'pipe' : stdout, 'pipe'],
         windowsHide: true,
@@ -653,6 +671,16 @@ function execFile(command, args, { cwd, env, input, capture = true, stdout, stde
     activeChildren.add(child)
     const chunks = []
     let errors = ''
+    let timedOut = false
+    let forceKill
+    const deadline = setTimeout(() => {
+      timedOut = true
+      errors += `Subprocess deadline exceeded after ${timeoutMs}ms.\n`
+      signalChild(child, 'SIGTERM')
+      forceKill = setTimeout(() => signalChild(child, 'SIGKILL'), 10_000)
+      forceKill.unref()
+    }, timeoutMs)
+    deadline.unref()
     child.stdout?.on('data', (chunk) => chunks.push(chunk))
     child.stderr?.on('data', (chunk) => {
       errors = (errors + chunk.toString()).slice(-4000)
@@ -661,6 +689,8 @@ function execFile(command, args, { cwd, env, input, capture = true, stdout, stde
     child.stdin?.on('error', () => {})
     if (input !== undefined) child.stdin.end(input)
     const finish = (settle) => {
+      clearTimeout(deadline)
+      clearTimeout(forceKill)
       activeChildren.delete(child)
       settle()
     }
@@ -668,7 +698,7 @@ function execFile(command, args, { cwd, env, input, capture = true, stdout, stde
     child.once('close', (code, signal) => finish(() => {
       const interrupted = forwardedSignal
       forwardedSignal = null
-      resolve({ code, signal, stdout: Buffer.concat(chunks), errors, interrupted })
+      resolve({ code: timedOut ? 124 : code, signal, stdout: Buffer.concat(chunks), errors, interrupted, timedOut })
     }))
   })
 }
@@ -865,7 +895,7 @@ async function vitestRelated(context, absolutePaths) {
 // ---------------------------------------------------------------------------
 
 const SCRIPT_REASON_NAMES = { exact: 'exact', pattern: 'template', directory: 'directory', unmapped: 'unmapped', conservative: 'conservative' }
-const SCRIPT_REASON_ORDER = ['exact', 'template', 'directory', 'unmapped', 'conservative']
+const SCRIPT_REASON_ORDER = ['exact', 'pattern', 'directory', 'unmapped', 'conservative']
 
 function summarize(items, limit = 20) {
   return `${items.slice(0, limit).join(', ')}${items.length > limit ? ` … (+${items.length - limit} more)` : ''}`
@@ -977,11 +1007,12 @@ async function selectAffected(options, { root, stdout, stderr }) {
   write(stdout, `Running: node ${path.join('node_modules', 'vitest', 'vitest.mjs')} run --maxWorkers=1 (${files.length} file filter(s)).\n`)
   let result
   try {
-    result = await execFile(process.execPath, args, { cwd: root, capture: false, stdout, stderr })
+    result = await execFile(process.execPath, args, { cwd: root, capture: false, stdout, stderr, timeoutMs: 30 * 60_000 })
   } catch (error) {
     throw new SelectionError(`Could not start Vitest: ${error.message}`)
   }
   if (result.interrupted) return SIGNAL_EXIT_CODES[result.interrupted]
+  if (result.timedOut) write(stderr, result.errors)
   if (result.code !== null) return result.code
   return SIGNAL_EXIT_CODES[result.signal] ?? 1
 }
@@ -1018,6 +1049,9 @@ Other Vitest options are not forwarded: none of them may silently change the roo
 configuration or the selection. Exit codes: 0 on success or when nothing is selected, 1
 when Git or Vitest fails or tests fail (the Vitest exit code is propagated), 2 for a
 usage error, 128+signal when interrupted.
+
+Subprocess deadlines: 180 seconds per Git/discovery step, 30 minutes for the
+selected test run (exit 124 on deadline). A deadline never counts as test success.
 
 Details: docs/test-affected.md
 `

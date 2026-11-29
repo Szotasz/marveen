@@ -25,6 +25,8 @@ downloaded. Unrecognized options are rejected rather than altering the selection
 Vitest's native path filters match substrings case-insensitively, so a colliding
 test filename can also run. The printed selection counts file filters; the final
 Vitest report is the executed-test denominator.
+Git/discovery subprocesses have a 180-second deadline; the selected test run has
+a 30-minute deadline. A timed-out step fails, and a timed-out test run returns 124.
 
 Vitest 4 base selection uses `vitest list --changed=<commit> --filesOnly --json`.
 For explicit related paths the command uses the public `vitest/node` API to list

@@ -15,11 +15,11 @@ function repo(name) {
   delete environment.GIT_DIR
   delete environment.GIT_WORK_TREE
   for (const args of [['init', '-q'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture.invalid']]) {
-    execFileSync('git', args, { cwd: root, env: environment })
+    execFileSync('git', args, { cwd: root, env: environment, timeout: 10_000 })
   }
   writeFileSync(join(root, name), 'baseline\n')
-  execFileSync('git', ['add', '.'], { cwd: root, env: environment })
-  execFileSync('git', ['commit', '-q', '-m', 'fixture baseline'], { cwd: root, env: environment })
+  execFileSync('git', ['add', '.'], { cwd: root, env: environment, timeout: 10_000 })
+  execFileSync('git', ['commit', '-q', '-m', 'fixture baseline'], { cwd: root, env: environment, timeout: 10_000 })
   writeFileSync(join(root, name), 'changed\n')
   return root
 }

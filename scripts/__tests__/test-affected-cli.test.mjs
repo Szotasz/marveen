@@ -17,7 +17,7 @@ function fixture() {
     mkdirSync(join(root, file, '..'), { recursive: true })
     writeFileSync(join(root, file), text)
   }
-  const git = (...args) => execFileSync('git', args, { cwd: root, env: gitEnvironment(), encoding: 'utf8' }).trim()
+  const git = (...args) => execFileSync('git', args, { cwd: root, env: gitEnvironment(), encoding: 'utf8', timeout: 10_000 }).trim()
   return { root, write, git }
 }
 
