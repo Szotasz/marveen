@@ -495,6 +495,33 @@ function localSourcePath(root, file) {
   return true
 }
 
+/** Mask Python comments and strings without erasing following statements. */
+function pythonCode(source) {
+  let code = ''
+  let index = 0
+  while (index < source.length) {
+    const start = index
+    const character = source[index]
+    if (character === '#') {
+      while (index < source.length && source[index] !== '\n') index++
+    } else if (character === "'" || character === '"') {
+      const delimiter = source.startsWith(character.repeat(3), index) ? character.repeat(3) : character
+      index += delimiter.length
+      while (index < source.length && !source.startsWith(delimiter, index)) {
+        index += source[index] === '\\' ? 2 : 1
+      }
+      if (index < source.length) index += delimiter.length
+      index = Math.min(index, source.length)
+    } else {
+      code += character
+      index++
+      continue
+    }
+    code += source.slice(start, index).replace(/[^\r\n]/g, ' ')
+  }
+  return code
+}
+
 /** Static local module edges complement the path literals of spawned scripts. */
 function moduleReferences(root, source, file) {
   const refs = new Set()
@@ -537,10 +564,10 @@ function moduleReferences(root, source, file) {
       for (let i = 1; i <= segments.length; i++) add(path.posix.join(base, ...segments.slice(0, i), '__init__.py'))
       if (segments.length) add(path.posix.join(base, ...segments) + '.py')
     }
-    const statements = source.replace(/#[^\n]*/g, '').replace(/\\\r?\n/g, ' ')
+    const statements = pythonCode(source).replace(/\\\r?\n/g, ' ')
       .replace(/(\bfrom[ \t]+[.\w]+[ \t]+import[ \t]*\()([\s\S]*?)(\))/g,
         (_, start, names, end) => start + names.replace(/\r?\n/g, ' ') + end)
-    for (const match of statements.matchAll(/(?:^|;)[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
+    for (const match of statements.matchAll(/(?:^|[;:])[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([.\w]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
       if (match[1]) {
         for (const item of match[1].split(',')) {
           const name = item.trim().split(/\s+/)[0]

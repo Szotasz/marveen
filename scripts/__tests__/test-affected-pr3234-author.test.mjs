@@ -21,6 +21,26 @@ function selection(files, changed, links = {}) {
 }
 
 describe('PR3234 measured false-green dependency shapes', () => {
+  for (const statement of ['if __name__ == "__main__": import helper', 'marker = "#"; import helper']) {
+    it(`follows a Python sibling import after a conditional or string: ${statement}`, () => {
+      expect(selection({
+        'src/hook.test.ts': "run('scripts/hooks/guard.py')",
+        'src/direct.test.ts': "run('scripts/hooks/helper.py')",
+        'scripts/hooks/guard.py': statement,
+        'scripts/hooks/helper.py': 'value = 1',
+      }, ['scripts/hooks/helper.py'])).toEqual(['src/direct.test.ts', 'src/hook.test.ts'])
+    })
+  }
+
+  it('ignores Python import text inside comments and quoted strings', () => {
+    expect(selection({
+      'src/hook.test.ts': "run('scripts/hooks/guard.py')",
+      'src/direct.test.ts': "run('scripts/hooks/helper.py')",
+      'scripts/hooks/guard.py': '# import helper\nx = "import helper"\ny = """\nimport helper\n"""',
+      'scripts/hooks/helper.py': 'value = 1',
+    }, ['scripts/hooks/helper.py'])).toEqual(['src/direct.test.ts'])
+  })
+
   for (const statement of [
     "import { read } from /* source module */ '../src/files.js'",
     "import /* source module */ '../src/files.js'",
