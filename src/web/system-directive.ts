@@ -15,7 +15,12 @@
 // can reproduce it verbatim -- but the DB row cannot be planted from message
 // content: POST /api/messages rejects from='system' (403, see routes/
 // messages.ts from-authentication), and only in-process writers reach
-// createAgentMessage directly. The recipient's verification rule lives in its
+// createAgentMessage directly. An in-process writer of a from='system' row must
+// not put caller-written text into it, or that text would pass this check. The
+// promise reminders and escalations (src/promises.ts) are such rows: they carry
+// a fixed prefix and the server's own fields (event, id, authenticated agent,
+// deadline), never to_whom, what or card_id, so a forged envelope pointing at
+// one only repeats that notice. The recipient's verification rule lives in its
 // CLAUDE.md scaffold (see agent-scaffold.ts ensureSystemDirectiveAuthSection):
 // GET /api/messages/<id> must return a from='system' row addressed to the
 // recipient whose content is exactly the directive body.

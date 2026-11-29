@@ -178,8 +178,8 @@ describe('marveen-api.sh: the promise log verbs', () => {
     const mb = 'é'.repeat(4096)
     expect((await run(['promise-add', 'scout', 'ops-lead', '5', file('what-mb.txt', mb)])).code).toBe(0)
     expect(JSON.parse(seen[5].body).what).toBe(mb)
-    // <to-whom> is measured the same way and sent untrimmed too.
-    const label = `${NBSP}ops-lead${NBSP}`
+    // <to-whom> is measured the same way and sent untrimmed too (ASCII spaces: the helper's narrow set has no NBSP).
+    const label = '  Ops Lead.team_1@site-B  '
     expect((await run(['promise-add', 'scout', label, '5', okFile()])).code).toBe(0)
     expect(JSON.parse(seen[6].body).to_whom).toBe(label)
     expect((await run(['promise-add', 'scout', 'é'.repeat(128), '5', okFile()])).code).toBe(0)
@@ -411,6 +411,10 @@ describe('marveen-api.sh: the promise log verbs', () => {
       [['promise-add', 'scout', x.repeat(257), '5', ok], {}], [['promise-add', 'scout', 'é'.repeat(129), '5', ok], {}],
       [['promise-add', 'scout', `${x.repeat(200)}${'é'.repeat(29)}`, '5', ok], {}], // 258 bytes
       [['promise-add', 'scout', ` ${x.repeat(257)} `, '5', ok], {}],
+      // <to-whom> is an argv value, so the helper takes only letters, digits, spaces and . - _ @, on one line
+      ...['ops"lead', "ops'lead", 'ops$lead', 'ops`lead', 'ops;lead', 'ops\nlead', 'ops-lead\n', 'ops\tlead',
+        `${NBSP}ops-lead${NBSP}`, 'ops/lead', 'ops<lead>', 'ops(lead)', '$(id)', 'ops\\lead',
+      ].map((toWhom): [string[], { stdin?: string | Buffer }] => [['promise-add', 'scout', toWhom, '5', ok], {}]),
       // the promised work: a readable file (or stdin) of valid UTF-8, not empty once trimmed, no NUL, at most 8192 bytes
       [['promise-add', 'scout', 'ops-lead', '5', missing], {}], [['promise-add', 'scout', 'ops-lead', '5', dir], {}],
       [['promise-add', 'scout', 'ops-lead', '5', file('empty.txt', '')], {}],

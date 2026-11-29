@@ -62,6 +62,9 @@ PROMISE_DUE_RE = re.compile(r'^[0-9]{1,12}$')
 PROMISE_MAX_DUE_AT = 253402300799
 # Text limits after the trim, in UTF-8 bytes: the server's MAX_TO_WHOM_BYTES, MAX_WHAT_BYTES, MAX_CLOSE_REASON_BYTES.
 PROMISE_TO_WHOM_BYTES = 256
+# <to-whom> is a command-line argument, so the helper takes a narrower set than the server: letters and digits (any
+# script), spaces and . - _ @, on one line. No quote, $, backtick or newline can ride in from a copied name.
+PROMISE_TO_WHOM_RE = re.compile(r'[\w .@-]+')
 PROMISE_WHAT_BYTES = 8192
 PROMISE_CLOSE_REASON_BYTES = 2000
 # JavaScript's String.prototype.trim set exactly (the server trims with it): U+0009..U+000D, U+0020, U+00A0, U+1680,
@@ -723,6 +726,7 @@ def build_request(verb, args):
         if card is not None:
             check(card, CARD_ID_RE, 'card id')
         to_whom = check_promise_text(to_whom, PROMISE_TO_WHOM_BYTES, 'to whom')
+        check(to_whom, PROMISE_TO_WHOM_RE, 'to whom (letters, digits, spaces and . - _ @ only)')
         body = {'to_whom': to_whom, 'what': read_promise_text(what_file, PROMISE_WHAT_BYTES, 'what'), 'due_at': int(due)}
         if card is not None:
             body['card_id'] = card
