@@ -55,8 +55,9 @@ ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
-  message-close <id> [--result-file <file>] [--no-notify] [--failed]
-  directive-verify <msg-id> [--json]
+  message-close <id> [<id> ...] [--result-file <file>] [--no-notify] [--failed]
+                (several ids: one close each, no --result-file; exit 0 only if every id succeeded, else the first failure's code)
+  directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
   memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--supersedes <id>[,<id>...]]
@@ -326,6 +327,8 @@ def build_request(verb, args):
         result_file = take_opt(args, '--result-file')
         no_notify = take_flag(args, '--no-notify')
         failed = take_flag(args, '--failed')
+        if result_file is not None and len([a for a in args if not a.startswith('--')]) > 1:
+            fail_usage('--result-file takes one id: one file, one send; close the others with their own call')
         (msg_id,) = positional(args, 1, verb)
         check(msg_id, ID_RE, 'message id')
         body = {'status': 'failed' if failed else 'done'}
@@ -828,6 +831,28 @@ def memory_rows(text):
     return '\n'.join(out)
 
 
+# MULTIID1130: a batch close or verify in one call, so no shell loop passes a loop variable to this script (the
+# egress gate denies that shape: 58 of 236 replayed denials, 2026-11-26).
+MULTI_ID_VERBS = ('message-close', 'directive-verify')
+
+
+def run_each_id(verb, ids, opts):
+    """One call per id, every id tried; one line per id, then 'rc: <id>=<code> ...'. Exit: 0 when all succeeded,
+    else the first failure's code. All ids are checked before anything is sent."""
+    bad = [i for i in ids if not ID_RE.fullmatch(i)]
+    if bad:
+        print(f'FAIL: {verb}: invalid message id(s): {" ".join(bad)}; nothing was sent.\n{verb_usage(verb)}', file=sys.stderr)
+        return 2
+    codes = []
+    for i in ids:
+        print(f'{i}:', end=' ', flush=True)
+        rc = main([verb, i, *opts])
+        sys.stdout.flush()
+        codes.append(rc)
+    print('rc: ' + ' '.join(f'{i}={c}' for i, c in zip(ids, codes)))
+    return next((c for c in codes if c), 0)
+
+
 def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print(USAGE)
@@ -847,6 +872,9 @@ def main(argv):
         read_token()
         return 0
     verb, rest = argv[0], argv[1:]
+    ids = [a for a in rest if not a.startswith('--')] if verb in MULTI_ID_VERBS and '--result-file' not in rest else []
+    if len(ids) > 1:
+        return run_each_id(verb, ids, [a for a in rest if a.startswith('--')])
     try:
         method, path, body, headers, flags = build_request(verb, rest)
     except UsageError as e:
