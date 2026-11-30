@@ -269,13 +269,14 @@ export function attemptRefusal(entry: WebLogin, agent: string, nowSec: number): 
 }
 
 /** A wrong password locks the entry, and so does an unknown outcome after the password was submitted: the site may
- *  have counted it as a failed login (VAULTUNKNOWNLOCK1129). */
+ *  have counted it as a failed login (VAULTUNKNOWNLOCK1129). An origin change after the password was typed locks too:
+ *  the page that left its origin may have taken the value (VAULTFILLLOCK1130). */
 export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, submitted: boolean, nowSec: number): void {
   getDb().prepare(
     `UPDATE vault_web_logins SET last_result = ?, last_attempt_at = ?, last_agent = ?,
        locked_at = CASE WHEN ? THEN ? ELSE locked_at END
      WHERE id = ?`,
-  ).run(outcome, nowSec, agent, outcome === 'wrong' || (outcome === 'unknown' && submitted) ? 1 : 0, nowSec, id)
+  ).run(outcome, nowSec, agent, outcome === 'wrong' || (submitted && (outcome === 'unknown' || outcome === 'origin-mismatch')) ? 1 : 0, nowSec, id)
 }
 
 /** Every sub-agent some entry allows: these get the browser and its MCP server. */
