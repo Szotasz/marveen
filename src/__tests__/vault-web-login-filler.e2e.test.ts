@@ -105,6 +105,8 @@ function siteA(): Server {
     // that starts a navigation to the other origin and holds the thread until it has committed.
     if (url.pathname === '/fill-hang') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="var t=Date.now();while(Date.now()-t<8000){}"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/toctou-busy') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the same navigation on the USERNAME's input: the gate before the password fill catches it.
+    if (url.pathname === '/user-leaves') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input type="password" name="p"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
     if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
@@ -307,6 +309,14 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/toctou-busy')).toEqual({ outcome: 'origin-mismatch', submitted: true })
     expect(posts.filter((p) => p.site === 'B')).toEqual([])
+  }, 60_000)
+
+  // The page leaves on the username's input: the gate before the password fill refuses, nothing secret was typed, so
+  // it is not reported as submitted (a cool-down for the caller, not a lock).
+  it('a page that leaves for another origin on the username input: origin-mismatch before the fill, not submitted', async () => {
+    posts.length = 0
+    expect(await run('/user-leaves')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
   }, 60_000)
 
   // The fill does not finish (the page's input handler holds the thread past the deadline): the error after the
