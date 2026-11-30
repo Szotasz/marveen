@@ -2729,22 +2729,29 @@ export function installFileDeny(command, opts = {}) {
   // ENVRELAX1130: `f=$(find <dir> -name x | head -1); ...` -- a whole segment that assigns a read-only substitution. Kept
   // as written (it names a protected path) the segment cannot be parsed, and the whole command was denied (29 of 178
   // replayed sub-agent denies). The substitution only reads; its output is the name's value, so the name is tainted
-  // from the start: a later `$f` is judged as naming the protected path, as after `f=<path>`.
+  // from the start: a later `$f` is judged as naming the protected path (a write through it, a redirect onto it).
+  // Not when the command changes directory to a run-time word (cd/pushd, a -C/--chdir/-D/--directory/--cwd flag): the
+  // value is unknown, and a relative write after it is read only against the protected paths' tails (k1 review); nor
+  // with a nameref, an indirect expansion or eval, which reach the value under another name. Then the substitution stays.
   // shortcut: one-letter names only (no program reads one from the environment), the measured shape; widen with a review.
+  // (splitSegments is not quote-aware: a separator inside quotes in the substitution splits it, and it then stays strict.)
   const substReadOnly = (inner) => {
     const parts = splitSegments(inner).filter(Boolean)
     return parts.length > 0 && parts.every((sg) => {
       const w = shellWords(sg)
       if (!w || !w.length || w.redirects.some((r) => r.value !== '/dev/null')) return false
       const n = commandName(w)
-      return READERS.has(n) || isReadOnlyFsCommand(w, n)
+      // rg is both a reader and a program runner (--pre): its own read-only verdict decides
+      return n === 'rg' ? isReadOnlyFsCommand(w, n) : READERS.has(n) || isReadOnlyFsCommand(w, n)
     })
   }
+  const dynamicDirOrAlias = /(?:^|[^\w-])(?:cd|pushd)\b[^;&|\n]*[$`]|(?:^|\s)(?:-C|-D|--chdir|--directory|--cwd)(?:=|\s+)["']?[$`]|\$\{!|\b(?:declare|local|typeset)\s+(?:-\w+\s+)*-\w*n|\beval\b/.test(cmd)
   const readAssigned = new Set()
   const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
     hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
-    .replace(/(^|[;&|(\n][ \t]*)([A-Za-z])=("?)\$\(([^()`]*)\)\3(?=[ \t]*(?:[;&|\n]|$))/g, (full, pre, name, q, inner) => {
-      if (!hitsIn(inner, ctx).length || !substReadOnly(inner)) return full
+    // the separator before the name is a command boundary: not the `&` / `|` of a redirect (`>&f=...`, `>|f=...`)
+    .replace(/(^|(?:[;(\n]|(?<![<>])[&|])[ \t]*)([A-Za-z])=("?)\$\(([^()`]*)\)\3(?=[ \t]*(?:[;&|\n]|$))/g, (full, pre, name, q, inner) => {
+      if (dynamicDirOrAlias || !hitsIn(inner, ctx).length || !substReadOnly(inner)) return full
       readAssigned.add(name)
       return `${pre}${name}=X`
     })

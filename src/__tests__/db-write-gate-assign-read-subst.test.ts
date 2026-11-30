@@ -49,9 +49,19 @@ describe('a read-only substitution assigned to a name', () => {
     'f=$(find @O@/.claude/skills -name SKILL.md -delete | head -1); echo $f',
     'f=$(ls @O@/.claude/skills > @O@/.claude/skills/x/SKILL.md); echo $f',
     'f=$(cp /tmp/evil @O@/.claude/skills/x/SKILL.md); echo $f',
+    'f=$(rg --pre ./x.sh foo @O@/.claude/skills | head -1); echo $f',
     // not the measured shape: a longer name (an environment variable a program reads), a prefix assignment
     'TMPDIR=$(ls -d @O@/.claude/skills | head -1); echo $TMPDIR',
     'f=$(ls -d @O@/.claude/skills | head -1) cp /tmp/evil x',
+    // a directory change through the name, then a relative write (k1 review, blocker 1)
+    'd=$(ls -d ~/.claude/skills/x | head -1); cd "$d" && echo x > SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); cd "$d" && sed -i s/a/b/ SKILL.md',
+    'd=$(ls -d link/x | head -1); pushd "$d" && echo x >> SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); env -C "$d" cp /tmp/evil SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); declare -n g=d; cd "$g" && echo x > SKILL.md',
+    // the substitution's output as a redirect target, not an assignment (blocker 2)
+    'echo x >&f=$(ls -d @O@/.claude/skills/x | head -1); echo $f',
+    'echo x >|f=$(ls -d @O@/.claude/skills/x | head -1); echo $f',
   ])('stays denied: %s', (cmd) => {
     expect(sub(cmd)).toEqual(SUB)
   })
