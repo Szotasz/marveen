@@ -2726,8 +2726,28 @@ export function installFileDeny(command, opts = {}) {
   }
   // 47eeb016: a flat process substitution `<(cat <path>)` is blanked under the same two conditions (shellWords cannot
   // read it, so it would deny the whole segment); with a writer inside or a non-reader outer it stays.
+  // ENVRELAX1130: `f=$(find <dir> -name x | head -1); ...` -- a whole segment that assigns a read-only substitution. Kept
+  // as written (it names a protected path) the segment cannot be parsed, and the whole command was denied (29 of 178
+  // replayed sub-agent denies). The substitution only reads; its output is the name's value, so the name is tainted
+  // from the start: a later `$f` is judged as naming the protected path, as after `f=<path>`.
+  // shortcut: one-letter names only (no program reads one from the environment), the measured shape; widen with a review.
+  const substReadOnly = (inner) => {
+    const parts = splitSegments(inner).filter(Boolean)
+    return parts.length > 0 && parts.every((sg) => {
+      const w = shellWords(sg)
+      if (!w || !w.length || w.redirects.some((r) => r.value !== '/dev/null')) return false
+      const n = commandName(w)
+      return READERS.has(n) || isReadOnlyFsCommand(w, n)
+    })
+  }
+  const readAssigned = new Set()
   const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
     hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
+    .replace(/(^|[;&|(\n][ \t]*)([A-Za-z])=("?)\$\(([^()`]*)\)\3(?=[ \t]*(?:[;&|\n]|$))/g, (full, pre, name, q, inner) => {
+      if (!hitsIn(inner, ctx).length || !substReadOnly(inner)) return full
+      readAssigned.add(name)
+      return `${pre}${name}=X`
+    })
   const segs = shellSegments(cmdForSegs, { surface: 'security', projectRoot: ctx.root,
     keepSubst: (inner) => hitsIn(inner, ctx).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
   // A git write or an implicit cwd writer inside a live command substitution: the segments below see only a marker
@@ -2863,7 +2883,7 @@ export function installFileDeny(command, opts = {}) {
     if (roughExtracts(cmd)) return true // UNKCWDEXTRACT1121 (review N3): its cd followed
     return false
   }
-  const tainted = new Set()
+  const tainted = new Set(readAssigned)
   const taintedIn = (text) => [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
   // INSTRFILES1104 A: a check run at the cwd and, after a cd that may have failed (moveCwd), at the old directory too
   const atAlt = (fn) => {
