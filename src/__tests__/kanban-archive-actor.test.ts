@@ -165,6 +165,9 @@ describe('the routes: POST /archive and /unarchive take an optional {actor}', ()
       '\u0085system:x', // C1 next line in front
       'system​:x', // zero-width space before the colon
       'ｓｙｓｔｅｍ：auto-archive', // fullwidth "system:"
+      '\u034Fsystem:x', // combining grapheme joiner in front (Mn, review 6117031537 on #3242)
+      'sys\uFE0Ftem:x', // variation selector inside (Mn)
+      '\u3164system:x', // Hangul filler in front (Lo)
     ]
     for (const actor of disguised) {
       const label = JSON.stringify(actor)
