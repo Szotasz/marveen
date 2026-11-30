@@ -8,12 +8,15 @@
 // Two halves:
 //  1. the switch itself resolves from the install .env (on by default, off only
 //     for 0/false/no/off), read through env.ts's CLAUDECLAW_ENV_DIR test seam;
-//  2. web.ts wires it: every main-agent rule-section ensure sits inside the
-//     guard, the guard sits inside the !servicesOff branch, and the federation
-//     onboarding block (a feature block) stays outside it. A section added later
-//     outside the guard fails here.
+//  2. web.ts wires it: every literal ensure*(MAIN_AGENT_ID ...) call in web.ts
+//     sits inside the guard, the guard sits inside the !servicesOff branch, and
+//     the federation onboarding block (a feature block) stays outside it.
+// This file checks the web.ts call site only, as source text. The writers
+// themselves also return early for the main agent when the switch is off; that
+// is what covers callers passing the name through a variable (startAgentProcess)
+// and is tested by behaviour in main-agent-generated-sections-writers.test.ts.
 import { describe, it, expect, afterAll, vi } from 'vitest'
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -65,7 +68,7 @@ describe('mainAgentGeneratedSectionsEnabled (install .env)', () => {
 const SRC = join(__dirname, '..')
 const stripComments = (s: string) => s.replace(/^\s*\/\/.*$/gm, '')
 const WEB = stripComments(readFileSync(join(SRC, 'web.ts'), 'utf-8'))
-const MAIN_ENSURE = /\bensure\w+Section\(MAIN_AGENT_ID\)/g
+const MAIN_ENSURE = /\bensure\w+\(\s*MAIN_AGENT_ID\b/g
 
 // The text of the block opened by `opener` (from its `{` to the matching `}`).
 function blockAfter(src: string, opener: string): string {
@@ -93,7 +96,7 @@ describe('web.ts wiring', () => {
     expect(live).toContain('if (mainAgentGeneratedSectionsEnabled()) {')
   })
 
-  it('every main-agent rule-section ensure in web.ts is inside the guard', () => {
+  it('every literal ensure*(MAIN_AGENT_ID ...) call in web.ts is inside the guard', () => {
     const all = WEB.match(MAIN_ENSURE) ?? []
     const inside = guard.match(MAIN_ENSURE) ?? []
     // The sections this PR found at the call site; more may be added later.
@@ -107,22 +110,5 @@ describe('web.ts wiring', () => {
   it('leaves the federation onboarding ensure outside the guard', () => {
     expect(WEB).toContain('ensureFederationClaudeMdSection()')
     expect(guard).not.toContain('ensureFederationClaudeMdSection')
-  })
-
-  it('no other non-test source writes a rule section into the main agent CLAUDE.md', () => {
-    const hits: string[] = []
-    const walk = (dir: string) => {
-      for (const f of readdirSync(dir)) {
-        const p = join(dir, f)
-        if (statSync(p).isDirectory()) {
-          if (f !== '__tests__' && f !== 'node_modules') walk(p)
-        } else if (p.endsWith('.ts') && !p.endsWith('.test.ts') && p !== join(SRC, 'web.ts')) {
-          if (MAIN_ENSURE.test(stripComments(readFileSync(p, 'utf-8')))) hits.push(p)
-          MAIN_ENSURE.lastIndex = 0
-        }
-      }
-    }
-    walk(SRC)
-    expect(hits).toEqual([])
   })
 })
