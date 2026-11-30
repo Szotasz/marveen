@@ -256,6 +256,16 @@
         ]
       },
       {
+        "matcher": "^mcp__woocommerce__(create|update)_webhook$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 || { echo \"governance-kapu: node interpreter hianyzik, a kapu BLOKKOL\" >&2; exit 2; }; if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 node \"{{PROJECT_ROOT}}/scripts/hooks/woo-webhook-egress-gate.mjs\"; else node \"{{PROJECT_ROOT}}/scripts/hooks/woo-webhook-egress-gate.mjs\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): woo-webhook-egress-gate.mjs: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "REPL",
         "hooks": [
           {

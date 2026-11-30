@@ -1,5 +1,5 @@
-// Run: node --test scripts/__tests__/woo-webhook-egress-gate.test.mjs
-import { test } from 'node:test'
+// Run: npx vitest run scripts/__tests__/woo-webhook-egress-gate.test.mjs
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
