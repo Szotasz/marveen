@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runLsof } from './lsof.js'
 import { readPortHolder, selectReclaimVictims } from './port-reclaim.js'
-import { PROJECT_ROOT, WEB_HOST, WEB_PUBLIC_PORT, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, STORE_DIR } from './config.js'
+import { PROJECT_ROOT, WEB_HOST, WEB_PUBLIC_PORT, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, STORE_DIR, mainAgentGeneratedSectionsEnabled } from './config.js'
 import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress-allowlist-baseline.js'
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
@@ -788,21 +788,25 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // dashboard-editor buffer PUT.
   if (!servicesOff) {
     ensureFederationClaudeMdSection()
-    ensureAutonomySection(MAIN_AGENT_ID)
-    ensureSkillsPathTrapSection(MAIN_AGENT_ID)
-    ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
-    ensureAgentIdHeaderSection(MAIN_AGENT_ID)
-    ensureMemorySearchLabelSection(MAIN_AGENT_ID)
-    ensureMemoryFactChangeSection(MAIN_AGENT_ID)
-    ensureFleetAuthSection(MAIN_AGENT_ID)
-    ensureEvidenceSection(MAIN_AGENT_ID)
-    ensureMcpListChannelSection(MAIN_AGENT_ID)
-    ensureMessageCloseSection(MAIN_AGENT_ID)
-    // VOICETOKENLEAK1101 PR-A2 (Samu 65192, Marveen 65196): the helper recipes as a marker block only; the body is untouched.
-    ensureApiHelperSection(MAIN_AGENT_ID)
-    ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
-    // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
-    ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // MAIN_AGENT_GENERATED_SECTIONS=off (.env): the owner keeps a hand-condensed
+    // main CLAUDE.md, so the rule sections below are neither appended nor refreshed.
+    if (mainAgentGeneratedSectionsEnabled()) {
+      ensureAutonomySection(MAIN_AGENT_ID)
+      ensureSkillsPathTrapSection(MAIN_AGENT_ID)
+      ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
+      ensureAgentIdHeaderSection(MAIN_AGENT_ID)
+      ensureMemorySearchLabelSection(MAIN_AGENT_ID)
+      ensureMemoryFactChangeSection(MAIN_AGENT_ID)
+      ensureFleetAuthSection(MAIN_AGENT_ID)
+      ensureEvidenceSection(MAIN_AGENT_ID)
+      ensureMcpListChannelSection(MAIN_AGENT_ID)
+      ensureMessageCloseSection(MAIN_AGENT_ID)
+      // VOICETOKENLEAK1101 PR-A2 (Samu 65192, Marveen 65196): the helper recipes as a marker block only; the body is untouched.
+      ensureApiHelperSection(MAIN_AGENT_ID)
+      ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
+      // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
+      ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    }
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's

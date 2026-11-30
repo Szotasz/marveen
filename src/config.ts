@@ -283,6 +283,20 @@ export function mainAgentRecipientLedgerEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(v)
 }
 
+// MAIN_AGENT_GENERATED_SECTIONS=off in .env: the dashboard start no longer
+// appends or refreshes the generated rule sections (BEGIN GENERATED blocks) in
+// the main agent's CLAUDE.md. For an owner who keeps a hand-condensed main
+// CLAUDE.md: measured 2026-11-29 on a live install, a 211-line hand-shortened
+// file was back at 485 lines with 9 blocks two seconds after the next dashboard
+// start. On by default (every value except 0/false/no/off), so nothing changes
+// unless the owner opts out. Sub-agents' CLAUDE.md files are not affected, and
+// neither is the federation onboarding block (a feature block, not a rule
+// section). Read per call from .env only, like MAIN_AGENT_RECIPIENT_LEDGER.
+export function mainAgentGeneratedSectionsEnabled(): boolean {
+  const v = (readEnvFile(['MAIN_AGENT_GENERATED_SECTIONS'])['MAIN_AGENT_GENERATED_SECTIONS'] ?? '').trim().toLowerCase()
+  return !['0', 'false', 'no', 'off'].includes(v)
+}
+
 // Pure derivation of the OS service id from a brand slug and the agent id:
 // the brand slug names the service units when it differs from the agent id,
 // otherwise the agent id is used. Mirrors the installer's SERVICE_ID choice so
