@@ -101,6 +101,10 @@ function siteA(): Server {
     // on the other origin's form, and nothing may be POSTed there.
     if (url.pathname === '/toctou') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login'"><button>Sign in</button></form>`)); return }
     // VAULTFILLLOCK1130: the password field sits in a same-origin frame that removes itself as soon as the field gets input.
+    // VAULTFILLLOCK1130: an input handler that holds the page's thread for 8 s (the fill cannot finish in time), and one
+    // that starts a navigation to the other origin and holds the thread until it has committed.
+    if (url.pathname === '/fill-hang') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="var t=Date.now();while(Date.now()-t<8000){}"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/toctou-busy') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
     if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
@@ -296,13 +300,20 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
 
   // VAULTFILLLOCK1130 (Dani 87245): the password was already in a page that left its origin on input, so the result
   // reports it as submitted and the caller locks the entry instead of a cool-down after which it would type it again.
-  // On Chrome the navigation usually interrupts the fill itself (the catch: unknown); when the fill completes first, the
-  // origin check after it answers origin-mismatch. Both lock, because both report submitted.
-  it('a page that leaves for another origin on input: refused, reported as submitted', async () => {
+  // The page starts the navigation to another origin on input and holds its thread until it has committed, so the
+  // origin check right after the fill sees the other origin. The password was already in the page: reported as
+  // submitted, and the caller locks.
+  it('a page that leaves for another origin on input: origin-mismatch after the fill, reported as submitted', async () => {
     posts.length = 0
-    const r = await run('/toctou')
-    expect(['origin-mismatch', 'unknown']).toContain(r.outcome)
-    expect(r.submitted).toBe(true)
+    expect(await run('/toctou-busy')).toEqual({ outcome: 'origin-mismatch', submitted: true })
+    expect(posts.filter((p) => p.site === 'B')).toEqual([])
+  }, 60_000)
+
+  // The fill does not finish (the page's input handler holds the thread past the deadline): the error after the
+  // password went in is reported as submitted, through the catch.
+  it('a fill that does not finish: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/fill-hang', { timeoutMs: 4000 })).toEqual({ outcome: 'unknown', submitted: true })
   }, 60_000)
 
   it('a frame that goes away while the password is filled in: unknown, reported as submitted', async () => {
