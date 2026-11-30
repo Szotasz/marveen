@@ -2730,10 +2730,12 @@ export function installFileDeny(command, opts = {}) {
   // as written (it names a protected path) the segment cannot be parsed, and the whole command was denied (29 of 178
   // replayed sub-agent denies). The substitution only reads; its output is the name's value, so the name is tainted
   // from the start: a later `$f` is judged as naming the protected path (a write through it, a redirect onto it).
-  // Not when the command changes directory to a run-time word (cd/pushd, a -C/--chdir/-D/--directory/--cwd flag): the
-  // value is unknown, and a relative write after it is read only against the protected paths' tails (k1 review); nor
-  // with a nameref, an indirect expansion or eval, which reach the value under another name. Then the substitution stays.
+  // The value itself is unknown, so the segment loop denies (readAssignedEscape, on the DECODED words, so `c\d` is cd) a
+  // cd/pushd to a run-time word -- a relative write after it would be read only against the protected paths' tails
+  // (k1 review) -- and eval, a nameref or an indirect expansion, which reach the value under another name (k2 review).
   // shortcut: one-letter names only (no program reads one from the environment), the measured shape; widen with a review.
+  // Stated limits (as for `f=<path>`): a shell's -c code or heredoc body is read by the taint check only; printf -v,
+  // OLDPWD, CDPATH, HOME and an exported name read by a program are outside the taint model.
   // (splitSegments is not quote-aware: a separator inside quotes in the substitution splits it, and it then stays strict.)
   const substReadOnly = (inner) => {
     const parts = splitSegments(inner).filter(Boolean)
@@ -2745,13 +2747,20 @@ export function installFileDeny(command, opts = {}) {
       return n === 'rg' ? isReadOnlyFsCommand(w, n) : READERS.has(n) || isReadOnlyFsCommand(w, n)
     })
   }
-  const dynamicDirOrAlias = /(?:^|[^\w-])(?:cd|pushd)\b[^;&|\n]*[$`]|(?:^|\s)(?:-C|-D|--chdir|--directory|--cwd)(?:=|\s+)["']?[$`]|\$\{!|\b(?:declare|local|typeset)\s+(?:-\w+\s+)*-\w*n|\beval\b/.test(cmd)
   const readAssigned = new Set()
+  const readAssignedEscape = (words) => {
+    // (a cd behind builtin/command/then/{/time is denied by the cwd reading already: tested, no branch here)
+    const v = words.map((w) => String(w.value))
+    if (v[0] === 'eval') return true
+    if ((v[0] === 'cd' || v[0] === 'pushd') && v.slice(1).some((x) => /[$`]/.test(x))) return true
+    if (['declare', 'local', 'typeset'].includes(v[0]) && v.slice(1).some((x) => /^-\w*n/.test(x))) return true
+    return [...v, ...words.redirects.map((r) => String(r.value))].some((x) => x.includes('${!'))
+  }
   const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
     hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
     // the separator before the name is a command boundary: not the `&` / `|` of a redirect (`>&f=...`, `>|f=...`)
     .replace(/(^|(?:[;(\n]|(?<![<>])[&|])[ \t]*)([A-Za-z])=("?)\$\(([^()`]*)\)\3(?=[ \t]*(?:[;&|\n]|$))/g, (full, pre, name, q, inner) => {
-      if (dynamicDirOrAlias || !hitsIn(inner, ctx).length || !substReadOnly(inner)) return full
+      if (!hitsIn(inner, ctx).length || !substReadOnly(inner)) return full
       readAssigned.add(name)
       return `${pre}${name}=X`
     })
@@ -2942,6 +2951,7 @@ export function installFileDeny(command, opts = {}) {
       if (roughExtracts(own)) return true // UNKCWDEXTRACT1121 (review N3)
     }
     const name = words ? commandName(words) : ''
+    if (readAssigned.size && words && words.length && readAssignedEscape(words)) return true
     if (words && words.length && DIR_CHANGERS.has(name) && both(() => claudeDirCopyIn(words, ctx))) return true
     const git = words && gitWords(words)
     if (git) {

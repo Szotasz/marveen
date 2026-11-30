@@ -36,6 +36,8 @@ describe('a read-only substitution assigned to a name', () => {
     "f=$(ls -d ~/.claude/skills/x @O@/.claude/skills/x 2>/dev/null | head -1); echo $f",
     'F="$(find ~/.claude/skills -name SKILL.md -path \'*ram-kapu*\' | head -1)" && sed -n 1,5p "$F"',
     'f=$(ls -d link/x | head -1); cat $f/SKILL.md',
+    // a cd to a literal directory is followed as before
+    'f=$(ls -d ~/.claude/skills/x | head -1); cd /tmp && cat "$f"',
   ])('passes: %s', (cmd) => {
     expect(sub(cmd)).toEqual(FREE)
   })
@@ -58,7 +60,21 @@ describe('a read-only substitution assigned to a name', () => {
     'd=$(ls -d @O@/.claude/skills/x | head -1); cd "$d" && sed -i s/a/b/ SKILL.md',
     'd=$(ls -d link/x | head -1); pushd "$d" && echo x >> SKILL.md',
     'd=$(ls -d @O@/.claude/skills/x | head -1); env -C "$d" cp /tmp/evil SKILL.md',
-    'd=$(ls -d @O@/.claude/skills/x | head -1); declare -n g=d; cd "$g" && echo x > SKILL.md',
+    // ...spelled so that only the decoded words show the cd (k2 review, blocker 1)
+    'd=$(ls -d @O@/.claude/skills/x | head -1); c\\d "$d" && echo x > SKILL.md',
+    "d=$(ls -d @O@/.claude/skills/x | head -1); c''d \"$d\" && echo x > SKILL.md",
+    'd=$(ls -d link/x | head -1); p\\ushd "$d" && echo x > SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); builtin cd "$d" && echo x > SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); if true; then cd "$d"; fi; echo x > SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); (cd "$d" && echo x > SKILL.md)',
+    // the value reached under another name, no cd (k2 review, blocker 2)
+    'd=$(ls -d @O@/.claude/skills/x | head -1); declare -n g=d; echo x > "$g"/SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); v=d; echo x > "${!v}"/SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); e\\val "echo x > \\$d/SKILL.md"',
+    "d=$(ls -d @O@/.claude/skills/x | head -1); e\\val 'echo x > $''d/SKILL.md'",
+    'd=$(ls -d @O@/.claude/skills/x | head -1); command cd "$d" && echo x > SKILL.md',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); { cd "$d"; echo x > SKILL.md; }',
+    'd=$(ls -d @O@/.claude/skills/x | head -1); time cd "$d"; echo x > SKILL.md',
     // the substitution's output as a redirect target, not an assignment (blocker 2)
     'echo x >&f=$(ls -d @O@/.claude/skills/x | head -1); echo $f',
     'echo x >|f=$(ls -d @O@/.claude/skills/x | head -1); echo $f',
