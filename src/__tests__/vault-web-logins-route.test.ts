@@ -174,7 +174,7 @@ describe('attempt rules', () => {
     expect(again.status).toBe(423)
     expect(again.json().outcome).toBe('locked')
     expect(fills).toHaveLength(1)
-    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(true)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(true)
     expect((await call('POST', `/api/vault/web-logins/${e.id}/unlock`, SESSION)).status).toBe(200)
     // The unlock lifts the lock only: the unknown outcome's 15-minute cool-down still runs out first.
     expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
@@ -194,7 +194,7 @@ describe('attempt rules', () => {
     const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
     expect(again.status).toBe(429)
     expect(again.json().outcome).toBe('cooldown')
-    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(false)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(false)
   })
 
   it('a new password lifts the lock', async () => {
@@ -246,7 +246,7 @@ describe('the MCP output folder after a login', () => {
     expect(existsSync(during)).toBe(false)
     expect(r.text + h.logs.join('\n')).not.toContain(SECRET)
     // Our own failure is not a submit: a cool-down, not a lock.
-    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(false)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(false)
     expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
   })
 })
