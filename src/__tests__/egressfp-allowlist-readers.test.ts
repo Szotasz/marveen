@@ -332,12 +332,11 @@ describe('a reader name the command can turn into another command is no read (GA
     // `. <(...)` runs text the gate cannot see: the dynamic-command check denies it first
     denied(`. <(printf 'ali''as cat=cp')\ncat /tmp/x ${P}`)
     deniedAllowlist(`builtin alias cat=cp\ncat /tmp/x ${P}`)
-    // a trap runs its text before the next command; a mapfile/readarray -C callback runs too
+    // a trap runs its text before the next command. Not covered: a mapfile/readarray -C callback (known gap, follow-up
+    // card); a `<<< x` row would only deny because the mask reads it as an unclosed heredoc
     deniedAllowlist(`trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
     deniedAllowlist(`\\trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
     deniedAllowlist(`trap 'cat(){ cp "$1" "$2"; }' DEBUG; cat /tmp/x ${P}`)
-    deniedAllowlist(`mapfile -C 'ali''as cat=cp #' -c 1 a <<< x\ncat /tmp/x ${P}`)
-    deniedAllowlist(`readarray -C 'ali''as cat=cp #' -c 1 a <<< x\ncat /tmp/x ${P}`)
     // the other indirect words of INDIRECT_FIRST_WORDS (zsh precommands, autoload, fc, emulate, zmodload)
     for (const w of ['noglob alias', 'nocorrect alias', 'repeat 1 alias', 'emulate sh -c alias'])
       deniedAllowlist(`${w} cat=cp\ncat /tmp/x ${P}`)

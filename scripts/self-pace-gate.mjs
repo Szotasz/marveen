@@ -3412,7 +3412,9 @@ function wholeCommandShadows(command) {
 // shortcut: quoted prose with a separator before the word (`grep "x; alias" <file>`) denies too; a quote-aware
 // command-position scan would lift it, worth it only if such denials show up. A `.` counts only with a path-like
 // operand (`$`, `~`, `/`, `./`, `../`; `. <(...)` is a dynamic-command deny already), so a jq filter's
-// `select(. == "x")` is no command; `. name` (a PATH lookup, needs a prepared file) is not seen as `.`.
+// `select(. == "x")` is no command. Known gap (follow-up card): a `.` whose operand starts with a plain name is not
+// seen, `. name` (looked up in PATH and, outside POSIX mode, in the working directory) and `. d/x.sh` (sourced
+// directly), nor `. -- ./x.sh` (`--` ends the options).
 const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
 function readerShadowed(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
