@@ -20,7 +20,8 @@
     "syntax-check": "node --check web/app.js web/sw.js",
     "smoke": "playwright test --config=playwright.config.ts",
     "skill": "tsx scripts/skill.ts",
-    "browser-verify": "playwright test --config=playwright.browser.config.ts"
+    "browser-verify": "playwright test --config=playwright.browser.config.ts",
+    "test:affected": "node scripts/test-affected.mjs"
   },
   "engines": {
     "node": ">=22"
