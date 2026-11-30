@@ -398,6 +398,10 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/claude-plans-state.json' },
   { rel: 'store/usage-latest.json' },
   { rel: 'store/.claude-rate-limits.json' },
+  // DISPOSABLECLOUD1126 (Dani, #3177 delta): the two live-install markers onDisposableCloud reads; a sub-agent that
+  // removed one would let the cloud variables alone turn the gates off at the next start.
+  { rel: 'store/.dashboard-token' },
+  { rel: 'store/.claude-oauth-token' },
   { rel: 'store/.limit-monitor-quota-state' },
   { rel: 'store/.limit-monitor-heartbeat' },
   { rel: 'store/limit-monitor.log' },
@@ -505,6 +509,20 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
   ...EXTRA_HOOKS_PAIR,
 ]
+
+// DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
+// holds a fresh clone, no live install: no database, no agents, nothing this gate protects. There the clone IS
+// INSTALL_ROOT (this file lives in it), so every git write and every install-file write would be denied for nothing.
+// Both variables are set by the cloud runtime in the session's own environment, which a hook inherits; a local
+// session has neither. Default off.
+// The variables alone never suffice (Dani, #3177): an agent can plant them for its next start (tmux setenv, a shell rc
+// file), and byoc/self_hosted remotes set them on the customer's own machine. A running install always has its
+// dashboard token, and deleting it is a store write this still-active gate denies (both markers are on the
+// sub-agent list above).
+export function onDisposableCloud(env = process.env, root = INSTALL_ROOT) {
+  return env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID) &&
+    !['.dashboard-token', '.claude-oauth-token'].some((f) => existsSync(join(root, 'store', f)))
+}
 
 // Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
 // agents/<name>. Anything that is not exactly the install root counts as a sub-agent, an unset project dir too
@@ -3414,6 +3432,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   let payload
