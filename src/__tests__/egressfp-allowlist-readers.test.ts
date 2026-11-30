@@ -359,4 +359,19 @@ describe('a reader name the command can turn into another command is no read (GA
     // shortcut (known false deny): quoted text with a separator before the word reads as a command position
     deniedAllowlist(`grep -n "x; alias" ${P}`)
   })
+  it('g: the command hash table and a PATH write make a reader name run another binary (review 6117263247)', () => {
+    deniedAllowlist(`hash cat=/tmp/x\ncat /tmp/y ${P}`)
+    deniedAllowlist(`hash -p /tmp/x cat\ncat /tmp/y ${P}`)
+    deniedAllowlist(`PATH=/tmp/b:$PATH cat /tmp/y ${P}`)
+    deniedAllowlist(`export PATH=/tmp/b:$PATH\ncat /tmp/y ${P}`)
+    deniedAllowlist(`PATH+=:/tmp/b; cat /tmp/y ${P}`)
+    deniedAllowlist(`path[1]=/tmp/b; cat /tmp/y ${P}`)
+    // controls: a PATH read, an export without a value, another *PATH variable, the word as an argument
+    allowed(`echo $PATH; cat ${P}`)
+    allowed(`export PATH; cat ${P}`)
+    allowed(`grep -n PATH ${P}`)
+    allowed(`MANPATH=/x cat ${P}`)
+    allowed(`cat ${P} | grep hash`)
+    allowed(`grep -n "PATH=/x" ${P}`)
+  })
 })

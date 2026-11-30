@@ -3410,18 +3410,24 @@ function wholeCommandShadows(command) {
 // pattern, and the words after its `)` run: `case x in x | cat )cp ...`). The word is matched with quotes and
 // backslashes removed, because bash unquotes a command name (`\alias cat=cp` and `'alias' cat=cp` run alias).
 // shortcut: quoted prose with a separator before the word (`grep "x; alias" <file>`) denies too; a quote-aware
-// command-position scan would lift it, worth it only if such denials show up. A `.` counts only with a path-like
+// command-position scan would lift it, worth it only if such denials show up. Also denied, by design: a compound
+// read that runs one of the words first (`source .venv/bin/activate && cat <file>`, `command -v jq && jq . <file>`,
+// `. ./env.sh; jq ... <file>`); split the command. A `.` counts only with a path-like
 // operand (`$`, `~`, `/`, `./`, `../`; `. <(...)` is a dynamic-command deny already), so a jq filter's
 // `select(. == "x")` is no command. Known gap (follow-up card): a `.` whose operand starts with a plain name is not
 // seen, `. name` (looked up in PATH and, outside POSIX mode, in the working directory) and `. d/x.sh` (sourced
 // directly), nor `. -- ./x.sh` (`--` ends the options).
-const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
+// hash: the command hash table (zsh `hash cat=/x`, bash `hash -p /x cat`) maps a reader name to another binary.
+const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|hash|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
+// A PATH write (`PATH=/x:$PATH cat`, `export PATH=...`, `PATH+=`, zsh `path[1]=`) makes a reader name find another
+// binary. `$PATH`, `export PATH` without a value and `MANPATH=` are no write.
+const PATH_WRITE_RX = /(?:^|[\s;&|(){}`])(?:PATH|path)(?:\+?=|\[)/
 function readerShadowed(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
   const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
   // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
   const masked = maskInertLiterals(src, [], true) ?? bare
-  return ANY_FUNCTION_DEF_RX.test(masked) || READER_SHADOW_RX.test(bare)
+  return ANY_FUNCTION_DEF_RX.test(masked) || PATH_WRITE_RX.test(masked) || READER_SHADOW_RX.test(bare)
 }
 
 // The definition/shadow half of wholeCommandShadows, without the variable writers.
