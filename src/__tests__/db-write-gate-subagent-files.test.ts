@@ -16,8 +16,8 @@ import { spawnSync } from 'node:child_process'
 // PLANSSTATEGATE1125: and the quota gate's two inputs (only the dashboard and the scripts it runs write them).
 // QUOTAGATE1128 (Geri's #3198 review): limit-monitor.sh's delivery stamp and heartbeat, and its owner-alert outbox dir.
 // QUOTAGATE1128 follow-up (Samu's touch probe): its log, whose mtime #3198's dashboard counts as a run.
-const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json', 'claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
-const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', '.fleet-memgate-observe', '.channel-unconfigured', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
+const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json', 'claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
+const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
 
 let base: string
 let root: string

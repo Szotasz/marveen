@@ -382,6 +382,8 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/provenance-gate-rules.json' },
   { rel: 'store/outgoing-copy-gate-rules.json' },
   { rel: 'store/credential-gate.json' },
+  // WOOWEBHOOKGATE1130: the woo-webhook-egress-gate's host allowlist, its root of trust.
+  { rel: 'store/woo-webhook-allowed-hosts.json' },
   { rel: 'store/egress-measure-hosts.json' },
   { rel: 'store/.fleet-memgate-observe' },
   { rel: 'store/.channel-unconfigured' },
