@@ -4,7 +4,7 @@
 //   POST   /api/vault/web-logins            create (owner)
 //   PUT    /api/vault/web-logins/:id        change, a new password included (owner)
 //   DELETE /api/vault/web-logins/:id        delete, the password with it (owner)
-//   POST   /api/vault/web-logins/:id/unlock lift the wrong-password lock (owner)
+//   POST   /api/vault/web-logins/:id/unlock lift the lock (owner)
 //   POST   /api/vault/web-logins/:id/login  an AGENT logs in, in its own browser; the answer is the outcome only
 //
 // Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the shared token claims (X-Agent-Id).
@@ -157,6 +157,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     busy.add(agent)
     const startedMs = Date.now()
     let outcome: LoginOutcome = 'unknown'
+    let submitted = false
     try {
       const endpoint = await webLoginDeps.ensureBrowser(agent)
       if (!endpoint) outcome = 'browser-unavailable'
@@ -164,7 +165,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
         const password = readWebLoginPassword(id)
         if (password === null) outcome = 'unknown'
         else {
-          outcome = (await webLoginDeps.fill({
+          const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
             origin: entry.origin,
             loginUrl: entry.loginUrl ?? `${entry.origin}/`,
@@ -172,17 +173,21 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
             password,
             userSelector: entry.userSelector,
             passSelector: entry.passSelector,
-          })).outcome
+          })
+          outcome = r.outcome
+          submitted = r.submitted
         }
       }
     } catch {
+      // Our own failure (the browser, the password read, a throwing filler): the password was not submitted.
       outcome = 'unknown'
+      submitted = false
     } finally {
       // Whatever the agent's browser tool wrote while the password could be in the page goes before the answer.
       cleanOutputDirSince(webLoginDeps.outputDir(agent), startedMs)
       busy.delete(agent)
     }
-    recordAttempt(id, agent, outcome, nowSec)
+    recordAttempt(id, agent, outcome, submitted, nowSec)
     logRow(outcome)
     json(res, { outcome })
     return true

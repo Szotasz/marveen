@@ -1,8 +1,9 @@
 // VAULTLOGIN1112: the web-logins vault sub-resource and the vault-login route, with the browser and the filler
 // stubbed. What is pinned: an entry allows nobody until the owner names an agent; writes are the owner's; the
-// password never comes back (list, create answer, login answer, log lines); a wrong password locks the entry until
-// the owner unlocks it; a site's non-answer cools the entry down; the MCP output folder is emptied of what the call
-// window wrote; every generic vault path refuses the web-login password.
+// password never comes back (list, create answer, login answer, log lines); a wrong password, and an unknown outcome
+// after the submit (VAULTUNKNOWNLOCK1129), lock the entry until the owner unlocks it; a site's non-answer before the submit,
+// and a 2fa, cool the entry down; the MCP output folder is emptied of what the call window wrote; every generic vault
+// path refuses the web-login password.
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -60,6 +61,7 @@ async function call(method: string, path: string, auth: RouteContext['auth'], bo
 
 let fills: Array<Record<string, unknown>> = []
 let nextOutcome = 'success'
+let nextSubmitted = false
 let outDir = ''
 let duringFill: (() => void) | null = null
 
@@ -71,10 +73,10 @@ beforeEach(() => {
   getDb().exec('DELETE FROM vault_web_logins; DELETE FROM auth_sessions; DELETE FROM dashboard_users')
   _clearSessionCacheForTest()
   h.vault.clear(); h.logs.length = 0
-  fills = []; nextOutcome = 'success'; duringFill = null
+  fills = []; nextOutcome = 'success'; nextSubmitted = false; duringFill = null
   outDir = mkdtempSync(join(tmpdir(), 'vl-out-'))
   webLoginDeps.ensureBrowser = async () => 'http://127.0.0.1:9400'
-  webLoginDeps.fill = async (req) => { fills.push({ ...req }); duringFill?.(); return { outcome: nextOutcome as never } }
+  webLoginDeps.fill = async (req) => { fills.push({ ...req }); duringFill?.(); return { outcome: nextOutcome as never, submitted: nextSubmitted } }
   webLoginDeps.outputDir = () => outDir
   webLoginDeps.syncMcp = async () => []
 })
@@ -162,6 +164,38 @@ describe('attempt rules', () => {
     expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('success')
   })
 
+  it('an unknown outcome after the submit locks the entry like a wrong password; after the owner\'s unlock it may try again once the cool-down is over', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = 'unknown'; nextSubmitted = true
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('unknown')
+    nextOutcome = 'success'
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(423)
+    expect(again.json().outcome).toBe('locked')
+    expect(fills).toHaveLength(1)
+    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(true)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/unlock`, SESSION)).status).toBe(200)
+    // The unlock lifts the lock only: the unknown outcome's 15-minute cool-down still runs out first.
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
+    getDb().prepare('UPDATE vault_web_logins SET last_attempt_at = last_attempt_at - ? WHERE id = ?').run(15 * 60, e.id)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('success')
+    expect(fills).toHaveLength(2)
+  })
+
+  it.each([
+    ['unknown', false, 'an unknown outcome before the submit'],
+    ['2fa', true, 'a 2fa after the submit (the owner is typing the code)'],
+    ['2fa', false, 'a 2fa after the username step'],
+  ] as Array<[string, boolean, string]>)('%s with submitted=%s: a cool-down, no lock (%s)', async (o, sub) => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = o; nextSubmitted = sub
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(429)
+    expect(again.json().outcome).toBe('cooldown')
+    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(false)
+  })
+
   it('a new password lifts the lock', async () => {
     const e = await create({ allowedAgents: ['geri'] })
     nextOutcome = 'wrong'
@@ -210,6 +244,9 @@ describe('the MCP output folder after a login', () => {
     expect(r.json()).toEqual({ outcome: 'unknown' })
     expect(existsSync(during)).toBe(false)
     expect(r.text + h.logs.join('\n')).not.toContain(SECRET)
+    // Our own failure is not a submit: a cool-down, not a lock.
+    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins[0].locked).toBe(false)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
   })
 })
 

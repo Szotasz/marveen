@@ -1777,7 +1777,7 @@ export function initDatabase(dbPathOverride?: string): void {
   // --- Vault web logins (VAULTLOGIN1112) ---
   // The password lives in the AES-256-GCM vault as web-login-<id>; this row holds only what is not secret. An empty
   // allowed_agents list ('[]', the default) means no agent may log in with it. locked_at is set after a wrong password
-  // and cleared only by the owner (the unlock route).
+  // or an unknown outcome after the submit, and cleared only by the owner (the unlock route).
   db.exec(`
     CREATE TABLE IF NOT EXISTS vault_web_logins (
       id TEXT PRIMARY KEY,
