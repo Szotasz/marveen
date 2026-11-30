@@ -22,18 +22,28 @@
 // - A broken hook payload (stdin not JSON) exits 0, so a broken gate does not
 //   stop unrelated tools; a matching tool with an unusable input is blocked.
 //
+// - update_webhook changing the topic without delivery_url: blocked. A topic
+//   change makes an already-active hook (whose stored URL predates this gate)
+//   send a new data class, e.g. customer.created; the URL must be restated.
+//
 // Allowlist: $WOO_WEBHOOK_ALLOWED_HOSTS_FILE, default
-// <project>/store/woo-webhook-allowed-hosts.json, shape {"hosts": ["api.example.com"]}.
+// <install root>/store/woo-webhook-allowed-hosts.json, shape {"hosts": ["api.example.com"]}.
+// The install root comes from this script's own location, NOT from
+// CLAUDE_PROJECT_DIR or cwd: a sub-agent's project dir is agents/<name>, a folder
+// it can write, so reading the list from there would let it whitelist any host
+// with one file write (review on #3235). The file itself is on the db-write-gate
+// sub-agent protected list, since it is this gate's root of trust.
 // Exact host match, lowercase; no wildcard on purpose.
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const TOOL_RE = /__(create|update)_webhook$/
+const INSTALL_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-export function allowlistPath(env = process.env) {
+export function allowlistPath(env = process.env, root = INSTALL_ROOT) {
   if (env.WOO_WEBHOOK_ALLOWED_HOSTS_FILE) return env.WOO_WEBHOOK_ALLOWED_HOSTS_FILE
-  const root = env.CLAUDE_PROJECT_DIR || process.cwd()
   return join(root, 'store', 'woo-webhook-allowed-hosts.json')
 }
 
@@ -76,6 +86,9 @@ export function webhookDecision(toolName, input, hosts) {
   if (String(i.status ?? '').toLowerCase() === 'active') {
     return 'update_webhook status=active without delivery_url: the stored URL cannot be checked here'
   }
+  if (has('topic')) {
+    return 'update_webhook topic change without delivery_url: the stored URL cannot be checked here'
+  }
   return null
 }
 
@@ -97,4 +110,18 @@ function main() {
   process.exit(2)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main()
+// The entry guard compares real paths: import.meta.url is resolved and
+// URL-encoded, argv[1] is raw, so a plain string compare never matched under a
+// symlink (/tmp on macOS) or a path with a space, main() never ran and every
+// call passed (review on #3235). Same pattern as egress-gate.mjs.
+export function isInvokedDirectly(argv1 = process.argv[1]) {
+  try {
+    const self = realpathSync(fileURLToPath(import.meta.url))
+    const entry = argv1 ? realpathSync(argv1) : ''
+    return self === entry
+  } catch {
+    return false
+  }
+}
+
+if (isInvokedDirectly()) main()

@@ -113,7 +113,7 @@ const EXPECTED: Record<string, string[]> = {
     'googlechat-thread-guard.py @ mcp__plugin_googlechat_googlechat__reply',
     // WOOWEBHOOKGATE1130: a WooCommerce webhook's delivery_url must be on the host
     // allowlist (store/woo-webhook-allowed-hosts.json); fail-closed tail.
-    'woo-webhook-egress-gate.mjs @ ^mcp__woocommerce__(create|update)_webhook$',
+    'woo-webhook-egress-gate.mjs @ ^mcp__.*__(create|update)_webhook$',
   ],
   Stop: ['marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py', 'slack_progress_clear.py', 'login-lost-alert.py'],
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],

@@ -256,7 +256,7 @@
         ]
       },
       {
-        "matcher": "^mcp__woocommerce__(create|update)_webhook$",
+        "matcher": "^mcp__.*__(create|update)_webhook$",
         "hooks": [
           {
             "type": "command",

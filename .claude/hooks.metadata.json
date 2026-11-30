@@ -399,7 +399,7 @@
         "hook": "woo-webhook-egress-gate",
         "gate": true,
         "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
-        "fingerprint": "fed340f62b8598f1dcf2d0305fd71d9e394390e523c1028cfb744fd6bf87e360"
+        "fingerprint": "b177d8b74184f7b53e9c4c5f0926ef9ed1dbea8a6ea9b240862192aeb2d58718"
       }
     ],
     "Stop": [
