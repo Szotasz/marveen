@@ -304,6 +304,13 @@ export const PROTECTED_INSTALL_PATHS = [
   // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
   // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
   { rel: 'store/colleague-accounts.json' },
+  // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
+  // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
+  // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
+  // the owner's approval and the next letter. The allowlist names who a calendar invite may go to: an invite is an
+  // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
+  { rel: 'store/email-signature', dir: true },
+  { rel: 'store/calendar-invite-allowlist.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -702,6 +709,8 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
+  // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
+  'email-signature', 'calendar-invite-allowlist.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
