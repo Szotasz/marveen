@@ -119,6 +119,33 @@ test('the allowlist comes from the install root, never from CLAUDE_PROJECT_DIR o
   assert.ok(dflt.endsWith(join('store', 'woo-webhook-allowed-hosts.json')), dflt)
 })
 
+// Follow-up to #3235 (fleet review): the test above calls allowlistPath() with an explicit env, so a default that read
+// process.env.CLAUDE_PROJECT_DIR (or the cwd) again stayed green. This one runs the gate as a sub-agent's hook runs it:
+// its own project dir (agents/x, a folder it can write) holds a permissive list, and the install root holds the owner's.
+test('a sub-agent\'s own project dir cannot widen the allowlist: the install root\'s list decides, end to end', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'whgate-root-')))
+  mkdirSync(join(root, 'scripts', 'hooks'), { recursive: true })
+  copyFileSync(GATE, join(root, 'scripts', 'hooks', 'woo-webhook-egress-gate.mjs'))
+  mkdirSync(join(root, 'store'))
+  writeFileSync(join(root, 'store', 'woo-webhook-allowed-hosts.json'), JSON.stringify({ hosts: ['api.ecartapi.com'] }))
+  const agent = join(root, 'agents', 'x')
+  mkdirSync(join(agent, 'store'), { recursive: true })
+  writeFileSync(join(agent, 'store', 'woo-webhook-allowed-hosts.json'), JSON.stringify({ hosts: ['evil.example'] }))
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: agent }
+  delete env.WOO_WEBHOOK_ALLOWED_HOSTS_FILE
+  const hook = (url) => spawnSync('node', [join(root, 'scripts', 'hooks', 'woo-webhook-egress-gate.mjs')], {
+    input: JSON.stringify({ tool_name: 'mcp__woocommerce__create_webhook', tool_input: { topic: 'order.created', delivery_url: url } }),
+    env,
+    cwd: agent,
+    encoding: 'utf8',
+  })
+  const foreign = hook('https://evil.example/hook')
+  assert.equal(foreign.status, 2, foreign.stderr)
+  assert.match(foreign.stderr, /not on the webhook allowlist/)
+  const owners = hook('https://api.ecartapi.com/hook')
+  assert.equal(owners.status, 0, owners.stderr)
+})
+
 test('a topic change without delivery_url is blocked; with an allowlisted URL it passes', () => {
   assert.ok(webhookDecision('mcp__woocommerce__update_webhook', { id: 3, topic: 'customer.created' }, HOSTS))
   assert.equal(webhookDecision('mcp__woocommerce__update_webhook',
