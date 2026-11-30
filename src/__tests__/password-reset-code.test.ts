@@ -13,7 +13,7 @@ import { resolveSession, _clearSessionCacheForTest } from '../web/auth-sessions.
 import { _resetThrottleForTest } from '../web/login-throttle.js'
 import { _setTotpStorePathForTest, _resetTotpStateForTest } from '../web/dashboard-totp.js'
 import { hotp, base32Decode, totpStepAt } from '../web/totp.js'
-import { generateResetCode, normalizeResetCode, _resetPasswordResetCodesForTest, RESET_CODE_TTL_MS } from '../web/password-reset-code.js'
+import { generateResetCode, normalizeResetCode, _resetPasswordResetCodesForTest, RESET_CODE_TTL_MS, issueResetCode, dropResetCode, checkResetCode } from '../web/password-reset-code.js'
 import { notifySecurityEvent, sendOwnerPrivate } from '../notify.js'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -123,6 +123,18 @@ describe('the code itself', () => {
     for (let i = 0; i < 50; i++) expect(generateResetCode()).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{2}$/)
     expect(normalizeResetCode(' ab1o-il2z-9q ')).toBe('AB10112Z9Q')
   })
+
+  it('a failed send drops only its own code: a newer request\'s code, issued meanwhile, stays', () => {
+    _resetPasswordResetCodesForTest()
+    const a = issueResetCode(77).code
+    const b = issueResetCode(77).code
+    dropResetCode(77, a)
+    expect(checkResetCode(77, b).ok).toBe(true)
+    _resetPasswordResetCodesForTest()
+    const c = issueResetCode(78).code
+    dropResetCode(78, c)
+    expect(checkResetCode(78, c).ok).toBe(false)
+  })
 })
 
 describe('POST /api/auth/password-reset/request', () => {
@@ -175,6 +187,24 @@ describe('POST /api/auth/password-reset/request', () => {
     expect(b.status).toBe(502)
     expect((await complete({ code: b.code })).res.statusCode).toBe(401)
     expect(audit('security.password_reset_not_delivered')).toBe(2)
+  })
+
+  it('A\'s send fails after B got a code: B\'s delivered code stays valid (A drops only its own)', async () => {
+    await seedUser()
+    let failA: () => void = () => {}
+    vi.mocked(sendOwnerPrivate).mockImplementationOnce(async (text: string) => {
+      sent.push(text)
+      await new Promise<void>((resolve) => { failA = resolve })
+      return { sent: false, reason: 'failed' }
+    })
+    const before = sent.length
+    const pA = call('POST', '/api/auth/password-reset/request', { auth: TOKEN, body: { username: 'alice' } })
+    await vi.waitFor(() => expect(sent.length).toBe(before + 1))
+    const b = await requestCode('alice')
+    expect(b.status).toBe(200)
+    failA()
+    expect((await pA).res.statusCode).toBe(502)
+    expect((await complete({ code: b.code })).res.statusCode).toBe(200)
   })
 })
 

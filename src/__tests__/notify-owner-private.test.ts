@@ -37,14 +37,35 @@ describe('sendOwnerPrivate', () => {
   it('a DM channel id (D...) as the target is posted to directly: no conversations.open needed', async () => {
     Object.assign(settings, { NOTIFY_SLACK_TARGET: 'D0C74N9SAF6' })
     const send = ok()
-    expect(await sendOwnerPrivate('code', { send: send as never })).toEqual({ sent: true, via: 'slack' })
+    const drift = vi.fn(async () => false)
+    const verdict = vi.fn(async () => 'ok' as const)
+    expect(await sendOwnerPrivate('code', { send: send as never, drift, verdict })).toEqual({ sent: true, via: 'slack' })
     expect((send.mock.calls[0] as unknown[])[0]).toBe('D0C74N9SAF6')
     for (const channelish of ['C0123456789', 'G0123456789', '#alerts']) {
       settings.NOTIFY_SLACK_TARGET = channelish
       const s2 = ok()
-      await sendOwnerPrivate('code', { send: s2 as never })
+      await sendOwnerPrivate('code', { send: s2 as never, drift, verdict })
       expect((s2.mock.calls[0] as unknown[])[0]).toBe('dm')
     }
+    // the D... target is checked like the approval DM; the 'dm' (user id) path needs neither check
+    expect(drift.mock.calls).toEqual([['D0C74N9SAF6']])
+    expect(verdict).toHaveBeenCalledTimes(1)
+    expect((verdict.mock.calls[0] as unknown[])[0]).toBe('D0C74N9SAF6')
+  })
+
+  it('a D... target someone other than the owner writes in never gets the code: the private Telegram chat may, the DM not', async () => {
+    Object.assign(settings, { NOTIFY_SLACK_TARGET: 'D0C74N9SAF6' })
+    const send = ok()
+    const verdict = vi.fn(async () => 'foreign' as const)
+    const drift = vi.fn(async () => false)
+    const telegram = vi.fn(async () => true)
+    expect(await sendOwnerPrivate('code', { send: send as never, drift, verdict, telegram })).toEqual({ sent: true, via: 'telegram' })
+    expect(send).not.toHaveBeenCalled()
+    settings.NOTIFY_TELEGRAM_FALLBACK = '0'
+    const telegram2 = vi.fn(async () => true)
+    expect(await sendOwnerPrivate('code', { send: send as never, drift, verdict, telegram: telegram2 })).toEqual({ sent: false, reason: 'failed' })
+    expect(send).not.toHaveBeenCalled()
+    expect(telegram2).not.toHaveBeenCalled()
   })
 
   it('a failed Slack DM falls back to the private Telegram chat, unless the Telegram fallback is off', async () => {

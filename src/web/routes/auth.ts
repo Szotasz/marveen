@@ -963,7 +963,8 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     const { code } = issueResetCode(user.id)
     const sent = await sendOwnerPrivate(resetCodeMessage(user.username, code, dashboardLang()))
     if (!sent.sent) {
-      dropResetCode(user.id)
+      // Only THIS request's code: a newer request may have issued (and delivered) another one meanwhile.
+      dropResetCode(user.id, code)
       logConfigChange('security.password_reset_not_delivered', null, user.username, sent.reason)
       if (sent.reason === 'no_private_channel') {
         json(res, { error: 'No private chat with the owner is set up (Slack DM or Telegram), so the code cannot be sent. Use the recovery on the machine: docs/dashboard-auth-recovery.md.', code: 'no_private_channel' }, 409)

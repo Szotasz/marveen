@@ -518,7 +518,12 @@ export async function notifySecurityEvent(text: string): Promise<void> {
  */
 export async function sendOwnerPrivate(
   text: string,
-  deps: { send?: typeof SendSlack; telegram?: (chatId: string, text: string) => Promise<boolean> } = {},
+  deps: {
+    send?: typeof SendSlack
+    telegram?: (chatId: string, text: string) => Promise<boolean>
+    verdict?: (channel: string, owner: string | null) => Promise<'ok' | 'foreign' | 'unknown'>
+    drift?: (current: string) => Promise<boolean>
+  } = {},
 ): Promise<{ sent: true; via: 'slack' | 'telegram' } | { sent: false; reason: 'no_private_channel' | 'failed' }> {
   let setting: SettingFn
   try { setting = await loadSetting() } catch { return { sent: false, reason: 'failed' } }
@@ -534,7 +539,21 @@ export async function sendOwnerPrivate(
   let tried = false
   const viaSlack = async (): Promise<boolean> => {
     try {
-      const send = deps.send ?? (await import('./slack-notify.js')).sendSlackNotification
+      const sn = await import('./slack-notify.js')
+      const send = deps.send ?? sn.sendSlackNotification
+      if (slackTarget !== 'dm') {
+        // The same two checks as the owner's approval DM (sendOwnerSlack): a target changed around the settings route
+        // is announced first, and a D... channel someone other than the owner writes in is never used for the code.
+        await (deps.drift ?? noticeTargetDrift)(slackTarget)
+        const owner = sn.resolveOwnerUserId(setting('SLACK_OWNER_USER_ID'), (() => {
+          try { const f = `${sn.mainSlackStateDir()}/access.json`; return existsSync(f) ? readFileSync(f, 'utf-8') : null } catch { return null }
+        })())
+        if ((await (deps.verdict ?? sn.ownerDmVerdict)(slackTarget, owner)) === 'foreign') {
+          tried = true
+          logger.error({ channel: slackTarget }, 'owner private message NOT sent: someone other than the owner writes in that Slack DM (NOTIFY_SLACK_TARGET)')
+          return false
+        }
+      }
       const r = await send(slackTarget, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID'), raw: true })
       if (r.ok) return true
       // no_slack_token / unresolved_target: Slack is not set up for a DM here, which is not a failed try.

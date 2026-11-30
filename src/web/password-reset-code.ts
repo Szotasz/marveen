@@ -96,7 +96,10 @@ export function countResetFailure(userId: number): boolean {
 }
 
 /** Use the code up (after the password was set) or drop it (a failed delivery). */
-export function dropResetCode(userId: number): void {
+/** With `code`, only that code is dropped: a newer request's code (issued while this one's send was failing) stays. */
+export function dropResetCode(userId: number, code?: string): void {
+  const entry = pending.get(userId)
+  if (code !== undefined && !(entry && entry.hash.equals(hashCode(normalizeResetCode(code))))) return
   pending.delete(userId)
 }
 
