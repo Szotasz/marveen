@@ -58,6 +58,8 @@ export function changeTypeProblem(changes: Record<string, unknown>): string | nu
 /** preCheckSha256: the bytes of the proposed preCheck script at filing; the owner approves those, not just a path. */
 export interface ScheduleChangeSpec { task: string; base_hash: string; changes: Record<string, string | number | boolean | null>; preCheckSha256?: string }
 
+/** The approval text carries the whole preCheck script (the owner approves code they saw); above this, no proposal. */
+export const PRECHECK_TEXT_MAX_BYTES = 16 * 1024
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const sha256Bytes = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
 /** The proposed preCheck script's bytes, or null when it cannot be read. */
@@ -71,11 +73,11 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, hash: string, lang: 'hu' | 'en'): string {
   const lines = Object.keys(spec.changes).sort().map((k) => `- ${k}: ${JSON.stringify(current[k] ?? null)} -> ${JSON.stringify(spec.changes[k])}`)
   const script = spec.preCheckSha256 && typeof spec.changes.preCheck === 'string' ? preCheckBytes(spec.task, spec.changes.preCheck) : null
-  const head = script ? JSON.stringify(script.subarray(0, 300).toString('utf8')) : ''
+  const text = script ? JSON.stringify(script.toString('utf8')) : ''
   const pre = spec.preCheckSha256
     ? [lang === 'hu'
-        ? `A preCheck-szkript tartalma kötve (sha256 ${spec.preCheckSha256.slice(0, 16)}), ha eltér, nem fut le. Eleje: ${head}`
-        : `The preCheck script's bytes are bound (sha256 ${spec.preCheckSha256.slice(0, 16)}); if they differ, nothing is applied. Start: ${head}`]
+        ? `A preCheck-szkript tartalma kötve (sha256 ${spec.preCheckSha256.slice(0, 16)}), ha eltér, nem fut le. A szkript: ${text}`
+        : `The preCheck script's bytes are bound (sha256 ${spec.preCheckSha256.slice(0, 16)}); if they differ, nothing is applied. Script: ${text}`]
     : []
   return lang === 'hu'
     ? [`Ütemezett feladat módosítása: ${spec.task}`, 'A szerver pontosan ezeket a mezőket írja át (jelenlegi -> javasolt):', ...lines, ...pre, `Ellenőrző kód: ${hash.slice(0, 8)}`].join('\n')
@@ -108,6 +110,7 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu
   if (typeof changes.preCheck === 'string') {
     const bytes = preCheckBytes(task, changes.preCheck)
     if (!bytes) return { status: 400, body: { error: 'preCheck script not found or not readable; create it first, then propose' } }
+    if (bytes.length > PRECHECK_TEXT_MAX_BYTES) return { status: 400, body: { error: `preCheck script is over ${PRECHECK_TEXT_MAX_BYTES} bytes; the owner must see all of it, so it is not proposed` } }
     spec.preCheckSha256 = sha256Bytes(bytes)
   }
   const json = canonicalJson(spec)

@@ -43,7 +43,7 @@ const { MAIN_AGENT_ID } = await import('../config.js')
 const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
-const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart } = await import('../web/schedule-change-approval.js')
+const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
 registerScheduleChangeConsumer()
 
 const TASK = 'nightly-check'
@@ -141,6 +141,22 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
   it('refused: a preCheck script that does not exist yet (its bytes cannot be bound)', async () => {
     expect((await file({ preCheck: 'missing.sh' })).status).toBe(400)
     expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
+  })
+
+  it('the owner sees the whole preCheck script: the last line of a 1 KiB script is in the approval text', async () => {
+    const last = 'echo last-line-of-the-script'
+    writeScript('#!/bin/sh\n' + '# filler\n'.repeat(110) + last + '\n')
+    const r = await file()
+    expect(r.status).toBe(201)
+    expect(db.getApproval(r.body.approvalId)!.action_description).toContain(last)
+  })
+
+  it('refused with 400, not truncated: a preCheck script over 16 KiB', async () => {
+    writeScript('#'.repeat(PRECHECK_TEXT_MAX_BYTES) + '\n')
+    expect((await file()).status).toBe(400)
+    expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
+    writeScript('#'.repeat(PRECHECK_TEXT_MAX_BYTES - 1) + '\n')
+    expect((await file()).status).toBe(201)
   })
 
   it('a schedule_change approval cannot be filed by hand on POST /api/approvals (server-filed only)', async () => {
