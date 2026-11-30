@@ -27,8 +27,9 @@ export interface FillRequest {
 
 export interface FillResult {
   outcome: LoginOutcome
-  /** Whether the password was submitted (set right before the Enter on the password field). A non-success after a
-   *  submit locks the entry (VAULTUNKNOWNLOCK1129): a second try could lock the account on the site. */
+  /** Whether the password reached the page: set right before the fill of the password field (VAULTFILLLOCK1130),
+   *  which also covers the Enter after it. A non-success after it locks the entry (VAULTUNKNOWNLOCK1129): a second try
+   *  could lock the account on the site, or type the password again into a page that already took it. */
   submitted: boolean
 }
 
@@ -147,7 +148,11 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
   const passSelector = req.passSelector || PASSWORD_SELECTOR
   const userSelector = req.userSelector || USERNAME_SELECTOR
   let submitted = false
-  const result = (outcome: LoginOutcome): FillResult => ({ outcome, submitted })
+  // VAULTFILLLOCK1130 (Dani 87245): once the password is in the field, a page that leaves its origin on input (or a
+  // frame that goes away during the fill) may already have taken it. Every outcome from here on reports submitted, so
+  // a failure locks the entry instead of a cool-down after which the next try types it in again.
+  let typed = false
+  const result = (outcome: LoginOutcome): FillResult => ({ outcome, submitted: submitted || typed })
 
   // Any DEBUG at all: Playwright's own debug log would write the typed text to the dashboard's stderr.
   if (playwrightDebugOn(process.env.DEBUG)) return result('browser-unavailable')
@@ -195,6 +200,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     // navigates on input could otherwise take the Enter to another origin (VAULTLOGINFOLLOW1123 N3, Dani #3071).
     const field = await pw.field.elementHandle({ timeout: left() })
     if (!field) return result('no-form')
+    typed = true
     await field.fill(req.password, { timeout: left() })
     if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) {
       await clearPasswordFields(page)
@@ -214,7 +220,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     if (outcome === '2fa') keepOpen = true
     return result(outcome)
   } catch {
-    // An error after the submit is still a submit (submitted stays true): the caller locks on it.
+    // An error after the fill or the submit reports submitted (typed or submitted stays true): the caller locks on it.
     return result('unknown')
   } finally {
     if (page && !page.isClosed()) {

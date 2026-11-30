@@ -183,10 +183,24 @@ describe('attempt rules', () => {
     expect(fills).toHaveLength(2)
   })
 
+  // VAULTFILLLOCK1130 (Dani 87245): the page left its origin after the password was typed; it may have taken the value.
+  it('an origin change after the password was typed locks the entry like a wrong password', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = 'origin-mismatch'; nextSubmitted = true
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('origin-mismatch')
+    nextOutcome = 'success'
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(423)
+    expect(again.json().outcome).toBe('locked')
+    expect(fills).toHaveLength(1)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(true)
+  })
+
   it.each([
     ['unknown', false, 'an unknown outcome before the submit'],
     ['2fa', true, 'a 2fa after the submit (the owner is typing the code)'],
     ['2fa', false, 'a 2fa after the username step'],
+    ['origin-mismatch', false, 'an origin change before the password was typed (VAULTFILLLOCK1130)'],
   ] as Array<[string, boolean, string]>)('%s with submitted=%s: a cool-down, no lock (%s)', async (o, sub) => {
     const e = await create({ allowedAgents: ['geri'] })
     nextOutcome = o; nextSubmitted = sub

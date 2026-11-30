@@ -100,6 +100,9 @@ function siteA(): Server {
     // A page that navigates to ANOTHER origin as soon as the password field gets input (N3): the Enter must not land
     // on the other origin's form, and nothing may be POSTed there.
     if (url.pathname === '/toctou') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login'"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the password field sits in a same-origin frame that removes itself as soon as the field gets input.
+    if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
+    if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
     if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
     res.end(html('Home', '<h1>Home</h1>'))
@@ -288,6 +291,23 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     const r = await run('/toctou')
     expect(['origin-mismatch', 'unknown']).toContain(r.outcome)
     expect(posts.filter((p) => p.site === 'B')).toEqual([])
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  // VAULTFILLLOCK1130 (Dani 87245): the password was already in a page that left its origin on input, so the result
+  // reports it as submitted and the caller locks the entry instead of a cool-down after which it would type it again.
+  // On Chrome the navigation usually interrupts the fill itself (the catch: unknown); when the fill completes first, the
+  // origin check after it answers origin-mismatch. Both lock, because both report submitted.
+  it('a page that leaves for another origin on input: refused, reported as submitted', async () => {
+    posts.length = 0
+    const r = await run('/toctou')
+    expect(['origin-mismatch', 'unknown']).toContain(r.outcome)
+    expect(r.submitted).toBe(true)
+  }, 60_000)
+
+  it('a frame that goes away while the password is filled in: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/detach')).toEqual({ outcome: 'unknown', submitted: true })
     expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
   }, 60_000)
 
