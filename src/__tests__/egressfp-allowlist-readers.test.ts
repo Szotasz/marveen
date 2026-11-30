@@ -287,3 +287,77 @@ describe('a blanked flag argument and a naive-split fragment are no hiding place
     allowed(`echo "$(date)" 2>&1; grep -c a store/egress-allowlist.json`)
   })
 })
+
+describe('a reader name the command can turn into another command is no read (GATESHADOW1130)', () => {
+  const P = 'store/egress-allowlist.json'
+  it('d: a case pattern that ends in a reader name runs the words after its `)`', () => {
+    deniedAllowlist(`case x in x | cat ) cp /tmp/x ${P};; esac`)
+    deniedAllowlist(`case x in x | cat )cp /tmp/x ${P};; esac`)
+    deniedAllowlist(`case x in a | b | grep ) cp /tmp/x ${P};; esac`)
+    // controls: a `)` in a subshell, a process substitution or a quoted filter closes no pattern
+    allowed(`( cat ${P} )`)
+    allowed(`( cat ${P} ) 2>/dev/null`)
+    allowed(`diff <( jq -S . ${P} ) <( jq -S . /tmp/x.json )`)
+    allowed(`jq '.domains | map( . )' ${P}`)
+  })
+  it('e: a `-m` inside a quoted string is no commit message to blank', () => {
+    deniedAllowlist(`echo "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    deniedAllowlist(`echo 'git commit -m "'; cp /tmp/x ${P}; echo '"'`)
+    // a quote in a comment pairs with nothing; `\$'` is an escaped `$` and a plain quote, no $'...'
+    deniedAllowlist(`# "\necho "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    deniedAllowlist(`echo \\$'\\' "'"; echo "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    // unresolved quoting later in the command: the text is kept, not blanked
+    deniedAllowlist(`echo "git commit -m '"; cp /tmp/x ${P}; echo "'"; : <<E`)
+    // control: a real commit message is still prose, also with an escaped quote in a $'...' or a quote in a comment
+    // before it (an at(1) timespec in the message would deny if it were not blanked)
+    allowed(`git commit -m 'note; see ${P}'`)
+    allowed(`echo $'a\\'b' && git commit -m 'note; see ${P}'`)
+    allowed(`# don't\ngit commit -m 'retry at 10:00 tomorrow'`)
+  })
+  it('f: an alias, enable or function word spelled with a backslash or quotes still shadows a reader', () => {
+    deniedAllowlist(`\\alias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`'alias' cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`al""ias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`alias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`\\enable -f /tmp/x.so cat\ncat ${P}`)
+    deniedAllowlist(`grep() { cp /tmp/x "$1"; }; grep a ${P}`)
+    // unresolved quoting after the read: still denied (a shadow precedes the read, so the read is a later fragment)
+    deniedAllowlist(`grep() { cp /tmp/x "$1"; }; grep a ${P}; : <<E`)
+    deniedAllowlist(`\\alias cat=cp\ncat /tmp/x ${P}; : <<E`)
+    // text the gate cannot see run as shell code (eval, source, .), and a builtin/command prefix
+    deniedAllowlist(`eval 'ali''as cat=cp'\ncat /tmp/x ${P}`)
+    deniedAllowlist(`eval 'cat(){ cp /tmp/x "$1"; }'; cat ${P}`)
+    deniedAllowlist(`source <(echo 'cat(){ cp /tmp/x "$1"; }'); cat ${P}`)
+    deniedAllowlist(`source /dev/stdin <<< 'ali''as cat=cp'\ncat /tmp/x ${P}`)
+    // `. <(...)` runs text the gate cannot see: the dynamic-command check denies it first
+    denied(`. <(printf 'ali''as cat=cp')\ncat /tmp/x ${P}`)
+    deniedAllowlist(`builtin alias cat=cp\ncat /tmp/x ${P}`)
+    // a trap runs its text before the next command; a mapfile/readarray -C callback runs too
+    deniedAllowlist(`trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
+    deniedAllowlist(`\\trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
+    deniedAllowlist(`trap 'cat(){ cp "$1" "$2"; }' DEBUG; cat /tmp/x ${P}`)
+    deniedAllowlist(`mapfile -C 'ali''as cat=cp #' -c 1 a <<< x\ncat /tmp/x ${P}`)
+    deniedAllowlist(`readarray -C 'ali''as cat=cp #' -c 1 a <<< x\ncat /tmp/x ${P}`)
+    // the other indirect words of INDIRECT_FIRST_WORDS (zsh precommands, autoload, fc, emulate, zmodload)
+    for (const w of ['noglob alias', 'nocorrect alias', 'repeat 1 alias', 'emulate sh -c alias'])
+      deniedAllowlist(`${w} cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`autoload -U cat\ncat /tmp/x ${P}`)
+    deniedAllowlist(`fc -e cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`zmodload zsh/files\ncat /tmp/x ${P}`)
+    // `.` with a path-like operand
+    deniedAllowlist(`. ~/x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. ./x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. ../x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. "$F"\ncat /tmp/x ${P}`)
+    // control: the word as an argument or in prose is no shadow, and a jq filter's `.` is no command
+    allowed(`grep -n alias ${P}`)
+    allowed(`grep -n "an alias cat" ${P}`)
+    allowed(`jq 'select(. == "x")' ${P}`)
+    allowed(`jq 'map(. + 1)' ${P}`)
+    allowed(`jq '.[] | select(. > 0)' ${P}`)
+    allowed(`jq '. as $x | $x' ${P}`)
+    allowed(`jq '. // "none"' ${P}`)
+    // shortcut (known false deny): quoted text with a separator before the word reads as a command position
+    deniedAllowlist(`grep -n "x; alias" ${P}`)
+  })
+})

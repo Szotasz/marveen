@@ -479,7 +479,8 @@ const PROTECTED_MENTION_RX =
 // `mentions(text)` says whether a text names the protected object.
 // `rgConfigNamed`: the WHOLE command names RIPGREP_CONFIG_PATH (an export or an assignment in another segment
 // reaches rg too, Dani 71589), so rg is no read anywhere in it.
-// `fragment`: the segment is a piece of a quoted or heredoc text the naive split cut out (protectedSplit), so no read.
+// `fragment`: the segment is a piece of a quoted or heredoc text the naive split cut out (protectedSplit), or the
+// command can make a reader name run something else (readerShadowed), so no read.
 function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment = false) {
   const s = String(seg ?? '').trim()
   if (!mentions(s)) return true
@@ -1611,13 +1612,17 @@ export function stripHeredocBodies(command) {
 }
 
 export function stripGitCommitMessages(command) {
-  const cmd = String(command ?? '')
+  const cmd = String(command ?? '').replace(/\\\r?\n/g, ' ') // joined as bash and maskInertLiterals join it
   if (!/\bgit\b[\s\S]*\b(commit|tag|stash)\b/i.test(cmd)) return cmd
+  // The flag must be shell text in maskInertLiterals' view (quotes, comments): `echo "git commit -m '"; cp ...;
+  // echo "'"` has no flag. Unresolvable quoting: no flag either, keep the text.
+  const masked = maskInertLiterals(cmd, [], true)
   return cmd.replace(
     /((?:^|\s)(?:-m|--message)(?:\s+|=))('[^']*'|\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/gi,
-    (full, flag, arg) => {
+    (full, flag, arg, offset) => {
       const dq = arg.startsWith('"')
       if (dq && (arg.includes('$(') || arg.includes('`'))) return full // may substitute -> keep
+      if (masked == null || masked[offset + flag.indexOf('-')] !== '-') return full
       return flag + (dq ? '""' : "''") // literal message -> blank the content
     },
   )
@@ -3398,6 +3403,25 @@ function wholeCommandShadows(command) {
   return ANY_FUNCTION_DEF_RX.test(masked) || SHADOW_ANYWHERE_RX.test(masked) || VAR_WRITER_RX.test(masked)
 }
 
+// Whether the command can make a reader name (`cat`, `grep`) run something else: a function definition, or one of
+// these words in command position: alias / enable / function (shadow it), builtin / command (run one of those), eval /
+// source / . / trap (run text the gate cannot see: `eval 'ali''as cat=cp'`, a DEBUG trap), the zsh precommand and
+// indirect words of INDIRECT_FIRST_WORDS (noglob, nocorrect, repeat, autoload, fc, emulate, zmodload), case (the name is a
+// pattern, and the words after its `)` run: `case x in x | cat )cp ...`). The word is matched with quotes and
+// backslashes removed, because bash unquotes a command name (`\alias cat=cp` and `'alias' cat=cp` run alias).
+// shortcut: quoted prose with a separator before the word (`grep "x; alias" <file>`) denies too; a quote-aware
+// command-position scan would lift it, worth it only if such denials show up. A `.` counts only with a path-like
+// operand (`$`, `~`, `/`, `./`, `../`; `. <(...)` is a dynamic-command deny already), so a jq filter's
+// `select(. == "x")` is no command; `. name` (a PATH lookup, needs a prepared file) is not seen as `.`.
+const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
+function readerShadowed(command) {
+  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
+  // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
+  const masked = maskInertLiterals(src, [], true) ?? bare
+  return ANY_FUNCTION_DEF_RX.test(masked) || READER_SHADOW_RX.test(bare)
+}
+
 // The definition/shadow half of wholeCommandShadows, without the variable writers.
 function wholeCommandDefines(command) {
   const masked = maskInertLiterals(String(command ?? '').replace(/\\\r?\n/g, ' '), [], true)
@@ -5044,9 +5068,10 @@ function decide(toolName, toolInput, opts = {}) {
     // HOME as a bare word anywhere (HOME=, export/unset/read HOME, for HOME in ...), also split by quotes: the command
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
+    const shadowed = readerShadowed(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definite[idx]
-      protectedCtx.fragment = protSplit.fragments?.[idx] ?? false
+      protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
       if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx])) return { deny: true, reason: 'inbound-sig-key' }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
