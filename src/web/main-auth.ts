@@ -347,8 +347,9 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
 }
 
 /** MAINLOGINAUTH1127: MAIN_AGENT_LOGIN_AUTH, resolved like every setting (config-overrides.json > .env > default).
- *  Unreadable = off: the launch then keeps today's rule (the token), never a guess. */
-function readMainLoginAuthSetting(): boolean {
+ *  Unreadable = off: the launch then keeps today's rule (the token), never a guess.
+ *  Exported for the Linux credentials guard, which must not retire the /login session this switch runs on. */
+export function readMainLoginAuthSetting(): boolean {
   try {
     return ['1', 'true', 'yes', 'on'].includes(String(getEffectiveSettingValue('MAIN_AGENT_LOGIN_AUTH') ?? '').trim().toLowerCase())
   } catch { return false }

@@ -153,3 +153,60 @@ describe('classifyAuthProbe', () => {
     expect(classifyAuthProbe({ ran: true, exitedNonZero: false, output: 'I cannot comply' })).toBe('inconclusive')
   })
 })
+
+// MAINLOGINAUTH1127 (maintainer review on PR #3185): with CLAUDE_CREDENTIALS_GUARD=1 AND MAIN_AGENT_LOGIN_AUTH=1 on
+// Linux, the guard must NOT retire ~/.claude/.credentials.json: that file is the /login session the main pane runs on,
+// and the fleet token is withheld from it by design. Driven through a temp HOME holding a real credentials file, with
+// the platform pinned to linux; only the switch reader is stubbed (its own wiring is pinned in
+// main-login-auth-wiring.test.ts).
+describe('renameSharedCredentialsIfSafe + MAIN_AGENT_LOGIN_AUTH', () => {
+  const prevGuard = process.env['CLAUDE_CREDENTIALS_GUARD']
+  let home: string
+  let loginAuth = false
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'cred-guard-login-'))
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    writeFileSync(join(home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"accessToken":"x"}}')
+    process.env['CLAUDE_CREDENTIALS_GUARD'] = '1'
+    vi.resetModules()
+    vi.doMock('node:os', async (orig) => {
+      const real = await orig<typeof import('node:os')>()
+      return { ...real, homedir: () => home }
+    })
+    vi.doMock('../platform.js', async (orig) => {
+      const real = await orig<typeof import('../platform.js')>()
+      return { ...real, PLATFORM: 'linux' }
+    })
+    vi.doMock('../web/main-auth.js', async (orig) => {
+      const real = await orig<typeof import('../web/main-auth.js')>()
+      return { ...real, readMainLoginAuthSetting: () => loginAuth }
+    })
+  })
+
+  afterEach(() => {
+    vi.doUnmock('node:os')
+    vi.doUnmock('../platform.js')
+    vi.doUnmock('../web/main-auth.js')
+    vi.resetModules()
+    if (prevGuard === undefined) delete process.env['CLAUDE_CREDENTIALS_GUARD']
+    else process.env['CLAUDE_CREDENTIALS_GUARD'] = prevGuard
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('login mode: skips the rename, the /login session file stays in place', async () => {
+    loginAuth = true
+    const { renameSharedCredentialsIfSafe } = await import('../web/claude-credentials-guard.js')
+    expect(renameSharedCredentialsIfSafe('/nonexistent/claude')).toBe('main-login-auth')
+    expect(existsSync(join(home, '.claude', '.credentials.json'))).toBe(true)
+    expect(existsSync(join(home, '.claude', '.credentials.json.bak'))).toBe(false)
+  })
+
+  it('control, switch off: the guard goes on to the token check (today\'s path), not the login skip', async () => {
+    loginAuth = false
+    const { renameSharedCredentialsIfSafe } = await import('../web/claude-credentials-guard.js')
+    const r = renameSharedCredentialsIfSafe('/nonexistent/claude')
+    expect(r).not.toBe('main-login-auth')
+    expect(r).toBe('token-invalid')
+  })
+})
