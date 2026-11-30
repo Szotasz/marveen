@@ -391,6 +391,10 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/claude-plans-state.json' },
   { rel: 'store/usage-latest.json' },
   { rel: 'store/.claude-rate-limits.json' },
+  // DISPOSABLECLOUD1126 (Dani, #3177 delta): the two live-install markers onDisposableCloud reads; a sub-agent that
+  // removed one would let the cloud variables alone turn the gates off at the next start.
+  { rel: 'store/.dashboard-token' },
+  { rel: 'store/.claude-oauth-token' },
   { rel: 'store/.limit-monitor-quota-state' },
   { rel: 'store/.limit-monitor-heartbeat' },
   { rel: 'store/limit-monitor.log' },
@@ -506,7 +510,8 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
 // session has neither. Default off.
 // The variables alone never suffice (Dani, #3177): an agent can plant them for its next start (tmux setenv, a shell rc
 // file), and byoc/self_hosted remotes set them on the customer's own machine. A running install always has its
-// dashboard token, and deleting it is a store write this still-active gate denies.
+// dashboard token, and deleting it is a store write this still-active gate denies (both markers are on the
+// sub-agent list above).
 export function onDisposableCloud(env = process.env, root = INSTALL_ROOT) {
   return env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID) &&
     !['.dashboard-token', '.claude-oauth-token'].some((f) => existsSync(join(root, 'store', f)))

@@ -4,7 +4,7 @@
 // The variables never turn a gate off where a live install's token marker exists (#3177: they can be planted).
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { INSTALL_ROOT, onDisposableCloud } from '../../scripts/hooks/db-write-gate.mjs'
+import { INSTALL_ROOT, onDisposableCloud, gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 import { liveMarkersFound } from './setup/assert-not-live-install.js'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -81,6 +81,23 @@ describe('db-write-gate', () => {
         expect(onDisposableCloud(CLOUD, root)).toBe(false)
         rmSync(join(root, 'store', token))
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('a sub-agent cannot remove a token marker, so the variables alone cannot turn the gate off later (#3177 delta)', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'disposable-cloud-')))
+    try {
+      mkdirSync(join(root, 'store'))
+      for (const token of ['.dashboard-token', '.claude-oauth-token']) writeFileSync(join(root, 'store', token), '')
+      expect(onDisposableCloud(CLOUD, root)).toBe(false)
+      const sub = (command: string) => gateDecision('Bash', { command }, { cwd: root, root, subAgent: true })
+      for (const token of ['.dashboard-token', '.claude-oauth-token']) {
+        expect(sub(`unlink store/${token}`)).toEqual({ deny: true, reason: 'subagent-file' })
+        expect(sub(`rm -f store/${token}`)).toEqual({ deny: true, reason: 'subagent-file' })
+      }
+      expect(sub('cat store/.dashboard-token')?.deny).toBeFalsy()
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
