@@ -24,6 +24,10 @@ const READ_LIMIT = 60
 const POLL_MS = 250
 const REQUEST_TIMEOUT_MS = 30_000
 const RESPONSE_TTL_MS = 10 * 60 * 1000
+// A shim temp file exists only for the instant between its exclusive open and its rename; one older than
+// this was left by a shim that died in between (RELAYTMPSWEEP1128).
+const STALE_REQUEST_TEMP_MS = 60_000
+const REQUEST_TEMP_NAME = /^[A-Za-z0-9-]{1,128}\.json\.tmp\.[0-9]+$/
 const REQUEST_ID = /^[A-Za-z0-9-]{1,128}$/
 const METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE'])
 
@@ -723,6 +727,31 @@ async function handleRequestFile(fileName) {
   auditLine({ id: request.id, method: request.method, route: route.key, path: pathname, reason: null, status: outcome.status, ms })
 }
 
+// Once at startup: the temp files of shims that died between open and rename (RELAYTMPSWEEP1128). Only a
+// regular file (lstat: a symlink is never followed, and is left alone) with exactly the shim's temp-name shape
+// and older than STALE_REQUEST_TEMP_MS is removed, so a live shim's temp file and every .json request stay.
+function sweepStaleRequestTemps() {
+  let files
+  try {
+    files = readdirSync(requestsDir)
+  } catch {
+    return
+  }
+  const cutoff = Date.now() - STALE_REQUEST_TEMP_MS
+  let removed = 0
+  for (const file of files) {
+    if (!REQUEST_TEMP_NAME.test(file)) continue
+    const path = join(requestsDir, file)
+    try {
+      const st = lstatSync(path)
+      if (!st.isFile() || st.mtimeMs >= cutoff) continue
+      unlinkSync(path)
+      removed++
+    } catch { /* ENOENT: raced with a shim renaming or removing it */ }
+  }
+  if (removed > 0) process.stdout.write(`relay: removed ${removed} stale request temp file(s)\n`)
+}
+
 // Once per loop: responses the shim never collected must not pile up forever.
 function cleanStaleResponses() {
   let files
@@ -779,6 +808,7 @@ assertRealDir('requests dir', requestsDir)
 assertRealDir('responses dir', responsesDir)
 assertRealDir('claimed root', claimedRootDir)
 assertRealDir('claimed dir', claimedDir)
+sweepStaleRequestTemps()
 // Ready marker: drop any stale one, then create ours EXCLUSIVELY, with this
 // daemon's pid as the content -- the starter counts the marker as proof of
 // readiness only when it names the pid it spawned. 'wx' refuses a marker
