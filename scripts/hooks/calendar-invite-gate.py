@@ -92,15 +92,17 @@ ATTENDEE_KEYS = ("attendees", "attendeeEmails")
 EXEMPT_KEYS = frozenset(ATTENDEE_KEYS) | {"summary", "description", "location", "start", "end", "startTime",
                                            "endTime", "timeZone", "colorId", "reminders", "transparency",
                                            "calendarId"}
-# Notification default of EVERY write op, from its own schema, shown when the call omits the
-# field; None = the schema states no default (or has no notification field). The test requires
+# Notification default of EVERY write op, from the schema the server really parses, shown when
+# the call omits the field; None = no default there (or no notification field). The test requires
 # one entry per WRITE_TOOLS op. Sources: google-drive MCP tool schemas (sendUpdates "default:
 # none"); the Google calendar MCP schema (notificationLevel "Default: ALL" / "EXTERNAL_ONLY");
 # @cocal/google-calendar-mcp 2.8.1 build/index.js (update-event :5759 and delete-event :5839
-# .default("all"), respond-to-event :5884 "Default is 'none'", create-event(s) optional, no default).
+# .default("all"), respond-to-event :5884 "Default is 'none'", create-event optional, no default);
+# google-drive 2.13.0 dist/index.js zod schemas, which the advertised inputSchema does not show:
+# ShareFileSchema :3228 sendNotificationEmail .default(true), AddPermissionSchema :3191 .default(false).
 NOTIFY_DEFAULT = {
     "gdrive.createCalendarEvent": "none", "gdrive.updateCalendarEvent": "none",
-    "gdrive.deleteCalendarEvent": "none", "gdrive.shareFile": None, "gdrive.addPermission": None,
+    "gdrive.deleteCalendarEvent": "none", "gdrive.shareFile": "true", "gdrive.addPermission": "false",
     "gdrive.updatePermission": None, "gdrive.removePermission": None,
     "calendar.create_event": "ALL", "calendar.update_event": "ALL", "calendar.delete_event": "ALL",
     "calendar.respond_to_event": "EXTERNAL_ONLY", "drive.request_access": None,
@@ -211,8 +213,9 @@ def find_and_consume(category, anchor, block, canon):
                 continue
             if payload_col != "NULL" and not _payload_matches(payload, canon):
                 continue
+            # status again: an owner who revokes between the SELECT and here must win
             cur = con.execute(f"UPDATE approvals SET consumed_at={NOW_S}"
-                              " WHERE id=? AND consumed_at IS NULL", (rid,))
+                              " WHERE id=? AND status='approved' AND consumed_at IS NULL", (rid,))
             con.commit()
             return ("allowed", rid) if cur.rowcount > 0 else ("race", rid)
         if rows:
@@ -280,7 +283,7 @@ def main():
         "pending": f"A(z) {detail} jovahagyas meg FUGGOBEN van -- varj a gazda donteseig, aztan kuldd ujra.",
         "consumed": f"A(z) {detail} jovahagyas MAR FEL LETT HASZNALVA (egyszer-hasznalatos) -- uj jovahagyas kell.",
         "expired": f"A(z) {detail} jovahagyas IDOABLAKA lejart ({WINDOW_S // 60} perc) -- uj jovahagyas kell.",
-        "race": "A jovahagyast egy parhuzamos hivas hasznalta fel -- uj jovahagyas kell.",
+        "race": "A jovahagyast kozben egy parhuzamos hivas felhasznalta, vagy a gazda visszavonta -- uj jovahagyas kell.",
         "mismatch": (f"A(z) {detail} jovahagyas leirasa nem tartalmazza szo szerint az alabbi osszefoglalot, "
                      "vagy a payloadja nem ez a hivas -- a gazda nem azt latta, amit a horgony kot. Uj jovahagyas kell."),
         "none": "Ehhez a hivashoz NINCS jovahagyas.",
