@@ -602,6 +602,68 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(store_c, connector("reply", messageId="msg-43", body="Kedves Ügyfelünk! Válasz."))
     check("the same approval does not cover a reply to ANOTHER message", code == 2, f"exit={code}")
 
+    # --- LEVELKAPUGOOGLE1201: forward original, replyAll and MCP attachments --
+    # Measured before the fix: forward m1 and m2 to the same `to`, reply with and
+    # without replyAll, and a send with and without an attachment anchored alike.
+    payload = connector("forward", messageId="m1", to=["a@b.hu"], body="Lásd lent.")
+    code, _, err = run_gate(store_c, payload)
+    approve(store_c, anchor_from_stderr(err))
+    code, out, _ = run_gate(store_c, payload)
+    check("connector forward m1 with a matching approval: ALLOWED (control)", code == 0, f"exit={code}")
+    code, _, _ = run_gate(store_c, connector("forward", messageId="m2", to=["a@b.hu"], body="Lásd lent."))
+    check("LEVELKAPUGOOGLE1201: the forward-m1 approval does not forward m2", code == 2, f"exit={code}")
+
+    _ex_spec = importlib.util.spec_from_file_location("ee_1201", os.path.join(HOOKS, "email_extract.py"))
+    _ex = importlib.util.module_from_spec(_ex_spec)
+    _ex_spec.loader.exec_module(_ex)
+    _g_spec = importlib.util.spec_from_file_location("eag_1201", GATE)
+    _g = importlib.util.module_from_spec(_g_spec)
+    _g_spec.loader.exec_module(_g)
+
+    def anc(tool, **ti):
+        return _g.content_anchor(_ex.collect_email_envelope(f"mcp__claude_ai_Gmail__{tool}", ti))
+
+    def old_anchor(to, text):  # the pre-fix canon: to + cc + text only
+        canon = json.dumps({"to": to, "cc": [], "text": text}, ensure_ascii=False,
+                           sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+    body = "Kedves Ügyfelünk! Válasz."
+    text = _ex.collect_email_envelope("mcp__claude_ai_Gmail__reply", {"messageId": "m1", "body": body})["text"]
+    check("LEVELKAPUGOOGLE1201: a plain reply's anchor is byte-identical to the pre-fix canon",
+          anc("reply", messageId="m1", body=body) == old_anchor(["messageId:m1"], text))
+    check("LEVELKAPUGOOGLE1201: a plain send's anchor is byte-identical to the pre-fix canon",
+          anc("send_message", to=["a@b.hu"], body=body) == old_anchor(["a@b.hu"], text))
+    check("LEVELKAPUGOOGLE1201: replyAll=false keeps the plain reply's anchor",
+          anc("reply", messageId="m1", body=body, replyAll=False) == anc("reply", messageId="m1", body=body))
+    check("LEVELKAPUGOOGLE1201: replyAll=true is another anchor than the plain reply",
+          anc("reply", messageId="m1", body=body, replyAll=True) != anc("reply", messageId="m1", body=body))
+    check("LEVELKAPUGOOGLE1201: forward m1 and m2 to the same `to` are different anchors",
+          anc("forward", messageId="m1", to=["a@b.hu"], body=body)
+          != anc("forward", messageId="m2", to=["a@b.hu"], body=body))
+    inline = {"filename": "a.pdf", "mimeType": "application/pdf", "content": "QUJD"}
+    plain = anc("send_message", to=["a@b.hu"], body=body)
+    with_att = anc("send_message", to=["a@b.hu"], body=body, attachments=[inline])
+    check("LEVELKAPUGOOGLE1201: an inline attachment changes the anchor", with_att != plain)
+    check("LEVELKAPUGOOGLE1201: changed attachment content changes the anchor",
+          with_att != anc("send_message", to=["a@b.hu"], body=body, attachments=[dict(inline, content="QUJE")]))
+    check("LEVELKAPUGOOGLE1201: attachment order does not change the anchor",
+          anc("send_message", to=["a@b.hu"], body=body, attachments=[inline, dict(inline, filename="b.pdf")])
+          == anc("send_message", to=["a@b.hu"], body=body, attachments=[dict(inline, filename="b.pdf"), inline]))
+    att_path = os.path.join(td, "att-1201.txt")
+    with open(att_path, "w", encoding="utf-8") as fh:
+        fh.write("v1")
+    a1 = anc("send_message", to=["a@b.hu"], body=body, attachments=[att_path])
+    with open(att_path, "w", encoding="utf-8") as fh:
+        fh.write("v2")
+    check("LEVELKAPUGOOGLE1201: a path attachment is hashed by content",
+          a1 != plain and a1 != anc("send_message", to=["a@b.hu"], body=body, attachments=[att_path]))
+    for bad in (["rel/x.pdf"], [os.path.join(td, "nincs-ilyen.pdf")], "x.pdf", [7]):
+        env = _ex.collect_email_envelope("mcp__claude_ai_Gmail__send_message",
+                                         {"to": ["a@b.hu"], "body": body, "attachments": bad})
+        check(f"LEVELKAPUGOOGLE1201: attachments={bad!r} is unreadable (fail-closed)",
+              bool(env["unreadable_reason"]), f"env={env!r}")
+
     # --- EMAILALLANDOCIMZETT926: allando cimzett-lista, CSAK level 2-n --------
     # A funkcio egyetlen dolga, hogy EGY cimre jovahagyas nelkul lehessen kuldeni,
     # ugy, hogy minden mas cimzett a regi uton maradjon. Ezert minden teszt parban

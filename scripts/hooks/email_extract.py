@@ -260,6 +260,36 @@ def collect_bash_attachments(cmd: str):
     return (html, atts, None)
 
 
+def mcp_attachments(value):
+    """(attachments, unreadable_reason) for an MCP tool's `attachments` field, in
+    the Bash path's {"name", "sha256", "size"} shape. A dict item (inline
+    filename/mimeType/content) is hashed as canonical JSON, so any field change
+    re-anchors; a string item is an absolute file path, hashed by content. Any
+    other shape is not approximated -- the caller denies."""
+    if value in (None, [], ""):
+        return [], None
+    if not isinstance(value, list):
+        return [], f"az attachments nem lista ({type(value).__name__}) -- nem horgonyozhato"
+    atts = []
+    for item in value:
+        if isinstance(item, dict):
+            data = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            name = str(item.get("filename") or item.get("name") or "")
+        elif isinstance(item, str) and os.path.isabs(os.path.expanduser(item)):
+            path = os.path.expanduser(item)
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError as exc:
+                return [], f"a csatolmany nem olvashato ({path}: {exc})"
+            name = os.path.basename(path)
+        else:
+            return [], f"a csatolmany nem abszolut ut es nem objektum ({str(item)[:60]!r}) -- nem horgonyozhato"
+        atts.append({"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
+    atts.sort(key=lambda a: (a["name"], a["sha256"]))
+    return atts, None
+
+
 # The claude.ai Gmail connector's send-shaped tools (mcp__claude_ai_Gmail__*):
 # no "send_email" in the name, so the name-based test above never saw them.
 # Kept for importers; the gates classify with classify_mail_tool below, which
@@ -924,8 +954,19 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         # the addresses: an approval for one message cannot answer another.
         if not to and ti.get("messageId"):
             to = [f"messageId:{ti['messageId']}"]
+        # LEVELKAPUGOOGLE1201: a forward names its original AND a `to`, and the
+        # original was not in the anchor, so an approval for forwarding m1 also
+        # forwarded m2; reply_all reaches more people than reply, and an MCP
+        # attachment went out unhashed. Each joins the canon only when present.
+        elif ti.get("messageId"):
+            harder["message_id"] = str(ti["messageId"])
+        if ti.get("replyAll") not in (None, False):
+            harder["reply_all"] = str(ti["replyAll"])  # a string, like every other optional anchor field
+        if not reason:
+            attachments, reason = mcp_attachments(ti.get("attachments"))
         if is_harder_mail_tool(tool_name):
-            to, reason, harder = _harder_send_envelope(ti, to, reason)
+            to, reason, extra = _harder_send_envelope(ti, to, reason)
+            harder.update(extra)
     elif tool_name == "Bash":
         cmd = str((tool_input or {}).get("command") or "") if isinstance(tool_input, dict) else ""
         text, reason = collect_bash_body(cmd)

@@ -1180,8 +1180,9 @@ def content_anchor(env: dict) -> str:
     # the canon only when present, so every other anchor stays byte-identical.
     # PR #2983 (Dani B2): graph-mail.ts --signature reads the signature files
     # at send time; their sha256 (and the address swap) joins the canon the
-    # same way, only when present.
-    for key in ("account", "reply_to", "body_format", "signature"):
+    # same way, only when present. LEVELKAPUGOOGLE1201: a connector forward's
+    # original (message_id) and a reply_all flag join the same way.
+    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all"):
         if env.get(key):
             fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
