@@ -241,8 +241,6 @@ with tempfile.TemporaryDirectory() as td:
                            ("account, cocal", "mcp__google-calendar__create-event", {"summary": "x", "account": "work"}),
                            ("visibility public", NEW_CREATE, {"summary": "x", "visibility": "PUBLIC"}),
                            ("anyoneCanAddSelf", "mcp__google-calendar__create-event", {"summary": "x", "anyoneCanAddSelf": True}),
-                           ("cocal create-events, no attendees", "mcp__google-calendar__create-events",
-                            {"events": [{"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}]}),
                            ("cocal update-event", "mcp__google-calendar__update-event", {"eventId": "e1", "summary": "y"}),
                            # k3 (review 881ab4bb): only the plain event keys are exempt.
                            ("cocal outOfOffice", "mcp__google-calendar__create-event",
@@ -307,6 +305,21 @@ with tempfile.TemporaryDirectory() as td:
                            ("visibility PUBLIC", NEW_CREATE, dict(INVITE, visibility="PUBLIC"))):
         code, _, err = run(root, call(tool, ti))
         check(f"s2: {name} -> summary says NYILVANOS (case-insensitive)", code == 2 and "\nNYILVANOS\n" in err, err[:400])
+
+    # s2-k2 (review fb67f0b8): every events[] item of create-events may override what the summary states.
+    nested = {"calendarId": "primary", "sendUpdates": "none", "events": [
+        {"summary": "x", "start": "2026-12-02", "end": "2026-12-03", "calendarId": "kozos@group.calendar.google.com",
+         "sendUpdates": "all", "attendees": [{"email": "v@pelda.hu"}], "visibility": "public"}]}
+    for name, ti in (("no attendees", {"events": [{"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}]}),
+                     ("per-event calendarId/sendUpdates/attendees/visibility", nested)):
+        canon = cig.canonical("cocal.create-events", ti)
+        anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+        approve(root, anchor, cig.summary_block("cocal.create-events", ti, anchor), canon)
+        before = unconsumed(root)
+        code, _, err = run(root, call("mcp__google-calendar__create-events", ti))
+        check(f"s2-k2: cocal create-events, {name}, approved row present -> DENIED, no approval path, nothing consumed",
+              code == 2 and "kotegelt" in err and "horgony:" not in err and unconsumed(root) == before,
+              f"exit={code} {err[:200]!r}")
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)

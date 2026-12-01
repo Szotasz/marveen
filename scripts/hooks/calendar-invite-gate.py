@@ -62,15 +62,17 @@ WRITE_TOOLS = {
     "delete_event": ("calendar.delete_event", CAL),
     "respond_to_event": ("calendar.respond_to_event", CAL),
     "request_access": ("drive.request_access", PERM),
-    # kebab-case = the catalog's @cocal/google-calendar-mcp (2.8.1). create-events
-    # is a batch with per-event calendarId/account/attendees: never exempt.
+    # kebab-case = the catalog's @cocal/google-calendar-mcp (2.8.1); create-events is DENIED_TOOLS.
     "create-event": ("cocal.create-event", CAL),
-    "create-events": ("cocal.create-events", CAL),
     "update-event": ("cocal.update-event", CAL),
     "delete-event": ("cocal.delete-event", CAL),
     "respond-to-event": ("cocal.respond-to-event", CAL),
     "manage-accounts": ("cocal.manage-accounts", PERM),
 }
+# Denied even with an approval: every events[] item of cocal create-events may override
+# calendarId, account, attendees, visibility and sendUpdates (build/index.js:5677-5720), so a
+# one-level owner summary would state them falsely. One create-event per event instead.
+DENIED_TOOLS = frozenset({"create-events"})
 CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
@@ -102,7 +104,7 @@ NOTIFY_DEFAULT = {
     "gdrive.updatePermission": None, "gdrive.removePermission": None,
     "calendar.create_event": "ALL", "calendar.update_event": "ALL", "calendar.delete_event": "ALL",
     "calendar.respond_to_event": "EXTERNAL_ONLY", "drive.request_access": None,
-    "cocal.create-event": None, "cocal.create-events": None, "cocal.update-event": "all",
+    "cocal.create-event": None, "cocal.update-event": "all",
     "cocal.delete-event": "all", "cocal.respond-to-event": "none", "cocal.manage-accounts": None,
 }
 
@@ -245,6 +247,10 @@ def main():
     suffix = tool.rsplit("__", 1)[-1]
     if suffix in READ_ONLY:
         sys.exit(0)
+    if suffix in DENIED_TOOLS:
+        deny(f"{tool}: a kotegelt letrehozas jovahagyassal sem mehet: az events[] elemei felulirhatjak a "
+             "naptarat, a fiokot, a resztvevoket, a lathatosagot es az ertesitest, amit a gazda-osszefoglalo "
+             "nem mutatna. Esemenyenkent a create-event eszkozt hasznald.")
     if suffix not in WRITE_TOOLS:
         deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
              "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
