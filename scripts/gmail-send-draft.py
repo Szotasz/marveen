@@ -12,10 +12,12 @@ itself and checks what it will deliver, like the project's other senders
 (scripts/support-mail/send.py, scripts/graph-mail.ts):
 
   1. drafts.get (format=raw): the draft's RFC 822 bytes, exactly;
-  2. the letter is read from THOSE bytes: To, Cc, Bcc, From (the account), the
-     subject, the one text/plain body, the sha256 of the HTML body, the name and
-     sha256 of every other part (attachments, inline images), and the thread
-     when the draft is a reply;
+  2. the letter is read from THOSE bytes: To, Cc, Bcc, the account (the Gmail
+     profile; the From must be it), the subject, the one text/plain body, the
+     HTML body's sha256 plus the text and link targets it shows, the name and
+     sha256 of every other part (attachments, inline images), and for a reply
+     the thread and its reply headers; any top-level header outside a closed
+     list is refused;
   3. scripts/hooks/sender_check.py checks that letter (the copy audit, the
      recipient ledger when it is on, the email_send level; at level 2 the
      owner's approval whose content_hash is the anchor of this envelope, used
@@ -47,7 +49,14 @@ scripts/support-mail/lib.py reads the support mailbox password.
 Network: a closed list of requests (ALLOWED below), no proxy from the
 environment, no redirect. Exit codes: 0 sent; 2 usage; 3 refused (the reason
 on stderr, starting with "KULDES MEGTAGADVA"); 4 the Gmail call failed before
-anything was sent; 5 sent, but a follow-up step failed (said on stderr).
+anything was sent, or messages.send answered with an error; 5 sent, but a
+follow-up step failed (said on stderr); 6 messages.send got no HTTP answer, so
+the outcome is unknown (the approval is used; check the Sent folder first).
+
+Review 6311 (Revizor) fixed here: a closed list of top-level headers (J1, M1,
+M5), the HTML body's visible text and link targets in the approved text (J2),
+the account is the Gmail profile (M2), a reply binds its reply headers and
+only a reply carries a thread (M3), no HTTP answer is handled (M4).
 """
 import argparse
 import base64
@@ -62,6 +71,7 @@ import urllib.request
 from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr
+from html.parser import HTMLParser
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(_HERE)
@@ -117,14 +127,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
+class NetError(Exception):
+    """The request got no HTTP answer (timeout, a dropped connection, DNS): whether it took effect is unknown."""
+
+
 def http(method, url, body=None, headers=None):
-    """One HTTPS/loopback request: (status, bytes). No proxy, no redirect. Tests replace this."""
+    """One HTTPS/loopback request: (status, bytes). No proxy, no redirect. Tests replace this.
+    No HTTP answer at all raises NetError (review 6311, M4)."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
         with _OPENER.open(req, timeout=60) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read() or b""
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise NetError(e.__class__.__name__)
 
 
 def call(ctx, method, url, body=None, headers=None):
@@ -189,20 +206,101 @@ def _addresses(msg, header):
     return out
 
 
-def letter_of(raw, thread_id, profile_address=""):
+# Review 6311, J1: the anchor covers the recipients, the subject, the bodies, the From and the thread, so a header
+# outside that set must not change where the letter or its answers go. A CLOSED list of top-level headers: anything
+# else is refused, whatever it holds (Reply-To, Sender, Return-Path, Disposition-Notification-To, Return-Receipt-To,
+# Resent-*, Mail-Followup-To, Errors-To, ...). An X- header is allowed only without an address in it: mail software
+# does not route on X- headers, but an address in one is still refused. A header that may appear once appears once
+# (M1: two Subject headers). The header block itself must be well-formed (M5: "Bcc :" with a space is a line the
+# Python parser ends the headers at, while another reader may take it as a recipient).
+_LIST_HEADERS = frozenset({"to", "cc", "bcc"})
+_SINGLE_HEADERS = frozenset({"from", "subject", "date", "message-id", "in-reply-to", "references", "mime-version",
+                             "content-type", "content-transfer-encoding", "content-language"})
+_HEADER_LINE = re.compile(rb"[!-9;-~]+:")
+
+
+def check_headers(raw, msg):
+    head = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0]
+    for line in re.split(rb"\r?\n", head):
+        if line and not line[:1] in (b" ", b"\t") and not _HEADER_LINE.match(line):
+            raise Refusal(f"a piszkozat fejlec-resze szabalytalan sort tartalmaz ({line[:40]!r}); fail-closed")
+    seen = {}
+    for name, value in msg.items():
+        key = name.lower()
+        seen[key] = seen.get(key, 0) + 1
+        if key in _LIST_HEADERS or key in _SINGLE_HEADERS:
+            continue
+        if key.startswith("x-") and "@" not in str(value):
+            continue
+        raise Refusal(f"a piszkozatban {name} fejlec all, amit a jovahagyas nem fed; ilyen levelet ez a kuldo nem "
+                      "kuld el (fail-closed)")
+    twice = sorted(k for k, n in seen.items() if n > 1 and k in _SINGLE_HEADERS)
+    if twice:
+        raise Refusal(f"a piszkozatban tobbszor all a(z) {', '.join(twice)} fejlec; fail-closed")
+
+
+class _VisibleText(HTMLParser):
+    """The text an HTML body shows, plus every link target (review 6311, J2). Script, style, head and title are
+    not shown by a mail client; everything else is kept, hidden-by-CSS text too, so the owner sees it."""
+    _SKIP = {"script", "style", "head", "title", "template"}
+    _BREAK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "blockquote", "hr", "ul", "ol"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.links, self.skip = [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in self._SKIP:
+            self.skip += 1
+        if tag in self._BREAK:
+            self.parts.append("\n")
+        if tag == "a" and a.get("href") and a["href"] not in self.links:
+            self.links.append(a["href"])
+        if tag == "img" and a.get("alt"):
+            self.parts.append(f"[kep: {a['alt']}]")
+
+    def handle_endtag(self, tag):
+        if tag in self._SKIP and self.skip:
+            self.skip -= 1
+        if tag in self._BREAK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+
+def html_shown(html_text):
+    p = _VisibleText()
+    p.feed(html_text)
+    p.close()
+    lines = [" ".join(line.split()) for line in "".join(p.parts).split("\n")]
+    return "\n".join(line for line in lines if line), p.links
+
+
+def _same_words(a, b):
+    return a.split() == b.split()
+
+
+def letter_of(raw, thread_id, profile_address):
     """The letter as sender_check checks it and the owner approves it, read from the draft's own bytes."""
     msg = BytesParser(policy=policy.default).parsebytes(raw)
-    for h in ("Resent-To", "Resent-Cc", "Resent-Bcc"):
-        if msg.get_all(h):
-            raise Refusal(f"a piszkozatban {h} fejlec all; ilyet ez a kuldo nem kuld el")
+    check_headers(raw, msg)
     to, cc, bcc = _addresses(msg, "To"), _addresses(msg, "Cc"), _addresses(msg, "Bcc")
     if not to:
         raise Refusal("a piszkozatnak nincs cimzettje (To); fail-closed")
+    # Review 6311, M2: the account is the mailbox the token sends from (its Gmail profile), never only the From
+    # header; a From that names another address is refused (a send-as alias is not supported).
+    if not profile_address:
+        raise Refusal("a kuldo postafiok cime (Gmail-profil) nem olvashato; fail-closed")
     froms = msg.get_all("From") or []
-    # No From in the draft: Gmail sends it from the account itself (its profile address).
-    account = parseaddr(str(froms[0]))[1] if len(froms) == 1 else (profile_address if not froms else "")
-    if not account:
-        raise Refusal("a piszkozat From mezoje nem egyetlen cim; fail-closed")
+    if froms:
+        from_addr = parseaddr(str(froms[0]))[1]
+        if len(froms) != 1 or len(getaddresses([str(froms[0])])) != 1 or from_addr.lower() != profile_address.lower():
+            raise Refusal(f"a piszkozat From mezoje ({str(froms[0])!r}) nem a kuldo postafiok ({profile_address}); "
+                          "fail-closed")
+    account = profile_address
     subject = str(msg.get("Subject") or "")
     plain, html, others = [], [], []
     for part in msg.walk():
@@ -214,24 +312,39 @@ def letter_of(raw, thread_id, profile_address=""):
         if not is_attachment and ctype == "text/plain":
             plain.append(part.get_content())
         elif not is_attachment and ctype == "text/html":
-            html.append(hashlib.sha256(part.get_content().encode("utf-8")).hexdigest())
+            html.append(part.get_content())
         else:
             others.append({"name": part.get_filename() or f"({ctype})", "sha256": hashlib.sha256(payload).hexdigest()})
     if len(plain) != 1:
         raise Refusal(f"a piszkozatban {len(plain)} szoveges (text/plain) torzs van, nem pontosan egy: a jovahagyas "
                       "nem tudna egyertelmuen egy szoveget mutatni; fail-closed")
+    if len(html) > 1:
+        raise Refusal(f"a piszkozatban {len(html)} HTML torzs van, nem legfeljebb egy; fail-closed")
+    text = f"{subject}\n{plain[0]}"
+    if html:
+        # Review 6311, J2: the owner approves what the recipient's client shows, so the HTML body's visible text
+        # and its link targets join the approved text. The same words as the plain body: one line says so.
+        shown, links = html_shown(html[0])
+        text += "\n\n--- HTML: " + ("a lathato szoveg megegyezik a fenti szoveggel ---" if _same_words(shown, plain[0])
+                                    else "a cimzett ezt a szoveget latja ---\n" + shown)
+        if links:
+            text += "\n--- HTML linkek ---\n" + "\n".join(links)
     joined = lambda h: ", ".join(str(v) for v in msg.get_all(h) or []) or None  # noqa: E731
-    letter = {"to": to, "cc": cc, "text": f"{subject}\n{plain[0]}", "account": account,
+    letter = {"to": to, "cc": cc, "text": text, "account": account,
               "raw_to": joined("To"), "raw_cc": joined("Cc"), "raw_bcc": joined("Bcc"),
               "explicit_to": to if len(to) == 1 else [], "explicit_cc": cc}
     if bcc:
         letter["bcc"] = bcc
     if html:
-        letter["html_sha256"] = html[0] if len(html) == 1 else hashlib.sha256("\n".join(html).encode()).hexdigest()
+        letter["html_sha256"] = hashlib.sha256(html[0].encode("utf-8")).hexdigest()
     if others:
         letter["attachments"] = sorted(others, key=lambda a: (a["name"], a["sha256"]))
-    if thread_id and (msg.get("In-Reply-To") or msg.get("References")):
-        letter["reply_to"] = ["gmail-thread", thread_id]
+    # Review 6311, M3: a reply binds its thread AND its reply headers; a letter that is not a reply is sent without
+    # a threadId (run() reads letter["thread_id"]), so an unbound thread never goes out.
+    in_reply_to, references = str(msg.get("In-Reply-To") or ""), str(msg.get("References") or "")
+    if thread_id and (in_reply_to or references):
+        letter["reply_to"] = ["gmail-thread", thread_id, "in-reply-to:" + in_reply_to, "references:" + references]
+        letter["thread_id"] = thread_id
     return letter
 
 
@@ -279,21 +392,24 @@ def run(argv, http_fn=None):
         raw = base64.urlsafe_b64decode(raw_b64 + "=" * (-len(raw_b64) % 4))
     except (ValueError, KeyError, TypeError):
         raise Refusal("a Gmail valasza nem tartalmazza a piszkozat nyers levelet; fail-closed")
-    profile_address = ""
-    if not BytesParser(policy=policy.default).parsebytes(raw, headersonly=True).get_all("From"):
-        status, data = call(ctx, "GET", f"{GMAIL}/profile", headers=auth)
-        try:
-            profile_address = json.loads(data).get("emailAddress", "") if status == 200 else ""
-        except ValueError:
-            profile_address = ""
+    status, data = call(ctx, "GET", f"{GMAIL}/profile", headers=auth)
+    try:
+        profile_address = json.loads(data).get("emailAddress", "") if status == 200 else ""
+    except ValueError:
+        profile_address = ""
     letter = letter_of(raw, thread_id, profile_address)
     checked(letter, "pre")
     checked(letter, "full")
     body = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
-    if thread_id:
-        body["threadId"] = thread_id
-    status, data = call(ctx, "POST", f"{GMAIL}/messages/send", json.dumps(body).encode(),
-                        {**auth, "Content-Type": "application/json"})
+    if letter.get("thread_id"):
+        body["threadId"] = letter["thread_id"]
+    try:
+        status, data = call(ctx, "POST", f"{GMAIL}/messages/send", json.dumps(body).encode(),
+                            {**auth, "Content-Type": "application/json"})
+    except NetError as exc:
+        print(f"HIBA: a kuldes kimenetele ISMERETLEN ({exc}): a Gmail nem valaszolt. A jovahagyas fel lett "
+              "hasznalva. Nezd meg az Elkuldott mappat, mielott barmit ujra kuldenel.", file=sys.stderr)
+        return 6
     if status != 200:
         print(f"HIBA: a Gmail nem kuldte el a levelet (HTTP {status}). A jovahagyas fel lett hasznalva; "
               "uj jovahagyas kell.", file=sys.stderr)
@@ -303,7 +419,10 @@ def run(argv, http_fn=None):
     except ValueError:
         sent_id = ""
     print(f"SENT draft {a.draft_id} as message {sent_id} from {letter['account']} to {', '.join(letter['to'])}")
-    status, _ = call(ctx, "DELETE", f"{GMAIL}/drafts/{a.draft_id}", headers=auth)
+    try:
+        status, _ = call(ctx, "DELETE", f"{GMAIL}/drafts/{a.draft_id}", headers=auth)
+    except NetError:
+        status = 0
     if status not in (200, 204):
         print(f"FIGYELEM: a level elment, de a piszkozat torlese nem sikerult (HTTP {status}); a piszkozat "
               "megmaradt, ne kuldd el ujra.", file=sys.stderr)
@@ -317,6 +436,10 @@ def main():
     except Refusal as exc:
         print(f"{REFUSED}: {exc}", file=sys.stderr)
         sys.exit(3)
+    except NetError as exc:
+        # Before messages.send (run() handles that one itself): nothing was sent.
+        print(f"HIBA: a halozati keres nem kapott valaszt ({exc}); semmi nem ment ki.", file=sys.stderr)
+        sys.exit(4)
 
 
 if __name__ == "__main__":

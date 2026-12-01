@@ -18,11 +18,28 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
 ## What it does
 
 1. `drafts.get` with `format=raw`: the draft's RFC 822 bytes.
-2. It reads the letter from THOSE bytes: To, Cc, Bcc, From (the account; without a From, the Gmail profile address),
-   the subject, the one `text/plain` body, the sha256 of the HTML body, the name and sha256 of every other part
-   (attachments, inline images), and the thread when the draft is a reply. A draft it cannot read as one letter is
-   refused: no To, two From headers, a `Resent-*` header, an address it cannot parse, or not exactly one
-   `text/plain` body.
+2. It reads the letter from THOSE bytes:
+   - To, Cc and Bcc;
+   - the account, which is the Gmail profile address of the token's mailbox (a From that names another address is
+     refused);
+   - the subject and the one `text/plain` body;
+   - for an HTML body, its sha256, the text it shows and its link targets. The shown text is the text with script,
+     style and head removed; text hidden by CSS is kept. The shown text and the links join the approved text, so the
+     owner approves what the recipient sees. When the HTML shows the same words as the plain body, one line says so.
+   - the name and sha256 of every other part (attachments, inline images);
+   - for a reply, the thread and the `In-Reply-To` and `References` values. A letter that is not a reply is sent
+     without a thread.
+
+   The top-level headers are a closed list: To, Cc, Bcc, From, Subject, Date, Message-ID, In-Reply-To, References,
+   MIME-Version, Content-Type, Content-Transfer-Encoding, Content-Language, and X- headers without an address in
+   them. Any other header (Reply-To, Sender, Return-Path, Disposition-Notification-To, Resent-*, ...) is refused,
+   because the approval would not cover where the letter or its answers go. The sender also refuses a draft with:
+   - a single-valued header that appears twice;
+   - a header line that is not well-formed (`Bcc : x`);
+   - no To;
+   - an address it cannot parse;
+   - not exactly one `text/plain` body;
+   - more than one HTML body.
 3. `sender_check.py` on that letter: the copy audit, the recipient ledger when it is on, the `email_send` level. At
    level 2 the approval whose `content_hash` is the anchor of this envelope is used, once, within its window. The
    standing recipient list never applies to a letter with a Bcc.
@@ -70,3 +87,4 @@ Only from the project `.env`. Environment variables are not read, because the se
   | 3 | refused (the reason is on stderr) |
   | 4 | the Gmail call failed (for a failed `messages.send`, the approval is already used) |
   | 5 | sent, but the draft is still there |
+  | 6 | `messages.send` got no HTTP answer, so it is unknown whether the letter went out. The approval is already used: check the Sent folder before sending anything again. |

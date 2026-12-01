@@ -160,6 +160,10 @@ def run(root, fake, draft_id="r-1"):
     return code, out.getvalue(), err.getvalue(), mod
 
 
+def html_text_of(root, html):
+    return load_sender(root).html_shown(html)[0]
+
+
 def payload_of(err):
     for line in err.splitlines():
         if line.startswith('{"envelope"'):
@@ -192,10 +196,11 @@ with tempfile.TemporaryDirectory() as td:
     check("the printed anchor is content_anchor of the printed envelope", bool(anchor) and anchor in err)
     check("the envelope carries bcc, account, html, the attachment and the thread",
           env.get("bcc") == ["archiv@example.com"] and env.get("account") == "tom@example.com" and len(env.get("html_sha256", "")) == 64
-          and [a["name"] for a in env.get("attachments", [])] == ["ajanlat.pdf"] and env.get("reply_to") == ["gmail-thread", "18c0ffee"])
+          and [a["name"] for a in env.get("attachments", [])] == ["ajanlat.pdf"] and env.get("reply_to") == ["gmail-thread", "18c0ffee", "in-reply-to:<orig@example.com>", "references:"])
     check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
           set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
-    check("the text is subject + newline + the text/plain body", env.get("text") == "Test\nHello,\nthis is a test.\n")
+    check("the text is subject + newline + the text/plain body, then what the HTML body shows",
+          env.get("text") == "Test\nHello,\nthis is a test.\n\n\n--- HTML: a cimzett ezt a szoveget latja ---\nHello", repr(env.get("text")))
 
     print("level 2: approved -> sent once, the same bytes, the thread; the draft is deleted; a second run is refused")
     approve(root, anchor)
@@ -320,6 +325,101 @@ for cmd in SPELLINGS:
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": REPO})
     p = subprocess.run(["node", os.path.join(SCRIPTS, "email-send-gate.mjs")], input=payload, capture_output=True, text=True, timeout=60)
     check(f"sub-agent gate denies: {cmd}", '"deny"' in p.stdout, p.stdout[:200] + p.stderr[:200])
+
+
+print("review 6311 J1/M1/M5: a header the anchor does not cover is refused; a header block that is not well-formed is refused")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    for label, raw in (("Reply-To", draft(extra={"Reply-To": "other@example.com"})),
+                       ("Disposition-Notification-To", draft(extra={"Disposition-Notification-To": "other@example.com"})),
+                       ("Return-Receipt-To", draft(extra={"Return-Receipt-To": "other@example.com"})),
+                       ("Sender", draft(extra={"Sender": "other@example.com"})),
+                       ("Return-Path", draft(extra={"Return-Path": "<other@example.com>"})),
+                       ("Resent-From", draft(extra={"Resent-From": "other@example.com"})),
+                       ("Resent-Sender", draft(extra={"Resent-Sender": "other@example.com"})),
+                       ("Mail-Followup-To", draft(extra={"Mail-Followup-To": "other@example.com"})),
+                       ("an X- header with an address", draft(extra={"X-Notify": "other@example.com"})),
+                       ("an unknown header without an address", draft(extra={"Importance": "high"})),
+                       ("two Subject headers (M1)", b"Subject: Other subject\n" + draft()),
+                       ("'Bcc :' with a space (M5)", draft().replace(b"Subject: Test", b"Bcc : other@example.com\nSubject: Test", 1))):
+        f = Fake(raw)
+        code, out, err, _ = run(root, f)
+        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[:300])
+    f = Fake(draft(extra={"X-Mailer": "Gmail"}))
+    code, out, err, _ = run(root, f)
+    check("an X- header without an address is sent", code == 0 and len(f.sends()) == 1, err[:300])
+
+print("review 6311 M2: the account is the Gmail profile; a From that names another address is refused")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    f = Fake(draft(sender="other@example.com"))
+    code, out, err, _ = run(root, f)
+    check("a From that is not the profile address: refused", code == 3 and f.sends() == [], err[:300])
+    f = Fake(draft(sender="Tom <TOM@example.com>"))
+    code, out, err, _ = run(root, f)
+    check("the profile address with a name and in another case: sent", code == 0 and len(f.sends()) == 1, err[:300])
+    f = Fake(draft(), profile="")
+    code, out, err, _ = run(root, f)
+    check("no readable profile: refused", code == 3 and f.sends() == [], err[:300])
+
+print("review 6311 J2: the HTML body's visible text and link targets are in the approved text")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td)
+    same = draft(html="<p>Hello,</p><p>this is a <a href='https://example.com/a'>test</a>.</p>")
+    code, out, err, _ = run(root, Fake(same))
+    t = (payload_of(err) or {}).get("envelope", {}).get("text", "")
+    check("the same words: one line says so, and the link target is listed",
+          "a lathato szoveg megegyezik" in t and "https://example.com/a" in t and "a cimzett ezt a szoveget latja" not in t, t)
+    other = draft(html="<p>Hello,</p><p>pay to <b>this</b> account</p><div style='display:none'>hidden words</div>")
+    code, out, err, _ = run(root, Fake(other))
+    t2 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
+    check("other words: the recipient's text is shown, hidden-by-CSS text included",
+          "a cimzett ezt a szoveget latja" in t2 and "pay to this account" in t2 and "hidden words" in t2, t2)
+    other2 = draft(html="<p>Hello,</p><p>another account</p>")
+    code, out, err, _ = run(root, Fake(other2))
+    t3 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
+    check("the same plain text under two different HTML bodies: two different approved texts", t2 != t3 and bool(t3))
+    check("script and style are not shown", "x=1" not in html_text_of(root, "<style>p{x:1}</style><script>x=1</script><p>a</p>"))
+
+print("review 6311 M3: a reply binds its reply headers; a letter that is not a reply goes out without a thread")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    f = Fake(draft())
+    code, out, err, _ = run(root, f)
+    check("not a reply: sent without a threadId", code == 0 and "threadId" not in f.sends()[0], err[:300])
+    f = Fake(draft(reply=True))
+    code, out, err, _ = run(root, f)
+    check("a reply: sent with its threadId", code == 0 and f.sends()[0].get("threadId") == "18c0ffee", err[:300])
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td)
+    code, out, err, _ = run(root, Fake(draft(reply=True)))
+    rt = (payload_of(err) or {}).get("envelope", {}).get("reply_to")
+    check("the reply headers are in the anchor", rt == ["gmail-thread", "18c0ffee", "in-reply-to:<orig@example.com>", "references:"], str(rt))
+    code, out, err, _ = run(root, Fake(draft(reply=True, extra={"References": "<x@example.com>"})))
+    rt2 = (payload_of(err) or {}).get("envelope", {}).get("reply_to")
+    check("another References: another anchor", rt2 != rt and rt2 is not None)
+
+print("review 6311 M4: no HTTP answer at the send is an unknown outcome (exit 6); before it, nothing was sent (exit 4)")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    mod = load_sender(root)
+
+    class Down(Fake):
+        def __init__(self, raw, at):
+            super().__init__(raw)
+            self.at = at
+
+        def __call__(self, method, url, body=None, headers=None):
+            if self.at in url:
+                raise mod.NetError("TimeoutError")
+            return super().__call__(method, url, body, headers)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = mod.run(["--draft-id", "r-1"], http_fn=Down(draft(), "/messages/send"))
+    check("a timeout at messages.send: exit 6, said", code == 6 and "ISMERETLEN" in err.getvalue())
+    p = subprocess.run([sys.executable, os.path.join(root, "scripts", "gmail-send-draft.py"), "--draft-id", "r-1"],
+                       capture_output=True, text=True, timeout=60)
+    check("a dashboard that does not answer (before anything is sent): exit 4", p.returncode == 4 and "semmi nem ment ki" in p.stderr, p.stderr[-300:])
 
 print(f"\n{'ALL PASS' if not failed else f'{len(failed)} FAILED: ' + '; '.join(failed)}")
 sys.exit(1 if failed else 0)
