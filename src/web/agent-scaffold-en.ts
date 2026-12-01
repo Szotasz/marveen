@@ -134,7 +134,7 @@ function autonomyLevel2HelperEn(name: string, f: ScaffoldFrags): string[] {
     `${f.apiHelper} approval-consume <id> CATEGORY_KEY ${name}`,
     'Carry out the action only after exit code 0 (HTTP 200). 409 (already_consumed, expired, not_approved, hash_mismatch) = do NOT do it: request a new approval.',
     ...(f.ownToken ? [ownTokenConsume403En(name, f)] : []),
-    'If the request had a content_hash (`--content-hash <h>`), give the same one when consuming (`--content-hash <h>`). Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves.',
+    'If the request had a content_hash (`--content-hash <h>`), give the same one when consuming (`--content-hash <h>`). Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. An attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it.',
   ]
 }
 
@@ -184,7 +184,7 @@ export function buildAutonomyBodyEn(name: string, helper: boolean, strict: boole
       `curl -s -X POST ${f.dashboardOrigin}/api/approvals/<id>/consume -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"category":"CATEGORY_KEY","consumer":"${name}"}'`,
       'Carry out the action only after HTTP 200. 409 (already_consumed, expired, not_approved, hash_mismatch) = do NOT do it: request a new approval.',
       ...(f.ownToken ? [ownTokenConsume403En(name, f)] : []),
-      'If the request had a content_hash, give the same one when consuming. Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves.',
+      'If the request had a content_hash, give the same one when consuming. Exception: do NOT call it for the email_send and data_delete categories (409 wrong_category); the send path and the delete path consume those themselves. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. An attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it.',
     ]),
     '',
     '**Level 3 (autonomous)**: you carry out the action, then report it to the main agent.',
@@ -1155,7 +1155,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
       '## Autonomy and approval',
       'Before acting on your own, check the category\'s level in store/autonomy-config.json: with the Read tool or grep (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030).',
       '- 1: only notify the main agent in an inter-agent message, do not perform the action, and stop.',
-      '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself.',
+      '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself. Do not call it for calendar_invite and permission_change rows either: the calendar and sharing gate consumes them at the call, and a row consumed in advance makes it deny. An attendee-free event on the primary calendar goes without approval, but if the owner shared the calendar, its readers see it.',
       '- 3: do it, then report to the main agent.',
     ]
     case 'skills-path-trap': return isMain ? [
