@@ -1905,8 +1905,10 @@ def main():
     # none of which this gate read. The envelope only shows the messageId as a
     # `to` token when `to` is empty, so this is decided on the call itself
     # (PR #2098 review: messageId + a listed `to` -> exit 0 at level 2).
-    # A reply_all/forward TOOL (mcp_op) never takes the standing path, whatever key names its original.
-    hit = None if script_ex or tool_input.get("messageId") or env.get("mcp_op") else standing_match(env, standing)
+    # A reply_all/forward TOOL (mcp_op) never takes the standing path, whatever key names its original,
+    # and neither does a reply with replyAll set: it reaches every participant, not the listed `to`.
+    hit = (None if script_ex or tool_input.get("messageId") or env.get("mcp_op") or env.get("reply_all")
+           else standing_match(env, standing))
     if hit:
         # The list makes the address a CANDIDATE; only the owner's one-time
         # approval makes it live. Checked before the trace, because an address
