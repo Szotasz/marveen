@@ -23,9 +23,21 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
    - the account, which is the Gmail profile address of the token's mailbox (a From that names another address is
      refused);
    - the subject and the one `text/plain` body;
-   - for an HTML body, its sha256, the text it shows and its link targets. The shown text is the text with script,
-     style and head removed; text hidden by CSS is kept. The shown text and the links join the approved text, so the
-     owner approves what the recipient sees. When the HTML shows the same words as the plain body, one line says so.
+   - for an HTML body, its sha256, the text it shows, every image with its source, and every link target. These
+     join the approved text, so the owner approves what the recipient sees. When the HTML shows the same words as
+     the plain body, one line says so. The HTML must fit a CLOSED vocabulary, because a block list of tricks missed
+     new forms three times in review:
+     - Elements: ordinary text, link, image and table elements. There is no style element, frame, form, svg,
+       object, script or template.
+     - Attributes: a fixed list; `hidden`, `srcdoc` and `on...` attributes are not on it.
+     - Style properties: a fixed list; `visibility`, `content`, `position` and `opacity` are not on it. A style
+       value may not hold a backslash escape, a comment, `url()` or `@`.
+     - Text only where it is visible: no text inside `display:none`, a font size or line height near zero, a box of
+       a few pixels, or a colour too close to its background (contrast below 2:1). Such elements without text are
+       allowed: a mail signature's spacer cells use them.
+     - No bidi control characters and no conditional comments.
+
+     Anything else is refused as undecidable.
    - the name and sha256 of every other part (attachments, inline images);
    - for a reply, the thread and the `In-Reply-To` and `References` values. A letter that is not a reply is sent
      without a thread.

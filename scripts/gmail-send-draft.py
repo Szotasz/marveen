@@ -240,67 +240,208 @@ def check_headers(raw, msg):
 
 
 class _VisibleText(HTMLParser):
-    """The text an HTML body shows, plus every target it can open or load (review 6311 J2, 6315 J2-b).
+    """The text an HTML body shows and every target it can open or load, from a CLOSED vocabulary
+    (review 6311 J2, 6315 J2-b, 6318 J2-c: a block list missed forms three times).
 
-    Not shown, so not extracted: the content of script, style, title and template. Everything else is kept, text
-    hidden by CSS too, so the owner sees it. A stray <head> no longer hides what follows it (6315, 1). Every image
-    is listed with its source, with or without alt (6315, 3); every link, area, form, frame or other target is in the
-    link list, and a form field's value is in the text (6315, 4). What cannot be extracted is refused by the
-    caller: CSS that writes text (content:), loads more (@import, url( in a style attribute is allowed only as an
-    image), or runs (expression, -moz-binding, behavior), and a meta refresh (6315, 2)."""
-    _SKIP = {"script", "style", "title", "template"}
+    Only the elements, attributes and style properties listed below are accepted; anything else makes the HTML
+    undecidable and the caller refuses the letter. No style element, so no selector, ::after or generated
+    content; no frame, form, object, svg or script. A style value may not hold a backslash, a comment or url().
+    Text is accepted only where it is visible: inside an element that hides (display:none, a font size or line
+    height near zero, a box of a few pixels, a text colour too close to its background) any non-blank text makes
+    the HTML undecidable. Such elements without text stay allowed (a mail signature's spacer cells use them).
+    Script, style, title and template contents are never shown and never accepted outside head (title only)."""
+    _ELEMENTS = frozenset({"html", "head", "body", "meta", "title", "div", "p", "span", "a", "b", "strong", "i", "em",
+                           "u", "s", "strike", "br", "hr", "img", "table", "tbody", "thead", "tfoot", "tr", "td", "th",
+                           "font", "blockquote", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "center",
+                           "small", "sub", "sup", "pre", "code", "wbr", "caption", "col", "colgroup"})
+    _VOID = frozenset({"meta", "br", "hr", "img", "wbr", "col"})
+    _ATTRS = frozenset({"style", "class", "id", "dir", "lang", "href", "target", "rel", "title", "src", "alt", "width",
+                        "height", "border", "cellpadding", "cellspacing", "align", "valign", "bgcolor", "color",
+                        "size", "face", "colspan", "rowspan", "charset", "content", "http-equiv", "name", "start",
+                        "type"})
+    _PROPS = frozenset({"background-color", "border", "border-top", "border-right", "border-bottom", "border-left",
+                        "border-color", "border-style", "border-width", "border-collapse", "border-radius",
+                        "border-spacing", "color", "display", "font-size", "font-weight", "font-style", "font-family",
+                        "height", "line-height", "margin", "margin-top", "margin-right", "margin-bottom",
+                        "margin-left", "max-width", "min-width", "width", "outline", "padding", "padding-top",
+                        "padding-right", "padding-bottom", "padding-left", "text-decoration", "text-align",
+                        "white-space", "vertical-align", "table-layout"})
+    _DISPLAY = frozenset({"block", "inline", "inline-block", "table", "table-row", "table-cell", "list-item", "none"})
     _BREAK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "blockquote", "hr", "ul", "ol"}
-    _TARGET_ATTRS = ("href", "xlink:href", "action", "formaction", "src", "srcset", "background", "poster", "data",
-                     "cite", "longdesc", "ping")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.parts, self.links, self.skip, self.css, self.refused = [], [], [], [], []
+        self.parts, self.links, self.bad = [], [], []
+        # one frame per open element: (tag, hides, colour, background)
+        self.stack = [("#root", False, (0, 0, 0), (255, 255, 255))]
+        self.skip = []
+
+    def _fail(self, why):
+        if why not in self.bad:
+            self.bad.append(why)
 
     def _link(self, v):
         if v and v not in self.links:
             self.links.append(v)
 
+    def _frame(self, tag, a):
+        _, hides, color, bg = self.stack[-1]
+        if a.get("bgcolor"):
+            bg = _color(a["bgcolor"]) or self._fail(f"bgcolor {a['bgcolor']!r}") or bg
+        if tag == "font" and a.get("color"):
+            color = _color(a["color"]) or self._fail(f"color {a['color']!r}") or color
+        if tag == "font" and a.get("size", "").strip() in ("0", "-7", "-6", "-5", "-4", "-3"):
+            hides = True
+        for k in ("width", "height"):
+            if k in a and _tiny(a[k] + ("" if a[k].strip().endswith("%") else "px")):
+                hides = True
+        for name, value in _declarations(a.get("style", ""), self._fail):
+            if name not in self._PROPS:
+                self._fail(f"style {name}")
+            elif name == "display":
+                if value not in self._DISPLAY:
+                    self._fail(f"display {value}")
+                hides = hides or value == "none"
+            elif name in ("font-size", "line-height", "height", "width", "max-width"):
+                if _tiny(value):
+                    hides = True
+            elif name == "color":
+                color = _color(value) or self._fail(f"color {value!r}") or color
+            elif name == "background-color":
+                bg = _color(value) or self._fail(f"background-color {value!r}") or bg
+        if _contrast(color, bg) < 2.0:
+            hides = True
+        return (tag, hides, color, bg)
+
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
-        if tag in self._SKIP:
+        if tag in ("script", "style", "template", "iframe", "object", "embed", "form", "svg", "math", "frame",
+                   "frameset", "noscript", "link", "base", "input", "button", "select", "textarea", "video",
+                   "audio", "canvas", "map", "area"):
+            self._fail(f"<{tag}>")
+        elif tag not in self._ELEMENTS:
+            self._fail(f"<{tag}>")
+        for k in a:
+            if k not in self._ATTRS:
+                self._fail(f"{k}= on <{tag}>")
+        for v in a.values():
+            if _BIDI.search(v):
+                self._fail("bidi control")
+        if tag == "meta":
+            if a.get("http-equiv", "").strip().lower() not in ("", "content-type"):
+                self._fail("meta http-equiv")
+            return
+        if tag == "title":
             self.skip.append(tag)
         if tag in self._BREAK:
             self.parts.append("\n")
-        if a.get("style"):
-            self.css.append(a["style"])
-        if tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh":
-            self.refused.append("meta refresh")
+        if tag == "a":
+            self._link(a.get("href", ""))
         if tag == "img":
             self.parts.append(f"[kép: {a.get('alt', '')} | {a.get('src', '')}]")
-        for k in self._TARGET_ATTRS:
-            if k in a and not (tag == "img" and k == "src"):
-                self._link(a[k])
-        if tag in ("input", "button", "textarea", "select", "option") and (a.get("value") or a.get("placeholder")):
-            self.parts.append(f"[mező: {a.get('value') or a.get('placeholder')}]")
+        if tag not in self._VOID:
+            self.stack.append(self._frame(tag, a))
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        if tag in self._SKIP and self.skip and self.skip[-1] == tag:
-            self.skip.pop()
+        if tag not in self._VOID:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and tag in self.skip:
-            while self.skip:
-                if self.skip.pop() == tag:
-                    break
+        if tag == "title" and self.skip:
+            self.skip.pop()
         if tag in self._BREAK:
             self.parts.append("\n")
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
 
     def handle_data(self, data):
-        if self.skip and self.skip[-1] == "style":
-            self.css.append(data)
-        elif not self.skip:
-            self.parts.append(data)
+        if _BIDI.search(data):
+            self._fail("bidi control")
+        if self.skip:
+            return
+        if data.strip() and self.stack[-1][1]:
+            self._fail("text inside a hidden or invisible element")
+        self.parts.append(data)
+
+    def handle_comment(self, data):
+        if "[if" in data.lower() or "<![" in data or "<" in data:
+            self._fail("conditional or markup comment")
+
+    def unknown_decl(self, data):
+        self._fail("declaration")
+
+    def handle_pi(self, data):
+        self._fail("processing instruction")
 
 
-_CSS_REFUSED = re.compile(r"(?i)(?<![-\w])content\s*:|@import|expression\s*\(|-moz-binding|(?<![-\w])behavior\s*:")
-_CSS_URL = re.compile(r"(?i)url\(\s*['\"]?([^'\")]+)")
+_BIDI = re.compile("[‪-‮⁦-⁩‎‏؜]")
+_NAMED = {"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0), "green": (0, 128, 0),
+          "blue": (0, 0, 255), "gray": (128, 128, 128), "grey": (128, 128, 128), "navy": (0, 0, 128),
+          "maroon": (128, 0, 0), "purple": (128, 0, 128), "teal": (0, 128, 128), "olive": (128, 128, 0),
+          "silver": (192, 192, 192), "yellow": (255, 255, 0), "orange": (255, 165, 0)}
+
+
+def _color(v):
+    v = v.strip().lower()
+    if v in _NAMED:
+        return _NAMED[v]
+    m = re.fullmatch(r"#([0-9a-f]{3}|[0-9a-f]{6})", v)
+    if m:
+        h = m.group(1)
+        h = "".join(c * 2 for c in h) if len(h) == 3 else h
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    m = re.fullmatch(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", v)
+    if m and all(int(x) <= 255 for x in m.groups()):
+        return tuple(int(x) for x in m.groups())
+    return None
+
+
+def _contrast(c1, c2):
+    def lum(c):
+        def ch(x):
+            x = x / 255
+            return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+        r, g, b = (ch(x) for x in c)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    a, b = sorted((lum(c1), lum(c2)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
+
+
+def _tiny(v):
+    """A size small enough to hide text (font size, line height, a box): px < 6, pt < 5, em/rem < 0.5, % < 50, 0."""
+    v = v.strip().lower()
+    if v in ("auto", "normal", "none", "inherit", "initial", "medium", "small", "large", "x-small", "x-large",
+             "xx-large", "smaller", "larger"):
+        return False
+    if v in ("xx-small",):
+        return False
+    m = re.fullmatch(r"(-?\d*\.?\d+)\s*(px|pt|em|rem|%|)", v)
+    if not m:
+        return True  # undecidable size: treated as hiding, so text inside it is refused
+    n, unit = float(m.group(1)), m.group(2)
+    limit = {"px": 6, "pt": 5, "em": 0.5, "rem": 0.5, "%": 50, "": 0.5}[unit]
+    return n < limit
+
+
+def _declarations(style, fail):
+    if not style.strip():
+        return []
+    if "\\" in style or "/*" in style or re.search(r"(?i)url\s*\(|expression|@", style):
+        fail("style value with an escape, a comment, url() or @")
+        return []
+    out = []
+    for decl in style.split(";"):
+        if not decl.strip():
+            continue
+        if ":" not in decl:
+            fail("style without a colon")
+            continue
+        name, value = decl.split(":", 1)
+        out.append((name.strip().lower(), value.strip().lower().replace("!important", "").strip()))
+    return out
 
 
 def html_shown(html_text):
@@ -308,15 +449,10 @@ def html_shown(html_text):
     p.feed(html_text)
     p.close()
     if p.skip:
-        raise Refusal(f"a HTML torzsben lezaratlan <{p.skip[-1]}> elem van; a lathato szoveg nem dontheto el, fail-closed")
-    if p.refused or any(_CSS_REFUSED.search(c) for c in p.css):
-        raise Refusal("a HTML torzs CSS-sel szoveget ir ki, mast tolt be vagy futtat (content:, @import, expression, "
-                      "-moz-binding, behavior), vagy meta refresh-t tartalmaz: a cimzett altal latott szoveg nem "
-                      "vonhato ki, fail-closed")
-    for c in p.css:  # a CSS image (background: url(...)) is a load the owner sees in the link list
-        for u in _CSS_URL.findall(c):
-            if u.strip() not in p.links:
-                p.links.append(u.strip())
+        p._fail("an unclosed <title>")
+    if p.bad:
+        raise Refusal("a HTML torzs nem dontheto el (" + "; ".join(p.bad[:4]) + "): csak zart elem-, attributum- es "
+                      "stilus-lista mehet, lathato szoveg rejtett elemben nem allhat; fail-closed")
     lines = [" ".join(line.split()) for line in "".join(p.parts).split("\n")]
     return "\n".join(line for line in lines if line), p.links
 

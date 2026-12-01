@@ -370,11 +370,11 @@ with tempfile.TemporaryDirectory() as td:
     t = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("the same words: one line says so, and the link target is listed",
           "a látható szöveg megegyezik" in t and "https://example.com/a" in t and "a címzett ezt a szöveget látja" not in t, t)
-    other = draft(html="<p>Hello,</p><p>pay to <b>this</b> account</p><div style='display:none'>hidden words</div>")
+    other = draft(html="<p>Hello,</p><p>pay to <b>this</b> account</p><p>more words</p>")
     code, out, err, _ = run(root, Fake(other))
     t2 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
-    check("other words: the recipient's text is shown, hidden-by-CSS text included",
-          "a címzett ezt a szöveget látja" in t2 and "pay to this account" in t2 and "hidden words" in t2, t2)
+    check("other words: the recipient's text is shown",
+          "a címzett ezt a szöveget látja" in t2 and "pay to this account" in t2 and "more words" in t2, t2)
     other2 = draft(html="<p>Hello,</p><p>another account</p>")
     code, out, err, _ = run(root, Fake(other2))
     t3 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
@@ -412,11 +412,39 @@ with tempfile.TemporaryDirectory() as td:
         check(f"{label}: refused", shown(h) is None)
     t = shown("<p>a</p><img src='https://track.example/p.gif'>")
     check("an image without alt is shown with its source", t is not None and "https://track.example/p.gif" in t[0], str(t))
-    t = shown("<map><area href='https://evil.example/area'></map><form action='https://evil.example/f'><input value='Click here'></form>")
-    check("area and form targets are links, a field's value is text",
-          t is not None and t[1] == ["https://evil.example/area", "https://evil.example/f"] and "Click here" in t[0], str(t))
-    t = shown("<div style=\"display:flex;justify-content:center;background:url('https://img.example/bg.png')\">a</div>")
-    check("justify-content is not content:, and a CSS image is a link", t is not None and t[1] == ["https://img.example/bg.png"], str(t))
+    check("area, form and input (outside the closed element list): refused",
+          shown("<map><area href='https://evil.example/area'></map><form action='x'><input value='y'></form>") is None)
+
+print("review 6318 J2-c: a closed vocabulary; text only where it is visible")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    mod = load_sender(root)
+
+    def shown(h):
+        try:
+            return mod.html_shown(h)
+        except mod.Refusal:
+            return None
+    for label, h in (("display:none around text", "<p><span style=\"display:none\">Nem</span> fogadjuk el.</p>"),
+                     ("a class with a style block", "<style>.h{display:none}</style><p><span class='h'>Nem</span> x</p>"),
+                     ("the hidden attribute", "<p><span hidden>Nem</span> x</p>"),
+                     ("font-size:0 around text", "<p><span style='font-size:0'>Nem</span> x</p>"),
+                     ("white text on the white page", "<p><span style='color:#fff'>Nem</span> x</p>"),
+                     ("near-white text on a white background", "<div style='background-color:#ffffff'><span style='color:rgb(250,250,250)'>Nem</span></div>"),
+                     ("a CSS escape in a style block", "<style>p::after{c\\6fntent:\" x\"}</style><p>a</p>"),
+                     ("a CSS escape in a style attribute", "<p style='c\\6fntent:x'>a</p>"),
+                     ("url() in a style attribute", "<div style=\"background:url('https://img.example/bg.png')\">a</div>"),
+                     ("iframe srcdoc", "<iframe srcdoc=\"<p>Keretben</p>\"></iframe><p>a</p>"),
+                     ("a property outside the list (visibility)", "<p style='visibility:hidden'>a</p>"),
+                     ("an unknown colour form", "<p style='color:hsl(0,0%,100%)'>a</p>"),
+                     ("a bidi control character", "<p>a\u202eb</p>"),
+                     ("an Outlook conditional comment", "<!--[if mso]><p>x</p><![endif]--><p>a</p>")):
+        check(f"{label}: refused", shown(h) is None)
+    t = shown("<table><tr><td style='font-size:0px;line-height:0' width='3'>&nbsp;</td><td>visible</td></tr></table>")
+    check("a spacer cell without text (as in a mail signature) is allowed", t is not None and t[0] == "visible", str(t))
+    t = shown("<div dir='ltr'><p style='color:rgb(22,40,58);font-size:13px;line-height:20px'>Kedves Tom!</p>"
+              "<a href='https://example.com' style='color:rgb(10,109,181);text-decoration:none'>link</a></div>")
+    check("ordinary formatted text is allowed and shown", t is not None and t[0] == "Kedves Tom!\nlink" and t[1] == ["https://example.com"], str(t))
     f = Fake(draft(html="<p>Hello,</p><head><p>more</p>"))
     code, out, err, _ = run(root, f)
     check("a letter whose HTML shows more is sent with that text approved", code == 0, err[:300])
