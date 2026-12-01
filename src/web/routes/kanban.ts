@@ -247,6 +247,11 @@ const ACTOR_INVISIBLE_G = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|
 function claimsReservedActor(actor: string): boolean {
   return /^\s*system:/i.test(actor.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
 }
+// KANBANSYSCOMMENT1130: a comment author is reserved for the bare `system` too (the name the server's notes carry),
+// read the same way as the actor.
+function claimsSystemAuthor(author: string): boolean {
+  return claimsReservedActor(author) || /^\s*system\s*$/i.test(author.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
+}
 function kanbanWriteActor(actor: unknown, auth: RouteContext['auth']): { error: string } | { actor: string | undefined } {
   if (actor !== undefined && actor !== null && typeof actor !== 'string') return { error: 'actor must be a string or null' }
   if (typeof actor === 'string' && claimsReservedActor(actor)) return { error: 'actor must not start with "system:" (reserved for the server)' }
@@ -1562,6 +1567,12 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { author, content, automated } = JSON.parse(body.toString())
     if (!author || !content) { json(res, { error: 'Szerző és tartalom kötelező' }, 400); return true }
+    // KANBANSYSCOMMENT1130: `system` is the author of the server's own notes (the unblock note an agent reads as
+    // "continue", the dispatch-failure notes), and the unblock dedupe trusts it. An API caller cannot claim it.
+    if (typeof author === 'string' && claimsSystemAuthor(author)) {
+      json(res, { error: 'author must not be "system" or start with "system:" (reserved for the server)' }, 400)
+      return true
+    }
     // Code-side kanban-ref enforcement: rewrite `#<hex8>` references that map
     // to a real card into the human-facing `#<seq>` form before persistence
     // (#75 Cuzcoo dispatch). Random hex / non-matching tokens pass through.

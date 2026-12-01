@@ -257,4 +257,37 @@ describe('POST /api/kanban/:id/notify-unblocked (the card script closing path)',
     expect(r.status).toBe(200)
     expect(unblockMessages()).toHaveLength(1)
   })
+
+  // KANBANSYSCOMMENT1130: `system` is the server's own comment author, and the dedupe above trusts it.
+  const comment = (id: string, author: unknown, content: string) =>
+    call('POST', `/api/kanban/${id}/comments`, { author, content })
+  // The server's note, word for word (the seq is the rowid): unrefused, it made the dedupe skip the real notice.
+  const unblockNote = () => {
+    const { seq } = getDb().prepare('SELECT rowid AS seq FROM kanban_cards WHERE id = ?').get('blk-a') as { seq: number }
+    return `A(z) #${seq} kártya kész lett, és ez volt az utolsó, amire ez a kártya várt. Folytatható.`
+  }
+
+  it('an API caller cannot write the server\'s unblock note, so it cannot pre-empt the real notice', async () => {
+    scriptClose('blk-a', 'in_progress', Math.floor(Date.now() / 1000))
+    expect(await comment('wait-b', 'system', unblockNote())).toBe(400)
+    expect(systemComments('wait-b')).toHaveLength(0)
+    const r = await notify('blk-a')
+    expect(r.body).toEqual({ ok: true, freed: ['wait-b'], already_notified: [] })
+    expect(unblockMessages()).toHaveLength(1)
+  })
+
+  it('refuses every spelling a reader takes for "system", nothing stored', async () => {
+    for (const author of ['system', 'System', ' SYSTEM ', 'sys​tem', 'sys­tem', 'ｓｙｓｔｅｍ',
+      'system:dispatch', 'System: x']) {
+      expect(await comment('wait-b', author, 'x'), JSON.stringify(author)).toBe(400)
+    }
+    expect(getKanbanComments('wait-b')).toHaveLength(0)
+  })
+
+  it('other authors that only contain the word still comment', async () => {
+    for (const author of ['dex', 'systemd', 'Systems team', 'system-admin', 'my system']) {
+      expect(await comment('wait-b', author, 'x'), author).toBe(200)
+    }
+    expect(getKanbanComments('wait-b')).toHaveLength(5)
+  })
 })
