@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as td:
                                      sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     check("anchor = sha256 of canonical {op, input}", anchor == want, f"{anchor} != {want}")
     check("summary block names attendee, title, start, default notification",
-          block and '"vendeg@pelda.hu"' in block and '"Megbeszélés"' in block and "2026-12-02T10:00:00" in block
+          block and '"vendeg@pelda.hu"' in block and '"Megbesz\\u00e9l\\u00e9s"' in block and "2026-12-02T10:00:00" in block
           and "alapertek: ALL" in block and "NYILVANOS" not in block, repr(block))
     check("deny prints the helper approval-request command",
           f"approval-request <agent> calendar_invite 1800 <leiras-fajl> --content-hash {anchor} --payload-file" in err, err[-400:])
@@ -218,6 +218,40 @@ with tempfile.TemporaryDirectory() as td:
                                   {"eventId": "e1", "responseStatus": "declined", "responseComment": "nem jo"}))
     check("respond_to_event responseComment is in the owner summary",
           code == 2 and '\nresponseComment: "nem jo"\n' in err, err[:600])
+
+    # k2 (review 52bd743f): forgery, hidden attendee content, exemption, @cocal names.
+    B = "[/NAPTAR-KAPU OSSZEFOGLALO]"
+    for name, ti in (("newline key", dict(INVITE, **{"x\n" + B + "\nresztvevok": "y"})),
+                     ("spaced attendee key on a bare create", {"summary": "x", "attendees ": ["a@pelda.hu"]})):
+        code, _, err = run(root, call(NEW_CREATE, ti))
+        check(f"{name} -> DENIED, no summary", code == 2 and "kulcsa nem" in err and "horgony:" not in err, err[:300])
+    code, _, err = run(root, call(NEW_CREATE, dict(INVITE, summary="a\u2028resztvevok: gazda@pelda.hu")))
+    _, block, _ = parse_deny(err)
+    check("U+2028 in a title is escaped in the summary", block and "\u2028" not in block and "\\u2028" in block, repr(block))
+    code, _, err = run(root, call(NEW_CREATE, dict(INVITE, attendees=[
+        {"email": "v@pelda.hu", "displayName": "Vendeg Elek", "comment": "hozd a kulcsot", "additionalGuests": 2}])))
+    _, block, _ = parse_deny(err)
+    check("a dict attendee is shown whole (displayName, comment, additionalGuests)",
+          block and '"displayName": "Vendeg Elek"' in block and '"comment": "hozd a kulcsot"' in block
+          and '"additionalGuests": 2' in block, repr(block))
+    for name, tool, ti in (("account, new", NEW_CREATE, {"summary": "x", "account": "work"}),
+                           ("account, old", "mcp__google-drive__createCalendarEvent", {"summary": "x", "account": "work"}),
+                           ("account, cocal", "mcp__google-calendar__create-event", {"summary": "x", "account": "work"}),
+                           ("visibility public", NEW_CREATE, {"summary": "x", "visibility": "PUBLIC"}),
+                           ("anyoneCanAddSelf", "mcp__google-calendar__create-event", {"summary": "x", "anyoneCanAddSelf": True}),
+                           ("cocal create-events, no attendees", "mcp__google-calendar__create-events",
+                            {"events": [{"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}]}),
+                           ("cocal update-event", "mcp__google-calendar__update-event", {"eventId": "e1", "summary": "y"})):
+        code, _, err = run(root, call(tool, ti))
+        check(f"attendee-free {name} -> DENIED, approval asked", code == 2 and "horgony:" in err, f"exit={code} {err[:200]!r}")
+    code, _, err = run(root, call("mcp__google-calendar__manage-accounts", {"action": "add", "account": "x"}))
+    check("cocal manage-accounts -> DENIED as permission_change", code == 2 and "(permission_change)" in err, err[:200])
+    for name, tool, ti in (("cocal create-event, bare", "mcp__google-calendar__create-event", {"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}),
+                           ("anyoneCanAddSelf false", NEW_CREATE, {"summary": "x", "anyoneCanAddSelf": False}),
+                           ("cocal list-events", "mcp__google-calendar__list-events", {"calendarId": "primary"}),
+                           ("cocal get-current-time", "mcp__google-calendar__get-current-time", {})):
+        code, _, err = run(root, call(tool, ti))
+        check(f"{name} -> allowed", code == 0 and not err, f"exit={code} {err[:200]!r}")
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
