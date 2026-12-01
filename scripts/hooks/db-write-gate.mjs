@@ -412,6 +412,12 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files) is not touched.
   { home: '.claude/settings.json' },
   { home: '.claude/settings.local.json' },
+  // SHAREDCREDWRITE1201 (Dani, #3248 review): the shared Claude login. Where the main agent's login lives in a file
+  // (Linux, or a host without the Keychain entry), this is it, and a worker's or an agent's config dir may link here. A
+  // sub-agent or a worker that wrote it could log the main agent out, or put a pair of its own choosing in its place.
+  // Claude Code's own refresh writes and the dashboard's worker promote (ensureWorkerCwd) are no tool calls; no
+  // script or skill writes it from an agent's shell (measured 2026-12-01, reads only), so the main agent stays free.
+  { home: '.claude/.credentials.json' },
   // The MAIN agent's isolated config dir (MAIN_AGENT_ISOLATED_CONFIG, Samu 68206/68210): its settings.json (env,
   // permissions, enabledPlugins, extraKnownMarketplaces, hooks) and a settings.local.json created there are loaded at
   // the main agent's next start, and so are its plugin registries (plugins/*.json) and its state. Every REAL file in it
@@ -3299,7 +3305,7 @@ export const INSTALL_FILE_GATE_MSG =
 
 export const SUBAGENT_FILE_GATE_MSG =
   'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre): a telepites .env-je, a ' +
-  'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
+  'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, a kozos Claude-login (~/.claude/.credentials.json), egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
   'agent-config.json-ja sub-agensbol nem irhato, nem hozhato letre es nem torolheto. ' +
   'Helyes ut: kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert), o a gazda jovahagyasaval irja. ' +
   'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
