@@ -1,15 +1,15 @@
 // WORKERCREDPROMOTE: a worker's own OAuth refresh replaces its .credentials.json symlink with a private file (Claude Code
 // writes with a rename). The relink in ensureWorkerCwd used to delete that file, and with it the only live pair (the
 // refresh token is single-use). promoteWorkerCredentials moves a newer worker pair into the shared login first.
-import { describe, it, expect } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, readdirSync, lstatSync, readlinkSync, symlinkSync } from 'node:fs'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, readdirSync, lstatSync, readlinkSync, symlinkSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { vi } from 'vitest'
 
 // ensureWorkerCwd reads ~/.claude through os.homedir() and the fleet token through agent-process: both go to a
 // temp home here, so the integration cases below never touch a real login.
-const H = vi.hoisted(() => ({ home: '', fleet: false }))
+const H = vi.hoisted(() => ({ home: '', fleet: false, security: [] as string[][], dirs: [] as string[] }))
 vi.mock('node:os', async (orig) => {
   const o = await orig<typeof import('node:os')>()
   return { ...o, homedir: () => H.home || o.homedir() }
@@ -18,12 +18,38 @@ vi.mock('../web/agent-process.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-process.js')>()),
   hasFleetOauthToken: () => H.fleet,
 }))
+// ensureWorkerCwd ends with seedWorkerCredentials, which on macOS deletes the worker's Keychain item and reads the host's
+// own login (`security find-generic-password`) into <configDir>/.credentials.json. Here no `security` call reaches the
+// real binary (it is recorded and fails as "absent") and the host read returns null, so a Mac runs these cases like CI.
+vi.mock('node:child_process', async (orig) => {
+  const o = await orig<typeof import('node:child_process')>()
+  const real = o.execFileSync as unknown as (file: string, args?: unknown, opts?: unknown) => unknown
+  const execFileSync = (file: string, args?: unknown, opts?: unknown) => {
+    if (file === '/usr/bin/security') {
+      H.security.push(Array.isArray(args) ? args.map(String) : [])
+      throw new Error('Keychain stubbed in this test')
+    }
+    return real(file, args, opts)
+  }
+  return { ...o, execFileSync: execFileSync as unknown as typeof o.execFileSync }
+})
+vi.mock('../web/claude-credentials.js', async (orig) => ({
+  ...(await orig<typeof import('../web/claude-credentials.js')>()),
+  readClaudeCodeOauthJson: () => null,
+}))
 const { promoteWorkerCredentials, ensureWorkerCwd, makeWorkerCtx } = await import('../web/agent-worker.js')
+
+// Every temp dir of this file goes away after its case (they hold credential-shaped files).
+afterEach(() => {
+  for (const d of H.dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  H.home = ''
+})
 
 const pair = (refresh: string, expiresAt: number) => ({ accessToken: `acc-${refresh}`, refreshToken: refresh, expiresAt, scopes: ['user:inference'] })
 
 function setup(worker: unknown, shared: unknown | undefined) {
   const d = mkdtempSync(join(tmpdir(), 'wcp-'))
+  H.dirs.push(d)
   const w = join(d, 'worker.json')
   const s = join(d, 'shared.json')
   writeFileSync(w, typeof worker === 'string' ? worker : JSON.stringify(worker), { mode: 0o600 })
@@ -107,9 +133,22 @@ describe('promoteWorkerCredentials (WORKERCREDPROMOTE)', () => {
   })
 })
 
-describe('ensureWorkerCwd relinks through promoteWorkerCredentials (WORKERCREDPROMOTE)', () => {
+// Each case runs as linux and as darwin (process.platform overridden), so CI also runs the macOS seed path.
+describe.each(['linux', 'darwin'] as const)('ensureWorkerCwd relinks through promoteWorkerCredentials on %s (WORKERCREDPROMOTE)', (platform) => {
+  const realPlatform = process.platform
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+    H.security.length = 0
+  })
+  afterEach(() => { Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }) })
+  // Never the host's own login: no Keychain read; on darwin the stub is on the path (the worker's delete hit it).
+  function noHostKeychain() {
+    expect(H.security.filter((a) => a[0] === 'find-generic-password')).toEqual([])
+    if (platform === 'darwin') expect(H.security.length).toBeGreaterThan(0)
+  }
   function home(fleet: boolean) {
     H.home = mkdtempSync(join(tmpdir(), 'wcp-home-'))
+    H.dirs.push(H.home)
     H.fleet = fleet
     mkdirSync(join(H.home, '.claude'), { recursive: true })
     const shared = join(H.home, '.claude', '.credentials.json')
@@ -127,6 +166,7 @@ describe('ensureWorkerCwd relinks through promoteWorkerCredentials (WORKERCREDPR
     expect(read(shared).claudeAiOauth.refreshToken).toBe('live')
     expect(lstatSync(entry).isSymbolicLink()).toBe(true)
     expect(readlinkSync(entry)).toBe(shared)
+    noHostKeychain()
   })
 
   it('with a fleet token: the shared login stays byte-identical', () => {
@@ -134,6 +174,7 @@ describe('ensureWorkerCwd relinks through promoteWorkerCredentials (WORKERCREDPR
     const before = readFileSync(shared)
     ensureWorkerCwd(ctx)
     expect(readFileSync(shared).equals(before)).toBe(true)
+    noHostKeychain()
   })
 })
 
