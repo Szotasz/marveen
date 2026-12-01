@@ -122,9 +122,16 @@ with tempfile.TemporaryDirectory() as td:
 
     for name, ti in (("old, no attendees field", call("mcp__google-drive__createCalendarEvent", {"summary": "Saját"})),
                      ("new, attendees []", call(NEW_CREATE, {"summary": "Saját", "attendees": []})),
-                     ("new, attendeeEmails null", call(NEW_CREATE, {"summary": "Saját", "attendeeEmails": None}))):
+                     ("new, attendeeEmails null", call(NEW_CREATE, {"summary": "Saját", "attendeeEmails": None})),
+                     ("new, calendarId primary", call(NEW_CREATE, {"summary": "Saját", "calendarId": "primary"}))):
         code, out, err = run(root, ti)
         check(f"create with no attendees ({name}) -> allowed, no approval", code == 0 and not err, f"exit={code} err={err[:200]!r}")
+    # A shared calendar's readers see the event: only the primary one is exempt (Marveen 21000).
+    for name, ti in (("new, shared calendarId", call(NEW_CREATE, {"summary": "Saját", "calendarId": "csapat@group.calendar.google.com"})),
+                     ("old, shared calendarId", call("mcp__google-drive__createCalendarEvent", {"summary": "Saját", "calendarId": "x@group.calendar.google.com"})),
+                     ("new, empty calendarId", call(NEW_CREATE, {"summary": "Saját", "calendarId": ""}))):
+        code, out, err = run(root, ti)
+        check(f"create with no attendees ({name}) -> DENIED, approval asked", code == 2 and "horgony:" in err, f"exit={code} err={err[:200]!r}")
 
     code, _, err = run(root, call(NEW_CREATE, INVITE))
     anchor, block, canon = parse_deny(err)
