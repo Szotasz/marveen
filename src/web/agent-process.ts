@@ -2929,6 +2929,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
+      // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
+      if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
+        logger.info({ name }, '.mcp.json narrowed to 0600')
+      }
       scaffoldAgentDir(name)
       // codexIdentity=overrides: the third launcher argument is the agent's own
       // overrides file, so its identity rides on argv instead of the shared

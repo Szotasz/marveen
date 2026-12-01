@@ -4,7 +4,7 @@
 //   POST   /api/vault/web-logins            create (owner)
 //   PUT    /api/vault/web-logins/:id        change, a new password included (owner)
 //   DELETE /api/vault/web-logins/:id        delete, the password with it (owner)
-//   POST   /api/vault/web-logins/:id/unlock lift the wrong-password lock (owner)
+//   POST   /api/vault/web-logins/:id/unlock lift the lock (owner)
 //   POST   /api/vault/web-logins/:id/login  an AGENT logs in, in its own browser; the answer is the outcome only
 //
 // Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the shared token claims (X-Agent-Id).
@@ -41,6 +41,8 @@ export const webLoginDeps = {
   fill: (req: FillRequest): Promise<FillResult> => fillWebLogin(req),
   outputDir: (agent: string): string => agentBrowserOutputDir(agent),
   syncMcp: (): Promise<string[]> => syncAgentBrowserMcp(),
+  /** VAULTLOGINFOLLOW1123 N4: when the second sweep of the output folder runs after the answer. */
+  secondSweepDelayMs: 3000,
 }
 
 function toApi(e: WebLogin) {
@@ -57,6 +59,23 @@ function toApi(e: WebLogin) {
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
     lastAgent: e.lastAgent,
   }
+}
+
+/** What an agent may see of an entry that allows it: what vault-login needs and what tells it why a login was refused. */
+function toAgentApi(e: WebLogin) {
+  return {
+    id: e.id,
+    origin: e.origin,
+    loginUrl: e.loginUrl,
+    locked: e.lockedAt !== null,
+    lastResult: e.lastResult,
+    lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
+  }
+}
+
+/** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted). */
+function callerAgent(ctx: RouteContext): string | null {
+  return ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : claimedAgentOf(ctx.auth)
 }
 
 async function readJson(ctx: RouteContext): Promise<Record<string, unknown> | null> {
@@ -89,7 +108,13 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
   if (!path.startsWith('/api/vault/web-logins')) return false
 
   if (path === '/api/vault/web-logins' && method === 'GET') {
-    json(res, { logins: listWebLogins().map(toApi) })
+    // VAULTLOGINFOLLOW1123 N2: the owner sees every entry in full. Anyone else sees only the entries that allow the
+    // agent it names (its own token, or the X-Agent-Id claim), without the username and the selectors: enough to call
+    // vault-login with the id, nothing about the account. A caller that names no agent gets an empty list.
+    if (mayActAsOwner(ctx.auth, ctx.req)) { json(res, { logins: listWebLogins().map(toApi) }); return true }
+    const agent = callerAgent(ctx)
+    const own = agent ? listWebLogins().filter((e) => e.allowedAgents.includes(agent)) : []
+    json(res, { logins: own.map(toAgentApi) })
     return true
   }
 
@@ -140,7 +165,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
   }
 
   if (action === 'login' && method === 'POST') {
-    const agent = ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : claimedAgentOf(ctx.auth)
+    const agent = callerAgent(ctx)
     const entry = getWebLogin(id)
     const logRow = (outcome: string): void => {
       // One line per call: who, which entry, which origin, the outcome. Never the username, a URL query or the password.
@@ -157,6 +182,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     busy.add(agent)
     const startedMs = Date.now()
     let outcome: LoginOutcome = 'unknown'
+    let submitted = false
     try {
       const endpoint = await webLoginDeps.ensureBrowser(agent)
       if (!endpoint) outcome = 'browser-unavailable'
@@ -164,7 +190,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
         const password = readWebLoginPassword(id)
         if (password === null) outcome = 'unknown'
         else {
-          outcome = (await webLoginDeps.fill({
+          const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
             origin: entry.origin,
             loginUrl: entry.loginUrl ?? `${entry.origin}/`,
@@ -172,17 +198,27 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
             password,
             userSelector: entry.userSelector,
             passSelector: entry.passSelector,
-          })).outcome
+          })
+          outcome = r.outcome
+          submitted = r.submitted
         }
       }
     } catch {
+      // Our own failure (the browser, the password read, a throwing filler): the password was not submitted.
       outcome = 'unknown'
+      submitted = false
     } finally {
       // Whatever the agent's browser tool wrote while the password could be in the page goes before the answer.
-      cleanOutputDirSince(webLoginDeps.outputDir(agent), startedMs)
+      const dir = webLoginDeps.outputDir(agent)
+      cleanOutputDirSince(dir, startedMs)
+      // A snapshot the agent asked for inside the window can be written to disk after the answer: a second sweep takes
+      // what lands within the delay, and nothing written later than that (the agent's own work after the login stays).
+      const endedMs = Date.now()
+      const delay = webLoginDeps.secondSweepDelayMs
+      setTimeout(() => { cleanOutputDirSince(dir, startedMs, endedMs + delay) }, delay).unref?.()
       busy.delete(agent)
     }
-    recordAttempt(id, agent, outcome, nowSec)
+    recordAttempt(id, agent, outcome, submitted, nowSec)
     logRow(outcome)
     json(res, { outcome })
     return true
