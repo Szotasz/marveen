@@ -200,7 +200,8 @@ with tempfile.TemporaryDirectory() as td:
     check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
           set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
     check("the text is subject + newline + the text/plain body, then what the HTML body shows",
-          env.get("text") == "Test\nHello,\nthis is a test.\n\n\n--- HTML: a címzett ezt a szöveget látja ---\nHello", repr(env.get("text")))
+          env.get("text") == "Test\nHello,\nthis is a test.\n\n\n--- HTML: a címzett által látott szöveg kivonata ---\nHello\n"
+          "A HTML formázása elrejthet vagy hozzátehet szöveget; a kivonat nem bizonyítja, hogy a címzett pontosan ezt látja.", repr(env.get("text")))
 
     print("level 2: approved -> sent once, the same bytes, the thread; the draft is deleted; a second run is refused")
     approve(root, anchor)
@@ -368,18 +369,24 @@ with tempfile.TemporaryDirectory() as td:
     same = draft(html="<p>Hello,</p><p>this is a <a href='https://example.com/a'>test</a>.</p>")
     code, out, err, _ = run(root, Fake(same))
     t = (payload_of(err) or {}).get("envelope", {}).get("text", "")
-    check("the same words: one line says so, and the link target is listed",
-          "a látható szöveg megegyezik" in t and "https://example.com/a" in t and "a címzett ezt a szöveget látja" not in t, t)
+    check("the same words: no 'same' claim; the extract, the link target and the fixed warning are there (Marveen 6321)",
+          "megegyezik" not in t and "--- HTML: a címzett által látott szöveg kivonata ---\nHello,\nthis is a test." in t
+          and "https://example.com/a" in t and t.endswith("A HTML formázása elrejthet vagy hozzátehet szöveget; a kivonat nem bizonyítja, hogy a címzett pontosan ezt látja."), t)
     other = draft(html="<p>Hello,</p><p>pay to <b>this</b> account</p><p>more words</p>")
     code, out, err, _ = run(root, Fake(other))
     t2 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("other words: the recipient's text is shown",
-          "a címzett ezt a szöveget látja" in t2 and "pay to this account" in t2 and "more words" in t2, t2)
+          "a címzett által látott szöveg kivonata" in t2 and "pay to this account" in t2 and "more words" in t2, t2)
     other2 = draft(html="<p>Hello,</p><p>another account</p>")
     code, out, err, _ = run(root, Fake(other2))
     t3 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("the same plain text under two different HTML bodies: two different approved texts", t2 != t3 and bool(t3))
-    check("script and style are not shown", "x=1" not in html_text_of(root, "<style>p{x:1}</style><script>x=1</script><p>a</p>"))
+    try:
+        html_text_of(root, "<style>p{x:1}</style><script>x=1</script><p>a</p>")
+        refused_style = False
+    except Exception:
+        refused_style = True
+    check("a style or script element is refused (closed vocabulary)", refused_style)
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     # The lines the sender adds go through the copy check with the letter: they must be accented Hungarian

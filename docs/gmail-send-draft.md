@@ -24,9 +24,10 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
      refused);
    - the subject and the one `text/plain` body;
    - for an HTML body, its sha256, the text it shows, every image with its source, and every link target. These
-     join the approved text, so the owner approves what the recipient sees. When the HTML shows the same words as
-     the plain body, one line says so. The HTML must fit a CLOSED vocabulary, because a block list of tricks missed
-     new forms three times in review:
+     join the approved text after the plain body, always; the text never claims the two are the same. A fixed line
+     closes them: "A HTML formázása elrejthet vagy hozzátehet szöveget; a kivonat nem bizonyítja, hogy a címzett
+     pontosan ezt látja." The HTML must fit a CLOSED vocabulary, because a block list of tricks missed new forms
+     three times in review:
      - Elements: ordinary text, link, image and table elements. There is no style element, frame, form, svg,
        object, script or template.
      - Attributes: a fixed list; `hidden`, `srcdoc` and `on...` attributes are not on it.

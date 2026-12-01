@@ -457,8 +457,11 @@ def html_shown(html_text):
     return "\n".join(line for line in lines if line), p.links
 
 
-def _same_words(a, b):
-    return a.split() == b.split()
+# Marveen 6321 (review 6318/6319, way (b)): the approved text never claims the HTML says the same as the plain body;
+# it always carries the extract, and this fixed line says what the extract does not prove.
+HTML_EXTRACT_HEAD = "--- HTML: a címzett által látott szöveg kivonata ---"
+HTML_WARNING = ("A HTML formázása elrejthet vagy hozzátehet szöveget; a kivonat nem bizonyítja, hogy a címzett "
+                "pontosan ezt látja.")
 
 
 def letter_of(raw, thread_id, profile_address):
@@ -500,13 +503,13 @@ def letter_of(raw, thread_id, profile_address):
         raise Refusal(f"a piszkozatban {len(html)} HTML torzs van, nem legfeljebb egy; fail-closed")
     text = f"{subject}\n{plain[0]}"
     if html:
-        # Review 6311, J2: the owner approves what the recipient's client shows, so the HTML body's visible text
-        # and its link targets join the approved text. The same words as the plain body: one line says so.
+        # Review 6311 J2, Marveen 6321: the HTML body's extract (text, images with their source), its link targets
+        # and a fixed warning join the approved text, always; no "same as the plain body" line.
         shown, links = html_shown(html[0])
-        text += "\n\n--- HTML: " + ("a látható szöveg megegyezik a fenti szöveggel ---" if _same_words(shown, plain[0])
-                                    else "a címzett ezt a szöveget látja ---\n" + shown)
+        text += f"\n\n{HTML_EXTRACT_HEAD}\n{shown}"
         if links:
             text += "\n--- HTML-linkek ---\n" + "\n".join(links)
+        text += "\n" + HTML_WARNING
     joined = lambda h: ", ".join(str(v) for v in msg.get_all(h) or []) or None  # noqa: E731
     letter = {"to": to, "cc": cc, "text": text, "account": account,
               "raw_to": joined("To"), "raw_cc": joined("Cc"), "raw_bcc": joined("Bcc"),
