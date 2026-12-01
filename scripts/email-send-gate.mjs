@@ -432,6 +432,42 @@ const SENDER_PROG = /^(sendmail|msmtp|swaks)$/i
 const MAIL_PROG = /^(mail|mailx|s-nail)$/i
 const MAIL_SEND_OPT = /^-[A-Za-z]*[sbcrtaAq]/
 const CURL_SMTP = /^(?:smtps?:\/\/|--mail-(?:rcpt|from)(?:=|$))/i
+// KNOWNLIMITS1127 (card 2104b499): mail clients that passed in plain form; see _mua_head_sends in the python twin
+const MUA_PROG = /^(mutt|neomutt)$/i
+// Revizor 5939 P1, 5972 P1 and M-a, Marveen 5982: no send ONLY for exactly `mutt -f <literal mailbox>`, with no pipe,
+// `<`, xargs / exec / env / command word, parenthesis or brace anywhere in the command text; see _MUA_INPUT (python twin)
+const MUA_INPUT = /[|<(){}'"`#]|\b(?:xargs|exec|env|command)\b/i // a quote too: the words come dequoted; # (Revizor 5994 J2)
+const MUA_PLAIN = /^[^\s$`(){}[\]*?;&|<>\\'"]+$/
+// Marveen 6012 (Revizor 5994 M1, M2): every mutt / neomutt word must be a whole `mutt -f <mailbox>` command at a command
+// start; see _mua_first_word_ok in the python twin
+const MUA_WORD = /(?:neo)?mutt/gi
+const MUA_FIRST_TAIL = /^mutt[ \t]+-f[ \t]+(?!-)[^\s$`(){}[\]*?;&|<>\\'"#]+[ \t]*(?:$|;|\n|&&|\|\|)/
+function muaFirstWordOk(texts) {
+  for (const s of texts) {
+    for (const m of s.matchAll(MUA_WORD)) {
+      const before = s.slice(0, m.index).replace(/[ \t]+$/, '')
+      if (!(before === '' || before.endsWith(';') || before.endsWith('\n') || before.endsWith('&&') || before.endsWith('||'))) return false
+      if (!MUA_FIRST_TAIL.test(s.slice(m.index))) return false
+    }
+  }
+  return true
+}
+const OSA_WORDS = /\bMail\b[\s\S]*\bsend\b|\bsend\b[\s\S]*\bMail\b/i
+const OSA_BARE = /\bosascript\b(?=[\s\S]*\bMail\b)(?=[\s\S]*\bsend\b)/i // see _OSA_BARE
+function muaHeadSends(prog, rest) {
+  const p = prog.toLowerCase()
+  if (MUA_PROG.test(p)) {
+    // exactly `-f <literal mailbox>`; anything else, or a command text that could feed it, is a send
+    if (rest.length !== 2 || rest[0] !== '-f' || !MUA_PLAIN.test(rest[1]) || rest[1].startsWith('-')) return true
+    if (!muaFirstWordOk(lineCtx.texts)) return true // Marveen 6012: mutt must be the command's first word
+    return lineCtx.texts.some((s) => MUA_INPUT.test(s))
+  }
+  if (p === 'himalaya') return rest.includes('send')
+  if (p === 'gws' || p === 'gog') return rest.some((w) => w === 'send' || w === '+send')
+  if (p === 'osascript') return [rest.join(' '), ...lineCtx.texts].some((s) => OSA_WORDS.test(s)) // Mail + send anywhere
+  return false
+}
+
 function mailProgSends(rest) {
   let skip = false
   for (const t of rest) {
@@ -461,7 +497,7 @@ const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash)$/i
 const CURLISH = /^(curl|wget|http)$/i
-const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$)/i
+const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$|\s)/i // EVALXARGSMAIL1126 (M3): a blank after the host, as in the python twin
 // RESENDGETTWIN1010: port of the python twin's method verdict (RESENDGATE826,
 // outgoing-copy-gate.py :: _curl_resend_verdict). Until now this copy was
 // method-blind and denied a read-only GET /domains the python copy passed.
@@ -839,7 +875,7 @@ const WRAPPERS = new Map([
   ['nice', ['n', ['adjustment'], 0]],
   ['exec', ['a', [], 0]],
   ['command', ['', [], 0]],
-  ['xargs', ['ILnPsdEa', ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args',
+  ['xargs', ['ILJnPsdEa', ['arg-file', 'delimiter', 'eof', 'max-lines', 'max-args',
     'max-procs', 'max-chars', 'process-slot-var'], 0]],
   ['timeout', ['sk', ['signal', 'kill-after'], 1]],
   ['setsid', ['', [], 0]],
@@ -1016,7 +1052,56 @@ function commandHeads(toksIn, d = 0) {
     break
   }
   starts.unshift(i)
-  return starts.flatMap((s) => commandHeads(toks.slice(s + positionals), d + 1))
+  const heads = starts.flatMap((s) => commandHeads(toks.slice(s + positionals), d + 1))
+  return w === 'xargs' ? xargsHeads(toks, heads) : heads // EVALXARGSMAIL1126
+}
+
+// EVALXARGSMAIL1126: xargs appends the words it reads to an HTTP client template (or puts them where its replace string
+// stands): that word stands in as one undecidable word, see _xargs_heads in the python twin
+const XARGS_ARG = '$XARGS_ARG'
+const XARGS_VALUE_SHORT = 'adELnPsRS' // xargs short options that take a separate value (I / J handled below)
+const XARGS_VALUE_LONG = ['arg-file', 'delimiter', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var']
+function xargsReplaceString(toks) {
+  for (let i = 1; i < toks.length; i++) {
+    const t = toks[i]
+    if (t === '--') break
+    if ((t === '-I' || t === '-J') && i + 1 < toks.length) return toks[i + 1]
+    if ((t.startsWith('-I') || t.startsWith('-J')) && t.length > 2) return t.slice(2)
+    if (t === '-i' || t === '--replace') return '{}'
+    if (t.startsWith('-i') && t.length > 2) return t.slice(2)
+    if (t.startsWith('--replace=')) return t.slice('--replace='.length) || '{}'
+    if (!t.startsWith('-')) break
+    if ((t.length === 2 && XARGS_VALUE_SHORT.includes(t[1])) || XARGS_VALUE_LONG.includes(t.slice(2))) i++ // its value
+  }
+  return null
+}
+
+// EVALXARGSMAIL1126: past the depth bound of 3 an eval line or a shell -c program counts as a send when its text carries
+// a send marker (_deeper_sends / _DEPTH_SEND_MARK in the python twin)
+let depthSendMark = null // built on first use: MAIL_MARKER is defined further down
+function depthMark() {
+  depthSendMark ??= new RegExp(MAIL_MARKER.source + String.raw`|\bsend\.py\b|\bsendmail\b|\bmsmtp\b|\bswaks\b|\bsmtplib\b|\bsmtps?:\/\/`, 'i')
+  return depthSendMark
+}
+function deeperSends(text, depth) {
+  if (depth < 3) return isSendInvocation(text, depth + 1)
+  return depthMark().test(text)
+}
+// the template as written, plus (HTTP client) the added word at the end, plus (a replace string) every template with it
+// replaced: these only ADD heads (_xargs_heads in the python twin)
+function xargsHeads(toks, heads) {
+  const repl = xargsReplaceString(toks)
+  const out = []
+  for (const h of heads) {
+    out.push(h)
+    if (!h || !h.length) continue
+    if (HTTP_CLIENT.test(basename(h[0]))) out.push([...h, XARGS_ARG])
+    if (repl) {
+      const hr = [h[0], ...h.slice(1).map((w) => w.split(repl).join(XARGS_ARG))]
+      if (hr.some((w, i) => w !== h[i])) out.push(hr)
+    }
+  }
+  return out
 }
 
 // SUBAGENTMAILGATE1016 (measured on the sub-agent gate, 2026-10-16): the
@@ -1192,18 +1277,52 @@ function segmentIsSend(toksIn, depth) {
   return commandHeads(toksIn).some((h) => headIsSend(h, depth))
 }
 
+// Revizor 5972 I07: a redirection word before the program; see _strip_lead_redirects in the python twin
+const LEAD_REDIR_OP = /^\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])$/
+const LEAD_REDIR_ATTACHED = /^\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])\S/
+function stripLeadRedirects(toks) {
+  let i = 0
+  while (i < toks.length) {
+    if (LEAD_REDIR_OP.test(toks[i])) i += 2
+    else if (LEAD_REDIR_ATTACHED.test(toks[i])) i += 1
+    else break
+  }
+  return toks.slice(i)
+}
+
 function headIsSend(toks, depth) {
   if (toks === null) return true // the depth bound was hit on a wrapper: audit it
   if (!toks.length) return false
+  const lead = stripLeadRedirects(toks) // Revizor 5972 I07: an added reading; the original one below still decides too
+  if (lead.length < toks.length && headIsSend(lead, depth)) return true
   const prog = basename(toks[0])
   const rest = toks.slice(1)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
+  if (muaHeadSends(prog, rest)) return true // KNOWNLIMITS1127
   // MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
   if (CURLISH.test(prog) && rest.some((t) => CURL_SMTP.test(t))) return true
-  if (WRAPPER_SHELL.test(prog) && depth < 3) {
+  // EVALXARGSMAIL1126: eval runs its words, joined with blanks, as a command line (`builtin eval` too); past the depth
+  // bound the command is out of sight and counts as a send
+  let p = prog
+  let r = rest
+  while ((p === 'builtin' || p === 'command') && r.length) {
+    while (r.length && (r[0] === '--' || r[0] === '-p')) r = r.slice(1)
+    if (!r.length) break
+    p = basename(r[0])
+    r = r.slice(1)
+  }
+  if (p !== prog && (muaHeadSends(p, r) || (MAIL_PROG.test(p) && mailProgSends(r)))) return true // Revizor 5994 M2
+  let evalRest = p === 'eval' ? r : null
+  if (evalRest !== null) {
+    if (evalRest[0] === '--') evalRest = evalRest.slice(1)
+    if (evalRest.length && deeperSends(evalRest.join(' '), depth)) return true
+  }
+  if (WRAPPER_SHELL.test(prog)) {
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '-c' && rest[i + 1] && isSendInvocation(rest[i + 1], depth + 1)) return true
+      // EVALXARGSMAIL1126: -c in a cluster (bash -lc, sh -ec) takes the program as well
+      // past the bound the marker reads every word of the shell call, its arguments too
+      if ((rest[i] === '-c' || SHELL_C_FLAG.test(rest[i])) && rest[i + 1] && deeperSends(depth >= 3 ? rest.join(' ') : rest[i + 1], depth)) return true
     }
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
@@ -1257,7 +1376,7 @@ const MAIL_API_HOSTS = [
   [/^gmail\.googleapis\.com$/, null, GMAIL_READ, GMAIL_SEND],
   [/^(?:www\.)?googleapis\.com$/, /^\/(?:upload\/|batch\/)?gmail(?:\/|$)/, GMAIL_READ, GMAIL_SEND],
   [/^api\.resend\.com$/, null, new RegExp('^' + SEG + '+$'), /\/emails(?:\/batch)?$/],
-  [/^api\.sendgrid\.com$/, null, new RegExp(String.raw`^\/v3` + SEG + '*$'), /\/v3\/mail\/send$/],
+  [/^api(?:\.[a-z0-9-]+)?\.sendgrid\.com$/, null, new RegExp(String.raw`^\/v3` + SEG + '*$'), /\/v3\/mail\/send$/],
   [/^(?:[a-z0-9-]+\.)*mailgun\.net$/, null, new RegExp(String.raw`^\/v[345]` + SEG + '*$'), /\/v3\/[^/]+\/messages(?:\.mime)?$/],
   [/^api\.postmarkapp\.com$/, null, new RegExp('^' + SEG + '+$'), /\/email(?:\/batch|\/withTemplate|\/batchWithTemplates)?$/],
   [/^email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$/, null, new RegExp(String.raw`^\/v2\/email` + SEG + '*$'),
@@ -1266,13 +1385,14 @@ const MAIL_API_HOSTS = [
   [/^api\.(?:brevo|sendinblue)\.com$/, null, new RegExp(String.raw`^\/v3` + SEG + '*$'), /\/v3\/smtp\/email$/],
 ]
 const GRAPH_HOST = new RegExp(`^(?:${GRAPH_HOSTS})$`)
-const GRAPH_SEND_PATH = /\/(?:me|users\/[^/]+)\/(?:sendMail|messages\/[^/]+\/(?:send|reply|replyAll|forward))$/i
+const GRAPH_SEND_PATH = /\/(?:me|users\/[^/]+)\/(?:microsoft\.graph\.)?(?:sendMail|messages\/[^/]+\/(?:microsoft\.graph\.)?(?:send|reply|replyAll|forward))$/i
 // the line carries a mail-only API host (Graph is not one)
-const MAIL_API_HOST = /gmail\.googleapis\.com|googleapis\.com(?::[0-9]+)?\/(?:upload\/|batch\/)?gmail(?:\/|\b)|api\.resend\.com|api\.sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com|api\.mailjet\.com|api\.(?:brevo|sendinblue)\.com/i
-const URL_WORD = /^(?:([A-Za-z][A-Za-z0-9+.-]*):\/\/)?([^/?#]*)([^?#]*)([\s\S]*)$/
-const URL_START = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|[$`])/
+const MAIL_API_HOST = /gmail\.googleapis\.com|googleapis\.com(?::[0-9]+)?\/(?:upload\/|batch\/)?gmail(?:\/|\b)|api\.resend\.com|api\.(?:[a-z0-9-]+\.)?sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com|api\.mailjet\.com|api\.(?:brevo|sendinblue)\.com/i
+// CURLMAILAPI1118: :/ :/// :\\ after http or https; any other word needs :// (a schemeless host:/path keeps its host)
+const URL_WORD = /^(?:((?:[Hh][Tt][Tt][Pp][Ss]?(?=:[/\\]))|(?:[A-Za-z][A-Za-z0-9+.-]*(?=:\/\/))):[/\\]+)?([^/?#]*)([^?#]*)([\s\S]*)$/
+const URL_START = /^(?:[Hh][Tt][Tt][Pp][Ss]?:[/\\]|[A-Za-z][A-Za-z0-9+.-]*:\/\/|[$`])/
 const HOST_HEADER = /^\s*host\s*:\s*(\S+)/i
-const URL_VALUE_SHORT = 'AbcCdDeEFHKmoOQrTuUwxXYyza'
+const URL_VALUE_SHORT = 'AbcCdDeEFHKmoQrTuUwxXYyz' // CURLMAILAPI1118: -O and -a take no value (man curl)
 const URL_VALUE_LONG = new Set([
   '--header', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--json', '--form',
   '--form-string', '--upload-file', '--user', '--output', '--output-document', '--user-agent', '--referer',
@@ -1280,22 +1400,110 @@ const URL_VALUE_LONG = new Set([
   '--method', '--oauth2-bearer', '--proxy', '--cacert', '--cert', '--key', '--post-data', '--post-file',
   '--body-data', '--body-file', '--auth', '--password', '--http-user', '--http-password'])
 let lineMailHost = false // set per top-level isSendInvocation call from the WHOLE command line
+// CURLMAILAPI1118: options that take a value differ per client (_option_value_word in the python twin)
+const WGET_VALUE_LONG = new Set([
+  '--output-document', '--output-file', '--append-output', '--post-data', '--post-file', '--body-data', '--body-file',
+  '--input-file', '--directory-prefix', '--tries', '--timeout', '--wait', '--execute', '--base', '--header',
+  '--user-agent', '--method', '--referer', '--user', '--password', '--http-user', '--http-password', '--load-cookies',
+  '--save-cookies', '--ca-certificate', '--certificate', '--private-key'])
+const HTTPIE_VALUE_SHORT = 'aAops'
+const HTTPIE_VALUE_LONG = new Set([
+  '--auth', '--auth-type', '--output', '--print', '--pretty', '--style', '--session', '--session-read-only',
+  '--timeout', '--max-redirects', '--cert', '--cert-key', '--verify', '--proxy', '--format-options',
+  '--response-charset', '--response-mime', '--boundary', '--ssl', '--ciphers', '--default-scheme'])
 // MAILURLFILE1118: a mail marker for a URL file that cannot be read and for an unparseable command: a mail-only API host
 // or a Microsoft Graph host (of any cloud) anywhere in the text
 const MAIL_MARKER = new RegExp(MAIL_API_HOST.source + '|' + GRAPH_HOSTS, 'i')
 let lineCtx = { cwd: undefined, texts: [] } // MAILURLFILE1118: the cwd of the top-level isSendInvocation call and every text it judged
 
 // the word after `prev` is that option's value (a header, a body, a user, an output file), not a URL
-function optionValueWord(prev) {
-  if (prev.startsWith('--')) return URL_VALUE_LONG.has(prev)
+// CURLMAILAPI1118: for wget, httpie and xh a word is a value only when BOTH the shared (curl) list and the client's own
+// list say so (_option_value_word in the python twin)
+function optionValueWord(prev, prog = 'curl') {
+  const p = (prog || 'curl').toLowerCase()
+  const shared = valueWordIn(prev, URL_VALUE_LONG, URL_VALUE_SHORT)
+  if (p === 'wget') return shared && valueWordIn(prev, WGET_VALUE_LONG, WGET_VALUE_SHORT)
+  if (HTTPIE.test(p)) return shared && valueWordIn(prev, HTTPIE_VALUE_LONG, HTTPIE_VALUE_SHORT)
+  return shared
+}
+
+function valueWordIn(prev, longs, shorts) {
+  if (prev.startsWith('--')) return longs.has(prev)
   if (prev.length < 2 || !prev.startsWith('-')) return false
   // a short cluster: the first letter that takes a value takes the rest of the word (-XPOST) or, last, the next word
   let k = -1
-  for (let j = 1; j < prev.length; j++) if (URL_VALUE_SHORT.includes(prev[j])) { k = j; break }
+  for (let j = 1; j < prev.length; j++) if (shorts.includes(prev[j])) { k = j; break }
   return k === prev.length - 1
 }
 
-const normHost = (auth) => auth.split('@').pop().replace(/:[0-9]*$/, '').toLowerCase().replace(/\.+$/, '')
+// CURLMAILAPI1118: the host as the client resolves it (_norm_host in the python twin); blanks trimmed (EVALXARGSMAIL1126)
+const normHost = (auth) => auth.replace(/%([0-9A-Fa-f]{2})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/[\u3002\uff0e\uff61]/g, '.').replace(/\u00ad/g, '').normalize('NFKC')
+  .split('@').pop().trim().replace(/:[0-9]*$/, '').toLowerCase().replace(/\.+$/, '')
+
+const GLOB_LIMIT = 64
+
+// CURLMAILAPI1118: ['ok', urls] | ['bad', null] | ['big', null] (_curl_glob_expand in the python twin)
+function curlGlobExpand(t) {
+  const parts = [['']]
+  let i = 0
+  while (i < t.length) {
+    const ch = t[i]
+    if (ch === '{') {
+      const j = t.indexOf('}', i)
+      if (j < 0) return ['bad', null]
+      parts.push(t.slice(i + 1, j).split(','))
+      i = j + 1
+      continue
+    }
+    if (ch === '[') {
+      const j = t.indexOf(']', i)
+      if (j < 0) return ['bad', null]
+      const inner = t.slice(i + 1, j)
+      if (inner.includes(':') && /^[0-9A-Fa-f:.]*$/.test(inner)) { parts.push([t.slice(i, j + 1)]); i = j + 1; continue }
+      const m = /^(?:([0-9]+)-([0-9]+)|([A-Za-z])-([A-Za-z]))$/.exec(inner.split(':')[0])
+      if (!m) return ['bad', null]
+      const num = m[1] !== undefined
+      const lo = num ? parseInt(m[1], 10) : m[3].charCodeAt(0)
+      const hi = num ? parseInt(m[2], 10) : m[4].charCodeAt(0)
+      if (hi < lo) return ['bad', null]
+      if (hi - lo >= GLOB_LIMIT) return ['big', null]
+      const alts = []
+      for (let x = lo; x <= hi; x++) alts.push(num ? String(x) : String.fromCharCode(x))
+      parts.push(alts)
+      i = j + 1
+      continue
+    }
+    parts.push([ch])
+    i++
+  }
+  let urls = ['']
+  for (const alts of parts) {
+    const next = []
+    for (const u of urls) for (const a of alts) next.push(u + a)
+    urls = next
+    if (urls.length > GLOB_LIMIT) return ['big', null]
+  }
+  return ['ok', urls]
+}
+
+// CURLMAILAPI1118: a curl glob in the scheme, host or path whose expansion reaches a mail-only API host, or a Graph host
+// on a send path (_glob_mail_host in the python twin)
+function globMailHost(u) {
+  const head = u.split(/[?#]/)[0]
+  if (!/[{[]/.test(head.replace(/\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\]/g, ''))) return false
+  const [status, alts] = curlGlobExpand(head)
+  if (status !== 'ok') return false
+  for (const a of alts) {
+    const [, , auth, path] = URL_WORD.exec(a)
+    if (nonliteralValue(auth)) continue
+    const host = normHost(auth)
+    const npath = normPath(path)
+    if (mailApiProvider(host, npath) !== null) return true
+    if (GRAPH_HOST.test(host) && GRAPH_SEND_PATH.test(npath)) return true
+  }
+  return false
+}
 
 // %-escapes decoded once, empty and `.` segments dropped, `..` resolved
 function normPath(path) {
@@ -1335,10 +1543,11 @@ function inlineMailApiSends(prog, rest) {
   const headerHost = hostHeader(rest)
   let cannotTell = false
   for (let i = 0; i < rest.length; i++) {
-    if (i && optionValueWord(rest[i - 1])) continue
+    if (i && optionValueWord(rest[i - 1], prog)) continue
     const t = rest[i]
     const u = t.startsWith('--url=') ? t.slice('--url='.length) : t
     if (/\s/.test(u) && !URL_START.test(u)) continue // a header or a sentence; a URL or a variable word may hold a substitution with a space
+    if (globMailHost(u)) return true
     const [, scheme, auth, path, query] = URL_WORD.exec(u)
     const npath = normPath(path)
     if (nonliteralValue(auth)) {
@@ -1620,14 +1829,364 @@ function heredocProgramSends(cmd, depth = 0) {
   return writtenThenRun(cmd, written, depth)
 }
 
+// EVALXARGSMAIL1126: a mail-only API host in a shell word of the line once quotes are resolved (_words_mail_host)
+function wordsMailHost(cmd) {
+  try { return segmentsTokens(cmd).some((seg) => seg.some((w) => MAIL_API_HOST.test(w))) } catch { return false }
+}
+
 export function isSendInvocation(cmd, depth = 0, cwd = undefined) {
+  // ANSICQUOTE1127 (card 41df3b8a, Revizor 5788 M1): the command is judged in three readings, as written and with every
+  // unquoted bash $'...' as the single-quoted text bash makes of it (decodeAnsiC, and decodeAnsiCSh, which skips comments
+  // and heredoc bodies as bash does; Revizor 5852 J2: both stay); a send when ANY reading sends, and the line state is the
+  // strictest of them. See the python twin (is_send_invocation) for the shapes it closes.
+  const plain = [...new Set([cmd, decodeAnsiC(cmd), decodeAnsiCSh(cmd)])]
+  const extras = [...new Set(plain.flatMap((p) => extraReadings(p)))]
+  const texts = [...new Set([...plain, ...extras])]
   // MAILURLFILE1118: cwd is where a relative URL file of an HTTP client is looked up (default: this process's)
   if (depth === 0) lineCtx = { cwd, texts: [] }
-  lineCtx.texts.push(cmd)
+  lineCtx.texts.push(...texts)
   // FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
   // A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
-  lineExemptOk = (depth === 0 || lineExemptOk) && lineClean(cmd)
-  lineMailHost = (depth > 0 && lineMailHost) || MAIL_API_HOST.test(cmd) // MAILCURLSEND1118
+  lineExemptOk = (depth === 0 || lineExemptOk) && texts.every((t) => lineClean(t))
+  lineMailHost = (depth > 0 && lineMailHost) || texts.some((t) => MAIL_API_HOST.test(t) || wordsMailHost(t)) // MAILCURLSEND1118
+  if (ansiCSendMark(cmd)) return true // round 4: a $' and a send mark is a send outright
+  for (const bare of ansiCBares(cmd)) { // round 5 (J4 b): the bare texts judged by the existing recognition too
+    if (texts.includes(bare)) continue
+    lineCtx.texts.push(bare)
+    lineExemptOk = lineExemptOk && lineClean(bare)
+    texts.push(bare)
+  }
+  if (texts.some((t) => readingSends(t, depth, plain.includes(t) || !extras.includes(t)))) return true
+  // KNOWNLIMITS1127 (M1): a $( ) or `...` inside double quotes runs too; its body is judged like a -c program
+  if (depth < 3 && substBodies(plain).some((b) =>
+    [...new Set([b, undoDquoteEscapes(b)])].some((x) => isSendInvocation(x, depth + 1)))) return true
+  return dynamicHeadMark(texts)
+}
+
+// ANSICQUOTE1127 round 4 (Revizor 5858 J3, Marveen 5862): a command with a $' in it is a send when it also carries a send
+// mark anywhere: the depth mark (mail host, sender literal), an address flag or an e-mail address, the last two with the
+// quote and backslash characters taken out. See _ansi_c_send_mark in the python twin for why.
+const ANSI_C_ADDRESS_FLAG = /--(?:to?|cc?|b(?:cc?)?)(?![\w-])/
+const ANSI_C_EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/
+// ANSICQUOTE1127 round 5 (Revizor 5865 J4, Marveen 5870): null when there is no $'...' even with the backslash-newlines
+// removed; else that text with every $'...' decoded with no quote reading and every quote, backslash and `#` taken out.
+// See _ansi_c_bare in the python twin.
+function ansiCBare(cmd) {
+  const flat = cmd.replaceAll('\\\n', '')
+  if (!flat.includes("$'")) return null
+  let out = ''
+  for (let i = 0; i < flat.length;) {
+    if (flat.startsWith("$'", i)) {
+      let j = i + 2
+      while (j < flat.length && flat[j] !== "'") j += flat[j] === '\\' ? 2 : 1
+      out += ansiCBody(flat.slice(i + 2, Math.min(j, flat.length)))
+      i = j + 1
+      continue
+    }
+    out += flat[i]
+    i++
+  }
+  return out.replace(/["'\\#]/g, '')
+}
+// Revizor 5892 J5: the decoded bare text and the same text not decoded; see _ansi_c_bares in the python twin
+function ansiCBares(cmd) {
+  const decoded = ansiCBare(cmd)
+  if (decoded === null) return []
+  const plain = cmd.replaceAll('\\\n', '').replace(/["'\\#]/g, '')
+  return [...new Set([decoded, plain])]
+}
+// Revizor 5907 J6: every $' decoded on its own, up to its own closing quote; only for the mark search (see _ansi_c_each)
+function ansiCEach(cmd) {
+  const flat = cmd.replaceAll('\\\n', '')
+  const each = []
+  for (let i = flat.indexOf("$'"); i >= 0; i = flat.indexOf("$'", i + 2)) {
+    let j = i + 2
+    while (j < flat.length && flat[j] !== "'") j += flat[j] === '\\' ? 2 : 1
+    each.push(ansiCBody(flat.slice(i + 2, Math.min(j, flat.length))))
+  }
+  return each.join(' ').replace(/["'\\#]/g, '')
+}
+// KNOWNLIMITS1127 (Revizor 5919 M1): the $'...' words decoded in place, the pairing restarted at each $'; see _ansi_c_inplace
+function ansiCInplace(cmd) {
+  const flat = cmd.replaceAll('\\\n', '')
+  const starts = []
+  for (let i = flat.indexOf("$'"); i >= 0 && starts.length < 128; i = flat.indexOf("$'", i + 1)) starts.push(i)
+  const out = []
+  const n = flat.length
+  for (const k of starts) {
+    let res = flat.slice(0, k)
+    for (let i = k; i < n;) {
+      if (flat.startsWith("$'", i)) {
+        let j = i + 2
+        while (j < n && flat[j] !== "'") j += flat[j] === '\\' ? 2 : 1
+        res += ansiCBody(flat.slice(i + 2, Math.min(j, n)))
+        i = j + 1
+        continue
+      }
+      res += flat[i]
+      i++
+    }
+    out.push(res.replace(/["'\\#]/g, ''))
+  }
+  return out
+}
+function ansiCSendMark(cmd) {
+  const found = ansiCBares(cmd)
+  if (!found.length) return false
+  const bares = [...found, ansiCEach(cmd), ...ansiCInplace(cmd)]
+  // the union (Marveen 5902): raw, raw without quote and backslash characters (the round-4 input), after the
+  // backslash-newlines are removed, and the bare texts
+  const looked = [...new Set([cmd, cmd.replace(/["'\\]/g, ''), cmd.replaceAll('\\\n', ''), ...bares])]
+  return looked.some((s) => depthMark().test(s)) || looked.some((s) => ANSI_C_ADDRESS_FLAG.test(s) || ANSI_C_EMAIL.test(s) || OSA_BARE.test(s))
+}
+
+// KNOWNLIMITS1127 (card 2104b499): more readings, each only ADDED: backslash-newlines removed (K04), simple brace
+// words expanded (K03), comments dropped by the develop rule (M2), a `#` inside ${...} escaped (M4). See _extra_readings.
+const BRACE_WORD = /([^\s'"{}]*)\{([^\s'"{}]*(?:,[^\s'"{}]*)+)\}([^\s'"]*)/g
+function braceExpand(cmd) {
+  let out = cmd
+  for (let k = 0; k < 4; k++) {
+    const next = out.replace(BRACE_WORD, (_, pre, alts, post) => alts.split(',').map((a) => pre + a + post).join(' '))
+    if (next === out) break
+    out = next
+  }
+  return out
+}
+// a backslash-newline removed outside quotes and inside double quotes, not inside single quotes; see _remove_continuations
+function removeContinuations(cmd) {
+  let out = ''
+  let q = null
+  const n = cmd.length
+  for (let i = 0; i < n;) {
+    const ch = cmd[i]
+    if (q === "'") { if (ch === "'") q = null; out += ch; i++; continue }
+    if (ch === '\\' && i + 1 < n) {
+      if (cmd[i + 1] === '\n') { i += 2; continue }
+      out += cmd.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (ch === '"') q = q === '"' ? null : '"'
+    else if (ch === "'" && q === null) q = "'"
+    out += ch
+    i++
+  }
+  return out
+}
+// every backslash pair outside single quotes written as `__`; see _escape_neutral in the python twin
+function escapeNeutral(cmd) {
+  let out = ''
+  let q = null
+  const n = cmd.length
+  for (let i = 0; i < n;) {
+    const ch = cmd[i]
+    if (q === "'") { if (ch === "'") q = null; out += ch; i++; continue }
+    if (ch === '\\' && i + 1 < n) { out += q === null ? '__' : cmd.slice(i, i + 2); i += 2; continue }
+    if (ch === '"') q = q === '"' ? null : '"'
+    else if (ch === "'" && q === null) q = "'"
+    out += ch
+    i++
+  }
+  return out
+}
+// the comments dropped by bash's own rule; see _strip_comments_bash in the python twin
+function stripCommentsBash(cmd, drop = true) {
+  let out = ''
+  let q = null
+  const n = cmd.length
+  const parens = []
+  let wordStart = true
+  for (let i = 0; i < n;) {
+    const ch = cmd[i]
+    if (q) {
+      if (ch === '\\' && q === '"' && i + 1 < n) { out += cmd.slice(i, i + 2); i += 2; continue }
+      if (ch === q) q = null
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '\\' && i + 1 < n) { out += cmd.slice(i, i + 2); i += 2; wordStart = false; continue }
+    if (ch === "'" || ch === '"') { q = ch; out += ch; i++; wordStart = false; continue }
+    const top = parens.length ? parens[parens.length - 1] : null
+    if (ch === '#' && wordStart && top !== 'b') {
+      let j = cmd.indexOf('\n', i)
+      if (j < 0) j = n
+      if (!drop) out += cmd.slice(i, j)
+      i = j
+      continue
+    }
+    if (ch === '#') { out += '_'; i++; wordStart = false; continue }
+    if (cmd.startsWith('${', i)) { parens.push('b'); out += '${'; i += 2; wordStart = false; continue }
+    if (top === 'b') {
+      if (ch === '}') parens.pop()
+      out += ch
+      i++
+      wordStart = false
+      continue
+    }
+    if (ch === '(') {
+      const prev = i ? cmd[i - 1] : ''
+      parens.push(prev === '$' ? 's' : '<>='.includes(prev) && prev !== '' ? 'x' : 'p')
+      out += ch
+      i++
+      wordStart = true
+      continue
+    }
+    if (ch === ')') {
+      const kind = parens.length ? parens.pop() : null
+      out += ch
+      i++
+      wordStart = kind === 'p'
+      continue
+    }
+    out += ch
+    i++
+    wordStart = ' \t\n;&|'.includes(ch)
+  }
+  return out
+}
+// Revizor 5927 L1-L3: heredoc bodies out and bash's comments dropped before any other added scanner; see _bash_pre
+const HEREDOC_TABS = /(<<-?\s*['"]?(\w+)['"]?[^\n]*)\n[\s\S]*?\n\t*\2(?=\s|$)/g // Revizor 5939 P2 b; see _HEREDOC_TABS
+function bashPre(cmd) {
+  const pre = cmd.includes('<<') ? cmd.replace(HEREDOC_TABS, '$1') : cmd
+  return pre.includes('#') ? stripCommentsBash(pre) : pre
+}
+function extraReadings(cmd) {
+  const out = []
+  for (const src of new Set([cmd, bashPre(cmd)])) {
+    let base = src.includes('\\') ? escapeNeutral(removeContinuations(src)) : src
+    if (base.includes('#')) base = stripCommentsBash(base, false)
+    out.push(base)
+    if (base.includes('{') && base.includes(',')) out.push(braceExpand(base))
+    if (base.includes('#')) out.push(stripCommentsBash(base))
+  }
+  for (const o of [cmd, ...out]) { // Revizor 5994 J1: the leading redirections dropped at every command start
+    if (o.includes('<') || o.includes('>')) out.push(o.replace(LEAD_REDIR_TEXT, (m, a, b) => a + b))
+  }
+  return [...new Set(out)].filter((o) => o !== cmd)
+}
+// Revizor 5994 J1: see _LEAD_REDIR_TEXT in the python twin
+const LEAD_REDIR_TEXT = /(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])[ \t]*(?:\d+|-|[^\s;&|<>(){}]+)?[ \t]*)+/gm
+// KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text; see _subst_bodies
+function substBodies(plain) {
+  const out = []
+  for (const p of plain) {
+    for (const src of new Set([p, bashPre(p)])) out.push(...dqSubstBodies(src))
+    out.push(...heredocSubstBodies(p))
+  }
+  return [...new Set(out)]
+}
+const HEREDOC_QUOTED = /<<-?\s*['"\\]/
+// Revizor 5927 M2 (J14): $( ) and `...` in an unquoted heredoc body; see _heredoc_subst_bodies
+function heredocSubstBodies(cmd) {
+  if (!cmd.includes('<<')) return []
+  const out = []
+  for (const m of cmd.matchAll(HEREDOC_RE)) {
+    if (HEREDOC_QUOTED.test(m[1])) continue
+    const body = m[0].slice(m[1].length + 1)
+    const n = body.length
+    for (let i = 0; i < n;) {
+      if (body[i] === '\\') { i += 2; continue }
+      if (body.startsWith('$(', i)) {
+        const j = dqCloseParen(body, i + 2)
+        out.push(body.slice(i + 2, j))
+        i = j + 1
+        continue
+      }
+      if (body[i] === '`') {
+        let j = i + 1
+        while (j < n && body[j] !== '`') j += body[j] === '\\' ? 2 : 1
+        out.push(body.slice(i + 1, j))
+        i = j + 1
+        continue
+      }
+      i++
+    }
+  }
+  return out
+}
+function dqCloseParen(cmd, i) {
+  let depth = 1
+  let q = null
+  const n = cmd.length
+  while (i < n) {
+    const ch = cmd[i]
+    if (q) {
+      if (ch === '\\' && q === '"') { i += 2; continue }
+      if (ch === q) q = null
+      i++
+      continue
+    }
+    if (ch === '\\') { i += 2; continue }
+    if (ch === "'" || ch === '"') q = ch
+    else if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+    i++
+  }
+  return n
+}
+// KNOWNLIMITS1127 (M1): the $( ) and `...` bodies inside double quotes; see _dq_subst_bodies in the python twin
+function dqSubstBodies(cmd) {
+  if (!cmd.includes('"') || (!cmd.includes('$(') && !cmd.includes('`'))) return []
+  const out = []
+  let q = null
+  const n = cmd.length
+  for (let i = 0; i < n;) {
+    const ch = cmd[i]
+    if (q === "'") { if (ch === "'") q = null; i++; continue }
+    if (ch === '\\') { i += 2; continue }
+    if (q === null) { if (ch === "'" || ch === '"') q = ch; i++; continue }
+    if (ch === '"') { q = null; i++; continue }
+    if (cmd.startsWith('$(', i)) { // `$((` too, see the python twin
+      const j = dqCloseParen(cmd, i + 2)
+      out.push(cmd.slice(i + 2, j))
+      i = j + 1
+      continue
+    }
+    if (ch === '`') {
+      let j = i + 1
+      while (j < n && cmd[j] !== '`') j += cmd[j] === '\\' ? 2 : 1
+      out.push(cmd.slice(i + 1, j))
+      i = j + 1
+      continue
+    }
+    i++
+  }
+  return out
+}
+const sendMarkText = (s) => depthMark().test(s) || ANSI_C_ADDRESS_FLAG.test(s) || ANSI_C_EMAIL.test(s) || OSA_BARE.test(s)
+// KNOWNLIMITS1127 (Marveen 5924): an eval or variable / substitution head plus a send mark in any reading is a send
+// an eval head whose words hold an expansion: any send mark; a variable / substitution head: only a mail host
+// (FLEETTOFLAG1025 decides a recipient flag, an address or a send.py word on an undecidable program)
+const DYNAMIC_HEAD = /^(?:\$[A-Za-z_][A-Za-z_0-9]*|\$\{[^{}]*\}|\$\(|`|\$__SUBST__)/ // see _DYNAMIC_HEAD
+function dynamicHeadMark(texts) {
+  const kinds = new Set()
+  for (const t of texts) {
+    let segs
+    try { segs = segmentsTokens(t) } catch { continue }
+    for (const toks of segs) {
+      for (const h of commandHeads(toks)) {
+        let w = [...(h || [])]
+        while (w.length && (w[0] === 'builtin' || w[0] === 'command')) w = w.slice(1)
+        if (w.length && w[0] === 'eval' && w.slice(1).some((x) => x.includes('$') || x.includes('`'))) kinds.add('eval') // a static eval line: EVALXARGSMAIL1126
+        else if (w.length && DYNAMIC_HEAD.test(w[0])) kinds.add('var')
+        else if (w.length && WRAPPER_SHELL.test(basename(w[0])) && w.some((x, k) => (x === '-c' || SHELL_C_FLAG.test(x)) &&
+          k + 1 < w.length && (w[k + 1].startsWith('$') || w[k + 1].startsWith('`')))) kinds.add('var') // Revizor 5927 M3 (J41)
+      }
+    }
+  }
+  if (!kinds.size) return false
+  const looked = texts.flatMap((t) => [t, t.replace(/["'\\]/g, '')])
+  if (kinds.has('eval') && looked.some((s) => sendMarkText(s))) return true
+  return looked.some((s) => MAIL_MARKER.test(s))
+}
+
+// isSendInvocation for ONE reading of the command (ANSICQUOTE1127); the line state is set by the caller. KNOWNLIMITS1127:
+// fallback=false for an added bash-faithful reading (see _reading_sends)
+function readingSends(cmd, depth, fallback = true) {
   if (heredocProgramSends(cmd, depth)) return true
   let segments
   try {
@@ -1635,7 +2194,7 @@ export function isSendInvocation(cmd, depth = 0, cwd = undefined) {
   } catch {
     // Unparseable command: fall back to the LEGACY content patterns, so on
     // this path the gate is exactly as strict as before -- never weaker.
-    return SEND_PATTERNS.some((re) => re.test(cmd)) || MAIL_MARKER.test(cmd) // MAILURLFILE1118: a mail host too
+    return fallback && (SEND_PATTERNS.some((re) => re.test(cmd)) || MAIL_MARKER.test(cmd)) // MAILURLFILE1118: a mail host too
   }
   if (segments.some((toks) => segmentIsSend(toks, depth))) return true
   // The same command with every substitution as one undecidable word (see
@@ -1645,7 +2204,7 @@ export function isSendInvocation(cmd, depth = 0, cwd = undefined) {
   try {
     return segmentsTokens(flat).some((toks) => segmentIsSend(toks, depth))
   } catch {
-    return SEND_PATTERNS.some((re) => re.test(cmd)) || MAIL_MARKER.test(cmd)
+    return fallback && (SEND_PATTERNS.some((re) => re.test(cmd)) || MAIL_MARKER.test(cmd))
   }
 }
 
@@ -3093,6 +3652,8 @@ export function writtenScripts(cmd, cwd) {
 }
 
 export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScriptHead, depth = 0, cdWords = []) {
+  // ANSICQUOTE1127 round 5 (J4 b): a script run behind a $'...' form, on the bare texts too
+  for (const bare of ansiCBares(cmdIn)) if (bare !== cmdIn && scriptRunSends(bare, cwd, readScript, depth, cdWords)) return true
   const bound = bindLiteralVars(decodeAnsiC(cmdIn)) // Revizor 4123 L1, L3: `$'--to'`, `bash -c $'...'`
   const allWritten = writtenScripts(bound, cwd)
   // Dani (review of #2586): a P that exists now may survive the write: its body is judged next to the file on disk
@@ -3181,6 +3742,110 @@ function decodeAnsiC(cmd) {
     if (ch === "'" || ch === '"') q = ch
     out += ch
     i++
+  }
+  return out
+}
+
+const HEREDOC_OP = /<<(-?)[ \t]*((?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"[^"]*")+)/y
+// ANSICQUOTE1127 (Revizor 5843 J1): decodeAnsiC as bash scans the line: a comment is dropped and a heredoc body is copied
+// as it is (their quotes open nothing), a $$ is the pid. Revizor 5852 J2: `<<<` is a here-string, `<<` in arithmetic a
+// shift, a comment in backticks ends at the backtick, a backslash-newline keeps the word state, `#` in ${...} is no comment. Only isSendInvocation reads it; see _decode_ansi_c_sh in the python twin.
+function decodeAnsiCSh(cmd) {
+  if (!cmd.includes("$'") && !cmd.includes('$"')) return cmd
+  let out = ''
+  let q = null
+  const n = cmd.length
+  // open constructs, innermost last: 's' $( , 'p' plain ( , 'a' arithmetic (( / $(( , 'b' ${ , 't' a backtick
+  const parens = []
+  let substCloseAt = -1
+  let wordStart = true
+  let pending = []
+  for (let i = 0; i < n;) {
+    const ch = cmd[i]
+    if (q) {
+      if (ch === '\\' && q === '"' && i + 1 < n) { out += cmd.slice(i, i + 2); i += 2; continue }
+      if (ch === q) q = null
+      out += ch
+      i++
+      continue
+    }
+    const top = parens.length ? parens[parens.length - 1] : null
+    if (ch === '\\' && i + 1 < n) {
+      // a backslash-newline is removed by bash: the word state goes on as before it (Revizor 5852 J2 d)
+      out += cmd.slice(i, i + 2)
+      i += 2
+      if (cmd[i - 1] !== '\n') wordStart = false
+      continue
+    }
+    if (ch === '#' && wordStart && top !== 'a' && top !== 'b') {
+      // a comment ends at the newline, or inside backticks at the closing backtick (Revizor 5852 J2 c, e)
+      let j = i
+      while (j < n && cmd[j] !== '\n' && !(cmd[j] === '`' && parens.includes('t'))) j++
+      i = j // dropped, as bash drops it (the JS tokenizer knows no comment)
+      continue
+    }
+    if (ch === '\n') {
+      out += ch
+      i++
+      wordStart = true
+      for (const [delim, strip] of pending) {
+        while (i < n) {
+          let j = cmd.indexOf('\n', i)
+          j = j < 0 ? n : j + 1
+          const line = cmd.slice(i, j)
+          out += line
+          i = j
+          const bare = line.replace(/\n$/, '')
+          if ((strip ? bare.replace(/^\t+/, '') : bare) === delim) break
+        }
+      }
+      pending = []
+      continue
+    }
+    if (ch === '`') {
+      if (top === 't') { parens.pop(); wordStart = false } else { parens.push('t'); wordStart = true }
+      out += ch
+      i++
+      continue
+    }
+    if (cmd.startsWith('<<<', i)) { out += '<<<'; i += 3; wordStart = false; continue } // a here-string (Revizor 5852 J2 a)
+    if (cmd.startsWith('<<', i) && !parens.includes('a')) { // in (( )) / $(( )) it is a shift (J2 b)
+      HEREDOC_OP.lastIndex = i
+      const m = HEREDOC_OP.exec(cmd)
+      if (m) {
+        const delim = m[2].replace(/'([^']*)'|"([^"]*)"/g, (_, a, b) => a ?? b ?? '').replace(/\\(.)/g, '$1')
+        pending.push([delim, m[1] === '-'])
+        out += m[0]
+        i += m[0].length
+        wordStart = false
+        continue
+      }
+    }
+    if (ch === '$' && cmd.startsWith('$$', i)) { out += '$$'; i += 2; wordStart = false; continue }
+    if (ch === '$' && cmd[i + 1] === "'") {
+      let j = i + 2
+      while (j < n && cmd[j] !== "'") j += cmd[j] === '\\' ? 2 : 1
+      const text = ansiCBody(cmd.slice(i + 2, Math.min(j, n)))
+      out += "'" + text.replaceAll("'", "'\\''") + "'"
+      i = j + 1
+      wordStart = false
+      continue
+    }
+    if (ch === '$' && cmd[i + 1] === '"') { i++; continue } // a locale $"..." string is the "..." string
+    if (cmd.startsWith('$((', i)) { parens.push('a'); out += '$(('; i += 3; wordStart = false; continue }
+    if (cmd.startsWith('((', i) && wordStart) { parens.push('a'); out += '(('; i += 2; wordStart = false; continue }
+    if (top === 'a' && cmd.startsWith('))', i)) { parens.pop(); out += '))'; i += 2; wordStart = false; continue }
+    if (cmd.startsWith('${', i)) { parens.push('b'); out += '${'; i += 2; wordStart = false; continue }
+    if (ch === '}' && top === 'b') { parens.pop(); out += ch; i++; wordStart = false; continue }
+    // Revizor 5852 J2 e: no comment inside ${...}; written escaped (the same word to bash) for the tokenizer's comment rule
+    if (ch === '#' && top === 'b' && i > 0 && ' \t\n;&|('.includes(cmd[i - 1])) { out += '\\#'; i++; continue }
+    if (ch === '$' && cmd[i + 1] === '(') { parens.push('s'); out += '$('; i += 2; wordStart = true; continue }
+    if (ch === '(') parens.push('p')
+    else if (ch === ')' && (top === 's' || top === 'p') && parens.pop() === 's') substCloseAt = i
+    if (ch === "'" || ch === '"') q = ch
+    out += ch
+    i++
+    wordStart = top !== 'a' && top !== 'b' && (' \t;&|('.includes(ch) || (ch === ')' && substCloseAt !== i - 1))
   }
   return out
 }

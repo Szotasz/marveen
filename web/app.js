@@ -283,6 +283,8 @@ function mainAgentId() {
   // top of it, GROMZOAGENTPICK1101), so it gets a Cancel button.
   function showLoginOverlay(opts) {
     if (document.getElementById('mv-login-overlay')) return
+    // DASHUSERGATE1123: the reset window is open (a reset link, or its button): the sign-in waits until it is done.
+    if (document.getElementById('mv-reset-overlay')) return
     const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
     const overlay = document.createElement('div')
     overlay.id = 'mv-login-overlay'
@@ -315,6 +317,18 @@ function mainAgentId() {
       })
       overlay.querySelector('#mv-login-form').appendChild(cancel)
     }
+    // DASHUSERGATE1123: a forgotten password: the one-time code from the owner's private chat.
+    const resetBtn = document.createElement('button')
+    resetBtn.type = 'button'
+    resetBtn.id = 'mv-login-reset'
+    resetBtn.className = 'btn-secondary btn-compact'
+    resetBtn.textContent = tr('auth.reset.open', 'I have a reset code')
+    resetBtn.addEventListener('click', () => {
+      const username = (overlay.querySelector('#mv-login-user').value || '').trim()
+      overlay.remove()
+      showResetCodeOverlay({ username, fromLogin: true, loginOpts: opts })
+    })
+    overlay.querySelector('#mv-login-form').appendChild(resetBtn)
     const form = overlay.querySelector('#mv-login-form')
     const userEl = overlay.querySelector('#mv-login-user')
     const passEl = overlay.querySelector('#mv-login-pass')
@@ -378,6 +392,135 @@ function mainAgentId() {
     })
     setTimeout(() => userEl.focus(), 50)
   }
+
+  // DASHUSERGATE1123: a forgotten password, reset with the one-time code the owner got in a private chat. Opened from
+  // the sign-in window's "I have a reset code" button, from the Dashboard login card (the Bridge's way in: its device
+  // key opens the page without the sign-in window), or from a #jelszo-visszaallitas=<code>&u=<user> link. Posts to the
+  // public /api/auth/password-reset/complete on the unwrapped fetch, so its 401s never wipe a stored key or token.
+  // The prefill goes in through .value, never into the HTML.
+  function showResetCodeOverlay(opts) {
+    if (document.getElementById('mv-reset-overlay')) return
+    const o = opts || {}
+    const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
+    const loginOverlay = document.getElementById('mv-login-overlay')
+    if (loginOverlay) loginOverlay.remove()
+    const overlay = document.createElement('div')
+    overlay.id = 'mv-reset-overlay'
+    overlay.className = 'mv-auth-overlay'
+    overlay.innerHTML =
+      '<form class="mv-auth-card" id="mv-reset-form">' +
+        '<h2>' + tr('auth.reset.title', 'Set a new password') + '</h2>' +
+        '<p class="mv-auth-desc">' + tr('auth.reset.desc', 'Enter your username, the reset code from your private message, and your new password twice.') + '</p>' +
+        '<input id="mv-reset-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="' + tr('auth.login.username', 'Username') + '">' +
+        '<input id="mv-reset-code" type="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="' + tr('auth.reset.code', 'Reset code') + '">' +
+        '<input id="mv-reset-pass" type="password" autocomplete="new-password" placeholder="' + tr('auth.reset.new_password', 'New password') + '">' +
+        '<input id="mv-reset-pass2" type="password" autocomplete="new-password" placeholder="' + tr('auth.reset.repeat_password', 'New password again') + '">' +
+        '<input id="mv-reset-totp" type="text" inputmode="numeric" autocomplete="one-time-code" hidden placeholder="' + tr('auth.reset.totp', 'Two-step code (6 digits, or a backup code)') + '">' +
+        '<button type="submit" id="mv-reset-submit">' + tr('auth.reset.submit', 'Set the new password') + '</button>' +
+        '<button type="button" id="mv-reset-cancel" class="btn-secondary btn-compact">' + tr('auth.login.cancel', 'Cancel') + '</button>' +
+        '<div class="mv-auth-err" id="mv-reset-err" role="alert"></div>' +
+      '</form>'
+    document.body.appendChild(overlay)
+    const form = overlay.querySelector('#mv-reset-form')
+    const userEl = overlay.querySelector('#mv-reset-user')
+    const codeEl = overlay.querySelector('#mv-reset-code')
+    const passEl = overlay.querySelector('#mv-reset-pass')
+    const pass2El = overlay.querySelector('#mv-reset-pass2')
+    const totpEl = overlay.querySelector('#mv-reset-totp')
+    const errEl = overlay.querySelector('#mv-reset-err')
+    const submitEl = overlay.querySelector('#mv-reset-submit')
+    if (o.username) userEl.value = String(o.username)
+    if (o.code) codeEl.value = String(o.code)
+    // Back where it was opened from: the sign-in window, a reload for a link (the page's own sign-in flow then runs),
+    // or nothing for the Dashboard login card (the page already works there).
+    const backToLogin = () => {
+      overlay.remove()
+      if (o.fromLogin) showLoginOverlay(o.loginOpts)
+      else if (o.reloadOnClose) window.location.reload()
+    }
+    overlay.querySelector('#mv-reset-cancel').addEventListener('click', backToLogin)
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      errEl.textContent = ''
+      const username = (userEl.value || '').trim()
+      const code = (codeEl.value || '').trim()
+      const p1 = passEl.value || ''
+      if (!username || !code || !p1) { errEl.textContent = tr('auth.reset.err_empty', 'Fill in every field.'); return }
+      if (p1 !== (pass2El.value || '')) { errEl.textContent = tr('auth.reset.err_mismatch', 'The two passwords differ.'); return }
+      const body = { username, code, new_password: p1 }
+      if (!totpEl.hidden && totpEl.value) body.totp_code = totpEl.value.trim()
+      submitEl.disabled = true
+      try {
+        const r = await originalFetch('/api/auth/password-reset/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        let data = null
+        try { data = await r.json() } catch { /* not JSON */ }
+        const c = data && typeof data.code === 'string' ? data.code : ''
+        if (r.ok) {
+          form.innerHTML = ''
+          const title = document.createElement('h2')
+          title.textContent = tr('auth.reset.title', 'Set a new password')
+          form.appendChild(title)
+          const done = document.createElement('p')
+          done.className = 'mv-auth-desc'
+          done.textContent = tr('auth.reset.done', 'Done: your new password works, and every earlier sign-in was logged out. Sign in with the new password.')
+          const go = document.createElement('button')
+          go.type = 'button'
+          go.textContent = tr('auth.reset.to_login', 'Sign in')
+          go.addEventListener('click', () => {
+            overlay.remove()
+            if (o.fromLogin) showLoginOverlay(o.loginOpts)
+            else if (o.reloadOnClose) window.location.reload()
+            else showLoginOverlay({ cancellable: true })
+          })
+          form.append(done, go)
+          return
+        }
+        if (c === 'totp_required') {
+          totpEl.hidden = false
+          errEl.textContent = tr('auth.reset.totp_needed', 'Two-step sign-in is on: enter the code from your phone too.')
+          setTimeout(() => totpEl.focus(), 50)
+        } else if (c === 'totp_invalid') {
+          errEl.textContent = tr('auth.reset.err_totp', 'Wrong two-step code.')
+        } else if (c === 'reset_code_locked') {
+          errEl.textContent = tr('auth.reset.err_locked', 'Too many wrong attempts: this code no longer works. Ask Marveen for a new one.')
+        } else if (r.status === 429) {
+          const retry = (data && data.retry_after_s) || 0
+          errEl.textContent = tr('auth.login.err_throttled', 'Too many attempts. Try again later.') + (retry ? ' (' + retry + 's)' : '')
+        } else if (r.status === 400 && data && data.error) {
+          errEl.textContent = String(data.error)
+        } else if (r.status === 503 && data && data.error) {
+          errEl.textContent = String(data.error)
+        } else {
+          errEl.textContent = tr('auth.reset.err_invalid', 'Wrong or expired code.')
+        }
+      } catch {
+        errEl.textContent = tr('auth.login.err_network', 'Network error.')
+      } finally {
+        submitEl.disabled = false
+      }
+    })
+    setTimeout(() => (userEl.value ? (codeEl.value ? passEl : codeEl) : userEl).focus(), 50)
+  }
+
+  window.mvShowResetCode = (opts) => showResetCodeOverlay(opts)
+
+  // DASHUSERGATE1123: the link form of the code, #jelszo-visszaallitas=<code>&u=<user>. Read once and dropped from the
+  // address bar (and so from the history entry) before anything else runs on the page.
+  ;(function openResetFromHash() {
+    const m = /^#jelszo-visszaallitas=([^&]*)(?:&u=([^&]*))?$/.exec(window.location.hash || '')
+    if (!m) return
+    try { history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* ignore */ }
+    let code = ''
+    let username = ''
+    try { code = decodeURIComponent(m[1] || ''); username = decodeURIComponent(m[2] || '') } catch { /* malformed: open empty */ }
+    const open = () => showResetCodeOverlay({ code, username, reloadOnClose: true })
+    if (document.body) open()
+    else document.addEventListener('DOMContentLoaded', open, { once: true })
+  })()
 
   window.mvShowLogin = (opts) => showLoginOverlay(opts)
 
@@ -895,6 +1038,9 @@ function renderStaticI18n() {
   // DOCKERI18N1119: the "no channel configured" banner's text is drawn from /api/marveen with the language of that
   // moment; on a fresh install that answer can come before DASHBOARD_LANG (Geri, v1.50.1: Hungarian on an en install).
   if (typeof updateMainChannelUnconfBanner === 'function' && mainChannelUnconfLast) updateMainChannelUnconfBanner(mainChannelUnconfLast)
+  // HOSTINGERI18NFU2: the model picker's CLI hint and "not launchable" suffix are drawn when /api/models/available
+  // answers, which can be before the language is applied; the sweep above also resets the gated options' text.
+  if (typeof applyClaudeCliGate === 'function' && lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
 }
 
 // Initial render on page load.
@@ -1339,12 +1485,16 @@ function ownerAssigneeName() {
 // on a board where 160 of 246 live cards were on that owner. Decomposing to NFD
 // and dropping the combining marks makes the two comparable without touching the
 // stored data, which is what the cards and the API still see.
+// Spaces, underscores and hyphens fold to one hyphen as well: the owner's
+// display name ("Kovács Éva") and the slug an agent writes ("kovacs-eva")
+// are the same person, and the board listed them as two.
 function assigneeKey(name) {
   return String(name || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
 }
 
 // Reflect the active state of the owner quick-toggle button (hidden when there
@@ -1473,8 +1623,19 @@ function kanbanCardMatchesBaseFilters(card) {
   if (!kanbanCardMatchesSearch(card)) return false
   if (kanbanProjectFilter && (card.project || '') !== kanbanProjectFilter) return false
   const assigneeFilter = assigneeKey(kanbanAssigneeFilter)
-  if (assigneeFilter && assigneeKey(card.assignee) !== assigneeFilter) return false
+  if (assigneeFilter && !kanbanAssigneeFilterKeys(assigneeFilter).has(assigneeKey(card.assignee))) return false
   return true
+}
+
+// The keys a selected assignee matches: its own name plus the aliases the
+// /api/kanban/assignees entry carries (a colleague from store/board-access.json
+// is written on cards under several names, e.g. "Tóth Anna" and
+// "szabo-toth-anna").
+function kanbanAssigneeFilterKeys(assigneeFilter) {
+  const keys = new Set([assigneeFilter])
+  const entry = kanbanAssignees.find((a) => a.name === kanbanAssigneeFilter)
+  for (const alias of (entry && Array.isArray(entry.aliases) ? entry.aliases : [])) keys.add(assigneeKey(alias))
+  return keys
 }
 
 // The label-filter dimension itself: a card matches when no label filter is
@@ -3770,6 +3931,15 @@ async function loadProfiles() {
   return cachedProfiles || []
 }
 
+// HOSTINGERI18NFU2: a shipped profile template is Hungarian only (templates/profiles/*.json). Its label and description
+// get a lang key when one exists and the server's text is still the shipped one (the hu.js value): an edited template
+// is shown as written. The key rides on data-i18n, so a later language switch redraws it.
+function profileTextKey(p, field) {
+  const key = `agents.profile.${p.id}.${field}`
+  const shipped = window._i18n?.hu?.[key]
+  return shipped !== undefined && shipped === (field === 'label' ? p.label : p.description) ? key : null
+}
+
 function populateProfileSelect(selectEl, descEl, selected) {
   loadProfiles().then((profiles) => {
     selectEl.innerHTML = ''
@@ -3777,7 +3947,9 @@ function populateProfileSelect(selectEl, descEl, selected) {
       const opt = document.createElement('option')
       opt.value = p.id
       const tag = p.permissionMode === 'strict' ? ` (${t('agents.strict_mode')})` : ''
-      opt.textContent = `${p.label}${tag}`
+      const labelKey = profileTextKey(p, 'label')
+      if (labelKey && !tag) opt.dataset.i18n = labelKey
+      opt.textContent = `${labelKey ? t(labelKey) : p.label}${tag}`
       if (p.id === selected) opt.selected = true
       selectEl.appendChild(opt)
     }
@@ -3794,12 +3966,15 @@ function populateProfileSelect(selectEl, descEl, selected) {
       selectEl.prepend(opt)
     }
     const updateDesc = () => {
+      delete descEl.dataset.i18n
       if (missing && selectEl.value === missing) {
         descEl.textContent = t('agents.profile_missing_desc', { id: missing })
         return
       }
       const p = profiles.find(x => x.id === selectEl.value)
-      descEl.textContent = p ? p.description : ''
+      const descKey = p ? profileTextKey(p, 'description') : null
+      if (descKey) descEl.dataset.i18n = descKey
+      descEl.textContent = descKey ? t(descKey) : (p ? p.description : '')
     }
     selectEl.onchange = updateDesc
     updateDesc()
@@ -4502,6 +4677,8 @@ async function openMarveenDetail() {
   avatar.innerHTML = `<img src="/api/marveen/avatar${avatarBust()}" alt="${escapeHtml(displayName)}">`
   document.getElementById('agentDetailName').textContent = displayName
   document.getElementById('agentDetailDesc').textContent = m.description || ''
+  // The main agent's name is BOT_NAME in .env (the onboarding sets it), not an agent-config displayName.
+  resetAgentRename(false)
   document.getElementById('agentDetailModel').textContent = m.model || '-'
   // CHANNELUNCONF1110: it said "connected" unconditionally, also on an install whose channel has no token.
   document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured
@@ -5033,6 +5210,7 @@ async function openAgentDetail(agentName) {
     : initial
   document.getElementById('agentDetailName').textContent = detailLabel
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
+  resetAgentRename(true)
   document.getElementById('agentDetailModel').textContent = currentAgent.activeModel || currentAgent.model || 'inherit'
   document.getElementById('agentDetailModelRestarting').hidden = true
 
@@ -5137,14 +5315,19 @@ async function openAgentDetail(agentName) {
       danger: true,
     })
     if (!confirmed) return
+    let reply
     try {
-      await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, { method: 'DELETE' })
-      closeModal(agentDetailOverlay)
-      showToast(t('agents.toast.deleted'), 'success')
-      loadAgents()
+      reply = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, { method: 'DELETE' }))
     } catch (err) {
       showToast(t('common.error_delete'), 'error')
+      return
     }
+    // A refused delete (an owner session required, an unknown agent) keeps the window open and says why.
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(reply, reply.body) }), 'error'); return }
+    closeModal(agentDetailOverlay)
+    showToast(t('agents.toast.deleted'), 'success')
+    loadAgents()
+    refreshVisibleTeamGraphs()
   }
 
   // Export button: download a portable .tar.gz bundle of this agent. Offers to
@@ -5226,6 +5409,76 @@ function populateDetailAvatarGrid() {
     grid.appendChild(item)
   }
 }
+
+// AGENTRENAME1125: a sub-agent's display name is edited in place, next to its name. Only what people read changes
+// (agent-config displayName); the agent id, its folder and every route stay the slug, and the hint says so. The PUT
+// needs the owner session; the server cleans the text and answers with the name it stored.
+function resetAgentRename(editable) {
+  document.getElementById('agentRenameForm').hidden = true
+  document.getElementById('agentDetailNameRow').hidden = false
+  document.getElementById('agentRenameBtn').hidden = !editable
+}
+
+document.getElementById('agentRenameBtn').addEventListener('click', () => {
+  if (!currentAgent || currentAgent.name === mainAgentId()) return
+  const input = document.getElementById('agentRenameInput')
+  input.value = currentAgent.displayName || currentAgent.name
+  input.placeholder = currentAgent.name
+  // The fallback readAgentDisplayName gives when the key is missing, so the hint names what an empty save brings back.
+  const defaultName = currentAgent.name.charAt(0).toUpperCase() + currentAgent.name.slice(1)
+  document.getElementById('agentRenameHint').textContent = t('agents.rename.hint', { id: currentAgent.name, default: defaultName })
+  document.getElementById('agentDetailNameRow').hidden = true
+  document.getElementById('agentRenameForm').hidden = false
+  input.focus()
+  input.select()
+})
+
+document.getElementById('agentRenameCancel').addEventListener('click', () => resetAgentRename(true))
+
+document.getElementById('agentRenameForm').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (!currentAgent || currentAgent.name === mainAgentId()) return
+  const name = currentAgent.name
+  const input = document.getElementById('agentRenameInput')
+  const value = input.value.trim()
+  if (value === (currentAgent.displayName || name)) { resetAgentRename(true); return }
+  const saveBtn = document.getElementById('agentRenameSave')
+  saveBtn.disabled = true
+  let reply
+  try {
+    reply = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: value }),
+    }))
+  } catch {
+    reply = null
+  } finally {
+    saveBtn.disabled = false
+  }
+  if (!reply) { showToast(t('common.error_save'), 'error'); return }
+  if (!reply.ok) {
+    const msg = reply.body.error === 'invalid_display_name' ? t('agents.rename.invalid') : refusalReason(reply, reply.body)
+    showToast(t('common.not_done', { msg }), 'error')
+    input.focus()
+    return
+  }
+  // The window may have moved on to another agent while the request ran: then only the lists are redrawn.
+  const label = (typeof reply.body.displayName === 'string' && reply.body.displayName) || name
+  if (currentAgent && currentAgent.name === name) {
+    currentAgent.displayName = label
+    document.getElementById('agentDetailTitle').textContent = label
+    document.getElementById('agentDetailName').textContent = label
+    const avatar = document.getElementById('agentDetailAvatar')
+    const img = avatar.querySelector('img')
+    if (img) img.alt = label
+    else avatar.textContent = label.charAt(0).toUpperCase()
+    resetAgentRename(true)
+  }
+  showToast(t('agents.rename.saved', { name: label }), 'success')
+  loadAgents()
+  refreshVisibleTeamGraphs()
+})
 
 document.getElementById('avatarChangeBtn').addEventListener('click', () => {
   const gallery = document.getElementById('detailAvatarGallery')
@@ -5757,7 +6010,9 @@ async function loadOllamaModels() {
 //                 silently rewrite it (#751 lesson).
 //   unmeasured -> nothing is filtered (a customer who can pick no model is
 //                 worse off than today) and a visible hint says so.
-let lastAvailableModelsData = null
+// HOSTINGERI18NFU2: renderStaticI18n re-applies the gate from this cache, so the hint and the "not launchable"
+// suffix follow a language applied after the models answer. `var`: renderStaticI18n is defined earlier in the file.
+var lastAvailableModelsData = null
 function applyClaudeCliGate(data) {
   if (data) lastAvailableModelsData = data
   const support = data && data.claudeSupport ? data.claudeSupport : null
@@ -5765,6 +6020,9 @@ function applyClaudeCliGate(data) {
   const selects = [document.getElementById('agentModel'), document.getElementById('editAgentModel')]
   const hints = [document.getElementById('agentModelCliHint'), document.getElementById('editAgentModelCliHint')]
   const base = (id) => String(id || '').replace(/\[[^\]]*\]$/, '')
+  // An option with a lang key is labelled in the current language; the cached text (cliLabel) is the language of
+  // the first gating, which can be the 'hu' fallback before /api/auth/status answers.
+  const label = (opt) => (opt.dataset.i18n ? t(opt.dataset.i18n) : (opt.dataset.cliLabel || opt.textContent))
   const unsupported = new Map()
   if (support && support.measured && Array.isArray(support.unsupported)) {
     for (const u of support.unsupported) unsupported.set(u.id, u.minCli)
@@ -5775,7 +6033,7 @@ function applyClaudeCliGate(data) {
     if (!support || !support.measured) {
       // Unmeasured: restore any earlier gating, show the hint, filter nothing.
       Array.from(sel.options).forEach((opt) => {
-        if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = opt.dataset.cliLabel || opt.textContent; delete opt.dataset.cliGated }
+        if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = label(opt); delete opt.dataset.cliGated }
       })
       if (hint) { hint.textContent = t('agents.model.cliUnmeasured').replace('{err}', (cli && cli.error) || '?'); hint.style.display = '' }
       return
@@ -5785,14 +6043,28 @@ function applyClaudeCliGate(data) {
     Array.from(sel.options).forEach((opt) => {
       if (!String(opt.value).startsWith('claude-')) return
       const minCli = unsupported.get(base(opt.value))
-      if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = opt.dataset.cliLabel || opt.textContent; delete opt.dataset.cliGated }
+      if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = label(opt); delete opt.dataset.cliGated }
       if (!minCli) return
       if (!opt.dataset.cliLabel) opt.dataset.cliLabel = opt.textContent
       opt.dataset.cliGated = '1'
-      opt.textContent = opt.dataset.cliLabel + ' (' + t('agents.model.cliUnsupported').replace('{v}', support.installedVersion).replace('{min}', minCli) + ')'
+      opt.textContent = label(opt) + ' (' + t('agents.model.cliUnsupported').replace('{v}', support.installedVersion).replace('{min}', minCli) + ')'
       opt.disabled = opt.value !== current
     })
   })
+}
+
+// HOSTINGERI18NFU2: the DeepSeek and MiniMax labels of /api/models/available are the server's Hungarian text. The
+// shown language is the VIEWER's (localStorage, then DASHBOARD_LANG, with a live toggle), so a known id gets a lang
+// key here, on data-i18n so a later switch redraws it; an id without a key keeps the server's label.
+const SERVER_MODEL_LABEL_KEYS = {
+  'deepseek-v4-pro': 'agents.model.deepseek_v4_pro',
+  'deepseek-v4-flash': 'agents.model.deepseek_v4_flash',
+  'minimax-m3': 'agents.model.minimax_m3',
+}
+function setServerModelLabel(opt, m) {
+  const key = SERVER_MODEL_LABEL_KEYS[m.id]
+  if (key) opt.dataset.i18n = key
+  opt.textContent = key ? t(key) : m.label
 }
 
 async function loadAvailableModels() {
@@ -5816,7 +6088,7 @@ async function loadAvailableModels() {
       for (const m of deepseekModels) {
         const opt = document.createElement('option')
         opt.value = m.id
-        opt.textContent = m.label
+        setServerModelLabel(opt, m)
         group.appendChild(opt)
       }
     }
@@ -5838,7 +6110,7 @@ async function loadAvailableModels() {
       for (const m of minimaxModels) {
         const opt = document.createElement('option')
         opt.value = m.id
-        opt.textContent = m.label
+        setServerModelLabel(opt, m)
         group.appendChild(opt)
       }
     }
@@ -5951,7 +6223,7 @@ function applySubAgentAuthAdvice(advice) {
   const warn = document.getElementById('agentModelAuthWarn')
   const sel = document.getElementById('agentModel')
   if (!warn || !sel) return
-  if (!advice || !advice.claudeAuthMissing) { warn.style.display = 'none'; warn.textContent = ''; return }
+  if (!advice || !advice.claudeAuthMissing) { warn.style.display = 'none'; warn.textContent = ''; delete warn.dataset.i18n; return }
   const routerValue = `custom:${advice.routerProviderId}`
   const routerOption = [...sel.options].some((o) => o.value === routerValue)
   if (advice.routerSuggested && routerOption && sel.value === 'inherit') {
@@ -5960,7 +6232,10 @@ function applySubAgentAuthAdvice(advice) {
     if (idInput && !idInput.value.trim()) idInput.value = advice.routerModel
     updateCustomModelIdRow(sel)
   }
-  warn.textContent = t(advice.routerSuggested && routerOption ? 'agents.model.no_claude_auth_router' : 'agents.model.no_claude_auth')
+  // HOSTINGERI18NFU1125: the key rides on data-i18n, so renderStaticI18n's sweep redraws the text when the language is
+  // applied later. The models answer can arrive before /api/auth/status, while the page is still on the 'hu' fallback.
+  warn.dataset.i18n = advice.routerSuggested && routerOption ? 'agents.model.no_claude_auth_router' : 'agents.model.no_claude_auth'
+  warn.textContent = t(warn.dataset.i18n)
   warn.style.display = ''
 }
 
@@ -6718,7 +6993,8 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
         let created = 0
         for (const r of changes) {
           try {
-            await fetch('/api/kanban', {
+            // A refused card (4xx/5xx) is not created: fetch only throws on a network error.
+            const res = await fetch('/api/kanban', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -6729,11 +7005,20 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
                 status: 'planned',
               }),
             })
-            created++
+            if (res.ok) created++
           } catch { /* skip failed card */ }
         }
-        showToast(t('agents.model.cards_created', { n: created }), 'success')
-        createBtn.textContent = t('agents.model.cards_created', { n: created })
+        if (created === 0) {
+          // Nothing was created: say so in red and let the owner try again.
+          showToast(t('agents.model.cards_failed'), 'error')
+          createBtn.disabled = false
+          createBtn.textContent = t('agents.model.create_cards_btn')
+          return
+        }
+        const all = created === changes.length
+        const msg = all ? t('agents.model.cards_created', { n: created }) : t('agents.model.cards_partial', { n: created, total: changes.length })
+        showToast(msg, all ? 'success' : 'warn')
+        createBtn.textContent = msg
       })
     }
   } catch { panel.innerHTML = '<p style="color:var(--error);font-size:13px">' + t('agents.model.error') + '</p>' }
@@ -7069,7 +7354,7 @@ document.getElementById('saveProfileBtn').addEventListener('click', async () => 
     })
     if (!res.ok) throw new Error()
     const body = await res.json()
-    showToast(body.requiresRestart ? t('agents.toast.profile_saved_restart') : t('agents.toast.profile_saved'), 'success')
+    showToast(body.requiresRestart ? t('agents.toast.profile_saved_restart') : t('agents.toast.profile_saved'), body.requiresRestart ? 'warn' : 'success')
     loadAgents()
   } catch { showToast(t('agents.toast.profile_error'), 'error') }
 })
@@ -8893,6 +9178,31 @@ const RUN_STATUS_CLASS = {
   skipped: 'badge-paused',
 }
 
+// SCHEDDONEB1127: how the run ENDED (task_runs.outcome), next to how it was dispatched. 'done-unverified' is a
+// run that went idle after a turn while its prompt's delivery was not verified intact; the delivery verdict is
+// shown beside it, so the reader sees what arrived. An outcome without a label here is shown as it is.
+const RUN_OUTCOME_LABEL = {
+  done: () => t('tasks.outcome.done'),
+  'done-unverified': () => t('tasks.outcome.done_unverified'),
+  failed: () => t('tasks.outcome.failed'),
+}
+const RUN_OUTCOME_CLASS = {
+  done: 'badge-active',
+  'done-unverified': 'badge-paused',
+  failed: 'badge-not-firing',
+  lost: 'badge-not-firing',
+  unauth: 'badge-not-firing',
+}
+
+function runOutcomeCell(run) {
+  if (run.outcome == null) return run.completed_at == null ? escapeHtml(t('tasks.outcome.open')) : '-'
+  const labelFn = RUN_OUTCOME_LABEL[run.outcome]
+  const label = labelFn ? labelFn() : run.outcome
+  const cls = RUN_OUTCOME_CLASS[run.outcome] || 'badge-paused'
+  const delivery = run.delivery ? `<div class="hint" style="font-size:11px;overflow-wrap:anywhere">${escapeHtml(run.delivery)}</div>` : ''
+  return `<span class="badge ${cls}">${escapeHtml(label)}</span>${delivery}`
+}
+
 async function openScheduleRunHistory(taskName) {
   document.getElementById('scheduleRunHistoryTitle').textContent = t('tasks.history.title', { name: taskName })
   const body = document.getElementById('scheduleRunHistoryBody')
@@ -8916,6 +9226,7 @@ async function openScheduleRunHistory(taskName) {
       return `<tr>
         <td style="white-space:nowrap">${date} ${time}</td>
         <td><span class="badge ${cls}">${escapeHtml(label)}</span></td>
+        <td>${runOutcomeCell(run)}</td>
         <td style="text-align:right;font-variant-numeric:tabular-nums">${tokens}</td>
       </tr>`
     }).join('')
@@ -8923,6 +9234,7 @@ async function openScheduleRunHistory(taskName) {
       <thead><tr>
         <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.time')}</th>
         <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.status')}</th>
+        <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.outcome')}</th>
         <th style="text-align:right;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.tokens')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
@@ -9307,7 +9619,7 @@ saveScheduleBtn.addEventListener('click', async () => {
   // preCheck / preCheckTimeoutSeconds are owner fields (OWNEREXEC1109): sent only when changed, so a plain edit
   // needs no owner session; an emptied field sends null, which clears it. The server makes the owner check.
   const preCheckEl = document.getElementById('schedulePreCheck')
-  if (preCheckEl.value.trim() !== preCheckEl.defaultValue) advanced.preCheck = preCheckEl.value.trim() || null
+  if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null
   const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
   if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {
     advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null
@@ -16357,6 +16669,14 @@ async function loadOverviewTokens() {
   if (more) more.addEventListener('click', (e) => { e.preventDefault(); switchPage('tokenUsage') })
 }
 
+// After the roster changes (an agent deleted), the team graph is drawn again where it is on screen: the overview card
+// (with its agent count) and the Agents page tree view both open the agent's detail, where the delete button is.
+// loadAgents() only redraws the card grid, and the 3s busy poll only repaints the nodes the graph already has.
+function refreshVisibleTeamGraphs() {
+  if (document.getElementById('overviewPage')?.hidden === false) loadOverview()
+  if (document.getElementById('agentsPage')?.hidden === false && _agentsActiveView === 'tree') loadTeamGraph()
+}
+
 async function loadOverview() {
   try {
     const res = await fetch('/api/overview')
@@ -19155,12 +19475,27 @@ async function bridgeEnrollFromUi() {
       `<div class="auth-form auth-device-minted-row">` +
         `<input id="authBridgeBundleVal" type="text" readonly value="${escapeHtml(data.bundle)}" onclick="this.select()">` +
         `<button class="btn-secondary btn-compact" id="authBridgeCopyBtn">${t('auth.devices.copy')}</button>` +
-      `</div>`
+      `</div>` +
+      (window.isSecureContext ? '' : `<p class="auth-muted">${t('auth.bridge.copy_insecure_hint')}</p>`) +
+      `<p id="authBridgeCopyMsg" class="auth-form-msg err" hidden></p>`
+    // #3160: navigator.clipboard exists only in a secure context (https or localhost). On plain http over a LAN IP it
+    // throws, and the old catch only selected the field: nothing was copied and nothing said so. execCommand('copy')
+    // on the selected field still works there; if it fails too, the message below the field says what to do.
     document.getElementById('authBridgeCopyBtn').addEventListener('click', async () => {
+      const copyBtn = document.getElementById('authBridgeCopyBtn')
+      const copyMsg = document.getElementById('authBridgeCopyMsg')
+      copyMsg.hidden = true
       try {
         await navigator.clipboard.writeText(data.bundle)
-        document.getElementById('authBridgeCopyBtn').textContent = t('auth.devices.copied')
-      } catch { document.getElementById('authBridgeBundleVal').select() }
+        copyBtn.textContent = t('auth.devices.copied')
+        return
+      } catch { /* not a secure context, or no permission: fall back */ }
+      document.getElementById('authBridgeBundleVal').select()
+      let copied = false
+      try { copied = document.execCommand('copy') } catch { copied = false }
+      if (copied) { copyBtn.textContent = t('auth.devices.copied'); return }
+      copyMsg.textContent = t('auth.bridge.copy_failed')
+      copyMsg.hidden = false
     })
     refreshDeviceKeyList()
   } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -19617,6 +19952,15 @@ function renderTokenModePanel(body, status) {
   })
   body.appendChild(p)
   body.appendChild(btn)
+  // DASHUSERGATE1123: a forgotten password from here too. The Bridge opens the page with its device key, so its sign-in
+  // window comes up only when an owner step asks for it; this button is the way in that is always there.
+  const reset = document.createElement('button')
+  reset.type = 'button'
+  reset.className = 'btn-secondary btn-compact'
+  reset.id = 'authResetCodeBtn'
+  reset.textContent = t('auth.reset.open')
+  reset.addEventListener('click', () => { if (typeof window.mvShowResetCode === 'function') window.mvShowResetCode({}) })
+  body.appendChild(reset)
 }
 
 // Dismissible setup banner: shown only when no browser login exists yet and this window can create one: the
@@ -21132,7 +21476,7 @@ async function resetSettingToDefault(def, row, btn, errorEl) {
   updateSettingsSaveBar()
   loadClaudePlansReadiness()
   const base = result.source === 'env' ? t('settings.toast.reset_env') : t('settings.toast.reset_default')
-  showToast(result.requiresRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, 'success')
+  showToast(result.requiresRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, result.requiresRestart ? 'warn' : 'success')
 }
 
 // One button per tab: every overridden row of this group back to its default.
@@ -21321,7 +21665,7 @@ async function resetSettingsGroupToDefault(group) {
     showToast(t('settings.toast.reset_tab_partial'), { kind: 'error', duration: 6000 })
   } else {
     const base = t('settings.toast.reset_tab')
-    showToast(needsRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, 'success')
+    showToast(needsRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, needsRestart ? 'warn' : 'success')
   }
 }
 
@@ -21377,7 +21721,7 @@ async function saveAllSettings() {
   if (errors.length) {
     showToast(t('settings.toast.partial_error'), 'error')
   } else {
-    showToast(needsRestart ? t('settings.toast.saved_restart') : t('settings.toast.saved'), 'success')
+    showToast(needsRestart ? t('settings.toast.saved_restart') : t('settings.toast.saved'), needsRestart ? 'warn' : 'success')
   }
 }
 
@@ -23289,8 +23633,38 @@ function openTerminalModal(agentName) {
   terminalInstance = term
   terminalFit = fitAddon
 
+  // The pane below is a capture-pane mirror, so it can never be larger than the
+  // agent's tmux window -- a detached session sits at the tmux default 80x24,
+  // which left a small block in the corner of the modal. Tell the server the
+  // fitted xterm size (on open and on every resize) and it resizes the agent's
+  // window to match; a refusal (e.g. no owner session) just keeps the old size.
+  let sizeTimer = null
+  // Escape and click-outside close the overlay through closeModal(), which keeps
+  // terminalInstance, so the instance check alone would let a hidden modal post.
+  const isShown = () => overlay.classList.contains('active')
+  const reportSize = () => {
+    clearTimeout(sizeTimer)
+    if (!isShown()) return
+    sizeTimer = setTimeout(() => {
+      // modal closed, or reopened for another agent, meanwhile
+      if (terminalInstance !== term || !isShown()) return
+      fetch(`/api/agents/${encodeURIComponent(agentName)}/pane/size`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cols: term.cols, rows: term.rows }),
+      }).catch(() => {})
+    }, 150)
+  }
+  term.onResize(reportSize)
+
   openModal(overlay)
-  setTimeout(() => term.focus(), 50)
+  setTimeout(() => {
+    term.focus()
+    // Fit again now that the modal is visible, and report the size even when the
+    // fit did not change it (the agent's window may still be at 80x24).
+    if (!isShown()) return
+    try { fitAddon.fit() } catch {}
+    reportSize()
+  }, 50)
 
   // SSE pane stream.
   // The pane snapshot now includes scrollback history (server uses
@@ -24266,6 +24640,14 @@ function gromzoStatusLine(s, nowMs) {
   return { key: 'gromzo.status.not_linked' }
 }
 
+// GROMZOORGWARN1129: the agents whose Gromzo channel the organization's claude.ai managed settings leave off (the
+// status's orgBlock rows). Pure so the tests run the shipped code: null when there is nothing to warn about.
+function gromzoOrgWarn(s) {
+  if (!s || !Array.isArray(s.orgBlock)) return null
+  const agents = s.orgBlock.map((r) => r && typeof r.agent === 'string' ? r.agent : '').filter(Boolean)
+  return agents.length ? { key: 'gromzo.org_warn', params: { agents: agents.join(', ') } } : null
+}
+
 // GROMZOLINKCONFIRM1106 follow-up (Dani, #2555 review): the deadline in the UI's own language (24-hour clock in both),
 // and the re-read of a pending link, both pure so the tests run the shipped code: 15 s after a pending line, once,
 // and only while the card is still on the page.
@@ -24285,6 +24667,13 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
   const card = document.getElementById('gromzoCard')
   if (!card) return
   const statusEl = document.getElementById('gromzoStatus')
+  const orgWarnEl = document.getElementById('gromzoOrgWarn')
+  function showOrgWarn(s) {
+    if (!orgWarnEl) return
+    const warn = gromzoOrgWarn(s)
+    orgWarnEl.textContent = warn ? t(warn.key, warn.params) : ''
+    orgWarnEl.hidden = !warn
+  }
 
   // While a link waits for the owner's confirmation the line is read again, so the card turns to "linked" on its
   // own once the owner confirms (or to "expired" when the 15 minutes run out). Only while the card is on the page.
@@ -24296,6 +24685,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       const r = await fetch('/api/gromzo/status', { cache: 'no-store' })
       const s = r.ok ? await r.json() : { available: false, code: 'http_' + r.status }
       const line = gromzoStatusLine(s, Date.now())
+      showOrgWarn(s)
       if (line.until) {
         statusEl.textContent = t(line.key, { until: gromzoUntilText(line.until, window._lang) })
         statusRefresh = gromzoScheduleStatusRefresh(() => statusEl.isConnected, () => { statusRefresh = null; loadStatus() }, setTimeout)
@@ -24304,6 +24694,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       }
     } catch (e) {
       statusEl.textContent = t('gromzo.status.unknown', { code: 'network' })
+      showOrgWarn(null)
     }
   }
   window.loadGromzoCard = loadStatus

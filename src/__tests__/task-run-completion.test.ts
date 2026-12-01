@@ -76,7 +76,9 @@ describe('the two ending kinds stay distinct', () => {
 describe('every run that opens also closes', () => {
   it('the sweep closes the row it opened, for both ending kinds', () => {
     expect(RUNNER_SRC).toMatch(/decision === 'done' \|\| decision === 'abandoned'/)
-    expect(RUNNER_SRC).toMatch(/markTaskRunCompleted\(entry\.runId, decision, now\)/)
+    // SCHEDDONEB1127: the outcome is closedRunOutcome's (a 'done' with an unverified delivery is
+    // 'done-unverified'); pinned in schedule-run-outcome-delivery.test.ts.
+    expect(RUNNER_SRC).toMatch(/markTaskRunCompleted\(entry\.runId, closedRunOutcome\(decision, /)
   })
 
   it('the lost path closes the original row too, not just appends a lost one', () => {
@@ -85,8 +87,10 @@ describe('every run that opens also closes', () => {
     expect(RUNNER_SRC).toMatch(/markTaskRunCompleted\(entry\.runId, 'lost', now\)/)
   })
 
-  it('synchronous command tasks close immediately -- the pane watchdog never sees them', () => {
-    expect(COMMAND_SRC).toMatch(/markTaskRunCompleted\(runId, "done"\)/)
+  it('command tasks close their own run -- the pane watchdog never sees them', () => {
+    // SCHEDDONEA1127: closed with the command's own result, not a fixed 'done'.
+    // The behaviour is pinned in command-task-run-outcome.test.ts.
+    expect(COMMAND_SRC).toMatch(/markTaskRunCompleted\(runId, ok \? "done" : "failed"\)/)
   })
 
   it('a restart cannot leave rows open for ever', () => {

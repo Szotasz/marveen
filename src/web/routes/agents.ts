@@ -1,4 +1,6 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
+import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
+import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
@@ -23,7 +25,7 @@ import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '
 
 import { measureClaudeCliVersion } from '../claude-cli-version.js'
 import { hasLaunchTrace, hasPackageManifestFile, startsWithPackageShell } from '../agent-package/marker.js'
-import { packageDescription, packageSummaryField } from '../agent-package/install.js'
+import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, packageSummaryField } from '../agent-package/install.js'
 import { readUpdatingTrace } from '../agent-package/update.js'
 
 import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
@@ -43,6 +45,7 @@ import {
   writeAgentModelProfile,
   writeAgentModel,
   readAgentDisplayName,
+  writeAgentDisplayName,
   readAgentTagline,
   writeAgentTagline,
   readAgentSecurityProfile,
@@ -61,6 +64,8 @@ import {
   writeAgentMemoryIsolation,
   readAgentCodeMode,
   writeAgentCodeMode,
+  writeAgentSkillOverrides,
+  skillOverridesError,
   readAgentClaudeConfigDir,
   readAgentRemoteConfig,
   readAgentRunAsUser,
@@ -117,8 +122,10 @@ import {
   type ChannelProviderType,
 } from '../../channel-provider.js'
 import {
+  scaffoldAgentDir,
   writeAgentSettingsFromProfile,
   ensureFleetRosterSection,
+  inheritedMcpConfigForNewAgent,
 } from '../agent-scaffold.js'
 
 import {
@@ -214,6 +221,11 @@ import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, re
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 
 const execFileAsync = promisify(execFile)
+
+// The refusal text says what the opt-in removes, so whoever asks for it with the token learns why it is the owner's.
+export const CODEX_FULL_ACCESS_OWNER_ONLY = "codexSandbox 'full-access' needs the dashboard login (an owner session). " +
+  'It removes the Codex sandbox (the agent can write anywhere the dashboard user can, and has the network), never asks for approval, ' +
+  "and passes every inherited MCP server through. Leave codexSandbox out to get the default 'relay' profile."
 
 // The Slack smoke test runs for up to 60 s: run it off the event loop, and as an
 // argv, so the agent name is a plain argument, never part of a shell command
@@ -537,6 +549,8 @@ export interface AgentSummary {
   securityProfile: string
   /** Named Claude subscription plan id (see claude-plans.ts), or null when the
    *  agent uses the raw claudeConfigDir / default resolution. */
+  engine: AgentEngine
+  codexConfigDir: string | null
   claudePlan: string | null
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
@@ -711,6 +725,7 @@ function getAgentSummary(name: string): AgentSummary {
     runningSince,
     authMode: readAgentAuthMode(name),
     securityProfile: readAgentSecurityProfile(name),
+    ...readAgentEngineConfigSafe(name),
     claudePlan: readAgentClaudePlan(name),
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
@@ -1527,7 +1542,18 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
-    const result = await createAgentFromSpec(data)
+    let engineConfig
+    try { engineConfig = validateAgentEngine(data) }
+    catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
+    // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
+    if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
+      return true
+    }
+    // The engine travels as its own argument, so only this owner route can create a codex agent: the approved
+    // agent_create path (agent-create-approval.ts) passes none and always creates a claude agent.
+    const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })
     json(res, result.body, result.status)
     return true
   }
@@ -1683,6 +1709,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   const setupMatch = matchChannelRoute(path, '')
   if (setupMatch && method === 'POST') {
     const [name, provider] = setupMatch
+    if (readAgentEngineConfigSafe(name).engine === 'codex') {
+      json(res, { error: 'Codex agents cannot own channel bindings' }, 400); return true
+    }
     const isMain = name === MAIN_AGENT_ID
     // Marveen lives at PROJECT_ROOT, not under agents/marveen/ -- skip the
     // dir check for the main agent and route writes to ~/.claude/channels/.
@@ -1942,6 +1971,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const body = await readBody(req)
     let data: { host?: string; workdir?: string }
     try { data = JSON.parse(body.toString() || '{}') } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+    if (String(data.host ?? '').trim() !== '' && readAgentEngineConfigSafe(name).engine === 'codex') {
+      json(res, { error: 'Codex pilot agents must run locally as the dashboard user' }, 400)
+      return true
+    }
     const result = writeAgentRemoteConfig(name, data.host ?? '', data.workdir ?? '')
     if (!result.ok) { json(res, { error: result.error }, 400); return true }
     // Config changed -> drop any cached status so the next poll reflects it.
@@ -2871,10 +2904,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const body = await readBody(req)
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
+      engine?: AgentEngine; codexConfigDir?: string
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
+      skillOverrides?: Record<string, string> | null
       modelProfile?: string | null
       customProvider?: string | null
+      displayName?: unknown
     }
 
     // Unknown fields are rejected rather than silently dropped -- see
@@ -2899,6 +2935,22 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: `Unknown custom provider: ${data.customProvider.trim()}` }, 400)
       return true
     }
+    // Checked before the first write too. null clears the field; the main agent keeps the shared listing.
+    if (data.skillOverrides !== undefined && data.skillOverrides !== null) {
+      const err = isMainChannelsAgent(name) ? 'skillOverrides is not applicable to the main agent' : skillOverridesError(data.skillOverrides)
+      if (err) { json(res, { error: err }, 400); return true }
+    }
+    // AGENTRENAME1125: the display name, cleaned the way the package install dialog cleans the owner's
+    // (ownerDisplayName): one line, no S11 code point, at most 60 code points, no manifest-rule break. Only what people
+    // read changes; the agent id, its folder and every route stay the slug. An empty name clears it (the title-cased id
+    // shows again). Checked here, before the first write.
+    let displayNameNext: string | undefined
+    if (data.displayName !== undefined) {
+      const raw = data.displayName
+      const cleaned = typeof raw === 'string' && Array.from(raw).length <= OWNER_DISPLAY_NAME_MAX_INPUT ? ownerDisplayName(raw) : null
+      if (cleaned === null) { json(res, { error: 'invalid_display_name' }, 400); return true }
+      displayNameNext = cleaned ?? ''
+    }
 
     // MIOAGENTINSTALL1114 (plan 4.2, 7.5; Dani B1, B2): a package agent's CLAUDE.md must keep starting with the
     // shell prefix, or its next start is refused (the guard's third condition, same test: the manifest file exists
@@ -2913,6 +2965,26 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }, 409)
       return true
     }
+    const enginePath = join(configRoot, 'agent-config.json')
+    const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    let nextEngineConfig
+    try {
+      nextEngineConfig = validateAgentEngineConfig(name, { ...currentEngineConfig, ...data })
+    } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    if (data.engine !== undefined || data.codexConfigDir !== undefined) {
+      if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
+      if (nextEngineConfig.engine === 'codex') {
+        try {
+          const mcpJson = join(agentDir(name), '.mcp.json')
+          const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
+          const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+            : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
+        } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+      }
+      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
+      if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
+    }
 
     if (data.memoryIsolation !== undefined) {
       // The main agent's cwd IS the install repo root, which is already a git
@@ -2924,6 +2996,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       writeAgentMemoryIsolation(name, data.memoryIsolation === true)
     }
+    // Takes effect at the agent's next start (provisionIsolatedConfigDir merges it into its settings.json).
+    if (data.skillOverrides !== undefined) writeAgentSkillOverrides(name, data.skillOverrides)
     if (data.codeMode !== undefined) {
       // CODEMODEFLAG1119: sub-agents only. The switch is read by startAgentProcess's launch command, and the main
       // agent never starts through it (its lifecycle is service-managed: channels.sh and the channel-monitor respawn).
@@ -2965,6 +3039,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           logger.error({ name }, 'package agent CLAUDE.md saved, but the fleet-roster block could not be written back')
         }
       }
+      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot)
       // A stale dashboard-editor buffer can carry a pre-federation snapshot
       // (or a block from a since-disabled state): reconcile the managed
       // federation section right after the write, not just at boot -- the
@@ -3019,6 +3094,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (data.customProvider !== undefined) {
       writeAgentCustomProvider(name, data.customProvider || null)
     }
+    if (displayNameNext !== undefined) writeAgentDisplayName(name, displayNameNext)
     if (data.authMode !== undefined) {
       writeAgentAuthMode(name, data.authMode)
       if (data.authMode === 'api' && typeof data.apiKey === 'string' && data.apiKey.trim()) {
@@ -3048,7 +3124,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       writeAgentClaudePlan(name, planId)
     }
-    json(res, { ok: true })
+    // The name as stored (cleaned), so the dashboard shows what was saved, not what was typed.
+    json(res, displayNameNext !== undefined ? { ok: true, displayName: readAgentDisplayName(name) } : { ok: true })
     return true
   }
 
@@ -3115,7 +3192,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   }
 
   // PUT /api/agents/:name/voice-config
-  // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean }
+  // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean,
+  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25) }
   if (voiceConfigMatch && method === 'PUT') {
     const name = decodeURIComponent(voiceConfigMatch[1])
     // OWNERGATE3-1104: writes the agent's voice config (reply as text or voice, which voice model, whether inbound
@@ -3126,13 +3204,16 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     const body = await readBody(req)
-    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown }
+    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown }
     try { data = JSON.parse(body.toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     try {
       writeAgentVoiceConfig(name, {
         responseMode: data.responseMode as 'text' | 'voice' | 'auto' | undefined,
         voiceModel: data.voiceModel,
         transcribeInbound: data.transcribeInbound as boolean | undefined,
+        // Type and range are validated in writeAgentVoiceConfig (a string "2" is refused, not coerced).
+        pitchSemitones: data.pitchSemitones as number | undefined,
+        speed: data.speed as number | undefined,
       })
     } catch (err: unknown) {
       json(res, { error: err instanceof Error ? err.message : 'invalid config' }, 400)

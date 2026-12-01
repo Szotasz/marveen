@@ -1178,7 +1178,10 @@ def content_anchor(env: dict) -> str:
     # HARDERMAILGATES1019: a harder-mail send names its account (the From), a
     # non-plain body_format and, for a reply, the original message; they join
     # the canon only when present, so every other anchor stays byte-identical.
-    for key in ("account", "reply_to", "body_format"):
+    # PR #2983 (Dani B2): graph-mail.ts --signature reads the signature files
+    # at send time; their sha256 (and the address swap) joins the canon the
+    # same way, only when present.
+    for key in ("account", "reply_to", "body_format", "signature"):
         if env.get(key):
             fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1386,7 +1389,11 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
 # before.
 _SENDER_FLAGS = {
     "send.py": ({"--to", "--cc", "--subject", "--body", "--attach"}, {"--no-owner-cc", "--html", "--html-wrap"}),
-    "graph-mail.ts": ({"--to", "--cc", "--subject", "--body", "--attach"}, {"--html"}),
+    # --signature / --reply-to: the sender folds both into the envelope it
+    # anchors (render "--signature", reply_to ["graph", id]), so they are its own
+    # flags like --html; without them here a signed or threaded send of the
+    # project's own sender was denied as non-canonical.
+    "graph-mail.ts": ({"--to", "--cc", "--subject", "--body", "--attach", "--reply-to"}, {"--html", "--signature"}),
 }
 _CANONICAL_RELATIVE = {"scripts/support-mail/send.py": "send.py", "scripts/graph-mail.ts": "graph-mail.ts"}
 

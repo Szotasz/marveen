@@ -17,8 +17,11 @@
 //      sqlite3 dot-command that replaces or runs files, a native Write/Edit.
 //   3. A write of this gate's own wiring and of the autonomy levels, in THIS
 //      INSTALL: .claude/settings.json, .claude/settings.local.json,
-//      scripts/hooks/, scripts/self-pace-gate.mjs, store/extra-hooks.json,
-//      store/autonomy-config.json. "This install" is the root this file sits in
+//      scripts/hooks/, scripts/self-pace-gate.mjs,
+//      store/autonomy-config.json, and store/extra-hooks.json with local-hooks/
+//      unless the owner switched EXTRA_HOOKS_MAIN_AGENT_WRITE on (then only a
+//      sub-agent is denied the pair, MAINEXTRAHOOKS1123; EXTRA_HOOKS_PAIR).
+//      "This install" is the root this file sits in
 //      (scripts/hooks/ -> ../..), never the cwd: the same Edit in a worktree's
 //      own copy passes, and every path is compared after realpath (symlinks and
 //      ".." resolved, case folded as a case-insensitive volume reads it). An
@@ -53,7 +56,7 @@
 // escape/glob variants, message-data residue), run with `surface: 'security'`.
 
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -194,13 +197,61 @@ function ownedByCaller(t, key) {
   return !!t.exceptKey && underKey(key, t.exceptKey)
 }
 
+// The install-local extra hooks (MAINEXTRAHOOKS1123): store/extra-hooks.json lists them and local-hooks/ holds their
+// scripts (the whole directory, as a directory); the dashboard wires them into every sub-agent's settings at its start
+// and on every sub-agent spawn, so what is written here runs in every sub-agent's session with no gate in front of it.
+//   - A SUB-AGENT writes neither, ever (SUBAGENT_PROTECTED_INSTALL_PATHS). The scripts/self-pace-gate.mjs rule for the
+//     same pair stays (it runs for sub-agents only); this list adds the real-path reading.
+//   - The MAIN agent writes them only while the owner has switched EXTRA_HOOKS_MAIN_AGENT_WRITE on in
+//     store/config-overrides.json (fleet review of #3064, condition (a): an opt-in per install, default off). Off, the
+//     pair is on the main agent's list as well and the operator writes it by hand. The switch file itself is on the
+//     common list above, so no agent flips it; the dashboard writes it through its owner-gated settings route.
+//   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse, no
+//     "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the file or of a
+//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list).
+// What no extra can do, by construction (extra-hook-entries.ts): replace, remove or reorder a built-in gate, or point
+// outside local-hooks/.
+export const EXTRA_HOOKS_PAIR = [
+  { rel: 'store/extra-hooks.json' },
+  { rel: 'local-hooks', dir: true },
+]
+// The pair as the MAIN agent's list carries it while the switch is off. local-hooks/ is the first entry of that list a
+// bare `*` reaches from the main agent's cwd (the install root; every other one has a leading dot or a parent), so a
+// QUOTED `*` that no program re-shells, the literal name (`sqlite3 -readonly <db> "SELECT count(*) ..."`), is free
+// for it (quotedGlobFree, the INSTRSURFACE1118 rule for CLAUDE.md); an unquoted `cp x *` there still matches. The
+// sub-agent list keeps the strict entry.
+const MAIN_EXTRA_HOOKS_ENTRIES = EXTRA_HOOKS_PAIR.map((t) => (t.dir ? { ...t, quotedGlobFree: true } : t))
+
+// The owner's switch (fail-closed): ON only when store/config-overrides.json parses as an object whose
+// EXTRA_HOOKS_MAIN_AGENT_WRITE is the STRING "on" (trimmed, any case), the one value the Settings route stores for it.
+// A missing, unreadable or unparsable file, a missing key, "off", a boolean, "1", "yes": all OFF. Only the overrides
+// file counts, never .env: the key is overrides-only (a .env line may only tighten, and there is nothing tighter than
+// off). Read per call, memoised on the file's mtime and size.
+export const EXTRA_HOOKS_SWITCH = 'EXTRA_HOOKS_MAIN_AGENT_WRITE'
+const switchMemo = new Map()
+export function mainExtraHooksWriteOn(root = INSTALL_ROOT) {
+  const p = join(resolve(root), 'store', 'config-overrides.json')
+  let sig
+  try { const st = statSync(p); sig = `${st.mtimeMs}:${st.size}:${st.ino}` } catch { return false }
+  if (switchMemo.has(p) && switchMemo.get(p).sig === sig) return switchMemo.get(p).on
+  let on = false
+  try {
+    const ov = JSON.parse(readFileSync(p, 'utf-8'))
+    on = !!ov && typeof ov === 'object' && !Array.isArray(ov) && typeof ov[EXTRA_HOOKS_SWITCH] === 'string'
+      && ov[EXTRA_HOOKS_SWITCH].trim().toLowerCase() === 'on'
+  } catch { on = false }
+  switchMemo.set(p, { sig, on })
+  return on
+}
+
 // The install's own gate wiring and autonomy levels (Dani 56081 point 5, Samu 56090).
 export const PROTECTED_INSTALL_PATHS = [
   { rel: '.claude/settings.json' },
   { rel: '.claude/settings.local.json' },
   { rel: 'scripts/hooks', dir: true },
   { rel: 'scripts/self-pace-gate.mjs' },
-  { rel: 'store/extra-hooks.json' },
+  // store/extra-hooks.json and local-hooks/ are EXTRA_HOOKS_PAIR below (MAINEXTRAHOOKS1123): on the sub-agent list
+  // always, and on the main agent's list unless the owner's EXTRA_HOOKS_MAIN_AGENT_WRITE switch is on.
   { rel: 'store/autonomy-config.json' },
   // The sub-agents' sender-role gates (GROMZOGATECONF1030 (c), Samu 59516): only the dashboard writes them, so no
   // agent can widen its own gate for its next restart.
@@ -214,6 +265,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // The network-target origins recorded at the last boot (NETTARGETENV1104, Dani 68849): the drift check compares
   // against it, so a pre-written or deleted record would hide a target change.
   { rel: 'store/.net-target-hosts.json' },
+  // The extras' digest last announced to the owner (MAINEXTRAHOOKS1123 (c)): the sync compares store/extra-hooks.json
+  // and local-hooks/ against it and tells the owner on a difference, so a pre-written record would hide a change.
+  { rel: 'store/.extra-hooks-digest.json' },
   // The owner-gated agent settings the dashboard keeps in store/ (GATEFILES1110): custom-providers.json holds each
   // provider's baseUrl, where an agent's whole prompt goes (owner-only on the API, APIAGENTWRITE1104), and
   // context-guard.json the context-guard values (raising one is an owner session on the API, OWNERGATE3-1104). Only the
@@ -250,6 +304,13 @@ export const PROTECTED_INSTALL_PATHS = [
   // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
   // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
   { rel: 'store/colleague-accounts.json' },
+  // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
+  // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
+  // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
+  // the owner's approval and the next letter. The allowlist names who a calendar invite may go to: an invite is an
+  // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
+  { rel: 'store/email-signature', dir: true },
+  { rel: 'store/calendar-invite-allowlist.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -297,15 +358,54 @@ export const PROTECTED_INSTALL_PATHS = [
 //                                          dashboard writes it (claude-plans.ts, atomicWriteFileSync); no skill, script or
 //                                          scheduled task does with a tool call (measured 2026-11-11), so the main agent
 //                                          stays free, as with the .env
+//   store/claude-plans-state.json       -- the inputs of the schedule-runner's quota gate (PLANSSTATEGATE1125, Dani #3129
+//   store/usage-latest.json                review): quota-snapshot.ts reads usage-latest.json and, under plan rotation,
+//   store/.claude-rate-limits.json         (the third, Geri's #3144 review: when the official endpoint gives nothing,
+//                                          usage-collect.py fills usage-latest.json from this statusLine side file as
+//                                          source=statusline, which the gate trusts; limit-monitor.sh reads it too; only
+//                                          scripts/statusline-ratelimit.sh writes it, as the statusLine command)
+//                                          the per-plan readings of claude-plans-state.json; the rotation check decides
+//                                          from both. A written reading (a low used_percent, a fresh observedAt) lets
+//                                          background tasks run past the quota or steers the rotation. Writers: the
+//                                          dashboard (claude-plans-state.ts, atomic), the rotation-check script and
+//                                          usage-collect.py (a scheduler command task); none of them names the file in a
+//                                          tool call, and the skills and tasks only read it (measured 2026-11-25), so the
+//                                          main agent stays free, as with claude-plans.json
+//   store/.limit-monitor-quota-state    -- limit-monitor.sh's quota alerts for the dashboard to deliver to the owner
+//   store/owner-alert-outbox/              (QUOTAGATE1128, Geri's #3198 review): a .txt in the outbox reaches the owner
+//   store/.limit-monitor-heartbeat         as an alert, with no agent label; the quota-state stamp is the script's
+//                                          "delivered" mark, so a forged one silences the owner's quota notice for that
+//                                          window; the heartbeat tells the dashboard the script is alive. Only
+//                                          limit-monitor.sh writes them (a timer, no Claude involved); no skill or task
+//                                          names them (measured 2026-11-28), so the main agent stays free. The entries
+//                                          hold while the files do not exist yet (a missing target is a creation).
+//   store/limit-monitor.log                (QUOTAGATE1128 follow-up, Samu's touch probe on #3198): #3198's dashboard
+//                                          counts the log's mtime as a limit-monitor run, so a touch shows a dead script
+//                                          as alive. Only limit-monitor.sh appends to it; the dashboard only stats it; no
+//                                          skill or task names it (measured 2026-11-28 on develop and on #3198 head
+//                                          6553f8cb), so the main agent stays free.
 export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: '.env' },
   { rel: 'store/provenance-gate-rules.json' },
   { rel: 'store/outgoing-copy-gate-rules.json' },
   { rel: 'store/credential-gate.json' },
+  // WOOWEBHOOKGATE1130: the woo-webhook-egress-gate's host allowlist, its root of trust.
+  { rel: 'store/woo-webhook-allowed-hosts.json' },
   { rel: 'store/egress-measure-hosts.json' },
   { rel: 'store/.fleet-memgate-observe' },
   { rel: 'store/.channel-unconfigured' },
   { rel: 'store/claude-plans.json' },
+  { rel: 'store/claude-plans-state.json' },
+  { rel: 'store/usage-latest.json' },
+  { rel: 'store/.claude-rate-limits.json' },
+  // DISPOSABLECLOUD1126 (Dani, #3177 delta): the two live-install markers onDisposableCloud reads; a sub-agent that
+  // removed one would let the cloud variables alone turn the gates off at the next start.
+  { rel: 'store/.dashboard-token' },
+  { rel: 'store/.claude-oauth-token' },
+  { rel: 'store/.limit-monitor-quota-state' },
+  { rel: 'store/.limit-monitor-heartbeat' },
+  { rel: 'store/limit-monitor.log' },
+  { rel: 'store/owner-alert-outbox', dir: true },
   // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
   // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
   // its symlink or straight) changes every session's settings. The main agent writes them legitimately: sub-agent only.
@@ -406,7 +506,23 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/plan-token-launch', dir: true },
   // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
   ...instructionSurfaceTargets(),
+  // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
+  ...EXTRA_HOOKS_PAIR,
 ]
+
+// DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
+// holds a fresh clone, no live install: no database, no agents, nothing this gate protects. There the clone IS
+// INSTALL_ROOT (this file lives in it), so every git write and every install-file write would be denied for nothing.
+// Both variables are set by the cloud runtime in the session's own environment, which a hook inherits; a local
+// session has neither. Default off.
+// The variables alone never suffice (Dani, #3177): an agent can plant them for its next start (tmux setenv, a shell rc
+// file), and byoc/self_hosted remotes set them on the customer's own machine. A running install always has its
+// dashboard token, and deleting it is a store write this still-active gate denies (both markers are on the
+// sub-agent list above).
+export function onDisposableCloud(env = process.env, root = INSTALL_ROOT) {
+  return env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID) &&
+    !['.dashboard-token', '.claude-oauth-token'].some((f) => existsSync(join(root, 'store', f)))
+}
 
 // Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
 // agents/<name>. Anything that is not exactly the install root counts as a sub-agent, an unset project dir too
@@ -475,14 +591,52 @@ function dynamicSources(root) {
   if (mainCfg) otherRoots.push(mainCfg)
   const plans = readJsonFile(join(root, 'store', 'claude-plans.json'))
   if (Array.isArray(plans)) for (const pl of plans) if (pl && typeof pl.configDir === 'string' && pl.configDir.trim()) otherRoots.push(pl.configDir.trim())
+  // PLUGINDIRANCESTOR1125 (Geri, #3141 review 2): an agent's raw claudeConfigDir (agent-config.json, the field without a
+  // plan) is a config root too: its registries and its settings env are read like the others'.
+  const agentConfigs = agentNames(root).map((n) => join(root, 'agents', n, 'agent-config.json'))
+  for (const f of agentConfigs) {
+    const c = readJsonFile(f)
+    if (c && typeof c === 'object' && typeof c.claudeConfigDir === 'string' && c.claudeConfigDir.trim()) otherRoots.push(c.claudeConfigDir.trim())
+  }
   const regDirs = [join(h, '.claude', 'plugins'), join(root, '.channels-config', 'plugins'), ...otherRoots.map((d) => join(expandHome(d), 'plugins'))]
+  const settingsFiles = pluginDirSettingsFiles(root, otherRoots)
   const files = [join(root, 'store', 'config-overrides.json'), join(root, '.env'), join(root, 'store', 'claude-plans.json'),
-    ...regDirs.flatMap((d) => [join(d, 'installed_plugins.json'), join(d, 'known_marketplaces.json')])]
-  return { otherRoots, regDirs, sig: files.map(mtimeOf).join(',') }
+    ...regDirs.flatMap((d) => [join(d, 'installed_plugins.json'), join(d, 'known_marketplaces.json')]), ...settingsFiles, ...agentConfigs]
+  return { otherRoots, regDirs, settingsFiles, sig: files.map(mtimeOf).join(',') }
+}
+// ISOCFGENV1125: a settings `env` block can name mod folders in CLAUDE_CODE_PLUGIN_DIRS, and Claude Code loads their
+// hooks module into the session's own process at start. No entry here covered such a folder, so a sub-agent could
+// write code that ran in every session whose settings named it. Read: the shared ~/.claude/settings.json, the main agent's
+// .channels-config/settings.json, each agent's .claude-config/settings.json and project .claude/settings{,.local}.json,
+// the install root's project settings, and each other config root's settings.json (their mtimes are in the cache key).
+// Only absolute or ~ entries (split on ':', Claude Code's path delimiter); a relative one resolves against the
+// session's cwd at load time, which a hook does not know (stated limit). PLUGINDIRANCESTOR1125: the managed settings
+// files too (admin-written, but their env reaches every session). An env set only in the launch environment (the
+// install .env, the tmux server's global env) is not read here (measured 2026-11-25: neither carries it; the
+// state-observer launch export names <install>/plugins, a static entry).
+const MANAGED_SETTINGS_FILES = ['/Library/Application Support/ClaudeCode/managed-settings.json', '/etc/claude-code/managed-settings.json']
+function agentNames(root) {
+  try { return readdirSync(join(root, 'agents')).filter((n) => !n.startsWith('.')) } catch { return [] }
+}
+function pluginDirSettingsFiles(root, otherRoots) {
+  const out = [join(homedir(), '.claude', 'settings.json'), join(root, '.channels-config', 'settings.json'),
+    join(root, '.claude', 'settings.json'), join(root, '.claude', 'settings.local.json'), ...MANAGED_SETTINGS_FILES,
+    ...otherRoots.map((d) => join(expandHome(d), 'settings.json'))]
+  for (const n of agentNames(root)) {
+    const a = join(root, 'agents', n)
+    out.push(join(a, '.claude-config', 'settings.json'), join(a, '.claude', 'settings.json'), join(a, '.claude', 'settings.local.json'))
+  }
+  return out
+}
+function envPluginDirs(file) {
+  const s = readJsonFile(file)
+  const v = s && typeof s === 'object' && s.env && typeof s.env === 'object' ? s.env.CLAUDE_CODE_PLUGIN_DIRS : null
+  return typeof v === 'string' ? v.split(':').map((x) => x.trim()).filter(Boolean) : []
 }
 export function dynamicPluginEntries(root, projectDir, src = dynamicSources(root)) {
   const raw = []
   for (const r of src.otherRoots) raw.push(join(expandHome(r), 'plugins'))
+  for (const f of src.settingsFiles ?? []) raw.push(...envPluginDirs(f))
   for (const d of src.regDirs) {
     const inst = readJsonFile(join(d, 'installed_plugins.json'))
     const plugins = inst && typeof inst === 'object' ? (inst.plugins ?? inst) : null
@@ -541,9 +695,12 @@ const targetCache = new Map()
 export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
   const k = resolve(root)
   const dyn = subAgent ? dynamicSources(k) : null
-  const ck = `${subAgent ? 'sub' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
+  // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
+  const mainExtras = !subAgent && !mainExtraHooksWriteOn(k)
+  const ck = `${subAgent ? 'sub' : mainExtras ? 'all+extras' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
   if (!targetCache.has(ck)) {
-    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn), ...rootAncestorInstructionEntries(k)] : PROTECTED_INSTALL_PATHS
+    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn), ...rootAncestorInstructionEntries(k)]
+      : mainExtras ? [...PROTECTED_INSTALL_PATHS, ...MAIN_EXTRA_HOOKS_ENTRIES] : PROTECTED_INSTALL_PATHS
     const ownKey = subAgent ? callerAgentDirKey(k, projectDir) : null
     targetCache.set(ck, {
       rootKey: pathKey(k),
@@ -566,10 +723,12 @@ export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir
 // protected directory every relative word is a candidate.
 const PATH_LIKE_RX = /\/|\.\w|^~/
 export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
-  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', 'custom-providers.json', 'context-guard.json', '.claude', 'scripts', 'store', '.', '..', '~',
+  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.extra-hooks-digest.json', 'custom-providers.json', 'context-guard.json', '.claude', 'scripts', 'store', '.', '..', '~',
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
+  // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
+  'email-signature', 'calendar-invite-allowlist.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
@@ -578,7 +737,9 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // CHANSTATEWRITE1104: the channel state dirs' trust directories, from their parent
   'progress', 'approved',
   // SUBPLANTOKEN1110 (Dani 75621): the token-plan launch status dir, from its parent (`cd store && rm -rf plan-token-launch`)
-  'plan-token-launch'])
+  'plan-token-launch',
+  // MAINEXTRAHOOKS1123: the extras' script dir, from its parent (`cd .. && rm -rf local-hooks`)
+  'local-hooks'])
 const GLOB_CHAR_RX = /[*?[{]/
 // A shell glob does not match a leading-dot name unless its own segment starts with a dot (bash without dotglob,
 // zsh without GLOB_DOTS). Without this, a bare `*` in a sub-agent's own directory matched its .mcp.json
@@ -995,7 +1156,11 @@ export function classifyWord(word, ctx) {
     if (sameKey(key, t.key)) return 'exact'
     if (t.dir && underKey(key, t.key)) return 'under'
     // PLUGINCODEWRITE1104 (E2): also strictly below $HOME, so moving or extracting into ~/.claude reaches ~/.claude/plugins
-    if (underKey(t.key, key) && (underKey(key, rootKey) || belowHome(key))) best = 'ancestor'
+    // PLUGINDIRANCESTOR1125 (Geri, #3141 review 1): a dynamic entry (a named mod folder, a marketplace, an installPath)
+    // can sit outside both, and renaming or relinking ANY of its parents swaps the code under the named path. So for
+    // those every ancestor counts, except `/` and $HOME with its own ancestors (the D3 stated limit, unchanged:
+    // `rsync ... ~/` and `find / ...` stay free; the user cannot rename `/` or /Users anyway).
+    if (underKey(t.key, key) && (underKey(key, rootKey) || belowHome(key) || (t.dyn && !underKey(pathKey(homedir()), key) && !sameKey(key, pathKey('/'))))) best = 'ancestor'
   }
   return best
 }
@@ -1793,7 +1958,9 @@ function writesIntoCwd(words, name) {
 //     other writing subcommand is denied, and so is any -c there.
 const GIT_WORD_RX = /(?:^|[\s;&|(/`"'])git(?=\s|$)/
 const GIT_ENV_RX = /(?:^|[\s;&|(])(?:export\s+|env\s+)?GIT_(?:CONFIG\w*|DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|SSH_COMMAND|SSH|EXEC_PATH|TEMPLATE_DIR|ALTERNATE_OBJECT_DIRECTORIES)=/
-const GIT_PROTECTED_KEY_RX = /^(?:remote\..+\.(?:url|pushurl|fetch|pushurl)|core\.hookspath|include\.path|includeif\..+|url\..+\.(?:insteadof|pushinsteadof))$/i
+// core.worktree (PLUGINDIRGIT1125, Samu's #3145 review): it points a repository's work tree anywhere, and the work-tree
+// rule (dynGitDeny) reads the .git entry, not this key
+const GIT_PROTECTED_KEY_RX = /^(?:remote\..+\.(?:url|pushurl|fetch|pushurl)|core\.hookspath|core\.worktree|include\.path|includeif\..+|url\..+\.(?:insteadof|pushinsteadof))$/i
 const GIT_ROOT_READS = new Set([...['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'],
   'rev-list', 'merge-base', 'describe', 'shortlog', 'for-each-ref', 'show-ref', 'name-rev', 'check-ignore', 'count-objects',
   'ls-remote', 'cherry', 'whatchanged', 'version', 'help'])
@@ -1922,6 +2089,209 @@ function repoTop(dir) {
   }
 }
 
+// PLUGINDIRGIT1125 (Geri 85505, the #3142 follow-up): a named plugin folder (a dynamic entry, see dynamicPluginEntries)
+// inside a git work tree is rewritten by a git that writes that work tree from its top (`git -C <tree> checkout .`,
+// `reset --hard`, `clean -fdx`, `worktree remove <tree>`, `clone <url> <parent>`); classifyWord's ancestor rule never
+// sees it, since the words name the tree, not the folder. For a sub-agent such a git is denied when its work tree, or a
+// path it creates or removes (clone, worktree add/remove/move), holds a dynamic entry. A work tree without one, every
+// agent's own worktree, is not touched, and neither are the verbs that leave the files alone (reads, add, commit,
+// fetch, push, refs). Fail closed: a work tree or a path the gate cannot read counts when an entry sits in a git work
+// tree (or, for a path, when any entry exists). The `/`/$HOME limit of the ancestor rule does not apply here: a git
+// writing a work tree at $HOME would rewrite the entry just the same.
+const GIT_TREE_SAFE = new Set([...GIT_ROOT_READS, 'add', 'commit', 'fetch', 'push', 'tag', 'notes', 'branch', 'remote', 'config',
+  'gc', 'fsck', 'prune', 'reflog', 'count-objects'])
+const GIT_URL_RX = /^[A-Za-z][\w+.-]*:\/\/|^[\w.-]+@[\w.-]+:/
+
+// PLUGINDIRGIT2-1126, what it does NOT see: only the repository's own config is read (config, config.worktree), not
+// the user's global git config or the system one, so a core.worktree or an insteadOf placed there is not seen; those
+// files are on the protected list for writes. `--receive-pack=<cmd>` on a local push runs a command: not a tree write,
+// and a sub-agent can run a command anyway, so no new reach. The config is read before the command runs, so a config
+// written into .git/config by a redirect or another program earlier in the SAME command (`printf ... >> .git/config &&
+// git push ...`) is not seen: a limit of a text-based gate (Geri's #3156 review, F4c). `git config` and `git remote add`
+// writing it in that command are judged on their own.
+// PLUGINDIRGIT2-1126: a repository's git dir and the common dir it shares, from a checkout top (a .git directory, or a
+// linked worktree's `gitdir:` file) or from a git dir given as is. null: unreadable.
+function gitDirsOf({ top, gitDir }) {
+  try {
+    let gd = gitDir
+    if (!gd) {
+      const dotgit = join(top, '.git')
+      if (statSync(dotgit).isDirectory()) gd = dotgit
+      else {
+        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotgit, 'utf-8'))
+        if (!m) return null
+        gd = resolve(top, m[1])
+      }
+    }
+    let common = gd
+    if (existsSync(join(gd, 'commondir'))) common = resolve(gd, readFileSync(join(gd, 'commondir'), 'utf-8').trim())
+    return { gitDir: gd, common }
+  } catch {
+    return null
+  }
+}
+
+// The entries of a repository's config files ({ sec, sub, key, value }, section and key lower-cased), read as plain
+// INI. null when a file is there but not read whole: unreadable, an [include]/[includeIf] (the file it pulls in is not
+// read), or a line continuation. A missing file is no entries.
+function gitConfigEntries(files) {
+  const out = []
+  for (const f of files) {
+    if (!existsSync(f)) continue
+    let text
+    try { text = readFileSync(f, 'utf-8') } catch { return null }
+    let sec = ''
+    let sub = null
+    for (const raw of text.split(/\r?\n/)) {
+      let line = raw.trim()
+      if (!line || line[0] === '#' || line[0] === ';') continue
+      const h = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line)
+      if (h) {
+        const name = h[1].toLowerCase()
+        if (h[2] !== undefined) { sec = name; sub = h[2].replace(/\\(.)/g, '$1') } else if (name.includes('.')) { sec = name.slice(0, name.indexOf('.')); sub = name.slice(name.indexOf('.') + 1) } else { sec = name; sub = null }
+        if (sec === 'include' || sec === 'includeif') return null
+        line = line.slice(h[0].length).trim()
+        if (!line) continue
+      }
+      if (/\\$/.test(line)) return null
+      const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(line)
+      if (!kv) continue
+      let value = ''
+      let quoted = false
+      for (const ch of kv[2] ?? '') {
+        if (ch === '"') { quoted = !quoted; continue }
+        if (!quoted && (ch === '#' || ch === ';')) break
+        value += ch
+      }
+      out.push({ sec, sub, key: kv[1].toLowerCase(), value: value.trim() })
+    }
+  }
+  return out
+}
+
+// The config entries of the repository at `where` (see gitDirsOf), null when unreadable.
+function repoConfig(where) {
+  const d = gitDirsOf(where)
+  if (!d) return null
+  const entries = gitConfigEntries([join(d.common, 'config'), join(d.gitDir, 'config.worktree')])
+  return entries === null ? null : { ...d, entries }
+}
+
+// core.worktree of the repository at `where`: the tree path (relative to the git dir), undefined when not set, null
+// when the config cannot be read.
+function configuredWorkTree(where) {
+  const c = repoConfig(where)
+  if (!c) return null
+  const v = c.entries.filter((e) => e.sec === 'core' && e.sub === null && e.key === 'worktree').pop()
+  return v ? resolve(c.gitDir, expandHome(v.value)) : undefined
+}
+
+function dynGitDeny(sub, args, dir, dirUnknown, workTree, ctx, gitDir) {
+  if (!ctx.subAgent || (GIT_TREE_SAFE.has(sub) && sub !== 'push' && sub !== 'remote')) return false
+  const dyn = installTargets(ctx.root, true, ctx.projectDir, ctx.configDir).list.filter((t) => t.dyn)
+  if (!dyn.length) return false
+  const holds = (p) => { const k = pathKey(p); return dyn.some((t) => underKey(t.key, k)) }
+  const failClosed = () => dyn.some((t) => repoTop(t.abs) !== null)
+  // PLUGINDIRGIT2-1126: a repository's work tree as git writes it: its checkout top, and core.worktree from its config
+  // when that is set (an unreadable config counts as pointing anywhere).
+  const treeHolds = (top, where) => {
+    if (top && holds(top)) return true
+    const cw = configuredWorkTree(where)
+    return cw === null ? failClosed() : !!cw && holds(cw)
+  }
+  // Whether a URL names a local repository whose tree (or core.worktree) holds a named folder. file:// with no host or
+  // localhost is a local path, another host fails closed (Geri's #3156 review, F2).
+  const urlHolds = (u) => {
+    if (/[$`\u0000]/.test(u)) return failClosed()
+    let local = u
+    const f = /^file:\/\/([^/]*)(\/.*)?$/i.exec(u)
+    if (f) {
+      if (f[1] !== '' && f[1].toLowerCase() !== 'localhost') return failClosed()
+      local = f[2] || '/'
+    } else if (GIT_URL_RX.test(u)) return false
+    if (!local.startsWith('/') && !local.startsWith('~') && !dir) return failClosed()
+    const p = resolve(dir ?? '/', expandHome(local))
+    const top = existsSync(join(p, '.git')) ? p : repoTop(p)
+    const where = existsSync(join(p, '.git')) ? { top: p } : existsSync(join(p, 'HEAD')) ? { gitDir: p } : top ? { top } : null
+    return holds(p) || (where ? treeHolds(top, where) : false)
+  }
+  // `git remote add <name> <url>`: a later push to that name reaches the URL, in the same command too (F4a). Judged
+  // like a push to it.
+  if (sub === 'remote') {
+    if (args[0] !== 'add') return false
+    const plain = []
+    for (let j = 1; j < args.length; j++) {
+      if (['-t', '-m'].includes(args[j])) { j++; continue }
+      if (!args[j].startsWith('-')) plain.push(args[j])
+    }
+    return plain.length >= 2 && urlHolds(plain[1])
+  }
+  if (sub === 'push' || sub === 'send-pack') {
+    // A push to a local repository (a path, ".", file://, or a remote whose URL is one) updates that repository's
+    // checked-out tree when it sets receive.denyCurrentBranch=updateInstead. Without a target git pushes to a remote
+    // the config picks: every configured remote is read then (the strict direction). send-pack is the same push
+    // (F3). The positional repository wins over --repo in git, so both are judged (F1).
+    const targets = []
+    let positional
+    for (let j = 0; j < args.length; j++) {
+      const a = args[j]
+      if (a.startsWith('--repo=')) { targets.push(a.slice(7)); continue }
+      if (['--repo', '-o', '--push-option', '--receive-pack', '--exec'].includes(a)) { if (a === '--repo' && args[j + 1] !== undefined) targets.push(args[j + 1]); j++; continue }
+      if (a.startsWith('-')) continue
+      positional = a
+      break
+    }
+    if (positional !== undefined) targets.push(positional)
+    const cur = gitDir === null || dirUnknown ? null : gitDir ? repoConfig({ gitDir }) : (repoTop(dir) ? repoConfig({ top: repoTop(dir) }) : { entries: [] })
+    // A config the gate cannot read whole (an [include] may hold a pushInsteadOf) fails closed whatever the target
+    // looks like (Samu's #3156 review, second item).
+    if (cur === null) return failClosed()
+    // url.<base>.insteadOf / pushInsteadOf in the repository's own config rewrite a target that looks like a relative
+    // path, a URL or a remote's URL into a local repository (Samu's #3156 review): read as pointing anywhere.
+    if (cur.entries.some((e) => e.sec === 'url' && (e.key === 'insteadof' || e.key === 'pushinsteadof'))) return failClosed()
+    const remoteUrls = (name) => cur.entries.filter((e) => e.sec === 'remote' && (name === undefined || e.sub === name) && (e.key === 'url' || e.key === 'pushurl')).map((e) => e.value)
+    const urls = []
+    if (!targets.length) urls.push(...remoteUrls(undefined))
+    for (const t of targets) {
+      if (t && !/^[/.~]/.test(t) && !GIT_URL_RX.test(t) && remoteUrls(t).length) urls.push(...remoteUrls(t))
+      else urls.push(t)
+    }
+    return urls.some(urlHolds)
+  }
+  const base = workTree ?? dir
+  const paths = (list) => {
+    const out = []
+    for (const a of list) {
+      if (/[$`\u0000]/.test(a)) return null
+      if (!a.startsWith('/') && !a.startsWith('~') && !base) return null
+      out.push(resolve(base ?? '/', expandHome(a)))
+    }
+    return out
+  }
+  if (sub === 'clone' || sub === 'worktree') {
+    if (sub === 'worktree' && !['add', 'remove', 'move'].includes(args[0])) return false
+    const plain = (sub === 'worktree' ? args.slice(1) : args).filter((a) => !a.startsWith('-') && !GIT_URL_RX.test(a))
+    // clone without a folder makes the repository's last name in the current directory: that name is checked too, for
+    // every word (an option value such as `--depth 1` is not told apart from the repository here; only stricter)
+    if (sub === 'clone') {
+      for (const a of args.filter((x) => !x.startsWith('-'))) plain.push(basename(a.replace(/\/+$/, '').replace(/\.git$/, '').replace(/^.*:/, '')) || '.')
+    }
+    const ps = paths(plain)
+    return ps === null || ps.some(holds)
+  }
+  // a verb that writes the work tree: the tree is --work-tree, else the checkout the directory belongs to, or the one
+  // core.worktree in that repository's config names (PLUGINDIRGIT2-1126); with --git-dir, its core.worktree, else the
+  // current directory
+  if (workTree === null || (dirUnknown && !workTree) || gitDir === null) return failClosed()
+  if (workTree) return holds(workTree)
+  if (gitDir) {
+    const cw = configuredWorkTree({ gitDir })
+    return cw === null ? failClosed() : holds(cw ?? dir)
+  }
+  const top = repoTop(dir)
+  return !!top && treeHolds(top, { top })
+}
+
 // 'deny', 'allow' (an allowed write in the main checkout: decided, no path rule after it), or null (judge as any other).
 export function gitDecision(words, ctx) {
   const { rootKey } = installTargets(ctx.root)
@@ -1929,6 +2299,8 @@ export function gitDecision(words, ctx) {
   let dir = ctx.cwd
   let dirUnknown = !ctx.cwd
   let pointsIn = false
+  let workTree   // undefined: none given; null: given but unreadable
+  let gitDir     // the same for --git-dir (PLUGINDIRGIT2-1126)
   const configs = []
   let i = 1
   for (; i < words.length && words[i].value.startsWith('-'); i++) {
@@ -1944,8 +2316,11 @@ export function gitDecision(words, ctx) {
       configs.push(val().split('=')[0])
     } else if (/^--(?:git-dir|work-tree)(?:=|$)/.test(v)) {
       const d = val()
-      if (/[$`\u0000]/.test(d) || !(d.startsWith('/') || ctx.cwd)) pointsIn = true
+      const known = !(/[$`\u0000]/.test(d) || !(d.startsWith('/') || ctx.cwd))
+      if (!known) pointsIn = true
       else if (inRootDir(resolve(ctx.cwd ?? '/', expandHome(d)))) pointsIn = true
+      if (v.startsWith('--work-tree')) workTree = known ? resolve(ctx.cwd ?? '/', expandHome(d)) : null
+      else gitDir = known ? resolve(ctx.cwd ?? '/', expandHome(d)) : null
     }
   }
   const sub = words[i]?.value ?? ''
@@ -1958,7 +2333,13 @@ export function gitDecision(words, ctx) {
   if (sub === 'branch' && args.some((a) => /^-[A-Za-z]*[fmMcC]|^--(?:force|move|copy)$/.test(a))
     && args.some((a) => /^(?:origin\/|remotes\/|refs\/remotes\/)/.test(a))) return 'deny'
   if (sub === 'config') {
-    const plain = args.filter((a) => !a.startsWith('-'))
+    // The value of an option in its own word (`-f <file>`, `--type path`) is not the key: skipped, so `git config -f
+    // <file> core.worktree <x>` is read like `--file=<file>` (Geri's #3156 review, F4b; a gap on develop too).
+    const plain = []
+    for (let j = 0; j < args.length; j++) {
+      if (['-f', '--file', '--blob', '--type', '--default', '--comment', '--value'].includes(args[j])) { j++; continue }
+      if (!args[j].startsWith('-')) plain.push(args[j])
+    }
     const verb = ['set', 'unset', 'get', 'list', 'edit', 'rename-section', 'remove-section'].includes(plain[0]) ? plain.shift() : null
     const reading = verb === 'get' || verb === 'list' || args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a))
       || (!verb && plain.length === 1 && !args.some((a) => /^--(?:unset|unset-all|add|replace-all|rename-section|remove-section|edit)$|^-e$/.test(a)))
@@ -1967,6 +2348,7 @@ export function gitDecision(words, ctx) {
   }
   if (sub === 'remote' && ['set-url', 'rename', 'remove', 'rm', 'set-branches', 'set-head'].includes(args[0] ?? '')) return 'deny'
   if (sub === 'remote' && args[0] === 'add' && args.includes('origin')) return 'deny'
+  if (dynGitDeny(sub, args, dir, dirUnknown, workTree, ctx, gitDir)) return 'deny'
   // the main checkout
   const inRoot = pointsIn || dirUnknown || inRootDir(dir)
   if (!inRoot) return null
@@ -2853,7 +3235,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
     const paths = substituteDefiniteCommand(command)
     const file = installFileDeny(paths, opts)
-    if (file === true && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
+    // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
+    if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     if (file) return { deny: true, reason: file === 'git' ? 'git' : 'install-file' }
     // Refs #2974, #2975: the code this command hands to a shell (sh/bash -c, eval, trap, a shell reading a heredoc or a
     // here-string, source) runs as a command of its own, so it is judged as one, with every rule above: the file-level
@@ -3049,6 +3432,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   let payload

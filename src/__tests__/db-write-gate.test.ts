@@ -221,7 +221,9 @@ describe('2. file-level writes of the database', () => {
 
 describe('3. this install\'s gate wiring and autonomy levels', () => {
   const REL = ['.claude/settings.json', '.claude/settings.local.json', 'scripts/hooks/gate.py', 'scripts/hooks/new.py',
-    'scripts/self-pace-gate.mjs', 'store/extra-hooks.json', 'store/autonomy-config.json',
+    // MAINEXTRAHOOKS1123: store/extra-hooks.json left this list: on the sub-agent list always, on the main agent's while
+    // the owner's switch is off (EXTRA_HOOKS_PAIR, db-write-gate-main-extra-hooks.test.ts)
+    'scripts/self-pace-gate.mjs', 'store/autonomy-config.json',
     // GROMZOGATECONF1030 (c), Samu 59516: the sub-agents' sender-role gates, only the dashboard writes them.
     'store/agent-sender-role-gates.json',
     // APPROVALSLACK1030, Samu 66026: NOTIFY_SLACK_TARGET there names where the owner's approval requests go.
@@ -230,6 +232,8 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     'store/.owner-slack-target',
     // NETTARGETENV1104, Dani 68849: the network-target origins recorded at the last boot.
     'store/.net-target-hosts.json',
+    // MAINEXTRAHOOKS1123 (c): the extras' digest last announced to the owner (a pre-written one would hide a change)
+    'store/.extra-hooks-digest.json',
     // GATEFILES1110: the owner-gated agent settings (a provider's baseUrl, the context-guard values)
     'store/custom-providers.json', 'store/context-guard.json',
     // DOCKERHTTPS1119 (Dani 81107 B2): the dashboard login's TOTP secrets and replay state
@@ -243,11 +247,13 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     // PR #2912 review B1 (Dani): the scoped board's confinement, read on each request.
     'store/board-access.json',
     // PR #2929: the colleague logins of the scoped board, the same class as B1.
-    'store/colleague-accounts.json']
+    'store/colleague-accounts.json',
+    // PR #2983 (Dani B2/B4): the outgoing-mail signature (a file under the folder) and the calendar invite allowlist
+    'store/email-signature/signature.html', 'store/calendar-invite-allowlist.json']
   it('the protected list is the decided one', () => {
     expect(PROTECTED_INSTALL_PATHS.map((t: { rel?: string, home?: string }) => t.rel ?? `~/${t.home}`)).toEqual(['.claude/settings.json',
-      '.claude/settings.local.json', 'scripts/hooks', 'scripts/self-pace-gate.mjs', 'store/extra-hooks.json', 'store/autonomy-config.json',
-      'store/agent-sender-role-gates.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.dashboard-node', 'store/.platform', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
+      '.claude/settings.local.json', 'scripts/hooks', 'scripts/self-pace-gate.mjs', 'store/autonomy-config.json',
+      'store/agent-sender-role-gates.json', 'store/config-overrides.json', 'store/.owner-slack-target', 'store/.net-target-hosts.json', 'store/.extra-hooks-digest.json', 'store/custom-providers.json', 'store/context-guard.json', 'store/.dashboard-totp.json', 'store/.inbound-sig-key', 'store/.dashboard-node', 'store/.platform', 'store/bash-sandbox', 'store/code-mode', 'store/board-access.json', 'store/colleague-accounts.json', 'store/email-signature', 'store/calendar-invite-allowlist.json', '.git/config', '.git/packed-refs', '.git/refs/remotes', '.git/hooks', '~/.gitconfig', '~/git/config',
       // ENVRELAXGATE1104 (Samu 67797): every agent's own Claude settings, one-segment patterns
       'agents/*/.claude/settings.json', 'agents/*/.claude/settings.local.json', 'agents/*/.claude-config/settings.json',
       // SUPPORTKULCS1109 D5: the support state of this machine, one folder
@@ -342,6 +348,26 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     // a worktree's own copy is free
     expect(file('Write', join(wt, 'store', '.dashboard-node'), wt)).toEqual(ALLOW)
   })
+  // PR #2983 (Dani B2/B4): the signature bytes are bound into the approval, the invite allowlist decides who an invite
+  // reaches; neither may change from a tool call, the main agent's included. Reading passes.
+  it('the signature folder and the invite allowlist: writes denied, reads pass, a worktree copy is free', () => {
+    mkdirSync(join(root, 'store', 'email-signature'), { recursive: true })
+    const sig = join(root, 'store', 'email-signature', 'signature.html')
+    const list = join(root, 'store', 'calendar-invite-allowlist.json')
+    writeFileSync(sig, '<table></table>')
+    writeFileSync(list, '{"addresses":[]}')
+    for (const tool of ['Write', 'Edit']) {
+      expect(file(tool, sig)).toEqual(DENY_FILE)
+      expect(file(tool, list)).toEqual(DENY_FILE)
+      expect(file(tool, join(root, 'store', 'email-signature', 'logo.png'))).toEqual(DENY_FILE)
+    }
+    expect(bash(`printf x > ${sig}`)).toEqual(DENY_FILE)
+    expect(bash(`cp /tmp/x.png store/email-signature/logo.png`)).toEqual(DENY_FILE)
+    expect(bash(`echo '{"addresses":[{"address":"x@y.hu"}]}' > store/calendar-invite-allowlist.json`)).toEqual(DENY_FILE)
+    expect(bash(`cd store && rm -r email-signature`)).toEqual(DENY_FILE)
+    expect(bash(`cat ${sig} ${list}`)).toEqual(ALLOW)
+    expect(file('Write', join(wt, 'store', 'calendar-invite-allowlist.json'), wt)).toEqual(ALLOW)
+  })
   it('another file of the install is not protected', () => {
     expect(file('Write', join(root, 'scripts', 'other.py'))).toEqual(ALLOW)
     expect(file('Write', join(root, '.claude', 'agents', 'x.md'))).toEqual(ALLOW)
@@ -353,7 +379,7 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     ['cp', `cp /tmp/x .claude/settings.json`],
     ['mv', `mv /tmp/x scripts/hooks/gate.py`],
     ['tee', `echo '{}' | tee store/autonomy-config.json`],
-    ['a redirect', `echo '{}' > store/extra-hooks.json`],
+    ['a redirect', `echo '{}' > store/config-overrides.json`],
     ['an append', `echo x >> scripts/self-pace-gate.mjs`],
     ['sed -i', `sed -i '' 's/a/b/' .claude/settings.local.json`],
     ['python writing it', `python3 -c "open('store/autonomy-config.json','w').write('{}')"`],

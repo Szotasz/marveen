@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 # --- what counts as an email send -------------------------------------------
 # KAPUHATOKOR822 (2026-08-22, NEGY hamis pozitiv egy delutanon, HAROM
@@ -93,6 +94,58 @@ _SENDER_PROG = re.compile(r"^(sendmail|msmtp|swaks)$", re.I)
 _MAIL_PROG = re.compile(r"^(mail|mailx|s-nail)$", re.I)
 _MAIL_SEND_OPT = re.compile(r"^-[A-Za-z]*[sbcrtaAq]")
 _CURL_SMTP = re.compile(r"^(?:smtps?://|--mail-(?:rcpt|from)(?:=|$))", re.I)
+
+
+# KNOWNLIMITS1127 (card 2104b499, Revizor 5865, 5892, 5927): mail clients that passed in plain form. mutt / neomutt with a recipient word or a
+# composing option sends or opens the composer (reading a mailbox, -f, and the info options do not); himalaya with
+# a `send` word (message send, template send); the Google Workspace CLIs gws / gog with a `send` or `+send` word; and
+# osascript whose script text names the Mail application (`application`, `app`, JavaScript `Application(...)`) with
+# `send`, its -e text or, with no -e, the line's text (a heredoc or file script). Twin: muaHeadSends.
+_MUA_PROG = re.compile(r"^(mutt|neomutt)$", re.I)
+# Revizor 5939 P1, 5972 P1 and M-a, Marveen 5934 / 5941 / 5982: no send ONLY for exactly `mutt -f <mailbox>`, the mailbox
+# one literal word (no quote, variable, backtick, brace or glob), and only when the whole command text has no pipe, no
+# `<` of any kind (redirect, here-string, heredoc, process substitution), no xargs / exec / env / command word, no
+# parenthesis and no brace. Every other mutt call is a send: bare `mutt`, -v, -V, -h, -Q, -F, -finbox, -f "$F" too.
+_MUA_INPUT = re.compile(r"""[|<(){}'"`#]|\b(?:xargs|exec|env|command)\b""", re.I)   # a quote too: the words come dequoted; # (Revizor 5994 J2)
+_MUA_PLAIN = re.compile(r"[^\s$`(){}\[\]*?;&|<>\\'\"]+")
+# Marveen 6012 (Revizor 5994 M1, M2): every mutt / neomutt word in a reading must be a whole `mutt -f <mailbox>` command
+# at a command start; see _mua_first_word_ok. Twin: MUA_WORD, MUA_FIRST_TAIL.
+_MUA_WORD = re.compile(r"(?:neo)?mutt", re.I)
+_MUA_FIRST_TAIL = re.compile(r"mutt[ \t]+-f[ \t]+(?!-)[^\s$`(){}\[\]*?;&|<>\\'\"#]+[ \t]*(?:$|;|\n|&&|\|\|)")
+
+
+def _mua_first_word_ok(texts) -> bool:
+    for s in texts:
+        for m in _MUA_WORD.finditer(s):
+            before = s[:m.start()].rstrip(" \t")
+            if not (before == "" or before.endswith((";", "\n", "&&", "||"))):
+                return False
+            if not _MUA_FIRST_TAIL.match(s, m.start()):
+                return False
+    return True
+_OSA_WORDS = re.compile(r"\bMail\b[\s\S]*\bsend\b|\bsend\b[\s\S]*\bMail\b", re.I)
+# the same as a mark on a reading whose quotes may be gone (KNOWNLIMITS1127, F26): osascript ... application Mail ... send
+_OSA_BARE = re.compile(r"\bosascript\b(?=[\s\S]*\bMail\b)(?=[\s\S]*\bsend\b)", re.I)
+
+
+def _mua_head_sends(prog: str, rest) -> bool:
+    p = prog.lower()
+    if _MUA_PROG.match(p):
+        # the words must be exactly `-f <literal mailbox>`; anything else, or a command text that could feed it, is a send
+        if len(rest) != 2 or rest[0] != "-f" or not _MUA_PLAIN.fullmatch(rest[1]) or rest[1].startswith("-"):
+            return True
+        if not _mua_first_word_ok(_LINE_CTX[1]):   # Marveen 6012: mutt must be the command's first word
+            return True
+        return any(_MUA_INPUT.search(s) for s in _LINE_CTX[1])
+    if p == "himalaya":
+        return "send" in rest
+    if p in ("gws", "gog"):
+        return any(w in ("send", "+send") for w in rest)
+    if p == "osascript":
+        # Marveen 5931 / 5934, the audit direction: with any -l language, -e text, stdin or heredoc script, `Mail` and
+        # `send` anywhere in the script text (the line's own text, heredoc bodies included) make it a send
+        return any(_OSA_WORDS.search(s) for s in [" ".join(rest)] + list(_LINE_CTX[1]))
+    return False
 
 
 def _mail_prog_sends(rest) -> bool:
@@ -615,7 +668,7 @@ _WRAPPERS = {
     "nice": ("n", ("adjustment",), 0),
     "exec": ("a", (), 0),
     "command": ("", (), 0),
-    "xargs": ("ILnPsdEa", ("arg-file", "delimiter", "eof", "replace", "max-lines", "max-args",
+    "xargs": ("ILJnPsdEa", ("arg-file", "delimiter", "eof", "max-lines", "max-args",
                            "max-procs", "max-chars", "process-slot-var"), 0),
     "timeout": ("sk", ("signal", "kill-after"), 1),
     # setsid: for future use and symmetry. NOT measured local traffic: the hits the
@@ -786,7 +839,94 @@ def _command_heads(toks, _d: int = 0):
     heads = []
     for s in starts:
         heads += _command_heads(toks[s + positionals:], _d + 1)
-    return heads
+    return _xargs_heads(toks, heads) if w == "xargs" else heads   # EVALXARGSMAIL1126
+
+
+# EVALXARGSMAIL1126: xargs appends the words it reads to its command template (or puts them where the -I / -J / -i /
+# --replace string stands). The template is judged as written (as on develop), and in addition: an HTTP client
+# template with one undecidable word ($XARGS_ARG) appended, which the inline mail API rule decides like any variable
+# URL (a mail-only API host elsewhere on the line, or a provider send path, makes it a send); and any template with the
+# replace string replaced by that word (an inner `sh -c '... {}'` string too). These only ADD heads: a replace string
+# that is a piece of the template (-I -d) cannot hide the template's own send.
+_XARGS_ARG = "$XARGS_ARG"
+
+
+# EVALXARGSMAIL1126: past the depth bound of 3 an eval line or a shell -c program is out of sight. It counts as a send
+# when its text carries a send marker: a mail-only API host, a Microsoft Graph host, or a sender literal. The same
+# pattern in both twins (DEPTH_SEND_MARK).
+_DEPTH_SEND_MARK = []   # compiled on first use: _MAIL_MARKER is defined further down
+
+
+def _depth_send_mark():
+    if not _DEPTH_SEND_MARK:
+        _DEPTH_SEND_MARK.append(re.compile(
+            _MAIL_MARKER.pattern + r"|\bsend\.py\b|\bsendmail\b|\bmsmtp\b|\bswaks\b|\bsmtplib\b|\bsmtps?://", re.I))
+    return _DEPTH_SEND_MARK[0]
+
+
+def _deeper_sends(text: str, depth: int) -> bool:
+    if depth >= 3:
+        return bool(_depth_send_mark().search(text))
+    # ANSICQUOTE1127: shlex keeps the backslash of \$ and \` inside double quotes, bash and the JS tokenizer drop it, so
+    # in `bash -c "echo \$'a\\'b'<newline>P"` this twin read the program as `echo \$'a\'b'...` (a plain quote that swallows
+    # the newline). The program is judged as given and with those two escapes undone; a send when either reading sends.
+    return _program_sends(text, depth + 1)
+
+
+_DQ_KEPT_ESCAPE = re.compile(r"\\([$`])")
+
+
+def _program_sends(text: str, depth: int = 0) -> bool:
+    """ANSICQUOTE1127: is_send_invocation on a program text taken from a shell word (a -c or eval program, a printed or
+    here-string program for a shell), judged as given and with the \\$ and \\` escapes shlex keeps in double quotes undone."""
+    return any(is_send_invocation(t, _depth=depth) for t in dict.fromkeys((text, _DQ_KEPT_ESCAPE.sub(r"\1", text))))
+
+
+def _xargs_replace_string(toks):
+    """the replace string of an xargs call (-I X, -IX, -J X, -i[X], --replace[=X]), or None. The value of another
+    value-taking option (-n 1, -d '\\n', --max-args 1) is stepped over."""
+    skip = False
+    for i, t in enumerate(toks[1:], 1):
+        if skip:
+            skip = False
+            continue
+        if t == "--":
+            break
+        if t in ("-I", "-J") and i + 1 < len(toks):
+            return toks[i + 1]
+        if t.startswith(("-I", "-J")) and len(t) > 2:
+            return t[2:]
+        if t == "-i" or t == "--replace":
+            return "{}"
+        if t.startswith("-i") and len(t) > 2:
+            return t[2:]
+        if t.startswith("--replace="):
+            return t[len("--replace="):] or "{}"
+        if not t.startswith("-"):
+            break
+        if (len(t) == 2 and t[1] in _XARGS_VALUE_SHORT) or t[2:] in _XARGS_VALUE_LONG:
+            skip = True
+    return None
+
+
+_XARGS_VALUE_SHORT = "adELnPsRS"   # GNU and BSD xargs short options that take a separate value (I / J handled above)
+_XARGS_VALUE_LONG = ("arg-file", "delimiter", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var")
+
+
+def _xargs_heads(toks, heads):
+    repl = _xargs_replace_string(toks)
+    out = []
+    for h in heads:
+        out.append(h)
+        if not h:
+            continue
+        if _HTTP_CLIENT.match(_basename(h[0])):
+            out.append(h + [_XARGS_ARG])
+        if repl:
+            hr = [h[0]] + [w.replace(repl, _XARGS_ARG) for w in h[1:]]
+            if hr != h:
+                out.append(hr)
+    return out
 
 
 # Bence 69517: GNU env reads a long option by any unique prefix (getopt_long): `--c=DIR` is --chdir, `--spl=` is
@@ -1184,25 +1324,66 @@ def _python_head_sends(rest) -> bool:
     return False
 
 
+# Revizor 5972 I07: a redirection word before the program; an operator alone takes the next word as its target
+_LEAD_REDIR_OP = re.compile(r"^\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])$")
+_LEAD_REDIR_ATTACHED = re.compile(r"^\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])\S")
+
+
+def _strip_lead_redirects(toks):
+    i = 0
+    while i < len(toks):
+        if _LEAD_REDIR_OP.match(toks[i]):
+            i += 2
+        elif _LEAD_REDIR_ATTACHED.match(toks[i]):
+            i += 1
+        else:
+            break
+    return toks[i:]
+
+
 def _head_is_send(toks, depth: int) -> bool:
     if toks is None:  # the depth bound was hit on a wrapper: audit it
         return True
     if not toks:
         return False
+    lead = _strip_lead_redirects(toks)   # Revizor 5972 I07: an added reading, the original one below still decides too
+    if len(lead) < len(toks) and _head_is_send(lead, depth):
+        return True
     prog = _basename(toks[0])
     rest = toks[1:]
     if _SENDER_PROG.match(prog):
         return True
     if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
         return True
+    if _mua_head_sends(prog, rest):   # KNOWNLIMITS1127
+        return True
     # MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
     if _CURLISH.match(prog) and any(_CURL_SMTP.match(t) for t in rest):
         return True
+    # EVALXARGSMAIL1126: eval runs its words, joined with blanks, as a command line (`builtin eval` too). Past the
+    # depth bound the command is out of sight, so it counts as a send, as a wrapper at the bound does.
+    p, r = prog, rest
+    while p in ("builtin", "command") and r:
+        while r and r[0] in ("--", "-p"):
+            r = r[1:]
+        if not r:
+            break
+        p, r = _basename(r[0]), r[1:]
+    if p != prog and (_mua_head_sends(p, r) or (_MAIL_PROG.match(p) and _mail_prog_sends(r))):   # Revizor 5994 M2
+        return True
+    if p == "eval":
+        prog, rest = "eval", r
+    if prog == "eval":
+        words = rest[1:] if rest[:1] == ["--"] else rest
+        if words and _deeper_sends(" ".join(words), depth):
+            return True
     # burkolo hejj: a -c string-argumentum maga is parancs -- rekurzio
-    if _WRAPPER_SHELL.match(prog) and depth < 3:
+    if _WRAPPER_SHELL.match(prog):
         for i, t in enumerate(rest):
-            if t == "-c" and i + 1 < len(rest):
-                if is_send_invocation(rest[i + 1], _depth=depth + 1):
+            # EVALXARGSMAIL1126: -c in a cluster (bash -lc, sh -ec) takes the program as well
+            if (t == "-c" or _SHELL_C_FLAG.match(t)) and i + 1 < len(rest):
+                # past the bound the marker reads every word of the shell call, its arguments too
+                if _deeper_sends(" ".join(rest) if depth >= 3 else rest[i + 1], depth):
                     return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
@@ -1267,6 +1448,12 @@ def _head_is_send(toks, depth: int) -> bool:
 # The Resend rule above keeps its own method verdict on its host for curl, wget and http. A URL the line only names in
 # a file (curl -K, wget -i) is read in by _url_file_words (MAILURLFILE1118). Mirrored in email-send-gate.mjs
 # (inlineMailApiSends); the `inline` cases of mail-api-send-cases.json bind the two twins.
+# CURLMAILAPI1118: the URL is read the way the client sends it. The host: %-escapes decoded (a %2E dot, a %3A443 port),
+# the IDN dot forms and a soft hyphen, NFKC (a circled or full-width letter); a regional SendGrid host is SendGrid; a
+# scheme followed by one, three or backslash separators. Graph's namespaced action (microsoft.graph.sendMail) is its
+# short name. Option values are per client (wget -H, httpie --json take none). A curl glob in the scheme, host or path that
+# expands onto a mail-only API host (or a Graph send path) is a send; an invalid glob or one past 64 URLs is judged as
+# written (stated limit). The `CURLMAILAPI1118` cases of send-invocation-cases.json bind the two twins.
 _HTTP_CLIENT = re.compile(r"^(?:curl|wget|https?|xhs?)$", re.I)
 # (provider, host pattern on the normalised host, path prefix a shared host needs, read pattern, send pattern)
 _SEG = r"(?:/[^/]+)"
@@ -1278,7 +1465,7 @@ _MAIL_API_HOSTS = (
      re.compile(r"^/gmail/v1/users/[^/]+" + _SEG + r"*$"),
      re.compile(r"/users/[^/]+/(?:messages|drafts)/send$|/batch/gmail(?:/v1)?$")),
     ("resend", re.compile(r"api\.resend\.com"), None, re.compile(r"^" + _SEG + r"+$"), re.compile(r"/emails(?:/batch)?$")),
-    ("sendgrid", re.compile(r"api\.sendgrid\.com"), None, re.compile(r"^/v3" + _SEG + r"*$"), re.compile(r"/v3/mail/send$")),
+    ("sendgrid", re.compile(r"api(?:\.[a-z0-9-]+)?\.sendgrid\.com"), None, re.compile(r"^/v3" + _SEG + r"*$"), re.compile(r"/v3/mail/send$")),
     ("mailgun", re.compile(r"(?:[a-z0-9-]+\.)*mailgun\.net"), None, re.compile(r"^/v[345]" + _SEG + r"*$"),
      re.compile(r"/v3/[^/]+/messages(?:\.mime)?$")),
     ("postmark", re.compile(r"api\.postmarkapp\.com"), None, re.compile(r"^" + _SEG + r"+$"),
@@ -1291,15 +1478,17 @@ _MAIL_API_HOSTS = (
      re.compile(r"/v3/smtp/email$")),
 )
 _GRAPH_HOST = re.compile(_GRAPH_HOSTS)
-_GRAPH_SEND_PATH = re.compile(r"/(?:me|users/[^/]+)/(?:sendMail|messages/[^/]+/(?:send|reply|replyAll|forward))$", re.I)
+_GRAPH_SEND_PATH = re.compile(r"/(?:me|users/[^/]+)/(?:microsoft\.graph\.)?(?:sendMail|messages/[^/]+/(?:microsoft\.graph\.)?"
+                              r"(?:send|reply|replyAll|forward))$", re.I)
 # the line carries a mail-only API host (Graph is not one)
 _MAIL_API_HOST = re.compile(r"gmail\.googleapis\.com|googleapis\.com(?::[0-9]+)?/(?:upload/|batch/)?gmail(?:/|\b)|api\.resend\.com"
-                            r"|api\.sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com"
+                            r"|api\.(?:[a-z0-9-]+\.)?sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com"
                             r"|api\.mailjet\.com|api\.(?:brevo|sendinblue)\.com", re.I)
-_URL_WORD = re.compile(r"^(?:([A-Za-z][A-Za-z0-9+.-]*)://)?([^/?#]*)([^?#]*)(.*)$", re.S)
-_URL_START = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[$`]")
+_URL_WORD = re.compile(r"^(?:((?:[Hh][Tt][Tt][Pp][Ss]?(?=:[/\\]))|(?:[A-Za-z][A-Za-z0-9+.-]*(?=://))):[/\\]+)?"
+                       r"([^/?#]*)([^?#]*)(.*)$", re.S)
+_URL_START = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?:[/\\]|[A-Za-z][A-Za-z0-9+.-]*://|[$`]")
 _HOST_HEADER = re.compile(r"^\s*host\s*:\s*(\S+)", re.I)
-_URL_VALUE_SHORT = frozenset("AbcCdDeEFHKmoOQrTuUwxXYyza")
+_URL_VALUE_SHORT = frozenset("AbcCdDeEFHKmoQrTuUwxXYyz")   # CURLMAILAPI1118: -O and -a take no value (man curl)
 _URL_VALUE_LONG = frozenset((
     "--header", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--form",
     "--form-string", "--upload-file", "--user", "--output", "--output-document", "--user-agent", "--referer",
@@ -1307,25 +1496,128 @@ _URL_VALUE_LONG = frozenset((
     "--method", "--oauth2-bearer", "--proxy", "--cacert", "--cert", "--key", "--post-data", "--post-file",
     "--body-data", "--body-file", "--auth", "--password", "--http-user", "--http-password"))
 _LINE_MAIL_HOST = [False]   # set per top-level is_send_invocation call from the WHOLE command line
+# CURLMAILAPI1118: options that take a value differ per client. wget -H (span hosts) and --proxy take none, httpie and xh
+# --json / --form take none: the shared curl list skipped the URL after them. An unknown flag takes no value here, so
+# the word after it stays a URL candidate (the fail-closed direction).
+_WGET_VALUE_SHORT = frozenset("oaeiBtOTwQPUlARDIXn")
+_WGET_VALUE_LONG = frozenset((
+    "--output-document", "--output-file", "--append-output", "--post-data", "--post-file", "--body-data", "--body-file",
+    "--input-file", "--directory-prefix", "--tries", "--timeout", "--wait", "--execute", "--base", "--header",
+    "--user-agent", "--method", "--referer", "--user", "--password", "--http-user", "--http-password", "--load-cookies",
+    "--save-cookies", "--ca-certificate", "--certificate", "--private-key"))
+_HTTPIE_VALUE_SHORT = frozenset("aAops")
+_HTTPIE_VALUE_LONG = frozenset((
+    "--auth", "--auth-type", "--output", "--print", "--pretty", "--style", "--session", "--session-read-only",
+    "--timeout", "--max-redirects", "--cert", "--cert-key", "--verify", "--proxy", "--format-options",
+    "--response-charset", "--response-mime", "--boundary", "--ssl", "--ciphers", "--default-scheme"))
 # MAILURLFILE1118: a mail marker for a URL file that cannot be read and for an unparseable command: a mail-only API host
 # or a Microsoft Graph host (of any cloud) anywhere in the text
 _MAIL_MARKER = re.compile(_MAIL_API_HOST.pattern + "|" + _GRAPH_HOSTS, re.I)
 _LINE_CTX = [None, []]   # MAILURLFILE1118: the cwd of the top-level is_send_invocation call and every text it judged
 
 
-def _option_value_word(prev: str) -> bool:
-    """the word after `prev` is that option's value (a header, a body, a user, an output file), not a URL"""
+def _option_value_word(prev: str, prog: str = "curl") -> bool:
+    """the word after `prev` is that option's value (a header, a body, a user, an output file), not a URL.
+    CURLMAILAPI1118: for wget, httpie and xh a word is a value only when BOTH the shared (curl) list and the client's own
+    list say so: the client's list only takes words back from the value side (wget -H, httpie --json), it never skips a
+    word the shared list reads as a URL candidate."""
+    p = (prog or "curl").lower()
+    shared = _value_word_in(prev, _URL_VALUE_LONG, _URL_VALUE_SHORT)
+    if p == "wget":
+        return shared and _value_word_in(prev, _WGET_VALUE_LONG, _WGET_VALUE_SHORT)
+    if _HTTPIE.match(p):
+        return shared and _value_word_in(prev, _HTTPIE_VALUE_LONG, _HTTPIE_VALUE_SHORT)
+    return shared
+
+
+def _value_word_in(prev: str, longs, shorts) -> bool:
     if prev.startswith("--"):
-        return prev in _URL_VALUE_LONG
+        return prev in longs
     if len(prev) < 2 or not prev.startswith("-"):
         return False
     # a short cluster: the first letter that takes a value takes the rest of the word (-XPOST) or, last, the next word
-    k = next((j for j, ch in enumerate(prev[1:], 1) if ch in _URL_VALUE_SHORT), None)
+    k = next((j for j, ch in enumerate(prev[1:], 1) if ch in shorts), None)
     return k == len(prev) - 1
 
 
 def _norm_host(auth: str) -> str:
-    return re.sub(r":[0-9]*$", "", auth.rsplit("@", 1)[-1]).lower().rstrip(".")
+    """CURLMAILAPI1118: the host as the client resolves it: %-escapes decoded (a %2E dot, a %3A443 port), userinfo and
+    port cut, the IDN dot forms (U+3002, U+FF0E, U+FF61) a dot, a soft hyphen dropped, NFKC (a circled or full-width
+    letter), lower case, trailing dots cut; blanks around the host trimmed (EVALXARGSMAIL1126, Revizor M3)"""
+    host = re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), auth)
+    host = re.sub("[\u3002\uff0e\uff61]", ".", host).replace("\u00ad", "")
+    host = unicodedata.normalize("NFKC", host)
+    return re.sub(r":[0-9]*$", "", host.rsplit("@", 1)[-1].strip()).lower().rstrip(".")
+
+
+_GLOB_LIMIT = 64
+
+
+def _curl_glob_expand(t: str):
+    """CURLMAILAPI1118: ("ok", urls) with the URLs a curl glob ({a,b}, [a-c], [1-3], [1-9:2]) stands for; ("bad", None)
+    when it is no valid curl glob (curl refuses the URL, or sends it literally with -g); ("big", None) past the limit.
+    An IPv6-shaped bracket ([::1]) is kept as it stands."""
+    parts, i, n = [[""]], 0, len(t)
+    while i < n:
+        ch = t[i]
+        if ch == "{":
+            j = t.find("}", i)
+            if j < 0:
+                return "bad", None
+            parts.append(t[i + 1:j].split(","))
+            i = j + 1
+            continue
+        if ch == "[":
+            j = t.find("]", i)
+            if j < 0:
+                return "bad", None
+            inner = t[i + 1:j]
+            if ":" in inner and re.fullmatch(r"[0-9A-Fa-f:.]*", inner):
+                parts.append([t[i:j + 1]])
+                i = j + 1
+                continue
+            m = re.fullmatch(r"([0-9]+)-([0-9]+)|([A-Za-z])-([A-Za-z])", inner.split(":", 1)[0])
+            if not m:
+                return "bad", None
+            lo, hi = (int(m.group(1)), int(m.group(2))) if m.group(1) is not None else (ord(m.group(3)), ord(m.group(4)))
+            if hi < lo:
+                return "bad", None
+            if hi - lo >= _GLOB_LIMIT:
+                return "big", None
+            parts.append([str(x) for x in range(lo, hi + 1)] if m.group(1) is not None else [chr(x) for x in range(lo, hi + 1)])
+            i = j + 1
+            continue
+        parts.append([ch])
+        i += 1
+    urls = [""]
+    for alts in parts:
+        urls = [u + a for u in urls for a in alts]
+        if len(urls) > _GLOB_LIMIT:
+            return "big", None
+    return "ok", urls
+
+
+def _glob_mail_host(u: str) -> bool:
+    """CURLMAILAPI1118: a curl glob in the scheme, host or path of URL word `u` (the query cannot change where it goes)
+    whose expansion reaches a mail-only API host, or a Graph host on a send path. A glob that reaches one is a send
+    there, as a glob on a literal mail API host always was. A glob that is no valid curl glob, or one past the limit,
+    is judged as the literal text (stated limit)."""
+    head = re.split(r"[?#]", u, maxsplit=1)[0]
+    if not re.search(r"[{\[]", re.sub(r"\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\]", "", head)):
+        return False
+    status, alts = _curl_glob_expand(head)
+    if status != "ok":
+        return False
+    for a in alts:
+        scheme, auth, path, _query = _URL_WORD.match(a).groups()
+        if _nonliteral_value(auth):
+            continue
+        host, npath = _norm_host(auth), _norm_path(path)
+        if _mail_api_provider(host, npath) is not None:
+            return True
+        if _GRAPH_HOST.fullmatch(host) and _GRAPH_SEND_PATH.search(npath):
+            return True
+    return False
 
 
 def _norm_path(path: str) -> str:
@@ -1370,11 +1662,13 @@ def _inline_mail_api_sends(prog, rest) -> bool:
     host_header = _host_header(rest)
     cannot_tell = False
     for i, t in enumerate(rest):
-        if i and _option_value_word(rest[i - 1]):
+        if i and _option_value_word(rest[i - 1], prog):
             continue
         u = t[len("--url="):] if t.startswith("--url=") else t
         if re.search(r"\s", u) and not _URL_START.match(u):
             continue   # a header or a sentence; a URL or a variable word may hold a substitution with a space
+        if _glob_mail_host(u):
+            return True
         scheme, auth, path, query = _URL_WORD.match(u).groups()
         npath = _norm_path(path)
         if _nonliteral_value(auth):
@@ -1692,15 +1986,465 @@ def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
     return _written_then_run(cmd, written, depth)
 
 
+def _words_mail_host(cmd: str) -> bool:
+    """EVALXARGSMAIL1126: a mail-only API host in a shell word of the line once quotes are resolved
+    (X=https://api.re''send.com/emails), which the raw text does not show"""
+    try:
+        return any(_MAIL_API_HOST.search(w) for seg in _segments_tokens(cmd) for w in seg)
+    except ValueError:
+        return False
+
+
 def is_send_invocation(cmd: str, _depth: int = 0, cwd=None) -> bool:
+    # ANSICQUOTE1127 (card 41df3b8a, Revizor 5788 M1): the tokenizers read a bash $'...' string as a plain '...' one, so a
+    # backslash-escaped quote inside it (`$'a\'b'`) ended the quote early (the rest of the line became quoted and a
+    # newline, `;` or `&&` before a send was swallowed), and in `echo $'a\' # ' ; P` the quote ended before a `#` that
+    # bash reads inside the string, so the send after it became a comment. The command is judged in three readings: as
+    # written (the reading so far: dash and a quoted heredoc body read $' as a plain quote) and with every unquoted
+    # $'...' as the single-quoted text bash makes of it (_decode_ansi_c, and _decode_ansi_c_sh, which skips comments and
+    # heredoc bodies as bash does). It is a send when ANY reading sends, and the line state below is the strictest of
+    # them, so no command judged a send before passes now. A command with a $' and a send mark is a send outright
+    # (_ansi_c_send_mark, round 4). Twin: isSendInvocation.
+    # Revizor 5852 J2: the plain decoding stays a reading of its own next to the shell-scanning one, so a form the
+    # scanner reads unlike bash is still judged as the first round judged it
+    plain = tuple(dict.fromkeys((cmd, _decode_ansi_c(cmd), _decode_ansi_c_sh(cmd))))
+    extras = tuple(dict.fromkeys(x for p in plain for x in _extra_readings(p)))
+    texts = tuple(dict.fromkeys(plain + extras))
     # MAILURLFILE1118: cwd is where a relative URL file of an HTTP client is looked up (default: this process's)
     if _depth == 0:
         _LINE_CTX[:] = [cwd, []]
-    _LINE_CTX[1].append(cmd)
+    _LINE_CTX[1].extend(texts)
     # FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
     # A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
-    _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and _line_clean(cmd)
-    _LINE_MAIL_HOST[0] = (_depth > 0 and _LINE_MAIL_HOST[0]) or bool(_MAIL_API_HOST.search(cmd))   # MAILCURLSEND1118
+    _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and all(_line_clean(t) for t in texts)
+    _LINE_MAIL_HOST[0] = (_depth > 0 and _LINE_MAIL_HOST[0]) or any(
+        bool(_MAIL_API_HOST.search(t)) or _words_mail_host(t) for t in texts)   # MAILCURLSEND1118
+    if _ansi_c_send_mark(cmd):
+        return True
+    for bare in _ansi_c_bares(cmd):
+        if bare not in texts:
+            _LINE_CTX[1].append(bare)
+            _LINE_EXEMPT_OK[0] = _LINE_EXEMPT_OK[0] and _line_clean(bare)
+            texts = texts + (bare,)
+    if any(_reading_sends(t, _depth, fallback=t in plain or t not in extras) for t in texts):
+        return True
+    # KNOWNLIMITS1127 (M1): a $( ) or `...` inside double quotes runs too; its body is judged like a -c program
+    if _depth < _SHELL_C_DEPTH and any(_program_sends(x, _depth + 1) for b in _subst_bodies(plain)
+                                       for x in dict.fromkeys((b, _undo_dquote_escapes(b)))):
+        return True
+    return _dynamic_head_mark(texts)
+
+
+# ANSICQUOTE1127 round 4 (Revizor 5858 J3 and its structural note, Marveen 5862): three review rounds showed that a
+# reading of where a $'...' string ends can be wrong in more than one way at once (a quote in a comment or heredoc
+# body, an arithmetic `<<`, a `(` inside ${...}), and then every reading misses the send. So a command with a $' in
+# it is a send, whatever the readings say, when it also carries a send mark anywhere in its text: a mail host or
+# sender literal (_depth_send_mark, the pattern both twins already use past the depth bound), an address flag
+# (--to / --cc / --bcc or an argparse prefix of one) or an e-mail address, the last two looked for with the quote and
+# backslash characters taken out (`--t''o` is --to). This only ever adds sends. Twin: ansiCSendMark.
+_ANSI_C_ADDRESS_FLAG = re.compile(r"--(?:to?|cc?|b(?:cc?)?)(?![\w-])", re.A)
+_ANSI_C_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.A)
+
+
+def _ansi_c_bare(cmd: str):
+    """ANSICQUOTE1127 round 5 (Revizor 5865 J4, Marveen 5870): None when the command has no bash $'...' string, even
+    once its backslash-newlines are removed as bash removes them (J4 c: `$\\<newline>'...`). Otherwise the text the
+    rule looks at: the backslash-newlines removed, every $'...' decoded by the plain ANSI-C rules with no quote reading
+    at all (J4 a: `$'--t\\x6f'` is --to), and every quote, backslash and `#` character taken out, so no quote or
+    comment reading can hide a word. Twin: ansiCBare."""
+    flat = cmd.replace("\\\n", "")
+    if "$'" not in flat:
+        return None
+    out = []
+    i, n = 0, len(flat)
+    while i < n:
+        if flat.startswith("$'", i):
+            j = i + 2
+            while j < n and flat[j] != "'":
+                j += 2 if flat[j] == "\\" else 1
+            out.append(_ansi_c_body(flat[i + 2:min(j, n)]))
+            i = j + 1
+            continue
+        out.append(flat[i]); i += 1
+    return re.sub(r"[\"'\\#]", "", "".join(out))
+
+
+def _ansi_c_bares(cmd: str) -> tuple:
+    """ANSICQUOTE1127 round 5, review (Revizor 5892 J5): the decoder of _ansi_c_bare also opens a "string" at a `$'`
+    bash reads as plain text (`"$'"`), and then a backslash-written mark (`--\\to`, `api.\\resend.com`) decodes into a
+    tab or a carriage return. So the rule looks at two bare texts: the decoded one, and the same text NOT decoded (the
+    backslash-newlines and the quote, backslash and `#` characters taken out). Empty when the command has no $'.
+    Twin: ansiCBares."""
+    decoded = _ansi_c_bare(cmd)
+    if decoded is None:
+        return ()
+    plain = re.sub(r"[\"'\\#]", "", cmd.replace("\\\n", ""))
+    return tuple(dict.fromkeys((decoded, plain)))
+
+
+def _ansi_c_each(cmd: str) -> str:
+    """ANSICQUOTE1127, Revizor 5907 J6: a `$'` bash reads as plain text (`"$'"`, a comment, a heredoc line) shifts the
+    pairing of _ansi_c_bare by one, and the real $'...' word after it stays encoded. Here every $' is decoded on its
+    own, up to its own closing quote, whatever came before it; the bodies joined, quote, backslash and `#` characters
+    taken out. Only the mark search reads it (_ansi_c_send_mark). Twin: ansiCEach."""
+    flat = cmd.replace("\\\n", "")
+    each = []
+    i = flat.find("$'")
+    while i >= 0:
+        j = i + 2
+        while j < len(flat) and flat[j] != "'":
+            j += 2 if flat[j] == "\\" else 1
+        each.append(_ansi_c_body(flat[i + 2:min(j, len(flat))]))
+        i = flat.find("$'", i + 2)
+    return re.sub(r"[\"'\\#]", "", " ".join(each))
+
+
+def _ansi_c_inplace(cmd: str) -> tuple:
+    """KNOWNLIMITS1127 (Revizor 5919 M1, L04 / L05): the text with the $'...' words decoded IN PLACE, the pairing
+    restarted at each $' occurrence (so a plain-text `$'` before it cannot shift it), the quote, backslash and `#`
+    characters taken out: `s$'\\x65ndmail'` and `$'s\\x65nd'$'m\\x61il'` read `sendmail`. Only the mark search reads
+    it. Twin: ansiCInplace."""
+    flat = cmd.replace("\\\n", "")
+    starts = [m.start() for m in re.finditer(r"\$'", flat)][:128]
+    out = []
+    n = len(flat)
+    for k in starts:
+        res, i = [flat[:k]], k
+        while i < n:
+            if flat.startswith("$'", i):
+                j = i + 2
+                while j < n and flat[j] != "'":
+                    j += 2 if flat[j] == "\\" else 1
+                res.append(_ansi_c_body(flat[i + 2:min(j, n)]))
+                i = j + 1
+                continue
+            res.append(flat[i])
+            i += 1
+        out.append(re.sub(r"[\"'\\#]", "", "".join(res)))
+    return tuple(out)
+
+
+def _ansi_c_send_mark(cmd: str) -> bool:
+    bares = _ansi_c_bares(cmd)
+    if not bares:
+        return False
+    bares = bares + (_ansi_c_each(cmd),) + _ansi_c_inplace(cmd)
+    # the union (Marveen 5902): the raw text and the raw text without quote and backslash characters (the round-4
+    # input, c4871c2c), the text after the backslash-newlines are removed, and the bare texts
+    looked = tuple(dict.fromkeys((cmd, re.sub(r"[\"'\\]", "", cmd), cmd.replace("\\\n", "")) + bares))
+    return any(_depth_send_mark().search(s) for s in looked) or any(
+        _ANSI_C_ADDRESS_FLAG.search(s) or _ANSI_C_EMAIL.search(s) or _OSA_BARE.search(s) for s in looked)
+
+
+# KNOWNLIMITS1127 (card 2104b499): more readings of the same command, each only ADDED to the others (a send when any
+# reading sends): the backslash-newlines removed (K04, a mark split by continuations), simple brace words expanded
+# (K03, `--t{o,}`), the comments dropped by the develop rule (M2: the JS tokenizer knows no comment) and a `#` inside
+# ${...} written escaped (M4: `${x:- # y}` is no comment, the python mask read one). Twin: extraReadings.
+_BRACE_WORD = re.compile(r"([^\s'\"{}]*)\{([^\s'\"{}]*(?:,[^\s'\"{}]*)+)\}([^\s'\"]*)")
+
+
+def _brace_expand(cmd: str) -> str:
+    out = cmd
+    for _ in range(4):
+        new = _BRACE_WORD.sub(lambda m: " ".join(m.group(1) + a + m.group(3) for a in m.group(2).split(",")), out)
+        if new == out:
+            break
+        out = new
+    return out
+
+
+def _remove_continuations(cmd: str) -> str:
+    """a backslash-newline removed as bash removes it: outside quotes and inside double quotes, not inside single
+    quotes (LINECONT1126 S29 / S51). Twin: removeContinuations."""
+    out, q, i, n = [], None, 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if q == "'":
+            if ch == "'":
+                q = None
+            out.append(ch); i += 1; continue
+        if ch == "\\" and i + 1 < n:
+            if cmd[i + 1] == "\n":
+                i += 2; continue
+            out.append(cmd[i:i + 2]); i += 2; continue
+        if ch == '"':
+            q = None if q == '"' else '"'
+        elif ch == "'" and q is None:
+            q = "'"
+        out.append(ch); i += 1
+    return "".join(out)
+
+
+def _escape_neutral(cmd: str) -> str:
+    """every backslash pair outside quotes written as `__`: to bash an escaped character there never opens a quote,
+    splits a word or starts a comment, and neither does `__`, so the quote and word structure stays as bash sees it while
+    the develop comment rule can no longer start a comment after an escaped blank or `;`. Inside double quotes the pair
+    stays (it is program text, e.g. a python -c string). Twin: escapeNeutral."""
+    out, q, i, n = [], None, 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if q == "'":
+            if ch == "'":
+                q = None
+            out.append(ch); i += 1; continue
+        if ch == "\\" and i + 1 < n:
+            out.append("__" if q is None else cmd[i:i + 2]); i += 2; continue
+        if ch == '"':
+            q = None if q == '"' else '"'
+        elif ch == "'" and q is None:
+            q = "'"
+        out.append(ch); i += 1
+    return "".join(out)
+
+
+def _strip_comments_bash(cmd: str, drop: bool = True) -> str:
+    """bash's own comment rule (not develop's): a `#` starts a comment only at a word start, after an unescaped blank,
+    newline, `;`, `&`, `|` or `(`, or after a `)` that closes a plain subshell (not $( ), <( ), >( ), =( )), and never
+    inside ${...}. drop=True drops the comments; either way an unquoted `#` that starts none is written `_` (the same
+    literal to bash), so the develop comment rule of the tokenizer cannot start one there. Twin: stripCommentsBash."""
+    out, q, i, n = [], None, 0, len(cmd)
+    parens = []
+    word_start = True
+    while i < n:
+        ch = cmd[i]
+        if q:
+            if ch == "\\" and q == '"' and i + 1 < n:
+                out.append(cmd[i:i + 2]); i += 2; continue
+            if ch == q:
+                q = None
+            out.append(ch); i += 1; continue
+        if ch == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2]); i += 2; word_start = False; continue
+        if ch in "'\"":
+            q = ch; out.append(ch); i += 1; word_start = False; continue
+        top = parens[-1] if parens else None
+        if ch == "#" and word_start and top != "b":
+            j = cmd.find("\n", i)
+            j = n if j < 0 else j
+            if not drop:
+                out.append(cmd[i:j])
+            i = j
+            continue
+        if ch == "#":
+            out.append("_"); i += 1; word_start = False; continue
+        if cmd.startswith("${", i):
+            parens.append("b"); out.append("${"); i += 2; word_start = False; continue
+        if top == "b":
+            if ch == "}":
+                parens.pop()
+            out.append(ch); i += 1; word_start = False; continue
+        if ch == "(":
+            prev = cmd[i - 1] if i else ""
+            parens.append("s" if prev == "$" else "x" if prev and prev in "<>=" else "p")
+            out.append(ch); i += 1; word_start = True; continue
+        if ch == ")":
+            kind = parens.pop() if parens else None
+            out.append(ch); i += 1; word_start = kind == "p"; continue
+        out.append(ch); i += 1
+        word_start = ch in " \t\n;&|"
+    return "".join(out)
+
+
+def _extra_readings(cmd: str) -> tuple:
+    """the backslash-newlines removed, the other escapes outside quotes neutral (_escape_neutral) and every `#` that
+    starts no bash comment written `_` (M4: `${x:- # y}`), then that text as it is, with its simple brace words expanded
+    and with bash's comments dropped; all of it once on the command and once on _bash_pre of it."""
+    out = []
+    for src in dict.fromkeys((cmd, _bash_pre(cmd))):
+        base = _escape_neutral(_remove_continuations(src)) if "\\" in src else src
+        if "#" in base:
+            base = _strip_comments_bash(base, drop=False)
+        out.append(base)
+        if "{" in base and "," in base:
+            out.append(_brace_expand(base))
+        if "#" in base:
+            out.append(_strip_comments_bash(base))
+    for o in [cmd] + out:   # Revizor 5994 J1: the leading redirections dropped at every command start (_LEAD_REDIR_TEXT)
+        if "<" in o or ">" in o:
+            out.append(_LEAD_REDIR_TEXT.sub(lambda m: m.group(1) + m.group(2), o))
+    return tuple(o for o in dict.fromkeys(out) if o != cmd)
+
+
+# Revizor 5994 J1: redirections before the program at a command start (`2>&1 P`, `>| f P`, `<&0 P`, `> f 2>&1 P`); the
+# tokenizer cuts these at their own & or |, so they go before it. Twin: LEAD_REDIR_TEXT.
+_LEAD_REDIR_TEXT = re.compile(r"(^|[;&|\n({])([ \t]*)(?:\d*(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||[<>])[ \t]*(?:\d+|-|[^\s;&|<>(){}]+)?[ \t]*)+", re.M)
+
+
+def _bash_pre(cmd: str) -> str:
+    """Revizor 5927 L1-L3: the command with its heredoc bodies taken out (_HEREDOC, as the tokenizer does) and its
+    comments dropped by bash's rule (_strip_comments_bash), BEFORE any other added scanner runs: an apostrophe in
+    `# it's` or in a heredoc line then cannot open a quote for them. Twin: bashPre."""
+    pre = _HEREDOC_TABS.sub(r"\1", cmd) if "<<" in cmd else cmd
+    return _strip_comments_bash(pre) if "#" in pre else pre
+
+
+# Revizor 5939 P2 b: a `<<-` heredoc ends at its delimiter after leading tabs; taking a body out a line early only adds
+# command text, so the tabs are allowed for `<<` too in this reading
+_HEREDOC_TABS = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?\n\t*\2(?=\s|$)", re.S)
+
+
+def _subst_bodies(plain) -> list:
+    """KNOWNLIMITS1127: the substitution bodies bash runs that the tokenizer keeps as text: inside double quotes (M1),
+    of every plain reading and of its _bash_pre, and inside an unquoted heredoc body (J14)."""
+    out = []
+    for p in plain:
+        for src in dict.fromkeys((p, _bash_pre(p))):
+            out += _dq_subst_bodies(src)
+        out += _heredoc_subst_bodies(p)
+    return list(dict.fromkeys(out))
+
+
+_HEREDOC_QUOTED = re.compile(r"<<-?\s*['\"\\]")
+
+
+def _heredoc_subst_bodies(cmd: str) -> list:
+    """Revizor 5927 M2 (J14): in an UNQUOTED heredoc body bash expands $( ) and `...`, so their bodies run; quotes in
+    the body are plain text there. Twin: heredocSubstBodies."""
+    if "<<" not in cmd:
+        return []
+    out = []
+    for m in _HEREDOC.finditer(cmd):
+        if _HEREDOC_QUOTED.search(m.group(1)):
+            continue
+        body = m.group(0)[len(m.group(1)) + 1:]
+        i, n = 0, len(body)
+        while i < n:
+            if body[i] == "\\":
+                i += 2
+                continue
+            if body.startswith("$(", i):
+                j = _dq_close_paren(body, i + 2)
+                out.append(body[i + 2:j])
+                i = j + 1
+                continue
+            if body[i] == "`":
+                j = i + 1
+                while j < n and body[j] != "`":
+                    j += 2 if body[j] == "\\" else 1
+                out.append(body[i + 1:j])
+                i = j + 1
+                continue
+            i += 1
+    return out
+
+
+def _dq_close_paren(cmd: str, i: int) -> int:
+    depth, q, n = 1, None, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if q:
+            if ch == "\\" and q == '"':
+                i += 2
+                continue
+            if ch == q:
+                q = None
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "'\"":
+            q = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _dq_subst_bodies(cmd: str) -> list:
+    """KNOWNLIMITS1127 (M1): the bodies of the $( ) and `...` substitutions that stand inside double quotes (bash runs
+    them; the tokenizers kept them as quoted text). Twin: dqSubstBodies."""
+    if '"' not in cmd or ("$(" not in cmd and "`" not in cmd):
+        return []
+    out, q, i, n = [], None, 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if q == "'":
+            if ch == "'":
+                q = None
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if q is None:
+            if ch in "'\"":
+                q = ch
+            i += 1
+            continue
+        if ch == '"':
+            q = None
+            i += 1
+            continue
+        if cmd.startswith("$(", i):   # `$((` too: when it is no arithmetic, bash runs it as a substitution
+            j = _dq_close_paren(cmd, i + 2)
+            out.append(cmd[i + 2:j])
+            i = j + 1
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                j += 2 if cmd[j] == "\\" else 1
+            out.append(cmd[i + 1:j])
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def _send_mark_text(s: str) -> bool:
+    return bool(_depth_send_mark().search(s) or _ANSI_C_ADDRESS_FLAG.search(s) or _ANSI_C_EMAIL.search(s)
+                or _OSA_BARE.search(s))
+
+
+# a whole expansion as the command word: $NAME, ${...} with its brace, a $( ) / backtick substitution or the
+# tokenizer's word for one (a fragment such as `${x:-a` that a misread line split off is not one)
+_DYNAMIC_HEAD = re.compile(r"^(?:\$[A-Za-z_][A-Za-z_0-9]*|\$\{[^{}]*\}|\$\(|`|\$__SUBST__)")
+
+
+def _dynamic_head_mark(texts) -> bool:
+    """KNOWNLIMITS1127 (Marveen 5924): text made at run time cannot be read, so a command whose head is eval is a send
+    when any reading also carries a send mark (_send_mark_text, also with the quote and backslash characters taken
+    out), and one whose head is a variable / substitution (`$X`, `${X}`, `$(...)`, a backtick) when any reading
+    carries a mail host or sender literal. Twin: dynamicHeadMark."""
+    # an eval head whose words hold an expansion: any send mark; a variable / substitution head: only a mail host,
+    # because a recipient flag, an address or a send.py word on an undecidable program is FLEETTOFLAG1025's call (a
+    # fleet CLI in a variable with an agent name after --to stays no send)
+    kinds = set()
+    for t in texts:
+        try:
+            segs = _segments_tokens(t)
+        except ValueError:
+            continue
+        for toks in segs:
+            for h in _command_heads(toks):
+                w = list(h or [])
+                while w and w[0] in ("builtin", "command"):
+                    w = w[1:]
+                if w and w[0] == "eval" and any("$" in x or "`" in x for x in w[1:]):
+                    kinds.add("eval")   # a static eval line is judged word by word (EVALXARGSMAIL1126)
+                elif w and _DYNAMIC_HEAD.match(w[0]):
+                    kinds.add("var")
+                elif w and _WRAPPER_SHELL.match(_basename(w[0])) and any(
+                        (x == "-c" or _SHELL_C_FLAG.match(x)) and k + 1 < len(w) and w[k + 1].startswith(("$", "`"))
+                        for k, x in enumerate(w)):
+                    kinds.add("var")   # Revizor 5927 M3 (J41): a shell -c program taken from a variable
+    if not kinds:
+        return False
+    looked = [s for t in texts for s in (t, re.sub(r"[\"'\\]", "", t))]
+    if "eval" in kinds and any(_send_mark_text(s) for s in looked):
+        return True
+    return any(_MAIL_MARKER.search(s) for s in looked)
+
+
+def _reading_sends(cmd: str, _depth: int, fallback: bool = True) -> bool:
+    """is_send_invocation for ONE reading of the command (ANSICQUOTE1127); the line state is set by the caller.
+    KNOWNLIMITS1127: fallback=False for an added bash-faithful reading: when it cannot be split (an unclosed quote,
+    which bash refuses too), it says nothing; the text as written keeps develop's literal fallback."""
     if _heredoc_program_sends(cmd, _depth):
         return True
     try:
@@ -1710,7 +2454,7 @@ def is_send_invocation(cmd: str, _depth: int = 0, cwd=None) -> bool:
         # Konzervativ visszaeses: csak akkor auditalunk, ha eros kuldes-literal
         # all a szovegben -- igy egy fura, de valodi kuldes nem csuszik at
         # neman, a tipikus belso parancsok viszont nem kapnak hamis pozitivot.
-        return bool(_FALLBACK_LITERALS.search(cmd) or _MAIL_MARKER.search(cmd))   # MAILURLFILE1118: a mail host too
+        return fallback and bool(_FALLBACK_LITERALS.search(cmd) or _MAIL_MARKER.search(cmd))   # MAILURLFILE1118: a mail host too
     if any(_segment_is_send(toks, _depth) for toks in segments):
         return True
     # the same command with every substitution as one undecidable word
@@ -1721,7 +2465,7 @@ def is_send_invocation(cmd: str, _depth: int = 0, cwd=None) -> bool:
     try:
         return any(_segment_is_send(toks, _depth) for toks in _segments_tokens(flat))
     except ValueError:
-        return bool(_FALLBACK_LITERALS.search(cmd) or _MAIL_MARKER.search(cmd))
+        return fallback and bool(_FALLBACK_LITERALS.search(cmd) or _MAIL_MARKER.search(cmd))
 
 # MAILGATESCRIPT1027: a mail send done by a SCRIPT FILE. is_send_invocation sees the command text only,
 # so `node send-it.mjs` or `python3 notify.py` ran a mail past the main agent's approval gate. This is the
@@ -2945,7 +3689,7 @@ def _uv_program_text_sends(kind, text, cwd, depth, texts) -> bool:
     if text is None or _UV_WHOLE_EXPANSION.match(text):
         return True   # cannot be told: counts as a send
     if kind in ("sh", "src"):
-        return bool(is_send_invocation(text) or script_run_sends(text, cwd)
+        return bool(_program_sends(text) or script_run_sends(text, cwd)
                     or (depth < _SHELL_C_DEPTH and _uv_sends(text, cwd, depth + 1, texts)))
     return _heredoc_body_sends(text, kind)
 
@@ -3170,7 +3914,7 @@ def _uv_xargs_sends(words, cwd, texts, parallel=False) -> bool:
             if repl:
                 text = text.replace(repl, _UV_PROBE_ADDR)
             text = _UV_POSITIONAL.sub(_UV_PROBE_ADDR, text)
-            if is_send_invocation(text) or script_run_sends(text, cwd):
+            if _program_sends(text) or script_run_sends(text, cwd):
                 return True
     return False
 
@@ -3754,6 +4498,10 @@ def _outside_bodies(cmd: str, lo: int, hi: int) -> str:
 def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
     if read_script is None:
         read_script = _read_script_head
+    # ANSICQUOTE1127 round 5 (J4 b): a script run behind a $'...' form is also judged on the bare text (_ansi_c_bare)
+    for bare in _ansi_c_bares(cmd):
+        if bare != cmd and script_run_sends(bare, cwd, read_script, depth, _cd_words):
+            return True
     cmd = _decode_ansi_c(cmd)   # Revizor 4123 L1, L3: `$'--to'`, `bash -c $'...'` read as the shell reads them
     cmd = _bind_literal_vars(cmd)
     written = _written_scripts(cmd, cwd)
@@ -3854,6 +4602,116 @@ def _decode_ansi_c(cmd: str) -> str:
         if ch in "'\"":
             q = ch
         out.append(ch); i += 1
+    return "".join(out)
+
+
+_HEREDOC_OP = re.compile(r"<<(-?)[ \t]*((?:[^\s;&|()<>'\"\\]|\\.|'[^']*'|\"[^\"]*\")+)")
+
+
+def _decode_ansi_c_sh(cmd: str) -> str:
+    """ANSICQUOTE1127 (Revizor 5843 J1): _decode_ansi_c as bash scans the line. A comment (an unquoted `#` at the start
+    of a word, up to the newline) is dropped and a heredoc body (the lines after the operator's line, up to the
+    delimiter line) is copied as it is: their quotes open nothing, so an apostrophe in `# it's` or in a heredoc line no longer
+    stops the $'...' words after it from being decoded. A $$ is the pid and moves on as one unit. A body for a shell
+    is judged on its own (_heredoc_program_sends), where it is decoded in turn. Revizor 5852 J2: `<<<` is a here-string,
+    `<<` inside (( )) / $(( )) is a shift, a comment inside backticks ends at the closing backtick, a backslash-newline
+    keeps the word state, and a `#` inside ${...} or arithmetic is no comment. Only is_send_invocation reads this, as
+    its third reading next to the text as written and _decode_ansi_c. Twin: decodeAnsiCSh."""
+    if "$'" not in cmd and '$"' not in cmd:
+        return cmd
+    out = []
+    q = None
+    i, n = 0, len(cmd)
+    # open constructs, innermost last: "s" $( , "p" plain ( , "a" arithmetic (( / $(( , "b" ${ , "t" a backtick
+    parens = []
+    subst_close_at = -1
+    word_start = True     # the next character starts a word (a `#` there opens a comment)
+    pending = []          # heredocs opened on this line: (delimiter, strip leading tabs)
+    while i < n:
+        ch = cmd[i]
+        if q:
+            if ch == "\\" and q == '"' and i + 1 < n:
+                out.append(cmd[i:i + 2]); i += 2; continue
+            if ch == q:
+                q = None
+            out.append(ch); i += 1; continue
+        top = parens[-1] if parens else None
+        if ch == "\\" and i + 1 < n:
+            # a backslash-newline is removed by bash: the word state goes on as before it (Revizor 5852 J2 d)
+            out.append(cmd[i:i + 2]); i += 2
+            if cmd[i - 1] != "\n":
+                word_start = False
+            continue
+        if ch == "#" and word_start and top not in ("a", "b"):
+            # a comment ends at the newline, or inside backticks at the closing backtick (Revizor 5852 J2 c, e)
+            j = i
+            while j < n and cmd[j] != "\n" and not (cmd[j] == "`" and "t" in parens):
+                j += 1
+            i = j   # dropped, as bash drops it (the JS tokenizer knows no comment)
+            continue
+        if ch == "\n":
+            out.append(ch); i += 1; word_start = True
+            for delim, strip in pending:
+                while i < n:
+                    j = cmd.find("\n", i)
+                    j = n if j < 0 else j + 1
+                    line = cmd[i:j]
+                    out.append(line); i = j
+                    if (line.rstrip("\n").lstrip("\t") if strip else line.rstrip("\n")) == delim:
+                        break
+            pending = []
+            continue
+        if ch == "`":
+            if top == "t":
+                parens.pop(); word_start = False
+            else:
+                parens.append("t"); word_start = True
+            out.append(ch); i += 1; continue
+        if cmd.startswith("<<<", i):
+            out.append("<<<"); i += 3; word_start = False; continue   # a here-string (Revizor 5852 J2 a)
+        if cmd.startswith("<<", i) and "a" not in parens:   # in (( )) / $(( )) it is a shift (J2 b)
+            m = _HEREDOC_OP.match(cmd, i)
+            if m:
+                delim = re.sub(r"\\(.)", r"\1", re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda x: x.group(1) or x.group(2) or "", m.group(2)))
+                pending.append((delim, m.group(1) == "-"))
+                out.append(m.group(0)); i = m.end(); word_start = False; continue
+        if ch == "$" and cmd.startswith("$$", i):
+            out.append("$$"); i += 2; word_start = False; continue
+        if ch == "$" and i + 1 < n and cmd[i + 1] == "'":
+            j = i + 2
+            while j < n and cmd[j] != "'":
+                j += 2 if cmd[j] == "\\" else 1
+            text = _ansi_c_body(cmd[i + 2:min(j, n)])
+            out.append("'" + text.replace("'", "'\\''") + "'")
+            i = j + 1; word_start = False
+            continue
+        if ch == "$" and i + 1 < n and cmd[i + 1] == '"':
+            i += 1   # a locale $"..." string is the "..." string
+            continue
+        if cmd.startswith("$((", i):
+            parens.append("a"); out.append("$(("); i += 3; word_start = False; continue
+        if cmd.startswith("((", i) and word_start:
+            parens.append("a"); out.append("(("); i += 2; word_start = False; continue
+        if top == "a" and cmd.startswith("))", i):
+            parens.pop(); out.append("))"); i += 2; word_start = False; continue
+        if cmd.startswith("${", i):
+            parens.append("b"); out.append("${"); i += 2; word_start = False; continue
+        if ch == "}" and top == "b":
+            parens.pop(); out.append(ch); i += 1; word_start = False; continue
+        if ch == "#" and top == "b" and i > 0 and cmd[i - 1] in " \t\n;&|(":
+            # Revizor 5852 J2 e: no comment inside ${...}; written escaped (the same word to bash) so that the
+            # tokenizer's comment rule does not drop the rest of the line either
+            out.append("\\#"); i += 1; continue
+        if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+            parens.append("s"); out.append("$("); i += 2; word_start = True; continue
+        if ch == "(":
+            parens.append("p")
+        elif ch == ")" and parens and parens[-1] in ("s", "p") and parens.pop() == "s":
+            subst_close_at = i
+        if ch in "'\"":
+            q = ch
+        out.append(ch); i += 1
+        word_start = top not in ("a", "b") and (ch in " \t;&|(" or (ch == ")" and subst_close_at != i - 1))
     return "".join(out)
 
 
@@ -4614,6 +5472,24 @@ def strip_for_accent(prose: str) -> str:
     return ACCENT_MASK.sub(" ", prose)
 
 
+# HYPHSUFFIX1119 (2026-11-19, #2920 review): a Hungarian suffix is written with a hyphen after a foreign word, a quote
+# or Markdown ('`<term>`-ot', '"<phrase>"-ot', '„<phrase>”-ot', '*<bold>*-ot', '(<x>)-ot'). HYPHEN_WORD takes letters
+# only, so the closing mark cut the suffix off, and its fragment was checked as a standalone word: 'ot' -> 'öt'.
+# Measured on 637 real outgoing messages: 5 false refusals, all this shape. The mask removes the hyphen and the suffix
+# when the character right before the hyphen is a closing mark (backtick, quote, '*', '_', ')', ']'). It runs on the
+# raw text, before TECHNICAL, because TECHNICAL turns a code span into a space and the closing backtick would be gone.
+# Same limits as the unit-sign branch (ISSUE1838COPYGATE): at most 4 Hungarian Latin letters, end pinned, so a longer
+# compound part ('"x"-csatornan') and a suffix with a Cyrillic or Greek letter are still checked. Accent check only:
+# the homoglyph and double-hyphen rules keep the unmasked prose. A prose dash (' - ot') has a space before the hyphen
+# and is not touched.
+ATTACHED_SUFFIX = re.compile(r"""(?<=[`"'”’»*_)\]])-[a-záéíóöőúüű]{1,4}(?![^\W\d_])""")
+
+
+def strip_attached_suffix(text: str) -> str:
+    """Remove a hyphen-attached Hungarian suffix after a closing mark (HYPHSUFFIX1119), for the accent check only."""
+    return ATTACHED_SUFFIX.sub("", text)
+
+
 def strip_for_name(text: str) -> str:
     """A nev-ellenorzes maszkja: csak az egyertelmuen technikai regiok esnek ki."""
     return NAME_MASK.sub(" ", text)
@@ -5039,7 +5915,8 @@ def audit(text: str):
         )
     # EKEZETMASZK1018: the accent check runs on the text after the ADDITIONAL identifier mask (anchor, flag, /path);
     # the homoglyph and double-hyphen rules above still see the TECHNICAL-masked prose, unchanged.
-    accent_prose = strip_for_accent(prose)
+    # HYPHSUFFIX1119: a hyphen-attached suffix after a closing mark is removed first, on the raw text.
+    accent_prose = strip_for_accent(strip_technical(strip_attached_suffix(plain)))
     tok_pos = accent_check_tokens(accent_prose)
     words = [w for w, _ in tok_pos]
     if is_hungarian(plain) or accentless_evidence(tok_pos, accent_prose):
@@ -5345,6 +6222,13 @@ def main():
         # on Discord had no gate on that path at all -- same audit, no MarkdownV2
         # unescaping (on Discord a backslash is a literal the author typed).
         channel_gate(tool_input, "Discord", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"slack.*__(reply|edit_message)$", tool, re.I):
+        # GATESLACK1015: the matcher and this dispatch named the Telegram and
+        # Discord send tools only, so on an install that talks through Slack no
+        # send was audited, and the hook still exited 0. Slack mrkdwn is like
+        # Discord: a backslash is a literal the author typed, so no MarkdownV2
+        # unescaping.
+        channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,
     # but this dispatch only ever recognised a tool NAME containing

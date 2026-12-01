@@ -25,7 +25,8 @@ Ezek a fájlok a dashboard által kezelt, futásidőben módosuló konfiguráci�
 | `store/config-overrides.json` | dashboard UI | Beállítások-oldal által mentett felülbírálatok (plain értékek, sosem tartalmaz titkokat) |
 | `store/update.pid` | automatikus | Frissítési folyamat PID fájl (concurrency lock) |
 | `store/telegram-topics.json` | `/topic new <név>` (Telegram) | A fő chat elnevezett témái: `{ "chatId", "topics": { "<név>": <message_thread_id> } }` (0600); csak `TELEGRAM_TOPICS_ENABLED` mellett íródik |
-| `store/extra-hooks.json` | kézzel (opcionális) | Telepítés-helyi plusz hookok minden sub-ágens generált `settings.json`-jába, a beépített kapuk után -- ld. lent |
+| `store/extra-hooks.json` | kézzel; a fő ágens csak `EXTRA_HOOKS_MAIN_AGENT_WRITE=on` mellett (opcionális) | Telepítés-helyi plusz hookok minden sub-ágens generált `settings.json`-jába, a beépített kapuk után -- ld. lent |
+| `store/.extra-hooks-digest.json` | automatikus (a dashboard) | A plusz hookok legutóbb a gazdának bejelentett lenyomata (0600): a szinkron ehhez méri a `store/extra-hooks.json`-t és a `local-hooks/` fájljait, eltérésnél biztonsági értesítést küld. Egyik ágens sem írhatja (db-write-gate) |
 
 ### A dashboard nyelve
 
@@ -159,6 +160,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `CLI_INVENTORY_DIRS` | string | (üres) | Vesszővel elválasztott abszolút vagy `~/` kezdetű mappák, amelyek almappáiból a CLI-nyilvántartás (Kapcsolatok > CLI oldal, `GET /api/cli-inventory`) az eszközöket olvassa (almappánként egy `manifest.json`), legfeljebb 16, szóköz és `..` nélkül, pl. `~/printing-press/library`. Üresen (alapállapot) a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az ott talált `*-pp-cli` fájlokat a dashboard jogával elindítja (`agent-context` vagy `--help`, időkorláttal, tisztított környezettel): csak megbízható mappát adj meg. A futást csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépés), a közös ügynök-token nem, és a .env-sor nem érvényesül, mert aki átírja, az dönti el, mit futtat a dashboard. Lásd [cli-inventory](cli-inventory.md) | nem |
 | `OSS_INVENTORY_NOTES_DIRS` | string | `research` | Vesszővel elválasztott mappanevek az ügynök mappáján belül, amelyek `*.md` kutatási jegyzeteiből az átvett nyílt forrású projektek leltára (Kapcsolatok oldal, `GET /api/opensource-inventory`) a csillagszámot és a mért előtte/utána hatást olvassa, pl. `research,kutatas`; csak sima mappanév (nincs `/`, nincs `..`) | nem |
 | `OSS_INVENTORY_OWN_OWNERS` | string | (üres) | Vesszővel elválasztott repó-tulajdonosnevek az átvett nyílt forrású projektek leltárához, pl. a saját GitHub-fiók(ok). A bejárás által elért, olvasható http(s)- vagy ssh-originű klónok a listán vannak, hacsak az origin-tulajdonosnevük nem szerepel az OSS_INVENTORY_OWN_OWNERS beállításban. A bejárás nem néz bele másik klónba, node_modules-ba, gyorsítótárakba, virtuális környezetekbe, kicsomagolt vendor-csomagokba és szimbolikus linkkel bekötött mappákba. A név a klón saját origin-címének első útvonal-tagja, bármelyik hoszton (a hosztot nem nézi); az egyező klónt, egy ilyen tulajdonosnál tartott, harmadik féltől származó forkot is, megszámolja (`summary.unlisted_clones`), nem listázza. A tulajdonjogot nem a telepítés remote-jaiból következteti ki. Az olvasható http(s)- vagy ssh-origin nélküli klónt megszámolja, nem listázza | nem |
+| `AGENT_EFFORT_LEVEL` | string | (üres) | Az ügynökök munkamenetének effort-szintje (`low`, `medium`, `high`, `max`). Üresen a dashboard nem nyúl hozzá. Egy szint minden ügynökre, vagy `név=szint` párok vesszővel, a `*` minden ügynök, a név szerinti pár erősebb (pl. `*=medium,uzemelteto=high`). Al-ügynöknél a projekt `settings.json` `effortLevel`-je és a config-gyökér `settings.json` `env.CLAUDE_CODE_EFFORT_LEVEL`-je kapja; a fő ágensnél csak a saját config-gyökér (`MAIN_AGENT_ISOLATED_CONFIG` / `MAIN_AGENT_CONFIG_DIR`), a közös `~/.claude` soha. A törlés nem veszi ki a beírt értéket: visszaállni a régi szint megadásával lehet | igen (az ügynök következő indításakor) |
 
 **Registry -- Audit modul (részlet):**
 
@@ -413,6 +415,12 @@ szóló üzenet szálat nyit magán, és a válasz abba megy (csak olyan csatorn
 Ha a szál nem nyitható meg, egy sor megy a csatornába, és az üzenet nem jut el a sessionig. Alapból ki van kapcsolva.
 A `history`-hoz hasonlóan csak idézőjel nélküli `true` vagy `false` lehet.
 
+**Kitűzés.** `DISCORD_ADMIN_ACTIONS=pin` (csak a gazda, felülírás-kulcs): az ágens kitűzhet és levehet egy üzenetet
+az engedélyezett csatornákban. Üresen ezek az eszközök nem is látszanak. Üzenet törlése és szerep-módosítás nincs.
+
+**Kész-jel.** A megválaszolt üzenet a válasz kimenetele után ✅-t kap (sikertelen válasz után nem). Ha az
+`access.json`-ban érkezés-jelző reakció is be van állítva (`/discord:access set ackReaction 👀`), az ugyanúgy megmarad.
+
 **Slash-parancsok.** Ha a `DISCORD_OWNER_USER_ID` be van állítva, a dashboard parancslistája (ugyanaz, amiből a
 Telegram-menü készül) Discord slash-parancsként is megjelenik, de csak a bottal folytatott DM-ben, és csak a
 gazdának fut. A válasz ugyanaz, mint Telegramon (a parancs-hook adja, modell-kör nélkül). Discordról csak az
@@ -496,12 +504,12 @@ dashboard indulásakor is (ilyenkor a meglévő ágensekre is, újraindítás n�
 
 | Mező | Kötelező | Jelentés |
 |------|----------|----------|
-| `event` | igen | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` vagy `Notification` |
+| `event` | igen | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` vagy `Notification`. Bekapcsolt `EXTRA_HOOKS_MAIN_AGENT_WRITE` mellett csak `PreToolUse` és `PostToolUse` (ld. lent) |
 | `matcher` | nem | A Claude Code matcher-e (regex), legfeljebb 500 karakter; hiányában minden hívásra fut |
 | `script` | igen | Relatív út a projekt gyökeréhez képest, a `local-hooks/` mappán belül (gitignore-olt), `.py`, `.mjs` vagy `.js`; csak betű, szám és `_ . / @ + -`, `..` nélkül |
 | `timeout` | nem | Másodperc, 1..600, alapból 10 |
-| `failClosed` | igen | `true`: a beépített kapukkal azonos burok (hiányzó interpreter vagy a 0-tól és 2-től eltérő kilépés = tiltás, a határidő 2 mp-cel a timeout előtt). Csak `PreToolUse`-on engedett, mert `UserPromptSubmit`-en egy összeomlás minden promptot blokkolna. `false`: sima hívás, egy összeomlás nem blokkol |
-| `scope` | nem | `"subagents"` (az alapértelmezés): minden sub-ügynök generált beállítása. `"main"`: a fő ügynök projekt-helyi `.claude/settings.local.json`-ja, amit a fő session betölt (a `--main-scope` egress-parser is ezt használja), minden parancs előtt `[ "$CLAUDE_PROJECT_DIR" = '<gyökér>' ] \|\| exit 0;`: egy sub-ügynök sessionje is betölti ezt a fájlt, és ott a hook nem csinál semmit. Csak a megjelölt extra bejegyzések cserélődnek, a fájl többi kulcsa marad. Más érték esetén a bejegyzés kimarad |
+| `failClosed` | igen | `true`: a beépített kapukkal azonos burok (hiányzó interpreter vagy a 0-tól és 2-től eltérő kilépés = tiltás, a határidő 2 mp-cel a timeout előtt). Csak `PreToolUse`-on engedett, mert `UserPromptSubmit`-en egy összeomlás minden promptot blokkolna. `false`: sima hívás, egy összeomlás nem blokkol. Egy `.py` szkript mindkét esetben `python3 -B`-vel fut (nem ír bájtkódot) |
+| `scope` | nem | `"subagents"` (az alapértelmezés): minden sub-ügynök generált beállítása. `"main"`: a fő ügynök projekt-helyi `.claude/settings.local.json`-ja, amit a fő session betölt (a `--main-scope` egress-parser is ezt használja), minden parancs előtt `[ "$CLAUDE_PROJECT_DIR" = '<gyökér>' ] \|\| exit 0;`: egy sub-ügynök sessionje is betölti ezt a fájlt, és ott a hook nem csinál semmit. Csak a megjelölt extra bejegyzések cserélődnek, a fájl többi kulcsa marad. Más érték esetén a bejegyzés kimarad. Bekapcsolt `EXTRA_HOOKS_MAIN_AGENT_WRITE` mellett a `"main"` is kimarad |
 | `description` | nem | Szabad szöveg, a scaffold nem használja |
 
 Amit egy bejegyzés NEM tud: beépített hookot cserélni, törölni vagy átrendezni (a plusz hook az
@@ -514,8 +522,61 @@ beépített injektorok fájlnév alapján találják meg a saját bejegyzésüke
 át kell nevezni.
 
 Ki írhatja: a `store/extra-hooks.json` és a `local-hooks/` dönti el, mi fut MINDEN sub-ágens
-sessionjében. A szándékolt írók a gazda és a fő ágens, ezeken a sub-ágensek self-pace kapuja nem
-fut. Amit ez a kapu garantál, az szűkebb annál, hogy „a sub-ágens nem írhatja”, ezért pontosan:
+sessionjében, kapu nélkül. Alapból csak a gazda, kézzel. A fő ágens csak akkor, ha a gazda ezen a
+telepítésen bekapcsolta az `EXTRA_HOOKS_MAIN_AGENT_WRITE` kapcsolót (MAINEXTRAHOOKS1123):
+
+| Kulcs | Érték | Alapérték | Hol |
+|-------|-------|-----------|-----|
+| `EXTRA_HOOKS_MAIN_AGENT_WRITE` | `on` / `off` | `off` | Beállítások, Agents fül, vagy a `store/config-overrides.json` kézzel |
+
+- Csak felülírásból él (overrides-only): egy `.env` sor nem kapcsolja be. Bekapcsolni csak
+  bejelentkezett gazda-session vagy teljes jogú eszközkulcs tudja, a közös tokennel nem.
+- A `db-write-gate` a kapcsolót közvetlenül a `store/config-overrides.json`-ból olvassa, minden
+  hívásnál, és csak az `"on"` szöveg nyitja meg (a szélső szóköz és a kis- vagy nagybetű nem számít).
+  Hiányzó vagy hibás JSON-ú fájl, hiányzó kulcs, `"off"`, `true`, `"1"`, `"yes"`: KI.
+- KI állásban a fő ágens a párt ugyanúgy nem írhatja, mint egy sub-ágens: a `db-write-gate`
+  valódi útvonal szerint tiltja (fájleszköz, MCP-fájleszköz, Bash). BE állásban a fő ágens a gazda
+  kérésére maga teszi be a bejegyzést és a szkriptet, natív eszközzel vagy Bash-sel.
+- Sub-ágens egyik állásban sem írhatja a párt.
+- Magát a kapcsolót egyik ágens sem írhatja: a `store/config-overrides.json` minden ágensre tiltott
+  (APPROVALSLACK1030 óta), így a fő ágens a saját kapcsolóját nem tudja átállítani. Ugyanígy tiltott a
+  bejelentett lenyomat (`store/.extra-hooks-digest.json`), hogy egy előre beírt lenyomat ne rejtsen el
+  egy változást.
+- A többi telepítési kapu-fájl (`.claude/settings*.json`, `scripts/hooks/`,
+  `store/autonomy-config.json`, ...) mindkét állásban tiltott marad a fő ágensre is.
+
+BE állásban a fájlt ágens is írhatja, ezért a dashboard csak kapu jellegű bejegyzést tölt be belőle:
+
+- `PreToolUse` és `PostToolUse` eseményt. A többi (`UserPromptSubmit`, `SessionStart`,
+  `PreCompact`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUseFailure`) kimarad:
+  a kontextusba író hook kimenete a sessionben gazdai visszajelzésként jelenik meg, nem egy
+  megítélendő üzenetként, a többi pedig nem kapu.
+- `"scope": "main"` bejegyzést sem: az a fő ágens saját `.claude/settings.local.json`-jába írna, amit
+  egyik ágens sem változtathat. Ha egy korábbi szinkron írt be ilyet, a következő kiveszi.
+- A kihagyott bejegyzés `error` szintű naplósort kap (`extra-hooks.json: invalid entries IGNORED`,
+  az ok: `refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on`); a többi bejegyzés betöltődik.
+- KI állásban a fájl a gazdáé, és a teljes eseménykészlet használható.
+- Korlát: a kikapcsolás nem vizsgálja át, amit a fő ágens BE állásban írt. Kikapcsolás előtt nézd át
+  a fájlt és a `local-hooks/` mappát.
+- Egy `PreToolUse` vagy `PostToolUse` hook is szólhat a modellhez (tiltási ok, `additionalContext`),
+  de csak egy eszközhíváshoz kötve.
+
+A gazda minden változásról értesítést kap, a kapcsoló állásától függetlenül. Minden szinkronnál
+(dashboard-indulás, sub-ágens spawn) a dashboard összeveti a fájl, az általa megnevezett szkriptek
+és a `local-hooks/` minden további fájljának sha256-át (egy megnevezett szkript a `local-hooks/`
+mappát az import-útján látja, így egy segédfájl is kód) a legutóbb bejelentett lenyomattal
+(`store/.extra-hooks-digest.json`). Eltérésnél biztonsági értesítés megy a gazdának
+(`notifySecurityEvent`, a Telegram vagy Slack riasztási csatornán): mi lett új, mi módosult, mi
+tűnt el, és a kapcsoló állása. Változatlan fájlokkal egy újraindítás nem küld semmit; az első
+szinkron egy nem üres fájllal egyszer bejelenti; egy törölt fájlt is bejelent. Elveszett vagy
+olvashatatlan lenyomat csak értesítést okozhat, elhallgatni nem tud. A lefordított Python ugyanúgy
+számít, mint bármely más fájl (`__pycache__/`, `*.pyc`: a Python ezeket futtatja, így egy becsempészett
+is kód); csak a `.DS_Store` nem számít. A `.py` plusz hook `python3 -B`-vel indul, így egy szokásos
+futás nem ír bájtkódot, és nem okoz értesítést. Ahol egy `.py` plusz hook már `-B` nélkül futott, ott
+a frissítés utáni első szinkron az általa hagyott `__pycache__/` fájlokat egyszer bejelenti.
+
+A gazdán és a fő ágensen a sub-ágensek self-pace kapuja nem fut. Amit ez a kapu a sub-ágensre
+garantál, az szűkebb annál, hogy „a sub-ágens nem írhatja”, ezért pontosan:
 
 - Tiltja a sub-ágens natív fájleszközös írását (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`)
   bármelyikre, név és feloldott valódi útvonal szerint.
@@ -541,10 +602,11 @@ fut. Amit ez a kapu garantál, az szűkebb annál, hogy „a sub-ágens nem írh
   fájlok ugyanabban a bizalmi körben vannak, mint bármelyik ágens saját `settings.json`-ja,
   amelyet egy sub-ágens szintén szerkeszthet.
 - A korlátot a változás láthatóvá tétele ellensúlyozza. A dashboard minden szinkronnál
-  (dashboard-indulás, sub-ágens spawn) naplózza a fájl és az általa megnevezett összes
-  `local-hooks/` szkript sha256-át (`extra-hooks.json: sha256 of the file and of each script it
-  names`). Egy tartalmat egyszer naplóz: az indulás utáni első szinkron mindig ír, a későbbiek
-  csak változáskor. Vesd össze a sort az indulások között a `dashboard.log`-ban.
+  (dashboard-indulás, sub-ágens spawn) naplózza a fájl, az általa megnevezett összes
+  `local-hooks/` szkript és a mappa többi fájljának sha256-át (`extra-hooks.json: sha256 of the
+  file, of each script it names and of every other local-hooks/ file`). Egy tartalmat egyszer
+  naplóz: az indulás utáni első szinkron mindig ír, a későbbiek csak változáskor. Egy még be nem
+  jelentett tartalomról a gazda értesítést is kap (fent).
 
 Ugyanezért nem lehet a szkript egy ágens saját könyvtárában (`agents/<név>/`): azt az ágens
 semmilyen kapu nélkül írja.
@@ -583,6 +645,7 @@ Minden sub-ágens mappája gitignore-olt (`agents/` mappa), így a titkos kulcso
 {
   "model": "claude-sonnet-5",
   "profileId": "developer-senior",
+  "displayName": "Kutató",
   "memoryIsolation": false,
   "team": {
     "role": "member",
@@ -594,9 +657,13 @@ Minden sub-ágens mappája gitignore-olt (`agents/` mappa), így a titkos kulcso
 }
 ```
 
+A `displayName` mező (opcionális) az ügynök megjelenített neve: ezt látja az ember a dashboardon, és ezt kapják a föderációs társgépek, a Gromzo és a generált Slack-manifeszt. Az ügynök azonosítója, a mappája és minden útvonal a mappanév marad. Hiányában a mappanév nagy kezdőbetűvel jelenik meg. A dashboardon az ügynök részletei ablakban, a név melletti ceruzával szerkeszthető, tulajdonosi bejelentkezéssel (`PUT /api/agents/<név>` `{"displayName": "..."}`; a megosztott token nem írhatja). A szöveg egy sorba kerül, vezérlőkarakter nélkül, legfeljebb 60 karakterre vágva; az üres név törli a mezőt.
+
 A `memoryIsolation` mező (opcionális, alapértelmezés: kikapcsolva) az ágens fájl-alapú auto-memóriáját választja le a közös, telepítés-szintű memóriáról. Bekapcsolva az ágens indításkor saját git-gyökeret kap (stub .git az agents/<név> alatt), így a Claude Code auto-memory a saját projekt-kulcsa alá kerül, és az ágens nem látja a közös MEMORY.md-t. A megosztott SQLite-emlékek és a CLAUDE.md továbbra is elérnek hozzá.
 
 Mikor kapcsold be: több-felhasználós (több megbízós) telepítésen, ágensenként, hogy az egyes megbízók memóriái ne szivárogjanak át egymáshoz. Egy-felhasználós telepítésen hagyd kikapcsolva: ott a közös MEMORY.md a flotta-szabályok szándékolt terítő-csatornája. Életbe lépés: az ágens következő (újra)indítása. Visszavonás: a mező törlése és az `agents/<név>/.git` stub eltávolítása. A fő ágensre nem alkalmazható (a dashboard el is rejti ott a kapcsolót).
+
+A `skillOverrides` mező (opcionális) az ágens saját Claude Code skill-listázása: skill-név -> `"name-only"` (név leírás nélkül, a skill hívható marad), `"user-invocable-only"` vagy `"off"`. Indításkor skill-név szerint fésülődik a közös `~/.claude/settings.json` `skillOverrides`-ára, ütközésnél az ágensé nyer. Írása: `PUT /api/agents/<név>` `{"skillOverrides": {...}}` (null törli); csak `"name-only"` értékkel a közös tokennel is, `"off"` vagy `"user-invocable-only"` értékkel tulajdonosi bejelentkezéssel. A fő ágensre nem vonatkozik. Új indításkor lép életbe.
 
 ---
 
@@ -752,6 +819,8 @@ A főbb konfigurációs változók a launchd plist-ben (`~/Library/LaunchAgents/
 | `PERMISSION_ALERT_MARKS` | Mikor szóljon a figyelő egy megválaszolatlan engedélykérő dialógusról: vesszővel elválasztott időpontok a dialógus megjelenésétől (alapból `15m,30m,1h,2h,8h,24h`; egy al-ügynök kérdéséről a fő ügynök azonnal üzenetet kap, a gazda az első időponttól; `s`/`m`/`h`/`d`, a puszta szám perc). Az utolsó érték egyben az ismétlési idő; a `0` első értékként azonnali jelzés. Értelmezhetetlen értéknél az alapértelmezés marad, naplózva |
 | `WEB_ONLY` | `true` = minden háttér-szolgáltatás ki (ütemező, router, monitorok, worker-előindítás). **Csak a folyamat környezetéből hat** (`WEB_ONLY=true node dist/index.js`); a `.env`-be írva hatástalan, mert nincs dotenv |
 | `MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES` | Egy második példány (git worktree, ideiglenes mappában álló klón) WEB_ONLY nélkül sem futtat háttér-szolgáltatást, mert az ütemezője a globális ütemezett feladatokat az élő sessionökbe lőné. `1` = mégis fusson (szándékos teszt-példány), és ezt indításkor figyelmeztetésként naplózza. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`. Második példánynak a git worktree és az ideiglenes mappában (`/tmp`, `/private/tmp`, `/var/folders`, az OS tmpdir) álló klón számít: egy ezeken KÍVÜLI sima `git clone` telepítésnek számít, ott a szolgáltatások futnak, tehát ott a `WEB_ONLY=true` a védelem |
+| `MARVEEN_CODEX_SANDBOX` | A dashboard a Codex-motoros ágens indításakor adja át az indítónak (`scripts/codex-agent.sh`), amely ebből állítja össze a codex CLI sandbox-profilját. Értéke az ágens `agent-config.json`-jének `engine` beállításához tartozó `codexSandbox` mező: `full-access` (alapértelmezés) vagy `relay` (a dashboard-hívások ilyenkor a sandboxon kívüli relay-démonon át mennek). **Nem kézzel állítandó**: a start mindig a beállított profilt írja bele (a folyamatörökölt értéket felülírja), ismeretlen értéknél az indítás hibával megáll |
+| `MARVEEN_RELAY_DIR` | A `relay` sandbox-profilú Codex-ágens dashboard-shimje (`scripts/codex-relay/mcp-shim.mjs`) ebből a könyvtárból dolgozik: minden dashboard-hívás kérése fájlba íródik ide (`store/codex-relay/<ágensnév>/requests/`), és a sandboxon kívül futó relay-démon válaszol rájuk, így a sandboxban nem landol dashboard-token. A dashboard a generált codex-konfig `mcp_servers.marveen-dashboard.env` blokkjában állítja be, kézzel nem kell |
 | `MARVEEN_SPAWN_BROKER` | A dashboard a négy központi tmux-segédhívását egy kis spawn broker folyamaton keresztül végzi, így nem a dashboard főfolyamata indítja el az egyes tmux-gyerekfolyamatokat. `off` = a broker nem indul el, minden ilyen hívás közvetlenül a dashboard folyamatából fut, ahogy a broker bevezetése előtt (hibaelhárításhoz vagy visszalépéshez hasznos). Bármely más értéknél vagy beállítás nélkül a brokert használja. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`; a `.env`-be írva hatástalan, mert nincs dotenv. A broker indulásakor olvasódik be, ezért a módosításához újra kell indítani a dashboardot |
 | `MXD_DASH_SOCK` | A marveen-mxd dash.sock útja. **Fordítva: csak a `.env` fájlból olvasódik** (hívásonként), a folyamat környezetéből nem; nélküle a platform-alapértelmezett, éles socket. Teszt-példánynál a saját `.env`-jébe írd |
 

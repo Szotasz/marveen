@@ -1777,7 +1777,7 @@ export function initDatabase(dbPathOverride?: string): void {
   // --- Vault web logins (VAULTLOGIN1112) ---
   // The password lives in the AES-256-GCM vault as web-login-<id>; this row holds only what is not secret. An empty
   // allowed_agents list ('[]', the default) means no agent may log in with it. locked_at is set after a wrong password
-  // and cleared only by the owner (the unlock route).
+  // or an unknown outcome after the submit, and cleared only by the owner (the unlock route).
   db.exec(`
     CREATE TABLE IF NOT EXISTS vault_web_logins (
       id TEXT PRIMARY KEY,
@@ -1837,6 +1837,14 @@ export function initDatabase(dbPathOverride?: string): void {
   // authorize two sends.
   try { db.exec('ALTER TABLE approvals ADD COLUMN content_hash TEXT') } catch { /* already exists */ }
   try { db.exec('ALTER TABLE approvals ADD COLUMN consumed_at INTEGER') } catch { /* already exists */ }
+  // a PROVIDER-INDEPENDENT delivery marker. Until this column
+  // existed the only record that an approval request had actually reached the
+  // owner was a log line ('approval owner notification sent'), and the
+  // telegram_message_id that stands in for it is filled on the Telegram branch
+  // only. On any other channel a DELIVERED request, a FAILED one and an EXPIRED
+  // one read the same from the row. notified_at is written by whichever channel
+  // layer succeeded, so it stays true across providers.
+  try { db.exec('ALTER TABLE approvals ADD COLUMN notified_at INTEGER') } catch { /* already exists */ }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_approvals_hash ON approvals(content_hash)`)
   // f2c5edb0: the gate only sees a send it can read in the command text, so a
   // letter sent by a script (ssh + a mailer run on another host) never flipped
@@ -3631,11 +3639,27 @@ export interface KanbanComment {
 export function sweepArchivedKanbanCards(): number {
   const archiveDays = Number(getEffectiveSettingValue('KANBAN_ARCHIVE_DONE_DAYS'))
   const archiveCutoff = Math.floor(Date.now() / 1000) - archiveDays * 86400
-  const res = db.prepare(
-    "UPDATE kanban_cards SET archived_at = ? WHERE status = 'done' AND archived_at IS NULL AND updated_at < ?"
-  ).run(Math.floor(Date.now() / 1000), archiveCutoff)
-  return res.changes
+  const now = Math.floor(Date.now() / 1000)
+  // KANBANARCHIVEACTOR1122: one field row per swept card, actor KANBAN_SWEEP_ACTOR, so a card that left
+  // the board on its own is told apart from one an agent or a person archived.
+  return db.transaction(() => {
+    const ids = (db.prepare(
+      "SELECT id FROM kanban_cards WHERE status = 'done' AND archived_at IS NULL AND updated_at < ?"
+    ).all(archiveCutoff) as { id: string }[]).map(r => r.id)
+    const update = db.prepare('UPDATE kanban_cards SET archived_at = ? WHERE id = ? AND archived_at IS NULL')
+    let n = 0
+    for (const id of ids) {
+      if (update.run(now, id).changes > 0) {
+        recordArchivedAtChange(id, null, now, KANBAN_SWEEP_ACTOR, now)
+        n++
+      }
+    }
+    return n
+  })()
 }
+
+/** The actor of the done-card sweep's archive rows (KANBANARCHIVEACTOR1122). */
+export const KANBAN_SWEEP_ACTOR = 'system:auto-archive'
 
 // last_status_at: when the card LAST CHANGED COLUMN, not when its row was
 // last touched. These are not the same thing, and the difference is a real
@@ -3976,7 +4000,10 @@ export const KANBAN_WRITABLE_FIELDS = [
 // (card f6fba9ec). An audit asking "when did the deadline move, and who moved
 // it" could not be answered: kanban_card_events holds status transitions only,
 // and updated_at moves on any write. Status keeps its own table.
-export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority'] as const
+// KANBANARCHIVEACTOR1122: archived_at joins the set, so an archive or unarchive through a PUT is a row too, with
+// the actor, like the dedicated archive / unarchive functions and the done-card sweep below (#3036 review note 2:
+// "an archive leaves no trace of who did it").
+export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority', 'archived_at'] as const
 
 // dispatched_at guards ONE in_progress spell (one activation -> one wake-up
 // message), it is not a permanent tombstone. The rule every status path shares
@@ -4197,14 +4224,40 @@ export function markKanbanCardDispatched(id: string): boolean {
   return db.prepare('UPDATE kanban_cards SET dispatched_at=? WHERE id=?').run(now, id).changes > 0
 }
 
-export function archiveKanbanCard(id: string): boolean {
-  const now = Math.floor(Date.now() / 1000)
-  return db.prepare('UPDATE kanban_cards SET archived_at=?, updated_at=? WHERE id=?').run(now, now, id).changes > 0
+// KANBANARCHIVEACTOR1122: an archive, an unarchive and the done-card sweep each write one
+// kanban_card_field_events row (field 'archived_at', old and new value as text, the actor), in the same
+// transaction as the update. Before this the row only got a timestamp: who took a card off the board was
+// not recorded anywhere (#3036 review note 2). Same table and shape as the PUT's field rows, so the
+// /field-events route and every reader of it see archive history with no change on their side.
+function recordArchivedAtChange(id: string, before: number | null, after: number | null, actor: string | null, now: number): void {
+  const b = before == null ? null : String(before)
+  const a = after == null ? null : String(after)
+  if (b === a) return
+  db.prepare(
+    'INSERT INTO kanban_card_field_events (card_id, field, old_value, new_value, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, 'archived_at', b, a, actor, now)
 }
 
-export function unarchiveKanbanCard(id: string): boolean {
+export function archiveKanbanCard(id: string, actor?: string | null): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0
+  return db.transaction(() => {
+    const row = db.prepare('SELECT archived_at FROM kanban_cards WHERE id=?').get(id) as { archived_at: number | null } | undefined
+    if (!row) return false
+    const ok = db.prepare('UPDATE kanban_cards SET archived_at=?, updated_at=? WHERE id=?').run(now, now, id).changes > 0
+    if (ok) recordArchivedAtChange(id, row.archived_at, now, actor ?? null, now)
+    return ok
+  })()
+}
+
+export function unarchiveKanbanCard(id: string, actor?: string | null): boolean {
+  const now = Math.floor(Date.now() / 1000)
+  return db.transaction(() => {
+    const row = db.prepare('SELECT archived_at FROM kanban_cards WHERE id=?').get(id) as { archived_at: number | null } | undefined
+    if (!row) return false
+    const ok = db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0
+    if (ok) recordArchivedAtChange(id, row.archived_at, null, actor ?? null, now)
+    return ok
+  })()
 }
 
 export interface ArchivedKanbanCard {
@@ -6373,9 +6426,16 @@ const TASK_RUN_TTL_MS = 30 * 24 * 60 * 60 * 1000
 // 'fired_busy' (AUDITBORITEKVESZ918) belongs here with the other two: it is a
 // DELIVERED run whose prompt went into a busy pane, so it is open until the
 // watchdog sweep closes it. Left out, appendTaskRun would stamp completed_at at
-// injection time and a run that has not even started would read as finished --
-// and the authentication path that proves a wrapper-less prompt really came from
-// the scheduler (see docs + the boritek-nelkuli skill) looks for an OPEN run.
+// injection time and a run that has not even started would read as finished.
+//
+// Checking that a wrapper-less prompt really came from the scheduler by finding
+// its OPEN run is a procedure-level rule: no code does it today (the only
+// readers of open rows are queue-view, the restart reconcile and
+// markTaskRunCompleted). Only an open run of a PROMPT task counts there (task
+// type not 'command'). A command task's row is open, as 'fired', while its
+// command runs (SCHEDDONEA1127), but a command task never sends a prompt, so
+// its open row proves nothing. If the check is ever automated, the
+// type != 'command' condition is part of it.
 export const OPEN_TASK_RUN_STATUSES: ReadonlySet<string> = new Set(['fired', 'fired_late', 'fired_busy'])
 
 // HBFABRIC1003 gap guard: did a heartbeat digest (first line "## Heartbeat ")
@@ -6421,8 +6481,12 @@ export function appendTaskRun(name: string, agent: string, status = 'fired'): nu
  * 'unauth' (DOCKERUNAUTHRUN1118): the session took the prompt and went idle, but its only reply was Claude Code's
  * "Not logged in" authentication error, so nothing ran. Not 'done': duration statistics and once-task success
  * filter on 'done' and must not count it.
+ * 'failed' (SCHEDDONEA1127): a command task whose command did not succeed (non-zero exit, timeout, spawn error).
+ * Not 'done' either, for the same reason.
+ * 'done-unverified' (SCHEDDONEB1127): the session took a turn and went idle, but the prompt's delivery was not
+ * verified intact (closedRunOutcome, schedule-runner.ts). Not counted as a success either.
  */
-export type TaskRunOutcome = 'done' | 'abandoned' | 'lost' | 'interrupted' | 'unauth'
+export type TaskRunOutcome = 'done' | 'abandoned' | 'lost' | 'interrupted' | 'unauth' | 'failed' | 'done-unverified'
 
 /**
  * Close a run. Idempotent by design: the WHERE clause refuses to overwrite an
@@ -7795,6 +7859,14 @@ export function logConfigChange(
   ).run(key, oldValue === null ? null : String(oldValue), newValue === null ? null : String(newValue), actor, now)
 }
 
+/** DASHUSERGATE1123: how many audit rows of `key` with this new_value were written since `sinceSec` (unix seconds). */
+export function countConfigChangesSince(key: string, newValue: string, sinceSec: number): number {
+  const row = db.prepare(
+    'SELECT COUNT(*) AS n FROM config_change_log WHERE key = ? AND new_value = ? COLLATE NOCASE AND created_at >= ?',
+  ).get(key, newValue, sinceSec) as { n: number }
+  return row.n
+}
+
 export interface ConfigChangeLogRow {
   id: number
   key: string
@@ -8374,6 +8446,10 @@ export interface Approval {
   // The sub-agent allowed to consume this row with its own token; NULL = none.
   // Optional in the type only, like consumed_by above.
   for_agent?: string | null
+  /** Unix seconds when the owner notification actually left for the channel,
+   *  or null when it never did (suppressed, failed, or not yet sent).
+   *  Optional in the type only, like consumed_by above. */
+  notified_at?: number | null
 }
 
 export function createApproval(params: {
@@ -8418,6 +8494,7 @@ export function createApproval(params: {
     content_hash: params.content_hash ?? null,
     consumed_at: null,
     for_agent: params.for_agent ?? null,
+    notified_at: null,
   }
 }
 
@@ -8729,6 +8806,18 @@ export function decideApprovalFromTeams(p: {
   })()
   if (res.outcome === 'decided') runApprovalConsumer(p.approvalId)
   return res
+}
+
+/**
+ * Stamp the moment the owner notification left for the channel.
+ * Write-once: a later retry must not overwrite the first successful delivery,
+ * and a row that was never delivered must stay NULL rather than acquire a
+ * timestamp from some adjacent event.
+ */
+export function markApprovalNotified(id: string, at?: number): boolean {
+  const ts = at ?? Math.floor(Date.now() / 1000)
+  return db.prepare('UPDATE approvals SET notified_at = ? WHERE id = ? AND notified_at IS NULL')
+    .run(ts, id).changes > 0
 }
 
 // The CREATE path stamps the owner-notification message id onto the row
