@@ -73,15 +73,23 @@ function keyOf(task: Pick<ScheduledTask, 'name' | 'dirName'>): string {
 // refuse when the task dir holds any file besides SKILL.md and
 // task-config.json (a writer that wrote only those two: create, import), so a
 // file dropped into a fresh dir between the write and this call is not
-// trusted with it.
+// trusted with it. `preCheckSha256` (an owner-approved schedule_change): the
+// preCheck script hashed by THIS read must have exactly these bytes, else it
+// throws an Error with code 'precheck_script_changed' and registers nothing; a
+// check on an earlier read would let a script swapped in between be trusted.
+// A repo-shipped script is not hashed (preCheckHashTarget), so not checked here.
 export function registerScheduledTask(
   dirName: string,
   source: string,
   written?: ScheduledTaskWritten,
-  opts: { noUnwrittenPreCheck?: boolean; noUnwrittenDirFiles?: boolean } = {},
+  opts: { noUnwrittenPreCheck?: boolean; noUnwrittenDirFiles?: boolean; preCheckSha256?: string } = {},
 ): string | null {
   const task = readScheduledTask(dirName)
   if (!task?.contentHash) return null
+  if (opts.preCheckSha256 !== undefined && task.preCheckSha256 !== undefined && task.preCheckSha256 !== opts.preCheckSha256) {
+    logger.warn({ task: dirName, source }, 'schedule-registry: preCheck script differs from the approved bytes; NOT registered')
+    throw Object.assign(new Error('preCheck script differs from the approved bytes'), { code: 'precheck_script_changed' })
+  }
   if (written) {
     const toBuf = (v: string | Buffer | null) => (v == null ? null : Buffer.isBuffer(v) ? v : Buffer.from(v, 'utf-8'))
     const expected = scheduledTaskHashFromFiles(join(SCHEDULED_TASKS_DIR, dirName), toBuf(written.skill), toBuf(written.config))

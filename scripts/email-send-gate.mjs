@@ -4589,7 +4589,9 @@ export async function fetchThreadParticipants(threadId, opts = {}) {
   const home = process.env.HOME || homedir()
   const credPath = process.env.GMAIL_CREDENTIALS_PATH || join(home, '.gmail-mcp', 'credentials.json')
   const keysPath = process.env.GMAIL_OAUTH_PATH || join(home, '.gmail-mcp', 'gcp-oauth.keys.json')
-  const creds = JSON.parse(readFile(credPath))
+  // The MCP writes { tokens: {...}, scopes } and reads `tokens || file`; older files are flat.
+  const stored = JSON.parse(readFile(credPath))
+  const creds = stored?.tokens ?? stored
   let accessToken = creds.access_token
   const fresh = typeof creds.expiry_date === 'number' && creds.expiry_date > now() + 60_000
   if (!fresh) {
