@@ -43,6 +43,12 @@ describe('the production build leaves the tests out, the typecheck keeps them', 
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
     expect(pkg.scripts.build).toBe('tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs')
     expect(pkg.scripts.typecheck).toBe('tsc --noEmit')
+    // The excludes themselves: the whole tests directory (fixtures and setup files included) and any *.test.ts
+    // elsewhere under src/, which the tree has none of today, so the file list below cannot show that half.
+    const build = JSON.parse(readFileSync(join(ROOT, 'tsconfig.build.json'), 'utf8')) as { extends: string; exclude: string[]; include?: string[] }
+    expect(build.extends).toBe('./tsconfig.json')
+    expect(build.include).toBeUndefined()
+    expect(build.exclude).toEqual(['node_modules', 'dist', 'src/__tests__', 'src/**/*.test.ts'])
   })
 
   it('tsc file lists: the build config holds no test, the full config holds every test', () => {
@@ -108,14 +114,14 @@ function runBuildFailure(dir: string, lang: string): Run {
 
 describe('update.sh: a failed build names the untracked .ts files the build compiles', () => {
   const files = ['src/local-helper.ts', 'src/sub/deep-local.ts', 'src/__tests__/local.test.ts', 'src/other.test.ts',
-    'src/sub/nested.test.ts', 'src/ignored-local.ts', 'src/notes.json', 'scripts/local.ts']
+    'src/sub/nested.test.ts', 'src/__tests__/fixtures/local-fixture.ts', 'src/ignored-local.ts', 'src/notes.json', 'scripts/local.ts']
 
   it('lists only the untracked, not ignored, non-test .ts under src/, with the count', () => {
     const dir = makeTree(files)
     const hu = note(dir, 'hu')
     expect(hu).toContain('2 nem követett .ts fájl')
     expect(hu).toContain('src/local-helper.ts, src/sub/deep-local.ts')
-    for (const f of ['local.test.ts', 'other.test.ts', 'nested.test.ts', 'ignored-local.ts', 'notes.json', 'scripts/local.ts']) expect(hu).not.toContain(f)
+    for (const f of ['local.test.ts', 'other.test.ts', 'nested.test.ts', 'local-fixture.ts', 'ignored-local.ts', 'notes.json', 'scripts/local.ts']) expect(hu).not.toContain(f)
     const en = note(dir, 'en')
     expect(en).toContain('2 untracked .ts file(s) under src/')
     expect(en).toContain('src/local-helper.ts, src/sub/deep-local.ts')
