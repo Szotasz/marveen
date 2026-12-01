@@ -467,3 +467,113 @@ REBASE_OUTCOME=''; printf '[%s]' "$(rebase_json)"`
     expect(out[2]).toBe('[]')
   })
 })
+
+// ---- STASHREBASE1201: AUTO_STASH=1 together with the owner GO -------------------------------------------------
+// The dashboard now starts ONE run for a dirty AND diverged install: update.sh must stash first, replay the local
+// commits with the approval, and put the stashed changes back -- also on every refusal after the stash. The stash
+// guard (with the real pop_auto_stash and restore_stash_before_exit) and the divergence block are extracted
+// VERBATIM and run in the order update.sh has them; the last lines stand for the normal restore point further
+// down in update.sh (the same `pop_auto_stash` call, without the rebuild around it).
+function extractStashGuard(): string {
+  const start = UPDATE_SH.indexOf('STASHED_AUTO=0\n# INSTALLDIRTYTREE1103')
+  expect(start, 'stash guard not found in update.sh').toBeGreaterThan(-1)
+  const end = UPDATE_SH.indexOf('\n# A failed build names the untracked', start)
+  expect(end, 'stash guard end marker not found').toBeGreaterThan(start)
+  // The order the fix relies on: the stash guard comes before the divergence block.
+  expect(UPDATE_SH.indexOf('DIVERGENCE_REF="FETCH_HEAD"')).toBeGreaterThan(end)
+  return UPDATE_SH.slice(start, end)
+}
+
+async function runStashThenBlock(inst: string, env: Record<string, string>): Promise<{ code: number; out: string }> {
+  const script = `
+set -u
+INSTALL_DIR="${inst}"
+CURRENT_BRANCH="main"
+RED=''; NC=''; ORANGE=''; GREEN=''
+RESULT_MSG=""; RESULT_STATUS="failed"
+${extractStashGuard()}
+echo "STASHED_AUTO_AFTER_GUARD=$STASHED_AUTO"
+${extractBlock()}
+echo "REACHED_END"
+if [ "$STASHED_AUTO" = "1" ]; then
+  if pop_auto_stash; then echo "POPPED_AT_RESTORE_POINT"; else echo "POP_FAILED"; fi
+fi
+`
+  return await new Promise<{ code: number; out: string }>((resolve) => {
+    execFile('/bin/bash', ['-c', script], {
+      cwd: inst, encoding: 'utf-8',
+      env: {
+        ...process.env, UPDATE_AUTO_REBASE: '', UPDATE_REBASE_APPROVAL: '', WEB_PORT: '', AUTO_STASH: '0',
+        // git stash writes commits: an identity, as an install has one in its git config.
+        GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+        ...env,
+      },
+    }, (err, stdout) => resolve({ code: err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : -1) : 0, out: String(stdout) }))
+  })
+}
+
+describe('STASHREBASE1201: a dirty AND diverged install, AUTO_STASH=1 with the owner GO in one run', () => {
+  const EDIT = 'c1\nlocal edit, not committed\n'
+  const dirty = (inst: string, file = 'base') => writeFileSync(join(inst, file), EDIT)
+  const stashList = (inst: string) => g(inst, 'stash', 'list')
+
+  it('stash -> rebase -> pop: the local commit is replayed, the uncommitted change is back, the stash is empty', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    // The approval is bound to HEAD and the target; the stash does not move HEAD, so the same GO still fits.
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    const at = (s: string) => r.out.indexOf(s)
+    expect(at('Lokalis valtozasok stash-elve')).toBeGreaterThan(-1)
+    expect(at('STASHED_AUTO_AFTER_GUARD=1')).toBeGreaterThan(at('Lokalis valtozasok stash-elve'))
+    expect(at('Rebase kesz: 1 helyi modositas atrakva')).toBeGreaterThan(at('STASHED_AUTO_AFTER_GUARD=1'))
+    expect(at('POPPED_AT_RESTORE_POINT')).toBeGreaterThan(at('Rebase kesz: 1 helyi modositas atrakva'))
+    expect(behind(inst)).toBe('0')
+    expect(g(inst, 'log', '-1', '--format=%s')).toBe('local-fix')
+    expect(g(inst, 'rev-parse', 'HEAD~1')).toBe(target)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('M base')
+    expect(stashList(inst)).toBe('')
+    expect(getApproval(id)!.consumed_ref).toBe(`main ${head}..${target}`)
+  })
+
+  it('AUTO_STASH=1 without a GO: refused at exit 5, HEAD unchanged, and the stashed change is put back', async () => {
+    const { inst, head } = divergedInstall(port)
+    dirty(inst)
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1' })
+    expect(r.code).toBe(5)
+    expect(r.out).toContain('STASHED_AUTO_AFTER_GUARD=1')
+    expect(r.out).toContain('fast-forward nem lehetseges')
+    expect(r.out).toContain('Auto-stash visszaallitasa (korai kilepes elott)')
+    expect(r.out).not.toContain('REACHED_END')
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('a rebase conflict after the stash: rebase aborted, HEAD unchanged, the stashed change is put back', async () => {
+    const { inst, head, target } = install({ local: ['shared.txt', 'line 1 LOCAL\nline 2\n'], upstream: ['shared.txt', 'line 1 UPSTREAM\nline 2\n'], envPort: port })
+    writeFileSync(join(inst, 'package-lock.json'), '{"lockfileVersion":3,"local":"edit, not committed"}\n')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(5)
+    expect(r.out).toContain('rebase-utkozes: shared.txt')
+    expect(r.out).toContain('Auto-stash visszaallitasa (korai kilepes elott)')
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(existsSync(join(inst, '.git', 'rebase-merge')) || existsSync(join(inst, '.git', 'rebase-apply'))).toBe(false)
+    expect(readFileSync(join(inst, 'package-lock.json'), 'utf-8')).toContain('edit, not committed')
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('a dirty tree WITHOUT AUTO_STASH is still refused at the guard (exit 3), before any approval is looked at', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '0', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code).toBe(3)
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(getApproval(id)!.consumed_at).toBeNull()
+  })
+})

@@ -411,7 +411,10 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
     }
     let preflight
     try {
-      preflight = await checkUpdatePreflight(preflightGit)
+      // STASHREBASE1201: with autoStash the preflight looks past the dirty tree, so a diverged install
+      // answers 'local-commits' (and the dialog asks for the rebase approval) instead of starting a run
+      // that stashes and then dies on the divergence.
+      preflight = await checkUpdatePreflight(preflightGit, { autoStash })
     } catch (err) {
       releaseLock()
       json(res, {
@@ -421,14 +424,13 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (!preflight.ok) {
-      // dirty-tree + autoStash=true: skip the dashboard-side block and let
-      // update.sh handle the stash+pop. The other failure reason (detached
-      // HEAD) still hard-blocks since stash cannot rescue it.
-      // dirty-tree can be auto-stashed; local-commits and detached-head cannot.
-      const skipForAutoStash = preflight.reason === 'dirty-tree' && autoStash
-      // A diverged install with a valid owner approval (checked above): update.sh replays the local commits.
+      // A dirty tree with autoStash=true is no refusal any more (the preflight skips it, update.sh
+      // handles the stash+pop), so 'dirty-tree' here always means "no stash agreed". Detached HEAD and
+      // a branch missing on origin hard-block: neither a stash nor a rebase can rescue them.
+      // A diverged install with a valid owner approval (checked above): update.sh replays the local
+      // commits, after its own stash when the tree is dirty and autoStash is set (stash -> rebase -> pop).
       const skipForRebase = preflight.reason === 'local-commits' && typeof rebaseApproval === 'string'
-      if (!skipForAutoStash && !skipForRebase) {
+      if (!skipForRebase) {
         releaseLock()
         const body: Record<string, unknown> = {
           error: preflight.message,
