@@ -6,7 +6,7 @@
 // (null, so classify() judges it exactly as before).
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, symlinkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, symlinkSync, realpathSync, linkSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,8 +34,8 @@ const pass = (cmd: string, cwd = DL) => downloadOnly(cmd, 'expert', cwd, ROOTS)
 describe('downloadOnly: the allowed shapes', () => {
   it.each([
     `curl -q -o ${DL}/szamla.pdf https://www.eregistrator.hu/szamla/123.pdf`,
-    `curl -q -fsSL -o ${DL}/a.jpg 'https://cdn.example.com/img/a.jpg?w=800&h=600'`,
-    `curl -q --silent --show-error --fail --location --compressed --create-dirs --max-time 120 --connect-timeout 10 --max-redirs 5 --retry 2 --max-filesize 500M -X GET -o ${DL}/sub/b.png https://example.org/b.png`,
+    `curl -q -fsSL --proto-redir =https -o ${DL}/a.jpg 'https://cdn.example.com/img/a.jpg?w=800&h=600'`,
+    `curl -q --silent --show-error --fail --location --proto-redir =https --create-dirs --max-time 120 --connect-timeout 10 --max-redirs 5 --retry 2 --max-filesize 500M -X GET -o ${DL}/sub/b.png https://example.org/b.png`,
     `curl -q -sS -o szamla.pdf https://agopen.shop/wp-content/uploads/x.pdf`,
     `curl -q -o ${SCRATCH}/x.bin https://files.example.net/x.bin`,
     `yt-dlp --ignore-config --no-plugin-dirs -o '${DL}/%(id)s.%(ext)s' 'https://www.youtube.com/watch?v=abcdefghijk&t=10'`,
@@ -43,6 +43,10 @@ describe('downloadOnly: the allowed shapes', () => {
     `yt-dlp --ignore-config --no-plugin-dirs -x --audio-format mp3 -q --no-progress -o ${SCRATCH}/v.mp3 https://vimeo.com/123`,
   ])('passes: %s', (cmd) => {
     expect(pass(cmd)).not.toBeNull()
+  })
+
+  it('records a yt-dlp template as written, in its resolved folder', () => {
+    expect(pass(`yt-dlp --ignore-config --no-plugin-dirs -o 'sub/%(id)s.%(ext)s' https://youtu.be/abcdefghijk`)?.out).toBe(join(DL, 'sub', '%(id)s.%(ext)s'))
   })
 
   it('names the tool, host, path, the query only by its length, and the resolved file', () => {
@@ -88,6 +92,14 @@ describe('downloadOnly: every neighbour is refused', () => {
     ['--output-dir', `curl -q --output-dir ${DL} ${O} ${U}`],
     ['-sSv cluster', `curl -q -sSv ${O} ${U}`],
     ['=form', `curl -q --max-time=5 ${O} ${U}`],
+    ['-L without --proto-redir', `curl -q -L ${O} ${U}`],
+    ['-fsSL without --proto-redir', `curl -q -fsSL ${O} ${U}`],
+    ['--location without --proto-redir', `curl -q --location ${O} ${U}`],
+    ['--proto-redir other than =https', `curl -q -L --proto-redir all ${O} ${U}`],
+    ['--compressed', `curl -q --compressed ${O} ${U}`],
+    ['-o the shared /tmp/claude-<uid> outside the own project', `curl -q -o /tmp/claude-1000/bundled-skills/x.py ${U}`],
+    ['yt-dlp dot name', `yt-dlp --ignore-config --no-plugin-dirs -o '${DL}/.bashrc' ${U}`],
+    ['yt-dlp empty name', `yt-dlp --ignore-config --no-plugin-dirs -o '${DL}/' ${U}`],
     // the URL
     ['two URLs', `curl -q ${O} ${U} https://example.org/g`],
     ['no URL', `curl -q ${O}`],
@@ -164,7 +176,7 @@ describe('downloadOnly: every neighbour is refused', () => {
 })
 
 describe('downloadTarget: no symlink on the way', () => {
-  it('refuses a symlinked directory or file below the root, and a symlinked root', () => {
+  it('refuses a symlinked directory or file below the root, a hard-linked target, and a symlinked root', () => {
     const base = tmp('dl-link-')
     const root = join(base, 'letoltesek')
     mkdirSync(root)
@@ -173,6 +185,11 @@ describe('downloadTarget: no symlink on the way', () => {
     expect(downloadTarget(join(root, 'etc', 'x'), '/', [root])).toBeNull()
     expect(downloadTarget(join(root, 'f.pdf'), '/', [root])).toBeNull()
     expect(downloadTarget(join(root, 'new', 'x.pdf'), '/', [root])).toBe(join(root, 'new', 'x.pdf'))
+    writeFileSync(join(base, 'persona.md'), 'x')
+    linkSync(join(base, 'persona.md'), join(root, 'a.pdf'))
+    expect(downloadTarget(join(root, 'a.pdf'), '/', [root])).toBeNull()
+    writeFileSync(join(root, 'plain.pdf'), 'x')
+    expect(downloadTarget(join(root, 'plain.pdf'), '/', [root])).toBe(join(root, 'plain.pdf'))
     const linkRoot = join(base, 'linkroot')
     symlinkSync(base, linkRoot)
     expect(downloadTarget(join(linkRoot, 'x.pdf'), '/', [linkRoot])).toBeNull()
@@ -188,7 +205,8 @@ describe('plainWords', () => {
 
 describe('downloadRoots', () => {
   it('is the agent download folder and the scratchpad of this uid', () => {
-    expect(downloadRoots('expert', '/r', 1000)).toEqual(['/r/agents/expert/letoltesek', '/tmp/claude-1000'])
+    expect(downloadRoots('expert', '/r', 1000)).toEqual(['/r/agents/expert/letoltesek', '/tmp/claude-1000/-r-agents-expert'])
+    expect(downloadRoots('ops-finance', '/home/x/marveen', 1000)[1]).toBe('/tmp/claude-1000/-home-x-marveen-agents-ops-finance')
   })
 })
 
@@ -270,7 +288,14 @@ describe('the threshold: known project and owner approval', () => {
     ].map((x) => JSON.stringify(x)).join('\n') + '\nnot json\n')
     expect(downloadHour('expert', now, log)).toEqual({ count: 2, alerted: true })
     expect(downloadHour('zara', now, log)).toEqual({ count: 1, alerted: false })
-    expect(downloadHour('expert', now, join(log, 'missing'))).toEqual({ count: 0, alerted: false })
+    expect(downloadHour('expert', now, join(dirname(log), 'missing.jsonl'))).toEqual({ count: 0, alerted: false })
+    // Unreadable (or not a file): fail closed, the threshold holds.
+    expect(downloadHour('expert', now, dirname(log)).count).toBe(Infinity)
+    if (process.getuid?.() !== 0) {
+      chmodSync(log, 0o200)
+      expect(downloadHour('expert', now, log).count).toBe(Infinity)
+      chmodSync(log, 0o600)
+    }
   })
   it('bulkUntil takes a future mark of at most 7 days only', () => {
     const d = tmp('dl-until-')
@@ -313,14 +338,14 @@ describe('the hook end to end', () => {
   const grant = join(store, `egress-vendor-hosts-${agent}.json`)
   writeFileSync(grant, JSON.stringify({ download_only: true }))
   afterAll(() => rmSync(grant, { force: true }))
-  const scratch = `/tmp/claude-${process.getuid?.() ?? 0}`
+  const scratch = `/tmp/claude-${process.getuid?.() ?? 0}/${join(REPO, 'agents').replace(/[^A-Za-z0-9]/g, '-')}`
   const work = tmp('dl-hook-')
   const run = (command: string, env: Record<string, string> = {}) => spawnSync('node', [HOOK], {
     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: work, session_id: 'sess' }),
     encoding: 'utf-8',
     env: { ...process.env, BASH_EGRESS_AGENT_VENDOR_HOSTS: grant, BASH_EGRESS_DOWNLOAD_LOG: join(work, 'dl.jsonl'), BASH_EGRESS_BLOCK_LOG: join(work, 'blocks.jsonl'), BASH_EGRESS_VENDOR_HOSTS: join(work, 'none.json'), BASH_EGRESS_DOWNLOAD_NOTIFY: join(work, 'notify.sh'), BASH_EGRESS_APPROVALS_DB: join(work, 'no.db'), ...env },
   })
-  const out = `${scratch}/${agent}/f.pdf`
+  const out = `${scratch}-${agent}/s1/scratchpad/f.pdf`
 
   it('lets the download through and records it', () => {
     const r = run(`curl -q -sS -o ${out} 'https://unlisted.example.com/f.pdf?k=v'`)
@@ -382,7 +407,7 @@ describe('the hook end to end', () => {
 
   it('past the threshold lets yt-dlp through on record, marked (it is free outside this class too)', () => {
     const log = fullHour('over-yt.jsonl')
-    const r = run(`yt-dlp --ignore-config --no-plugin-dirs -o '${scratch}/${agent}/%(id)s.%(ext)s' https://youtu.be/abcdefghijk`, { BASH_EGRESS_DOWNLOAD_LOG: log })
+    const r = run(`yt-dlp --ignore-config --no-plugin-dirs -o '${scratch}-${agent}/%(id)s.%(ext)s' https://youtu.be/abcdefghijk`, { BASH_EGRESS_DOWNLOAD_LOG: log })
     expect(r.stdout).toBe('')
     expect(lastRecord(log)).toMatchObject({ tool: 'yt-dlp', over_threshold: true })
   })
@@ -401,7 +426,7 @@ describe('the hook end to end', () => {
     writeFileSync(bulkGrant, JSON.stringify({ download_only: true, download_bulk_until: new Date(Date.now() + 3600_000).toISOString() }))
     try {
       const log = fullHour('over-proj.jsonl', bulkAgent)
-      const r = run(`curl -q -o ${scratch}/${bulkAgent}/f.pdf https://unlisted.example.com/f.pdf`, { BASH_EGRESS_DOWNLOAD_LOG: log, BASH_EGRESS_AGENT_VENDOR_HOSTS: bulkGrant })
+      const r = run(`curl -q -o ${scratch}-${bulkAgent}/f.pdf https://unlisted.example.com/f.pdf`, { BASH_EGRESS_DOWNLOAD_LOG: log, BASH_EGRESS_AGENT_VENDOR_HOSTS: bulkGrant })
       expect(r.stdout).toBe('')
       expect(lastRecord(log)).toMatchObject({ agent: bulkAgent, excused: 'project' })
     } finally { rmSync(bulkGrant, { force: true }) }

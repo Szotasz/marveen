@@ -121,7 +121,7 @@
 // Fail-open on unparseable input or an internal error (logged): a crashed gate must not silence the
 // fleet. EXCEPT a command naming curl or wget, which denies on either (with the switch on this hook is
 // their only gate), and a nesting too deep to read, which denies. Every DENY is appended to the block log.
-import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from 'node:fs'
+import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync, openSync, readSync, closeSync, fstatSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve, basename, relative } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -290,7 +290,7 @@ export function measureOnly(command, measureHosts) {
 // The owner named expert, ops-finance, iris and zara (TG 3319); the main agent writes their files.
 // Two shapes pass, as ONE command with no shell syntax outside single quotes:
 //   curl -q [ -s -S -f -L (or a cluster of them, -fsSL) | --silent --show-error --fail --location
-//           | --compressed --create-dirs | -m N | --max-time N | --connect-timeout N | --max-redirs N
+//           (-L only together with --proto-redir =https) | --create-dirs | -m N | --max-time N | --connect-timeout N | --max-redirs N
 //           | --max-filesize N | --retry N | -X GET | --request GET ]... -o <file> '<https URL>'
 //   yt-dlp --ignore-config --no-plugin-dirs [ the listed read-only flags ] -o '<template>' '<https URL>'
 // - `-q` first for curl (no ~/.curlrc), `--ignore-config` and `--no-plugin-dirs` for yt-dlp (no
@@ -328,9 +328,14 @@ export function loadDownloadGrant(path = AGENT_VENDOR_HOSTS_PATH, storeDir = joi
     return raw && typeof raw === 'object' && raw.download_only === true ? m[1] : null
   } catch { return null }
 }
-// Where an agent's downloads may land. uid is a test seam.
+// Where an agent's downloads may land: its download folder and ITS OWN scratchpad tree. Claude Code
+// keys a session's scratchpad by the project path with every non-alphanumeric character turned into
+// '-' (/tmp/claude-<uid>/-home-x-marveen-agents-expert/<session>/scratchpad), so the root is that
+// project folder, not /tmp/claude-<uid> itself, which other agents' sessions and Claude Code's own
+// bundled skill scripts share. uid is a test seam.
 export function downloadRoots(agent, root = ROOT, uid = process.getuid?.() ?? 0) {
-  return [join(root, 'agents', agent, 'letoltesek'), `/tmp/claude-${uid}`]
+  const slug = join(root, 'agents', agent).replace(/[^A-Za-z0-9]/g, '-')
+  return [join(root, 'agents', agent, 'letoltesek'), `/tmp/claude-${uid}/${slug}`]
 }
 // Shell words of a command that holds no shell syntax outside single quotes; null otherwise.
 // Inside '...' everything is literal (bash does no expansion there), so a URL with & or ? goes in
@@ -358,7 +363,12 @@ export function plainWords(text) {
   return out
 }
 // The resolved file when `p` lands inside one of `roots`, null otherwise. No `..`, no `~`, no dot
-// element below the root, and no symlink from the root down (the root itself included).
+// element below the root, no symlink from the root down (the root itself included), and no existing
+// target with a second hard link (it could be a persona or a script linked in under a harmless name).
+// What this checks is the state when the hook runs: an agent runs as the same OS user and could
+// change the tree between this check and curl's open from a parallel call; a direct write to the
+// same file is open to it anyway. The aim is that a download never lands outside the folder by
+// accident or by a crafted path, not an OS boundary.
 export function downloadTarget(p, cwd, roots) {
   if (typeof p !== 'string' || p === '' || p === '-' || p.startsWith('~')) return null
   if (p.split('/').includes('..')) return null
@@ -371,7 +381,10 @@ export function downloadTarget(p, cwd, roots) {
     let at = r
     for (const s of [null, ...parts]) {
       if (s !== null) at = join(at, s)
-      try { if (lstatSync(at).isSymbolicLink()) return null } catch { break } // not there yet: nothing below it either
+      let st
+      try { st = lstatSync(at) } catch { break } // not there yet: nothing below it either
+      if (st.isSymbolicLink()) return null
+      if (at === abs && st.isFile() && st.nlink > 1) return null
     }
     return abs
   }
@@ -390,14 +403,20 @@ function downloadUrl(url) {
   return { host, path: u.pathname, queryLength: q === -1 ? 0 : url.length - q - 1 }
 }
 const NUM = (max) => (v) => /^\d{1,6}$/.test(v) && Number(v) <= max
-const DL_CURL_FLAGS = new Set(['--silent', '--show-error', '--fail', '--location', '--compressed', '--create-dirs'])
+// No --compressed: --max-filesize bounds the bytes on the wire, not the decoded size.
+const DL_CURL_FLAGS = new Set(['--silent', '--show-error', '--fail', '--location', '--create-dirs'])
 const DL_CURL_CLUSTER = /^-[sSfL]+$/
 const DL_CURL_VALUES = new Map([
   ['-m', NUM(3600)], ['--max-time', NUM(3600)], ['--connect-timeout', NUM(600)],
   ['--max-redirs', NUM(50)], ['--retry', NUM(10)],
   ['--max-filesize', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)],
   ['-X', (v) => v === 'GET'], ['--request', (v) => v === 'GET'],
+  ['--proto-redir', (v) => v === '=https'],
 ])
+// -L follows a redirect to plain http too, so a public redirector could turn the download into a GET
+// on a loopback port this gate keeps closed (an agent browser's DevTools port, CDPSUTI1126). A
+// redirect is therefore allowed only with --proto-redir =https (those ports do not speak TLS).
+const followsRedirect = (a) => a === '--location' || (DL_CURL_CLUSTER.test(a) && a.includes('L'))
 const DL_YTDLP_FLAGS = new Set(['--no-playlist', '--write-subs', '--write-auto-subs', '--skip-download',
   '--write-thumbnail', '--write-info-json', '-q', '--quiet', '--no-progress', '--no-warnings', '--no-cache-dir',
   '--restrict-filenames', '--no-mtime', '-x', '--extract-audio', '-w', '--no-overwrites'])
@@ -411,13 +430,16 @@ const DL_YTDLP_VALUES = new Map([
   ['--max-filesize', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)], ['-r', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)],
   ['--limit-rate', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)], ['--retries', NUM(20)], ['--socket-timeout', NUM(600)],
 ])
-// A yt-dlp output template: no TYPES: prefix, fields only in the last path element.
+// A yt-dlp output template: no TYPES: prefix, fields only in the last path element, and that element
+// neither empty nor starting with a dot. Returns { probe, name }: probe is checked as a path (the
+// fields cannot hold a /), name is the last element as written.
 function ytdlpTemplateFile(t) {
   if (typeof t !== 'string' || /^[a-z_]+:/i.test(t)) return null
   const slash = t.lastIndexOf('/')
   const dir = slash === -1 ? '' : t.slice(0, slash + 1)
-  if (dir.includes('%')) return null
-  return dir + 'f' // the file's element is checked as a plain name: its fields cannot hold a /
+  const name = t.slice(slash + 1)
+  if (dir.includes('%') || name === '' || name.startsWith('.')) return null
+  return { probe: dir + (name.includes('%') ? 'f' : name), name }
 }
 // The download-only verdict: { tool, host, path, queryLength, out } or null (null never allows
 // anything: classify() then judges the command as before).
@@ -438,8 +460,11 @@ export function downloadOnly(command, agent, cwd, roots = agent ? downloadRoots(
     if (flags.has(a) || (!yt && DL_CURL_CLUSTER.test(a))) continue
     if (a === '-o' || a === '--output') {
       if (out !== null || i + 1 >= w.length) return null
-      const file = yt ? ytdlpTemplateFile(w[i + 1]) : w[i + 1]
-      out = file === null ? null : downloadTarget(file, cwd, roots)
+      if (yt) {
+        const t = ytdlpTemplateFile(w[i + 1])
+        const probe = t === null ? null : downloadTarget(t.probe, cwd, roots)
+        out = probe === null ? null : join(dirname(probe), t.name)
+      } else out = downloadTarget(w[i + 1], cwd, roots)
       if (out === null) return null
       i++
       continue
@@ -450,6 +475,7 @@ export function downloadOnly(command, agent, cwd, roots = agent ? downloadRoots(
     url = a
   }
   if (out === null || url === null || (yt && !DL_YTDLP_REQUIRED.every((r) => seen.has(r)))) return null
+  if (!yt && w.some(followsRedirect) && !w.some((a, k) => a === '--proto-redir' && w[k + 1] === '=https')) return null
   const u = downloadUrl(url)
   return u ? { tool: w[0], ...u, out } : null
 }
@@ -468,11 +494,22 @@ export function downloadOnly(command, agent, cwd, roots = agent ? downloadRoots(
 export const DOWNLOAD_BULK_MAX_DAYS = 7
 export const DOWNLOAD_BULK_CATEGORY = 'download_bulk'
 export const APPROVALS_DB = process.env.BASH_EGRESS_APPROVALS_DB || join(ROOT, 'store', 'claudeclaw.db')
-// The agent's downloads within the last hour and whether a warning already went out in it.
+// The agent's downloads within the last hour and whether a warning already went out in it. Only the
+// last DOWNLOAD_TAIL_BYTES are read (the record is never rotated, and the hook has 8 s). No record
+// yet (ENOENT) is zero; any other read error is Infinity, so the threshold holds (fail closed).
+const DOWNLOAD_TAIL_BYTES = 1 << 20
 export function downloadHour(agent, now = Date.now(), log = DOWNLOAD_LOG) {
   let text = ''
-  try { text = readFileSync(log, 'utf-8') } catch { return { count: 0, alerted: false } }
-  if (text.length > 1 << 20) text = text.slice(-(1 << 20))
+  try {
+    const fd = openSync(log, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const len = Math.min(size, DOWNLOAD_TAIL_BYTES)
+      const buf = Buffer.alloc(len)
+      readSync(fd, buf, 0, len, size - len)
+      text = buf.toString('utf-8')
+    } finally { closeSync(fd) }
+  } catch (e) { return e?.code === 'ENOENT' ? { count: 0, alerted: false } : { count: Infinity, alerted: false } }
   let count = 0, alerted = false
   for (const line of text.split('\n')) {
     let j
@@ -514,7 +551,7 @@ export function recordDownload(d, agent, session, notify, now = Date.now(), log 
   appendFileSync(log, JSON.stringify({ ts: new Date(now).toISOString(), agent, session: session ?? null, tool: d.tool, host: d.host, path: d.path, query_len: d.queryLength, out: d.out, ...extra }) + '\n')
   try {
     const { count, alerted } = downloadHour(agent, now, log)
-    if (count < limit || alerted) return
+    if (count < limit || alerted || !Number.isFinite(count)) return
     appendFileSync(log, JSON.stringify({ ts: new Date(now).toISOString(), agent, alert: true, count }) + '\n')
     const tail = extra.excused === 'project' ? 'Előre jelölt nagy letöltős projekt (download_bulk_until) alatt fut tovább.'
       : extra.excused === 'approval' ? 'A jóváhagyott download_bulk kérés alapján fut tovább (1 óra).'
@@ -2648,11 +2685,14 @@ if (isInvokedDirectly()) {
   const grant = loadDownloadGrant()
   if (grant) {
     const cwd = typeof payload?.cwd === 'string' && payload.cwd.startsWith('/') ? payload.cwd : process.cwd()
-    const d = downloadOnly(payload?.tool_input?.command, grant, cwd)
+    let d = null
+    try { d = downloadOnly(payload?.tool_input?.command, grant, cwd) } catch { d = null } // classify() judges
     if (d) {
       const now = Date.now()
       let extra = {}
-      if (downloadHour(grant, now).count >= DOWNLOAD_ALERT_PER_HOUR) {
+      let hour
+      try { hour = downloadHour(grant, now).count } catch { hour = Infinity }
+      if (hour >= DOWNLOAD_ALERT_PER_HOUR) {
         if (bulkUntil(AGENT_VENDOR_HOSTS_PATH, now)) extra = { excused: 'project' }
         else if (await bulkApproved(grant, Math.floor(now / 1000))) extra = { excused: 'approval' }
         else if (d.tool === 'yt-dlp') extra = { over_threshold: true }
