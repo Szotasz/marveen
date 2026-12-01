@@ -90,6 +90,11 @@ describe('renderApprovalCard: the server renders the stored envelope, never the 
     const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
     for (const s of ['Művelet', 'forward', 'Eredeti levél (messageId)', 'm2', 'Válasz mindenkinek']) expect(json).toContain(s)
   })
+  it('PR #3247 review: a Gmail MCP letter shows its inline image and send-as alias', () => {
+    const env = { ...ENV, from: 'alias@example.com', inline_images: [{ cid: 'logo1', name: 'logo.png', sha256: 'ab'.repeat(32), size: 2 }] }
+    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
+    for (const s of ['Beágyazott kép', `cid:logo1 logo.png (sha256 ${'ab'.repeat(32)})`, 'Feladó (from)', 'alias@example.com']) expect(json).toContain(s)
+  })
   it('a long text is cut, and the card says where the rest is', () => {
     const long = { ...ENV, text: 'x'.repeat(CARD_TEXT_PREVIEW + 25) }
     const json = JSON.stringify(renderApprovalCard(request(), long, 'h', 'e', 'n', 'en'))

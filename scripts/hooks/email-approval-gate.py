@@ -1182,8 +1182,10 @@ def content_anchor(env: dict) -> str:
     # at send time; their sha256 (and the address swap) joins the canon the
     # same way, only when present. LEVELKAPUGOOGLE1201: a connector forward's
     # original (message_id), a reply_all flag and the reply_all/forward tool
-    # (mcp_op) join the same way.
-    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all", "mcp_op"):
+    # (mcp_op) join the same way. PR #3247 review: the Gmail MCP's inline images
+    # and its from/mimeType/threadId/inReplyTo fields too.
+    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all", "mcp_op",
+                "inline_images", "from", "mime_type", "thread_id", "in_reply_to"):
         if env.get(key):
             fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1734,6 +1736,13 @@ def summarize(env: dict) -> str:
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
         extra += " | Csatolmany: " + ", ".join(f"{a['name']} ({a['sha256'][:16]})" for a in env["attachments"])
+    if env.get("inline_images"):
+        extra += " | Beagyazott kep: " + ", ".join(f"cid:{i['cid']} {i['name']} ({i['sha256'][:16]})"
+                                                   for i in env["inline_images"])
+    for key, label in (("from", "Felado (from)"), ("mime_type", "mimeType"), ("thread_id", "Szal (threadId)"),
+                       ("in_reply_to", "Valasz erre (inReplyTo)")):
+        if env.get(key):
+            extra += f" | {label}: {env[key]}"
     if env.get("account"):
         extra += f" | Fiok: {env['account']}"
     if env.get("body_format"):

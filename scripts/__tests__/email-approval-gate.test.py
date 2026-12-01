@@ -698,6 +698,92 @@ with tempfile.TemporaryDirectory() as td:
     check("LEVELKAPUGOOGLE1201: a plain reply's summary has none of them (control)",
           "MINDENKINEK" not in s_plain and "Muvelet" not in s_plain and "Eredeti level" not in s_plain, s_plain)
 
+    # --- PR #3247 review: the Gmail MCP's inlineImages and optional send fields --
+    # Measured on e9f1cb81: an inlineImages {cid, path} item left the anchor and
+    # the summary unchanged, so one approval covered a file the owner never saw.
+    gmail_tool = "mcp__server-gmail-autoauth-mcp__send_email"
+    html = '<p>Szia</p><img src="cid:logo1">'
+
+    def g_ti(**ti):
+        return dict({"to": ["a@b.hu"], "subject": "T", "body": body, "htmlBody": html}, **ti)
+
+    def g_env(**ti):
+        return _ex.collect_email_envelope(gmail_tool, g_ti(**ti))
+
+    def g_anc(**ti):
+        return _g.content_anchor(g_env(**ti))
+
+    g_base = g_env()
+    g_plain = _g.content_anchor(g_base)
+    check("PR3247: a Gmail MCP letter without inlineImages/from/mimeType/threadId/inReplyTo keeps the pre-fix canon",
+          g_plain == old_anchor(["a@b.hu"], g_base["text"]), f"env={g_base!r}")
+    img_path = os.path.join(td, "logo-3247.png")
+    with open(img_path, "wb") as fh:
+        fh.write(b"v1")
+    p_item = {"cid": "logo1", "path": img_path}
+    i1 = g_anc(inlineImages=[p_item])
+    check("PR3247: an inlineImages path item changes the anchor", i1 != g_plain)
+    with open(img_path, "wb") as fh:
+        fh.write(b"v2")
+    check("PR3247: an inlineImages path item is hashed by content", i1 != g_anc(inlineImages=[p_item]))
+    check("PR3247: the cid, the filename and the contentType of a path item change the anchor",
+          len({g_anc(inlineImages=[p_item]), g_anc(inlineImages=[dict(p_item, cid="logo2")]),
+               g_anc(inlineImages=[dict(p_item, filename="x.png")]),
+               g_anc(inlineImages=[dict(p_item, contentType="image/png")])}) == 4)
+    c_item = {"cid": "logo1", "content": "iVBORw0K", "contentType": "image/png"}
+    c1 = g_anc(inlineImages=[c_item])
+    check("PR3247: an inlineImages content item is hashed (canonical JSON, every field)",
+          c1 != g_plain and c1 != g_anc(inlineImages=[dict(c_item, content="iVBORw0L")])
+          and c1 != g_anc(inlineImages=[dict(c_item, contentType="image/jpeg")]))
+    check("PR3247: inlineImages order does not change the anchor",
+          g_anc(inlineImages=[c_item, p_item]) == g_anc(inlineImages=[p_item, c_item]))
+    img_fifo = os.path.join(td, "logo-3247.fifo")
+    os.mkfifo(img_fifo)
+    # relpath: an EXISTING file named relative to this cwd, which the MCP would resolve against its own cwd.
+    bad_images = ([{"cid": "a", "path": "rel/logo.png"}], [{"cid": "a", "path": "~/logo.png"}],
+                  [{"cid": "a", "path": os.path.relpath(img_path)}],
+                  [{"cid": "a", "path": os.path.join(td, "nincs.png")}], [{"cid": "a", "path": td}],
+                  [{"cid": "a", "path": img_fifo}], [{"cid": "a", "path": "/dev/zero"}],
+                  [{"cid": "a", "path": img_path, "url": "https://x/a.png"}],
+                  [{"cid": "a", "path": img_path, "content": "QUJD"}], [{"cid": "a"}], [{"path": img_path}],
+                  [{"cid": "", "path": img_path}], [{"cid": 7, "path": img_path}],
+                  [{"cid": "a", "content": {"path": img_path}}], [{"cid": "a", "path": ""}],
+                  [img_path], ["x"], "x", {"cid": "a", "path": img_path})
+    for bad in bad_images:
+        env = g_env(inlineImages=bad)
+        check(f"PR3247: inlineImages={bad!r} is unreadable (fail-closed)", bool(env["unreadable_reason"]), f"env={env!r}")
+    # Deny BEFORE consume: an approval for the image-less letter (what e9f1cb81
+    # computed for every one of these) stays unused when the item is unreadable.
+    store_img = make_store(os.path.join(td, "simg"), level=2)
+    approve(store_img, g_plain)
+
+    def unconsumed_count(store):  # the module-level helper of the same name is defined further down
+        con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+        n = con.execute("SELECT COUNT(*) FROM approvals WHERE consumed_at IS NULL").fetchone()[0]
+        con.close()
+        return n
+    code, _, err = run_gate(store_img, {"tool_name": gmail_tool,
+                                        "tool_input": g_ti(inlineImages=[{"cid": "logo1", "path": "rel/logo.png"}])})
+    check("PR3247: a relative inlineImages path is DENIED and the approval stays unused",
+          code == 2 and "nem horgonyozhato" in err and unconsumed_count(store_img) == 1,
+          f"exit={code} left={unconsumed_count(store_img)} err={err[:200]!r}")
+    code, _, err = run_gate(store_img, {"tool_name": gmail_tool, "tool_input": g_ti(inlineImages=[p_item])})
+    check("PR3247: the image-less letter's approval does not cover the letter with an image",
+          code == 2 and unconsumed_count(store_img) == 1, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store_img, {"tool_name": gmail_tool, "tool_input": g_ti()})
+    check("PR3247: control: the same approval lets the image-less letter through",
+          code == 0 and unconsumed_count(store_img) == 0, f"exit={code} err={err[:200]!r}")
+    s_img = _g.summarize(g_env(inlineImages=[p_item]))
+    check("PR3247: the summary shows the inline image (cid, name, sha256)",
+          "Beagyazott kep: cid:logo1 logo-3247.png (" in s_img, s_img)
+    check("PR3247: the summary of an image-less letter has no inline image (control)",
+          "Beagyazott" not in _g.summarize(g_base))
+    for field, val in (("from", "alias@b.hu"), ("mimeType", "text/html"), ("threadId", "t-3247"),
+                       ("inReplyTo", "<m3247@b.hu>")):
+        check(f"PR3247: {field} changes the anchor when present", g_anc(**{field: val}) != g_plain)
+        check(f"PR3247: an empty {field} keeps the anchor", g_anc(**{field: ""}) == g_plain)
+        check(f"PR3247: the summary shows {field}", val in _g.summarize(g_env(**{field: val})))
+
     # --- EMAILALLANDOCIMZETT926: allando cimzett-lista, CSAK level 2-n --------
     # A funkcio egyetlen dolga, hogy EGY cimre jovahagyas nelkul lehessen kuldeni,
     # ugy, hogy minden mas cimzett a regi uton maradjon. Ezert minden teszt parban

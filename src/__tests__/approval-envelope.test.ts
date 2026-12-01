@@ -23,6 +23,10 @@ const VECTORS: Record<string, MailEnvelope> = {
   // LEVELKAPUGOOGLE1201: the connector fields and the extractor's {name, sha256, size} attachment item.
   connector_ops: { to: ['a@example.com'], cc: [], text: 'x', message_id: 'm2', reply_all: 'True', mcp_op: 'forward' },
   attachment_with_size: { to: ['a@example.com'], cc: [], text: 'x', attachments: [{ name: 'a.pdf', sha256: 'cd'.repeat(32), size: 1234 }] },
+  // PR #3247 review: the Gmail MCP's inline images and its from/mimeType/threadId/inReplyTo fields.
+  gmail_mcp: { to: ['a@example.com'], cc: [], text: 'x', from: 'alias@example.com', mime_type: 'text/html', thread_id: 't1',
+    in_reply_to: '<m1@example.com>', inline_images: [{ cid: 'logo1', name: 'logo.png', sha256: 'ab'.repeat(32), size: 2, content_type: 'image/png' },
+      { cid: 'logo2', name: 'b.png', sha256: 'cd'.repeat(32), size: 3 }] },
 }
 
 function pythonAnchors(envs: Record<string, MailEnvelope>): Record<string, string> {
@@ -54,6 +58,8 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
       { ...base, account: 'other@example.hu' }, { ...base, reply_to: ['INBOX', 1] }, { ...base, body_format: 'plain' },
       { ...base, message_id: 'm9' }, { ...base, reply_all: 'True' }, { ...base, mcp_op: 'reply_all' },
       { ...base, attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32), size: 1 }, { name: 'b.txt', sha256: 'ef'.repeat(32) }] },
+      { ...base, inline_images: [{ cid: 'a', name: 'a.png', sha256: 'ab'.repeat(32), size: 1 }] }, { ...base, from: 'x@example.com' },
+      { ...base, mime_type: 'text/html' }, { ...base, thread_id: 't1' }, { ...base, in_reply_to: '<m1@example.com>' },
     ]
     for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
   })
@@ -69,6 +75,7 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
     expect(parseEnvelope(VECTORS.html_and_attachments)).toEqual(VECTORS.html_and_attachments)
     expect(parseEnvelope(VECTORS.connector_ops)).toEqual(VECTORS.connector_ops)
     expect(parseEnvelope(VECTORS.attachment_with_size)).toEqual(VECTORS.attachment_with_size)
+    expect(parseEnvelope(VECTORS.gmail_mcp)).toEqual(VECTORS.gmail_mcp)
   })
 
   it('an envelope the REAL Python extractor builds parses and anchors the same (forward, replyAll, attachment)', () => {
@@ -81,7 +88,10 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
       'att = [{"filename": "a.pdf", "mimeType": "application/pdf", "content": "QUJD"}]',
       'out = {}',
       'for k, (tool, ti) in {"fwd": ("forward", {"messageId": "m1", "to": ["a@example.com"], "body": "Lásd lent.", "attachments": att}),',
-      '                      "all": ("reply", {"messageId": "m1", "body": "Válasz.", "replyAll": True})}.items():',
+      '                      "all": ("reply", {"messageId": "m1", "body": "Válasz.", "replyAll": True}),',
+      '                      "img": ("send_message", {"to": ["a@example.com"], "body": "x", "htmlBody": "<img src=\'cid:l\'>", "from": "alias@example.com",',
+      '                              "mimeType": "text/html", "threadId": "t1", "inReplyTo": "<m1@example.com>",',
+      '                              "inlineImages": [{"cid": "l", "content": "iVBORw0K", "contentType": "image/png"}]})}.items():',
       '    env = ex.collect_email_envelope("mcp__claude_ai_Gmail__" + tool, ti); env.pop("unreadable_reason")',
       '    out[k] = {"env": env, "anchor": g.content_anchor(env)}',
       'print(json.dumps(out))',
@@ -94,6 +104,9 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
       expect(contentAnchor(env!), k).toBe(v.anchor)
     }
     expect((got.fwd.env as MailEnvelope).attachments![0].size).toBeGreaterThan(0)
+    const img = got.img.env as MailEnvelope
+    expect(img.inline_images![0]).toMatchObject({ cid: 'l', name: 'l', content_type: 'image/png' })
+    expect([img.from, img.mime_type, img.thread_id, img.in_reply_to]).toEqual(['alias@example.com', 'text/html', 't1', '<m1@example.com>'])
   })
 
   it('refuses an unknown field, a wrong type, a float, a lone surrogate, a malformed attachment', () => {
@@ -106,6 +119,12 @@ describe('parseEnvelope: only a value the Python rule serialises the same way', 
       { to: [], cc: [], text: 'x', attachments: [{ name: 'a', sha256: 'b', size: -1 }] },
       { to: [], cc: [], text: 'x', attachments: [{ name: 'a', sha256: 'b', size: '1' }] },
       { to: [], cc: [], text: 'x', reply_all: true }, { to: [], cc: [], text: 'x', message_id: 7 }, { to: [], cc: [], text: 'x', mcp_op: ['forward'] },
+      { to: [], cc: [], text: 'x', inline_images: {} }, { to: [], cc: [], text: 'x', inline_images: [{ cid: 'a', name: 'a', sha256: 'b' }] },
+      { to: [], cc: [], text: 'x', inline_images: [{ cid: 'a', name: 'a', sha256: 'b', size: 1, path: '/x' }] },
+      { to: [], cc: [], text: 'x', inline_images: [{ cid: 1, name: 'a', sha256: 'b', size: 1 }] },
+      { to: [], cc: [], text: 'x', inline_images: [{ cid: 'a', name: 'a', sha256: 'b', size: 1, content_type: 7 }] },
+      { to: [], cc: [], text: 'x', from: ['a'] }, { to: [], cc: [], text: 'x', mime_type: 1 }, { to: [], cc: [], text: 'x', thread_id: true },
+      { to: [], cc: [], text: 'x', in_reply_to: null },
     ]
     for (const b of bad) expect(parseEnvelope(b), JSON.stringify(b)).toBeNull()
   })
@@ -142,5 +161,9 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
     expect(raw).toContain('replyAll mező: False')
     expect(raw).not.toContain('Válasz mindenkinek')
     expect(envelopeText(VECTORS.plain, 'h')).not.toMatch(/Művelet|messageId|mindenkinek|replyAll/)
+    const g = envelopeText(VECTORS.gmail_mcp, 'h')
+    for (const s of [`Beágyazott kép: cid:logo1 logo.png (sha256 ${'ab'.repeat(32)}), cid:logo2 b.png`, 'Feladó (from): alias@example.com',
+      'mimeType: text/html', 'Szál (threadId): t1', 'Válasz erre (inReplyTo): <m1@example.com>']) expect(g).toContain(s)
+    expect(envelopeText(VECTORS.plain, 'h')).not.toMatch(/Beágyazott|from|mimeType|threadId|inReplyTo/)
   })
 })

@@ -9,13 +9,15 @@
  *
  * The rule is the Python one, byte for byte (shared test vectors: src/__tests__/approval-envelope.test.ts runs both):
  * fields to, cc, text always; bcc, render, html_sha256, attachments, account, reply_to, body_format, message_id,
- * reply_all, mcp_op only when Python
+ * reply_all, mcp_op, inline_images, from, mime_type, thread_id, in_reply_to only when Python
  * would call them truthy; canonical JSON with sorted keys, "," and ":" separators, non-ASCII as is; sha256 hex.
  */
 import { createHash } from 'node:crypto'
 
 // size: the byte count the Python extractor adds ({name, sha256, size}); optional, so older two-key items still parse.
 export interface MailAttachment { name: string; sha256: string; size?: number }
+// PR #3247 review: the Gmail MCP's inlineImages item as email_extract.mcp_inline_images builds it.
+export interface MailInlineImage { cid: string; name: string; sha256: string; size: number; content_type?: string }
 
 export interface MailEnvelope {
   to: string[]
@@ -32,10 +34,15 @@ export interface MailEnvelope {
   message_id?: string
   reply_all?: string
   mcp_op?: string
+  inline_images?: MailInlineImage[]
+  from?: string
+  mime_type?: string
+  thread_id?: string
+  in_reply_to?: string
 }
 
 const OPTIONAL = ['bcc', 'render', 'html_sha256', 'attachments', 'account', 'reply_to', 'body_format', 'message_id', 'reply_all',
-  'mcp_op'] as const
+  'mcp_op', 'inline_images', 'from', 'mime_type', 'thread_id', 'in_reply_to'] as const
 const KNOWN = new Set<string>(['to', 'cc', 'text', ...OPTIONAL])
 
 /** A string Python can encode as UTF-8 (no lone surrogate: there Python raises and no anchor exists). */
@@ -65,7 +72,8 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
   if (!isStrList(o.to) || !isStrList(o.cc) || !isStr(o.text)) return null
   const env: MailEnvelope = { to: o.to, cc: o.cc, text: o.text }
   if (o.bcc !== undefined) { if (!isStrList(o.bcc)) return null; env.bcc = o.bcc }
-  for (const k of ['render', 'html_sha256', 'account', 'body_format', 'message_id', 'reply_all', 'mcp_op'] as const) {
+  for (const k of ['render', 'html_sha256', 'account', 'body_format', 'message_id', 'reply_all', 'mcp_op', 'from', 'mime_type',
+    'thread_id', 'in_reply_to'] as const) {
     if (o[k] !== undefined) { const v = o[k]; if (!isStr(v)) return null; env[k] = v }
   }
   if (o.attachments !== undefined) {
@@ -81,6 +89,22 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
       list.push(e.size === undefined ? { name: e.name, sha256: e.sha256 } : { name: e.name, sha256: e.sha256, size: e.size as number })
     }
     env.attachments = list
+  }
+  if (o.inline_images !== undefined) {
+    const a = o.inline_images
+    if (!Array.isArray(a)) return null
+    const list: MailInlineImage[] = []
+    for (const x of a) {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) return null
+      const e = x as Record<string, unknown>
+      if (Object.keys(e).some((k) => !['cid', 'name', 'sha256', 'size', 'content_type'].includes(k))) return null
+      if (!isStr(e.cid) || !isStr(e.name) || !isStr(e.sha256) || !(Number.isSafeInteger(e.size) && (e.size as number) >= 0)) return null
+      if (e.content_type !== undefined && !isStr(e.content_type)) return null
+      const img: MailInlineImage = { cid: e.cid, name: e.name, sha256: e.sha256, size: e.size as number }
+      if (e.content_type !== undefined) img.content_type = e.content_type as string
+      list.push(img)
+    }
+    env.inline_images = list
   }
   if (o.reply_to !== undefined) {
     const r = o.reply_to
@@ -131,10 +155,13 @@ export function verifiedEnvelope(r: { category: string; action_payload: string |
 const ENVELOPE_LABELS = {
   hu: { to: 'Címzett', cc: 'Másolat', bcc: 'Titkos másolat', account: 'Fiók', replyTo: 'Válasz erre', render: 'Megjelenítés',
     format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)',
-    op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező' },
+    op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
+    inlineImage: 'Beágyazott kép', from: 'Feladó (from)', mimeType: 'mimeType', threadId: 'Szál (threadId)',
+    inReplyTo: 'Válasz erre (inReplyTo)' },
   en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
     format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)',
-    op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field' },
+    op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
+    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)' },
 }
 
 /** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
@@ -146,6 +173,13 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   if (truthy(env.message_id)) out.push({ title: l.messageId, value: env.message_id! })
   if (truthy(env.reply_all)) out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
     : { title: l.replyAllField, value: env.reply_all! })
+  // PR #3247 review: the Gmail MCP fields, for the text and the Teams card alike.
+  if (truthy(env.from)) out.push({ title: l.from, value: env.from! })
+  if (truthy(env.mime_type)) out.push({ title: l.mimeType, value: env.mime_type! })
+  if (truthy(env.thread_id)) out.push({ title: l.threadId, value: env.thread_id! })
+  if (truthy(env.in_reply_to)) out.push({ title: l.inReplyTo, value: env.in_reply_to! })
+  if (truthy(env.inline_images)) out.push({ title: l.inlineImage,
+    value: env.inline_images!.map((i) => `cid:${i.cid} ${i.name} (sha256 ${i.sha256})`).join(', ') })
   return out
 }
 
