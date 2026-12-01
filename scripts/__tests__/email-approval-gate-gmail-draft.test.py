@@ -135,6 +135,12 @@ class Fake:
 
 
 def load_sender(root):
+    # Each case has its own disposable project: drop the modules an earlier project's sender imported
+    # (sender_check and what it loads), or the new sender would check against a deleted project's store.
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None) or ""
+        if os.sep + "proj" + os.sep + "scripts" + os.sep in f:
+            del sys.modules[name]
     spec = importlib.util.spec_from_file_location(f"gsd_{abs(hash(root))}", os.path.join(root, "scripts", "gmail-send-draft.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
