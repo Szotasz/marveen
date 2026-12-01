@@ -461,6 +461,13 @@ with tempfile.TemporaryDirectory() as td:
                      ("text inside a table outside a cell", "<table>Nem<tr><td>a</td></tr></table>"),
                      ("an unclosed element", "<p><span>a</p>")):
         check(f"6324 J2-d, {label}: refused", shown(h) is None)
+    for label, h in (("W1 !important on a colour", "<p><span style=\"color:#fff !important;color:#000\">Nem</span> x</p>"),
+                     ("W2 !important on a background", "<p><span style=\"background-color:#000 !important;background-color:#fff\">Nem</span> x</p>"),
+                     ("W3 a second, invalid background", "<p><span style=\"background:#000;background:5 #fff\">Nem</span> x</p>"),
+                     ("W4 a link in its default colour on that colour", "<table><tr><td bgcolor=\"#0000ee\"><a href=\"https://e.example\">Nem</a></td></tr></table>")):
+        check(f"6328 J2-e, {label}: refused", shown(h) is None)
+    t = shown("<table><tr><td bgcolor=\"#0000ee\"><a href=\"https://e.example\" style=\"color:#ffffff\">link</a></td></tr></table>")
+    check("a link with its own readable colour on a dark cell: allowed", t is not None and t[0] == "link", str(t))
     # Marveen 6327: real templates (a partner offer) use role="presentation" and a colour-only background shorthand.
     t = shown("<table role='presentation' style='background:0% 0% repeat rgb(11,107,95)'><tr><td style='color:#ffffff'>Ajánlat</td></tr></table>")
     check("a template table: role=presentation and a colour background shorthand, white text on it: allowed", t is not None and t[0] == "Ajánlat", str(t))

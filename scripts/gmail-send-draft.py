@@ -298,7 +298,13 @@ class _VisibleText(HTMLParser):
         for k in ("width", "height"):
             if k in a and _tiny(a[k] + ("" if a[k].strip().endswith("%") else "px")):
                 hides = True
-        for name, value in _declarations(a.get("style", ""), self._fail):
+        decls = _declarations(a.get("style", ""), self._fail)
+        link_colors = []
+        if tag == "a" and not any(n == "color" for n, _ in decls):
+            # 6328 J2-e (W4): a link without its own colour is drawn in the browser's link colours (unvisited
+            # #0000ee, visited #551a8b), not in the inherited colour; both must be readable on the background.
+            link_colors = [(0, 0, 238), (85, 26, 139)]
+        for name, value in decls:
             if name not in self._PROPS:
                 self._fail(f"style {name}")
             elif name == "display":
@@ -314,9 +320,9 @@ class _VisibleText(HTMLParser):
                 bg = _color(value) or self._fail(f"background-color {value!r}") or bg
             elif name == "background":
                 bg = _background_color(value) or self._fail(f"background {value!r}") or bg
-        if _contrast(color, bg) < 2.0:
+        if _contrast(color, bg) < 2.0 or any(_contrast(c, bg) < 2.0 for c in link_colors):
             hides = True
-        return (tag, hides, color, bg)
+        return (tag, hides, link_colors[0] if link_colors else color, bg)
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
@@ -426,7 +432,7 @@ def _background_color(v):
         if c is not None and color is None:
             color = c
         elif t in ("repeat", "no-repeat", "repeat-x", "repeat-y", "scroll", "fixed", "left", "right", "top",
-                   "bottom", "center") or re.fullmatch(r"\d+(\.\d+)?(%|px)?", t):
+                   "bottom", "center") or re.fullmatch(r"\d+(\.\d+)?(%|px)|0", t):
             continue
         else:
             return None
@@ -466,7 +472,7 @@ def _declarations(style, fail):
     if "\\" in style or "/*" in style or re.search(r"(?i)url\s*\(|expression|@", style):
         fail("style value with an escape, a comment, url() or @")
         return []
-    out = []
+    out, seen = [], set()
     for decl in style.split(";"):
         if not decl.strip():
             continue
@@ -474,7 +480,15 @@ def _declarations(style, fail):
             fail("style without a colon")
             continue
         name, value = decl.split(":", 1)
-        value = value.strip().lower().replace("!important", "").strip()
+        value = value.strip().lower()
+        if "!" in value:
+            fail("!important")  # 6328 J2-e (W1, W2): the declaration that wins is not the last one
+        # 6328 J2-e (W1-W3): one declaration per property, background and background-color counted as one, so no
+        # browser rule (priority, a dropped invalid value) can pick another value than the one read here
+        key = "background" if name.strip().lower() in ("background", "background-color") else name.strip().lower()
+        if key in seen:
+            fail(f"{key} declared twice")
+        seen.add(key)
         if re.search(r"(^|[\s(,])-\s*\.?\d", value):
             fail(f"negative length in {name.strip().lower()}")  # 6324 J2-d (V4): margin-left:-9999px moves text away
         out.append((name.strip().lower(), value))
