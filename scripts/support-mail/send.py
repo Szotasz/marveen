@@ -60,6 +60,17 @@ if os.environ.get("SUPPORT_OWNER_CC") and os.environ.get("SUPPORT_OWNER_CC") != 
           + "). Allitsd be a .env-ben.", file=sys.stderr)
 
 
+def html_to_text(html_body):
+    """Readable plain text from an --html body (rows and paragraphs on their own lines,
+    table cells separated by two spaces). Used as the text/plain alternative."""
+    import re as _re
+    import html as _html
+    txt = _re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6])>", "\n", html_body)
+    txt = _re.sub(r"(?i)</t[dh]>", "  ", txt)
+    txt = _html.unescape(_re.sub(r"<[^>]+>", "", txt))
+    return "\n".join(line.strip() for line in txt.splitlines() if line.strip())
+
+
 def envelope_recipients(to, cc=None):
     """SMTP envelope recipients from the --to and --cc values (SENDMAILLIST928).
 
@@ -305,7 +316,10 @@ def main():
         msg.set_content(body)
         msg.add_alternative(html_wrap.to_html(body), subtype="html")
     elif a.html:
-        msg.set_content("A levél HTML formátumú; nézd HTML-képes kliensben.")
+        # A real text twin of the HTML instead of a one-line stub: a text/plain part
+        # that differs from the HTML scores MPART_ALT_DIFF in SpamAssassin (measured
+        # 2026-12-01 on an amavis server), and plain-text readers and previews show it.
+        msg.set_content(html_to_text(body) or "A levél HTML formátumú; nézd HTML-képes kliensben.")
         msg.add_alternative(body, subtype="html")
     else:
         msg.set_content(body)
