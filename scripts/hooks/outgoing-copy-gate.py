@@ -180,6 +180,7 @@ _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
 # (_NODE_INTERPRETERS, maintainer decision) is unchanged on purpose.
 _NODEISH = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|npx)$", re.I)
 _GRAPHMAIL = re.compile(r"^graph-mail(\.ts|\.js)?$", re.I)
+_GMAILDRAFTSEND = re.compile(r"^gmail-send-draft\.py$", re.I)  # GMAILSENDDRAFT1201; twin: GMAILDRAFTSEND in email-send-gate.mjs
 _WRAPPER_SHELL = re.compile(r"^(sh|bash|zsh|dash)$", re.I)
 _CURLISH = re.compile(r"^(curl|wget|http)$", re.I)
 # Interpreter kod-string argumentum (python -c / node -e): az interpreternek
@@ -1413,6 +1414,10 @@ def _head_is_send(toks, depth: int) -> bool:
         return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
+        return True
+    # GMAILSENDDRAFT1201: the draft sender sends whatever flags it gets (it reads
+    # the letter from the draft), so naming it anywhere in the segment is a send.
+    if any(_GMAILDRAFTSEND.match(_basename(t)) for t in toks):
         return True
     # curl/wget: a cel-token akkor is muvelet, ha idezojelben allt -- a
     # horgonyzott minta valasztja el a payload-belseji emlitestol.

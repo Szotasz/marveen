@@ -132,14 +132,15 @@ def _ledger_check(gate, letter):
     try:
         known = rl.load_ledger(os.path.join(STORE, "verified-recipients.json"))
         verified = []
-        for raw in (letter.get("raw_to"), letter.get("raw_cc")):
+        for raw in (letter.get("raw_to"), letter.get("raw_cc"), letter.get("raw_bcc")):
             if raw:
                 verified += rl.verified_addresses(raw, known)
     except (rl.LedgerUnreadable, rl.RecipientRefused) as exc:
         raise Refused(f"{exc}. Csak a cimzett-ledgerben (store/verified-recipients.json) levo cimre "
                       "megy level, a gazda-CC-re is; uj cimet forrassal vegyel fel: "
                       "node scripts/recipient-ledger.mjs add <cim> --source <forras>")
-    delivered = {rl.normalize_address(a) for a in list(letter["to"]) + list(letter.get("cc") or [])}
+    delivered = {rl.normalize_address(a) for a in list(letter["to"]) + list(letter.get("cc") or [])
+                 + list(letter.get("bcc") or [])}
     if not delivered or delivered != {a.lower() for a in verified}:
         raise Refused("a kuldo sajat cimbontasa mas cimeket adott, mint a ledger-ellenorzes "
                       f"(kuldes: {sorted(delivered)}, ellenorizve: {sorted(set(verified))}); fail-closed")
@@ -158,7 +159,11 @@ def check(letter, phase="full"):
              "reply_to": ["graph", <message id>]   (optional, graph-mail --reply-to),
              "signature": {"files": [{"name", "sha256"}], "old_address": str}
                 (optional, graph-mail --signature: the signature bytes it sends),
-             "raw_to": str, "raw_cc": str | None   the values as the sender got them,
+             "bcc": [...], "html_sha256": str, "account": str   (optional,
+                gmail-send-draft.py: the draft's Bcc, the sha256 of its HTML
+                body and its From; each joins the anchor only when present),
+             "raw_to": str, "raw_cc": str | None, "raw_bcc": str | None
+                the values as the sender got them,
              "explicit_to": [...], "explicit_cc": [...]   what the caller typed
                 (no configured default), for the standing list,
              "default_cc": [...]   the CC the sender added from its own config
@@ -192,6 +197,16 @@ def check(letter, phase="full"):
     # for every other letter, so their anchors stay byte-identical.
     if letter.get("reply_to"):
         env["reply_to"] = [str(v) for v in letter["reply_to"]]
+    # GMAILSENDDRAFT1201 (scripts/gmail-send-draft.py): a draft can carry a Bcc,
+    # an HTML body and is sent from one account; each joins the anchor only when
+    # present (content_anchor's own rule), so every other sender's anchor stays
+    # byte-identical.
+    if letter.get("bcc"):
+        env["bcc"] = [str(v) for v in letter["bcc"]]
+    if letter.get("html_sha256"):
+        env["html_sha256"] = str(letter["html_sha256"])
+    if letter.get("account"):
+        env["account"] = str(letter["account"])
     # graph-mail.ts --signature: the signature HTML, the paragraph template and
     # the inline images are read from store/email-signature at send time, so the
     # approval binds their bytes, not only the flag (PR #2983, Dani B2). A
@@ -212,7 +227,7 @@ def check(letter, phase="full"):
     if standing_note:
         notes.append(standing_note)
     hit = gate.standing_match({"to": list(letter.get("explicit_to") or []),
-                               "cc": list(letter.get("explicit_cc") or []), "bcc": []}, standing)
+                               "cc": list(letter.get("explicit_cc") or []), "bcc": list(letter.get("bcc") or [])}, standing)
     if hit:
         # The hook's match reads the typed value; the sender may split it
         # differently ("evil@x, y" <standing@x> is one address for the parser

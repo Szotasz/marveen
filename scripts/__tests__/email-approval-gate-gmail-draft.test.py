@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""scripts/gmail-send-draft.py (GMAILSENDDRAFT1201): a Gmail draft is sent only
+after the sender-side checks on the letter read from the draft itself, and the
+bytes that were checked are the bytes that go out.
+
+Every case runs the SHIPPED sender from a disposable copy of the project
+(scripts/gmail-send-draft.py + scripts/hooks, its own store/ and .env), never
+the repo's own store, with the network replaced by a fake (the vault, the token
+endpoint and the Gmail API). Also: the main agent's gate passes ONLY the literal
+canonical call through (the sender checks itself), and the sub-agent gate's
+twins treat the sender as a send in every spelling.
+
+Run: python3 <thisfile>   Exit 0 = all pass.
+"""
+import base64
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from email.message import EmailMessage
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)
+REPO = os.path.dirname(SCRIPTS)
+NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
+failed = []
+
+
+def check(name, ok, detail=""):
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if not ok and detail else ""))
+    if not ok:
+        failed.append(name)
+
+
+def make_project(td, level=2, env_lines=None):
+    root = os.path.realpath(os.path.join(td, "proj"))
+    skip = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(os.path.join(SCRIPTS, "hooks"), os.path.join(root, "scripts", "hooks"), ignore=skip)
+    shutil.copy(os.path.join(SCRIPTS, "gmail-send-draft.py"), os.path.join(root, "scripts", "gmail-send-draft.py"))
+    store = os.path.join(root, "store")
+    os.makedirs(store)
+    with open(os.path.join(store, "autonomy-config.json"), "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "categories": [{"key": "email_send", "level": level}]}, fh)
+    with open(os.path.join(store, ".dashboard-token"), "w", encoding="utf-8") as fh:
+        fh.write("dash-token-not-real\n")
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    con.execute("""CREATE TABLE approvals (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, category TEXT NOT NULL,
+        action_description TEXT NOT NULL, action_payload TEXT,
+        status TEXT NOT NULL DEFAULT 'pending', timeout_at INTEGER, telegram_message_id INTEGER,
+        requested_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+        resolved_at INTEGER, resolved_by TEXT, content_hash TEXT, consumed_at INTEGER)""")
+    con.commit()
+    con.close()
+    lines = env_lines if env_lines is not None else [
+        "GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY=GMAIL_CLIENT", "GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY=GMAIL_COMPOSE_REFRESH",
+        "WEB_PORT=3999"]
+    with open(os.path.join(root, ".env"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return root
+
+
+def approve(root, anchor, aid="ap-1"):
+    con = sqlite3.connect(os.path.join(root, "store", "claudeclaw.db"))
+    con.execute("INSERT INTO approvals (id, agent_id, category, action_description, status, resolved_at,"
+                f" content_hash) VALUES (?, 'marveen', 'email_send', 'x', 'approved', {NOW_S}, ?)", (aid, anchor))
+    con.commit()
+    con.close()
+
+
+def consumed(root, aid="ap-1"):
+    con = sqlite3.connect(os.path.join(root, "store", "claudeclaw.db"))
+    row = con.execute("SELECT consumed_at FROM approvals WHERE id=?", (aid,)).fetchone()
+    con.close()
+    return bool(row and row[0] is not None)
+
+
+def draft(to="tom@example.com", cc=None, bcc=None, subject="Proba", body="Szia,\nez egy proba.\n", html=None,
+          attach=None, sender="tom@example.com", reply=False, extra=None):
+    m = EmailMessage()
+    if sender:
+        m["From"] = sender
+    if to:
+        m["To"] = to
+    if cc:
+        m["Cc"] = cc
+    if bcc:
+        m["Bcc"] = bcc
+    m["Subject"] = subject
+    if reply:
+        m["In-Reply-To"] = "<orig@example.com>"
+    for k, v in (extra or {}).items():
+        m[k] = v
+    m.set_content(body)
+    if html:
+        m.add_alternative(html, subtype="html")
+    if attach:
+        m.add_attachment(attach[1], maintype="application", subtype="pdf", filename=attach[0])
+    return bytes(m)
+
+
+class Fake:
+    def __init__(self, raw, thread="18c0ffee", send_status=200, delete_status=204, profile="tom@example.com"):
+        self.raw, self.thread, self.send_status, self.delete_status, self.profile = raw, thread, send_status, delete_status, profile
+        self.calls = []
+
+    def __call__(self, method, url, body=None, headers=None):
+        self.calls.append((method, url, body))
+        if "/api/vault/GMAIL_CLIENT" in url:
+            return 200, json.dumps({"value": json.dumps({"installed": {"client_id": "cid", "client_secret": "sec"}})}).encode()
+        if "/api/vault/GMAIL_COMPOSE_REFRESH" in url:
+            return 200, json.dumps({"value": "refresh-not-real"}).encode()
+        if url == "https://oauth2.googleapis.com/token":
+            return 200, json.dumps({"access_token": "ya29.not-real"}).encode()
+        if "/drafts/" in url and method == "GET":
+            return 200, json.dumps({"id": "r-1", "message": {"id": "m1", "threadId": self.thread,
+                                                             "raw": base64.urlsafe_b64encode(self.raw).decode()}}).encode()
+        if url.endswith("/profile"):
+            return 200, json.dumps({"emailAddress": self.profile}).encode()
+        if url.endswith("/messages/send"):
+            return self.send_status, json.dumps({"id": "sent-1"}).encode()
+        if method == "DELETE":
+            return self.delete_status, b""
+        return 404, b""
+
+    def sends(self):
+        return [json.loads(b) for (m, u, b) in self.calls if u.endswith("/messages/send")]
+
+
+def load_sender(root):
+    spec = importlib.util.spec_from_file_location(f"gsd_{abs(hash(root))}", os.path.join(root, "scripts", "gmail-send-draft.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run(root, fake, draft_id="r-1"):
+    """(exit code, stdout, stderr) of one run of the copy's sender with the fake network."""
+    mod = load_sender(root)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = mod.run(["--draft-id", draft_id], http_fn=fake)
+        except mod.Refusal as exc:
+            print(f"{mod.REFUSED}: {exc}", file=sys.stderr)
+            code = 3
+    return code, out.getvalue(), err.getvalue(), mod
+
+
+def payload_of(err):
+    for line in err.splitlines():
+        if line.startswith('{"envelope"'):
+            return json.loads(line)
+    return None
+
+
+def gate_of(root):
+    spec = importlib.util.spec_from_file_location(f"eag_{abs(hash(root))}", os.path.join(root, "scripts", "hooks", "email-approval-gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TS_KNOWN = {"to", "cc", "text", "bcc", "render", "html_sha256", "attachments", "account", "reply_to", "body_format"}
+
+print("level 2: refused without an approval, with the anchor and a verifiable envelope; nothing is sent")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td)
+    raw = draft(bcc="archiv@example.com", html="<p>Szia</p>", attach=("ajanlat.pdf", b"%PDF-1.4 x"), reply=True)
+    fake = Fake(raw)
+    code, out, err, mod = run(root, fake)
+    check("exit 3 with the refusal", code == 3 and "KULDES MEGTAGADVA" in err, err[-300:])
+    check("no messages.send and no draft delete", fake.sends() == [] and not any(m == "DELETE" for m, _, _ in fake.calls))
+    p = payload_of(err)
+    check("the envelope is printed as action_payload JSON", p is not None and isinstance(p.get("envelope"), dict), err[-400:])
+    env = p["envelope"] if p else {}
+    gate = gate_of(root)
+    anchor = gate.content_anchor(env) if env else ""
+    check("the printed anchor is content_anchor of the printed envelope", bool(anchor) and anchor in err)
+    check("the envelope carries bcc, account, html, the attachment and the thread",
+          env.get("bcc") == ["archiv@example.com"] and env.get("account") == "tom@example.com" and len(env.get("html_sha256", "")) == 64
+          and [a["name"] for a in env.get("attachments", [])] == ["ajanlat.pdf"] and env.get("reply_to") == ["gmail-thread", "18c0ffee"])
+    check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
+          set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
+    check("the text is subject + newline + the text/plain body", env.get("text") == "Proba\nSzia,\nez egy proba.\n")
+
+    print("level 2: approved -> sent once, the same bytes, the thread; the draft is deleted; a second run is refused")
+    approve(root, anchor)
+    fake2 = Fake(raw)
+    code, out, err, _ = run(root, fake2)
+    check("exit 0, SENT", code == 0 and "SENT draft r-1" in out, err[-300:])
+    sends = fake2.sends()
+    check("messages.send got the draft's raw bytes exactly, with the thread",
+          len(sends) == 1 and base64.urlsafe_b64decode(sends[0]["raw"]) == raw and sends[0].get("threadId") == "18c0ffee")
+    check("never drafts.send", not any("/drafts/send" in u for _, u, _ in fake2.calls))
+    check("the approval is consumed", consumed(root))
+    check("the draft is deleted after the send", any(m == "DELETE" and u.endswith("/drafts/r-1") for m, u, _ in fake2.calls))
+    fake3 = Fake(raw)
+    code, out, err, _ = run(root, fake3)
+    check("the same draft again: refused (the approval is used up)", code == 3 and fake3.sends() == [] and "FEL LETT HASZNALVA" in err, err[-300:])
+
+print("the draft changed after the approval: refused, the approval stays unused")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td)
+    code, out, err, _ = run(root, Fake(draft()))
+    env = payload_of(err)["envelope"]
+    approve(root, gate_of(root).content_anchor(env))
+    for label, changed in (("another body", draft(body="Szia,\nmas szoveg.\n")),
+                           ("an added Bcc", draft(bcc="idegen@example.com")),
+                           ("another recipient", draft(to="masik@example.com")),
+                           ("an added attachment", draft(attach=("x.pdf", b"%PDF y")))):
+        f = Fake(changed)
+        code, out, err, _ = run(root, f)
+        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[-200:])
+    check("the approval is still unused", not consumed(root))
+
+print("level 1 refuses, level 3 sends without an approval")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=1)
+    f = Fake(draft())
+    code, out, err, _ = run(root, f)
+    check("level 1: refused, nothing sent", code == 3 and f.sends() == [] and "szint 1" in err, err[-200:])
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    f = Fake(draft())
+    code, out, err, _ = run(root, f)
+    check("level 3: sent", code == 0 and len(f.sends()) == 1, err[-200:])
+
+print("drafts the sender will not read as one letter: refused before any check or send")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "tom@example.com", "a@example.com", "x"
+    m.make_mixed()
+    for t in ("egy", "ketto"):
+        part = EmailMessage()
+        part.set_content(t)
+        m.attach(part)
+    cases = (("no To", draft(to=None)), ("a Resent-To header", draft(extra={"Resent-To": "x@example.com"})),
+             ("two text/plain bodies", bytes(m)), ("an unparseable Cc", draft(cc="nem cim")),
+             ("two From headers", draft(extra={"From": "masik@example.com"})))
+    for label, raw in cases:
+        f = Fake(raw)
+        code, out, err, _ = run(root, f)
+        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[-200:])
+    f = Fake(draft(sender=None), profile="fiok@example.com")
+    code, out, err, _ = run(root, f)
+    check("no From: the account is the Gmail profile address", code == 0 and "from fiok@example.com" in out, out + err[-200:])
+
+print("configuration and network: only the project .env, only the listed requests")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, env_lines=["WEB_PORT=3999"])
+    os.environ["GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY"] = "GMAIL_CLIENT"
+    os.environ["GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY"] = "GMAIL_COMPOSE_REFRESH"
+    try:
+        f = Fake(draft())
+        code, out, err, _ = run(root, f)
+    finally:
+        del os.environ["GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY"], os.environ["GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY"]
+    check("vault keys from the environment are not read: refused, no request at all", code == 3 and f.calls == [], err[-200:])
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    mod = load_sender(root)
+    a = mod.allowed
+    check("drafts.send is not on the list", not a("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", "r-1", "3999"))
+    check("another draft's read is not on the list", not a("GET", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-2?format=raw", "r-1", "3999"))
+    check("another host is not on the list", not a("POST", "https://evil.example.com/token", "r-1", "3999"))
+    check("the listed send is", a("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "r-1", "3999"))
+    for bad in ("../x", "r 1", "", "r-1;x", "-r1"):
+        f = Fake(draft())
+        code, out, err, _ = run(root, f, draft_id=bad) if bad != "-r1" else (3, "", "", None)
+        check(f"--draft-id {bad!r}: refused, no request", code in (2, 3) and f.calls == [])
+    f = Fake(draft(), send_status=500)
+    code, out, err, _ = run(root, f)
+    check("a failed Gmail send: exit 4, said", code == 4 and "nem kuldte el" in err)
+    f = Fake(draft(), delete_status=500)
+    code, out, err, _ = run(root, f)
+    check("sent but the draft stayed: exit 5, said", code == 5 and "SENT" in out and "torlese nem sikerult" in err)
+
+print("the main agent's gate: only the literal canonical call is passed through")
+spec = importlib.util.spec_from_file_location("eag_repo_gmail_draft", os.path.join(SCRIPTS, "hooks", "email-approval-gate.py"))
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+if os.path.realpath(g._ROOT) == g._ROOT:
+    base = f"python3 {g._ROOT}/scripts/gmail-send-draft.py"
+    for cmd, want in ((f"{base} --draft-id r-123", True), (f"{base} --draft-id=r-123", True), (f"{base} --draft-id r-123 2>&1", True),
+                      (f"{base} --draft-id r-123 --to x@example.com", False), (f"{base}", True), (f"{base} --draft-id $ID", False),
+                      (f"python3 -u {g._ROOT}/scripts/gmail-send-draft.py --draft-id r-1", False),
+                      (f"npx tsx {g._ROOT}/scripts/gmail-send-draft.py --draft-id r-1", False),
+                      (f"{base} --draft-id r-1; echo x", False), (f"{base} --draft-id -r1", False)):
+        check(f"canonical_sender_send({cmd[len(g._ROOT) + 9:] if g._ROOT in cmd else cmd}) is {want}", g.canonical_sender_send(cmd, "/") is want)
+    check("a cd + relative spelling names the own sender (denied without consuming)",
+          g.names_own_sender("cd scripts && python3 gmail-send-draft.py --draft-id r-1", g._ROOT))
+    check("relative from the project root is canonical", g.canonical_sender_send("python3 scripts/gmail-send-draft.py --draft-id r-1", g._ROOT))
+else:
+    print("  [SKIP] canonical checks: the checkout path runs through a symlink")
+
+print("the sub-agent gate's twins: the draft sender is a send in every spelling")
+cop_spec = importlib.util.spec_from_file_location("ocg_gmail_draft", os.path.join(SCRIPTS, "hooks", "outgoing-copy-gate.py"))
+cop = importlib.util.module_from_spec(cop_spec)
+cop_spec.loader.exec_module(cop)
+SPELLINGS = ("python3 scripts/gmail-send-draft.py --draft-id r-1", "python3 -u scripts/gmail-send-draft.py --draft-id r-1",
+             "cd scripts && python3 gmail-send-draft.py --draft-id r-1", "/usr/bin/env python3 ./scripts/gmail-send-draft.py --draft-id r-1")
+for cmd in SPELLINGS:
+    check(f"python twin is_send_invocation: {cmd}", cop.is_send_invocation(cmd) is True)
+for cmd in SPELLINGS:
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": REPO})
+    p = subprocess.run(["node", os.path.join(SCRIPTS, "email-send-gate.mjs")], input=payload, capture_output=True, text=True, timeout=60)
+    check(f"sub-agent gate denies: {cmd}", '"deny"' in p.stdout, p.stdout[:200] + p.stderr[:200])
+
+print(f"\n{'ALL PASS' if not failed else f'{len(failed)} FAILED: ' + '; '.join(failed)}")
+sys.exit(1 if failed else 0)

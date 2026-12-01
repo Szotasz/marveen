@@ -401,6 +401,8 @@ const SEND_PATTERNS = [
   // imports the module without going through the CLI).
   /\bgraph-mail\b[^\n]*\bsend\b/i,
   /\bsendMail\s*\(/i,
+  // GMAILSENDDRAFT1201: the draft sender (scripts/gmail-send-draft.py)
+  /\bgmail-send-draft\.py\b/i,
 ]
 
 // --- command-position analysis (SUBGATEPOZ822) ------------------------------
@@ -495,6 +497,7 @@ const PYTHON = /^python(3(\.\d+t?)?)?$/i
 // (NODE_INTERPRETERS, maintainer decision) is unchanged on purpose.
 const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
+const GMAILDRAFTSEND = /^gmail-send-draft\.py$/i // GMAILSENDDRAFT1201; twin: _GMAILDRAFTSEND in outgoing-copy-gate.py
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash)$/i
 const CURLISH = /^(curl|wget|http)$/i
 const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$|\s)/i // EVALXARGSMAIL1126 (M3): a blank after the host, as in the python twin
@@ -1348,6 +1351,9 @@ function headIsSend(toks, depth) {
   if (UNDECIDABLE_PATH.test(toks[0]) && (undecidableRecipientSends(rest)
       || (scriptTok != null && SENDPY.test(basename(scriptTok)) && rest.some((t) => recipientFlag(t))))) return true
   if (toks.some((t) => GRAPHMAIL.test(basename(t))) && rest.includes('send')) return true
+  // GMAILSENDDRAFT1201: the draft sender sends whatever flags it gets (it reads the letter from the draft), so naming
+  // it anywhere in the segment is a send.
+  if (toks.some((t) => GMAILDRAFTSEND.test(basename(t)))) return true
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
   if (CURLISH.test(prog) && rest.some((t) => RESEND_TARGET.test(t))) {
