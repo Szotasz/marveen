@@ -9,8 +9,11 @@ Branches proven (Marveen 20966/20971):
   - another input under the same approval, a description without the summary
     block, a different payload, an expired, a pending or a wrong-category row
     all deny;
-  - each of the 12 write tools is denied without approval; read-only names pass;
-    an unknown name is denied;
+  - each of the 17 write tools is denied without approval; read-only names pass;
+    an unknown name is denied; a DENIED_TOOLS name (cocal create-events) is
+    denied even with a matching approval, and nothing is consumed;
+  - every write op's summary names its notification default; an approval
+    revoked between the lookup and the consume is not consumed;
   - FAIL-CLOSED: missing DB, unparsable stdin, non-dict input, no tool_name.
 
 Run: python3 <thisfile> [<scripts-dir>]   Exit 0 = all pass. The optional
@@ -320,6 +323,38 @@ with tempfile.TemporaryDirectory() as td:
         check(f"s2-k2: cocal create-events, {name}, approved row present -> DENIED, no approval path, nothing consumed",
               code == 2 and "kotegelt" in err and "horgony:" not in err and unconsumed(root) == before,
               f"exit={code} {err[:200]!r}")
+
+    # s2-k2 review (62383fb6): the google-drive MCP's zod defaults, which its inputSchema does not show.
+    for suffix, want in (("shareFile", "alapertek: true"), ("addPermission", "alapertek: false")):
+        code, _, err = run(root, call(f"mcp__google-drive__{suffix}", {"fileId": "f1", "emailAddress": "v@pelda.hu", "role": "reader"}))
+        _, block, _ = parse_deny(err)
+        check(f"s2-k2: {suffix} without sendNotificationEmail -> 'ertesites: (nincs megadva, {want})'",
+              code == 2 and block and f"\nertesites: (nincs megadva, {want})\n" in block, repr(block))
+    # s2-k2 review: an owner who revokes between the SELECT and the UPDATE must win (in-process, deterministic).
+    ti = dict(INVITE, summary="visszavonas")
+    canon = cig.canonical("calendar.create_event", ti)
+    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    block = cig.summary_block("calendar.create_event", ti, anchor)
+    approve(root, anchor, block, canon)
+    db = os.path.join(root, "store", "claudeclaw.db")
+    real_match = cig._payload_matches
+
+    def revoke_then_match(raw, expected):
+        c = sqlite3.connect(db)
+        c.execute("UPDATE approvals SET status='rejected' WHERE content_hash=?", (anchor,))
+        c.commit()
+        c.close()
+        return real_match(raw, expected)
+    cig.DB_PATH, cig._payload_matches = db, revoke_then_match
+    try:
+        verdict, _ = cig.find_and_consume("calendar_invite", anchor, block, canon)
+    finally:
+        cig._payload_matches = real_match
+    c = sqlite3.connect(db)
+    consumed = c.execute("SELECT consumed_at FROM approvals WHERE content_hash=?", (anchor,)).fetchone()[0]
+    c.close()
+    check("s2-k2: revoked between the SELECT and the UPDATE -> race, the row is not consumed",
+          verdict == "race" and consumed is None, f"verdict={verdict} consumed_at={consumed}")
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
