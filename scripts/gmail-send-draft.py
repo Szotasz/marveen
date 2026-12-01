@@ -276,7 +276,8 @@ class _VisibleText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts, self.links, self.bad = [], [], []
         # one frame per open element: (tag, hides, colour, background)
-        self.stack = [("#root", False, (0, 0, 0), (255, 255, 255))]
+        # the colour is a tuple of CANDIDATES: every colour the text may be drawn in must be readable (6333 J2-f)
+        self.stack = [("#root", False, ((0, 0, 0),), (255, 255, 255))]
         self.skip = []
 
     def _fail(self, why):
@@ -288,11 +289,15 @@ class _VisibleText(HTMLParser):
             self.links.append(v)
 
     def _frame(self, tag, a):
-        _, hides, color, bg = self.stack[-1]
+        _, hides, colors, bg = self.stack[-1]
         if a.get("bgcolor"):
+            # 6333 J2-f (F2): bgcolor paints only on these elements; on a div or span it is ignored by the browser
+            if tag not in ("body", "table", "tr", "td", "th"):
+                self._fail(f"bgcolor on <{tag}>")
             bg = _color(a["bgcolor"]) or self._fail(f"bgcolor {a['bgcolor']!r}") or bg
+        own = None
         if tag == "font" and a.get("color"):
-            color = _color(a["color"]) or self._fail(f"color {a['color']!r}") or color
+            own = _color(a["color"]) or self._fail(f"color {a['color']!r}")
         if tag == "font" and a.get("size", "").strip() in ("0", "-7", "-6", "-5", "-4", "-3"):
             hides = True
         for k in ("width", "height"):
@@ -315,14 +320,22 @@ class _VisibleText(HTMLParser):
                 if _tiny(value):
                     hides = True
             elif name == "color":
-                color = _color(value) or self._fail(f"color {value!r}") or color
+                own = _color(value) or self._fail(f"color {value!r}") or own
             elif name == "background-color":
                 bg = _color(value) or self._fail(f"background-color {value!r}") or bg
             elif name == "background":
                 bg = _background_color(value) or self._fail(f"background {value!r}") or bg
-        if _contrast(color, bg) < 2.0 or any(_contrast(c, bg) < 2.0 for c in link_colors):
+        if own is not None:
+            colors = (own,)
+        elif link_colors:
+            colors = tuple(link_colors)
+        elif tag == "table":
+            # 6333 J2-f (F1): without a doctype a table does not inherit the text colour (quirks mode), with one it
+            # does; the text must be readable in both
+            colors = tuple(dict.fromkeys(colors + ((0, 0, 0),)))
+        if any(_contrast(c, bg) < 2.0 for c in colors):
             hides = True
-        return (tag, hides, link_colors[0] if link_colors else color, bg)
+        return (tag, hides, colors, bg)
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
@@ -425,17 +438,26 @@ def _color(v):
 def _background_color(v):
     """The colour of a `background` shorthand that holds only a colour, non-negative positions and repeat keywords
     (a mail template writes `0% 0% repeat rgb(11,107,95)`); anything else (an image, a gradient) is undecidable."""
+    # 6333 J2-f (F3): a CLOSED form, so the browser never drops the declaration as invalid: at most one colour, at
+    # most two positions, at most two repeat keywords (repeat-x / repeat-y alone), at most one attachment.
     tokens = re.findall(r"rgb\([^)]*\)|[^\s]+", v)
-    color = None
+    color, positions, repeats, attach = None, 0, [], 0
     for t in tokens:
         c = _color(t)
-        if c is not None and color is None:
+        if c is not None:
+            if color is not None:
+                return None
             color = c
-        elif t in ("repeat", "no-repeat", "repeat-x", "repeat-y", "scroll", "fixed", "left", "right", "top",
-                   "bottom", "center") or re.fullmatch(r"\d+(\.\d+)?(%|px)|0", t):
-            continue
+        elif t in ("repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round"):
+            repeats.append(t)
+        elif t in ("scroll", "fixed", "local"):
+            attach += 1
+        elif t in ("left", "right", "top", "bottom", "center") or re.fullmatch(r"\d+(\.\d+)?(%|px)|0", t):
+            positions += 1
         else:
             return None
+    if positions > 2 or len(repeats) > 2 or attach > 1 or (len(repeats) == 2 and set(repeats) & {"repeat-x", "repeat-y"}):
+        return None
     return color
 
 

@@ -466,6 +466,15 @@ with tempfile.TemporaryDirectory() as td:
                      ("W3 a second, invalid background", "<p><span style=\"background:#000;background:5 #fff\">Nem</span> x</p>"),
                      ("W4 a link in its default colour on that colour", "<table><tr><td bgcolor=\"#0000ee\"><a href=\"https://e.example\">Nem</a></td></tr></table>")):
         check(f"6328 J2-e, {label}: refused", shown(h) is None)
+    for label, h in (("F1 a table that loses the inherited colour", "<div style=\"background-color:#000000;color:#ffffff\"><table><tr><td>Nem</td></tr></table></div>"),
+                     ("F2 bgcolor on a div (ignored by the browser)", "<div bgcolor=\"#000000\" style=\"color:#ffffff\">Nem</div>"),
+                     ("F2 bgcolor on a span", "<p><span bgcolor=\"#000000\" style=\"color:#ffffff\">Nem</span></p>"),
+                     ("F3 a background with three lengths", "<table><tr><td bgcolor=\"#000000\" style=\"color:#ffffff\"><span style=\"color:#000000;background:#ffffff 5px 5px 5px\">Nem</span></td></tr></table>"),
+                     ("F3 a background with three repeats", "<table><tr><td bgcolor=\"#000000\" style=\"color:#ffffff\"><span style=\"color:#000000;background:repeat repeat repeat #ffffff\">Nem</span></td></tr></table>"),
+                     ("F3 a background with three zeros", "<table><tr><td bgcolor=\"#000000\" style=\"color:#ffffff\"><span style=\"color:#000000;background:#ffffff 0 0 0\">Nem</span></td></tr></table>")):
+        check(f"6333 J2-f, {label}: refused", shown(h) is None)
+    t = shown("<table><tr><td bgcolor=\"#000000\" style=\"color:#ffffff\">ok</td></tr></table>")
+    check("a dark cell with its own light text colour: allowed", t is not None and t[0] == "ok", str(t))
     t = shown("<table><tr><td bgcolor=\"#0000ee\"><a href=\"https://e.example\" style=\"color:#ffffff\">link</a></td></tr></table>")
     check("a link with its own readable colour on a dark cell: allowed", t is not None and t[0] == "link", str(t))
     # Marveen 6327: real templates (a partner offer) use role="presentation" and a colour-only background shorthand.
