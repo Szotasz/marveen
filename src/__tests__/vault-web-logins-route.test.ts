@@ -1,8 +1,9 @@
 // VAULTLOGIN1112: the web-logins vault sub-resource and the vault-login route, with the browser and the filler
 // stubbed. What is pinned: an entry allows nobody until the owner names an agent; writes are the owner's; the
-// password never comes back (list, create answer, login answer, log lines); a wrong password locks the entry until
-// the owner unlocks it; a site's non-answer cools the entry down; the MCP output folder is emptied of what the call
-// window wrote; every generic vault path refuses the web-login password.
+// password never comes back (list, create answer, login answer, log lines); a wrong password, and an unknown outcome
+// after the submit (VAULTUNKNOWNLOCK1129), lock the entry until the owner unlocks it; a site's non-answer before the submit,
+// and a 2fa, cool the entry down; the MCP output folder is emptied of what the call window wrote; every generic vault
+// path refuses the web-login password.
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -60,6 +61,7 @@ async function call(method: string, path: string, auth: RouteContext['auth'], bo
 
 let fills: Array<Record<string, unknown>> = []
 let nextOutcome = 'success'
+let nextSubmitted = false
 let outDir = ''
 let duringFill: (() => void) | null = null
 
@@ -71,12 +73,13 @@ beforeEach(() => {
   getDb().exec('DELETE FROM vault_web_logins; DELETE FROM auth_sessions; DELETE FROM dashboard_users')
   _clearSessionCacheForTest()
   h.vault.clear(); h.logs.length = 0
-  fills = []; nextOutcome = 'success'; duringFill = null
+  fills = []; nextOutcome = 'success'; nextSubmitted = false; duringFill = null
   outDir = mkdtempSync(join(tmpdir(), 'vl-out-'))
   webLoginDeps.ensureBrowser = async () => 'http://127.0.0.1:9400'
-  webLoginDeps.fill = async (req) => { fills.push({ ...req }); duringFill?.(); return { outcome: nextOutcome as never } }
+  webLoginDeps.fill = async (req) => { fills.push({ ...req }); duringFill?.(); return { outcome: nextOutcome as never, submitted: nextSubmitted } }
   webLoginDeps.outputDir = () => outDir
   webLoginDeps.syncMcp = async () => []
+  webLoginDeps.secondSweepDelayMs = 60
 })
 
 async function create(extra: Record<string, unknown> = {}) {
@@ -162,6 +165,52 @@ describe('attempt rules', () => {
     expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('success')
   })
 
+  it('an unknown outcome after the submit locks the entry like a wrong password; after the owner\'s unlock it may try again once the cool-down is over', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = 'unknown'; nextSubmitted = true
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('unknown')
+    nextOutcome = 'success'
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(423)
+    expect(again.json().outcome).toBe('locked')
+    expect(fills).toHaveLength(1)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(true)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/unlock`, SESSION)).status).toBe(200)
+    // The unlock lifts the lock only: the unknown outcome's 15-minute cool-down still runs out first.
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
+    getDb().prepare('UPDATE vault_web_logins SET last_attempt_at = last_attempt_at - ? WHERE id = ?').run(15 * 60, e.id)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('success')
+    expect(fills).toHaveLength(2)
+  })
+
+  // VAULTFILLLOCK1130 (Dani 87245): the page left its origin after the password was typed; it may have taken the value.
+  it('an origin change after the password was typed locks the entry like a wrong password', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = 'origin-mismatch'; nextSubmitted = true
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json().outcome).toBe('origin-mismatch')
+    nextOutcome = 'success'
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(423)
+    expect(again.json().outcome).toBe('locked')
+    expect(fills).toHaveLength(1)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(true)
+  })
+
+  it.each([
+    ['unknown', false, 'an unknown outcome before the submit'],
+    ['2fa', true, 'a 2fa after the submit (the owner is typing the code)'],
+    ['2fa', false, 'a 2fa after the username step'],
+    ['origin-mismatch', false, 'an origin change before the password was typed (VAULTFILLLOCK1130)'],
+  ] as Array<[string, boolean, string]>)('%s with submitted=%s: a cool-down, no lock (%s)', async (o, sub) => {
+    const e = await create({ allowedAgents: ['geri'] })
+    nextOutcome = o; nextSubmitted = sub
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    const again = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(again.status).toBe(429)
+    expect(again.json().outcome).toBe('cooldown')
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(false)
+  })
+
   it('a new password lifts the lock', async () => {
     const e = await create({ allowedAgents: ['geri'] })
     nextOutcome = 'wrong'
@@ -210,6 +259,52 @@ describe('the MCP output folder after a login', () => {
     expect(r.json()).toEqual({ outcome: 'unknown' })
     expect(existsSync(during)).toBe(false)
     expect(r.text + h.logs.join('\n')).not.toContain(SECRET)
+    // Our own failure is not a submit: a cool-down, not a lock.
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].locked).toBe(false)
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).status).toBe(429)
+  })
+})
+
+describe('the list: the owner sees all, an agent only its own entries, without the account (N2)', () => {
+  it('the owner sees every entry with its username', async () => {
+    await create({ allowedAgents: ['geri'] })
+    await create({ origin: 'https://other.example.com', allowedAgents: ['dani'] })
+    const r = (await call('GET', '/api/vault/web-logins', SESSION)).json().logins as Array<Record<string, unknown>>
+    expect(r.map((e) => e.origin).sort()).toEqual(['https://other.example.com', 'https://shop.example.com'])
+    expect(r.every((e) => e.username === 'owner@example.com')).toBe(true)
+  })
+
+  it.each([['its own token', ownToken('geri')], ['an X-Agent-Id claim', claims('geri')]])('an agent (%s) sees only the entries that allow it, with no username or selectors', async (_l, auth) => {
+    const mine = await create({ allowedAgents: ['geri'], userSelector: '#u' })
+    await create({ origin: 'https://other.example.com', allowedAgents: ['dani'] })
+    await create({ origin: 'https://nobody.example.com' })
+    const r = await call('GET', '/api/vault/web-logins', auth)
+    const logins = r.json().logins as Array<Record<string, unknown>>
+    expect(logins.map((e) => e.id)).toEqual([mine.id])
+    expect(Object.keys(logins[0]!).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    expect(r.text).not.toContain('owner@example.com')
+  })
+
+  it('a caller that names no agent and is not the owner gets an empty list', async () => {
+    await create({ allowedAgents: ['geri'] })
+    expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins).toEqual([])
+  })
+})
+
+describe('the second sweep of the output folder (N4)', () => {
+  it('a file written just after the answer is gone after the delay; one written later stays', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    // Both exist BEFORE the second sweep runs: one written inside its window, one stamped after the window ends.
+    const late = join(outDir, 'page-late.yml')
+    writeFileSync(late, 'a snapshot from inside the window, written late')
+    const after = join(outDir, 'page-after.yml')
+    writeFileSync(after, 'the agent\'s own snapshot, after the window')
+    const future = new Date(Date.now() + 60_000)
+    utimesSync(after, future, future)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(existsSync(late)).toBe(false)
+    expect(existsSync(after)).toBe(true)
   })
 })
 

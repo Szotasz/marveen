@@ -6,8 +6,9 @@
 // The row in vault_web_logins holds what is not secret.
 //
 // allowed_agents: an empty list (the default) means NO agent may use the entry; the owner turns it on per entry.
-// A wrong password locks the entry until the owner unlocks it (no second guess that could lock the account on the
-// site); any other non-success (2FA, unknown, origin mismatch, no form) starts a 15-minute cool-down.
+// A wrong password, and an unknown outcome after the password was submitted (VAULTUNKNOWNLOCK1129), lock the entry until
+// the owner unlocks it (no second guess that could lock the account on the site); any other non-success (2FA, an
+// unknown outcome before the submit, origin mismatch, no form) starts a 15-minute cool-down.
 import { getDb } from '../db.js'
 import { deleteSecret, getSecret, setSecret } from './vault.js'
 import { WEB_LOGIN_SECRET_PREFIX } from './vault-acl.js'
@@ -254,7 +255,8 @@ export function unlockWebLogin(id: string): boolean {
 export type AttemptRefusal = 'not-allowed' | 'locked' | 'cooldown'
 
 /** A page answered, and it was not a login: no second try for 15 minutes. A browser that did not start is not the
- *  site's answer, so it does not count (and a wrong password locks instead, see recordAttempt). */
+ *  site's answer, so it does not count (and a wrong password, or an unknown outcome after the submit, locks instead,
+ *  see recordAttempt). */
 const COOLDOWN_OUTCOMES: readonly string[] = ['2fa', 'unknown', 'origin-mismatch', 'no-form']
 
 /** Whether this agent may try this entry now. An empty allowedAgents list allows nobody. */
@@ -266,12 +268,15 @@ export function attemptRefusal(entry: WebLogin, agent: string, nowSec: number): 
   return null
 }
 
-export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, nowSec: number): void {
+/** A wrong password locks the entry, and so does an unknown outcome after the password was submitted: the site may
+ *  have counted it as a failed login (VAULTUNKNOWNLOCK1129). An origin change after the password was typed locks too:
+ *  the page that left its origin may have taken the value (VAULTFILLLOCK1130). */
+export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, submitted: boolean, nowSec: number): void {
   getDb().prepare(
     `UPDATE vault_web_logins SET last_result = ?, last_attempt_at = ?, last_agent = ?,
-       locked_at = CASE WHEN ? = 'wrong' THEN ? ELSE locked_at END
+       locked_at = CASE WHEN ? THEN ? ELSE locked_at END
      WHERE id = ?`,
-  ).run(outcome, nowSec, agent, outcome, nowSec, id)
+  ).run(outcome, nowSec, agent, outcome === 'wrong' || (submitted && (outcome === 'unknown' || outcome === 'origin-mismatch')) ? 1 : 0, nowSec, id)
 }
 
 /** Every sub-agent some entry allows: these get the browser and its MCP server. */

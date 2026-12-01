@@ -351,13 +351,15 @@ describe('the polling asks for the reactions (patched, run)', () => {
 describe('/status and the registry', () => {
   it('/status expects the patch only while the last start ran with the switch on', () => {
     const state = join(cache, 'state.json')
+    // This older fixture lacks the permission anchors; that warning stays visible.
+    const permissionFallback = 'HIÁNYZIK (jóváhagyók): 0.0.7 (anchor-missing:permission access config) · minden párosított felhasználó megkapja és megválaszolhatja az engedélykéréseket'
     expect(run(['--state', state, '--reactions', 'on']).status).toBe(0)
-    expect(telegramPluginPatchStatus(state)).toBe('rendben (0.0.7)')
+    expect(telegramPluginPatchStatus(state)).toBe(permissionFallback)
     // the file lost the lines since the start (a plugin update put the original back)
     writeFileSync(server, readFileSync(server, 'utf-8').split('\n').filter(l => !l.includes(TAG)).join('\n'))
-    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (reakciók): 0.0.7 (a fájl az indítás óta cserélődött) · a reakciók nem jutnak el az ügynökhöz')
+    expect(telegramPluginPatchStatus(state)).toBe(`${permissionFallback}; HIÁNYZIK (reakciók): 0.0.7 (a fájl az indítás óta cserélődött) · a reakciók nem jutnak el az ügynökhöz`)
     expect(run(['--state', state, '--reactions', 'off']).status).toBe(0)
-    expect(telegramPluginPatchStatus(state)).toBe('rendben (0.0.7)')
+    expect(telegramPluginPatchStatus(state)).toBe(permissionFallback)
   })
 
   it('the registry entry: boolean, off by default, channels module, restart; both reference docs describe it', () => {

@@ -183,7 +183,7 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const root = containmentRoots.find(parent =>
     workspacePaths.some(child => child !== parent && child.startsWith(parent.endsWith(sep) ? parent : parent + sep)))
   if (root !== undefined) {
-    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
   }
   const entries: Array<[string, 'read' | 'write' | 'none']> = [
     ['/', 'read'], [workspace, 'write'],
