@@ -622,8 +622,18 @@ with tempfile.TemporaryDirectory() as td:
           code == 0, f"exit={code} out={out[:120]!r}")
     code, _, err = run_gate(store_c, connector("forward", messageId="m1", to=["a@b.hu"], body="Lásd lent.",
                                                threadId="t9"))
-    check("connector forward m1 with an approval for its known keys, plus threadId: DENIED",
-          code == 2 and "threadId" in err, f"exit={code} err={err[:200]!r}")
+    check("connector forward m1 plus threadId: a new anchor, the approval without it does not cover it",
+          code == 2 and anchor_from_stderr(err) is not None and "threadId" in err, f"exit={code} err={err[:200]!r}")
+    # PR #3247 fields are anchored, so a reply_all carrying them is approvable, not denied outright.
+    payload = connector("reply_all", messageId="m1", htmlBody="<p>Lásd <img src=\"cid:a\"></p>", mimeType="text/html",
+                        inlineImages=[{"cid": "a", "content": "aGk=", "contentType": "image/png"}])
+    code, _, err = run_gate(store_c, payload)
+    check("connector reply_all with mimeType and inlineImages: anchored, approval asked",
+          code == 2 and anchor_from_stderr(err) is not None, f"exit={code} err={err[:200]!r}")
+    approve(store_c, anchor_from_stderr(err))
+    code, out, _ = run_gate(store_c, payload)
+    check("connector reply_all with mimeType and inlineImages and a matching approval: ALLOWED",
+          code == 0, f"exit={code} out={out[:120]!r}")
 
     _ex_spec = importlib.util.spec_from_file_location("ee_1201", os.path.join(HOOKS, "email_extract.py"))
     _ex = importlib.util.module_from_spec(_ex_spec)
@@ -831,15 +841,15 @@ with tempfile.TemporaryDirectory() as td:
     # in the anchor, so the call is not even approvable (forward(id=m1) and
     # forward(id=m2) would share one anchor) -- denied with no anchor to approve.
     for tool in ("forward", "reply_all"):
-        for key, val in (("id", "m1"), ("threadId", "t1"), ("ismeretlenKulcs", "x")):
+        for key, val in (("id", "m1"), ("ismeretlenKulcs", "x")):
             code, out, err = run_gate(store, connector(tool, to=["dani@pelda.hu"], body="Kedves Ügyfelünk! Válasz.",
                                                        **{key: val}))
             check(f"connector {tool} with the unanchored key {key!r}: DENIED, no anchor to approve",
                   code == 2 and anchor_from_stderr(err) is None and "nem horgonyozhato" in err
                   and key in err, f"exit={code} err={err[:200]!r}")
         code, out, err = run_gate(store, connector(tool, messageId="m1", threadId="t1", body="Kedves Ügyfelünk! Válasz."))
-        check(f"connector {tool} with messageId AND threadId: still DENIED unanchored",
-              code == 2 and anchor_from_stderr(err) is None and "threadId" in err, f"exit={code} err={err[:200]!r}")
+        check(f"connector {tool} with messageId AND threadId: anchored (PR #3247), approval asked",
+              code == 2 and anchor_from_stderr(err) is not None and "threadId" in err, f"exit={code} err={err[:200]!r}")
         code, out, err = run_gate(store, connector(tool, messageId="m1", body="Kedves Ügyfelünk! Válasz.",
                                                    threadId=None, id=""))
         check(f"connector {tool}: an unanchored key that is None or empty is no field (control)",

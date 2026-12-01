@@ -888,13 +888,14 @@ HARDER_SEND_FIELDS = frozenset(
     {"account", "to", "cc", "subject", "body", "reply_to_uid", "reply_folder", "body_format"})
 
 
-# The input fields the flat path reads for a reply_all / forward TOOL (mcp_op).
-# Any other key (an `id` or `threadId` naming the original, mimeType,
-# inlineImages) changes the letter without changing the anchor, so its presence
-# is fail-closed: an allow-list, because the claude.ai connector's schema is not
-# available locally.
+# The input fields the flat path anchors for a reply_all / forward TOOL (mcp_op),
+# including the Gmail MCP fields of PR #3247 (MCP_OPTIONAL_FIELDS, inlineImages).
+# Any other key (an `id` naming the original) changes the letter without changing
+# the anchor, so its presence is fail-closed: an allow-list, because the claude.ai
+# connector's schema is not available locally.
 CONNECTOR_OP_FIELDS = frozenset(
-    {"to", "cc", "bcc", "messageId", "replyAll", "attachments", *_MCP_BODY_FIELDS})
+    {"to", "cc", "bcc", "messageId", "replyAll", "attachments", "inlineImages", *_MCP_BODY_FIELDS,
+     *(field for field, _ in MCP_OPTIONAL_FIELDS)})
 
 
 def is_harder_mail_tool(tool_name) -> bool:
