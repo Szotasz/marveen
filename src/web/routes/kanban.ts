@@ -236,9 +236,20 @@ export function kanbanMoveInstructions(id: string, target: string): string {
 // KANBANSYSACTOR1123 (review N1 on #3044): the `system:` prefix is reserved for the server's own writers (the done-card
 // sweep's KANBAN_SWEEP_ACTOR). An API caller asserting it is refused, so an archive an agent or a person made can never
 // read as the sweep. The check ignores case and leading blanks, as a reader of the rows would.
+// KANBANSYSACTORINVIS1130 (follow-up to #3044): a reader of the rows does not see invisible marks either, so
+// "​system:auto-archive" or "sys­tem:x" reads as the sweep too. The reserved-prefix test runs on the actor with
+// every invisible mark removed (the category rule of src/homoglyph.ts: Cf, Zl, Zp, Zs other than the ASCII space, Cc
+// other than tab/newline/CR) and NFKC-folded (a fullwidth "ｓｙｓｔｅｍ：" is "system:"). Review 6117031537 on #3242:
+// the class also takes every Default_Ignorable_Code_Point, so the invisible marks that are not Cf (the combining
+// grapheme joiner and the variation selectors, Mn; the Hangul filler, Lo) are removed too. Only the test sees the
+// cleaned form: an actor that passes is stored exactly as sent.
+const ACTOR_INVISIBLE_G = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}|(?![\t\n\r])\p{Cc}/gu
+function claimsReservedActor(actor: string): boolean {
+  return /^\s*system:/i.test(actor.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
+}
 function kanbanWriteActor(actor: unknown, auth: RouteContext['auth']): { error: string } | { actor: string | undefined } {
   if (actor !== undefined && actor !== null && typeof actor !== 'string') return { error: 'actor must be a string or null' }
-  if (typeof actor === 'string' && /^\s*system:/i.test(actor)) return { error: 'actor must not start with "system:" (reserved for the server)' }
+  if (typeof actor === 'string' && claimsReservedActor(actor)) return { error: 'actor must not start with "system:" (reserved for the server)' }
   if (typeof actor === 'string' && actor.trim() !== '') return { actor }
   return { actor: auth?.kind === 'session' && auth.user ? auth.user : undefined }
 }

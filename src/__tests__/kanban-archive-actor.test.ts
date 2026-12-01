@@ -151,6 +151,43 @@ describe('the routes: POST /archive and /unarchive take an optional {actor}', ()
     expect((await call('POST', '/api/kanban/r6/unarchive', JSON.stringify({ actor: 'ops-system:x' }))).status).toBe(200)
   })
 
+  it('an invisible mark or a fullwidth form does not get past the "system:" reservation (KANBANSYSACTORINVIS1130)', async () => {
+    createKanbanCard({ id: 'r7', title: 'Hidden reserved actor', status: 'done' })
+    const disguised = [
+      '​system:auto-archive', // zero-width space in front
+      '﻿system:auto-archive', // BOM in front
+      'sys­tem:auto-archive', // soft hyphen inside
+      's‍ystem:x', // zero-width joiner inside
+      '⁠system:x', // word joiner in front
+      '‮system:x', // bidi override in front
+      ' system:x', // no-break space in front
+      ' system:x', // line separator in front
+      '\u0085system:x', // C1 next line in front
+      'system​:x', // zero-width space before the colon
+      'ｓｙｓｔｅｍ：auto-archive', // fullwidth "system:"
+      '\u034Fsystem:x', // combining grapheme joiner in front (Mn, review 6117031537 on #3242)
+      'sys\uFE0Ftem:x', // variation selector inside (Mn)
+      '\u3164system:x', // Hangul filler in front (Lo)
+    ]
+    for (const actor of disguised) {
+      const label = JSON.stringify(actor)
+      const a = await call('POST', '/api/kanban/r7/archive', JSON.stringify({ actor }))
+      expect(a.status, label).toBe(400)
+      expect(a.body.error, label).toMatch(/system:/)
+      expect((await call('PUT', '/api/kanban/r7', JSON.stringify({ title: 'x', actor }))).status, label).toBe(400)
+      expect((await call('POST', '/api/kanban/r7/move', JSON.stringify({ status: 'planned', actor }))).status, label).toBe(400)
+    }
+    const card = getKanbanCard('r7')!
+    expect(card.archived_at).toBeNull()
+    expect(card.title).toBe('Hidden reserved actor')
+    expect(card.status).toBe('done')
+    expect(getKanbanCardFieldEvents('r7')).toHaveLength(0)
+    // an ordinary name with an invisible mark is not reserved: it passes, and is stored exactly as sent
+    const joined = 'ops​-bot'
+    expect((await call('POST', '/api/kanban/r7/archive', JSON.stringify({ actor: joined }))).status).toBe(200)
+    expect(archiveRows('r7').map(r => r.actor)).toEqual([joined])
+  })
+
   it('an empty body still works (the dashboard button, older callers): 200, actor null', async () => {
     createKanbanCard({ id: 'r2', title: 'Button', status: 'done' })
     expect((await call('POST', '/api/kanban/r2/archive')).status).toBe(200)
