@@ -240,41 +240,83 @@ def check_headers(raw, msg):
 
 
 class _VisibleText(HTMLParser):
-    """The text an HTML body shows, plus every link target (review 6311, J2). Script, style, head and title are
-    not shown by a mail client; everything else is kept, hidden-by-CSS text too, so the owner sees it."""
-    _SKIP = {"script", "style", "head", "title", "template"}
+    """The text an HTML body shows, plus every target it can open or load (review 6311 J2, 6315 J2-b).
+
+    Not shown, so not extracted: the content of script, style, title and template. Everything else is kept, text
+    hidden by CSS too, so the owner sees it. A stray <head> no longer hides what follows it (6315, 1). Every image
+    is listed with its source, with or without alt (6315, 3); every link, area, form, frame or other target is in the
+    link list, and a form field's value is in the text (6315, 4). What cannot be extracted is refused by the
+    caller: CSS that writes text (content:), loads more (@import, url( in a style attribute is allowed only as an
+    image), or runs (expression, -moz-binding, behavior), and a meta refresh (6315, 2)."""
+    _SKIP = {"script", "style", "title", "template"}
     _BREAK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "blockquote", "hr", "ul", "ol"}
+    _TARGET_ATTRS = ("href", "xlink:href", "action", "formaction", "src", "srcset", "background", "poster", "data",
+                     "cite", "longdesc", "ping")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.parts, self.links, self.skip = [], [], 0
+        self.parts, self.links, self.skip, self.css, self.refused = [], [], [], [], []
+
+    def _link(self, v):
+        if v and v not in self.links:
+            self.links.append(v)
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
+        a = {k: (v or "") for k, v in attrs}
         if tag in self._SKIP:
-            self.skip += 1
+            self.skip.append(tag)
         if tag in self._BREAK:
             self.parts.append("\n")
-        if tag == "a" and a.get("href") and a["href"] not in self.links:
-            self.links.append(a["href"])
-        if tag == "img" and a.get("alt"):
-            self.parts.append(f"[kép: {a['alt']}]")
+        if a.get("style"):
+            self.css.append(a["style"])
+        if tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh":
+            self.refused.append("meta refresh")
+        if tag == "img":
+            self.parts.append(f"[kép: {a.get('alt', '')} | {a.get('src', '')}]")
+        for k in self._TARGET_ATTRS:
+            if k in a and not (tag == "img" and k == "src"):
+                self._link(a[k])
+        if tag in ("input", "button", "textarea", "select", "option") and (a.get("value") or a.get("placeholder")):
+            self.parts.append(f"[mező: {a.get('value') or a.get('placeholder')}]")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag in self._SKIP and self.skip and self.skip[-1] == tag:
+            self.skip.pop()
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and self.skip:
-            self.skip -= 1
+        if tag in self._SKIP and tag in self.skip:
+            while self.skip:
+                if self.skip.pop() == tag:
+                    break
         if tag in self._BREAK:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.skip:
+        if self.skip and self.skip[-1] == "style":
+            self.css.append(data)
+        elif not self.skip:
             self.parts.append(data)
+
+
+_CSS_REFUSED = re.compile(r"(?i)(?<![-\w])content\s*:|@import|expression\s*\(|-moz-binding|(?<![-\w])behavior\s*:")
+_CSS_URL = re.compile(r"(?i)url\(\s*['\"]?([^'\")]+)")
 
 
 def html_shown(html_text):
     p = _VisibleText()
     p.feed(html_text)
     p.close()
+    if p.skip:
+        raise Refusal(f"a HTML torzsben lezaratlan <{p.skip[-1]}> elem van; a lathato szoveg nem dontheto el, fail-closed")
+    if p.refused or any(_CSS_REFUSED.search(c) for c in p.css):
+        raise Refusal("a HTML torzs CSS-sel szoveget ir ki, mast tolt be vagy futtat (content:, @import, expression, "
+                      "-moz-binding, behavior), vagy meta refresh-t tartalmaz: a cimzett altal latott szoveg nem "
+                      "vonhato ki, fail-closed")
+    for c in p.css:  # a CSS image (background: url(...)) is a load the owner sees in the link list
+        for u in _CSS_URL.findall(c):
+            if u.strip() not in p.links:
+                p.links.append(u.strip())
     lines = [" ".join(line.split()) for line in "".join(p.parts).split("\n")]
     return "\n".join(line for line in lines if line), p.links
 

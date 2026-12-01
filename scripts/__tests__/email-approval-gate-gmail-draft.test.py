@@ -392,6 +392,35 @@ with tempfile.TemporaryDirectory() as td:
         code, out, err, _ = run(root, f)
         check(f"a Hungarian HTML letter passes the copy check with the added lines ({label})", code == 0 and len(f.sends()) == 1, err[:400])
 
+print("review 6315 J2-b: what the recipient's client shows beyond the plain text is shown or refused")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    mod = load_sender(root)
+
+    def shown(h):
+        try:
+            return mod.html_shown(h)
+        except mod.Refusal:
+            return None
+    t = shown("<p>Approved text.</p><head><p>The recipient sees this, the owner does not.</p>")
+    check("a stray <head> hides nothing after it", t is not None and "the owner does not" in t[0], str(t))
+    for label, h in (("CSS content:", "<style>p::after{content:\"hidden\"}</style><p>a</p>"),
+                     ("CSS content: in a style attribute", "<p style='content:\"z\"'>a</p>"),
+                     ("@import", "<style>@import url(https://evil.example/x.css);</style><p>a</p>"),
+                     ("meta refresh", "<meta http-equiv='refresh' content='0;url=https://evil.example'><p>a</p>"),
+                     ("an unclosed <title>", "<p>a</p><title>b")):
+        check(f"{label}: refused", shown(h) is None)
+    t = shown("<p>a</p><img src='https://track.example/p.gif'>")
+    check("an image without alt is shown with its source", t is not None and "https://track.example/p.gif" in t[0], str(t))
+    t = shown("<map><area href='https://evil.example/area'></map><form action='https://evil.example/f'><input value='Click here'></form>")
+    check("area and form targets are links, a field's value is text",
+          t is not None and t[1] == ["https://evil.example/area", "https://evil.example/f"] and "Click here" in t[0], str(t))
+    t = shown("<div style=\"display:flex;justify-content:center;background:url('https://img.example/bg.png')\">a</div>")
+    check("justify-content is not content:, and a CSS image is a link", t is not None and t[1] == ["https://img.example/bg.png"], str(t))
+    f = Fake(draft(html="<p>Hello,</p><head><p>more</p>"))
+    code, out, err, _ = run(root, f)
+    check("a letter whose HTML shows more is sent with that text approved", code == 0, err[:300])
+
 print("review 6311 M3: a reply binds its reply headers; a letter that is not a reply goes out without a thread")
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
