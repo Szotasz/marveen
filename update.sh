@@ -569,23 +569,28 @@ restore_stash_before_exit() {
   fi
 }
 
-# A failed build names the untracked .ts files under src/ that the build compiles
+# A failed build names the untracked .ts/.tsx files under src/ that the build compiles
 # (tests excluded, as tsconfig.build.json excludes them). The update does not
 # carry them, yet tsc reads them; one that imports a local change the auto-stash
 # set aside breaks the build on every version, and the rollback alone does not
 # say why. Prints nothing when there are none; at most five names plus the count.
+# tsc reads .tsx and gitignored files too, so both are listed. quotePath=false keeps
+# an accented name readable; git still C-quotes a control character, and the sed
+# drops any that would remain, so a name never puts a raw byte in the log.
 untracked_src_ts_note() {
-  local list n shown
-  list="$(git ls-files --others --exclude-standard -- 'src/*.ts' 'src/**/*.ts' \
-    ':(exclude)src/__tests__/*' ':(exclude)src/*.test.ts' 2>/dev/null | LC_ALL=C sort -u)"
+  local list n shown spec
+  spec=(-- 'src/*.ts' 'src/*.tsx' ':(exclude)src/__tests__/*' ':(exclude)src/*.test.ts')
+  list="$( { git -c core.quotePath=false ls-files --others --exclude-standard "${spec[@]}"
+             git -c core.quotePath=false ls-files --others --ignored --exclude-standard "${spec[@]}"; } 2>/dev/null \
+    | LC_ALL=C sed 's/[[:cntrl:]]//g' | LC_ALL=C sort -u)"
   [ -n "$list" ] || return 0
   n="$(printf '%s\n' "$list" | grep -c .)"
   shown="$(printf '%s\n' "$list" | head -n 5 | paste -sd, - | sed 's/,/, /g')"
   [ "$n" -gt 5 ] && shown="${shown}, ..."
   if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
-    printf ' %s untracked .ts file(s) under src/ are compiled by the build but are not part of the update: %s. If the build failed on one of them, move them out of the Marveen folder, run the update again, then put them back.' "$n" "$shown"
+    printf ' %s untracked .ts/.tsx file(s) under src/ are compiled by the build but are not part of the update: %s. If the build failed on one of them, move them out of the Marveen folder, run the update again, then put them back.' "$n" "$shown"
   else
-    printf ' A src/ alatt %s nem követett .ts fájl van, amelyet a build lefordít, de a frissítés nem hoz: %s. Ha a build ezek egyikén bukott el, tedd át őket a Marveen mappáján kívülre, futtasd újra a frissítést, utána tedd vissza őket.' "$n" "$shown"
+    printf ' A src/ alatt %s nem követett .ts/.tsx fájl van, amelyet a build lefordít, de a frissítés nem hoz: %s. Ha a build ezek egyikén bukott el, tedd át őket a Marveen mappáján kívülre, futtasd újra a frissítést, utána tedd vissza őket.' "$n" "$shown"
   fi
 }
 
@@ -1738,7 +1743,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   if ! retry 2 3 npm run build --silent; then
     echo -e "${RED}HIBA:${NC} build sikertelen. Visszaallitas a korabbi verziora (${OLD_VERSION})..."
     UNTRACKED_NOTE="$(untracked_src_ts_note)"
-    [ -n "$UNTRACKED_NOTE" ] && echo -e " ${UNTRACKED_NOTE}"
+    [ -n "$UNTRACKED_NOTE" ] && printf ' %s\n' "$UNTRACKED_NOTE"
     if [ -n "$OLD_VERSION_FULL" ]; then
       git reset --hard "$OLD_VERSION_FULL" >/dev/null 2>&1 || true
       # Restore the dependency tree of the OLD version before rebuilding it: the
