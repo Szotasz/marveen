@@ -1,4 +1,8 @@
 // APPROVALTGBOT1128: the owner decides an agent_create request on Telegram, with a SEPARATE approval bot.
+// EMAILTGBOT1201: the same bot posts an email_send request whose letter the server can verify (verifiedEnvelope: the
+// envelope in action_payload hashes to the request's content_hash, the anchor the mail gate and the senders consume).
+// The post shows that envelope in full (envelopeText: every field the anchor covers, the whole text); a request with
+// no verifiable letter, or too long for one message, is not posted with buttons. The click rules below are the same.
 //
 // Why a separate bot: the main bot's updates belong to the channel plugin (one getUpdates consumer per bot), and a
 // decision relayed by the main agent would rest on the shared token, which agent_create refuses. Here the SERVER posts
@@ -31,6 +35,8 @@ import {
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
+import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
+import { getApproval } from '../db.js'
 import type { ApprovalLang } from './approval-texts.js'
 
 export const APPROVAL_TELEGRAM_BOT_VAULT_KEY = 'approval-telegram-bot-token'
@@ -142,6 +148,12 @@ const T = {
       used: 'Erről az üzenetről már döntöttél.',
       refused: 'Ez a kattintás nem döntött (az üzenet nem a kiküldött kérés, vagy megváltozott). Nézd meg a dashboardon.',
     },
+    emailTitle: (id: string, agent: string) => `Jóváhagyás kell: levélküldés (${id})\nKérő ügynök: ${agent}`,
+    emailTooLong: (id: string) => `Jóváhagyás kell: levélküldés (${id}). A levél túl hosszú egy Telegram-üzenethez, ezért ez a kérés csak a dashboardon dönthető el.`,
+    emailResult: {
+      approved: 'Jóváhagyva. Pontosan ez a levél mehet ki, egyszer, 30 percen belül.',
+      rejected: 'Elutasítva. A levél nem megy ki.',
+    },
   },
   en: {
     approve: 'Approve', reject: 'Reject',
@@ -156,32 +168,64 @@ const T = {
       used: 'You already decided on this message.',
       refused: 'This click decided nothing (the message is not the posted request, or it changed). Check the dashboard.',
     },
+    emailTitle: (id: string, agent: string) => `Approval needed: sending an email (${id})\nRequesting agent: ${agent}`,
+    emailTooLong: (id: string) => `Approval needed: sending an email (${id}). The email is too long for one Telegram message, so this request can be decided on the dashboard only.`,
+    emailResult: {
+      approved: 'Approved. Exactly this email may go out, once, within 30 minutes.',
+      rejected: 'Rejected. The email does not go out.',
+    },
   },
 } as const
 
-export type TelegramPostOutcome = 'posted' | 'not_agent_create' | 'not_verifiable' | 'too_long' | 'send_failed' | 'record_failed'
+export type TelegramPostOutcome = 'posted' | 'not_agent_create' | 'not_supported' | 'not_verifiable' | 'too_long' | 'send_failed' | 'record_failed'
   | 'switch_off' | 'no_explicit_owner' | 'no_token' | 'main_bot_token' | 'agent_bot_token'
 
 interface SentMessage { message_id?: unknown; chat?: { id?: unknown }; from?: { id?: unknown }; text?: unknown; reply_markup?: unknown }
 
 /** Posts an agent_create request with the approval bot. Never throws; the outcome says why it did not go out. */
 export async function postAgentCreateToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
+  if (approval.category !== 'agent_create') return 'not_agent_create'
+  return postApprovalToTelegramBot(approval, lang, deps)
+}
+
+/** The server's own text of a request the bot may post, or null: an agent_create whose stored spec still hashes to
+ *  the request, or (EMAILTGBOT1201) an email_send whose envelope hashes to it. Anything else is never posted. */
+function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: string; tooLong: string } | null {
+  if (!approval.content_hash) return null
+  const t = T[lang]
+  if (approval.category === 'agent_create') {
+    const spec = verifiedAgentSpec(approval)
+    return spec ? { text: `${renderAgentSpec(spec, approval.content_hash, lang)}\n\n${t.footer}`, tooLong: t.tooLong(approval.id) } : null
+  }
+  if (approval.category === 'email_send') {
+    const env = verifiedEnvelope(approval)
+    return env ? {
+      text: `${t.emailTitle(approval.id, approval.agent_id)}\n\n${envelopeText(env, approval.content_hash, lang)}\n\n${t.footer}`,
+      tooLong: t.emailTooLong(approval.id),
+    } : null
+  }
+  return null
+}
+
+/** Posts an agent_create or (EMAILTGBOT1201) an email_send request with the approval bot. Never throws; the outcome
+ *  says why it did not go out. */
+export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
-    if (approval.category !== 'agent_create') return 'not_agent_create'
+    if (approval.category !== 'agent_create' && approval.category !== 'email_send') return 'not_supported'
     const route = telegramApprovalRoute(deps)
     if (!route.ok) {
       reportSetupError(route, deps)
       return route.reason
     }
-    const spec = verifiedAgentSpec(approval)
-    if (!spec || !approval.content_hash) return 'not_verifiable'
+    const content = verifiedPostText(approval, lang)
+    if (!content || !approval.content_hash) return 'not_verifiable'
     const t = T[lang]
-    const text = `${renderAgentSpec(spec, approval.content_hash, lang)}\n\n${t.footer}`
+    const text = content.text
     if (text.length > TELEGRAM_TEXT_LIMIT) {
-      try { await deps.api(route.token, 'sendMessage', { chat_id: route.owner, text: t.tooLong(approval.id) }) } catch (err) {
-        logger.warn({ approvalId: approval.id, err: errText(err) }, 'agent_create: the Telegram dashboard pointer failed')
+      try { await deps.api(route.token, 'sendMessage', { chat_id: route.owner, text: content.tooLong }) } catch (err) {
+        logger.warn({ approvalId: approval.id, category: approval.category, err: errText(err) }, 'approval bot: the Telegram dashboard pointer failed')
       }
-      logger.info({ approvalId: approval.id, length: text.length }, 'agent_create: too long for one Telegram message; a dashboard pointer, no post row')
+      logger.info({ approvalId: approval.id, category: approval.category, length: text.length }, 'approval bot: too long for one Telegram message; a dashboard pointer, no post row')
       return 'too_long'
     }
     const me = await botId(route.token, deps)
@@ -194,13 +238,13 @@ export async function postAgentCreateToTelegramBot(approval: Approval, lang: App
         reply_markup: { inline_keyboard: [[{ text: t.approve, callback_data: `a:${approveNonce}` }, { text: t.reject, callback_data: `r:${rejectNonce}` }]] },
       }) as SentMessage
     } catch (err) {
-      logger.warn({ approvalId: approval.id, err: errText(err) }, 'agent_create: the Telegram approval post failed (the dashboard decides)')
+      logger.warn({ approvalId: approval.id, category: approval.category, err: errText(err) }, 'approval bot: the Telegram approval post failed (the dashboard decides)')
       return 'send_failed'
     }
     // What Telegram stored is what a later click is checked against: its message id, its chat, its author and its text.
     if (typeof sent?.message_id !== 'number' || String(sent.chat?.id) !== route.owner || String(sent.from?.id) !== me || typeof sent.text !== 'string'
       || !sent.reply_markup || typeof sent.reply_markup !== 'object') {
-      logger.warn({ approvalId: approval.id }, 'agent_create: Telegram answered the approval post without a usable message; no post row (the dashboard decides)')
+      logger.warn({ approvalId: approval.id, category: approval.category }, 'approval bot: Telegram answered the approval post without a usable message; no post row (the dashboard decides)')
       return 'record_failed'
     }
     const recorded = recordApprovalTelegramPost({
@@ -209,10 +253,10 @@ export async function postAgentCreateToTelegramBot(approval: Approval, lang: App
       rejectNonceSha256: sha256(rejectNonce), markupSha256: sha256(canonicalJsonValue(sent.reply_markup)), lang,
     })
     if (!recorded) return 'record_failed'
-    logger.info({ approvalId: approval.id }, 'agent_create approval posted with the Telegram approval bot')
+    logger.info({ approvalId: approval.id, category: approval.category }, 'approval posted with the Telegram approval bot')
     return 'posted'
   } catch (err) {
-    logger.error({ approvalId: approval.id, err: errText(err) }, 'agent_create: the Telegram approval post failed')
+    logger.error({ approvalId: approval.id, category: approval.category, err: errText(err) }, 'approval bot: the Telegram approval post failed')
     return 'send_failed'
   }
 }
@@ -270,14 +314,16 @@ export async function handleTelegramUpdate(u: Update, ctx: { token: string; owne
   if (given.length !== want.length || !timingSafeEqual(given, want)) { answer(t.result.refused); return 'nonce_mismatch' }
   const status = match[1] === 'a' ? 'approved' as const : 'rejected' as const
   const d = decideApprovalFromTelegram({ approvalId: post.approval_id, status, updateId: u.update_id, ownerUserId: ctx.owner })
-  const word = d.outcome === 'decided' ? t.result[status]
+  // EMAILTGBOT1201: the outcome in the words of the request's category
+  const isEmail = (d.approval ?? getApproval(post.approval_id))?.category === 'email_send'
+  const word = d.outcome === 'decided' ? (isEmail ? t.emailResult[status] : t.result[status])
     : d.outcome === 'post_already_used' || d.outcome === 'update_already_used' ? t.result.used
     : t.result[d.outcome]
   answer(word)
   // The buttons go away and the outcome is said under the post (best effort: the decision already stands).
   void ctx.deps.api(ctx.token, 'editMessageReplyMarkup', { chat_id: ctx.owner, message_id: m.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {})
   void ctx.deps.api(ctx.token, 'sendMessage', { chat_id: ctx.owner, text: word, reply_parameters: { message_id: m.message_id } }).catch(() => {})
-  logger.info({ approvalId: post.approval_id, status, outcome: d.outcome }, 'agent_create: Telegram approval bot click')
+  logger.info({ approvalId: post.approval_id, status, outcome: d.outcome }, 'approval bot: Telegram approval click')
   if (d.outcome === 'decided') return status
   if (d.outcome === 'post_already_used' || d.outcome === 'update_already_used') return 'post_already_used'
   return `${status}:${d.outcome}`

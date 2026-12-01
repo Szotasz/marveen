@@ -144,6 +144,14 @@ hash, and whoever decides must pass back exactly the hash the owner was shown. A
     messages (a post with a changed text or changed buttons is refused) and reading or dropping its updates (a lost
     click decides nothing, and the values it carried approve nothing on the unchanged post); it cannot make the
     owner's click.
+  - **The same bot for a letter** (EMAILTGBOT1201): an `email_send` request goes to the approval bot too, but only
+    when the server can verify its letter: the request's `action_payload` carries the envelope (`{"envelope": {...}}`)
+    and its anchor equals the request's `content_hash` (`verifiedEnvelope`, the rule the Teams card and the Slack
+    reaction use). The post shows that envelope in full (`envelopeText`: to, cc, bcc, account, reply-to, rendering,
+    HTML and attachment hashes, the whole text, the anchor) and the requesting agent, never the agent's description.
+    The click rules and the decision are the ones above; an approved request is then consumed by the mail gate or the
+    sender, once, within its window, for the byte-identical letter only. A request with no verifiable letter, or too
+    long for one message, gets no buttons (the normal notice says where to decide).
 
 On a channel a rejection is bound to the shown hash too (as the Teams card always was); on the dashboard it stays a plain
 status write.

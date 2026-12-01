@@ -8,11 +8,12 @@ import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import { createHash } from 'node:crypto'
 import { initDatabase, createApproval, getApproval, getDb, getApprovalTelegramPost, getApprovalTelegramOffset, registerApprovalConsumer, type Approval } from '../db.js'
 import {
-  postAgentCreateToTelegramBot, telegramApprovalTick, handleTelegramUpdate, telegramApprovalRoute, _clearBotIdCacheForTest, canonicalJsonValue,
+  postAgentCreateToTelegramBot, postApprovalToTelegramBot, telegramApprovalTick, handleTelegramUpdate, telegramApprovalRoute, _clearBotIdCacheForTest, canonicalJsonValue,
   _clearSetupAlertsForTest, startTelegramApprovalPoller, stopTelegramApprovalPollerForTest,
   type TelegramApprovalDeps,
 } from '../web/approval-telegram-bot.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
+import { contentAnchor, envelopeText, type MailEnvelope } from '../approval-envelope.js'
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 const OWNER = '1268077055'
@@ -383,5 +384,92 @@ describe('the two settings (APPROVALTGBOT1128)', async () => {
     expect(d.validate!('')).toBeNull()
     expect(d.validate!(OWNER)).toBeNull()
     for (const bad of ['-1001234567', '0', '12a', '@tom']) expect(d.validate!(bad)).not.toBeNull()
+  })
+})
+
+// EMAILTGBOT1201: an email_send request on the same bot, only with a letter the server can verify.
+const LETTER: MailEnvelope = { to: ['tom@example.com'], cc: [], text: 'Próba tárgy\nSzia, ez egy próba.', bcc: ['archiv@example.com'], account: 'tom@example.com', reply_to: ['gmail', '18c0ffee'] }
+function emailRequest(env: MailEnvelope | null = LETTER, hash = env ? contentAnchor(env) : 'b'.repeat(64)): Approval {
+  const id = `es-tg-${String(n++).padStart(4, '0')}`
+  return createApproval({ id, agent_id: 'marveen', category: 'email_send', action_description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA',
+    action_payload: env ? JSON.stringify({ envelope: env }) : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash })
+}
+async function postedEmail(f = fake(), env: MailEnvelope = LETTER) {
+  const a = emailRequest(env)
+  expect(await postApprovalToTelegramBot(a, 'hu', f.deps)).toBe('posted')
+  const send = f.calls.filter((c) => c.method === 'sendMessage').at(-1)!
+  const kb = (send.params.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard[0]
+  const post = getApprovalTelegramPost(a.id)!
+  markups.set(post.message_id, send.params.reply_markup)
+  return { a, f, nonce: kb[0].callback_data.slice(2), rnonce: kb[1].callback_data.slice(2), post, text: String(send.params.text) }
+}
+const changeHash = (id: string, hash: string) => getDb().prepare(['UPD', 'ATE approvals SET content_hash = ? WHERE id = ?'].join('')).run(hash, id)
+
+describe('EMAILTGBOT1201: an email_send request on the approval bot', () => {
+  it('the verified letter in full (every anchored field, the whole text, the anchor), the requesting agent, two buttons; the row binds the anchor', async () => {
+    const { a, text, post } = await postedEmail()
+    expect(text).toContain(`Jóváhagyás kell: levélküldés (${a.id})`)
+    expect(text).toContain('Kérő ügynök: marveen')
+    expect(text).toContain(envelopeText(LETTER, a.content_hash!, 'hu'))
+    expect(text).toContain('Titkos másolat: archiv@example.com')
+    expect(text).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')
+    expect(post.content_hash).toBe(contentAnchor(LETTER))
+    expect(post.text_sha256).toBe(sha(text))
+  })
+  it('approve: decided once against the posted anchor, by the owner\'s click; the reply says exactly this letter may go once', async () => {
+    const { a, f, nonce, post, text } = await postedEmail()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('approved')
+    const got = getApproval(a.id)!
+    expect(got.status).toBe('approved')
+    expect(got.resolved_by).toMatch(new RegExp(`^telegram_button:${OWNER}:\\d+$`))
+    expect(f.calls.filter((c) => c.method === 'sendMessage').at(-1)!.params.text).toBe('Jóváhagyva. Pontosan ez a levél mehet ki, egyszer, 30 percen belül.')
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('post_already_used')
+  })
+  it('reject: the reject button rejects', async () => {
+    const { a, f, rnonce, post, text } = await postedEmail()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `r:${rnonce}` }), ctx(f))).toBe('rejected')
+    expect(getApproval(a.id)!.status).toBe('rejected')
+    expect(f.calls.filter((c) => c.method === 'sendMessage').at(-1)!.params.text).toBe('Elutasítva. A levél nem megy ki.')
+  })
+  it('the same click rules: a stranger, an edited post or the reject nonce on approve decide nothing', async () => {
+    const { a, f, nonce, rnonce, post, text } = await postedEmail()
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}`, fromId: 555 }), ctx(f))).toBe('not_owner')
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}`, edited: true }), ctx(f))).toBe('post_edited')
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${rnonce}` }), ctx(f))).toBe('nonce_mismatch')
+    expect(getApproval(a.id)!.status).toBe('pending')
+  })
+  it('no verifiable letter: no payload, an envelope that does not hash to content_hash, or another letter under the hash: nothing is posted', async () => {
+    const f = fake()
+    expect(await postApprovalToTelegramBot(emailRequest(null), 'hu', f.deps)).toBe('not_verifiable')
+    expect(await postApprovalToTelegramBot(emailRequest(LETTER, 'c'.repeat(64)), 'hu', f.deps)).toBe('not_verifiable')
+    const a = emailRequest({ ...LETTER, to: ['other@example.com'] }, contentAnchor(LETTER))
+    expect(await postApprovalToTelegramBot(a, 'hu', f.deps)).toBe('not_verifiable')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toEqual([])
+  })
+  it('the request changed after the post (its hash): the click decides nothing', async () => {
+    const { a, f, nonce, post, text } = await postedEmail()
+    changeHash(a.id, 'd'.repeat(64))
+    expect(await handleTelegramUpdate(click({ messageId: post.message_id, text, data: `a:${nonce}` }), ctx(f))).toBe('approved:content_changed')
+    expect(getApproval(a.id)!.status).toBe('pending')
+  })
+  it('too long for one message: a dashboard pointer, no row, no buttons', async () => {
+    const f = fake()
+    const env: MailEnvelope = { to: ['tom@example.com'], cc: [], text: 'Hosszú\n' + 'x'.repeat(5000) }
+    const a = emailRequest(env)
+    expect(await postApprovalToTelegramBot(a, 'en', f.deps)).toBe('too_long')
+    const sends = f.calls.filter((c) => c.method === 'sendMessage')
+    expect(sends).toHaveLength(1)
+    expect(sends[0].params.reply_markup).toBeUndefined()
+    expect(String(sends[0].params.text)).toContain('decided on the dashboard only')
+    expect(getApprovalTelegramPost(a.id)).toBeUndefined()
+  })
+  it('other categories are never posted; the agent_create entry point still takes agent_create only; switched off nothing goes', async () => {
+    const f = fake()
+    const d = createApproval({ id: 'dd-tg-1', agent_id: 'marveen', category: 'data_delete', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: 'e'.repeat(64) })
+    expect(await postApprovalToTelegramBot(d, 'hu', f.deps)).toBe('not_supported')
+    expect(await postAgentCreateToTelegramBot(emailRequest(), 'hu', f.deps)).toBe('not_agent_create')
+    const off = fake({ settings: { APPROVAL_TELEGRAM_BOT: 'off' } })
+    expect(await postApprovalToTelegramBot(emailRequest(), 'hu', off.deps)).toBe('switch_off')
+    expect([...f.calls, ...off.calls]).toEqual([])
   })
 })

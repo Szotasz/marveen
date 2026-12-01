@@ -1,5 +1,5 @@
 import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
-import { postAgentCreateToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
+import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
 import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
@@ -254,6 +254,12 @@ export const telegramApprovalDeps: TelegramApprovalDeps = {
   api: telegramBotApi,
 }
 
+/** EMAILTGBOT1201: the email_send post to the Telegram approval bot (a seam for the tests). */
+let emailSendTelegramPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps)
+export function _setEmailSendTelegramPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
+  emailSendTelegramPoster = fn ?? ((approval, lang) => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps))
+}
+
 /** APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's posts, read by the server (idle while off). */
 export function startApprovalTelegramPoller(): void { startTelegramApprovalPoller(telegramApprovalDeps) }
 
@@ -299,6 +305,9 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
   // stored with the post (the words its replies are checked with) are the same one. A server-filed request passes the
   // language its description was worded in (Samu 73350), so the description and the post never differ.
   const lang = filedLang ?? (reactionDeps.lang ?? approvalTextLang)()
+  // EMAILTGBOT1201: an email_send request whose letter the server can verify also goes to the separate Telegram
+  // approval bot when it is switched on (never blocks; the normal notice below still goes, a decision is made once).
+  if (!informative && approval.category === 'email_send') void emailSendTelegramPoster(approval, lang)
   let text = informative
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId, lang)
     : buildOwnerApprovalText(approval, lang)
