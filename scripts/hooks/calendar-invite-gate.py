@@ -6,7 +6,8 @@ permission change and a Drive access request all reach other people (an
 invitation, a notification email, a new reader). Owner decision (Marveen
 20966/20971): every such call needs a live, one-shot owner approval, whatever
 the autonomy level says. The one exemption: creating an event with NO
-attendees, which only writes the owner's own calendar.
+attendees on the primary calendar (calendarId absent or "primary"), which only
+writes the owner's own calendar; a shared calendar's readers would see it.
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
 scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
@@ -215,8 +216,9 @@ def main():
     if suffix not in WRITE_TOOLS:
         deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
              "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
-    if suffix in CREATE_TOOLS and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS):
-        sys.exit(0)  # no attendee: only the owner's own calendar is written
+    if (suffix in CREATE_TOOLS and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
+            and tool_input.get("calendarId", "primary") == "primary"):
+        sys.exit(0)  # no attendee, primary calendar: only the owner's own calendar is written
 
     op, category = WRITE_TOOLS[suffix]
     canon = canonical(op, tool_input)
