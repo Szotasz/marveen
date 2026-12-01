@@ -82,6 +82,13 @@ BANNED_CMDS = {'rm', 'mv', 'shred', 'sudo', 'mkfs', 'dd'}
 # 'rm' a listan marad, de NEM feltetel nelkul: sajat, szukebb szabalya van lentebb
 # (_rm_allowed). A halmazban azert all, hogy egy jovobeli szerkesztes ne felejtse el:
 # ez tovabbra is destruktiv parancs, csak nem mindig tiltott.
+# DESTRUNLINK1130: ugyanazt a torlest mas nev is elvegzi. Ezek az rm SZABALYA ala esnek
+# (_rm_allowed: a munkakonyvtar alatt szabad, kivul es a vedett utakon nem), nem uj tiltas.
+# Az rmdir szandekosan NINCS itt: csak ures konyvtarat torol, adat nem vesz el (a teszt
+# artalmatlan parancskent pin-eli).
+RM_LIKE_CMDS = {'rm', 'unlink'}
+# Tobbfunkcios binarisok: az elso argumentum a valodi parancsnev (busybox rm x).
+MULTICALL_CMDS = {'busybox', 'toybox'}
 
 # A telepites gyokere. A sajat helyzetebol szarmazik -- <ROOT>/scripts/hooks/ezafajl --,
 # nem konfigbol: egy kapunak nem lehet olyan bemenete, amit a vizsgalt fel is at tud irni.
@@ -1285,7 +1292,9 @@ _PAYLOAD_RULES = (
     (r'\bDir\.(delete|rmdir|unlink)\b',                         'rm'),
     (r'\bFile(?:Utils)?\.(rename|mv|move)\b',                   'mv'),
     (r'\b(rmtree|remove_tree)\s*\(',                            'rm'),   # Perl File::Path
-    (r'(?<![\w.])unlink\s*\(',                                  'rm'),   # Perl builtin
+    # Perl builtin, zarojellel vagy anelkul (unlink "x", unlink $f, unlink @l, unlink <*.t>,
+    # unlink glob ...): DESTRUNLINK1130, a zarojel nelkuli alak atment.
+    (r'(?<![\w.])unlink(?:\s*[(\'"$@<]|\s+glob\b)',             'rm'),
     (r'(?<![\w.])rename\s*\(',                                  'mv'),   # Perl builtin
 )
 _PAYLOAD_RE = tuple((re.compile(p), c) for p, c in _PAYLOAD_RULES)
@@ -1445,6 +1454,20 @@ def check_bash(cmd, _depth=0, cwd=None):
 
         for name, argstart in names:
             base = os.path.basename(name)
+            if base in MULTICALL_CMDS and argstart < len(toks) and not toks[argstart][1]:
+                base, argstart = os.path.basename(toks[argstart][0]), argstart + 1
+            if base == 'find' and any(t == '-delete' for t, _sp in toks[argstart:]):
+                # DESTRUNLINK1130: a `find -delete` a kiindulo utak alatt torol, tehat azokra
+                # all az rm szabalya. A kiindulo utak a kifejezes elso eleme elott allnak;
+                # ha nincs ilyen, a find a cwd-bol indul.
+                end = argstart
+                while end < len(toks) and not toks[end][0].startswith(('-', '(', '!')):
+                    end += 1
+                starts = toks[argstart:end] or [('.', False)]
+                ok, why = _rm_allowed(starts, 0, cwd)
+                if not ok:
+                    block('find -delete, amit a kapu nem engedhet at: %s.\n(a teljes szegmens: %s)'
+                          % (why, seg[:160]))
             _check_hooks_dir(base, toks, argstart, seg, cwd)
             if base == 'git':
                 _check_git(toks, argstart, cwd, idx)
@@ -1452,7 +1475,7 @@ def check_bash(cmd, _depth=0, cwd=None):
             if base == 'gh':
                 _check_gh(toks, argstart)
                 continue
-            if base == 'rm':
+            if base in RM_LIKE_CMDS:
                 ok, why = _rm_allowed(toks, argstart, cwd)
                 if not ok:
                     if _live_install(PROJECT_ROOT) and why.startswith('ez ELES'):
