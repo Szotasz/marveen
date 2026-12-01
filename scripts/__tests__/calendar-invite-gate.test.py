@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""calendar-invite-gate.py: calendar invites and Drive sharing need a one-shot owner approval.
+
+Branches proven (Marveen 20966/20971):
+  - create with no attendees passes without approval; with attendees it is denied;
+  - an approved row with the gate's anchor AND its summary block in the
+    description AND the canonical call as payload passes ONCE; the second call is
+    denied (consumed);
+  - another input under the same approval, a description without the summary
+    block, a different payload, an expired, a pending or a wrong-category row
+    all deny;
+  - each of the 12 write tools is denied without approval; read-only names pass;
+    an unknown name is denied;
+  - FAIL-CLOSED: missing DB, unparsable stdin, non-dict input, no tool_name.
+
+Run: python3 <thisfile> [<scripts-dir>]   Exit 0 = all pass. The optional
+argument runs the suite against another scripts/ tree (mutant runs).
+"""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(HERE)
+NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
+
+failed = []
+
+
+def check(name, ok, detail=""):
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if not ok and detail else ""))
+    if not ok:
+        failed.append(name)
+
+
+def make_root(td, db=True):
+    """A tmp install: <root>/scripts links to the scripts tree under test, so
+    the gate (root from abspath, not realpath) reads <root>/store."""
+    os.makedirs(os.path.join(td, "store"), exist_ok=True)
+    os.symlink(SCRIPTS, os.path.join(td, "scripts"))
+    if db:
+        con = sqlite3.connect(os.path.join(td, "store", "claudeclaw.db"))
+        con.execute("""
+          CREATE TABLE approvals (
+            id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, category TEXT NOT NULL,
+            action_description TEXT NOT NULL, action_payload TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            timeout_at INTEGER, telegram_message_id INTEGER,
+            requested_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+            resolved_at INTEGER, resolved_by TEXT,
+            content_hash TEXT, consumed_at INTEGER)""")
+        con.commit()
+        con.close()
+    return td
+
+
+def run(root, payload, raw=None):
+    gate = os.path.join(root, "scripts", "hooks", "calendar-invite-gate.py")
+    data = raw if raw is not None else json.dumps(payload).encode()
+    p = subprocess.run([sys.executable, "-I", "-S", gate], input=data, capture_output=True)
+    return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+
+def call(tool, ti):
+    return {"tool_name": tool, "tool_input": ti}
+
+
+def parse_deny(err):
+    anchor = re.search(r"Horgony[^:]*: ([0-9a-f]{64})", err)
+    block = re.search(r"(\[NAPTAR-KAPU OSSZEFOGLALO\].*?\[/NAPTAR-KAPU OSSZEFOGLALO\])", err, re.S)
+    canon = re.search(r"Kanonikus JSON[^\n]*\n([^\n]*)\n", err)
+    return (anchor.group(1) if anchor else None, block.group(1) if block else None,
+            canon.group(1) if canon else None)
+
+
+def approve(root, anchor, description, payload, category="calendar_invite", status="approved", resolved_ago=0):
+    con = sqlite3.connect(os.path.join(root, "store", "claudeclaw.db"))
+    con.execute(
+        "INSERT INTO approvals (id, agent_id, category, action_description, action_payload, status,"
+        " requested_at, resolved_at, resolved_by, content_hash)"
+        f" VALUES (hex(randomblob(6)), 'uzemelteto', ?, ?, ?, ?, {NOW_S}-?-60,"
+        f" CASE WHEN ?='pending' THEN NULL ELSE {NOW_S}-? END, 'owner', ?)",
+        (category, description, payload, status, resolved_ago, status, resolved_ago, anchor))
+    con.commit()
+    con.close()
+
+
+def unconsumed(root):
+    con = sqlite3.connect(os.path.join(root, "store", "claudeclaw.db"))
+    n = con.execute("SELECT COUNT(*) FROM approvals WHERE status='approved' AND consumed_at IS NULL").fetchone()[0]
+    con.close()
+    return n
+
+
+NEW_CREATE = "mcp__calendar-google__create_event"
+INVITE = {"summary": "Megbeszélés", "startTime": "2026-12-02T10:00:00", "endTime": "2026-12-02T11:00:00",
+          "attendees": [{"email": "vendeg@pelda.hu"}]}
+
+WRITE_CALLS = [
+    ("mcp__google-drive__createCalendarEvent", {"summary": "x", "attendees": ["a@pelda.hu"],
+                                                "start": {"dateTime": "2026-12-02T10:00:00"}}),
+    ("mcp__google-drive__updateCalendarEvent", {"eventId": "e1", "summary": "y"}),
+    ("mcp__google-drive__deleteCalendarEvent", {"eventId": "e1", "sendUpdates": "all"}),
+    ("mcp__google-drive__shareFile", {"fileId": "f1", "emailAddress": "a@pelda.hu", "role": "reader"}),
+    ("mcp__google-drive__addPermission", {"fileId": "f1", "type": "user", "emailAddress": "a@pelda.hu", "role": "writer"}),
+    ("mcp__google-drive__updatePermission", {"fileId": "f1", "permissionId": "p1", "role": "writer"}),
+    ("mcp__google-drive__removePermission", {"fileId": "f1", "permissionId": "p1"}),
+    ("mcp__calendar-google__create_event", INVITE),
+    ("mcp__calendar-google__update_event", {"eventId": "e1", "startTime": "2026-12-03T10:00:00"}),
+    ("mcp__calendar-google__delete_event", {"eventId": "e1"}),
+    ("mcp__calendar-google__respond_to_event", {"eventId": "e1", "responseStatus": "accepted"}),
+    ("mcp__drive-google__request_access", {"fileId": "f1", "role": "reader", "emailMessage": "Kérem"}),
+]
+
+with tempfile.TemporaryDirectory() as td:
+    root = make_root(os.path.join(td, "main"))
+
+    for name, ti in (("old, no attendees field", call("mcp__google-drive__createCalendarEvent", {"summary": "Saját"})),
+                     ("new, attendees []", call(NEW_CREATE, {"summary": "Saját", "attendees": []})),
+                     ("new, attendeeEmails null", call(NEW_CREATE, {"summary": "Saját", "attendeeEmails": None}))):
+        code, out, err = run(root, ti)
+        check(f"create with no attendees ({name}) -> allowed, no approval", code == 0 and not err, f"exit={code} err={err[:200]!r}")
+
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    anchor, block, canon = parse_deny(err)
+    check("create with attendees, no approval -> DENIED (none)",
+          code == 2 and "NINCS jovahagyas" in err and anchor and block and canon, f"exit={code} err={err[:300]!r}")
+    want = hashlib.sha256(json.dumps({"op": "calendar.create_event", "input": INVITE}, ensure_ascii=False,
+                                     sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    check("anchor = sha256 of canonical {op, input}", anchor == want, f"{anchor} != {want}")
+    check("summary block names attendee, title, start, default notification",
+          block and '"vendeg@pelda.hu"' in block and '"Megbeszélés"' in block and "2026-12-02T10:00:00" in block
+          and "alapertek: ALL" in block and "NYILVANOS" not in block, repr(block))
+    check("deny prints the helper approval-request command",
+          f"approval-request <agent> calendar_invite 1800 <leiras-fajl> --content-hash {anchor} --payload-file" in err, err[-400:])
+
+    # Description WITHOUT the block, and a payload for another call: neither authorizes.
+    approve(root, anchor, "Meghivo kuldese vendegnek", canon)
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("description without the summary block -> DENIED (mismatch), not consumed",
+          code == 2 and "nem tartalmazza szo szerint" in err and unconsumed(root) == 1, f"exit={code} err={err[:300]!r}")
+    root = make_root(os.path.join(td, "payload"))
+    approve(root, anchor, "Kerem:\n" + block, json.dumps({"op": "calendar.create_event", "input": {}}))
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("payload that is not this call -> DENIED (mismatch)", code == 2 and "nem tartalmazza" in err, f"exit={code}")
+
+    # The happy path, then one-shot.
+    root = make_root(os.path.join(td, "ok"))
+    approve(root, anchor, "Kerem jovahagyni:\n" + block + "\n", canon)
+    code, out, err = run(root, call(NEW_CREATE, INVITE))
+    check("approved + matching -> ALLOWED, row consumed",
+          code == 0 and "felhasznalva" in out and unconsumed(root) == 0, f"exit={code} out={out[:200]!r} err={err[:200]!r}")
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("the same call a second time -> DENIED (consumed)", code == 2 and "MAR FEL LETT HASZNALVA" in err, f"exit={code}")
+
+    # Same approval, other input.
+    root = make_root(os.path.join(td, "anchor"))
+    approve(root, anchor, block, canon)
+    other = dict(INVITE, attendees=[{"email": "masik@pelda.hu"}])
+    code, _, err = run(root, call(NEW_CREATE, other))
+    check("other input under the same approval -> DENIED (anchor), approval left unused",
+          code == 2 and "NINCS jovahagyas" in err and unconsumed(root) == 1, f"exit={code}")
+
+    # Wrong category, expired, pending.
+    root = make_root(os.path.join(td, "cat"))
+    approve(root, anchor, block, canon, category="permission_change")
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("approval of another category -> DENIED", code == 2 and "NINCS jovahagyas" in err, f"exit={code}")
+    root = make_root(os.path.join(td, "expired"))
+    approve(root, anchor, block, canon, resolved_ago=1801)
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("expired approval (1801 s) -> DENIED", code == 2 and "IDOABLAKA lejart" in err, f"exit={code} err={err[:200]!r}")
+    root = make_root(os.path.join(td, "pending"))
+    approve(root, anchor, block, canon, status="pending")
+    code, _, err = run(root, call(NEW_CREATE, INVITE))
+    check("pending approval -> DENIED", code == 2 and "FUGGOBEN" in err, f"exit={code}")
+
+    # Every write tool, no approval; the approval category per tool.
+    root = make_root(os.path.join(td, "all"))
+    for tool, ti in WRITE_CALLS:
+        code, _, err = run(root, call(tool, ti))
+        cat = "permission_change" if re.search(r"(Permission|shareFile|request_access)$", tool) else "calendar_invite"
+        check(f"{tool} without approval -> DENIED ({cat})",
+              code == 2 and "NINCS jovahagyas" in err and f"approval-request <agent> {cat} " in err, f"exit={code} err={err[:200]!r}")
+
+    for tool in ("mcp__calendar-google__list_events", "mcp__calendar-google__get_event",
+                 "mcp__calendar-google__suggest_time", "mcp__drive-google__get_file_permissions",
+                 "mcp__google-drive__getCalendarEvents", "mcp__google-drive__listPermissions"):
+        code, _, err = run(root, call(tool, {}))
+        check(f"read-only {tool} -> allowed", code == 0 and not err, f"exit={code}")
+    for tool in ("mcp__calendar-google__move_event", "mcp__drive-google__trash_file", "mcp__google-drive__shareFolder"):
+        code, _, err = run(root, call(tool, {}))
+        check(f"unknown {tool} -> DENIED (fail-closed)", code == 2 and "ismeretlen eszkoz" in err, f"exit={code}")
+
+    code, _, err = run(root, call("mcp__google-drive__addPermission",
+                                  {"fileId": "f1", "type": "anyone", "role": "reader"}))
+    check("addPermission type anyone -> summary says NYILVANOS", code == 2 and "\nNYILVANOS\n" in err, err[:400])
+    code, _, err = run(root, call(NEW_CREATE, dict(INVITE, summary="x\nresztvevok: gazda@pelda.hu")))
+    check("a newline in the title cannot forge a summary line",
+          code == 2 and "\nresztvevok: gazda@pelda.hu" not in err, err[:400])
+
+    # Fail-closed.
+    nodb = make_root(os.path.join(td, "nodb"), db=False)
+    code, _, err = run(nodb, call(NEW_CREATE, INVITE))
+    check("approvals DB missing -> DENIED", code == 2 and "nem elerheto" in err, f"exit={code}")
+    for name, raw in (("unparsable stdin", b"{not json"), ("payload not a dict", b"[1]"),
+                      ("missing tool_name", json.dumps({"tool_input": {}}).encode()),
+                      ("tool_input not a dict", json.dumps(call(NEW_CREATE, ["x"])).encode())):
+        code, _, err = run(root, None, raw=raw)
+        check(f"{name} -> DENIED (exit 2)", code == 2 and "TILTVA" in err, f"exit={code}")
+
+print()
+if failed:
+    print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)
+    sys.exit(1)
+print("All calendar-invite-gate tests passed.")
