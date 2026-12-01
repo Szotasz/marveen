@@ -37,6 +37,10 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
        a few pixels, or a colour too close to its background (contrast below 2:1). Such elements without text are
        allowed: a mail signature's spacer cells use them.
      - No bidi control characters and no conditional comments.
+     - Only properly nested HTML, because a browser re-parents misnested markup. Each end tag must close the element
+       opened last, and nothing may stay unclosed. A block inside `<p>`, an `<a>` inside `<a>`, and text inside a
+       table outside a cell are refused.
+     - No negative lengths (`margin-left:-9999px`).
 
      Anything else is refused as undecidable.
    - the name and sha256 of every other part (attachments, inline images);

@@ -268,6 +268,9 @@ class _VisibleText(HTMLParser):
                         "white-space", "vertical-align", "table-layout"})
     _DISPLAY = frozenset({"block", "inline", "inline-block", "table", "table-row", "table-cell", "list-item", "none"})
     _BREAK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "blockquote", "hr", "ul", "ol"}
+    _TABLE_PARTS = frozenset({"table", "tbody", "thead", "tfoot", "tr", "colgroup"})
+    _P_CLOSERS = frozenset({"p", "div", "table", "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+                            "pre", "center", "li"})
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -339,6 +342,10 @@ class _VisibleText(HTMLParser):
             self._link(a.get("href", ""))
         if tag == "img":
             self.parts.append(f"[kép: {a.get('alt', '')} | {a.get('src', '')}]")
+        # A block inside <p>, or <a> inside <a>, is closed early by a browser (6324 J2-d): refused.
+        open_tags = {f[0] for f in self.stack}
+        if (tag in self._P_CLOSERS and "p" in open_tags) or (tag == "a" and "a" in open_tags):
+            self._fail(f"<{tag}> inside <{'p' if tag != 'a' else 'a'}>")
         if tag not in self._VOID:
             self.stack.append(self._frame(tag, a))
 
@@ -352,10 +359,14 @@ class _VisibleText(HTMLParser):
             self.skip.pop()
         if tag in self._BREAK:
             self.parts.append("\n")
-        for i in range(len(self.stack) - 1, 0, -1):
-            if self.stack[i][0] == tag:
-                del self.stack[i:]
-                break
+        if tag in self._VOID or tag == "meta":
+            return
+        # Review 6324 J2-d (V1, V2): only properly nested HTML. A browser re-parents misnested markup, so an end tag
+        # must close the element opened last; otherwise the extract and the rendering may disagree.
+        if len(self.stack) > 1 and self.stack[-1][0] == tag:
+            self.stack.pop()
+        else:
+            self._fail(f"misnested </{tag}>")
 
     def handle_data(self, data):
         if _BIDI.search(data):
@@ -364,6 +375,8 @@ class _VisibleText(HTMLParser):
             return
         if data.strip() and self.stack[-1][1]:
             self._fail("text inside a hidden or invisible element")
+        if data.strip() and self.stack[-1][0] in self._TABLE_PARTS:
+            self._fail("text inside a table outside a cell")
         self.parts.append(data)
 
     def handle_comment(self, data):
@@ -440,7 +453,10 @@ def _declarations(style, fail):
             fail("style without a colon")
             continue
         name, value = decl.split(":", 1)
-        out.append((name.strip().lower(), value.strip().lower().replace("!important", "").strip()))
+        value = value.strip().lower().replace("!important", "").strip()
+        if re.search(r"(^|[\s(,])-\s*\.?\d", value):
+            fail(f"negative length in {name.strip().lower()}")  # 6324 J2-d (V4): margin-left:-9999px moves text away
+        out.append((name.strip().lower(), value))
     return out
 
 
@@ -450,6 +466,8 @@ def html_shown(html_text):
     p.close()
     if p.skip:
         p._fail("an unclosed <title>")
+    if len(p.stack) > 1:
+        p._fail(f"unclosed <{p.stack[-1][0]}>")
     if p.bad:
         raise Refusal("a HTML torzs nem dontheto el (" + "; ".join(p.bad[:4]) + "): csak zart elem-, attributum- es "
                       "stilus-lista mehet, lathato szoveg rejtett elemben nem allhat; fail-closed")

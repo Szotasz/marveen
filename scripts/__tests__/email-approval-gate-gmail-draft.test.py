@@ -410,7 +410,7 @@ with tempfile.TemporaryDirectory() as td:
         except mod.Refusal:
             return None
     t = shown("<p>Approved text.</p><head><p>The recipient sees this, the owner does not.</p>")
-    check("a stray <head> hides nothing after it", t is not None and "the owner does not" in t[0], str(t))
+    check("a stray, unclosed <head> is refused (6324: only properly nested HTML)", t is None, str(t))
     for label, h in (("CSS content:", "<style>p::after{content:\"hidden\"}</style><p>a</p>"),
                      ("CSS content: in a style attribute", "<p style='content:\"z\"'>a</p>"),
                      ("@import", "<style>@import url(https://evil.example/x.css);</style><p>a</p>"),
@@ -452,9 +452,15 @@ with tempfile.TemporaryDirectory() as td:
     t = shown("<div dir='ltr'><p style='color:rgb(22,40,58);font-size:13px;line-height:20px'>Kedves Tom!</p>"
               "<a href='https://example.com' style='color:rgb(10,109,181);text-decoration:none'>link</a></div>")
     check("ordinary formatted text is allowed and shown", t is not None and t[0] == "Kedves Tom!\nlink" and t[1] == ["https://example.com"], str(t))
-    f = Fake(draft(html="<p>Hello,</p><head><p>more</p>"))
+    f = Fake(draft(html="<p>Hello,</p><p>more words</p>"))
     code, out, err, _ = run(root, f)
     check("a letter whose HTML shows more is sent with that text approved", code == 0, err[:300])
+    for label, h in (("V1 a table re-parented out of a hidden span", "<p><span style=\"display:none\"><table></span>Nem</table></span> x.</p>"),
+                     ("V2 a hidden <b> across two paragraphs", "<p><b style=\"display:none\"></p><p>Nem</b> x.</p>"),
+                     ("V4 a negative margin", "<p><span style=\"display:inline-block;margin-left:-9999px\">Nem</span> x.</p>"),
+                     ("text inside a table outside a cell", "<table>Nem<tr><td>a</td></tr></table>"),
+                     ("an unclosed element", "<p><span>a</p>")):
+        check(f"6324 J2-d, {label}: refused", shown(h) is None)
 
 print("review 6311 M3: a reply binds its reply headers; a letter that is not a reply goes out without a thread")
 with tempfile.TemporaryDirectory() as td:
