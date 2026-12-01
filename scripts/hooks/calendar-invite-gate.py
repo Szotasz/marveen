@@ -75,6 +75,12 @@ NOTIFY_DEFAULT = {
     "calendar.respond_to_event": "EXTERNAL_ONLY",
 }
 
+# Keys summary_block prints under their own label (start/startTime aside).
+SHOWN_KEYS = ("calendarId", "eventId", "fileId", "permissionId", "summary", "attendees",
+              "attendeeEmails", "addedAttendees", "addedAttendeeEmails", "removedAttendeeEmails",
+              "emailAddress", "domain", "sendUpdates", "notificationLevel", "sendNotificationEmail",
+              "role", "type", "responseStatus", "emailMessage")
+
 BLOCK_START = "[NAPTAR-KAPU OSSZEFOGLALO]"
 BLOCK_END = "[/NAPTAR-KAPU OSSZEFOGLALO]"
 
@@ -132,6 +138,11 @@ def summary_block(op, ti, anchor):
             lines.append(f"{label}: {_show(ti[key])}")
     if ti.get("type") in ("anyone", "domain") or ti.get("visibility") == "public":
         lines.append("NYILVANOS")
+    # Every other field (description, responseComment, location, endTime...) is
+    # outgoing content the anchor binds, so the owner must see it too.
+    shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
+    for key in sorted(k for k in ti if k not in shown):
+        lines.append(f"{key}: {_show(ti[key])}")
     lines += [f"horgony: {anchor}", BLOCK_END]
     return "\n".join(lines)
 

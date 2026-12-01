@@ -204,6 +204,14 @@ with tempfile.TemporaryDirectory() as td:
     check("a newline in the title cannot forge a summary line",
           code == 2 and "\nresztvevok: gazda@pelda.hu" not in err, err[:400])
 
+    code, _, err = run(root, call(NEW_CREATE, dict(INVITE, description="titkos ajanlat", location="Lelle")))
+    check("description and location are in the owner summary",
+          code == 2 and '\ndescription: "titkos ajanlat"\n' in err and '\nlocation: "Lelle"\n' in err, err[:600])
+    code, _, err = run(root, call("mcp__calendar-google__respond_to_event",
+                                  {"eventId": "e1", "responseStatus": "declined", "responseComment": "nem jo"}))
+    check("respond_to_event responseComment is in the owner summary",
+          code == 2 and '\nresponseComment: "nem jo"\n' in err, err[:600])
+
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
     code, _, err = run(nodb, call(NEW_CREATE, INVITE))
