@@ -81,7 +81,7 @@ def consumed(root, aid="ap-1"):
     return bool(row and row[0] is not None)
 
 
-def draft(to="tom@example.com", cc=None, bcc=None, subject="Proba", body="Szia,\nez egy proba.\n", html=None,
+def draft(to="tom@example.com", cc=None, bcc=None, subject="Test", body="Hello,\nthis is a test.\n", html=None,
           attach=None, sender="tom@example.com", reply=False, extra=None):
     m = EmailMessage()
     if sender:
@@ -172,7 +172,7 @@ TS_KNOWN = {"to", "cc", "text", "bcc", "render", "html_sha256", "attachments", "
 print("level 2: refused without an approval, with the anchor and a verifiable envelope; nothing is sent")
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td)
-    raw = draft(bcc="archiv@example.com", html="<p>Szia</p>", attach=("ajanlat.pdf", b"%PDF-1.4 x"), reply=True)
+    raw = draft(bcc="archiv@example.com", html="<p>Hello</p>", attach=("ajanlat.pdf", b"%PDF-1.4 x"), reply=True)
     fake = Fake(raw)
     code, out, err, mod = run(root, fake)
     check("exit 3 with the refusal", code == 3 and "KULDES MEGTAGADVA" in err, err[-300:])
@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as td:
           and [a["name"] for a in env.get("attachments", [])] == ["ajanlat.pdf"] and env.get("reply_to") == ["gmail-thread", "18c0ffee"])
     check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
           set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
-    check("the text is subject + newline + the text/plain body", env.get("text") == "Proba\nSzia,\nez egy proba.\n")
+    check("the text is subject + newline + the text/plain body", env.get("text") == "Test\nHello,\nthis is a test.\n")
 
     print("level 2: approved -> sent once, the same bytes, the thread; the draft is deleted; a second run is refused")
     approve(root, anchor)
@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory() as td:
     code, out, err, _ = run(root, Fake(draft()))
     env = payload_of(err)["envelope"]
     approve(root, gate_of(root).content_anchor(env))
-    for label, changed in (("another body", draft(body="Szia,\nmas szoveg.\n")),
+    for label, changed in (("another body", draft(body="Hello,\nanother text.\n")),
                            ("an added Bcc", draft(bcc="idegen@example.com")),
                            ("another recipient", draft(to="masik@example.com")),
                            ("an added attachment", draft(attach=("x.pdf", b"%PDF y")))):
@@ -238,13 +238,13 @@ with tempfile.TemporaryDirectory() as td:
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = "tom@example.com", "a@example.com", "x"
     m.make_mixed()
-    for t in ("egy", "ketto"):
+    for t in ("one", "two"):
         part = EmailMessage()
         part.set_content(t)
         m.attach(part)
     cases = (("no To", draft(to=None)), ("a Resent-To header", draft(extra={"Resent-To": "x@example.com"})),
              ("two text/plain bodies", bytes(m)), ("an unparseable Cc", draft(cc="nem cim")),
-             ("two From headers", draft(extra={"From": "masik@example.com"})))
+             ("two From headers", b"From: other@example.com\n" + draft()))
     for label, raw in cases:
         f = Fake(raw)
         code, out, err, _ = run(root, f)
