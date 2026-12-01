@@ -18,6 +18,7 @@ import { sanitizeScheduleName } from './sanitize.js'
 import { readScheduledTask, parseChannelProvider, SCHEDULED_TASKS_DIR } from './scheduled-tasks-io.js'
 import { preCheckScriptPath } from './precheck-path.js'
 import { scheduleUpdateProblem, applyScheduleUpdate, type ScheduleUpdate } from './routes/schedules.js'
+import { unregisterScheduledTask } from './schedule-registry.js'
 
 export const SCHEDULE_CHANGE_CATEGORY = 'schedule_change'
 /** The owner decides at his own pace: the approvals' default timeout (DEFAULT_TIMEOUT_MINUTES). */
@@ -186,7 +187,8 @@ export function consumeScheduleChange(approval: Approval): void {
     return
   }
   try {
-    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, 'approval:schedule_change')
+    // The registration re-checks the approved preCheck bytes on the very read it registers (the step's check is earlier).
+    const r = applyScheduleUpdate(step.spec.task, step.spec.changes as ScheduleUpdate, 'approval:schedule_change', { preCheckSha256: step.spec.preCheckSha256 })
     if (r.status === 200) {
       setOutcome(approval.id, 'applied')
       logger.info({ approvalId: approval.id, task: step.spec.task }, 'schedule_change applied from an approved proposal')
@@ -195,6 +197,13 @@ export function consumeScheduleChange(approval: Approval): void {
     setOutcome(approval.id, `failed:${r.status}:${String(r.body.error ?? '')}`)
     alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) nem ment át: ${r.status} ${String(r.body.error ?? '')}.`)
   } catch (err) {
+    if ((err as { code?: unknown }).code === 'precheck_script_changed') {
+      // The files are written but must not run: no registry entry, so the runner skips the task.
+      try { unregisterScheduledTask(step.spec.task) } catch (e) { logger.error({ err: e, task: step.spec.task }, 'schedule_change: unregister after a refused registration failed') }
+      setOutcome(approval.id, 'refused:precheck_script_changed')
+      alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) nem lett regisztrálva: precheck_script_changed (a preCheck-szkript a jóváhagyás után megváltozott). A feladat fájljai átíródtak, de regisztráció nélkül a futtató kihagyja: nézd meg.`)
+      return
+    }
     setOutcome(approval.id, `failed:exception:${err instanceof Error ? err.message : String(err)}`)
     alertMain(`Az ütemezés-módosítás jóváhagyott kérése (${approval.id}, ${step.spec.task}) hibával megállt: ${err instanceof Error ? err.message : String(err)}. Nézd meg a feladatot.`)
   }

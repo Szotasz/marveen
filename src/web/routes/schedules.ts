@@ -119,10 +119,12 @@ function refuseIfForeign(res: RouteContext['res'], name: string): boolean {
 // A create writes only SKILL.md and task-config.json into a dir that did not
 // exist, so it also refuses any other file found there (noUnwrittenDirFiles).
 const NOT_REGISTERED = { error: 'Schedule written but NOT registered; the runner will not fire it until it is re-saved or re-registered' }
-function registerWritten(name: string, source: string, written: ScheduledTaskWritten | undefined, opts: { noUnwrittenDirFiles?: boolean } = {}): boolean {
+function registerWritten(name: string, source: string, written: ScheduledTaskWritten | undefined, opts: { noUnwrittenDirFiles?: boolean; preCheckSha256?: string } = {}): boolean {
   try {
     if (registerScheduledTask(name, source, written, opts)) return true
   } catch (err) {
+    // The approved-bytes refusal is the schedule_change consumer's to report (refused, not failed).
+    if ((err as { code?: unknown }).code === 'precheck_script_changed') throw err
     logger.error({ err, name }, 'schedule-registry: registration after API write failed')
   }
   return false
@@ -156,11 +158,11 @@ export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; e
 
 /** The PUT's write of an existing task, after its owner gate and value checks: refused on foreign files (409), else
  *  written and registered (500 when the registration failed). The schedule_change consumer applies through it too. */
-export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string): { status: number; body: Record<string, unknown> } {
+export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string } = {}): { status: number; body: Record<string, unknown> } {
   const foreign = foreignTaskBody(name)
   if (foreign) return { status: 409, body: foreign }
   const written = writeScheduledTask(name, data)
-  if (!registerWritten(name, source, written)) return { status: 500, body: NOT_REGISTERED }
+  if (!registerWritten(name, source, written, opts)) return { status: 500, body: NOT_REGISTERED }
   return { status: 200, body: { ok: true } }
 }
 
