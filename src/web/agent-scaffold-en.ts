@@ -618,10 +618,12 @@ function helperBodyRecipeLinesEn(name: string, f: ScaffoldFrags): string[] {
     `${f.apiHelper} memory-save ${name} warm "kulcsszo1, kulcsszo2" ${f.payload('memoria')}`,
     `${f.apiHelper} memory-search ${name} KULCSSZO --category warm`,
     `${f.apiHelper} memory-list ${name} hot`,
+    `${f.apiHelper} memory-get <ID>`,
     `${f.apiHelper} memory-move <ID> cold ${name}`,
     `${f.apiHelper} daily-log ${name} ${f.payload('naplo')}`,
     `${f.apiHelper} message ${name} ${f.mainAgentId} ${f.payload('uzenet')}`,
     `${f.apiHelper} schedules-list`,
+    `${f.apiHelper} messages-list ${name} --status pending`,
     '```',
     '',
     '- The FIRST line of the search output is the `X-Memory-Search` header, and it MUST be read: with `relaxed=true`',
@@ -631,7 +633,7 @@ function helperBodyRecipeLinesEn(name: string, f: ScaffoldFrags): string[] {
     '- The tier is hot, warm, cold or shared. A move sets only the tier, the content does not have to be sent again.',
     name === f.mainAgentId
       ? `- Web logins from the vault: a login happens in a sub-agent's OWN browser; the server does not allow it for the main agent (an entry can allow sub-agents only). \`${f.apiHelper} vault-logins\` lists the entries and their allowed agents; delegate a task that needs a web login to an allowed sub-agent.`
-      : `- Web logins from the vault: \`${f.apiHelper} vault-logins\` lists the sites you may log in to, and \`${f.apiHelper} vault-login ${name} <id>\` logs you in, in YOUR OWN browser (your marveen-browser tool). You never get the password; the answer is the outcome only (success, 2fa, wrong, ...). On 2fa ask the owner to type the code in the browser window; after wrong the entry is locked until the owner unlocks it.`,
+      : `- Web logins from the vault: \`${f.apiHelper} vault-logins\` lists the sites you may log in to, and \`${f.apiHelper} vault-login ${name} <id>\` logs you in, in YOUR OWN browser (your marveen-browser tool). You never get the password; the answer is the outcome only (success, 2fa, wrong, ...). On 2fa ask the owner to type the code in the browser window; after wrong, and after unknown once the password was submitted, the entry is locked until the owner unlocks it.`,
   ]
 }
 

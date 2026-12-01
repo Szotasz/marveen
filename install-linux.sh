@@ -641,7 +641,7 @@ if command -v free &>/dev/null; then
       ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
       read -rp "$(_t prompt_swap)" CREATE_SWAP
       CREATE_SWAP=${CREATE_SWAP:-i}
-      if [ "$CREATE_SWAP" = "i" ]; then
+      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
         echo -e "  Swap letrehozasa (sudo szukseges)..."
         sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
         if swapon --show | grep -q '/swapfile'; then
@@ -1470,10 +1470,14 @@ if [ "$IS_HEADLESS" = "true" ]; then
   ni_answer CONTINUE_MCP fixed "" i ||
   read -rp "$(_t prompt_vps_continue)" CONTINUE_MCP
   CONTINUE_MCP=${CONTINUE_MCP:-i}
-  if [ "$CONTINUE_MCP" != "i" ]; then
-    echo -e "  ${DIM}Telepites megszakitva. Tiltsd le a felesleges MCP-ket, majd futtasd ujra.${NC}"
-    exit 0
-  fi
+  # ISSUE3219Y: the English prompt asks (y/n), so "y" continues like "i" (any case), as at the migration prompt.
+  case "$CONTINUE_MCP" in
+    i|I|y|Y) ;;
+    *)
+      echo -e "  ${DIM}$(_t linux.vps_aborted)${NC}"
+      exit 0
+      ;;
+  esac
 fi
 
 # Channel provider setup
@@ -2513,7 +2517,7 @@ else
   ni_answer DO_WHISPER yn MARVEEN_WHISPER n ||
   read -rp "$(_t prompt_whisper)" DO_WHISPER
   DO_WHISPER=${DO_WHISPER:-n}
-  if [ "$DO_WHISPER" = "i" ]; then
+  if [[ "$DO_WHISPER" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
     pipx install openai-whisper 2>/dev/null &&
       ok "openai-whisper telepitve" ||
       warn "whisper telepites sikertelen (kezzel: pipx install openai-whisper)"

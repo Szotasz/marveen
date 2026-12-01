@@ -848,6 +848,56 @@ def remove_react(text):
 REACT_PATCH = {"name": "react", "fallback": REACT_FALLBACK}
 
 
+PERMAPPROVERS_MARKER = "// MARVEEN-PATCH(permapprovers-1130)"
+PERMAPPROVERS_PATCH = {
+    "name": "permapprovers",
+    "fallback": "permission prompts and replies retain the plugin's default allowFrom policy",
+}
+PERMAPPROVERS_HELPER = """// MARVEEN-PATCH(permapprovers-1130): paired users allowed to receive and answer permission prompts.
+function permissionApprovers(a: Access): string[] {
+  const configured = a.permissionApprovers
+  if (configured === undefined || (Array.isArray(configured) && configured.length === 0)) return a.allowFrom
+  if (!Array.isArray(configured)) return []
+  return [...new Set(configured.filter((id): id is string => typeof id === 'string' && a.allowFrom.includes(id)))]
+}
+
+"""
+PERMAPPROVERS_STEPS = [
+    ("permission access config", re.compile(r"^  mentionPatterns\?: string\[\]\n", re.MULTILINE),
+     lambda m: m[0] + "  permissionApprovers?: string[] " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission access projection", re.compile(r"^      mentionPatterns: parsed\.mentionPatterns,\n", re.MULTILINE),
+     lambda m: m[0] + "      permissionApprovers: parsed.permissionApprovers, " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission pending map", re.compile(
+        r"^const pendingPermissions = new Map<string, \{ tool_name: string; description: string; input_preview: string \}>\(\)\n",
+        re.MULTILINE), lambda m: PERMAPPROVERS_HELPER + m[0]),
+    ("permission request recipients", re.compile(r"^    for \(const chat_id of access\.allowFrom\) \{\n", re.MULTILINE),
+     lambda m: "    for (const chat_id of permissionApprovers(access)) { " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission callback guard", re.compile(
+        r"^  const access = loadAccess\(\)\n  const senderId = String\(ctx\.from\.id\)\n  if \(!access\.allowFrom\.includes\(senderId\)\) \{\n",
+        re.MULTILINE), lambda m: m[0].replace("!access.allowFrom.includes(senderId)",
+                                              "!permissionApprovers(access).includes(senderId)").rstrip("\n")
+        + " " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission text intercept", re.compile(
+        r"^  const permMatch = PERMISSION_REPLY_RE\.exec\(text\)\n  if \(permMatch\) \{\n", re.MULTILINE),
+     lambda m: "  const permMatch = PERMISSION_REPLY_RE.exec(text)\n"
+        "  if (permMatch && permissionApprovers(loadAccess()).includes(String(ctx.from!.id))) { "
+        + PERMAPPROVERS_MARKER + "\n"),
+]
+
+
+def apply_permapprovers(text):
+    """Patch all six permission hooks or none, independently of ordinary chat patches."""
+    if PERMAPPROVERS_MARKER in text:
+        return text, "already"
+    for name, rx, _ in PERMAPPROVERS_STEPS:
+        if len(list(rx.finditer(text))) != 1:
+            return text, "anchor-missing:" + name
+    out = text
+    for _, rx, replacement in PERMAPPROVERS_STEPS:
+        out = rx.sub(replacement, out, count=1)
+    return out, "patched"
+
+
 def patch_text(text, topics=False, buttons=True, lang="hu", max_age_hours=0, reactions=False):
     """Returns (new_text, [(patch, status), ...]). The topics entry (and the `reactions` one, TELEGRAM_REACTIONS_ENABLED) is there
     when the switch is on, or when switching it off took the patch out.
@@ -880,6 +930,8 @@ def patch_text(text, topics=False, buttons=True, lang="hu", max_age_hours=0, rea
         text, status = remove_react(text)
         if status:
             results.append((REACT_PATCH, status))
+    text, status = apply_permapprovers(text)
+    results.append((PERMAPPROVERS_PATCH, status))
     return text, results
 
 

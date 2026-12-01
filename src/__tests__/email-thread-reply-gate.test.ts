@@ -183,6 +183,43 @@ describe('fetchThreadParticipants (injected I/O, no network)', () => {
     })).rejects.toThrow()
   })
 
+  it('reads the nested { tokens, scopes } file the Gmail MCP writes (refresh from tokens.refresh_token)', async () => {
+    const creds = JSON.stringify({
+      tokens: { access_token: 'OLD', refresh_token: 'RT-NESTED', expiry_date: Date.now() - 1000 },
+      scopes: ['gmail.readonly'],
+    })
+    let refreshBody = ''
+    const fetchImpl = async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
+      if (url.includes('oauth2.googleapis.com')) { refreshBody = init?.body ?? ''; return { ok: true, json: async () => ({ access_token: 'NEW' }) } }
+      expect(init?.headers?.Authorization).toBe('Bearer NEW')
+      return { ok: true, json: async () => thread }
+    }
+    const got = await fetchThreadParticipants('t1', {
+      fetchImpl,
+      readFile: (p: string) => (p.endsWith('credentials.json') ? creds : keys),
+    })
+    expect(got).toEqual(['partner@ceg.hu'])
+    expect(new URLSearchParams(refreshBody).get('refresh_token')).toBe('RT-NESTED')
+  })
+
+  it('still refuses a missing client file, a missing refresh_token (both shapes) and a non-JSON file', async () => {
+    const ok = async () => ({ ok: true, json: async () => ({ access_token: 'NEW', messages: [] }) })
+    const expired = { access_token: 'OLD', refresh_token: 'RT', expiry_date: 0 }
+    const noKeys = (c: string) => (p: string) => { if (p.endsWith('credentials.json')) return c; throw new Error('ENOENT') }
+    await expect(fetchThreadParticipants('t1', { fetchImpl: ok, readFile: noKeys(JSON.stringify(expired)) })).rejects.toThrow()
+    await expect(fetchThreadParticipants('t1', { fetchImpl: ok, readFile: noKeys(JSON.stringify({ tokens: expired })) })).rejects.toThrow()
+    for (const c of [{ access_token: 'OLD', expiry_date: 0 }, { tokens: { access_token: 'OLD', expiry_date: 0 } }]) {
+      await expect(fetchThreadParticipants('t1', {
+        fetchImpl: ok,
+        readFile: (p: string) => (p.endsWith('credentials.json') ? JSON.stringify(c) : keys),
+      })).rejects.toThrow('gmail credentials incomplete')
+    }
+    await expect(fetchThreadParticipants('t1', {
+      fetchImpl: ok,
+      readFile: (p: string) => (p.endsWith('credentials.json') ? 'not json' : keys),
+    })).rejects.toThrow()
+  })
+
   it('URL-encodes the threadId (no path escape into another API route)', async () => {
     const creds = JSON.stringify({ access_token: 'AT', expiry_date: Date.now() + 3_600_000 })
     let seen = ''

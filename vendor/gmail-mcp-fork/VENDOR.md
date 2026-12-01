@@ -1,7 +1,7 @@
 # Vendored: ArtyMcLabin/Gmail-MCP-Server (source tree)
 
 - **Upstream**: https://github.com/ArtyMcLabin/Gmail-MCP-Server (MIT)
-- **Pinned commit**: `83e8dafebc87dd3e6a26c04acb5ec6e199c1636e` (2026-08-12)
+- **Pinned commit**: `adf8b57e163f2d92af9eccc0a36db62159bab774` (2026-11-01, v1.2.4; previous pin 83e8dafe, 2026-08-12)
 - **Why source, not a bundle**: owner decision 2026-09-07 -- a source tree is
   auditable, a prebuilt dist is not. The dist/ here is built BY US from this
   exact source (`npm ci && npm run build`); anyone can rebuild and diff.
