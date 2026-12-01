@@ -160,6 +160,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `CLI_INVENTORY_DIRS` | string | (üres) | Vesszővel elválasztott abszolút vagy `~/` kezdetű mappák, amelyek almappáiból a CLI-nyilvántartás (Kapcsolatok > CLI oldal, `GET /api/cli-inventory`) az eszközöket olvassa (almappánként egy `manifest.json`), legfeljebb 16, szóköz és `..` nélkül, pl. `~/printing-press/library`. Üresen (alapállapot) a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az ott talált `*-pp-cli` fájlokat a dashboard jogával elindítja (`agent-context` vagy `--help`, időkorláttal, tisztított környezettel): csak megbízható mappát adj meg. A futást csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépés), a közös ügynök-token nem, és a .env-sor nem érvényesül, mert aki átírja, az dönti el, mit futtat a dashboard. Lásd [cli-inventory](cli-inventory.md) | nem |
 | `OSS_INVENTORY_NOTES_DIRS` | string | `research` | Vesszővel elválasztott mappanevek az ügynök mappáján belül, amelyek `*.md` kutatási jegyzeteiből az átvett nyílt forrású projektek leltára (Kapcsolatok oldal, `GET /api/opensource-inventory`) a csillagszámot és a mért előtte/utána hatást olvassa, pl. `research,kutatas`; csak sima mappanév (nincs `/`, nincs `..`) | nem |
 | `OSS_INVENTORY_OWN_OWNERS` | string | (üres) | Vesszővel elválasztott repó-tulajdonosnevek az átvett nyílt forrású projektek leltárához, pl. a saját GitHub-fiók(ok). A bejárás által elért, olvasható http(s)- vagy ssh-originű klónok a listán vannak, hacsak az origin-tulajdonosnevük nem szerepel az OSS_INVENTORY_OWN_OWNERS beállításban. A bejárás nem néz bele másik klónba, node_modules-ba, gyorsítótárakba, virtuális környezetekbe, kicsomagolt vendor-csomagokba és szimbolikus linkkel bekötött mappákba. A név a klón saját origin-címének első útvonal-tagja, bármelyik hoszton (a hosztot nem nézi); az egyező klónt, egy ilyen tulajdonosnál tartott, harmadik féltől származó forkot is, megszámolja (`summary.unlisted_clones`), nem listázza. A tulajdonjogot nem a telepítés remote-jaiból következteti ki. Az olvasható http(s)- vagy ssh-origin nélküli klónt megszámolja, nem listázza | nem |
+| `AGENT_EFFORT_LEVEL` | string | (üres) | Az ügynökök munkamenetének effort-szintje (`low`, `medium`, `high`, `max`). Üresen a dashboard nem nyúl hozzá. Egy szint minden ügynökre, vagy `név=szint` párok vesszővel, a `*` minden ügynök, a név szerinti pár erősebb (pl. `*=medium,uzemelteto=high`). Al-ügynöknél a projekt `settings.json` `effortLevel`-je és a config-gyökér `settings.json` `env.CLAUDE_CODE_EFFORT_LEVEL`-je kapja; a fő ágensnél csak a saját config-gyökér (`MAIN_AGENT_ISOLATED_CONFIG` / `MAIN_AGENT_CONFIG_DIR`), a közös `~/.claude` soha. A törlés nem veszi ki a beírt értéket: visszaállni a régi szint megadásával lehet | igen (az ügynök következő indításakor) |
 
 **Registry -- Audit modul (részlet):**
 
@@ -413,6 +414,12 @@ Szintén itt kapcsolható be az **automatikus szál**: `{"<csatorna-ID>": {"auto
 szóló üzenet szálat nyit magán, és a válasz abba megy (csak olyan csatornán, ahol a botot meg kell szólítani).
 Ha a szál nem nyitható meg, egy sor megy a csatornába, és az üzenet nem jut el a sessionig. Alapból ki van kapcsolva.
 A `history`-hoz hasonlóan csak idézőjel nélküli `true` vagy `false` lehet.
+
+**Kitűzés.** `DISCORD_ADMIN_ACTIONS=pin` (csak a gazda, felülírás-kulcs): az ágens kitűzhet és levehet egy üzenetet
+az engedélyezett csatornákban. Üresen ezek az eszközök nem is látszanak. Üzenet törlése és szerep-módosítás nincs.
+
+**Kész-jel.** A megválaszolt üzenet a válasz kimenetele után ✅-t kap (sikertelen válasz után nem). Ha az
+`access.json`-ban érkezés-jelző reakció is be van állítva (`/discord:access set ackReaction 👀`), az ugyanúgy megmarad.
 
 **Slash-parancsok.** Ha a `DISCORD_OWNER_USER_ID` be van állítva, a dashboard parancslistája (ugyanaz, amiből a
 Telegram-menü készül) Discord slash-parancsként is megjelenik, de csak a bottal folytatott DM-ben, és csak a

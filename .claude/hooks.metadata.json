@@ -199,7 +199,7 @@
         "hook": "fleet-freeze-gate",
         "gate": true,
         "purpose": "PreToolUse hook (matcher \"*\"), KILLSWITCH1022: while the fleet is frozen (store/fleet-freeze.json exists), every tool call is denied with exit 2.",
-        "fingerprint": "e83e478547d089ac67e2183b0eb99986d30958973f219e6f33d3beed99706381"
+        "fingerprint": "c7cb1909406764a7a8601e52431853a40ed4aad78e4b50d4f0ba1c4987f4e207"
       },
       {
         "index": 1,
@@ -392,6 +392,14 @@
         "gate": true,
         "purpose": "PreToolUse half of the Google Chat thread guard (PELENKAGCHAT1113): stops a reply that would not land in the thread of the question it answers, and names the thread to use.",
         "fingerprint": "d226afbb836e3ae6011082173f34c2f2746906a8aabed55bfce8305373379e8b"
+      },
+      {
+        "index": 25,
+        "id": "pre-tool-use/woo-webhook-egress-gate",
+        "hook": "woo-webhook-egress-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
+        "fingerprint": "b177d8b74184f7b53e9c4c5f0926ef9ed1dbea8a6ea9b240862192aeb2d58718"
       }
     ],
     "Stop": [

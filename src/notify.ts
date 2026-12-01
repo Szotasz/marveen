@@ -506,6 +506,87 @@ export async function notifySecurityEvent(text: string): Promise<void> {
 }
 
 /**
+ * DASHUSERGATE1123: a message that carries a secret meant for the owner alone (the password reset code). Unlike
+ * notifyOwner it goes ONLY to a private one-to-one chat with the owner and has no other way out:
+ *   - Slack: the owner's DM only: NOTIFY_SLACK_TARGET when it is a DM channel id (D...), else the DM opened by the
+ *     owner's user id ('dm'); a channel target is never used;
+ *   - Telegram: only the resolved owner chat, and only a private one (a positive chat id; groups are negative);
+ *   - never the Gromzo relay (it hands the text to the main agent's inbox) and never the "undelivered" signal (it
+ *     quotes the text to an agent sink).
+ * The order follows the owner's choice: Slack first when NOTIFY_SLACK_TARGET is set, else Telegram; the other is the
+ * fallback, unless NOTIFY_TELEGRAM_FALLBACK=0 keeps Telegram out after Slack. Never throws, never logs the text.
+ */
+export async function sendOwnerPrivate(
+  text: string,
+  deps: {
+    send?: typeof SendSlack
+    telegram?: (chatId: string, text: string) => Promise<boolean>
+    verdict?: (channel: string, owner: string | null) => Promise<'ok' | 'foreign' | 'unknown'>
+    drift?: (current: string) => Promise<boolean>
+  } = {},
+): Promise<{ sent: true; via: 'slack' | 'telegram' } | { sent: false; reason: 'no_private_channel' | 'failed' }> {
+  let setting: SettingFn
+  try { setting = await loadSetting() } catch { return { sent: false, reason: 'failed' } }
+  const configured = (await slackTargetFor('owner', setting)).trim().replace(/^#/, '')
+  const slackFirst = !!configured
+  // A D... id is a one-to-one DM channel (the owner's notification DM on most installs): posted to directly. Opening
+  // the DM by user id instead needs conversations.open (im:write), which a bot may lack (measured on this host:
+  // missing_scope). Any other target (a channel name or C/G id) is never used: the DM by user id is.
+  const slackTarget = /^D[A-Z0-9]{6,}$/.test(configured) ? configured : 'dm'
+  const noTelegramAfterSlack = slackFirst && setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
+  const ownerChat = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
+  const telegramChat = CHANNEL_PROVIDER === 'telegram' && CHANNEL_TOKEN && ownerChat && /^[1-9]\d*$/.test(ownerChat) ? ownerChat : ''
+  let tried = false
+  const viaSlack = async (): Promise<boolean> => {
+    try {
+      const sn = await import('./slack-notify.js')
+      const send = deps.send ?? sn.sendSlackNotification
+      if (slackTarget !== 'dm') {
+        // The same two checks as the owner's approval DM (sendOwnerSlack): a target changed around the settings route
+        // is announced first, and a D... channel someone other than the owner writes in is never used for the code.
+        await (deps.drift ?? noticeTargetDrift)(slackTarget)
+        const owner = sn.resolveOwnerUserId(setting('SLACK_OWNER_USER_ID'), (() => {
+          try { const f = `${sn.mainSlackStateDir()}/access.json`; return existsSync(f) ? readFileSync(f, 'utf-8') : null } catch { return null }
+        })())
+        if ((await (deps.verdict ?? sn.ownerDmVerdict)(slackTarget, owner)) === 'foreign') {
+          tried = true
+          logger.error({ channel: slackTarget }, 'owner private message NOT sent: someone other than the owner writes in that Slack DM (NOTIFY_SLACK_TARGET)')
+          return false
+        }
+      }
+      const r = await send(slackTarget, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID'), raw: true })
+      if (r.ok) return true
+      // no_slack_token / unresolved_target: Slack is not set up for a DM here, which is not a failed try.
+      if (!/^(no_slack_token|unresolved_target)/.test(r.error ?? '')) tried = true
+      logger.warn({ error: r.error }, 'owner private message: Slack DM not sent')
+      return false
+    } catch (err) {
+      tried = true
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'owner private message: Slack DM threw')
+      return false
+    }
+  }
+  const viaTelegram = async (): Promise<boolean> => {
+    if (!telegramChat) return false
+    tried = true
+    try {
+      if (deps.telegram) return await deps.telegram(telegramChat, text)
+      return (await sendToChat(telegramChat, text, 'owner', { recipient: 'owner' })).sent
+    } catch {
+      return false
+    }
+  }
+  if (slackFirst) {
+    if (await viaSlack()) return { sent: true, via: 'slack' }
+    if (!noTelegramAfterSlack && (await viaTelegram())) return { sent: true, via: 'telegram' }
+  } else {
+    if (await viaTelegram()) return { sent: true, via: 'telegram' }
+    if (await viaSlack()) return { sent: true, via: 'slack' }
+  }
+  return { sent: false, reason: tried ? 'failed' : 'no_private_channel' }
+}
+
+/**
  * APPROVALSLACK1030 (Samu 66026): NOTIFY_SLACK_TARGET names where the owner's approval requests go (a raw D id is
  * posted to directly). When it changes, the OLD target is told, so a change made around the gate (a text brake) is
  * still seen where the owner was reading. Never throws; logged either way. Exported for tests.

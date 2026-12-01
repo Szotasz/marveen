@@ -12,6 +12,9 @@ import ts from 'typescript'
 import { checkWriteEvidence, findEvidence, readEvidenceLines } from '../web/write-evidence.js'
 import { telegramPluginPatchStatus } from '../web/system-status.js'
 
+// The historical excerpt lacks the new permission-config anchors; expect its explicit warning.
+const PERMISSION_ANCHOR_WARNING = /^.+patch-telegram-plugin: LOUD: permission access config not found exactly once in .+ -- the permapprovers patch left out, .+\n$/
+
 const ROOT = join(__dirname, '..', '..')
 // A copy in an empty scratch install (helpers/scratch-patcher.ts): the checkout's own .env never decides a test.
 const PATCHER = scratchPatcher()
@@ -69,16 +72,16 @@ describe('patch-telegram-plugin.py', () => {
     expect(syntaxErrors(text)).toEqual([])
   })
 
-  it('2nd run is a no-op: returns `already`, byte-identical, silent', () => {
+  it('2nd run leaves old patches byte-identical and reports the missing permission anchors', () => {
     const state = join(cache, 'state.json')
     run(['--state', state])
-    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched' } }])
+    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' } }])
     const once = readFileSync(server, 'utf-8')
     const r = run(['--state', state])
     expect(r.status).toBe(0)
-    expect(r.stderr).toBe('')
+    expect(r.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readFileSync(server, 'utf-8')).toBe(once)
-    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'already', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already', pairtext: 'already', invitetext: 'already' } }])
+    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'anchor-missing:permission access config', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already', pairtext: 'already', invitetext: 'already', permapprovers: 'anchor-missing:permission access config' } }])
   })
 
   it('a changed anchor (plugin update): loud line, THAT patch left out, the other still applied, exit 0', () => {
@@ -93,7 +96,7 @@ describe('patch-telegram-plugin.py', () => {
     expect(text).toContain("bot.command('help', async ctx => {")
     expect(text).toContain('elsokor922-fwd')
     expect(syntaxErrors(text)).toEqual([])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'anchor-missing:status handler', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'anchor-missing:status handler', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
   })
 
   // #1530 review: owner write commands need evidence the owner's chat sent
@@ -426,7 +429,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(r.stderr).toMatch(/LOUD: reply send options not found exactly once.*the kbd patch left out, the reply tool has no buttons/)
     expect(readFileSync(server, 'utf-8')).not.toContain(KBD)
     // silent anchors on the same send-options line, so it is left out with kbd
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'anchor-missing:reply send options', kbd: 'anchor-missing:reply send options', invis: 'patched', pairtext: 'patched', invitetext: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'anchor-missing:reply send options', kbd: 'anchor-missing:reply send options', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
   })
 
   it('each of the three new anchors, when moved, leaves every kbd line out on a fresh file', () => {
@@ -472,7 +475,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(readState(state).files[0].patches.kbd).toBe('patched')
     // and the next run leaves it alone
     const again = run()
-    expect(again.stderr).toBe('')
+    expect(again.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readFileSync(server, 'utf-8')).toBe(fresh)
   })
 
@@ -513,7 +516,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(lines[i + 1].trim()).toBe('...(imagePath ? { image_path: imagePath } : {}),')
     expect(withTopics).toContain('MARVEEN-PATCH(tgtopics)')
     const again = run(['--topics', 'on', '--state', state])
-    expect(again.stderr).toBe('')
+    expect(again.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readState(state).files[0].patches.kbd).toBe('already')
     expect(readFileSync(server, 'utf-8')).toBe(withTopics)
     run(['--topics', 'off', '--state', state])
@@ -522,7 +525,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(off).not.toContain('MARVEEN-PATCH(tgtopics)')
     expect(kbdLines(off)).toHaveLength(34)
     const offAgain = run(['--topics', 'off', '--state', state])
-    expect(offAgain.stderr).toBe('')
+    expect(offAgain.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     run(['--topics', 'on', '--state', state])
     expect(readFileSync(server, 'utf-8')).toBe(withTopics)
     expect(readState(state).files[0].patches.kbd).toBe('already')
@@ -570,7 +573,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     writeFileSync(server, lines.join('\n'))
     const state = join(cache, 'state.json')
     const r2 = run(['--state', state])
-    expect(r2.stderr).toBe('')
+    expect(r2.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readState(state).files[0].patches.kbd).toBe('already')
     expect(readFileSync(server, 'utf-8')).toBe(first)
   })
@@ -1456,7 +1459,7 @@ describe('invis: invisible characters (invis1024)', () => {
     expect(text).toContain('MARVEEN-PATCH(cmd920-evid)')
     expect(text).toContain('MARVEEN-PATCH(c67f5f34-kbd)')
     expect(syntaxErrors(text)).toEqual([])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'anchor-missing:channel content', pairtext: 'patched', invitetext: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'anchor-missing:channel content', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
     const once = readFileSync(server, 'utf-8')
     expect(run(['--state', state]).status).toBe(0)
     expect(readFileSync(server, 'utf-8')).toBe(once)
@@ -1465,7 +1468,7 @@ describe('invis: invisible characters (invis1024)', () => {
   it('the --state JSON names the invis patch like the others', () => {
     const state = join(cache, 'state.json')
     run(['--state', state])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
   })
 
   it('system-status measures the invis patch on its own, with this marker', () => {
@@ -1473,7 +1476,7 @@ describe('invis: invisible characters (invis1024)', () => {
     try {
       const d = join(dir, 'cache', 'claude-plugins-official', 'telegram', '0.0.7')
       mkdirSync(d, { recursive: true })
-      writeFileSync(join(d, 'server.ts'), ['elsokor922-d4', 'elsokor922-fwd', 'cmd920-evid', 'quote1101', 'tgsilent', 'c67f5f34-kbd', 'pairtext', 'invitetext'].map(m => `// MARVEEN-PATCH(${m}): x`).join('\n'))
+      writeFileSync(join(d, 'server.ts'), ['elsokor922-d4', 'elsokor922-fwd', 'cmd920-evid', 'quote1101', 'tgsilent', 'c67f5f34-kbd', 'pairtext', 'invitetext', 'permapprovers-1130'].map(m => `// MARVEEN-PATCH(${m}): x`).join('\n'))
       const state = join(dir, 'state.json')
       writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
         { version: '0.0.7', status: 'patched', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', invis: 'anchor-missing:channel content', pairtext: 'already', invitetext: 'already' } },

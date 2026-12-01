@@ -164,13 +164,26 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
     throw new Error('relay sandbox profile needs the absolute Codex home (codexConfigDir) to hide it from the sandbox')
   }
   const runDir = codexRelayMxdRunDir()
-  const denied = [...codexRelayDeniedReadRoots(), resolve(codexHome), codexPhysicalPath(codexHome),
-    runDir, codexPhysicalPath(runDir),
-    ...codexRelaySecretReadRoots().flatMap(p => [resolve(p), codexPhysicalPath(p)])]
+  const ownRoots = [...codexRelayDeniedReadRoots(), resolve(codexHome), codexPhysicalPath(codexHome),
+    runDir, codexPhysicalPath(runDir)]
+  const secretRoots = codexRelaySecretReadRoots()
+  const secretPaths = secretRoots.map(p => [resolve(p), codexPhysicalPath(p)])
+  const denied = [...ownRoots, ...secretPaths.flat()]
   const workspacePaths = [resolve(workspace), codexPhysicalPath(workspace)]
   const hidden = denied.find(path => workspacePaths.includes(path))
   if (hidden !== undefined) {
     throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is ${hidden}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, agents/, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would replace that denial`)
+  }
+  // Agent workspaces live under agents/<name> by design, so the containment
+  // check skips the two entries the agents/ root contributes (lexical and
+  // physical). It skips them by origin, not by value: when agents/ resolves to
+  // another hidden root, that root's own entry still refuses the workspace.
+  const agents = join(PROJECT_ROOT, 'agents')
+  const containmentRoots = [...ownRoots, ...secretPaths.filter((_, i) => secretRoots[i] !== agents).flat()]
+  const root = containmentRoots.find(parent =>
+    workspacePaths.some(child => child !== parent && child.startsWith(parent.endsWith(sep) ? parent : parent + sep)))
+  if (root !== undefined) {
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
   }
   const entries: Array<[string, 'read' | 'write' | 'none']> = [
     ['/', 'read'], [workspace, 'write'],
@@ -228,11 +241,12 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
   // [notice] block is omitted entirely (and the sandbox is nailed to the
   // workspace with the network off). Hide store/, the Codex home, mxd run dir,
   // install .env, agents/, ~/.claude/channels and ~/.gmail-mcp;
-  // set web_search = "disabled" and features.apps = false.
+  // set web_search = "disabled" and features.apps = false; disable startup update checks.
   const lines = opts.profile === 'relay'
     ? ['sandbox_mode = "workspace-write"', 'approval_policy = "on-request"',
       `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
       'web_search = "disabled"',
+      'check_for_update_on_startup = false',
       '', '[sandbox_workspace_write]', 'network_access = false',
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
@@ -240,6 +254,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       '[features]', 'apps = false', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
     : ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
   for (const [name, raw] of Object.entries(rendered)) {
@@ -300,7 +315,7 @@ function withheldFromCodex(key: string): boolean {
  * seat's config.toml, expressed as `codex -c key=value` overrides (value side is
  * valid TOML, strings via JSON.stringify). Relay hides store/, the Codex home,
  * mxd run dir, install .env, agents/, ~/.claude/channels and ~/.gmail-mcp;
- * sets web_search = "disabled" and features.apps = false.
+ * sets web_search = "disabled" and features.apps = false; disables startup update checks.
  * Neither renderer expands `${VAR}`; here the result also lands on argv
  * (visible in `ps`), so only env_vars forwarding is allowed for secrets.
  */
@@ -321,6 +336,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
       'approval_policy="on-request"',
       `default_permissions=${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
       'web_search="disabled"',
+      'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
@@ -331,6 +347,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     : [
       'sandbox_mode="danger-full-access"',
       'approval_policy="never"',
+      'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true',
       `projects.${workspace}.trust_level="trusted"`,
     ]

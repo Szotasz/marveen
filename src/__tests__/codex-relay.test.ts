@@ -3,10 +3,10 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
 import { type AddressInfo } from 'node:net'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codexRelayDir, codexRelayFilesystemEntries, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
 import { readAgentEngineConfig, AGENTS_BASE_DIR } from '../web/agent-config.js'
 
@@ -47,6 +47,7 @@ describe('renderCodexConfig relay profile', () => {
       'approval_policy = "on-request"',
       'default_permissions = "marveen-relay"',
       'web_search = "disabled"',
+      'check_for_update_on_startup = false',
       '',
       '[sandbox_workspace_write]',
       'network_access = false',
@@ -105,11 +106,12 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 10)).toEqual([
+    expect(overrides.slice(0, 11)).toEqual([
       'sandbox_mode="workspace-write"',
       'approval_policy="on-request"',
       'default_permissions="marveen-relay"',
       'web_search="disabled"',
+      'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
@@ -135,6 +137,7 @@ describe('default rendering unchanged', () => {
     const servers = { 'marveen-dashboard': dashboardServerOverrides }
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       '[projects."/tmp/marveen-relay-ws"]', 'trust_level = "trusted"', '', '[mcp_servers]',
       '', '[mcp_servers."marveen-dashboard"]', 'command = "node"',
@@ -143,6 +146,7 @@ describe('default rendering unchanged', () => {
     ].join('\n')
     const overrides = [
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
+      'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', 'projects./tmp/marveen-relay-ws.trust_level="trusted"',
       'mcp_servers.marveen-dashboard.command="node"',
       'mcp_servers.marveen-dashboard.args=["dist/dashboard-mcp.js"]',
@@ -376,11 +380,227 @@ describe('relay.mjs integration', () => {
       expect(stderr).toContain('usage:')
     }
   }, 15_000)
+
+  it('sweeps stale shim temp files from requests/ at startup, keeps fresh ones, other names, directories and symlinks', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'marveen-relay-sweep-'))
+    const relayDir = join(work, 'relay')
+    const requestsDir = join(relayDir, 'requests')
+    mkdirSync(requestsDir, { recursive: true })
+    const tokenFile = join(work, 'agent.token') // lives OUTSIDE the relay dir
+    writeFileSync(tokenFile, 'tok\n')
+
+    // The shim writes <id>.json.tmp.<pid> and renames it to <id>.json; one older
+    // than a minute was left behind by a shim that died in between.
+    const old = new Date(Date.now() - 10 * 60 * 1000)
+    const stale = join(requestsDir, 'shim-1-1.json.tmp.4242')
+    writeFileSync(stale, '{}')
+    utimesSync(stale, old, old)
+    // A live shim's temp file (mtime = now) must survive the sweep.
+    const fresh = join(requestsDir, 'shim-1-2.json.tmp.4243')
+    writeFileSync(fresh, '{}')
+    // Not the shim's temp-name shape, however old.
+    const odd = join(requestsDir, 'shim-1-3.json.tmp.x1')
+    writeFileSync(odd, '{}')
+    utimesSync(odd, old, old)
+    // A directory is never a temp file.
+    const dir = join(requestsDir, 'shim-1-4.json.tmp.4244')
+    mkdirSync(dir)
+    utimesSync(dir, old, old)
+    // A symlink is never followed: it stays, and so does its (old) target outside the spool.
+    const outside = join(work, 'outside.txt')
+    writeFileSync(outside, 'outside')
+    utimesSync(outside, old, old)
+    const link = join(requestsDir, 'shim-1-5.json.tmp.4245')
+    symlinkSync(outside, link)
+    lutimesSync(link, old, old)
+
+    const child = spawn(process.execPath, [RELAY_MJS,
+      '--agent', 'relay-agent',
+      '--relay-dir', relayDir,
+      '--token-file', tokenFile,
+      '--dashboard-url', 'http://127.0.0.1:9/',
+      '--audit-log', join(work, 'audit.log'), // outside the relay dir, like the host's store path
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let daemonOutput = ''
+    child.stdout.on('data', chunk => { daemonOutput += chunk })
+    child.stderr.on('data', chunk => { daemonOutput += chunk })
+
+    try {
+      // relay.ready is written only AFTER the sweep, so the spool is already in its swept state here.
+      await waitFor(() => existsSync(join(relayDir, 'relay.ready')))
+      expect(existsSync(stale)).toBe(false)
+      expect(existsSync(fresh)).toBe(true)
+      expect(existsSync(odd)).toBe(true)
+      expect(existsSync(dir)).toBe(true)
+      expect(lstatSync(link).isSymbolicLink()).toBe(true)
+      expect(readFileSync(outside, 'utf-8')).toBe('outside')
+      // stdout arrives asynchronously: one line, naming exactly the one file removed.
+      await waitFor(() => daemonOutput.includes('relay: removed 1 stale request temp file(s)'))
+    } finally {
+      child.kill('SIGTERM')
+      const code = await exited(child)
+      expect(code).toBe(0)
+      rmSync(work, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
 
 // ---- mcp-shim.mjs ------------------------------------------------------------
 
 describe('mcp-shim.mjs integration', () => {
+  type FsLogEntry = { op: 'writeFileSync'; path: string } | { op: 'renameSync'; from: string; to: string } | { op: 'openSync'; path: string; flags: string }
+
+  async function withP3279Shim(
+    mode: 'preexisting' | 'emfile' | 'renamefail' | undefined,
+    run: (shim: {
+      requestsDir: string
+      responsesDir: string
+      logPath: string
+      nextMessage: () => Promise<Record<string, unknown>>
+    }) => Promise<void>,
+  ) {
+    const work = mkdtempSync(join(tmpdir(), 'marveen-shim-atomic-'))
+    const relayDir = join(work, 'relay')
+    const requestsDir = join(relayDir, 'requests')
+    const responsesDir = join(relayDir, 'responses')
+    const preloadPath = join(work, 'preload.mjs')
+    const logPath = join(work, 'fs.jsonl')
+    mkdirSync(requestsDir, { recursive: true })
+    mkdirSync(responsesDir, { recursive: true })
+    writeFileSync(preloadPath, String.raw`
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const { writeFileSync, renameSync, appendFileSync, openSync, writeSync, closeSync } = fs
+      const logPath = process.env.P3279_FS_LOG
+      const mode = process.env.P3279_MODE
+      const log = entry => appendFileSync(logPath, JSON.stringify(entry) + '\n')
+      fs.openSync = (path, flags, ...rest) => {
+        if (path === logPath) return openSync(path, flags, ...rest)
+        log({ op: 'openSync', path: String(path), flags: String(flags) })
+        if (String(path).includes('.tmp.') && (mode === 'preexisting' || mode === 'emfile')) {
+          const m = openSync(path, 'w'); writeSync(m, 'P3279-MARKER'); closeSync(m)
+          if (mode === 'emfile') {
+            throw Object.assign(new Error('EMFILE: P3279 injected, too many open files'), { code: 'EMFILE' })
+          }
+        }
+        return openSync(path, flags, ...rest)
+      }
+      fs.writeFileSync = (path, ...args) => {
+        // appendFileSync delegates to fs.writeFileSync; don't log the log itself.
+        if (path !== logPath) {
+          log({ op: 'writeFileSync', path: String(path) })
+        }
+        return writeFileSync(path, ...args)
+      }
+      fs.renameSync = (from, to) => {
+        log({ op: 'renameSync', from: String(from), to: String(to) })
+        if (mode === 'renamefail' && String(from).includes('.tmp.')) {
+          throw Object.assign(new Error('P3279 injected rename failure'), { code: 'EEXIST' })
+        }
+        return renameSync(from, to)
+      }
+      syncBuiltinESMExports()
+    `)
+
+    const child = spawn(process.execPath, ['--import', pathToFileURL(preloadPath).href, MCP_SHIM_MJS], {
+      env: { MARVEEN_AGENT_NAME: 'shim-agent', MARVEEN_RELAY_DIR: relayDir, P3279_FS_LOG: logPath, P3279_MODE: mode },
+    })
+    let stdoutBuffer = ''
+    const queue: Record<string, unknown>[] = []
+    child.stdout.on('data', chunk => {
+      stdoutBuffer += chunk
+      let newline
+      while ((newline = stdoutBuffer.indexOf('\n')) !== -1) {
+        const line = stdoutBuffer.slice(0, newline).trim()
+        stdoutBuffer = stdoutBuffer.slice(newline + 1)
+        if (line) {
+          queue.push(JSON.parse(line))
+        }
+      }
+    })
+    const nextMessage = () => waitFor(() => queue.shift())
+    const send = (message: unknown) => { child.stdin.write(`${JSON.stringify(message)}\n`) }
+
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+      await nextMessage()
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'marveen_kanban_query', arguments: {} } })
+      await run({ requestsDir, responsesDir, logPath, nextMessage })
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill()
+        await exited(child)
+      }
+      rmSync(work, { recursive: true, force: true })
+    }
+  }
+
+  it('P3279 publishes a complete request atomically before the daemon can pick it up', async () => {
+    await withP3279Shim(undefined, async ({ requestsDir, responsesDir, logPath, nextMessage }) => {
+      const requestFile = await waitFor(() => {
+        const files = readdirSync(requestsDir).filter(file => file.endsWith('.json'))
+        return files.length ? join(requestsDir, files[0]) : null
+      })
+      const request = readJson(requestFile) as { id: string }
+      const responseBody = { ok: true, marker: 'P3279' }
+      const responsePath = join(responsesDir, `${request.id}.json`)
+      writeFileSync(`${responsePath}.tmp`, JSON.stringify({ id: request.id, status: 200, body: responseBody }))
+      renameSync(`${responsePath}.tmp`, responsePath)
+      const callResult = await nextMessage()
+      expect(callResult.id).toBe(2)
+      const result = (callResult as { result: { content: Array<{ type: string; text: string }> } }).result
+      expect(result.content).toEqual([{ type: 'text', text: JSON.stringify(responseBody) }])
+
+      const entries = readFileSync(logPath, 'utf-8').trim().split('\n').map(line => JSON.parse(line)) as FsLogEntry[]
+      expect(entries.filter(entry => entry.op === 'writeFileSync' && dirname(entry.path) === requestsDir && entry.path.endsWith('.json'))).toEqual([])
+      const requestOpens = entries.filter(entry => entry.op === 'openSync' && dirname(entry.path) === requestsDir)
+      expect(requestOpens).toHaveLength(1)
+      expect(requestOpens[0]).toMatchObject({ flags: 'wx' })
+      expect((requestOpens[0] as { path: string }).path.endsWith('.json')).toBe(false)
+      const requestRenames = entries.filter(entry => entry.op === 'renameSync'
+        && dirname(entry.from) === requestsDir && !entry.from.endsWith('.json')
+        && dirname(entry.to) === requestsDir && entry.to.endsWith('.json'))
+      expect(requestRenames).toHaveLength(1)
+      expect(requestRenames[0]).toMatchObject({ from: (requestOpens[0] as { path: string }).path })
+      expect(readdirSync(requestsDir).filter(file => file.includes('.tmp.'))).toEqual([])
+    })
+  }, 30_000)
+
+  it('P3279 leaves a pre-existing temp file alone and reports the original error', async () => {
+    await withP3279Shim('preexisting', async ({ requestsDir, nextMessage }) => {
+      const callResult = await nextMessage()
+      expect(callResult).toMatchObject({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: expect.stringMatching(/EEXIST/) } })
+      const files = readdirSync(requestsDir)
+      expect(files).toHaveLength(1)
+      expect(files[0]).toContain('.tmp.')
+      expect(readFileSync(join(requestsDir, files[0]), 'utf-8')).toBe('P3279-MARKER')
+      expect(files.filter(file => file.endsWith('.json'))).toEqual([])
+    })
+  }, 30_000)
+
+  it('P3279 leaves a foreign temp file alone when the open fails before the existence check (EMFILE)', async () => {
+    await withP3279Shim('emfile', async ({ requestsDir, nextMessage }) => {
+      const callResult = await nextMessage()
+      expect(callResult).toMatchObject({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: expect.stringMatching(/EMFILE/) } })
+      const files = readdirSync(requestsDir)
+      expect(files).toHaveLength(1)
+      expect(files[0]).toContain('.tmp.')
+      expect(readFileSync(join(requestsDir, files[0]), 'utf-8')).toBe('P3279-MARKER')
+      expect(files.filter(file => file.endsWith('.json'))).toEqual([])
+    })
+  }, 30_000)
+
+  it('P3279 removes its own temp file when the rename fails, whatever the error code', async () => {
+    await withP3279Shim('renamefail', async ({ requestsDir, logPath, nextMessage }) => {
+      const callResult = await nextMessage()
+      expect(callResult).toMatchObject({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: expect.stringContaining('P3279 injected rename failure') } })
+      expect(readdirSync(requestsDir)).toEqual([])
+      const entries = readFileSync(logPath, 'utf-8').trim().split('\n').map(line => JSON.parse(line)) as FsLogEntry[]
+      expect(entries.filter(entry => entry.op === 'openSync'
+        && dirname(entry.path) === requestsDir && entry.path.includes('.tmp.'))).toHaveLength(1)
+    })
+  }, 30_000)
+
   it('lists the 8 tools and bridges a call through the relay files', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-test-'))
     const relayDir = join(work, 'relay')

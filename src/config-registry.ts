@@ -112,6 +112,12 @@ export interface SettingDefinition {
    * .env form is documented and used by remote installs.
    */
   ownerGated?: boolean
+  /**
+   * Optional (QUOTANOTICE1126): the key is a NETWORK TARGET (NETTARGETENV1104): its origin is recorded and a change is
+   * told to the owner (src/net-target-notice.ts). Before this flag the notice took every `ownerGated` key as a target;
+   * an owner-gated switch or number (QUOTA_NOTICE ...) is no target, so the two are named apart.
+   */
+  netTarget?: boolean
 }
 
 // ENVRELAXGATE1104 step 2: the keys whose `.env` value may only tighten. A `loosens` function marks a security
@@ -192,6 +198,31 @@ export function skillListingBudgetFraction(v: string): number | null {
   if (!/^\d*\.?\d+$/.test(t)) return null
   const n = Number(t)
   return n > 0 && n <= 1 ? n : null
+}
+// What Claude Code 2.1.110 accepts (`/effort [low|medium|high|max|auto]`,
+// measured in the binary): `xhigh` is not there and would fail silently.
+// Lives here (a leaf module) so the registry can validate AGENT_EFFORT_LEVEL; main-model.ts re-exports it.
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+
+/** AGENT_EFFORT_LEVEL as name -> level ('*' = every agent; a bare level is '*'), or null when it is not valid. */
+function agentEffortLevelMap(v: string): Map<string, string> | null {
+  const t = v.trim()
+  const isLevel = (l: string) => (EFFORT_LEVELS as readonly string[]).includes(l)
+  if (t === '') return new Map()
+  if (isLevel(t)) return new Map([['*', t]])
+  const map = new Map<string, string>()
+  for (const part of t.split(',')) {
+    const [name, level, extra] = part.split('=').map((s) => s.trim())
+    if (extra !== undefined || !name || !(name === '*' || AGENT_NAME_RE.test(name)) || !isLevel(level ?? '')) return null
+    map.set(name, level)
+  }
+  return map
+}
+
+/** The effort level AGENT_EFFORT_LEVEL gives this agent (an explicit name beats '*'), or null: empty, invalid, or not covered. */
+export function effortLevelFor(settingValue: string, agentName: string): string | null {
+  const map = agentEffortLevelMap(settingValue)
+  return map?.get(agentName) ?? map?.get('*') ?? null
 }
 function validAgentNameList(v: string): string | null {
   const t = v.trim()
@@ -537,6 +568,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: validAbsoluteHttpUrlOrEmpty,
     // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
     ownerGated: true,
+    netTarget: true,
   },
   {
     key: 'AGENT_API_ORIGIN',
@@ -549,6 +581,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: validAbsoluteHttpUrlOrEmpty,
     // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
     ownerGated: true,
+    netTarget: true,
   },
   {
     key: 'FLEET_PYTHON_VENV',
@@ -614,6 +647,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
     // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
     ownerGated: true,
+    netTarget: true,
   },
   {
     key: 'EMBED_URL',
@@ -625,6 +659,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
     // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
     ownerGated: true,
+    netTarget: true,
   },
   {
     key: 'EMBED_MODEL',
@@ -656,6 +691,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
     // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
     ownerGated: true,
+    netTarget: true,
   },
   {
     key: 'MEMORY_VECTOR_MIN_MARGIN',
@@ -1151,6 +1187,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
   },
   {
+    key: 'AGENT_EFFORT_LEVEL',
+    type: 'string',
+    default: '',
+    validate: (v) =>
+      agentEffortLevelMap(v) !== null
+        ? null
+        : `Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre, vagy vesszővel elválasztott név=szint párok, ahol a név * is lehet (pl. *=medium,uzemelteto=high).`,
+    description: `Az ügynökök munkamenetének gondolkodási szintje (effort), kézi settings.json-szerkesztés nélkül. Üresen (alapértelmezés) a dashboard nem nyúl az efforthoz, a fájlok változatlanok. Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre érvényes; név=szint párokkal ügynökönként állítható, a * minden ügynököt jelent, és a név szerinti pár erősebb a *-nál (pl. *=medium,uzemelteto=high). Az al-ügynök projekt-settings.json-jába effortLevel kerül, a saját config-gyökerének settings.json-jába pedig env.CLAUDE_CODE_EFFORT_LEVEL (ez nyer minden más effort-beállítás felett). A fő ágensnél csak akkor ír, ha saját config-gyökéren fut (MAIN_AGENT_ISOLATED_CONFIG vagy MAIN_AGENT_CONFIG_DIR); ha a közös ~/.claude-ot használja, nem nyúl hozzá. A beállítás törlése NEM veszi ki a korábban beírt értéket: visszaállni a régi szint kifejezett megadásával lehet. A módosítás az ügynök következő indításakor lép életbe.`,
+    module: 'system',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
     key: 'NOTIFY_SLACK_TARGET',
     type: 'string',
     default: '',
@@ -1314,6 +1363,34 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       ? null
       : 'Entra objektum-azonosító (GUID) kell, pl. 6f1c2d3e-0000-4000-8000-000000000001. / An Entra object id (GUID) is required.'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== newValue.trim().toLowerCase(),
+  },
+  {
+    // APPROVALTGBOT1128: one more way to approve (agent_create on Telegram, with a separate bot), so off by default and
+    // switching it on needs the owner's session.
+    key: 'APPROVAL_TELEGRAM_BOT',
+    type: 'string',
+    default: 'off',
+    description: 'Telegramos jóváhagyás külön bottal (APPROVALTGBOT1128): bekapcsolva (on) az ügynök-létrehozás (agent_create) jóváhagyás-kérése egy KÜLÖN jóváhagyó bottal megy a gazda privát Telegram-chatjébe, Jóváhagyom / Elutasítom gombbal. A szöveget a szerver állítja össze a tárolt specifikációból, és a gomb megnyomását a szerver maga olvassa ki a jóváhagyó bot tokenjével (a gazda azonosítója, a privát chat, a kiküldött és nem szerkesztett üzenet, egyszeri kód); az ügynök nincs az úton. Kell hozzá: egy új bot a BotFathernél (nem a fő bot: annak üzeneteit a csatorna-plugin olvassa), a tokenje a vaultban "approval-telegram-bot-token" néven, a gazda egyszer írjon a botnak (/start), és az APPROVAL_TELEGRAM_OWNER_ID. Minden más kérés a régi úton marad. Alapból KI.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    // APPROVALTGBOT1128: whose click approves on the approval bot. Explicit (the channel allowlist's first entry is a
+    // delivery guess, never an approver), and ANY change needs the owner's session (as TEAMS_OWNER_AAD_OBJECT_ID).
+    key: 'APPROVAL_TELEGRAM_OWNER_ID',
+    type: 'string',
+    default: '',
+    description: 'A gazda Telegram-felhasználói azonosítója (pozitív szám, a saját chated száma) a telegramos jóváhagyáshoz (APPROVAL_TELEGRAM_BOT): a jóváhagyó bot csak neki küldi a kérést, és csak az ő gombnyomása dönt. Üresen a telegramos jóváhagyás nem működik (a döntés a dashboardon marad). Az ALLOWED_CHAT_ID és a fő bot párosítási listája ehhez nem elég: ott a címzett áll, nem a jóváhagyó.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (v.trim() === '' || /^[1-9][0-9]{0,19}$/.test(v.trim())
+      ? null
+      : 'Pozitív Telegram-felhasználói azonosító kell (a saját chated száma); csoport (negatív szám) nem lehet. / A positive Telegram user id is required (your own chat number); a group (a negative number) is not allowed.'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
     key: 'SCHEDULED_DELIVERY_CHANNEL',
@@ -1540,6 +1617,22 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
+    // DCEXT1111 G2 (Zoli 2026-11-11): the only writing Discord admin tools. Delete and role changes are not built.
+    // Switching it on lets the agent act on the server: owner only.
+    key: 'DISCORD_ADMIN_ACTIONS',
+    type: 'string',
+    default: '',
+    description: 'Írási jogú Discord-eszközök (csak DISCORD_PLUGIN_EXT mellett). Egyetlen érték van: "pin" -- ekkor az ágens kitűzhet és levehet egy üzenetet (pin_message, unpin_message), csak az engedélyezett csatornákban. Üresen ezek az eszközök nem is látszanak az ágens számára. Üzenet törlése és szerep-módosítás nincs, és nem is kapcsolható be. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    validate: (v: string) => {
+      const words = v.trim().toLowerCase().split(/[\s,]+/).filter(Boolean)
+      return words.every(w => w === 'pin') ? null : 'Csak "pin" adható meg (vagy üres). / Only "pin" is allowed (or empty).'
+    },
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
     key: 'TELEGRAM_INBOUND_REPLAY_ENABLED',
     type: 'boolean',
     default: '0',
@@ -1573,6 +1666,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     type: 'string',
     default: '',
     description: 'Vesszővel elválasztott MCP-szerver-nevek, amelyeket egy ÚJ ügynök örökölhet (pl. aiam-blog). Minden más kimarad, amíg valaki név szerint oda nem adja. Üresen hagyva az új ügynök semmilyen connectort nem örököl (szűk alapértelmezés). Két helyről örököl: a projekt-gyökér .mcp.json-jából és a közös ~/.claude.json-ból, és a lista mindkettőre vonatkozik. A meglévő ügynöktől semmit nem vesz el. A fő ügynökre nem vonatkozik.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+  },
+  // Opt-in, read per start by agent-scaffold.ts (claudeMdCompactEnabled). Off == every CLAUDE.md byte-identical.
+  {
+    key: 'CLAUDEMD_COMPACT',
+    type: 'boolean',
+    default: '0',
+    description: 'Tömör CLAUDE.md. Bekapcsolva tíz generált szakasz (autonómia, skill-útvonal, AUTH, gyerek-claude, üzenet-lezárás, X-Agent-Id, háttér-mentés, fordított perjel, tényváltozás, a segéd) a CLAUDE.md-ben csak egy rövid szabályt hordoz, a teljes szöveg pedig a mellette álló CLAUDE-details.md-be kerül (ezt a Claude Code nem tölti be magától, az ügynök szükség esetén olvassa el). Kikapcsolva (alapértelmezés) minden szakasz teljes szövege a CLAUDE.md-ben áll, mint eddig. Az ügynökök következő indításakor, a fő ügynöknél a dashboard újraindításakor lép életbe.',
     module: 'agents',
     secret: false,
     requiresRestart: false,
@@ -1665,6 +1768,43 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'claude-plans',
     secret: false,
     requiresRestart: false,
+  },
+  // QUOTANOTICE1126 (src/web/quota-notice.ts): plan usage notice to the owner. OFF by default (opt-in,
+  // see the review on PR #3198); read every minute, no restart. Owner-gated: the owner's alert, and the API calls the per-plan probe
+  // makes from each plan's own quota, are the owner's call, not a fleet-token caller's.
+  {
+    key: 'QUOTA_NOTICE',
+    type: 'boolean',
+    default: '0',
+    description: 'Kvóta-értesítés a tulajdonosnak: ha egy előfizetés 5 órás vagy heti ablaka eléri a QUOTA_NOTICE_PCT küszöböt, egy üzenet megy a tulajdonosi csatornára (melyik előfizetés, hány százalék, mikor töltődik újra). Ablakonként és előfizetésenként egyszer. A számokat a usage-collect ütemezett feladat (alap előfizetés) és a plan-rotáció (megnevezett planek) adja; szám nélküli előfizetésre nem jön értesítés.',
+    module: 'claude-plans',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+  },
+  {
+    key: 'QUOTA_NOTICE_PCT',
+    type: 'int',
+    default: 90,
+    min: 50,
+    max: 100,
+    description: 'A kvóta-értesítés küszöbe százalékban (QUOTA_NOTICE).',
+    module: 'claude-plans',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+  },
+  {
+    key: 'QUOTA_PLAN_PROBE_MIN',
+    type: 'int',
+    default: 15,
+    min: 5,
+    max: 1440,
+    description: 'Planenkénti keret-lekérdezés gyakorisága percben: amíg a QUOTA_NOTICE be van kapcsolva, a dashboard a megnevezett, token-módú előfizetések 5 órás és heti keretét ennyi percenként lekérdezi (egy minimális API-hívás az adott előfizetés saját keretéből, kb. 10 token). A plan-rotáció által nemrég mért plant kihagyja; hibánál ritkít (429: négyszeres idő, elutasított token: egy nap). Kikapcsolt értesítésnél egyetlen hívás sincs.',
+    module: 'claude-plans',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
   },
 ]
 

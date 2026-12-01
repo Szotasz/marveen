@@ -304,6 +304,13 @@ export const PROTECTED_INSTALL_PATHS = [
   // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
   // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
   { rel: 'store/colleague-accounts.json' },
+  // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
+  // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
+  // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
+  // the owner's approval and the next letter. The allowlist names who a calendar invite may go to: an invite is an
+  // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
+  { rel: 'store/email-signature', dir: true },
+  { rel: 'store/calendar-invite-allowlist.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -364,11 +371,26 @@ export const PROTECTED_INSTALL_PATHS = [
 //                                          usage-collect.py (a scheduler command task); none of them names the file in a
 //                                          tool call, and the skills and tasks only read it (measured 2026-11-25), so the
 //                                          main agent stays free, as with claude-plans.json
+//   store/.limit-monitor-quota-state    -- limit-monitor.sh's quota alerts for the dashboard to deliver to the owner
+//   store/owner-alert-outbox/              (QUOTAGATE1128, Geri's #3198 review): a .txt in the outbox reaches the owner
+//   store/.limit-monitor-heartbeat         as an alert, with no agent label; the quota-state stamp is the script's
+//                                          "delivered" mark, so a forged one silences the owner's quota notice for that
+//                                          window; the heartbeat tells the dashboard the script is alive. Only
+//                                          limit-monitor.sh writes them (a timer, no Claude involved); no skill or task
+//                                          names them (measured 2026-11-28), so the main agent stays free. The entries
+//                                          hold while the files do not exist yet (a missing target is a creation).
+//   store/limit-monitor.log                (QUOTAGATE1128 follow-up, Samu's touch probe on #3198): #3198's dashboard
+//                                          counts the log's mtime as a limit-monitor run, so a touch shows a dead script
+//                                          as alive. Only limit-monitor.sh appends to it; the dashboard only stats it; no
+//                                          skill or task names it (measured 2026-11-28 on develop and on #3198 head
+//                                          6553f8cb), so the main agent stays free.
 export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: '.env' },
   { rel: 'store/provenance-gate-rules.json' },
   { rel: 'store/outgoing-copy-gate-rules.json' },
   { rel: 'store/credential-gate.json' },
+  // WOOWEBHOOKGATE1130: the woo-webhook-egress-gate's host allowlist, its root of trust.
+  { rel: 'store/woo-webhook-allowed-hosts.json' },
   { rel: 'store/egress-measure-hosts.json' },
   { rel: 'store/.fleet-memgate-observe' },
   { rel: 'store/.channel-unconfigured' },
@@ -376,6 +398,14 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: 'store/claude-plans-state.json' },
   { rel: 'store/usage-latest.json' },
   { rel: 'store/.claude-rate-limits.json' },
+  // DISPOSABLECLOUD1126 (Dani, #3177 delta): the two live-install markers onDisposableCloud reads; a sub-agent that
+  // removed one would let the cloud variables alone turn the gates off at the next start.
+  { rel: 'store/.dashboard-token' },
+  { rel: 'store/.claude-oauth-token' },
+  { rel: 'store/.limit-monitor-quota-state' },
+  { rel: 'store/.limit-monitor-heartbeat' },
+  { rel: 'store/limit-monitor.log' },
+  { rel: 'store/owner-alert-outbox', dir: true },
   // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
   // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
   // its symlink or straight) changes every session's settings. The main agent writes them legitimately: sub-agent only.
@@ -479,6 +509,20 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
   ...EXTRA_HOOKS_PAIR,
 ]
+
+// DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
+// holds a fresh clone, no live install: no database, no agents, nothing this gate protects. There the clone IS
+// INSTALL_ROOT (this file lives in it), so every git write and every install-file write would be denied for nothing.
+// Both variables are set by the cloud runtime in the session's own environment, which a hook inherits; a local
+// session has neither. Default off.
+// The variables alone never suffice (Dani, #3177): an agent can plant them for its next start (tmux setenv, a shell rc
+// file), and byoc/self_hosted remotes set them on the customer's own machine. A running install always has its
+// dashboard token, and deleting it is a store write this still-active gate denies (both markers are on the
+// sub-agent list above).
+export function onDisposableCloud(env = process.env, root = INSTALL_ROOT) {
+  return env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID) &&
+    !['.dashboard-token', '.claude-oauth-token'].some((f) => existsSync(join(root, 'store', f)))
+}
 
 // Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
 // agents/<name>. Anything that is not exactly the install root counts as a sub-agent, an unset project dir too
@@ -683,6 +727,8 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
+  // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
+  'email-signature', 'calendar-invite-allowlist.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
@@ -3221,7 +3267,7 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, agent_create_specs, schedule_change_specs, auth_sessions, dashboard_users, ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, auth_sessions, dashboard_users, ' +
   'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
@@ -3386,6 +3432,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   let payload

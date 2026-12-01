@@ -33,6 +33,8 @@ BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CATEGORIES = ('hot', 'warm', 'cold', 'shared')
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 ID_RE = re.compile(r'^[0-9]{1,18}$')
+# DASHUSERGATE1123: a dashboard login name (routes/auth.ts USERNAME_RE).
+DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
@@ -53,8 +55,9 @@ ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
-  message-close <id> [--result-file <file>] [--no-notify] [--failed]
-  directive-verify <msg-id> [--json]
+  message-close <id> [<id> ...] [--result-file <file>] [--no-notify] [--failed]
+                (several ids: one close each, no --result-file; exit 0 only if every id succeeded, else the first failure's code)
+  directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
   memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--supersedes <id>[,<id>...]]
@@ -63,6 +66,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (takes back your own memory: it leaves the lists and the search, it is not deleted)
   memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
+  memory-get <memory-id>
+                (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
   memory-update <memory-id> <updated-by> <content-file>
   daily-log <agent> <content-file>
@@ -75,16 +80,23 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-list [--json]
                 (one card per row: id status assignee priority title; --json the whole board, description included)
   schedules-list
+  messages-list <agent> [--status pending|done] [--limit <n>]
+                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side)
   kanban-create <assignee> <low|normal|high|urgent> <title-file>
   kanban-move <card-id> <status> [--expected-status <s>] [--evidence-file <file>] [--actor <name>]
   kanban-claim <card-id> <agent> [--ttl <seconds>]
   kanban-release <card-id> <agent>
   kanban-comment <card-id> <author> <content-file> [--json]
                 (prints the answer without the echoed content; --json prints it whole)
-  kanban-archive <card-id>
+  kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins                         (the web logins: id, origin, username, allowed agents; never a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
+  kanban-project <card-id> <project>
+  note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
+  note-list [--assignee <name>]
+  note-done <note-id> <by> [--reason-file <file>]
+                (the note leaves the list; the server keeps it, soft-deleted, with who and why)
   kanban-done-since <epoch> [--assignee-team <leader>]
                 (read only: the cards now done whose last status change came at or after <epoch>; JSON with count and ids)
   agents-list
@@ -94,6 +106,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   daily-log-read <agent> [--date YYYY-MM-DD]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
+  password-reset-request [<dashboard-username>]
+                (a forgotten dashboard password, when the owner asked: the server sends a one-time code to the owner's
+                 private chat, and the answer never carries it. Without a name: the only dashboard user)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line."""
 
 
@@ -312,6 +327,8 @@ def build_request(verb, args):
         result_file = take_opt(args, '--result-file')
         no_notify = take_flag(args, '--no-notify')
         failed = take_flag(args, '--failed')
+        if result_file is not None and len([a for a in args if not a.startswith('--')]) > 1:
+            fail_usage('--result-file takes one id: one file, one send; close the others with their own call')
         (msg_id,) = positional(args, 1, verb)
         check(msg_id, ID_RE, 'message id')
         body = {'status': 'failed' if failed else 'done'}
@@ -382,6 +399,11 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         q = {'agent': agent, 'category': check_category(category), 'limit': check(limit or '40', ID_RE, 'limit')}
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
+    if verb == 'memory-get':
+        # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
+        (mem_id,) = positional(args, 1, verb)
+        check(mem_id, ID_RE, 'memory id')
+        return 'GET', f'/api/memories/{mem_id}', None, headers, {}
     if verb == 'memory-move':
         mem_id, category, updated_by = positional(args, 3, verb)
         check(mem_id, ID_RE, 'memory id')
@@ -490,6 +512,20 @@ def build_request(verb, args):
         # agent; schedule_write_refused stops any non-GET under the schedule route before it is sent).
         positional(args, 0, verb)
         return 'GET', '/api/schedules', None, headers, {}
+    if verb == 'messages-list':
+        # APIVERBS1123: an agent's own queue, read only. The route filters pending itself; done is filtered here, over
+        # the last <limit> messages the route returns (it has no done filter).
+        status = take_opt(args, '--status')
+        limit = take_opt(args, '--limit')
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        if status is not None and status not in ('pending', 'done'):
+            fail_usage(f'{verb}: --status is pending or done, not {status!r}')
+        q = {'agent': agent, 'limit': check(limit or '50', ID_RE, 'limit')}
+        if status == 'pending':
+            q['status'] = 'pending'
+        flags = {'status_filter': 'done'} if status == 'done' else {}
+        return 'GET', '/api/messages?' + urllib.parse.urlencode(q), None, headers, flags
     if verb == 'agents-list':
         positional(args, 0, verb)
         return 'GET', '/api/agents', None, headers, {}
@@ -506,6 +542,16 @@ def build_request(verb, args):
                        '(restart the main agent from the dashboard)')
         # A JSON body always goes, {} when there is no option: the route refuses a body that did not arrive in full.
         return 'POST', f'/api/agents/{agent}/restart', {'fresh': True} if fresh else {}, headers, {}
+    if verb == 'password-reset-request':
+        # DASHUSERGATE1123: the answer says only whether the code went out; the code itself goes to the owner alone.
+        if len(args) > 1:
+            fail_usage(f'{verb}: expected at most 1 argument, got {len(args)}')
+        rest = positional(args, len(args), verb)
+        body = {}
+        if rest:
+            check(rest[0], DASH_USER_RE, 'dashboard username')
+            body['username'] = rest[0]
+        return 'POST', '/api/auth/password-reset/request', body, headers, {}
     if verb == 'federation-directory':
         # The catalog the federation block tells the agent to read before any substantive request.
         positional(args, 0, verb)
@@ -590,12 +636,51 @@ def build_request(verb, args):
             fail_usage('kanban-comment: the content is empty')
         # The answer echoes the whole comment back; the caller wrote it from its own file.
         return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-project':
+        # The dashboard's Projects page groups cards by this field; PUT /api/kanban/<id> already accepts it.
+        card, project = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        project = project.strip()
+        if not project or len(project) > 100 or any(ord(c) < 32 for c in project):
+            fail_usage('kanban-project: the project name must be 1-100 characters on one line')
+        return 'PUT', f'/api/kanban/{card}', {'project': project}, headers, {}
+    if verb == 'note-add':
+        # POST /api/notes: a token caller names itself in created_by (the route takes no X-Agent-Id).
+        due = take_opt(args, '--due')
+        author, assignee, content_file = positional(args, 3, verb)
+        body = {'created_by': check(author, NAME_RE, 'agent name'),
+                'assignee': check(assignee, ASSIGNEE_RE, 'assignee'), 'content': read_text(content_file).strip()}
+        if not body['content']:
+            fail_usage('note-add: the content is empty')
+        if len(body['content']) > 2000:
+            fail_usage('note-add: the content is longer than 2000 characters (the server refuses it)')
+        if due is not None:
+            body['due_date'] = check(due, DATE_RE, 'date (YYYY-MM-DD)')
+        return 'POST', '/api/notes', body, headers, {}
+    if verb == 'note-list':
+        assignee = take_opt(args, '--assignee')
+        positional(args, 0, verb)
+        q = '?' + urllib.parse.urlencode({'assignee': check(assignee, ASSIGNEE_RE, 'assignee')}) if assignee is not None else ''
+        return 'GET', '/api/notes' + q, None, headers, {}
+    if verb == 'note-done':
+        reason_file = take_opt(args, '--reason-file')
+        note, by = positional(args, 2, verb)
+        body = {'by': check(by, NAME_RE, 'agent name')}
+        check(note, CARD_ID_RE, 'note id')
+        if reason_file is not None:
+            body['reason'] = read_text(reason_file).strip()
+        return 'DELETE', f'/api/notes/{note}', body, headers, {}
     if verb == 'kanban-archive':
         # KANBANARCHIVEVERB1122: the audit's archive step (POST /api/kanban/<id>/archive, empty body).
         # Without a verb the level-3 archive could only go through a raw token curl, so it did not run.
+        # KANBANARCHIVEACTOR1122: --actor names who archived, so the card's field-event row is not anonymous.
+        actor = take_opt(args, '--actor')
         (card,) = positional(args, 1, verb)
         check(card, CARD_ID_RE, 'card id')
-        return 'POST', f'/api/kanban/{card}/archive', {}, headers, {}
+        body = {}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'POST', f'/api/kanban/{card}/archive', body, headers, {}
     if verb == 'vault-login':
         # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
         # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
@@ -751,6 +836,28 @@ def memory_rows(text):
     return '\n'.join(out)
 
 
+# MULTIID1130: a batch close or verify in one call, so no shell loop passes a loop variable to this script (the
+# egress gate denies that shape: 58 of 236 replayed denials, 2026-11-26).
+MULTI_ID_VERBS = ('message-close', 'directive-verify')
+
+
+def run_each_id(verb, ids, opts):
+    """One call per id, every id tried; one line per id, then 'rc: <id>=<code> ...'. Exit: 0 when all succeeded,
+    else the first failure's code. All ids are checked before anything is sent."""
+    bad = [i for i in ids if not ID_RE.fullmatch(i)]
+    if bad:
+        print(f'FAIL: {verb}: invalid message id(s): {" ".join(bad)}; nothing was sent.\n{verb_usage(verb)}', file=sys.stderr)
+        return 2
+    codes = []
+    for i in ids:
+        print(f'{i}:', end=' ', flush=True)
+        rc = main([verb, i, *opts])
+        sys.stdout.flush()
+        codes.append(rc)
+    print('rc: ' + ' '.join(f'{i}={c}' for i, c in zip(ids, codes)))
+    return next((c for c in codes if c), 0)
+
+
 def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print(USAGE)
@@ -770,6 +877,9 @@ def main(argv):
         read_token()
         return 0
     verb, rest = argv[0], argv[1:]
+    ids = [a for a in rest if not a.startswith('--')] if verb in MULTI_ID_VERBS and '--result-file' not in rest else []
+    if len(ids) > 1:
+        return run_each_id(verb, ids, [a for a in rest if a.startswith('--')])
     try:
         method, path, body, headers, flags = build_request(verb, rest)
     except UsageError as e:
@@ -819,6 +929,18 @@ def main(argv):
     if 200 <= status < 300:
         if flags.get('done_since'):
             return done_since_report(flags['done_since'], text, token)
+        if flags.get('status_filter'):
+            # APIVERBS1123: messages-list --status done, filtered on this side.
+            try:
+                rows = json.loads(text)
+            except ValueError:
+                rows = None
+            if not isinstance(rows, list):
+                print(f'FAIL: messages-list: unexpected body from /api/messages: {text[:200]!r}', file=sys.stderr)
+                return 1
+            empty_sent_payloads()
+            print(json.dumps([r for r in rows if isinstance(r, dict) and r.get('status') == flags['status_filter']], ensure_ascii=False))
+            return 0
         empty_sent_payloads()
         if flags.get('drop_echo'):
             try:

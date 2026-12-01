@@ -55,6 +55,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "second-reviewer-gate",
     # egress, provenance, credentials, destructive commands
     "egress-gate",
+    "woo-webhook-egress-gate",  # a shop webhook is a standing export of customer data
     "provenance-gate",
     "digest-provenance-gate",
     "credential-gate",

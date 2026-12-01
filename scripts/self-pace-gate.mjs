@@ -421,6 +421,9 @@ const ALLOWLIST_READERS = new Set([
 ])
 // Output redirects: `>`, `>>`, `>|`, `&>`, `&>>`, `N>`. The target is the next word.
 const OUTPUT_REDIRECT_RX = /(?:&>>?|\d*>>?\|?)\s*([^\s;&|<>]+)/g
+// Words that stand before the real command word: `for ...; do cat FILE; done` splits into a
+// segment that starts with `do`, and `time jq . FILE` is still a jq read.
+const SEGMENT_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'time', '!', '{', '('])
 
 // `ctx` (optional): what protectedMention needs beyond the segment's own text, see
 // protectedContext. Without it only the spelling variants are read.
@@ -476,13 +479,15 @@ const PROTECTED_MENTION_RX =
 // `mentions(text)` says whether a text names the protected object.
 // `rgConfigNamed`: the WHOLE command names RIPGREP_CONFIG_PATH (an export or an assignment in another segment
 // reaches rg too, Dani 71589), so rg is no read anywhere in it.
-// `fragment`: the segment is a piece of a quoted or heredoc text the naive split cut out (protectedSplit), so no read.
+// `fragment`: the segment is a piece of a quoted or heredoc text the naive split cut out (protectedSplit), or the
+// command can make a reader name run something else (readerShadowed), so no read.
 function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, fragment = false) {
   const s = String(seg ?? '').trim()
   if (!mentions(s)) return true
   if (fragment) return false
   const words = s.split(/\s+/)
   let i = 0
+  while (i < words.length && SEGMENT_KEYWORDS.has(words[i])) i++
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++ // leading VAR=x
   const cmd = (words[i] ?? '').replace(/^.*\//, '')
   // `git grep` reads too (EGRESSFP1106 (c)), in the narrow form gitGrepReadOnly accepts; a leading VAR=x in front of
@@ -1607,13 +1612,17 @@ export function stripHeredocBodies(command) {
 }
 
 export function stripGitCommitMessages(command) {
-  const cmd = String(command ?? '')
+  const cmd = String(command ?? '').replace(/\\\r?\n/g, ' ') // joined as bash and maskInertLiterals join it
   if (!/\bgit\b[\s\S]*\b(commit|tag|stash)\b/i.test(cmd)) return cmd
+  // The flag must be shell text in maskInertLiterals' view (quotes, comments): `echo "git commit -m '"; cp ...;
+  // echo "'"` has no flag. Unresolvable quoting: no flag either, keep the text.
+  const masked = maskInertLiterals(cmd, [], true)
   return cmd.replace(
     /((?:^|\s)(?:-m|--message)(?:\s+|=))('[^']*'|\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/gi,
-    (full, flag, arg) => {
+    (full, flag, arg, offset) => {
       const dq = arg.startsWith('"')
       if (dq && (arg.includes('$(') || arg.includes('`'))) return full // may substitute -> keep
+      if (masked == null || masked[offset + flag.indexOf('-')] !== '-') return full
       return flag + (dq ? '""' : "''") // literal message -> blank the content
     },
   )
@@ -1781,7 +1790,7 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // voice the next time the owner runs that command. The dashboard's owner-gated CRUD is the only writer.
 // inbound_sig_log (HMACINBOUND1125): how many times each server-signed agent_messages row was delivered and how many
 // times the server allowed; an agent that could write it could re-arm a delivered owner-voiced row or an old STOP.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'agent_create_specs', 'schedule_change_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -3395,6 +3404,33 @@ function wholeCommandShadows(command) {
   return ANY_FUNCTION_DEF_RX.test(masked) || SHADOW_ANYWHERE_RX.test(masked) || VAR_WRITER_RX.test(masked)
 }
 
+// Whether the command can make a reader name (`cat`, `grep`) run something else: a function definition, or one of
+// these words in command position: alias / enable / function (shadow it), builtin / command (run one of those), eval /
+// source / . / trap (run text the gate cannot see: `eval 'ali''as cat=cp'`, a DEBUG trap), the zsh precommand and
+// indirect words of INDIRECT_FIRST_WORDS (noglob, nocorrect, repeat, autoload, fc, emulate, zmodload), case (the name is a
+// pattern, and the words after its `)` run: `case x in x | cat )cp ...`). The word is matched with quotes and
+// backslashes removed, because bash unquotes a command name (`\alias cat=cp` and `'alias' cat=cp` run alias).
+// shortcut: quoted prose with a separator before the word (`grep "x; alias" <file>`) denies too; a quote-aware
+// command-position scan would lift it, worth it only if such denials show up. Also denied, by design: a compound
+// read that runs one of the words first (`source .venv/bin/activate && cat <file>`, `command -v jq && jq . <file>`,
+// `. ./env.sh; jq ... <file>`); split the command. A `.` counts only with a path-like
+// operand (`$`, `~`, `/`, `./`, `../`; `. <(...)` is a dynamic-command deny already), so a jq filter's
+// `select(. == "x")` is no command. Known gap (follow-up card): a `.` whose operand starts with a plain name is not
+// seen, `. name` (looked up in PATH and, outside POSIX mode, in the working directory) and `. d/x.sh` (sourced
+// directly), nor `. -- ./x.sh` (`--` ends the options).
+// hash: the command hash table (zsh `hash cat=/x`, bash `hash -p /x cat`) maps a reader name to another binary.
+const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|hash|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
+// A PATH write (`PATH=/x:$PATH cat`, `export PATH=...`, `PATH+=`, zsh `path[1]=`) makes a reader name find another
+// binary. `$PATH`, `export PATH` without a value and `MANPATH=` are no write.
+const PATH_WRITE_RX = /(?:^|[\s;&|(){}`])(?:PATH|path)(?:\+?=|\[)/
+function readerShadowed(command) {
+  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
+  // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
+  const masked = maskInertLiterals(src, [], true) ?? bare
+  return ANY_FUNCTION_DEF_RX.test(masked) || PATH_WRITE_RX.test(masked) || READER_SHADOW_RX.test(bare)
+}
+
 // The definition/shadow half of wholeCommandShadows, without the variable writers.
 function wholeCommandDefines(command) {
   const masked = maskInertLiterals(String(command ?? '').replace(/\\\r?\n/g, ' '), [], true)
@@ -4042,6 +4078,170 @@ function shellWordRuns(words, i, strictStdin = false) {
   return { codes, stdin: fish ? !mainGiven : !cGiven && (!strictStdin || !operand || sGiven) }
 }
 
+// SELFPACEQUOTE1127: the command line ssh runs on the remote host (and `ssh localhost` is this host): the words
+// after the host, joined by spaces, as the remote shell gets them. Option letters from OpenSSH ssh(1); a letter in
+// SSH_VALUE_OPTS takes a value, attached or as the next word. null: no remote command. false: an option this
+// parser does not know, so the host position is not certain (the caller fails closed).
+const SSH_FLAG_OPTS = '46AaCfGgKkMNnqsTtVvXxYy'
+const SSH_VALUE_OPTS = 'BbcDEeFIiJLlmOoPpQRSWw'
+// The -o options whose value is a command line: ProxyCommand, LocalCommand and KnownHostsCommand run on THIS host,
+// RemoteCommand on the remote one, and a Match exec runs its command here too. `Key=value` and `Key value`, any
+// case. A config file (-F) is not read: its content is not in the command.
+const SSH_OPTION_COMMAND_RX = /^\s*(?:proxycommand|localcommand|remotecommand|knownhostscommand)\s*(?:=\s*|\s+)([\s\S]*)$/i
+const SSH_MATCH_EXEC_RX = /^\s*match\b[\s\S]*?\bexec\s*(?:=\s*|\s+)([\s\S]*)$/i
+function sshOptionCommand(value, ansi) {
+  const m = SSH_OPTION_COMMAND_RX.exec(value) ?? SSH_MATCH_EXEC_RX.exec(value)
+  if (!m) return null
+  const code = m[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2')
+  return code ? { value: code, ansi } : null
+}
+// What ssh runs: { codes } the remote command (the words after the host, joined by spaces, as the remote shell gets
+// them) and the command-valued -o options. Options may also stand after the host, before the command (OpenSSH
+// parses them there too). false: an option this parser does not know, so the host position is not certain.
+function sshRemoteCommand(words, i) {
+  const codes = []
+  let host = -1
+  let j = i + 1
+  for (; j < words.length; j++) {
+    const v = words[j].value
+    if (v === '--') {
+      if (host >= 0) { j++; break }
+      continue
+    }
+    if (!/^-./.test(v)) {
+      if (host >= 0) break
+      host = j
+      continue
+    }
+    for (let k = 1; k < v.length; k++) {
+      if (SSH_FLAG_OPTS.includes(v[k])) continue
+      if (!SSH_VALUE_OPTS.includes(v[k])) return false
+      const attached = k < v.length - 1
+      const val = attached ? { value: v.slice(k + 1), ansi: words[j].ansi } : words[j + 1]
+      if (!attached) j++ // the value is the next word
+      if (v[k] === 'o' && val) {
+        const c = sshOptionCommand(val.value, val.ansi)
+        if (c) codes.push(c)
+      }
+      break
+    }
+  }
+  const rest = host >= 0 ? words.slice(j) : []
+  if (rest.length) codes.push({ value: rest.map((w) => w.value).join(' '), ansi: rest.some((w) => w.ansi) })
+  return { codes }
+}
+
+// SELFPACEQUOTE1127: a scheduler call inside an ARGUMENT word: the code of `python3 -c`, `node -e`, `perl -e`,
+// `ruby -e` and any other program that may run its argument. The anchored check above only sees a command
+// position, and the masking blanks quoted text. Only the programs in ARGS_NEVER_RUN (and git, sqlite3 in the
+// forms below) keep their arguments as data; shells, eval and ssh are decided by the recursion instead.
+// The shapes were narrowed on the fleet's own Bash calls of 30 days (165k commands):
+//   - crontab, launchctl and systemd-run count anywhere, except a read (crontab -l; launchctl list, print, ...),
+//     a lookup (command -v, which, type, hash) and a path that names a file rather than runs it (/etc/crontab
+//     at the end of an argument; a path followed by an argument or a quote counts);
+//   - at and batch count only in the shape of a call: a command string that starts with them and goes on with a
+//     timespec, a flag or a redirect ('at now', '| batch'), a pipe into them that ends the string, or an argv
+//     list ['at'] / ['at', 'now'] / ('at', '-f', ...). A word, a dict key ('at'), "(at)" and .at(-1) do not.
+const ARGS_NEVER_RUN = new Set(['grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'jq', 'for', 'select', 'case',
+  'which', 'type', 'hash', 'whereis'])
+// wrappers that run the command after their own options (and, for timeout, a duration): the check goes on with that
+// command, so `timeout 5 ssh host ...` is the recursion's and `timeout 5 python3 -c ...` is read as python3's.
+// The value-taking options of each; any other option word is skipped alone.
+const ARG_LEAD_WRAPPERS = {
+  timeout: { values: ['-s', '-k', '--signal', '--kill-after'], operand: true },
+  gtimeout: { values: ['-s', '-k', '--signal', '--kill-after'], operand: true },
+  sshpass: { values: ['-p', '-f', '-d', '-P'], operand: false },
+  caffeinate: { values: ['-w', '-t'], operand: false },
+}
+function unwrapLead(rest, base) {
+  for (let n = 0; n < 4 && ARG_LEAD_WRAPPERS[base]; n++) {
+    const w = ARG_LEAD_WRAPPERS[base]
+    let j = 0
+    while (j < rest.length && /^-./.test(rest[j])) j += w.values.includes(rest[j]) ? 2 : 1
+    if (w.operand) j++
+    if (j >= rest.length) return { rest: [], base: null }
+    base = baseName(rest[j])
+    rest = rest.slice(j + 1)
+  }
+  return { rest, base }
+}
+const ARG_SCHED_NAME = String.raw`(?:crontab(?!\s+-l\b)|launchctl(?!\s+(?:list|print|dumpstate|blame|examine)\b)|systemd-run)(?![\w.-])`
+const ARG_SCHED_NAME_RX = new RegExp(String.raw`(?<!\b(?:command\s+-[vVp]+|which|type|hash)\s+)(?<![\w/.%-])${ARG_SCHED_NAME}`, 'gi')
+const ARG_SCHED_PATH_RX = new RegExp(String.raw`/${ARG_SCHED_NAME}(?=\s+\S|['"\x60])`, 'i')
+const AT_SPEC = String.raw`(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))`
+// a path to it starts at / or ./ or ../ (s/at 17:13/ in a sed script is not one)
+const AT_NAME = String.raw`(?:(?:\.{1,2})?/(?:[\w.-]+/)*)?(?:at|batch)`
+const ARG_AT_RX = new RegExp(
+  // a command string: at the start of the word, of a quoted string, or after a pipe or separator
+  String.raw`(?:^|['"\x60]|[|;&]\s*|\$\(\s*)${AT_NAME}(?=\s+-|\s*<|\s+${AT_SPEC})` +
+    // a pipe or separator into it that ends the string: 'x | at'
+    String.raw`|(?:[|;&]\s*|\$\(\s*)${AT_NAME}(?=\s*(?:$|['"\x60)]))` +
+    // an argv list: ['at'], ['at', 'now'], ('at', '-f', ...)
+    String.raw`|(?<![\w\])])\[\s*['"]${AT_NAME}['"]\s*\]|[\[(]\s*['"]${AT_NAME}['"]\s*,\s*['"](?:-|${AT_SPEC})`,
+  'i',
+)
+const ARG_CODE_DECIDED = new Set([...SHELL_NAMES, 'eval', 'trap', 'ssh'])
+// When the command cannot be cut into real segments (shellSegments null: an unquoted heredoc, an odd escape),
+// the naive pieces may be prose lines; there only a piece led by an interpreter is read.
+const CODE_RUNNER_RX = /^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl|ruby|php|lua|osascript|awk|gawk|mawk|nawk|Rscript|tclsh|swift)$/
+// git keeps its arguments as data only without a global -c/--config-env (core.pager, alias.* run programs) and in
+// a subcommand that takes no program from its arguments: not rebase (-x), bisect (run), submodule (foreach),
+// difftool (-x), fetch/pull/push/clone/ls-remote/archive (--upload-pack, --receive-pack, --exec), grep (-O; it
+// goes through gitGrepReadOnly) or anything not listed. The global options are gitGrepReadOnly's.
+const GIT_ARGS_DATA_SUBCOMMANDS = new Set(['log', 'show', 'diff', 'status', 'blame', 'shortlog', 'rev-parse', 'ls-files', 'ls-tree',
+  'describe', 'reflog', 'rev-list', 'show-ref', 'for-each-ref', 'merge-base', 'name-rev', 'branch', 'tag', 'add', 'commit', 'checkout',
+  'switch', 'restore', 'reset', 'stash', 'worktree', 'cherry-pick', 'revert', 'merge', 'mv', 'rm', 'init', 'notes', 'apply', 'cat-file'])
+function gitArgsAreData(words) {
+  let k = 0
+  for (; k < words.length; k++) {
+    const w = words[k]
+    if (w === '-C') { k++; continue }
+    if (w === '--no-pager' || w === '-P' || w === '--no-optional-locks') continue
+    if (/^--(?:git-dir|work-tree)=/.test(w)) continue
+    break
+  }
+  if (words[k] === 'grep') return gitGrepReadOnly(words)
+  return GIT_ARGS_DATA_SUBCOMMANDS.has(words[k])
+}
+// sqlite3 runs a program only through a dot command (.shell, .system, a pipe in .output/.once) or an option that
+// reads one (-cmd, -init); without those its arguments are a database path and SQL text.
+function sqliteArgsAreData(words) {
+  return !words.some((w) => /^-{1,2}(?:cmd|init)$/.test(w) || /(?:^|\n)\s*\./.test(w))
+}
+function argSchedulerCall(v, next) {
+  if (ARG_AT_RX.test(v) || ARG_SCHED_PATH_RX.test(v)) return true
+  // the next word joins in, so `launchctl` `list` as two words still reads as a read
+  const text = next == null ? v : `${v} ${next}`
+  ARG_SCHED_NAME_RX.lastIndex = 0
+  for (let m; (m = ARG_SCHED_NAME_RX.exec(text)); ) {
+    if (m.index < v.length) return true
+  }
+  return false
+}
+export function schedulerInArgument(command) {
+  const segs = shellSegments(command) == null
+    ? splitSegments(String(command ?? '')).map((own) => ({ own: own.trim(), naive: true })).filter((s) => s.own)
+    : codeSegments(command)
+  for (const seg of segs) {
+    const words = splitCodeWords(seg.own)
+    if (words == null) continue
+    const args = argWords(words)
+    const cmdIndex = commandWordIndex(args)
+    if (cmdIndex < 0) continue
+    // `command -v NAME` / `command -V NAME` looks the name up (command is a wrapper, so the option is the command word)
+    if (cmdIndex > 0 && args[cmdIndex - 1].value === 'command' && /^-[vVp]+$/.test(args[cmdIndex].value)) continue
+    const { rest, base } = unwrapLead(args.slice(cmdIndex + 1).map((w) => w.value), baseName(args[cmdIndex].value))
+    if (base == null || ARGS_NEVER_RUN.has(base) || ARG_CODE_DECIDED.has(base)) continue
+    if (seg.naive && !CODE_RUNNER_RX.test(base)) continue
+    if (base === 'git' && gitArgsAreData(rest)) continue
+    if ((base === 'sqlite3' || base === 'sqlite') && sqliteArgsAreData(rest)) continue
+    for (let i = 0; i < rest.length; i++) {
+      if (argSchedulerCall(rest[i], rest[i + 1])) return true
+    }
+  }
+  return false
+}
+
 // shellSegments cuts at an escaped `\;` (tmux's own command separator); glue
 // such pieces back together so `tmux a \; send-keys` stays one segment.
 function codeSegments(command) {
@@ -4599,7 +4799,10 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
   return found
 }
 
-function scanShellCode(command, strictStdin = false) {
+// ssh (SELFPACEQUOTE1127): also return what ssh runs (its remote command and command-valued -o options). Only the
+// self-pace decision asks for it; shellCodeStrings (the db-write-gate's reader) keeps its earlier reading, so an
+// ssh-run install on a customer machine stays outside the plugin-tree rule (its stated limit).
+function scanShellCode(command, strictStdin = false, ssh = false) {
   const segs = codeSegments(command)
   const codes = []
   const seen = new Set()
@@ -4655,6 +4858,13 @@ function scanShellCode(command, strictStdin = false) {
       }
       const base = baseName(v)
       if (base === 'tmux') for (const c of tmuxGlobalOptions(args, i + 1).codes) push(c)
+      // SELFPACEQUOTE1127: ssh hands the words after the host to the remote shell, which parses them again
+      if (ssh && base === 'ssh' && !(cmdWord && EVAL_QUOTING_COMMANDS.has(cmdWord.value))) {
+        const remote = sshRemoteCommand(args, i)
+        // an unknown option fails closed where ssh is the command; elsewhere `ssh` may be an argument (journalctl -u ssh)
+        if (remote === false) { if (i === cmdIndex) bad = true }
+        else for (const c of remote.codes) push(c)
+      }
       if (!SHELL_NAMES.has(base)) continue
       const runs = shellWordRuns(args, i, strictStdin)
       for (const c of runs.codes) push(c)
@@ -4867,9 +5077,10 @@ function decide(toolName, toolInput, opts = {}) {
     // HOME as a bare word anywhere (HOME=, export/unset/read HOME, for HOME in ...), also split by quotes: the command
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
+    const shadowed = readerShadowed(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {
       protectedCtx.definite = definite[idx]
-      protectedCtx.fragment = protSplit.fragments?.[idx] ?? false
+      protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
       if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx])) return { deny: true, reason: 'inbound-sig-key' }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
@@ -4909,7 +5120,7 @@ function decide(toolName, toolInput, opts = {}) {
       const inner = decide('Bash', { command: body }, { ...opts, depth: depth + 1, vars: dequoted.vars })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
-    const scan = scanShellCode(rawCommand)
+    const scan = scanShellCode(rawCommand, false, true)
     for (const code of scan.codes) {
       if (code.ansi) return { deny: true, reason: 'shell-code' }
       if (depth >= 4) return { deny: true, reason: 'shell-code-depth' }
@@ -4917,6 +5128,8 @@ function decide(toolName, toolInput, opts = {}) {
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
     if (scan.bad) return { deny: true, reason: 'shell-code' }
+    // a scheduler call in the code a program runs from its argument (python3 -c, node -e, ...), SELFPACEQUOTE1127
+    if (schedulerInArgument(safeCommand)) return { deny: true }
     // tmux command shortcuts and `tmux a \; send-keys` chains
     for (const seg of codeSegments(rawCommand)) {
       const words = splitCodeWords(seg.own)

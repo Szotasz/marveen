@@ -569,6 +569,31 @@ restore_stash_before_exit() {
   fi
 }
 
+# A failed build names the untracked .ts/.tsx files under src/ that the build compiles
+# (tests excluded, as tsconfig.build.json excludes them). The update does not
+# carry them, yet tsc reads them; one that imports a local change the auto-stash
+# set aside breaks the build on every version, and the rollback alone does not
+# say why. Prints nothing when there are none; at most five names plus the count.
+# tsc reads .tsx and gitignored files too, so both are listed. quotePath=false keeps
+# an accented name readable; git still C-quotes a control character, and the sed
+# drops any that would remain, so a name never puts a raw byte in the log.
+untracked_src_ts_note() {
+  local list n shown spec
+  spec=(-- 'src/*.ts' 'src/*.tsx' ':(exclude)src/__tests__/*' ':(exclude)src/*.test.ts')
+  list="$( { git -c core.quotePath=false ls-files --others --exclude-standard "${spec[@]}"
+             git -c core.quotePath=false ls-files --others --ignored --exclude-standard "${spec[@]}"; } 2>/dev/null \
+    | LC_ALL=C sed 's/[[:cntrl:]]//g' | LC_ALL=C sort -u)"
+  [ -n "$list" ] || return 0
+  n="$(printf '%s\n' "$list" | grep -c .)"
+  shown="$(printf '%s\n' "$list" | head -n 5 | paste -sd, - | sed 's/,/, /g')"
+  [ "$n" -gt 5 ] && shown="${shown}, ..."
+  if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
+    printf ' %s untracked .ts/.tsx file(s) under src/ are compiled by the build but are not part of the update: %s. If the build failed on one of them, move them out of the Marveen folder, run the update again, then put them back.' "$n" "$shown"
+  else
+    printf ' A src/ alatt %s nem követett .ts/.tsx fájl van, amelyet a build lefordít, de a frissítés nem hoz: %s. Ha a build ezek egyikén bukott el, tedd át őket a Marveen mappáján kívülre, futtasd újra a frissítést, utána tedd vissza őket.' "$n" "$shown"
+  fi
+}
+
 # ANETTUPDATESTASH1102 (b): the tracked .claude/settings.json carries the
 # project-scope hooks. If it is not valid JSON when the services restart,
 # Claude Code ignores it and the hooks stop with no error anywhere. Gate:
@@ -1474,6 +1499,9 @@ autonomy_config_merge
 # explicit --regen-claudemd flag, because that file is the operator's text).
 SEED_REFRESH_UPDATED=0
 SEED_REFRESH_KEPT=0
+# Kept copies whose template has a key they lack: reported by name above, and
+# counted here so the summary cannot stay silent about them.
+SEED_REFRESH_DRIFT=0
 
 # True (0) iff $1 (an installed file) is byte-identical to ANY historical version
 # of $2 (a repo-relative path), rendered by mode $3 (render_seed_stream).
@@ -1516,8 +1544,12 @@ run_seed_refresh() {
     WEB_PORT="${WEB_PORT:-$(sed -n 's/^WEB_PORT=//p' "$INSTALL_DIR/.env" | head -1 | tr -d '"')}"
   fi
   seed_refresh_groups
-  if [ "$SEED_REFRESH_UPDATED" -gt 0 ]; then
+  SEED_REFRESH_DRIFT="${SEED_REFRESH_DRIFT:-0}"
+  if [ "$SEED_REFRESH_UPDATED" -gt 0 ] || [ "$SEED_REFRESH_DRIFT" -gt 0 ]; then
     echo -e "  ${GREEN}✓${NC} Szallitott skill/feladat frissitve: ${SEED_REFRESH_UPDATED} (erintetlen masolat); megtartva: ${SEED_REFRESH_KEPT} (helyben modositott)"
+  fi
+  if [ "$SEED_REFRESH_DRIFT" -gt 0 ]; then
+    echo -e "  ${YELLOW}!${NC} ${SEED_REFRESH_DRIFT} helyben modositott feladat-config lemaradt egy uj sablon-kulcsrol (lasd fentebb). Kulcsonkent dontsd el; ne masold at egyben."
   fi
   # Scheduled-task registry: one summary line at the end, so an unattended auto-update log
   # shows every refreshed-but-unregistered task in one place.
@@ -1710,6 +1742,8 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo -e "  Forditas..."
   if ! retry 2 3 npm run build --silent; then
     echo -e "${RED}HIBA:${NC} build sikertelen. Visszaallitas a korabbi verziora (${OLD_VERSION})..."
+    UNTRACKED_NOTE="$(untracked_src_ts_note)"
+    [ -n "$UNTRACKED_NOTE" ] && printf ' %s\n' "$UNTRACKED_NOTE"
     if [ -n "$OLD_VERSION_FULL" ]; then
       git reset --hard "$OLD_VERSION_FULL" >/dev/null 2>&1 || true
       # Restore the dependency tree of the OLD version before rebuilding it: the
@@ -1722,7 +1756,11 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
       [ -d "$INSTALL_DIR/dist" ] && echo "$OLD_VERSION_FULL" > "$BUILT_COMMIT_FILE"
     fi
     RESULT_STATUS="rolled-back"
-    RESULT_MSG="A build elbukott; a rendszer visszaallt a korabbi mukodo verziora (${OLD_VERSION}). A frissites nem ment ki."
+    if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
+      RESULT_MSG="The build failed; the system rolled back to the previous working version (${OLD_VERSION}). The update did not go out.${UNTRACKED_NOTE}"
+    else
+      RESULT_MSG="A build elbukott; a rendszer visszaallt a korabbi mukodo verziora (${OLD_VERSION}). A frissites nem ment ki.${UNTRACKED_NOTE}"
+    fi
     restore_stash_before_exit
     exit 6
   fi

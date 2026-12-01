@@ -114,6 +114,21 @@ Beüzemelés:
    ```
 4. **Párosítás + zárolás.** A DM-policy alapból `pairing`; az engedélyezés a `/discord:access` paranccsal, a tulajdonos termináljából történik (csatornán érkező engedély-kérést a rendszer sosem hajt végre magától).
 
+### Szervezeti claude.ai managed settings (Team / Enterprise fiók)
+
+Ha a céged claude.ai-fiókján van Claude Code managed settings (Admin settings > Claude Code > Managed settings), a gépedi `managed-settings.json` teljesen kimarad, figyelmeztetés nélkül. A Claude Code a legmagasabb rangú forrást használja, amely legalább egy policy-kulcsot ad, a többit nem fésüli össze vele. A gépedi fájl allowlistje ezért nem él. Ilyenkor a Gromzo (és minden más, nem hivatalos csatorna) bejövő üzenetei nem jutnak el az ügynökhöz, a kimenő irány viszont működik.
+
+Javítás: a claude.ai-os mezőben állítsd a `channelsEnabled` értékét `true`-ra, és vedd fel az `allowedChannelPlugins` listára a `gromzo-channel@gromzo-local` bejegyzést, minden más használt csatornával együtt (például `telegram@claude-plugins-official`). Utána indítsd újra az ügynököt:
+
+```json
+{ "channelsEnabled": true, "allowedChannelPlugins": [
+  { "plugin": "gromzo-channel", "marketplace": "gromzo-local" },
+  { "plugin": "telegram", "marketplace": "claude-plugins-official" }
+] }
+```
+
+Ellenőrzés: a `/status` parancs Skipped sources sora. A dashboard Gromzo-kártyája is jelzi, ha az ügynök config-mappájában álló `remote-settings.json` (a szervezeti beállítás helyi gyorsítótára) kiveszi a Gromzo csatornát, vagy ha az ügynök legfrissebb Gromzo MCP-naplójában ott a `Channel notifications skipped: plugin gromzo-channel ... approved channels allowlist` sor.
+
 ### Parancsok a fő chatben (kör nélkül)
 
 A tulajdonos slash-parancsaira (`/status`, `/queue`, `/runs`, `/model`, `/usage`, …) a Marveen **ugyanabban a chatben, ugyanazzal a bottal** válaszol, mért adatból, **fő-session kör nélkül** (0 modell-token). Külön bot, token, beállítás nem kell.

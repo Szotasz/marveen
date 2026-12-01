@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
@@ -125,11 +125,13 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T3 preserves the full-access output without a home', () => {
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(ws)}]`, 'trust_level = "trusted"', '', '[mcp_servers]', '',
     ].join('\n')
     const overrides = [
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
+      'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', `projects.${ws}.trust_level="trusted"`,
     ]
     for (const renderOpts of [undefined, { profile: 'full-access' as const }]) {
@@ -282,6 +284,93 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     mkdirSync(home)
     writeFileSync(join(home, 'config.toml'), '[unrelated]\n"/srv/a.features=1" = "y"\n')
     expect(() => preflightCodexHome(home, ws, servers, 'overrides', opts)).not.toThrow()
+  })
+
+  it('D0480 refuses a workspace inside store/, lexically and through a symlink', () => {
+    const store = codexRelayDeniedReadRoots()[0]
+    const workspace = join(store, 'sub')
+    mkdirSync(workspace, { recursive: true })
+    expect(() => codexRelayFilesystemEntries(workspace, home))
+      .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+    symlinkSync(workspace, join(root, 'ws-into-store'))
+    expect(() => codexRelayFilesystemEntries(join(root, 'ws-into-store'), home)).toThrow(/it is inside /)
+    expect(() => renderCodexOverrides(join(store, 'sub'), {}, { ...opts, codexHome: home }))
+      .toThrow(/relay sandbox profile refuses workspace/)
+  })
+
+  it('D0480 refuses a workspace inside the Codex home and the mxd run dir', () => {
+    expect(() => codexRelayFilesystemEntries(join(home, 'sub'), home)).toThrow(/it is inside /)
+    expect(() => codexRelayFilesystemEntries(join(codexRelayMxdRunDir(), 'sub'), home)).toThrow(/it is inside /)
+  })
+
+  it('D0480 keeps prefix siblings and nested agent workspaces allowed', () => {
+    const store = codexRelayDeniedReadRoots()[0]
+    const workspace = store + '-other'
+    mkdirSync(workspace, { recursive: true })
+    expect(() => codexRelayFilesystemEntries(workspace, home)).not.toThrow()
+    expect(codexRelayFilesystemEntries(workspace, home)).toContainEqual([workspace, 'write'])
+    mkdirSync(home + '2', { recursive: true })
+    expect(() => codexRelayFilesystemEntries(home + '2', home)).not.toThrow()
+    const agentWorkspace = join(projectRoot!, 'agents', 'x')
+    mkdirSync(agentWorkspace, { recursive: true })
+    expect(() => codexRelayFilesystemEntries(agentWorkspace, home)).not.toThrow()
+    expect(codexRelayFilesystemEntries(agentWorkspace, home)).toContainEqual([agentWorkspace, 'write'])
+  })
+
+  it('D0480 keeps an agent workspace allowed when agents/ is a symlink', () => {
+    const realAgents = join(root, 'real-agents')
+    mkdirSync(join(realAgents, 'y'), { recursive: true })
+    symlinkSync(realAgents, join(projectRoot!, 'agents'))
+    const agentWorkspace = join(projectRoot!, 'agents', 'y')
+    expect(() => codexRelayFilesystemEntries(agentWorkspace, home)).not.toThrow()
+    expect(codexRelayFilesystemEntries(agentWorkspace, home)).toContainEqual([agentWorkspace, 'write'])
+  })
+
+  it('D0480 refuses an agent workspace when agents/ is a symlink to the store root', () => {
+    const store = codexRelayDeniedReadRoots()[0]
+    mkdirSync(join(store, 'x'), { recursive: true })
+    symlinkSync(store, join(projectRoot!, 'agents'))
+    expect(() => codexRelayFilesystemEntries(join(projectRoot!, 'agents', 'x'), home))
+      .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+  })
+
+  it('D0480 refuses an agent workspace when agents/ is the Codex home, directly or through a symlink', () => {
+    const agents = join(projectRoot!, 'agents')
+    mkdirSync(join(agents, 'x'), { recursive: true })
+    expect(() => codexRelayFilesystemEntries(join(agents, 'x'), agents)).toThrow(/it is inside /)
+    rmSync(agents, { recursive: true })
+    mkdirSync(join(home, 'y'), { recursive: true })
+    symlinkSync(home, agents)
+    expect(() => codexRelayFilesystemEntries(join(agents, 'y'), home)).toThrow(/it is inside /)
+  })
+
+  it('D0480 refuses a workspace inside the other secret roots (channels, gmail, dotenv file)', () => {
+    expect(() => codexRelayFilesystemEntries(join(USER_HOME, '.claude', 'channels', 'sub'), home))
+      .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+    expect(() => codexRelayFilesystemEntries(join(USER_HOME, '.gmail-mcp', 'sub'), home))
+      .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+    writeFileSync(join(projectRoot!, '.env'), '')
+    expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
+      .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+  })
+
+  it('D0480 refuses an agent workspace when agents/ is a symlink to another secret root (channels, gmail)', () => {
+    const userHome = join(root, 'user-home')
+    vi.stubEnv('HOME', userHome)
+    const agents = join(projectRoot!, 'agents')
+    for (const secret of [join(userHome, '.claude', 'channels'), join(userHome, '.gmail-mcp')]) {
+      mkdirSync(join(secret, 'x'), { recursive: true })
+      symlinkSync(secret, agents)
+      expect(() => codexRelayFilesystemEntries(join(agents, 'x'), home))
+        .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+      unlinkSync(agents)
+    }
+  })
+
+  it('D0480 names the install dotenv file in the inside-refusal message', () => {
+    writeFileSync(join(projectRoot!, '.env'), '')
+    expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
+      .toThrow('(store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp)')
   })
 
   it('R1 refuses a workspace that is a hidden path, lexically or physically', () => {
