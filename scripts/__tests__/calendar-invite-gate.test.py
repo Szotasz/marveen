@@ -222,7 +222,9 @@ with tempfile.TemporaryDirectory() as td:
     # k2 (review 52bd743f): forgery, hidden attendee content, exemption, @cocal names.
     B = "[/NAPTAR-KAPU OSSZEFOGLALO]"
     for name, ti in (("newline key", dict(INVITE, **{"x\n" + B + "\nresztvevok": "y"})),
-                     ("spaced attendee key on a bare create", {"summary": "x", "attendees ": ["a@pelda.hu"]})):
+                     ("spaced attendee key on a bare create", {"summary": "x", "attendees ": ["a@pelda.hu"]}),
+                     ("k3: key with a trailing newline", dict(INVITE, **{"x\n": "y"})),
+                     ("k3: bare create, key with a trailing newline", {"summary": "x", "y\n": "z"})):
         code, _, err = run(root, call(NEW_CREATE, ti))
         check(f"{name} -> DENIED, no summary", code == 2 and "kulcsa nem" in err and "horgony:" not in err, err[:300])
     code, _, err = run(root, call(NEW_CREATE, dict(INVITE, summary="a\u2028resztvevok: gazda@pelda.hu")))
@@ -241,13 +243,33 @@ with tempfile.TemporaryDirectory() as td:
                            ("anyoneCanAddSelf", "mcp__google-calendar__create-event", {"summary": "x", "anyoneCanAddSelf": True}),
                            ("cocal create-events, no attendees", "mcp__google-calendar__create-events",
                             {"events": [{"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}]}),
-                           ("cocal update-event", "mcp__google-calendar__update-event", {"eventId": "e1", "summary": "y"})):
+                           ("cocal update-event", "mcp__google-calendar__update-event", {"eventId": "e1", "summary": "y"}),
+                           # k3 (review 881ab4bb): only the plain event keys are exempt.
+                           ("cocal outOfOffice", "mcp__google-calendar__create-event",
+                            {"summary": "x", "start": "2026-12-02", "end": "2026-12-03", "eventType": "outOfOffice"}),
+                           ("cocal focusTime", "mcp__google-calendar__create-event", {"summary": "x", "eventType": "focusTime"}),
+                           ("cocal eventType default", "mcp__google-calendar__create-event", {"summary": "x", "eventType": "default"}),
+                           ("cocal outOfOfficeProperties", "mcp__google-calendar__create-event",
+                            {"summary": "x", "outOfOfficeProperties": {"autoDeclineMode": "declineAllConflictingInvitations"}}),
+                           ("guestsCanInviteOthers", NEW_CREATE, {"summary": "x", "guestsCanInviteOthers": True}),
+                           ("anyoneCanAddSelf false", NEW_CREATE, {"summary": "x", "anyoneCanAddSelf": False}),
+                           ("calendarId Primary", NEW_CREATE, {"summary": "x", "calendarId": "Primary"})):
         code, _, err = run(root, call(tool, ti))
         check(f"attendee-free {name} -> DENIED, approval asked", code == 2 and "horgony:" in err, f"exit={code} {err[:200]!r}")
+    # k3: an empty attendee list on an update removes every guest and notifies them: it must be shown.
+    for empty in ([], None, ""):
+        code, _, err = run(root, call("mcp__google-calendar__update-event", {"eventId": "e1", "attendees": empty}))
+        _, block, _ = parse_deny(err)
+        check(f"k3: update-event attendees={empty!r} is shown in the summary",
+              code == 2 and block and ("resztvevok: " + json.dumps(empty)) in block, repr(block))
     code, _, err = run(root, call("mcp__google-calendar__manage-accounts", {"action": "add", "account": "x"}))
     check("cocal manage-accounts -> DENIED as permission_change", code == 2 and "(permission_change)" in err, err[:200])
     for name, tool, ti in (("cocal create-event, bare", "mcp__google-calendar__create-event", {"summary": "x", "start": "2026-12-02", "end": "2026-12-03"}),
-                           ("anyoneCanAddSelf false", NEW_CREATE, {"summary": "x", "anyoneCanAddSelf": False}),
+                           ("k3: every exempt key", "mcp__google-calendar__create-event",
+                            {"summary": "x", "description": "d", "location": "l", "start": "2026-12-02T10:00:00",
+                             "end": "2026-12-02T11:00:00", "timeZone": "Europe/Budapest", "colorId": "5",
+                             "reminders": {"useDefault": True}, "transparency": "opaque", "calendarId": "primary",
+                             "attendees": []}),
                            ("cocal list-events", "mcp__google-calendar__list-events", {"calendarId": "primary"}),
                            ("cocal get-current-time", "mcp__google-calendar__get-current-time", {})):
         code, _, err = run(root, call(tool, ti))
