@@ -3130,6 +3130,76 @@ export function claudePluginWrite(command) {
   })
 }
 
+// KEYCHAINCREDWRITE1201 (Dani, the macOS pair of SHAREDCREDWRITE1201): on macOS the main agent's Claude login lives in
+// the Keychain item "Claude Code-credentials" (a CLAUDE_CONFIG_DIR's own item: "Claude Code-credentials-<hash>"). A
+// sub-agent or a worker that adds, updates or deletes it, or changes who may read it, logs the main agent out or puts a
+// login of its own choosing in its place. Denied for them: the generic-password WRITE verbs of `security` when the
+// service is that login's (prefix, any case), missing (a delete without -s matches the first item of the account) or not
+// a literal (a variable, a substitution), and a `security` that reads its commands from stdin (-i, -p: the gate cannot see
+// them). The read verbs (find-generic-password: the fleet's auth diagnostics) and every other service stay free; the
+// fleet's own add/delete-generic-password calls name other services (measured 2026-12-01 on 30 days of transcripts). The
+// dashboard's clearWorkerKeychainEntry is no tool call. Not covered (stated limit): the keychain search list and the
+// default keychain (list-keychains -s, default-keychain -s), which the codesign recipes set, and a `security` started
+// from a script.
+const KEYCHAIN_WRITE_VERBS = new Set(['add-generic-password', 'delete-generic-password', 'set-generic-password-partition-list'])
+const CLAUDE_LOGIN_SERVICE_RX = /^claude code-credentials/i
+// A segment the shell-word parser cannot split (a redirect tail, a nested quote): quote-aware rough words, each marked
+// when an expansion builds it, so the same service rule below reads it.
+function roughWords(seg) {
+  return (seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']*)*/g) ?? [])
+    .map((t) => ({ value: t.replace(/^["']|["']$/g, '').replace(/(?<=\S)["'](?=\S)/g, ''), dollar: /[$`]/.test(t) && !/^'[^']*'$/.test(t) }))
+}
+// `security -i` / `-p` reads its commands from stdin. It passes only when that stdin is a pipe from a literal printf or
+// echo (no expansion) and the whole command never names the login's service; a file, a heredoc that names it, a
+// variable or a command's output is input the gate cannot read.
+function keychainStdinSafe(text) {
+  if (/claude\s*code-credentials/i.test(text.replace(/["'\\]/g, ''))) return false
+  const m = /(?:^|[;&(]|\|\|)\s*(?:printf|echo)\s+([^|;&]*)\|\s*(?:\/usr\/bin\/)?security\s+-[a-z]*[ip]/.exec(text)
+  return !!m && !/[$`]/.test(m[1]) && !/(?<!<)<(?!<)/.test(text)
+}
+export function keychainLoginWrite(command) {
+  const text = String(command ?? '')
+  if (!/s['"\\]*e['"\\]*c['"\\]*u['"\\]*r['"\\]*i['"\\]*t['"\\]*y/.test(text)) return false
+  // A heredoc body is data here (a shell that reads one is judged as shell code by decide()); unsplittable: every line
+  const segs = shellSegments(text)?.map((s) => s.own) ?? splitSegments(text)
+  for (const seg of segs) {
+    let words = shellWords(seg) ?? roughWords(seg)
+    while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
+    let rest = unwrapRun(words).rest
+    if (rest.length && commandName(rest) === 'xcrun') {
+      // xcrun [--sdk X | --toolchain X | -flags] security ...
+      rest = rest.slice(1)
+      while (rest.length && rest[0].value.startsWith('-')) rest = rest.slice(/^--?(?:sdk|toolchain)$/.test(rest[0].value) ? 2 : 1)
+    }
+    if (!rest.length || commandName(rest) !== 'security') continue
+    let i = 1
+    let verb = ''
+    for (; i < rest.length; i++) {
+      const v = rest[i].value
+      if (v === '-i' || v === '-p' || /^-[hlqv]*[ip]/.test(v)) { if (keychainStdinSafe(text)) break; return true } // commands from stdin
+      if (v.startsWith('-')) continue
+      verb = v
+      break
+    }
+    if (!KEYCHAIN_WRITE_VERBS.has(verb)) continue
+    // every service the call names: none, an opaque one, or the login's is a deny
+    const services = []
+    const args = rest.slice(i + 1)
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k]
+      let val = null
+      if (w.value === '-s' || w.value === '--service') { val = args[k + 1] ?? { value: '', dollar: false }; k++ }
+      else if (w.value.startsWith('-s') && w.value.length > 2 && !w.value.startsWith('--')) val = { value: w.value.slice(2), dollar: w.dollar }
+      else if (w.value.startsWith('--service=')) val = { value: w.value.slice(10), dollar: w.dollar }
+      if (val !== null) services.push(val)
+    }
+    if (!services.length) return true
+    // \u0000: the marker the segmenter leaves for a plain $(cmd)
+    if (services.some((s) => s.dollar || /[$`\u0000]/.test(s.value) || CLAUDE_LOGIN_SERVICE_RX.test(s.value.trim()))) return true
+  }
+  return false
+}
+
 // --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
 // An MCP tool reaches local paths through its own arguments (mcp-file-targets.mjs names them). Each one is judged on
 // this gate's own engine:
@@ -3230,6 +3300,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     const command = String(toolInput?.command ?? '')
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
+    if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
@@ -3304,6 +3375,14 @@ export const SUBAGENT_FILE_GATE_MSG =
   'Helyes ut: kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert), o a gazda jovahagyasaval irja. ' +
   'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
   'elobb lepj ki onnan. Teljes lista es amit a kapu nem lat: docs/db-write-gate.md ("ENVRELAXGATE1104").' + LIMIT_SHORT
+
+// KEYCHAINCREDWRITE1201: the Claude login's Keychain item, for a sub-agent and a worker.
+export const SUBAGENT_KEYCHAIN_GATE_MSG =
+  'A Claude-login Keychain-elemenek irasa TILTOTT (KEYCHAINCREDWRITE1201, sub-agensre es workerre): a security ' +
+  'add-generic-password, delete-generic-password es set-generic-password-partition-list nem mehet a "Claude Code-credentials" ' +
+  'szolgaltatasnevre (es annak -<hash> valtozataira), szolgaltatasnev nelkul, valtozobol adott nevvel, es a security -i / -p ' +
+  '(parancsok stdin-rol) sem. Ez a fo agens bejelentkezese macOS-en. Olvasni szabad (find-generic-password), mas ' +
+  'szolgaltatasnev szabad. Ha a loginnal gond van, kerd a fo agenst (inter-agent uzenet).' + LIMIT_SHORT
 
 // MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
 export const MCP_PREFIX_MSG =
@@ -3460,6 +3539,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
       deny(verdict.reason === 'git' ? withCaught(GIT_GATE_MSG, caught)
         : verdict.reason === 'install-file' ? withCaught(INSTALL_FILE_GATE_MSG, caught) + trigger
         : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
+        : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
         : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)
