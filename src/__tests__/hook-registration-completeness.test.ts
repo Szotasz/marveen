@@ -92,8 +92,6 @@ const EXEMPT: Record<string, string> = {
     'scheduled/CLI gate (--only / --notify / --json), not a settings hook: it compares the channels a session DECLARES against the plugin processes actually alive under it, which is a periodic check rather than a per-tool-call one',
   'mio-orszem-precheck.sh':
     'scheduler preCheck for the HOST-LOCAL marveen-io-kozosseg-orszem task (ORSICTX912): the mio community sentinel is this install\'s own and deliberately NOT seeded (a repo seed would ship it to every customer install), so its registration lives in the host ~/.claude/scheduled-tasks task-config -- outside this corpus by design. Wiring is gated on the ORSICTX912 activation order (host restart -> verify -> merge -> build+restart); the hermetic fail-direction tests are scripts/__tests__/mio-orszem-precheck.test.py.',
-  'calendar-invite-gate.py':
-    'PreToolUse gate for Calendar invites and Drive sharing, shipped NOT YET WIRED: its settings registration is a separate change after review, so until then it does not run; the hermetic tests are scripts/__tests__/calendar-invite-gate.test.py. Drop this entry when the wiring lands.',
 }
 
 function readSurfaces(rels: readonly string[]): string {
@@ -152,6 +150,8 @@ const CHECKOUT_ONLY: Record<string, string> = {
     'fleet-wide BY CONSTRUCTION, so one wiring already covers every agent: it resolves the repo root from its own file location, and watched() enumerates agents/*/CLAUDE.md and SOUL.md alongside the main pair. Seeding it per-agent would point every seeded session at the SAME store/.persona-hashes.json, and because the hook stamps the new digest BEFORE it sends, whichever session reaches it first silences the others -- the race can only LOSE an alert, so seeding would weaken the guard rather than extend it',
   'telegram-reply-guard.py':
     'the Stop-hook half of the Telegram reply enforcement (#856) decides from ledger_lib.open_question_with_age, i.e. the conversation_log the main-only ledger trio writes; seeded alone it would read an empty ledger and allow every stop, a silent no-op -- seeding it means seeding the ledger trio with it, a separate design decision',
+  'calendar-invite-gate.py':
+    'PreToolUse gate for Calendar invites and Drive sharing: by owner decision (card e810b0da, wiring plan 78) it sits in the project settings next to email-approval-gate.py and nowhere else; whether a sub-agent session also runs it is measured per agent after the merge, and a seeding entry follows only if that measurement says it does not. Hermetic tests: scripts/__tests__/calendar-invite-gate.test.py',
 }
 
 // The direction that was blind: a hook the checkout's own settings wire, which
