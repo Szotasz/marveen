@@ -2488,7 +2488,7 @@ const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 export function subshellParts(own) {
   let body = own
   let opens = 0
-  for (let m; (m = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+|\(\s*)/.exec(body));) {
+  for (let m; (m = /^(?:(?:do|then|else|elif|if|while|until|!)(?:\s+|(?=\())|\{\s+|\(\s*)/.exec(body));) {
     if (m[0].startsWith('(')) opens++
     body = body.slice(m[0].length)
   }
@@ -2520,6 +2520,7 @@ function restOfPipeOnlyReads(segs, idx) {
   let depth = 0
   for (let j = idx + 1; j < segs.length; j++) {
     const gm = groupMarks(segs[j].own)
+    if (gm.compound) return false // an if / while / until body reads the pipe as its stdin: the condition word says nothing about it
     depth += gm.opens
     const w0 = shellWords(gm.body)
     if (w0 && w0.length) {
@@ -2567,8 +2568,12 @@ function groupMarks(own) {
   const subst = stripSubst(own)
   let body = subst.text
   let opens = subst.unmatched
-  for (let m; (m = /^(?:(?:do|then|else|elif|if|while|until|!)\s+|\{(?:\s+|$)|\(\s*)/.exec(body));) {
-    if (m[0][0] === '(' || m[0][0] === '{') opens++
+  let compounds = 0 // the if / while / until openers in front of the command: `while if x; then y; fi; do ...` has two
+  // the openers in front of the command, IN ORDER: 'group' for a `(` or `{`, 'compound' for if / while / until (`while(false)` is both)
+  const marks = Array(subst.unmatched).fill('group')
+  for (let m; (m = /^(?:(?:do|then|else|elif|!)(?:\s+|(?=\())|(?:if|while|until)(?:\s+|(?=\()|$)|time\s+(?:-p\s+)?|\{(?:\s+|$)|\(\s*)/.exec(body));) {
+    if (m[0][0] === '(' || m[0][0] === '{') { opens++; marks.push('group') }
+    else if (/^(?:if|while|until)(?:\s|$)/.test(m[0])) { compounds++; marks.push('compound') }
     body = body.slice(m[0].length)
   }
   let tail = body
@@ -2578,7 +2583,58 @@ function groupMarks(own) {
     closes++
     tail = tail.slice(0, m.index)
   }
-  return { opens, closes, body: tail.trim() }
+  return { opens, closes, body: tail.trim(), compound: compounds > 0, compounds, marks }
+}
+
+// The `)` that ends a case pattern at the start of the text (after an optional `(`), or -1. The pattern is ONE shell word: quoted
+// parts may follow each other (`x""`, `"a"b`), a backslash escapes outside single quotes, and only spaces stand before the `)`.
+function caseArmHeadEnd(text) {
+  let j = 0
+  while (j < text.length && /\s/.test(text[j])) j++
+  if (text[j] === '(') j++
+  while (j < text.length && /\s/.test(text[j])) j++
+  const start = j
+  let q = null
+  for (; j < text.length; j++) {
+    const c = text[j]
+    if (c === '\\' && q !== "'") { j++; continue }
+    if (q) { if (c === q) q = null; continue }
+    if (c === "'" || c === '"') { q = c; continue }
+    if (c === ')') return j > start ? j : -1
+    if (/\s/.test(c)) {
+      let k = j
+      while (k < text.length && /\s/.test(text[k])) k++
+      return text[k] === ')' && j > start ? k : -1
+    }
+    if (/[();|&<>`]/.test(c)) return -1
+  }
+  return -1
+}
+// A case arm's command: the text after `case WORD in` (opener) and after the arm's pattern.
+function caseArmCommand(text, opener) {
+  let i = 0
+  const skipWord = () => {
+    while (i < text.length && /\s/.test(text[i])) i++
+    let q = null
+    while (i < text.length) {
+      const c = text[i]
+      if (c === '\\' && q !== "'") { i += 2; continue }
+      if (q) { if (c === q) q = null; i++; continue }
+      if (c === "'" || c === '"') { q = c; i++; continue }
+      if (/\s/.test(c)) break
+      i++
+    }
+  }
+  if (opener) { skipWord(); skipWord(); skipWord() } // case, the word, in
+  const end = caseArmHeadEnd(text.slice(i))
+  return end < 0 ? text.slice(i).trim() : text.slice(i + end + 1).trim()
+}
+// The command of an arm with the cases opened right there taken off (`y) case a in b) cmd`): { cmd, nested }
+function caseArmInner(text, opener) {
+  let cmd = caseArmCommand(text, opener)
+  let nested = 0
+  while (/^case\s/.test(cmd)) { nested++; cmd = caseArmCommand(cmd, true) }
+  return { cmd, nested }
 }
 
 // The programs that stay readers under xargs: the names xargs hands them can be options too (`xargs find` with `. -delete`,
@@ -2630,13 +2686,24 @@ function xargsParse(w) {
   const run = unwrapRun(cmd)
   const c = run.rest
   const cn = c.length ? commandName(c) : ''
-  const readerCommand = !cmd.length || (!!c.length && (XARGS_SAFE_READERS.has(cn) || (cn === 'git' && GIT_SAFE_SUBCOMMANDS.has(gitSubcommand(c)))))
+  const readerCommand = !cmd.length || (!!c.length && (XARGS_SAFE_READERS.has(cn) || (cn === 'git' && c.length > 1 && !c[1].value.startsWith('-') && GIT_SAFE_SUBCOMMANDS.has(gitSubcommand(c)))))
   return { cmd, fileArg, readerCommand, template, chdirs: run.chdirs }
 }
 
 // Pipe consumer that acts on names it reads: a stage that acts on the names it reads from its stdin or from a file: an `xargs` that runs a command which
 // is no reader, or a shell that reads its code from stdin (no -c, no script operand). Its names land in the cwd.
 const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish', 'csh', 'tcsh'])
+// FAILCLOSED: a command line with a pipe whose part after the first pipe opens a compound command, a subshell or a group
+// (case, if, while, until, for, select, `(`, `{ `) AND names a pipe consumer anywhere (xargs, gxargs, parallel, a shell) is denied in a
+// cwd that reaches a protected place. Reading such a line stage by stage kept leaving gaps (compounds, case arms, subshells), so the
+// rule does not read it: when the three marks are there, it denies. `{}` (an xargs template) and `${x}` are no group.
+const FC_OPENER_RX = /(?:^|[\s;&|(){}`])(?:case|if|while|until|for|select)(?=[\s(;&|]|$)|\(|\{(?=\s|$)/
+const FC_CONSUMER_RX = new RegExp('(?:^|[\\s;&|(){}`\'"=])(?:\\S*/)?(?:xargs|gxargs|parallel|' + [...STDIN_SHELLS].join('|') + ')(?=[\\s;&|(){}`\'"]|$)')
+function pipeCompoundConsumer(cmd) {
+  const m = /(?<!\|)\|(?!\|)/.exec(cmd) // a pipe (`|`, `|&`), not `||`
+  if (!m) return false
+  return FC_OPENER_RX.test(cmd.slice(m.index + 1)) && FC_CONSUMER_RX.test(cmd)
+}
 const baseName = (w) => (w?.value ?? '').slice((w?.value ?? '').lastIndexOf('/') + 1)
 const PARALLEL_VALUE_SHORT = 'jSNnLlEdIJPCsUW' // short options that take a value (the rest of the word, or the next word)
 const PARALLEL_OPTIONAL_SHORT = 'l' // ... and the one whose value is optional: it never swallows a word that starts with `-`
@@ -3094,6 +3161,10 @@ export function installFileDeny(command, opts = {}) {
     const hits = hitsIn(text, ctx)
     return hits.some((h) => h.kind !== 'ancestor') || (hits.length > 0 && (!ancestorOnlyHolds(text) || dirChangeInScript(text)))
   }
+  // FAILCLOSED (pipe, compound or group, consumer): denied where the cwd reaches a protected place, or a directory change in the line
+  // leaves it unknown (this runs before the segments are walked, so no cd has moved the cwd yet); the finer readings below can
+  // only let a line through that is already past this rule
+  if (pipeCompoundConsumer(cmd) && (DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true
   if (!segs) {
     // The quoting does not resolve: a command substitution with quotes or an expansion inside, most often a plain reader
     // (`echo "$(git log -1 --format='%ad' $c)"`, Dani 56794). A protected path anywhere in it: fail closed. Otherwise
@@ -3142,16 +3213,44 @@ export function installFileDeny(command, opts = {}) {
   // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
+  const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
   const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group that holds it (for the READERS branch)
   {
     const open = []
     segs.forEach((sg, i) => {
-      const gm = groupMarks(sg.own)
+      const top = open.length > 0 ? open[open.length - 1] : null
+      // a later case arm `[(]PATTERN) cmd`: its `(` is the pattern's, not a group's. Read from the text, not the separator:
+      // the segmenter reads `;&` as `;`
+      const armNext = !!top && top.kind === 'compound' && !!top.isCase && caseArmHeadEnd(stripSubst(sg.own).text) >= 0
+      const gm = groupMarks(armNext ? sg.own.replace(/^\s*\(\s*/, '') : sg.own)
+      const isCaseOpener = /^case\s/.test(gm.body)
+      caseArmStart[i] = isCaseOpener || armNext
       pipeIn[i] = (i > 0 && (segs[i - 1].sep === '|' || segs[i - 1].sep === '|&')) || (open.length > 0 && !!open[open.length - 1].piped)
-      for (let k = 0; k < gm.opens; k++) open.push({ at: i, piped: pipeIn[i] })
-      for (let k = 0; k < gm.closes; k++) {
+      // the openers of this segment, in order: groups, subshells and the if / while / until / for / select / case compounds
+      // (a compound hands its body the stdin that feeds it, until its fi / done / esac; only a compound entry is closed by
+      // those, a group's or subshell's entry by its own `}` / `)`)
+      const marks = [...gm.marks]
+      let closes = gm.closes
+      if (caseArmStart[i]) {
+        // `case W in PATTERN) cmd` and `PATTERN) cmd`: the arm's command may open a compound, a subshell or another case
+        const inner = caseArmInner(gm.body, isCaseOpener)
+        const gi = groupMarks(inner.cmd)
+        if (isCaseOpener) marks.push('case')
+        for (let k = 0; k < inner.nested; k++) marks.push('case')
+        marks.push(...gi.marks)
+        if (/^(?:for|select)(?=[\s(])/.test(gi.body)) marks.push('compound')
+        closes = gi.closes
+      } else if (/^(?:for|select)(?=[\s(])/.test(gm.body)) marks.push('compound')
+      for (const mk of marks) open.push(mk === 'group' ? { kind: 'group', at: i, piped: pipeIn[i] } : { kind: 'compound', at: i, piped: pipeIn[i], isCase: mk === 'case' })
+      if (/^(?:fi|done|esac)(?=[\s<>]|$)/.test(gm.body) && open.length > 0 && open[open.length - 1].kind === 'compound') { // `done < <(cmd)`: the closing paren of the substitution is cut off, its text stays
         const g = open.pop()
-        if (!g) continue // the end of a `$( ... )`, or a stray `)`: no group closes here
+        // a closing segment that redirects a file into the compound (`done < list`) feeds every command in it
+        if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
+      }
+      for (let k = 0; k < closes; k++) {
+        // a `)` closes a group or subshell only: the `))` of `for ((i=0; i<3; i++))` or a case arm's `)` closes no compound
+        if (open.length === 0 || open[open.length - 1].kind !== 'group') continue // the end of a `$( ... )`, or a stray `)`: no group closes here
+        const g = open.pop()
         // a closing segment that redirects a file into the group (`{ …; } < list`) feeds every command in it
         if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
         if (sg.sep === '|' || sg.sep === '|&') for (let j = g.at; j <= i; j++) pipedGroupEnd.set(j, Math.max(pipedGroupEnd.get(j) ?? -1, i))
@@ -3293,8 +3392,10 @@ export function installFileDeny(command, opts = {}) {
     // stdin) in a cwd that reaches a protected place, or is lost: the names land there, and the gate cannot see them. It passes
     // only when its input provably names nothing: no pipe and no file input, or a literal printf / echo right before it.
     {
-      const bBody = groupMarks(seg.own).body
-      const bWords = words ?? shellWords(bBody) ?? shellWords(bBody.replace(/\{\}/g, 'XARGSREPL'))
+      const bBody0 = groupMarks(seg.own).body
+      const armStart = caseArmStart[segs.indexOf(seg)]
+      const bBody = armStart ? groupMarks(caseArmInner(bBody0, /^case\s/.test(bBody0)).cmd).body : bBody0 // `case x in a) (xargs rm)`: the arm's command, its subshell or brace taken off
+      const bWords = (armStart ? null : words) ?? shellWords(bBody) ?? shellWords(bBody.replace(/\{\}/g, 'XARGSREPL'))
       let consumer = null
       let chdirReached = false
       if (bWords && bWords.length) {
