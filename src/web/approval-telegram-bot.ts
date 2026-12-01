@@ -13,8 +13,8 @@
 // A click decides only when ALL hold: the update is a callback_query from the owner (not a bot); its message is in the
 // owner's private chat, is the posted message of a row this bot recorded, was sent by this bot, was never edited, still
 // has the text AND the inline keyboard Telegram returned at posting (a swapped button is refused, edit_date or not);
-// the callback data is "a:" with the approve nonce or "r:" with the reject nonce (separate values, so a reject click
-// never carries what approves). The decision
+// the callback data is "a:" with the approve nonce or "r:" with the reject nonce (separate values; the callback message
+// still carries the whole keyboard, so what binds the click to its button is the keyboard hash above). The decision
 // then goes through the core against the content hash the post showed (decideApprovalFromTelegram): one click, one
 // decision, and the category's consumer runs after the commit. Anything else decides nothing.
 //
@@ -103,16 +103,20 @@ export function telegramApprovalRoute(deps: Pick<TelegramApprovalDeps, 'setting'
 export function telegramApprovalSetupError(route: TelegramRoute): string | null {
   if (route.ok) return null
   const fix = 'Hozz létre egy KÜLÖN botot a BotFathernél, és annak a tokenjét tedd a vaultba "approval-telegram-bot-token" néven. Addig a telegramos jóváhagyás nem működik, a kérések a dashboardon dönthetők el.'
-  if (route.reason === 'main_bot_token') return `[agent_create] A jóváhagyó bot tokenje (vault: approval-telegram-bot-token) a FŐ bot tokenje. Ezt nem lehet használni, mert a fő bot üzeneteit a csatorna-plugin olvassa, és elnyelné Tom kattintását. ${fix}`
-  if (route.reason === 'agent_bot_token') return `[agent_create] A jóváhagyó bot tokenje (vault: approval-telegram-bot-token) a(z) ${route.agent} ügynök saját Telegram-botjáé. Ezt nem lehet használni, mert annak az ügynöknek a pluginja olvassa a bot üzeneteit, és elnyelné Tom kattintását. ${fix}`
+  if (route.reason === 'main_bot_token') return `[agent_create] A jóváhagyó bot tokenje (vault: approval-telegram-bot-token) a FŐ bot tokenje. Ezt nem lehet használni, mert a fő bot üzeneteit a csatorna-plugin olvassa, és elnyelné a gazda kattintását. ${fix}`
+  if (route.reason === 'agent_bot_token') return `[agent_create] A jóváhagyó bot tokenje (vault: approval-telegram-bot-token) a(z) ${route.agent} ügynök saját Telegram-botjáé. Ezt nem lehet használni, mert annak az ügynöknek a pluginja olvassa a bot üzeneteit, és elnyelné a gazda kattintását. ${fix}`
   return null
 }
 
 // One alert per (problem, token): the poll repeats every 10 s, the main agent hears it once.
 const alerted = new Set<string>()
-function reportSetupError(route: TelegramRoute, token: string | null, deps: Pick<TelegramApprovalDeps, 'alert'>): void {
+// The token is read ONLY on the two setup-error branches (review on 98d8c4d4, 1): with the switch off, no owner or no
+// token, the poll, the start and every post leave the vault alone (a stored entry is a Keychain read and an scrypt).
+function reportSetupError(route: TelegramRoute, deps: Pick<TelegramApprovalDeps, 'alert' | 'token'>): void {
+  if (route.ok || (route.reason !== 'main_bot_token' && route.reason !== 'agent_bot_token')) return
   const text = telegramApprovalSetupError(route)
-  if (!text || route.ok) return
+  if (!text) return
+  const token = currentToken(deps)
   const key = `${route.reason}:${'agent' in route ? route.agent : ''}:${token ? sha256(token) : ''}`
   logger.error({ reason: route.reason, ...('agent' in route ? { agent: route.agent } : {}) }, 'agent_create: the approval bot token is another bot\'s token of this install; the Telegram approval is OFF (use a separate bot)')
   if (alerted.has(key)) return
@@ -166,7 +170,7 @@ export async function postAgentCreateToTelegramBot(approval: Approval, lang: App
     if (approval.category !== 'agent_create') return 'not_agent_create'
     const route = telegramApprovalRoute(deps)
     if (!route.ok) {
-      reportSetupError(route, currentToken(deps), deps)
+      reportSetupError(route, deps)
       return route.reason
     }
     const spec = verifiedAgentSpec(approval)
@@ -289,7 +293,7 @@ export type TelegramTickResult = { updateId: number; outcome: TelegramUpdateOutc
 export async function telegramApprovalTick(deps: TelegramApprovalDeps): Promise<TelegramTickResult[]> {
   const route = telegramApprovalRoute(deps)
   // a setup error is reported within one poll of the change (before the pending check), once per token
-  if (!route.ok) { reportSetupError(route, currentToken(deps), deps); return [] }
+  if (!route.ok) { reportSetupError(route, deps); return [] }
   if (countPendingApprovalTelegramPosts() === 0) return []
   const me = await botId(route.token, deps)
   const offset = getApprovalTelegramOffset(me)
@@ -335,7 +339,7 @@ let timer: ReturnType<typeof setTimeout> | null = null
 export function startTelegramApprovalPoller(deps: TelegramApprovalDeps): void {
   if (timer) return
   // at start: another bot's token is said right away, not at the first request
-  try { const r = telegramApprovalRoute(deps); if (!r.ok) reportSetupError(r, currentToken(deps), deps) } catch { /* the poll reports it */ }
+  try { const r = telegramApprovalRoute(deps); if (!r.ok) reportSetupError(r, deps) } catch { /* the poll reports it */ }
   const loop = () => {
     timer = setTimeout(async () => {
       try { await telegramApprovalTick(deps) } catch (err) { logger.warn({ err: errText(err) }, 'agent_create Telegram approval poll failed') }

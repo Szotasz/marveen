@@ -132,7 +132,7 @@ hash, and whoever decides must pass back exactly the hash the owner was shown. A
     main bot's updates belong to the channel plugin, and a decision relayed by the main agent would rest on the shared
     token). The server posts the stored spec's text with the approval bot into the private chat of the explicit owner
     (`APPROVAL_TELEGRAM_OWNER_ID`), with two buttons, each carrying its own one-time nonce in its callback data (only
-    their hashes are stored, so a reject click never carries what approves). The server reads the clicks itself (`getUpdates` with the approval bot's token, every 10 s while a post
+    their hashes are stored; the callback message still carries the whole keyboard, so the keyboard hash below is what binds a click to its button). The server reads the clicks itself (`getUpdates` with the approval bot's token, every 10 s while a post
     waits, the offset stored per bot). A click decides only when it comes from the owner (not a bot), in the owner's
     private chat, on the posted message of a recorded row, sent by this bot, never edited and still carrying the text
     AND the inline keyboard Telegram returned at posting (a swapped button is refused whether or not Telegram marks a

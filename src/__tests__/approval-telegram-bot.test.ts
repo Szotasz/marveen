@@ -108,6 +108,38 @@ describe('the route: switch, explicit owner, vault token, never the main bot', (
     expect(f.calls).toEqual([])
     expect(getApprovalTelegramPost(a.id)).toBeUndefined()
   })
+  it('review on 98d8c4d4 (1): switched off, no owner or no token, the vault token is never read (start, poll, post)', async () => {
+    const states: Record<string, string>[] = [{ APPROVAL_TELEGRAM_BOT: 'off' }, { APPROVAL_TELEGRAM_BOT: '' }, { APPROVAL_TELEGRAM_OWNER_ID: '' }]
+    for (const settings of states) {
+      const f = fake({ settings })
+      let reads = 0
+      const inner = f.deps.token
+      f.deps.token = () => { reads++; return inner() }
+      startTelegramApprovalPoller(f.deps)
+      stopTelegramApprovalPollerForTest()
+      expect(await telegramApprovalTick(f.deps)).toEqual([])
+      expect(await postAgentCreateToTelegramBot(request(), 'hu', f.deps)).not.toBe('posted')
+      expect(reads).toBe(0)
+      expect(f.alerts).toEqual([])
+    }
+    // no token: the route reads it once per call (to find there is none), the setup-error path never again
+    const f = fake({ token: null })
+    let reads = 0
+    f.deps.token = () => { reads++; return null }
+    expect(await telegramApprovalTick(f.deps)).toEqual([])
+    expect(await postAgentCreateToTelegramBot(request(), 'hu', f.deps)).toBe('no_token')
+    expect(reads).toBe(2)
+  })
+  it('review on 98d8c4d4 (2): the setup alert names no person (it goes into every install)', async () => {
+    for (const token of [MAIN, VIZIT]) {
+      _clearSetupAlertsForTest()
+      const f = fake({ token })
+      await telegramApprovalTick(f.deps)
+      expect(f.alerts).toHaveLength(1)
+      expect(f.alerts[0]).toContain('a gazda kattintását')
+      expect(f.alerts[0]).not.toMatch(/\bTom\b/)
+    }
+  })
   it('no explicit owner, a group id or junk as owner, no token: nothing is posted', async () => {
     for (const owner of ['', '-1001234', 'abc', '0']) {
       expect(telegramApprovalRoute(fake({ settings: { APPROVAL_TELEGRAM_OWNER_ID: owner } }).deps)).toEqual({ ok: false, reason: 'no_explicit_owner' })
