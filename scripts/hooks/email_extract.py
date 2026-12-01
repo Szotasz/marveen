@@ -260,31 +260,47 @@ def collect_bash_attachments(cmd: str):
     return (html, atts, None)
 
 
+_MCP_INLINE_KEYS = frozenset({"filename", "mimeType", "content"})
+_MCP_ATTACH_MAX = 50 * 1024 * 1024  # above any mail provider's limit; a bigger "file" is not a letter
+_MCP_ATTACH_HINT = ("-- adj meg abszolut, olvashato fajlutat, vagy filename/mimeType/content objektumot "
+                    "a csatolmany tartalmaval")
+
+
 def mcp_attachments(value):
     """(attachments, unreadable_reason) for an MCP tool's `attachments` field, in
-    the Bash path's {"name", "sha256", "size"} shape. A dict item (inline
-    filename/mimeType/content) is hashed as canonical JSON, so any field change
-    re-anchors; a string item is an absolute file path, hashed by content. Any
-    other shape is not approximated -- the caller denies."""
+    the Bash path's {"name", "sha256", "size"} shape. A dict item must be the
+    inline form (keys within filename/mimeType/content, a string content) and is
+    hashed as canonical JSON, so any field change re-anchors; a dict naming a
+    path, URL or Drive id would anchor the reference, not the bytes, and the file
+    could be swapped after the approval. A string item is an absolute path to a
+    regular file, hashed by content. Any other shape is not approximated -- the
+    caller denies."""
     if value in (None, [], ""):
         return [], None
     if not isinstance(value, list):
-        return [], f"az attachments nem lista ({type(value).__name__}) -- nem horgonyozhato"
+        return [], f"az attachments nem lista ({type(value).__name__}) {_MCP_ATTACH_HINT}"
     atts = []
     for item in value:
         if isinstance(item, dict):
+            if set(item) - _MCP_INLINE_KEYS or not isinstance(item.get("content"), str):
+                return [], f"a csatolmany-objektum nem inline alak (kulcsok: {sorted(item)[:6]}) {_MCP_ATTACH_HINT}"
             data = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            name = str(item.get("filename") or item.get("name") or "")
+            name = str(item.get("filename") or "")
         elif isinstance(item, str) and os.path.isabs(os.path.expanduser(item)):
             path = os.path.expanduser(item)
+            # isfile: a FIFO or /dev/zero would hang or exhaust the hook
+            if not os.path.isfile(path):
+                return [], f"a csatolmany nem letezo vagy nem kozonseges fajl ({path}) {_MCP_ATTACH_HINT}"
             try:
+                if os.path.getsize(path) > _MCP_ATTACH_MAX:
+                    return [], f"a csatolmany tul nagy ({path}, > {_MCP_ATTACH_MAX} bajt)"
                 with open(path, "rb") as fh:
                     data = fh.read()
             except OSError as exc:
-                return [], f"a csatolmany nem olvashato ({path}: {exc})"
+                return [], f"a csatolmany nem olvashato ({path}: {exc}) {_MCP_ATTACH_HINT}"
             name = os.path.basename(path)
         else:
-            return [], f"a csatolmany nem abszolut ut es nem objektum ({str(item)[:60]!r}) -- nem horgonyozhato"
+            return [], f"a csatolmany nem abszolut ut es nem objektum ({str(item)[:60]!r}) {_MCP_ATTACH_HINT}"
         atts.append({"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
     atts.sort(key=lambda a: (a["name"], a["sha256"]))
     return atts, None
@@ -960,8 +976,13 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         # attachment went out unhashed. Each joins the canon only when present.
         elif ti.get("messageId"):
             harder["message_id"] = str(ti["messageId"])
-        if ti.get("replyAll") not in (None, False):
+        if ti.get("replyAll") is not None and ti.get("replyAll") is not False:
             harder["reply_all"] = str(ti["replyAll"])  # a string, like every other optional anchor field
+        # The reply_all / forward TOOL is another letter than a reply with the same
+        # messageId and body; reply and send_message keep their anchors.
+        op = re.search(r"(reply_all|forward)$", str(tool_name).lower().replace("-", "_"))
+        if op:
+            harder["mcp_op"] = op.group(1)
         if not reason:
             attachments, reason = mcp_attachments(ti.get("attachments"))
         if is_harder_mail_tool(tool_name):

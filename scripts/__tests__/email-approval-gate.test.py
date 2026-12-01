@@ -658,11 +658,41 @@ with tempfile.TemporaryDirectory() as td:
         fh.write("v2")
     check("LEVELKAPUGOOGLE1201: a path attachment is hashed by content",
           a1 != plain and a1 != anc("send_message", to=["a@b.hu"], body=body, attachments=[att_path]))
-    for bad in (["rel/x.pdf"], [os.path.join(td, "nincs-ilyen.pdf")], "x.pdf", [7]):
+    # k2: a dict that REFERENCES the bytes (path, url, Drive id) anchors the
+    # reference, so the file could be swapped after the approval -> unreadable.
+    fifo = os.path.join(td, "att-1201.fifo")
+    os.mkfifo(fifo)
+    for bad in (["rel/x.pdf"], [os.path.join(td, "nincs-ilyen.pdf")], "x.pdf", [7],
+                [{"path": att_path}], [{"filename": "a.pdf", "url": "https://x/a.pdf"}],
+                [{"filename": "a.pdf", "driveId": "1AbC"}], [{"filename": "a.pdf"}],
+                [{"filename": "a.pdf", "content": {"path": att_path}}], [fifo], ["/dev/zero"], [td]):
         env = _ex.collect_email_envelope("mcp__claude_ai_Gmail__send_message",
                                          {"to": ["a@b.hu"], "body": body, "attachments": bad})
         check(f"LEVELKAPUGOOGLE1201: attachments={bad!r} is unreadable (fail-closed)",
               bool(env["unreadable_reason"]), f"env={env!r}")
+    check("LEVELKAPUGOOGLE1201: an inline dict without a filename is still the inline form (control)",
+          not _ex.collect_email_envelope("mcp__claude_ai_Gmail__send_message",
+                                         {"to": ["a@b.hu"], "body": body,
+                                          "attachments": [{"content": "QUJD"}]})["unreadable_reason"])
+    # k2: the reply_all / forward TOOL is its own letter, and replyAll=0 is not "no flag".
+    check("LEVELKAPUGOOGLE1201: the reply_all tool is another anchor than reply",
+          anc("reply_all", messageId="m1", body=body) != anc("reply", messageId="m1", body=body))
+    check("LEVELKAPUGOOGLE1201: a forward without `to` is another anchor than a reply",
+          anc("forward", messageId="m1", body=body) != anc("reply", messageId="m1", body=body))
+    check("LEVELKAPUGOOGLE1201: replyAll=0 is another anchor than the plain reply",
+          anc("reply", messageId="m1", body=body, replyAll=0) != anc("reply", messageId="m1", body=body))
+    # k2: the owner's summary shows what the anchor now separates.
+    s_all = _g.summarize(_ex.collect_email_envelope("mcp__claude_ai_Gmail__reply",
+                                                    {"messageId": "m1", "body": body, "replyAll": True}))
+    s_fwd = _g.summarize(_ex.collect_email_envelope("mcp__claude_ai_Gmail__forward",
+                                                    {"messageId": "m7", "to": ["a@b.hu"], "body": body}))
+    s_plain = _g.summarize(_ex.collect_email_envelope("mcp__claude_ai_Gmail__reply",
+                                                      {"messageId": "m1", "body": body}))
+    check("LEVELKAPUGOOGLE1201: the summary shows reply-all", "MINDENKINEK" in s_all, s_all)
+    check("LEVELKAPUGOOGLE1201: the summary shows the forwarded original and the operation",
+          "m7" in s_fwd and "Muvelet: forward" in s_fwd, s_fwd)
+    check("LEVELKAPUGOOGLE1201: a plain reply's summary has none of them (control)",
+          "MINDENKINEK" not in s_plain and "Muvelet" not in s_plain and "Eredeti level" not in s_plain, s_plain)
 
     # --- EMAILALLANDOCIMZETT926: allando cimzett-lista, CSAK level 2-n --------
     # A funkcio egyetlen dolga, hogy EGY cimre jovahagyas nelkul lehessen kuldeni,

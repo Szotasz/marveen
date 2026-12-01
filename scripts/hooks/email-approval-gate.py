@@ -1181,8 +1181,9 @@ def content_anchor(env: dict) -> str:
     # PR #2983 (Dani B2): graph-mail.ts --signature reads the signature files
     # at send time; their sha256 (and the address swap) joins the canon the
     # same way, only when present. LEVELKAPUGOOGLE1201: a connector forward's
-    # original (message_id) and a reply_all flag join the same way.
-    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all"):
+    # original (message_id), a reply_all flag and the reply_all/forward tool
+    # (mcp_op) join the same way.
+    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all", "mcp_op"):
         if env.get(key):
             fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1739,6 +1740,12 @@ def summarize(env: dict) -> str:
         extra += f" | Formatum: {env['body_format']}"
     if env.get("reply_to"):
         extra += f" | Valasz erre: {env['reply_to'][0]} / uid {env['reply_to'][1]}"
+    if env.get("mcp_op"):
+        extra += f" | Muvelet: {env['mcp_op']}"
+    if env.get("message_id"):
+        extra += f" | Eredeti level (messageId): {env['message_id']}"
+    if env.get("reply_all"):
+        extra += f" | Valasz MINDENKINEK (replyAll={env['reply_all']})"
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
