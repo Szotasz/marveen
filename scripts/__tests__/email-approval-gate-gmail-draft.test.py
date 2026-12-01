@@ -41,7 +41,8 @@ def check(name, ok, detail=""):
 def make_project(td, level=2, env_lines=None):
     root = os.path.realpath(os.path.join(td, "proj"))
     skip = shutil.ignore_patterns("__pycache__")
-    shutil.copytree(os.path.join(SCRIPTS, "hooks"), os.path.join(root, "scripts", "hooks"), ignore=skip)
+    for d in ("hooks", "lib"):
+        shutil.copytree(os.path.join(SCRIPTS, d), os.path.join(root, "scripts", d), ignore=skip)
     shutil.copy(os.path.join(SCRIPTS, "gmail-send-draft.py"), os.path.join(root, "scripts", "gmail-send-draft.py"))
     store = os.path.join(root, "store")
     os.makedirs(store)
@@ -175,7 +176,7 @@ with tempfile.TemporaryDirectory() as td:
     raw = draft(bcc="archiv@example.com", html="<p>Hello</p>", attach=("ajanlat.pdf", b"%PDF-1.4 x"), reply=True)
     fake = Fake(raw)
     code, out, err, mod = run(root, fake)
-    check("exit 3 with the refusal", code == 3 and "KULDES MEGTAGADVA" in err, err[-300:])
+    check("exit 3 with the refusal", code == 3 and "KULDES MEGTAGADVA" in err, err[:400])
     check("no messages.send and no draft delete", fake.sends() == [] and not any(m == "DELETE" for m, _, _ in fake.calls))
     p = payload_of(err)
     check("the envelope is printed as action_payload JSON", p is not None and isinstance(p.get("envelope"), dict), err[-400:])
@@ -194,7 +195,7 @@ with tempfile.TemporaryDirectory() as td:
     approve(root, anchor)
     fake2 = Fake(raw)
     code, out, err, _ = run(root, fake2)
-    check("exit 0, SENT", code == 0 and "SENT draft r-1" in out, err[-300:])
+    check("exit 0, SENT", code == 0 and "SENT draft r-1" in out, err[:400])
     sends = fake2.sends()
     check("messages.send got the draft's raw bytes exactly, with the thread",
           len(sends) == 1 and base64.urlsafe_b64decode(sends[0]["raw"]) == raw and sends[0].get("threadId") == "18c0ffee")
@@ -203,7 +204,7 @@ with tempfile.TemporaryDirectory() as td:
     check("the draft is deleted after the send", any(m == "DELETE" and u.endswith("/drafts/r-1") for m, u, _ in fake2.calls))
     fake3 = Fake(raw)
     code, out, err, _ = run(root, fake3)
-    check("the same draft again: refused (the approval is used up)", code == 3 and fake3.sends() == [] and "FEL LETT HASZNALVA" in err, err[-300:])
+    check("the same draft again: refused (the approval is used up)", code == 3 and fake3.sends() == [] and "FEL LETT HASZNALVA" in err, err[:400])
 
 print("the draft changed after the approval: refused, the approval stays unused")
 with tempfile.TemporaryDirectory() as td:
@@ -217,7 +218,7 @@ with tempfile.TemporaryDirectory() as td:
                            ("an added attachment", draft(attach=("x.pdf", b"%PDF y")))):
         f = Fake(changed)
         code, out, err, _ = run(root, f)
-        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[-200:])
+        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[:400])
     check("the approval is still unused", not consumed(root))
 
 print("level 1 refuses, level 3 sends without an approval")
@@ -225,12 +226,12 @@ with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=1)
     f = Fake(draft())
     code, out, err, _ = run(root, f)
-    check("level 1: refused, nothing sent", code == 3 and f.sends() == [] and "szint 1" in err, err[-200:])
+    check("level 1: refused, nothing sent", code == 3 and f.sends() == [] and "szint 1" in err, err[:400])
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     f = Fake(draft())
     code, out, err, _ = run(root, f)
-    check("level 3: sent", code == 0 and len(f.sends()) == 1, err[-200:])
+    check("level 3: sent", code == 0 and len(f.sends()) == 1, err[:400])
 
 print("drafts the sender will not read as one letter: refused before any check or send")
 with tempfile.TemporaryDirectory() as td:
@@ -248,10 +249,10 @@ with tempfile.TemporaryDirectory() as td:
     for label, raw in cases:
         f = Fake(raw)
         code, out, err, _ = run(root, f)
-        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[-200:])
+        check(f"{label}: refused, nothing sent", code == 3 and f.sends() == [], err[:400])
     f = Fake(draft(sender=None), profile="fiok@example.com")
     code, out, err, _ = run(root, f)
-    check("no From: the account is the Gmail profile address", code == 0 and "from fiok@example.com" in out, out + err[-200:])
+    check("no From: the account is the Gmail profile address", code == 0 and "from fiok@example.com" in out, out + err[:400])
 
 print("configuration and network: only the project .env, only the listed requests")
 with tempfile.TemporaryDirectory() as td:
@@ -263,7 +264,7 @@ with tempfile.TemporaryDirectory() as td:
         code, out, err, _ = run(root, f)
     finally:
         del os.environ["GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY"], os.environ["GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY"]
-    check("vault keys from the environment are not read: refused, no request at all", code == 3 and f.calls == [], err[-200:])
+    check("vault keys from the environment are not read: refused, no request at all", code == 3 and f.calls == [], err[:400])
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     mod = load_sender(root)
