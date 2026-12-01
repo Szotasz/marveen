@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory() as td:
     check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
           set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
     check("the text is subject + newline + the text/plain body, then what the HTML body shows",
-          env.get("text") == "Test\nHello,\nthis is a test.\n\n\n--- HTML: a cimzett ezt a szoveget latja ---\nHello", repr(env.get("text")))
+          env.get("text") == "Test\nHello,\nthis is a test.\n\n\n--- HTML: a címzett ezt a szöveget látja ---\nHello", repr(env.get("text")))
 
     print("level 2: approved -> sent once, the same bytes, the thread; the draft is deleted; a second run is refused")
     approve(root, anchor)
@@ -369,17 +369,28 @@ with tempfile.TemporaryDirectory() as td:
     code, out, err, _ = run(root, Fake(same))
     t = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("the same words: one line says so, and the link target is listed",
-          "a lathato szoveg megegyezik" in t and "https://example.com/a" in t and "a cimzett ezt a szoveget latja" not in t, t)
+          "a látható szöveg megegyezik" in t and "https://example.com/a" in t and "a címzett ezt a szöveget látja" not in t, t)
     other = draft(html="<p>Hello,</p><p>pay to <b>this</b> account</p><div style='display:none'>hidden words</div>")
     code, out, err, _ = run(root, Fake(other))
     t2 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("other words: the recipient's text is shown, hidden-by-CSS text included",
-          "a cimzett ezt a szoveget latja" in t2 and "pay to this account" in t2 and "hidden words" in t2, t2)
+          "a címzett ezt a szöveget látja" in t2 and "pay to this account" in t2 and "hidden words" in t2, t2)
     other2 = draft(html="<p>Hello,</p><p>another account</p>")
     code, out, err, _ = run(root, Fake(other2))
     t3 = (payload_of(err) or {}).get("envelope", {}).get("text", "")
     check("the same plain text under two different HTML bodies: two different approved texts", t2 != t3 and bool(t3))
     check("script and style are not shown", "x=1" not in html_text_of(root, "<style>p{x:1}</style><script>x=1</script><p>a</p>"))
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    # The lines the sender adds go through the copy check with the letter: they must be accented Hungarian
+    # (an unaccented line refused every HTML letter in an earlier head).
+    for label, raw in (("same words + a link", draft(subject="Teszt", body="Kedves Tom!\nEz egy próba levél.\n",
+                                                      html="<p>Kedves Tom!</p><p>Ez egy <a href='https://example.com/a'>próba</a> levél.</p>")),
+                       ("other words + an image", draft(subject="Teszt", body="Kedves Tom!\nEz egy próba levél.\n",
+                                                         html="<p>Kedves Tom!</p><img alt='logó' src='cid:x'>"))):
+        f = Fake(raw)
+        code, out, err, _ = run(root, f)
+        check(f"a Hungarian HTML letter passes the copy check with the added lines ({label})", code == 0 and len(f.sends()) == 1, err[:400])
 
 print("review 6311 M3: a reply binds its reply headers; a letter that is not a reply goes out without a thread")
 with tempfile.TemporaryDirectory() as td:

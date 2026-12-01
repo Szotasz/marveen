@@ -258,7 +258,7 @@ class _VisibleText(HTMLParser):
         if tag == "a" and a.get("href") and a["href"] not in self.links:
             self.links.append(a["href"])
         if tag == "img" and a.get("alt"):
-            self.parts.append(f"[kep: {a['alt']}]")
+            self.parts.append(f"[kép: {a['alt']}]")
 
     def handle_endtag(self, tag):
         if tag in self._SKIP and self.skip:
@@ -325,10 +325,10 @@ def letter_of(raw, thread_id, profile_address):
         # Review 6311, J2: the owner approves what the recipient's client shows, so the HTML body's visible text
         # and its link targets join the approved text. The same words as the plain body: one line says so.
         shown, links = html_shown(html[0])
-        text += "\n\n--- HTML: " + ("a lathato szoveg megegyezik a fenti szoveggel ---" if _same_words(shown, plain[0])
-                                    else "a cimzett ezt a szoveget latja ---\n" + shown)
+        text += "\n\n--- HTML: " + ("a látható szöveg megegyezik a fenti szöveggel ---" if _same_words(shown, plain[0])
+                                    else "a címzett ezt a szöveget látja ---\n" + shown)
         if links:
-            text += "\n--- HTML linkek ---\n" + "\n".join(links)
+            text += "\n--- HTML-linkek ---\n" + "\n".join(links)
     joined = lambda h: ", ".join(str(v) for v in msg.get_all(h) or []) or None  # noqa: E731
     letter = {"to": to, "cc": cc, "text": text, "account": account,
               "raw_to": joined("To"), "raw_cc": joined("Cc"), "raw_bcc": joined("Bcc"),
