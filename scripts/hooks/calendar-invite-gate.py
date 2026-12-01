@@ -6,8 +6,9 @@ permission change and a Drive access request all reach other people (an
 invitation, a notification email, a new reader). Owner decision (Marveen
 20966/20971): every such call needs a live, one-shot owner approval, whatever
 the autonomy level says. The one exemption: creating an event with NO
-attendees on the primary calendar (calendarId absent or "primary"), which only
-writes the owner's own calendar; a shared calendar's readers would see it.
+attendees on the primary calendar (calendarId absent or "primary"), with no
+`account` alias, not public and without anyoneCanAddSelf, which only writes the
+owner's own calendar; a shared calendar's readers would see it.
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
 scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
@@ -26,6 +27,7 @@ Any input or DB problem is a deny (exit 2), never a pass.
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 
@@ -57,8 +59,16 @@ WRITE_TOOLS = {
     "delete_event": ("calendar.delete_event", CAL),
     "respond_to_event": ("calendar.respond_to_event", CAL),
     "request_access": ("drive.request_access", PERM),
+    # kebab-case = the catalog's @cocal/google-calendar-mcp (2.8.1). create-events
+    # is a batch with per-event calendarId/account/attendees: never exempt.
+    "create-event": ("cocal.create-event", CAL),
+    "create-events": ("cocal.create-events", CAL),
+    "update-event": ("cocal.update-event", CAL),
+    "delete-event": ("cocal.delete-event", CAL),
+    "respond-to-event": ("cocal.respond-to-event", CAL),
+    "manage-accounts": ("cocal.manage-accounts", PERM),
 }
-CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event"})
+CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
 # readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
 READ_ONLY = frozenset({
     "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
@@ -66,7 +76,11 @@ READ_ONLY = frozenset({
     "get_shared_drive_metadata", "list_file_revisions", "list_recent_files",
     "list_shared_drives", "read_file_content", "search_files",
     "getCalendarEvent", "getCalendarEvents", "listCalendars", "listPermissions",
+    "list-events", "get-event", "search-events", "get-freebusy", "list-calendars", "list-colors",
+    "get-current-time",
 })
+# A top-level key is printed raw as a summary label: anything else could forge a line.
+KEY_RE = re.compile(r"^[A-Za-z0-9_]+$")
 ATTENDEE_KEYS = ("attendees", "attendeeEmails")
 # Notification defaults from the schemas, shown when the call omits the field.
 NOTIFY_DEFAULT = {
@@ -101,16 +115,14 @@ def canonical(op, tool_input):
 
 
 def _show(v):
-    # JSON-quoted, so a newline in a title cannot forge a summary line.
-    return json.dumps(v, ensure_ascii=False)
+    # JSON-quoted and ASCII-escaped, so no newline or U+2028/U+2029/U+0085 in a
+    # value can forge a summary line; the anchor (canonical) is not affected.
+    return json.dumps(v, ensure_ascii=True)
 
 
 def _addresses(v):
-    items = v if isinstance(v, list) else [v]
-    out = []
-    for a in items:
-        out.append(_show(a.get("email") if isinstance(a, dict) and "email" in a else a))
-    return ", ".join(out)
+    # The whole attendee object: displayName, comment, additionalGuests reach the invitee too.
+    return ", ".join(_show(a) for a in (v if isinstance(v, list) else [v]))
 
 
 def summary_block(op, ti, anchor):
@@ -216,9 +228,16 @@ def main():
     if suffix not in WRITE_TOOLS:
         deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
              "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
+    bad_keys = [k for k in tool_input if not KEY_RE.match(k)]
+    if bad_keys:
+        deny(f"{tool}: a tool_input kulcsa nem [A-Za-z0-9_] ({_show(bad_keys[:3])}) -- "
+             "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
     if (suffix in CREATE_TOOLS and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
-            and tool_input.get("calendarId", "primary") == "primary"):
-        sys.exit(0)  # no attendee, primary calendar: only the owner's own calendar is written
+            and tool_input.get("calendarId", "primary") == "primary"
+            and "account" not in tool_input  # the gate cannot see which account an alias names
+            and str(tool_input.get("visibility", "")).lower() != "public"
+            and tool_input.get("anyoneCanAddSelf", False) is False):
+        sys.exit(0)  # no attendee, primary calendar, own account, not public: only the owner's calendar
 
     op, category = WRITE_TOOLS[suffix]
     canon = canonical(op, tool_input)
