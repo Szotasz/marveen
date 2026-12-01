@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
@@ -354,6 +354,25 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     writeFileSync(join(projectRoot!, '.env'), '')
     expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
       .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+  })
+
+  it('D0480 refuses an agent workspace when agents/ is a symlink to another secret root (channels, gmail)', () => {
+    const userHome = join(root, 'user-home')
+    vi.stubEnv('HOME', userHome)
+    const agents = join(projectRoot!, 'agents')
+    for (const secret of [join(userHome, '.claude', 'channels'), join(userHome, '.gmail-mcp')]) {
+      mkdirSync(join(secret, 'x'), { recursive: true })
+      symlinkSync(secret, agents)
+      expect(() => codexRelayFilesystemEntries(join(agents, 'x'), home))
+        .toThrow(/relay sandbox profile refuses workspace .*: it is inside /)
+      unlinkSync(agents)
+    }
+  })
+
+  it('D0480 names the install dotenv file in the inside-refusal message', () => {
+    writeFileSync(join(projectRoot!, '.env'), '')
+    expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
+      .toThrow('(store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp)')
   })
 
   it('R1 refuses a workspace that is a hidden path, lexically or physically', () => {

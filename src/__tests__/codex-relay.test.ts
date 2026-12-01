@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
 import { type AddressInfo } from 'node:net'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -384,6 +384,69 @@ describe('relay.mjs integration', () => {
       expect(stderr).toContain('usage:')
     }
   }, 15_000)
+
+  it('sweeps stale shim temp files from requests/ at startup, keeps fresh ones, other names, directories and symlinks', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'marveen-relay-sweep-'))
+    const relayDir = join(work, 'relay')
+    const requestsDir = join(relayDir, 'requests')
+    mkdirSync(requestsDir, { recursive: true })
+    const tokenFile = join(work, 'agent.token') // lives OUTSIDE the relay dir
+    writeFileSync(tokenFile, 'tok\n')
+
+    // The shim writes <id>.json.tmp.<pid> and renames it to <id>.json; one older
+    // than a minute was left behind by a shim that died in between.
+    const old = new Date(Date.now() - 10 * 60 * 1000)
+    const stale = join(requestsDir, 'shim-1-1.json.tmp.4242')
+    writeFileSync(stale, '{}')
+    utimesSync(stale, old, old)
+    // A live shim's temp file (mtime = now) must survive the sweep.
+    const fresh = join(requestsDir, 'shim-1-2.json.tmp.4243')
+    writeFileSync(fresh, '{}')
+    // Not the shim's temp-name shape, however old.
+    const odd = join(requestsDir, 'shim-1-3.json.tmp.x1')
+    writeFileSync(odd, '{}')
+    utimesSync(odd, old, old)
+    // A directory is never a temp file.
+    const dir = join(requestsDir, 'shim-1-4.json.tmp.4244')
+    mkdirSync(dir)
+    utimesSync(dir, old, old)
+    // A symlink is never followed: it stays, and so does its (old) target outside the spool.
+    const outside = join(work, 'outside.txt')
+    writeFileSync(outside, 'outside')
+    utimesSync(outside, old, old)
+    const link = join(requestsDir, 'shim-1-5.json.tmp.4245')
+    symlinkSync(outside, link)
+    lutimesSync(link, old, old)
+
+    const child = spawn(process.execPath, [RELAY_MJS,
+      '--agent', 'relay-agent',
+      '--relay-dir', relayDir,
+      '--token-file', tokenFile,
+      '--dashboard-url', 'http://127.0.0.1:9/',
+      '--audit-log', join(work, 'audit.log'), // outside the relay dir, like the host's store path
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let daemonOutput = ''
+    child.stdout.on('data', chunk => { daemonOutput += chunk })
+    child.stderr.on('data', chunk => { daemonOutput += chunk })
+
+    try {
+      // relay.ready is written only AFTER the sweep, so the spool is already in its swept state here.
+      await waitFor(() => existsSync(join(relayDir, 'relay.ready')))
+      expect(existsSync(stale)).toBe(false)
+      expect(existsSync(fresh)).toBe(true)
+      expect(existsSync(odd)).toBe(true)
+      expect(existsSync(dir)).toBe(true)
+      expect(lstatSync(link).isSymbolicLink()).toBe(true)
+      expect(readFileSync(outside, 'utf-8')).toBe('outside')
+      // stdout arrives asynchronously: one line, naming exactly the one file removed.
+      await waitFor(() => daemonOutput.includes('relay: removed 1 stale request temp file(s)'))
+    } finally {
+      child.kill('SIGTERM')
+      const code = await exited(child)
+      expect(code).toBe(0)
+      rmSync(work, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
 
 // ---- mcp-shim.mjs ------------------------------------------------------------

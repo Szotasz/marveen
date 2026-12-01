@@ -15,6 +15,9 @@ import ts from 'typescript'
 
 // A copy in an empty scratch install (helpers/scratch-patcher.ts): the checkout's own .env never decides a test.
 const PATCHER = scratchPatcher()
+// The historical excerpt lacks the new permission-config anchors; expect its explicit warning.
+const PERMISSION_ANCHOR_WARNING = /^.+patch-telegram-plugin: LOUD: permission access config not found exactly once in .+ -- the permapprovers patch left out, .+\n$/
+
 const SCRIPT = PATCHER.script
 afterAll(() => PATCHER.remove())
 const FIXTURE = join(__dirname, 'fixtures', 'telegram-plugin-0.0.7', 'server.ts.txt')
@@ -64,7 +67,7 @@ describe('patch-telegram-plugin.py --topics', () => {
     expect(readFileSync(server, 'utf-8')).not.toContain('tgtopics')
     const s = JSON.parse(readFileSync(state, 'utf-8'))
     expect(s.topics).toBe('off')
-    expect(s.files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched' })
+    expect(s.files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
   })
 
   it('on: every step applied once, the file still parses, a second run is a byte-identical no-op', () => {
@@ -76,9 +79,9 @@ describe('patch-telegram-plugin.py --topics', () => {
     expect(syntaxErrors(once)).toEqual([])
     expect(JSON.parse(readFileSync(state, 'utf-8'))).toMatchObject({ topics: 'on', files: [{ patches: { topics: 'patched' } }] })
     const again = run(['--state', state, '--topics', 'on'])
-    expect(again.stderr).toBe('')
+    expect(again.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readFileSync(server, 'utf-8')).toBe(once)
-    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0]).toMatchObject({ status: 'already', patches: { topics: 'already' } })
+    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0]).toMatchObject({ status: 'anchor-missing:permission access config', patches: { topics: 'already', permapprovers: 'anchor-missing:permission access config' } })
   })
 
   it('on, then off: the topics lines go and the file is byte-identical to a never-switched one', () => {
@@ -90,7 +93,7 @@ describe('patch-telegram-plugin.py --topics', () => {
     const r = run(['--state', state, '--topics', 'off'])
     expect(r.stderr).toMatch(/patched .*\(topics removed\)/)
     expect(readFileSync(server, 'utf-8')).toBe(neverSwitched)
-    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0].patches).toEqual({ d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already', pairtext: 'already', invitetext: 'already', topics: 'removed' })
+    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0].patches).toEqual({ d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already', pairtext: 'already', invitetext: 'already', permapprovers: 'anchor-missing:permission access config', topics: 'removed' })
   })
 
   it.each(['yes', 'true', '1', 'On', ''])('--topics %j: refused with exit 2, the plugin file and the state left alone', (value) => {

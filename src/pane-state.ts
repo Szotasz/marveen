@@ -815,8 +815,14 @@ export function detectsThinkingBlockError(pane: string): boolean {
 //       quotes "Esc to cancel" does not trigger it.
 // `esc to interrupt` (the busy footer) is deliberately excluded from
 // MENU_ESC_RX, and guard (a) rejects it anyway.
-const MENU_NAV_RX = /(?:↑\/↓|↑↓)\s+to\s+(?:navigate|select|choose)/
-const MENU_ESC_RX = /\besc to (?:cancel|exit|close|go back|quit)\b/i
+// #2989: the "We recommend compacting earlier" modal that Claude Code puts up
+// after a turn words its footer without "to":
+//   "↑/↓ choose · ←/→ change size · enter confirm · esc not now".
+// Unrecognised, it sat on the main session until the stuck-tool-call watcher
+// respawned it. "to" is optional now, and "not now" is the decline that
+// dialog's own footer puts on Escape.
+const MENU_NAV_RX = /(?:↑\/↓|↑↓)\s+(?:to\s+)?(?:navigate|select|choose)/
+const MENU_ESC_RX = /\besc(?:\s+to)?\s+(?:cancel|exit|close|go back|quit|not now)\b/i
 const MENU_FOOTER_REGION_LINES = 8
 
 /**

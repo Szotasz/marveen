@@ -1777,7 +1777,7 @@ export function initDatabase(dbPathOverride?: string): void {
   // --- Vault web logins (VAULTLOGIN1112) ---
   // The password lives in the AES-256-GCM vault as web-login-<id>; this row holds only what is not secret. An empty
   // allowed_agents list ('[]', the default) means no agent may log in with it. locked_at is set after a wrong password
-  // and cleared only by the owner (the unlock route).
+  // or an unknown outcome after the submit, and cleared only by the owner (the unlock route).
   db.exec(`
     CREATE TABLE IF NOT EXISTS vault_web_logins (
       id TEXT PRIMARY KEY,
@@ -1922,6 +1922,23 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // SCHEDPROPOSAL1126: the stored proposal behind a schedule_change approval (schedule-change-approval.ts). spec_json is
+  // the canonical {task, base_hash, changes} the owner was shown, content_hash its sha256 (equal to the approvals row's),
+  // base_hash the task's registry hash when it was filed. A security table, like agent_create_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schedule_change_specs (
+      approval_id TEXT PRIMARY KEY,
+      task_name TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      base_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -1953,6 +1970,45 @@ export function initDatabase(dbPathOverride?: string): void {
       posted_at INTEGER NOT NULL,
       updated_at INTEGER,
       note TEXT
+    )
+  `)
+  // APPROVALTGBOT1128: an agent_create approval the server posted with the SEPARATE approval bot (not the main bot, whose
+  // updates belong to the channel plugin) into the owner's private Telegram chat, with two inline buttons. chat_id and
+  // message_id name the posted message, so a click counts only on it; owner_user_id is a snapshot of
+  // APPROVAL_TELEGRAM_OWNER_ID at posting; bot_id the bot that posted it; text_sha256 is over the text Telegram returned
+  // for the posted message (a click on an edited message is refused); content_hash is the approval's anchor the post
+  // showed; approve_nonce_sha256 / reject_nonce_sha256 the hashes of the two buttons' one-time values (separate, so a
+  // reject click never yields an approve value); markup_sha256 the hash of the inline keyboard Telegram returned (a
+  // click on a message whose buttons were swapped is refused, edit_date or not). decided_at closes the row once;
+  // decided_by_update is the Telegram update that decided (unique: one click, one decision). A security table.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_telegram_posts (
+      approval_id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL,
+      message_id INTEGER NOT NULL,
+      bot_id TEXT NOT NULL,
+      owner_user_id TEXT NOT NULL,
+      text_sha256 TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      approve_nonce_sha256 TEXT NOT NULL,
+      reject_nonce_sha256 TEXT NOT NULL,
+      markup_sha256 TEXT NOT NULL,
+      lang TEXT NOT NULL,
+      posted_at INTEGER NOT NULL,
+      decided_at INTEGER,
+      decision TEXT,
+      decided_by_update INTEGER
+    )
+  `)
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_telegram_posts_message ON approval_telegram_posts(bot_id, chat_id, message_id)')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_telegram_posts_update ON approval_telegram_posts(bot_id, decided_by_update) WHERE decided_by_update IS NOT NULL')
+  // APPROVALTGBOT1128: the approval bot's getUpdates offset, per bot (a token for another bot starts from its own
+  // offset), so an update is read once across restarts. A security table with the posts.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_telegram_state (
+      bot_id TEXT PRIMARY KEY,
+      next_offset INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
     )
   `)
   // Every consume call leaves a row here, the refused ones too: a second send
@@ -3639,11 +3695,27 @@ export interface KanbanComment {
 export function sweepArchivedKanbanCards(): number {
   const archiveDays = Number(getEffectiveSettingValue('KANBAN_ARCHIVE_DONE_DAYS'))
   const archiveCutoff = Math.floor(Date.now() / 1000) - archiveDays * 86400
-  const res = db.prepare(
-    "UPDATE kanban_cards SET archived_at = ? WHERE status = 'done' AND archived_at IS NULL AND updated_at < ?"
-  ).run(Math.floor(Date.now() / 1000), archiveCutoff)
-  return res.changes
+  const now = Math.floor(Date.now() / 1000)
+  // KANBANARCHIVEACTOR1122: one field row per swept card, actor KANBAN_SWEEP_ACTOR, so a card that left
+  // the board on its own is told apart from one an agent or a person archived.
+  return db.transaction(() => {
+    const ids = (db.prepare(
+      "SELECT id FROM kanban_cards WHERE status = 'done' AND archived_at IS NULL AND updated_at < ?"
+    ).all(archiveCutoff) as { id: string }[]).map(r => r.id)
+    const update = db.prepare('UPDATE kanban_cards SET archived_at = ? WHERE id = ? AND archived_at IS NULL')
+    let n = 0
+    for (const id of ids) {
+      if (update.run(now, id).changes > 0) {
+        recordArchivedAtChange(id, null, now, KANBAN_SWEEP_ACTOR, now)
+        n++
+      }
+    }
+    return n
+  })()
 }
+
+/** The actor of the done-card sweep's archive rows (KANBANARCHIVEACTOR1122). */
+export const KANBAN_SWEEP_ACTOR = 'system:auto-archive'
 
 // last_status_at: when the card LAST CHANGED COLUMN, not when its row was
 // last touched. These are not the same thing, and the difference is a real
@@ -3984,7 +4056,10 @@ export const KANBAN_WRITABLE_FIELDS = [
 // (card f6fba9ec). An audit asking "when did the deadline move, and who moved
 // it" could not be answered: kanban_card_events holds status transitions only,
 // and updated_at moves on any write. Status keeps its own table.
-export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority'] as const
+// KANBANARCHIVEACTOR1122: archived_at joins the set, so an archive or unarchive through a PUT is a row too, with
+// the actor, like the dedicated archive / unarchive functions and the done-card sweep below (#3036 review note 2:
+// "an archive leaves no trace of who did it").
+export const KANBAN_AUDITED_FIELDS = ['due_date', 'assignee', 'priority', 'archived_at'] as const
 
 // dispatched_at guards ONE in_progress spell (one activation -> one wake-up
 // message), it is not a permanent tombstone. The rule every status path shares
@@ -4205,14 +4280,40 @@ export function markKanbanCardDispatched(id: string): boolean {
   return db.prepare('UPDATE kanban_cards SET dispatched_at=? WHERE id=?').run(now, id).changes > 0
 }
 
-export function archiveKanbanCard(id: string): boolean {
-  const now = Math.floor(Date.now() / 1000)
-  return db.prepare('UPDATE kanban_cards SET archived_at=?, updated_at=? WHERE id=?').run(now, now, id).changes > 0
+// KANBANARCHIVEACTOR1122: an archive, an unarchive and the done-card sweep each write one
+// kanban_card_field_events row (field 'archived_at', old and new value as text, the actor), in the same
+// transaction as the update. Before this the row only got a timestamp: who took a card off the board was
+// not recorded anywhere (#3036 review note 2). Same table and shape as the PUT's field rows, so the
+// /field-events route and every reader of it see archive history with no change on their side.
+function recordArchivedAtChange(id: string, before: number | null, after: number | null, actor: string | null, now: number): void {
+  const b = before == null ? null : String(before)
+  const a = after == null ? null : String(after)
+  if (b === a) return
+  db.prepare(
+    'INSERT INTO kanban_card_field_events (card_id, field, old_value, new_value, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, 'archived_at', b, a, actor, now)
 }
 
-export function unarchiveKanbanCard(id: string): boolean {
+export function archiveKanbanCard(id: string, actor?: string | null): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0
+  return db.transaction(() => {
+    const row = db.prepare('SELECT archived_at FROM kanban_cards WHERE id=?').get(id) as { archived_at: number | null } | undefined
+    if (!row) return false
+    const ok = db.prepare('UPDATE kanban_cards SET archived_at=?, updated_at=? WHERE id=?').run(now, now, id).changes > 0
+    if (ok) recordArchivedAtChange(id, row.archived_at, now, actor ?? null, now)
+    return ok
+  })()
+}
+
+export function unarchiveKanbanCard(id: string, actor?: string | null): boolean {
+  const now = Math.floor(Date.now() / 1000)
+  return db.transaction(() => {
+    const row = db.prepare('SELECT archived_at FROM kanban_cards WHERE id=?').get(id) as { archived_at: number | null } | undefined
+    if (!row) return false
+    const ok = db.prepare('UPDATE kanban_cards SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL').run(now, id).changes > 0
+    if (ok) recordArchivedAtChange(id, row.archived_at, null, actor ?? null, now)
+    return ok
+  })()
 }
 
 export interface ArchivedKanbanCard {
@@ -7814,6 +7915,14 @@ export function logConfigChange(
   ).run(key, oldValue === null ? null : String(oldValue), newValue === null ? null : String(newValue), actor, now)
 }
 
+/** DASHUSERGATE1123: how many audit rows of `key` with this new_value were written since `sinceSec` (unix seconds). */
+export function countConfigChangesSince(key: string, newValue: string, sinceSec: number): number {
+  const row = db.prepare(
+    'SELECT COUNT(*) AS n FROM config_change_log WHERE key = ? AND new_value = ? COLLATE NOCASE AND created_at >= ?',
+  ).get(key, newValue, sinceSec) as { n: number }
+  return row.n
+}
+
 export interface ConfigChangeLogRow {
   id: number
   key: string
@@ -8494,7 +8603,7 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change'])
 
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
@@ -8694,6 +8803,107 @@ export function moveApprovalGromzoPost(approvalId: string, from: string, to: str
     .run(to, Math.floor(Date.now() / 1000), note, approvalId, from).changes > 0
 }
 
+// APPROVALTGBOT1128: the approval bot's posts and offset (see the tables' comments).
+export interface ApprovalTelegramPost {
+  approval_id: string
+  chat_id: string
+  message_id: number
+  bot_id: string
+  owner_user_id: string
+  text_sha256: string
+  content_hash: string
+  approve_nonce_sha256: string
+  reject_nonce_sha256: string
+  markup_sha256: string
+  lang: string
+  posted_at: number
+  decided_at: number | null
+  decision: string | null
+  decided_by_update: number | null
+}
+
+export function recordApprovalTelegramPost(p: {
+  approvalId: string; chatId: string; messageId: number; botId: string; ownerUserId: string; textSha256: string
+  contentHash: string; approveNonceSha256: string; rejectNonceSha256: string; markupSha256: string; lang: string
+}): boolean {
+  return db.prepare(`
+    INSERT OR IGNORE INTO approval_telegram_posts (approval_id, chat_id, message_id, bot_id, owner_user_id, text_sha256, content_hash, approve_nonce_sha256, reject_nonce_sha256, markup_sha256, lang, posted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(p.approvalId, p.chatId, p.messageId, p.botId, p.ownerUserId, p.textSha256, p.contentHash, p.approveNonceSha256,
+    p.rejectNonceSha256, p.markupSha256, p.lang, Math.floor(Date.now() / 1000)).changes > 0
+}
+
+export function getApprovalTelegramPost(approvalId: string): ApprovalTelegramPost | undefined {
+  return db.prepare('SELECT * FROM approval_telegram_posts WHERE approval_id = ?').get(approvalId) as ApprovalTelegramPost | undefined
+}
+
+/** The post a click names: the bot that posted it, the chat and the message. Decided rows too (the caller says why). */
+export function getApprovalTelegramPostByMessage(botId: string, chatId: string, messageId: number): ApprovalTelegramPost | undefined {
+  return db.prepare('SELECT * FROM approval_telegram_posts WHERE bot_id = ? AND chat_id = ? AND message_id = ?')
+    .get(botId, chatId, messageId) as ApprovalTelegramPost | undefined
+}
+
+/** How many posts still wait for the owner (undecided, the request pending and not timed out): the poller asks Telegram
+ *  only while this is above zero. */
+export function countPendingApprovalTelegramPosts(): number {
+  const now = Math.floor(Date.now() / 1000)
+  const r = db.prepare(`
+    SELECT COUNT(*) AS n FROM approval_telegram_posts p JOIN approvals a ON a.id = p.approval_id
+    WHERE p.decided_at IS NULL AND a.status = 'pending' AND (a.timeout_at IS NULL OR a.timeout_at > ?)
+  `).get(now) as { n: number }
+  return r.n
+}
+
+export function getApprovalTelegramOffset(botId: string): number {
+  const r = db.prepare('SELECT next_offset FROM approval_telegram_state WHERE bot_id = ?').get(botId) as { next_offset: number } | undefined
+  return r?.next_offset ?? 0
+}
+
+/** Moves the offset forward only (a lower value is ignored): an update once read is never read again. */
+export function advanceApprovalTelegramOffset(botId: string, nextOffset: number): void {
+  db.prepare(`
+    INSERT INTO approval_telegram_state (bot_id, next_offset, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(bot_id) DO UPDATE SET next_offset = MAX(next_offset, excluded.next_offset), updated_at = excluded.updated_at
+  `).run(botId, nextOffset, Math.floor(Date.now() / 1000))
+}
+
+export type TelegramPostDecisionOutcome = ApprovalDecideOutcome | 'post_already_used' | 'update_already_used'
+
+/**
+ * One owner click on the server-posted Telegram message, in ONE transaction: the post row closes once (with the update
+ * that decided, unique per bot), and the request is resolved only while it is still pending, its content_hash still the
+ * one the post showed, and (for an approval) its timeout not passed. The caller has already checked the owner, the
+ * private chat, the posted message, its unchanged text and buttons, and the pressed button's nonce.
+ */
+export function decideApprovalFromTelegram(p: {
+  approvalId: string; status: 'approved' | 'rejected'; updateId: number; ownerUserId: string
+}): { outcome: TelegramPostDecisionOutcome; approval: Approval | undefined } {
+  const now = Math.floor(Date.now() / 1000)
+  let res: { outcome: TelegramPostDecisionOutcome; approval: Approval | undefined }
+  try {
+    res = db.transaction(() => {
+      const post = db.prepare('SELECT content_hash FROM approval_telegram_posts WHERE approval_id = ? AND decided_at IS NULL')
+        .get(p.approvalId) as { content_hash: string } | undefined
+      if (!post) return { outcome: 'post_already_used' as const, approval: getApproval(p.approvalId) }
+      // The post showed the owner this content_hash: the core decides only while the request still carries it.
+      const outcome: TelegramPostDecisionOutcome = decideApprovalInTx({
+        approvalId: p.approvalId, status: p.status, now, expectedContentHash: post.content_hash,
+        resolvedBy: approvalResolvedBy({ channel: 'telegram', mode: 'button', trail: [p.ownerUserId, String(p.updateId)] }),
+      })
+      db.prepare(`
+        UPDATE approval_telegram_posts SET decided_at = ?, decision = ?, decided_by_update = ?
+        WHERE approval_id = ? AND decided_at IS NULL
+      `).run(now, outcome === 'decided' ? p.status : `${p.status}:${outcome}`, p.updateId, p.approvalId)
+      return { outcome, approval: getApproval(p.approvalId) }
+    })()
+  } catch (err) {
+    if (err instanceof Error && /UNIQUE constraint failed/.test(err.message)) return { outcome: 'update_already_used', approval: getApproval(p.approvalId) }
+    throw err
+  }
+  if (res.outcome === 'decided') runApprovalConsumer(p.approvalId)
+  return res
+}
+
 // TEAMSAPPROVECARD1118: the Teams approval card rows (see the table's comment).
 export interface ApprovalTeamsCard {
   approval_id: string
@@ -8885,8 +9095,9 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // by the send path (consumeApproval above / the gate), data_delete by the
 // memory DELETE route. The generic consume below never touches them, so a
 // tool cannot spend a letter's or a memory delete's approval by naming the
-// category in a generic call.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete']
+// category in a generic call. schedule_change: its consumer applies the
+// proposal (schedule-change-approval.ts); the filing agent must not burn it.
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it

@@ -5,6 +5,8 @@
 //   - 2FA / captcha: the outcome is 2fa, the tab stays open for the owner, and every password field in it is EMPTY;
 //   - a wrong password: the outcome is wrong, the field is emptied, the tab is closed;
 //   - a two-step login (username, then password); a page with no form;
+//   - submitted (VAULTUNKNOWNLOCK1129): true once the password was submitted, also when the result is unknown (a page
+//     that answers the submit with the bare form again); false for every exit before it (a load error included);
 //   - leak search: the password is not in the result, and not in any file of the browser profile after the browser
 //     has closed.
 // Skipped (visibly) where no Chrome or Chromium is installed.
@@ -64,6 +66,10 @@ function siteA(): Server {
         }
         if (url.pathname === '/login-2fa') { res.end(html('Verify', '<p>Enter the verification code</p><input autocomplete="one-time-code" name="otp">')); return }
         if (url.pathname === '/login-captcha') { res.end(html('Login', form('/login-captcha', `<iframe src="${B}/recaptcha/frame"></iframe>`))); return }
+        // Answers the submit with the bare form again: no error, no second factor, the field still there.
+        // The username step of a two-step login that never shows a password field.
+        if (url.pathname === '/two-step-nopw') { res.end(html('Next', '<h1>Check your inbox</h1>')); return }
+        if (url.pathname === '/login-silent') { res.end(html('Login', form('/login-silent'))); return }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
         res.end(html('?', 'unknown'))
       })
@@ -89,6 +95,20 @@ function siteA(): Server {
     if (url.pathname === '/noreq-login') { res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Sign in</button></form><script>var f=document.getElementById('f'),p=document.getElementById('p');f.addEventListener('submit',function(e){e.preventDefault();var t0=performance.now();var iv=setInterval(function(){if(p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);})</script>`)); return }
     // An image request leaves first, the login XHR 150 ms later (Dani #3071): the field must not be emptied by the image.
     if (url.pathname === '/late-xhr-login') { res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Sign in</button></form><script>var f=document.getElementById('f'),p=document.getElementById('p');f.addEventListener('submit',function(e){e.preventDefault();new Image().src='/pixel.gif?'+Date.now();setTimeout(function(){fetch('/api/xhr-login',{method:'POST',body:JSON.stringify({u:f.u.value,p:p.value})})},150)})</script>`)); return }
+    if (url.pathname === '/two-step-noform') { res.end(html('User', '<form action="/two-step-nopw" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    if (url.pathname === '/silent') { res.end(html('Login', form('/login-silent'))); return }
+    // A page that navigates to ANOTHER origin as soon as the password field gets input (N3): the Enter must not land
+    // on the other origin's form, and nothing may be POSTed there.
+    if (url.pathname === '/toctou') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login'"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the password field sits in a same-origin frame that removes itself as soon as the field gets input.
+    // VAULTFILLLOCK1130: an input handler that holds the page's thread for 8 s (the fill cannot finish in time), and one
+    // that starts a navigation to the other origin and holds the thread until it has committed.
+    if (url.pathname === '/fill-hang') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="var t=Date.now();while(Date.now()-t<8000){}"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/toctou-busy') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the same navigation on the USERNAME's input: the gate before the password fill catches it.
+    if (url.pathname === '/user-leaves') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input type="password" name="p"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
+    if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
     if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
     res.end(html('Home', '<h1>Home</h1>'))
@@ -175,7 +195,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   it('success: one POST with the password, the tab closed, the session cookie in the profile', async () => {
     posts.length = 0
     const r = await run('/login')
-    expect(r).toEqual({ outcome: 'success' })
+    expect(r).toEqual({ outcome: 'success', submitted: true })
     expect(JSON.stringify(r)).not.toContain(SECRET)
     expect(posts.filter((p) => p.body.includes(SECRET))).toHaveLength(1)
     expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
@@ -185,32 +205,32 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
 
   it('origin gate: a redirect to another origin is refused, nothing typed, no POST anywhere', async () => {
     posts.length = 0
-    expect(await run('/redirect')).toEqual({ outcome: 'origin-mismatch' })
+    expect(await run('/redirect')).toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
   }, 60_000)
 
   it('origin gate: a redirect to another origin that asks for the username first: not even the username is typed', async () => {
     posts.length = 0
-    expect(await run('/redirect-user')).toEqual({ outcome: 'origin-mismatch' })
+    expect(await run('/redirect-user')).toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
   }, 60_000)
 
   it('origin gate: a password field only in a foreign-origin iframe is refused, nothing typed', async () => {
     posts.length = 0
-    expect(await run('/framed')).toEqual({ outcome: 'origin-mismatch' })
+    expect(await run('/framed')).toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
     for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
   }, 60_000)
 
   it('2FA: the outcome is 2fa and the tab stays open for the owner', async () => {
     const r = await run('/login-2fa-page')
-    expect(r).toEqual({ outcome: '2fa' })
+    expect(r).toEqual({ outcome: '2fa', submitted: true })
     expect((await openPages()).some((p) => p.url === `${A}/login-2fa`)).toBe(true)
   }, 60_000)
 
   it('captcha on the login page: 2fa, the tab stays open, and its password field is EMPTY', async () => {
     const r = await run('/captcha')
-    expect(r).toEqual({ outcome: '2fa' })
+    expect(r).toEqual({ outcome: '2fa', submitted: true })
     const open = (await openPages()).filter((p) => p.url === `${A}/login-captcha`)
     expect(open.length).toBeGreaterThan(0)
     for (const p of open) {
@@ -220,7 +240,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   }, 60_000)
 
   it('a script-driven form that keeps the value, then shows a captcha: 2fa, the tab stays open, the field is EMPTY', async () => {
-    expect(await run('/spa-captcha')).toEqual({ outcome: '2fa' })
+    expect(await run('/spa-captcha')).toEqual({ outcome: '2fa', submitted: true })
     const open = (await openPages()).filter((p) => p.url === `${A}/spa-captcha`)
     expect(open.length).toBeGreaterThan(0)
     for (const p of open) {
@@ -253,7 +273,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   it('a wrong password: the outcome is wrong, the tab is closed, nothing left in a field', async () => {
     posts.length = 0
     const r = await run('/login', { password: 'not-the-password' })
-    expect(r).toEqual({ outcome: 'wrong' })
+    expect(r).toEqual({ outcome: 'wrong', submitted: true })
     expect(posts).toHaveLength(1)
     for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
     expect((await openPages()).filter((p) => p.url === `${A}/login`)).toEqual([])
@@ -261,20 +281,82 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
 
   it('a two-step login: the username first, then the password', async () => {
     posts.length = 0
-    expect(await run('/two-step')).toEqual({ outcome: 'success' })
+    expect(await run('/two-step')).toEqual({ outcome: 'success', submitted: true })
     expect(posts.map((p) => p.path)).toEqual(['/two-step-user', '/login'])
+  }, 60_000)
+
+  it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {
+    posts.length = 0
+    expect(await run('/two-step-noform')).toEqual({ outcome: 'no-form', submitted: false })
+    expect(posts.map((p) => p.path)).toEqual(['/two-step-nopw'])
+    expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
+  }, 60_000)
+
+  it('a page that leaves for another origin on input: refused, no POST anywhere, no success (N3)', async () => {
+    posts.length = 0
+    const r = await run('/toctou')
+    expect(['origin-mismatch', 'unknown']).toContain(r.outcome)
+    expect(posts.filter((p) => p.site === 'B')).toEqual([])
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  // VAULTFILLLOCK1130 (Dani 87245): the password was already in a page that left its origin on input, so the result
+  // reports it as submitted and the caller locks the entry instead of a cool-down after which it would type it again.
+  // The page starts the navigation to another origin on input and holds its thread until it has committed, so the
+  // origin check right after the fill sees the other origin. The password was already in the page: reported as
+  // submitted, and the caller locks.
+  it('a page that leaves for another origin on input: origin-mismatch after the fill, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/toctou-busy')).toEqual({ outcome: 'origin-mismatch', submitted: true })
+    expect(posts.filter((p) => p.site === 'B')).toEqual([])
+  }, 60_000)
+
+  // The page leaves on the username's input: the gate before the password fill refuses, nothing secret was typed, so
+  // it is not reported as submitted (a cool-down for the caller, not a lock).
+  it('a page that leaves for another origin on the username input: origin-mismatch before the fill, not submitted', async () => {
+    posts.length = 0
+    expect(await run('/user-leaves')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  // The fill does not finish (the page's input handler holds the thread past the deadline): the error after the
+  // password went in is reported as submitted, through the catch.
+  it('a fill that does not finish: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/fill-hang', { timeoutMs: 4000 })).toEqual({ outcome: 'unknown', submitted: true })
+  }, 60_000)
+
+  it('a frame that goes away while the password is filled in: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/detach')).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
   }, 60_000)
 
   it('a page with no login form: no-form, nothing typed', async () => {
     posts.length = 0
-    expect(await run('/noform')).toEqual({ outcome: 'no-form' })
+    expect(await run('/noform')).toEqual({ outcome: 'no-form', submitted: false })
     expect(posts).toEqual([])
   }, 60_000)
 
   it('no browser on the endpoint: browser-unavailable', async () => {
     const dead = await freePort()
     expect(await fillWebLogin({ cdpEndpoint: `http://127.0.0.1:${dead}`, origin: A, loginUrl: `${A}/login`, username: USER, password: SECRET, timeoutMs: 5000 }))
-      .toEqual({ outcome: 'browser-unavailable' })
+      .toEqual({ outcome: 'browser-unavailable', submitted: false })
+  }, 30_000)
+
+  it('the site answers the submit with the bare form again: unknown, and submitted is true (the caller locks)', async () => {
+    posts.length = 0
+    expect(await run('/silent')).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts.filter((p) => p.path === '/login-silent' && p.body.includes(SECRET))).toHaveLength(1)
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+  }, 60_000)
+
+  it('the login page does not load (an error before anything is typed): unknown, and submitted is false', async () => {
+    posts.length = 0
+    const dead = await freePort()
+    expect(await run('/login', { origin: `http://127.0.0.1:${dead}`, loginUrl: `http://127.0.0.1:${dead}/login`, timeoutMs: 10_000 }))
+      .toEqual({ outcome: 'unknown', submitted: false })
+    expect(posts).toEqual([])
   }, 30_000)
 })
 
@@ -288,7 +370,7 @@ describe('the filler refuses to run under Playwright\'s debug log', () => {
         { cdpEndpoint: 'http://127.0.0.1:1', origin: 'https://a.example', loginUrl: 'https://a.example/', username: 'u', password: SECRET },
         async () => { connected++; throw new Error('no') },
       )
-      expect(r).toEqual({ outcome: 'browser-unavailable' })
+      expect(r).toEqual({ outcome: 'browser-unavailable', submitted: false })
       expect(connected).toBe(0)
     } finally {
       if (saved === undefined) delete process.env.DEBUG

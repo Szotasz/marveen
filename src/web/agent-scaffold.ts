@@ -1428,6 +1428,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (profile.permissionMode === 'strict') {
     for (const rule of strictSelfProtectDeny(agentRoot)) if (!denyList.includes(rule)) denyList.push(rule)
   }
+  if (!denyList.includes(AGENT_BROWSER_RUN_CODE_DENY)) denyList.push(AGENT_BROWSER_RUN_CODE_DENY)
   // Per-agent tool-name deny (agent-config.json "toolDeny"): merged LAST and
   // on EVERY spawn, because this function replaces the deny list wholesale --
   // a name written straight into settings.json disappears at the next respawn
@@ -2315,6 +2316,13 @@ export function strictSelfProtectDeny(
     join(storeDir, 'config-overrides.json'),
   ].flatMap(p => [absolutizeFileRule(`Edit(${p})`), absolutizeFileRule(`Write(${p})`)])
 }
+
+// VAULTLOGINFOLLOW1123 N1 (Dani #3071): the agent browser's Playwright MCP has a tool that runs arbitrary code in the
+// MCP server process (its own words: "RCE-equivalent"), and the package cannot switch it off. With it the agent could
+// read a page's password field in another tab deterministically. A whole-tool-name deny drops it from every agent;
+// the name is Claude Code's mcp__<server>__<tool> (the server name keeps its hyphen, as in mcp__remote-devices__...).
+// It closes the ready-made tool, not the class: the agents run as the same OS user (vault-login plan point 7).
+export const AGENT_BROWSER_RUN_CODE_DENY = 'mcp__marveen-browser__browser_run_code_unsafe'
 
 // The floor's sudo pair, named so the per-agent opt-out (SUDO_AGENTS) lifts
 // exactly these two rules and nothing else of the floor.
@@ -5967,10 +5975,12 @@ function helperBodyRecipeLines(name: string): string[] {
     `${apiHelper} memory-save ${name} warm "kulcsszo1, kulcsszo2" ${shellWord(apiPayloadPath(name, 'memoria'))}`,
     `${apiHelper} memory-search ${name} KULCSSZO --category warm`,
     `${apiHelper} memory-list ${name} hot`,
+    `${apiHelper} memory-get <ID>`,
     `${apiHelper} memory-move <ID> cold ${name}`,
     `${apiHelper} daily-log ${name} ${shellWord(apiPayloadPath(name, 'naplo'))}`,
     `${apiHelper} message ${name} ${MAIN_AGENT_ID} ${shellWord(apiPayloadPath(name, 'uzenet'))}`,
     `${apiHelper} schedules-list`,
+    `${apiHelper} messages-list ${name} --status pending`,
     '```',
     '',
     '- A keresés kimenetének ELSŐ sora az `X-Memory-Search` fejléc, ezt KÖTELEZŐ elolvasni: `relaxed=true`',
@@ -5981,7 +5991,7 @@ function helperBodyRecipeLines(name: string): string[] {
     // VAULTRECEPT1126: an entry may allow sub-agents only, so the server answers not-allowed to the main agent.
     name === MAIN_AGENT_ID
       ? `- Webes belépés a vaultból: a belépés egy al-ügynök SAJÁT böngészőjében történik, a fő ügynöknek a szerver nem engedi (egy bejegyzés csak al-ügynököt engedélyezhet). A \`${apiHelper} vault-logins\` listázza a bejegyzéseket és az engedélyezett ügynökeiket; a webes belépést igénylő feladatot delegáld egy engedélyezett al-ügynöknek.`
-      : `- Webes belépés a vaultból: \`${apiHelper} vault-logins\` listázza, melyik oldalra léphetsz be, és \`${apiHelper} vault-login ${name} <id>\` a SAJÁT böngésződben (a marveen-browser eszközöd) lép be helyetted. A jelszót nem kapod meg, a válasz csak az eredmény (success, 2fa, wrong, ...). 2fa esetén kérd meg a gazdát, hogy a böngésző ablakában írja be a kódot; wrong után a bejegyzés zárolt, amíg a gazda fel nem oldja.`,
+      : `- Webes belépés a vaultból: \`${apiHelper} vault-logins\` listázza, melyik oldalra léphetsz be, és \`${apiHelper} vault-login ${name} <id>\` a SAJÁT böngésződben (a marveen-browser eszközöd) lép be helyetted. A jelszót nem kapod meg, a válasz csak az eredmény (success, 2fa, wrong, ...). 2fa esetén kérd meg a gazdát, hogy a böngésző ablakában írja be a kódot; wrong után, és ha a jelszó elment, de az eredmény unknown, a bejegyzés zárolt, amíg a gazda fel nem oldja.`,
   ]
 }
 
