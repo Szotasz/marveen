@@ -43,7 +43,7 @@ const { MAIN_AGENT_ID } = await import('../config.js')
 const io = await import('../web/scheduled-tasks-io.js')
 const { tryHandleApprovals } = await import('../web/routes/approvals.js')
 const { agentScopeDenial } = await import('../web/auth-gate.js')
-const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
+const { registerScheduleChangeConsumer, consumeScheduleChangeStep, sweepScheduleChangeOnStart, renderScheduleChange, PRECHECK_TEXT_MAX_BYTES } = await import('../web/schedule-change-approval.js')
 registerScheduleChangeConsumer()
 
 const TASK = 'nightly-check'
@@ -149,6 +149,15 @@ describe('filing (a sub-agent may propose; nothing is written to the task)', () 
     const r = await file()
     expect(r.status).toBe(201)
     expect(db.getApproval(r.body.approvalId)!.action_description).toContain(last)
+  })
+
+  it('the text and the hash come from the same bytes: the script is rendered from the hashed buffer, never re-read', () => {
+    const hashed = Buffer.from('#!/bin/sh\necho the-hashed-bytes\n')
+    writeScript('#!/bin/sh\necho swapped-after-hashing\n')
+    const spec = { task: TASK, base_hash: task().contentHash!, changes: { preCheck: 'check.sh' }, preCheckSha256: createHash('sha256').update(hashed).digest('hex') }
+    const text = renderScheduleChange(spec, task() as unknown as Record<string, unknown>, 'f'.repeat(64), 'en', hashed)
+    expect(text).toContain('the-hashed-bytes')
+    expect(text).not.toContain('swapped-after-hashing')
   })
 
   it('refused with 400, not truncated: a preCheck script over 16 KiB', async () => {

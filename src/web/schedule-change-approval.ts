@@ -69,10 +69,10 @@ function preCheckBytes(task: string, preCheck: string): Buffer | null {
 }
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** The owner's text: the task, then each proposed field as stored -> proposed, and the check code. */
-export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, hash: string, lang: 'hu' | 'en'): string {
+/** The owner's text: the task, then each proposed field as stored -> proposed, and the check code.
+ *  script: the very bytes preCheckSha256 was taken from; never re-read here, or the file could be swapped in between. */
+export function renderScheduleChange(spec: ScheduleChangeSpec, current: Record<string, unknown>, hash: string, lang: 'hu' | 'en', script: Buffer | null): string {
   const lines = Object.keys(spec.changes).sort().map((k) => `- ${k}: ${JSON.stringify(current[k] ?? null)} -> ${JSON.stringify(spec.changes[k])}`)
-  const script = spec.preCheckSha256 && typeof spec.changes.preCheck === 'string' ? preCheckBytes(spec.task, spec.changes.preCheck) : null
   const text = script ? JSON.stringify(script.toString('utf8')) : ''
   const pre = spec.preCheckSha256
     ? [lang === 'hu'
@@ -107,8 +107,9 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu
   const problem = scheduleUpdateProblem(changes as ScheduleUpdate)
   if (problem) return { status: problem.status, body: { error: problem.error } }
   const spec: ScheduleChangeSpec = { task, base_hash: current.contentHash, changes: { ...changes } }
+  let bytes: Buffer | null = null
   if (typeof changes.preCheck === 'string') {
-    const bytes = preCheckBytes(task, changes.preCheck)
+    bytes = preCheckBytes(task, changes.preCheck)
     if (!bytes) return { status: 400, body: { error: 'preCheck script not found or not readable; create it first, then propose' } }
     if (bytes.length > PRECHECK_TEXT_MAX_BYTES) return { status: 400, body: { error: `preCheck script is over ${PRECHECK_TEXT_MAX_BYTES} bytes; the owner must see all of it, so it is not proposed` } }
     spec.preCheckSha256 = sha256Bytes(bytes)
@@ -123,7 +124,7 @@ export function fileScheduleChange(body: unknown, requestedBy: string, lang: 'hu
       SELECT agent_id FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
     `).all(SCHEDULE_CHANGE_CATEGORY, now) as Array<{ agent_id: string }>
     if (open.length >= SCHEDULE_CHANGE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= SCHEDULE_CHANGE_MAX_OPEN_PER_REQUESTER) return false
-    createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: renderScheduleChange(spec, current as unknown as Record<string, unknown>, hash, lang), action_payload: null, timeout_at: now + SCHEDULE_CHANGE_TIMEOUT_S, content_hash: hash })
+    createApproval({ id, agent_id: requestedBy, category: SCHEDULE_CHANGE_CATEGORY, action_description: renderScheduleChange(spec, current as unknown as Record<string, unknown>, hash, lang, bytes), action_payload: null, timeout_at: now + SCHEDULE_CHANGE_TIMEOUT_S, content_hash: hash })
     getDb().prepare(`
       INSERT INTO schedule_change_specs (approval_id, task_name, spec_json, content_hash, base_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(id, task, json, hash, spec.base_hash, requestedBy, now)
