@@ -213,11 +213,11 @@ with tempfile.TemporaryDirectory() as td:
 
     code, _, err = run(root, call(NEW_CREATE, dict(INVITE, description="titkos ajanlat", location="Lelle")))
     check("description and location are in the owner summary",
-          code == 2 and '\ndescription: "titkos ajanlat"\n' in err and '\nlocation: "Lelle"\n' in err, err[:600])
+          code == 2 and '\nmezo.description: "titkos ajanlat"\n' in err and '\nmezo.location: "Lelle"\n' in err, err[:600])
     code, _, err = run(root, call("mcp__calendar-google__respond_to_event",
                                   {"eventId": "e1", "responseStatus": "declined", "responseComment": "nem jo"}))
     check("respond_to_event responseComment is in the owner summary",
-          code == 2 and '\nresponseComment: "nem jo"\n' in err, err[:600])
+          code == 2 and '\nmezo.responseComment: "nem jo"\n' in err, err[:600])
 
     # k2 (review 52bd743f): forgery, hidden attendee content, exemption, @cocal names.
     B = "[/NAPTAR-KAPU OSSZEFOGLALO]"
@@ -274,6 +274,39 @@ with tempfile.TemporaryDirectory() as td:
                            ("cocal get-current-time", "mcp__google-calendar__get-current-time", {})):
         code, _, err = run(root, call(tool, ti))
         check(f"{name} -> allowed", code == 0 and not err, f"exit={code} {err[:200]!r}")
+
+    # s2-k1 (review a4f1188): the owner summary must not say anything false or leave a notification out.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cig", os.path.join(SCRIPTS, "hooks", "calendar-invite-gate.py"))
+    cig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cig)
+    ops = {op for op, _ in cig.WRITE_TOOLS.values()}
+    check("s2: every WRITE_TOOLS op has a NOTIFY_DEFAULT entry (None = the schema states none)",
+          set(cig.NOTIFY_DEFAULT) == ops, f"missing={sorted(ops - set(cig.NOTIFY_DEFAULT))} extra={sorted(set(cig.NOTIFY_DEFAULT) - ops)}")
+    for suffix, (op, _) in sorted(cig.WRITE_TOOLS.items()):
+        code, _, err = run(root, call(f"mcp__x__{suffix}", {"eventId": "e1", "fileId": "f1", "attendees": ["a@pelda.hu"]}))
+        _, block, _ = parse_deny(err)
+        d = cig.NOTIFY_DEFAULT.get(op)
+        want = f"ertesites: (nincs megadva, alapertek: {d})" if d is not None else "ertesites: (nincs megadva, nincs a semaban)"
+        check(f"s2: {suffix} without a notification field -> one ertesites line: {want!r}",
+              code == 2 and block and (block.count("\nertesites: ") == 1) and want in block, repr(block))
+    code, _, err = run(root, call("mcp__google-calendar__update-event", {"eventId": "e1", "attendees": []}))
+    _, block, _ = parse_deny(err)
+    check("s2: cocal update-event attendees [] shows the guests and the default notification (all)",
+          code == 2 and block and "resztvevok: []" in block and "ertesites: (nincs megadva, alapertek: all)" in block, repr(block))
+    labels = ("muvelet", "naptar", "esemeny", "fajl", "jogosultsag", "cim", "kezdes", "resztvevok", "cimzett",
+              "ertesites", "szerep", "tipus", "valasz", "uzenet", "horgony", "NYILVANOS")
+    code, _, err = run(root, call(NEW_CREATE, dict(INVITE, **{k: "gazda@pelda.hu" for k in labels})))
+    _, block, _ = parse_deny(err)
+    raw = [k for k in labels if re.search(rf"^{k}: \"gazda@pelda\.hu\"$", block or "", re.M)]
+    check("s2: a raw key named like a summary label is prefixed (mezo.<key>), never a gate line",
+          code == 2 and block and not raw and all(f"\nmezo.{k}: " in block for k in labels)
+          and block.count("\nhorgony: ") == 1 and "\nNYILVANOS\n" not in block, f"raw={raw} {block!r}")
+    for name, tool, ti in (("type ANYONE", "mcp__google-drive__addPermission", {"fileId": "f1", "type": "ANYONE", "role": "reader"}),
+                           ("type Domain", "mcp__google-drive__addPermission", {"fileId": "f1", "type": "Domain", "domain": "pelda.hu"}),
+                           ("visibility PUBLIC", NEW_CREATE, dict(INVITE, visibility="PUBLIC"))):
+        code, _, err = run(root, call(tool, ti))
+        check(f"s2: {name} -> summary says NYILVANOS (case-insensitive)", code == 2 and "\nNYILVANOS\n" in err, err[:400])
 
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
