@@ -602,11 +602,21 @@ export function promoteWorkerCredentials(workerPath: string, sharedPath: string)
     const sharedDead = !so || typeof so.refreshToken !== 'string' || so.refreshToken === ''
     const wExp = typeof wo.expiresAt === 'number' ? wo.expiresAt : 0
     const sExp = so && typeof so.expiresAt === 'number' ? so.expiresAt : 0
+    // An equal expiresAt keeps the shared login: without a later expiry there is no evidence the worker's pair is newer.
     if (!sharedDead && (so!.refreshToken === wo.refreshToken || wExp <= sExp)) return 'shared-kept'
-    const merged = { ...(s?.whole ?? {}), claudeAiOauth: w!.whole.claudeAiOauth }
-    const tmp = `${sharedPath}.tmp.${process.pid}.workerpromote`
-    writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 })
-    renameSync(tmp, sharedPath)
+    // A symlinked shared login (some hosts link ~/.claude/.credentials.json elsewhere) keeps its link: write its target.
+    const target = existsSync(sharedPath) ? realpathSync(sharedPath) : sharedPath
+    // Re-read right before the write: if the main session refreshed the shared login meanwhile, that pair is the live
+    // one and stays (the read-modify-write window is then the few lines below, not the whole decision above).
+    const s2 = existsSync(target) ? readCredentialsJson(target) : null
+    if ((s2?.oauth?.refreshToken ?? null) !== (so?.refreshToken ?? null)) return 'shared-kept'
+    const merged = { ...(s2?.whole ?? {}), claudeAiOauth: w!.whole.claudeAiOauth }
+    const tmp = `${target}.tmp.${process.pid}.workerpromote`
+    // A leftover staging file (a crash between write and rename) would keep its old mode: remove it, then create
+    // exclusively, so the 0600 always applies.
+    rmSync(tmp, { force: true })
+    writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, target)
     logger.warn({ workerPath, sharedDead }, 'worker: promoted the worker-written OAuth pair into the shared login before relinking (WORKERCREDPROMOTE)')
     return 'promoted'
   } catch (err) {
