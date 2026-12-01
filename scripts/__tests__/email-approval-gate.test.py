@@ -856,7 +856,7 @@ with tempfile.TemporaryDirectory() as td:
               code == 2 and anchor_from_stderr(err) is not None, f"exit={code} err={err[:200]!r}")
     # A reply with replyAll set reaches every participant of the original, not the
     # listed `to`, so it never takes the standing path (review k3 finding 2).
-    for flag in (True, "true", 1):
+    for flag in (True, "true", 1, ""):
         code, out, err = run_gate(store, connector("reply", to=["dani@pelda.hu"], replyAll=flag,
                                                    body="Kedves Ügyfelünk! Válasz."))
         check(f"standing: a connector reply with replyAll={flag!r} and a listed to still needs approval",

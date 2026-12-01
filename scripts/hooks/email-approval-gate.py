@@ -1753,7 +1753,7 @@ def summarize(env: dict) -> str:
         extra += f" | Muvelet: {env['mcp_op']}"
     if env.get("message_id"):
         extra += f" | Eredeti level (messageId): {env['message_id']}"
-    if env.get("reply_all"):
+    if env.get("reply_all") is not None:
         # Only str(True) is a reply-all; any other value is shown raw (the anchor already tells them apart).
         extra += (" | Valasz MINDENKINEK" if env["reply_all"] == "True" else f" | replyAll mezo: {env['reply_all']}")
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
@@ -1907,7 +1907,7 @@ def main():
     # (PR #2098 review: messageId + a listed `to` -> exit 0 at level 2).
     # A reply_all/forward TOOL (mcp_op) never takes the standing path, whatever key names its original,
     # and neither does a reply with replyAll set: it reaches every participant, not the listed `to`.
-    hit = (None if script_ex or tool_input.get("messageId") or env.get("mcp_op") or env.get("reply_all")
+    hit = (None if script_ex or tool_input.get("messageId") or env.get("mcp_op") or env.get("reply_all") is not None
            else standing_match(env, standing))
     if hit:
         # The list makes the address a CANDIDATE; only the owner's one-time
