@@ -258,8 +258,8 @@ class _VisibleText(HTMLParser):
     _ATTRS = frozenset({"style", "class", "id", "dir", "lang", "href", "target", "rel", "title", "src", "alt", "width",
                         "height", "border", "cellpadding", "cellspacing", "align", "valign", "bgcolor", "color",
                         "size", "face", "colspan", "rowspan", "charset", "content", "http-equiv", "name", "start",
-                        "type"})
-    _PROPS = frozenset({"background-color", "border", "border-top", "border-right", "border-bottom", "border-left",
+                        "type", "role"})
+    _PROPS = frozenset({"background", "background-color", "border", "border-top", "border-right", "border-bottom", "border-left",
                         "border-color", "border-style", "border-width", "border-collapse", "border-radius",
                         "border-spacing", "color", "display", "font-size", "font-weight", "font-style", "font-family",
                         "height", "line-height", "margin", "margin-top", "margin-right", "margin-bottom",
@@ -312,6 +312,8 @@ class _VisibleText(HTMLParser):
                 color = _color(value) or self._fail(f"color {value!r}") or color
             elif name == "background-color":
                 bg = _color(value) or self._fail(f"background-color {value!r}") or bg
+            elif name == "background":
+                bg = _background_color(value) or self._fail(f"background {value!r}") or bg
         if _contrast(color, bg) < 2.0:
             hides = True
         return (tag, hides, color, bg)
@@ -327,6 +329,8 @@ class _VisibleText(HTMLParser):
         for k in a:
             if k not in self._ATTRS:
                 self._fail(f"{k}= on <{tag}>")
+        if a.get("role", "presentation").strip().lower() not in ("presentation", "none"):
+            self._fail(f"role={a['role']!r}")
         for v in a.values():
             if _BIDI.search(v):
                 self._fail("bidi control")
@@ -410,6 +414,23 @@ def _color(v):
     if m and all(int(x) <= 255 for x in m.groups()):
         return tuple(int(x) for x in m.groups())
     return None
+
+
+def _background_color(v):
+    """The colour of a `background` shorthand that holds only a colour, non-negative positions and repeat keywords
+    (a mail template writes `0% 0% repeat rgb(11,107,95)`); anything else (an image, a gradient) is undecidable."""
+    tokens = re.findall(r"rgb\([^)]*\)|[^\s]+", v)
+    color = None
+    for t in tokens:
+        c = _color(t)
+        if c is not None and color is None:
+            color = c
+        elif t in ("repeat", "no-repeat", "repeat-x", "repeat-y", "scroll", "fixed", "left", "right", "top",
+                   "bottom", "center") or re.fullmatch(r"\d+(\.\d+)?(%|px)?", t):
+            continue
+        else:
+            return None
+    return color
 
 
 def _contrast(c1, c2):

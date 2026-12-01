@@ -461,6 +461,13 @@ with tempfile.TemporaryDirectory() as td:
                      ("text inside a table outside a cell", "<table>Nem<tr><td>a</td></tr></table>"),
                      ("an unclosed element", "<p><span>a</p>")):
         check(f"6324 J2-d, {label}: refused", shown(h) is None)
+    # Marveen 6327: real templates (a partner offer) use role="presentation" and a colour-only background shorthand.
+    t = shown("<table role='presentation' style='background:0% 0% repeat rgb(11,107,95)'><tr><td style='color:#ffffff'>Ajánlat</td></tr></table>")
+    check("a template table: role=presentation and a colour background shorthand, white text on it: allowed", t is not None and t[0] == "Ajánlat", str(t))
+    for label, h in (("role other than presentation", "<div role='button'>a</div>"),
+                     ("a gradient background", "<div style='background:linear-gradient(#fff,#000)'>a</div>"),
+                     ("white text on a white background shorthand", "<div style='background:0% 0% repeat rgb(255,255,255)'><span style='color:#fff'>Nem</span></div>")):
+        check(f"{label}: refused", shown(h) is None)
 
 print("review 6311 M3: a reply binds its reply headers; a letter that is not a reply goes out without a thread")
 with tempfile.TemporaryDirectory() as td:

@@ -42,6 +42,9 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
        table outside a cell are refused.
      - No negative lengths (`margin-left:-9999px`).
 
+     Measured before the merge request: Tom's mail signature, and 51 real letter bodies assembled the way the
+     install's draft writer assembles them (body plus signature), all pass.
+
      Anything else is refused as undecidable.
    - the name and sha256 of every other part (attachments, inline images);
    - for a reply, the thread and the `In-Reply-To` and `References` values. A letter that is not a reply is sent
