@@ -6,9 +6,12 @@ permission change and a Drive access request all reach other people (an
 invitation, a notification email, a new reader). Owner decision (Marveen
 20966/20971): every such call needs a live, one-shot owner approval, whatever
 the autonomy level says. The one exemption: creating an event with NO
-attendees on the primary calendar (calendarId absent or "primary"), with no
-`account` alias, not public and without anyoneCanAddSelf, which only writes the
-owner's own calendar; a shared calendar's readers would see it.
+attendees on the primary calendar (calendarId absent or exactly "primary"),
+carrying only the plain event keys of EXEMPT_KEYS (no account alias, visibility,
+guest flags or eventType: an outOfOffice/focusTime event auto-declines other
+people's invites), which only writes the owner's own calendar; a shared
+calendar's readers would see it. With several cocal accounts "primary" is the
+FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
 
 Scope is the tool name's suffix after the last `__`, so any server prefix is in
 scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
@@ -80,8 +83,13 @@ READ_ONLY = frozenset({
     "get-current-time",
 })
 # A top-level key is printed raw as a summary label: anything else could forge a line.
-KEY_RE = re.compile(r"^[A-Za-z0-9_]+$")
+KEY_RE = re.compile(r"[A-Za-z0-9_]+")  # used with fullmatch: `$` also matches before a final \n
 ATTENDEE_KEYS = ("attendees", "attendeeEmails")
+# The only keys an approval-free create may carry: anything else (eventType outOfOffice/focusTime
+# auto-declines other people's invites, conferenceData, guest flags...) can reach a third party.
+EXEMPT_KEYS = frozenset(ATTENDEE_KEYS) | {"summary", "description", "location", "start", "end", "startTime",
+                                           "endTime", "timeZone", "colorId", "reminders", "transparency",
+                                           "calendarId"}
 # Notification defaults from the schemas, shown when the call omits the field.
 NOTIFY_DEFAULT = {
     "gdrive.createCalendarEvent": "none", "gdrive.updateCalendarEvent": "none",
@@ -122,7 +130,9 @@ def _show(v):
 
 def _addresses(v):
     # The whole attendee object: displayName, comment, additionalGuests reach the invitee too.
-    return ", ".join(_show(a) for a in (v if isinstance(v, list) else [v]))
+    if not isinstance(v, list) or not v:
+        return _show(v)  # an empty list stays visible as []
+    return ", ".join(_show(a) for a in v)
 
 
 def summary_block(op, ti, anchor):
@@ -138,7 +148,7 @@ def summary_block(op, ti, anchor):
                        ("addedAttendees", "uj resztvevok"), ("addedAttendeeEmails", "uj resztvevok"),
                        ("removedAttendeeEmails", "eltavolitott resztvevok"),
                        ("emailAddress", "cimzett"), ("domain", "domain")):
-        if not _empty(ti.get(key)):
+        if key in ti:  # an empty list on an update removes every guest and notifies them
             lines.append(f"{label}: {_addresses(ti[key])}")
     notify = [k for k in ("sendUpdates", "notificationLevel", "sendNotificationEmail") if k in ti]
     if notify:
@@ -228,16 +238,14 @@ def main():
     if suffix not in WRITE_TOOLS:
         deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
              "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
-    bad_keys = [k for k in tool_input if not KEY_RE.match(k)]
+    bad_keys = [k for k in tool_input if not KEY_RE.fullmatch(k)]
     if bad_keys:
         deny(f"{tool}: a tool_input kulcsa nem [A-Za-z0-9_] ({_show(bad_keys[:3])}) -- "
              "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
-    if (suffix in CREATE_TOOLS and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
-            and tool_input.get("calendarId", "primary") == "primary"
-            and "account" not in tool_input  # the gate cannot see which account an alias names
-            and str(tool_input.get("visibility", "")).lower() != "public"
-            and tool_input.get("anyoneCanAddSelf", False) is False):
-        sys.exit(0)  # no attendee, primary calendar, own account, not public: only the owner's calendar
+    if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
+            and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
+            and tool_input.get("calendarId", "primary") == "primary"):
+        sys.exit(0)  # plain event, no attendee, primary calendar of the default account: only the owner's calendar
 
     op, category = WRITE_TOOLS[suffix]
     canon = canonical(op, tool_input)
