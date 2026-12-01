@@ -98,6 +98,8 @@ const EXEMPT: Record<string, string> = {
     'PreToolUse Bash gate (NPMSYMLINK1020), shipped ahead of its wiring: which settings it goes into is the maintainer\'s step after review. The stale-exemption check below forces this entry out the moment it is registered.',
   'mio-orszem-precheck.sh':
     'scheduler preCheck for the HOST-LOCAL marveen-io-kozosseg-orszem task (ORSICTX912): the mio community sentinel is this install\'s own and deliberately NOT seeded (a repo seed would ship it to every customer install), so its registration lives in the host ~/.claude/scheduled-tasks task-config -- outside this corpus by design. Wiring is gated on the ORSICTX912 activation order (host restart -> verify -> merge -> build+restart); the hermetic fail-direction tests are scripts/__tests__/mio-orszem-precheck.test.py.',
+  'calendar-invite-gate.py':
+    'PreToolUse gate for Calendar invites and Drive sharing, shipped NOT YET WIRED: its settings registration is a separate change after review, so until then it does not run; the hermetic tests are scripts/__tests__/calendar-invite-gate.test.py. Drop this entry when the wiring lands.',
 }
 
 function readSurfaces(rels: readonly string[]): string {
