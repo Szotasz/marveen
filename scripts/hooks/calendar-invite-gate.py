@@ -90,12 +90,20 @@ ATTENDEE_KEYS = ("attendees", "attendeeEmails")
 EXEMPT_KEYS = frozenset(ATTENDEE_KEYS) | {"summary", "description", "location", "start", "end", "startTime",
                                            "endTime", "timeZone", "colorId", "reminders", "transparency",
                                            "calendarId"}
-# Notification defaults from the schemas, shown when the call omits the field.
+# Notification default of EVERY write op, from its own schema, shown when the call omits the
+# field; None = the schema states no default (or has no notification field). The test requires
+# one entry per WRITE_TOOLS op. Sources: google-drive MCP tool schemas (sendUpdates "default:
+# none"); the Google calendar MCP schema (notificationLevel "Default: ALL" / "EXTERNAL_ONLY");
+# @cocal/google-calendar-mcp 2.8.1 build/index.js (update-event :5759 and delete-event :5839
+# .default("all"), respond-to-event :5884 "Default is 'none'", create-event(s) optional, no default).
 NOTIFY_DEFAULT = {
     "gdrive.createCalendarEvent": "none", "gdrive.updateCalendarEvent": "none",
-    "gdrive.deleteCalendarEvent": "none", "calendar.create_event": "ALL",
-    "calendar.update_event": "ALL", "calendar.delete_event": "ALL",
-    "calendar.respond_to_event": "EXTERNAL_ONLY",
+    "gdrive.deleteCalendarEvent": "none", "gdrive.shareFile": None, "gdrive.addPermission": None,
+    "gdrive.updatePermission": None, "gdrive.removePermission": None,
+    "calendar.create_event": "ALL", "calendar.update_event": "ALL", "calendar.delete_event": "ALL",
+    "calendar.respond_to_event": "EXTERNAL_ONLY", "drive.request_access": None,
+    "cocal.create-event": None, "cocal.create-events": None, "cocal.update-event": "all",
+    "cocal.delete-event": "all", "cocal.respond-to-event": "none", "cocal.manage-accounts": None,
 }
 
 # Keys summary_block prints under their own label (start/startTime aside).
@@ -153,19 +161,21 @@ def summary_block(op, ti, anchor):
     notify = [k for k in ("sendUpdates", "notificationLevel", "sendNotificationEmail") if k in ti]
     if notify:
         lines.append("ertesites: " + ", ".join(f"{k}={_show(ti[k])}" for k in notify))
-    elif op in NOTIFY_DEFAULT:
+    elif NOTIFY_DEFAULT.get(op) is not None:
         lines.append(f"ertesites: (nincs megadva, alapertek: {NOTIFY_DEFAULT[op]})")
+    else:
+        lines.append("ertesites: (nincs megadva, nincs a semaban)")
     for key, label in (("role", "szerep"), ("type", "tipus"), ("responseStatus", "valasz"),
                        ("emailMessage", "uzenet")):
         if key in ti:
             lines.append(f"{label}: {_show(ti[key])}")
-    if ti.get("type") in ("anyone", "domain") or ti.get("visibility") == "public":
+    if str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public":
         lines.append("NYILVANOS")
     # Every other field (description, responseComment, location, endTime...) is
     # outgoing content the anchor binds, so the owner must see it too.
     shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
     for key in sorted(k for k in ti if k not in shown):
-        lines.append(f"{key}: {_show(ti[key])}")
+        lines.append(f"mezo.{key}: {_show(ti[key])}")  # prefixed: a key named like a label is not a gate line
     lines += [f"horgony: {anchor}", BLOCK_END]
     return "\n".join(lines)
 
