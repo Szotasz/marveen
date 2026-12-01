@@ -82,8 +82,8 @@ def consumed(root, aid="ap-1"):
     return bool(row and row[0] is not None)
 
 
-def draft(to="tom@example.com", cc=None, bcc=None, subject="Test", body="Hello,\nthis is a test.\n", html=None,
-          attach=None, sender="tom@example.com", reply=False, extra=None):
+def draft(to="owner@example.com", cc=None, bcc=None, subject="Test", body="Hello,\nthis is a test.\n", html=None,
+          attach=None, sender="owner@example.com", reply=False, extra=None):
     m = EmailMessage()
     if sender:
         m["From"] = sender
@@ -107,7 +107,7 @@ def draft(to="tom@example.com", cc=None, bcc=None, subject="Test", body="Hello,\
 
 
 class Fake:
-    def __init__(self, raw, thread="18c0ffee", send_status=200, delete_status=204, profile="tom@example.com"):
+    def __init__(self, raw, thread="18c0ffee", send_status=200, delete_status=204, profile="owner@example.com"):
         self.raw, self.thread, self.send_status, self.delete_status, self.profile = raw, thread, send_status, delete_status, profile
         self.calls = []
 
@@ -195,7 +195,7 @@ with tempfile.TemporaryDirectory() as td:
     anchor = gate.content_anchor(env) if env else ""
     check("the printed anchor is content_anchor of the printed envelope", bool(anchor) and anchor in err)
     check("the envelope carries bcc, account, html, the attachment and the thread",
-          env.get("bcc") == ["archiv@example.com"] and env.get("account") == "tom@example.com" and len(env.get("html_sha256", "")) == 64
+          env.get("bcc") == ["archiv@example.com"] and env.get("account") == "owner@example.com" and len(env.get("html_sha256", "")) == 64
           and [a["name"] for a in env.get("attachments", [])] == ["ajanlat.pdf"] and env.get("reply_to") == ["gmail-thread", "18c0ffee", "in-reply-to:<orig@example.com>", "references:"])
     check("the envelope has only the fields the server verifies (src/approval-envelope.ts parseEnvelope)",
           set(env) <= TS_KNOWN and all(set(a) == {"name", "sha256"} for a in env.get("attachments", [])))
@@ -249,7 +249,7 @@ print("drafts the sender will not read as one letter: refused before any check o
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     m = EmailMessage()
-    m["From"], m["To"], m["Subject"] = "tom@example.com", "a@example.com", "x"
+    m["From"], m["To"], m["Subject"] = "owner@example.com", "a@example.com", "x"
     m.make_mixed()
     for t in ("one", "two"):
         part = EmailMessage()
@@ -356,7 +356,7 @@ with tempfile.TemporaryDirectory() as td:
     f = Fake(draft(sender="other@example.com"))
     code, out, err, _ = run(root, f)
     check("a From that is not the profile address: refused", code == 3 and f.sends() == [], err[:300])
-    f = Fake(draft(sender="Tom <TOM@example.com>"))
+    f = Fake(draft(sender="Owner <OWNER@example.com>"))
     code, out, err, _ = run(root, f)
     check("the profile address with a name and in another case: sent", code == 0 and len(f.sends()) == 1, err[:300])
     f = Fake(draft(), profile="")
@@ -391,10 +391,10 @@ with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     # The lines the sender adds go through the copy check with the letter: they must be accented Hungarian
     # (an unaccented line refused every HTML letter in an earlier head).
-    for label, raw in (("same words + a link", draft(subject="Teszt", body="Kedves Tom!\nEz egy próba levél.\n",
-                                                      html="<p>Kedves Tom!</p><p>Ez egy <a href='https://example.com/a'>próba</a> levél.</p>")),
-                       ("other words + an image", draft(subject="Teszt", body="Kedves Tom!\nEz egy próba levél.\n",
-                                                         html="<p>Kedves Tom!</p><img alt='logó' src='cid:x'>"))):
+    for label, raw in (("same words + a link", draft(subject="Teszt", body="Kedves Ügyfelünk!\nEz egy próba levél.\n",
+                                                      html="<p>Kedves Ügyfelünk!</p><p>Ez egy <a href='https://example.com/a'>próba</a> levél.</p>")),
+                       ("other words + an image", draft(subject="Teszt", body="Kedves Ügyfelünk!\nEz egy próba levél.\n",
+                                                         html="<p>Kedves Ügyfelünk!</p><img alt='logó' src='cid:x'>"))):
         f = Fake(raw)
         code, out, err, _ = run(root, f)
         check(f"a Hungarian HTML letter passes the copy check with the added lines ({label})", code == 0 and len(f.sends()) == 1, err[:400])
@@ -449,9 +449,9 @@ with tempfile.TemporaryDirectory() as td:
         check(f"{label}: refused", shown(h) is None)
     t = shown("<table><tr><td style='font-size:0px;line-height:0' width='3'>&nbsp;</td><td>visible</td></tr></table>")
     check("a spacer cell without text (as in a mail signature) is allowed", t is not None and t[0] == "visible", str(t))
-    t = shown("<div dir='ltr'><p style='color:rgb(22,40,58);font-size:13px;line-height:20px'>Kedves Tom!</p>"
+    t = shown("<div dir='ltr'><p style='color:rgb(22,40,58);font-size:13px;line-height:20px'>Kedves Ügyfelünk!</p>"
               "<a href='https://example.com' style='color:rgb(10,109,181);text-decoration:none'>link</a></div>")
-    check("ordinary formatted text is allowed and shown", t is not None and t[0] == "Kedves Tom!\nlink" and t[1] == ["https://example.com"], str(t))
+    check("ordinary formatted text is allowed and shown", t is not None and t[0] == "Kedves Ügyfelünk!\nlink" and t[1] == ["https://example.com"], str(t))
     f = Fake(draft(html="<p>Hello,</p><p>more words</p>"))
     code, out, err, _ = run(root, f)
     check("a letter whose HTML shows more is sent with that text approved", code == 0, err[:300])
