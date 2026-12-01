@@ -1745,7 +1745,8 @@ def summarize(env: dict) -> str:
     if env.get("message_id"):
         extra += f" | Eredeti level (messageId): {env['message_id']}"
     if env.get("reply_all"):
-        extra += f" | Valasz MINDENKINEK (replyAll={env['reply_all']})"
+        # Only str(True) is a reply-all; any other value is shown raw (the anchor already tells them apart).
+        extra += (" | Valasz MINDENKINEK" if env["reply_all"] == "True" else f" | replyAll mezo: {env['reply_all']}")
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
@@ -1895,7 +1896,8 @@ def main():
     # none of which this gate read. The envelope only shows the messageId as a
     # `to` token when `to` is empty, so this is decided on the call itself
     # (PR #2098 review: messageId + a listed `to` -> exit 0 at level 2).
-    hit = None if script_ex or tool_input.get("messageId") else standing_match(env, standing)
+    # A reply_all/forward TOOL (mcp_op) never takes the standing path, whatever key names its original.
+    hit = None if script_ex or tool_input.get("messageId") or env.get("mcp_op") else standing_match(env, standing)
     if hit:
         # The list makes the address a CANDIDATE; only the owner's one-time
         # approval makes it live. Checked before the trace, because an address

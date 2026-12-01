@@ -691,6 +691,10 @@ with tempfile.TemporaryDirectory() as td:
     check("LEVELKAPUGOOGLE1201: the summary shows reply-all", "MINDENKINEK" in s_all, s_all)
     check("LEVELKAPUGOOGLE1201: the summary shows the forwarded original and the operation",
           "m7" in s_fwd and "Muvelet: forward" in s_fwd, s_fwd)
+    s_raw = _g.summarize(_ex.collect_email_envelope("mcp__claude_ai_Gmail__reply",
+                                                    {"messageId": "m1", "body": body, "replyAll": 0}))
+    check("LEVELKAPUGOOGLE1201: a non-True replyAll is shown raw, not as reply-all",
+          "MINDENKINEK" not in s_raw and "replyAll mezo: 0" in s_raw, s_raw)
     check("LEVELKAPUGOOGLE1201: a plain reply's summary has none of them (control)",
           "MINDENKINEK" not in s_plain and "Muvelet" not in s_plain and "Eredeti level" not in s_plain, s_plain)
 
@@ -723,6 +727,13 @@ with tempfile.TemporaryDirectory() as td:
         code, out, err = run_gate(store, connector(tool, messageId="m1", to=["dani@pelda.hu"],
                                                    body="Kedves Ügyfelünk! Válasz."))
         check(f"standing: a connector {tool} with messageId and a listed to still needs approval",
+              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
+    # k3: the forward/reply_all TOOL never takes the standing path, even when its
+    # original is named by another key than messageId.
+    for tool in ("forward", "reply_all"):
+        code, out, err = run_gate(store, connector(tool, id="m1", to=["dani@pelda.hu"],
+                                                   body="Kedves Ügyfelünk! Válasz."))
+        check(f"LEVELKAPUGOOGLE1201: a connector {tool} without messageId and a listed to still needs approval",
               code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
     code, out, _ = run_gate(store, connector("send_message", to=["dani@pelda.hu"], subject="T",
                                              body="Kedves Ügyfelünk! Levél."))
