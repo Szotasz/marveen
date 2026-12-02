@@ -1739,6 +1739,9 @@ function hereStringOnlyReachesReaders(segs, j) {
     if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
     const own = segs[m].own ?? ''
     if (/[<>]\(/.test(own)) return false
+    // Output sent to a descriptor (>&3, >&"${COPROC[1]}") or to a variable target (> "$f") leaves the span this rule
+    // can follow: the reader would hand the text to whatever holds that descriptor. 2>&1 and 1>&2 stay allowed.
+    if (/>&\s*\S|>\|?\s*["']?\$/.test(own.replace(/[12]>&[12](?![0-9])/g, ''))) return false
     const words = wordsOf(own)
     if (!words || !words.length) return false
     const { rest, wrapped } = unwrapRun(words)

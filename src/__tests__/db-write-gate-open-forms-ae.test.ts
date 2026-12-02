@@ -143,12 +143,16 @@ describe('(e) its text as code beyond a substitution in place', () => {
     ['to a debugger', `gdb -batch -x /dev/stdin <<< "$(cat ${F})"`],
     ['through a pipe into a process substitution', `cat <<< "$(cat ${F})" | tee >(bash) >/dev/null`],
     ['to a reader whose output goes to a process substitution', `head -c 9999 <<< "$(cat ${F})" > >(bash)`],
+    ['to a reader whose output goes to a descriptor opened before', `exec 3> >(bash); cat <<< "$(cat ${F})" >&3`],
+    ['to a reader whose output goes to a coprocess through a variable descriptor', `coproc bash; head -c 9999 <<< "$(cat ${F})" >&"\${COPROC[1]}"`],
+    ['to a reader whose output goes to a variable target', `O=/tmp/o; cat <<< "$(cat ${F})" > "$O"; bash "$O"`],
   ])('a here-string, %s, is denied', (_, tail) => { expect(bash(H(F) + tail)).toEqual(DENY) })
   it.each([
     ['wc', `wc -l <<< "$(cat ${F})"`],
     ['grep', `grep -c x <<< "$(cat ${F})"`],
     ['jq', `jq . <<< "$(cat ${F})"`],
     ['a reader through a pipe into a reader', `cat <<< "$(cat ${F})" | wc -l`],
+    ['a reader with its stderr joined to stdout', `wc -l <<< "$(cat ${F})" 2>&1`],
   ])('a here-string of the file to %s, a program that only reads it, passes', (_, tail) => {
     expect(bash(H(F) + tail)).toEqual(ALLOW)
   })
