@@ -442,6 +442,14 @@ describe('the verdict mark', () => {
     const v = join(dir, 'verdict')
     for (const f of [victim, join(dir, 'other'), join(base, 'verdict')]) expect(markGateEntered({ GATE_VERDICT_FILE: f })).toBe(false)
     expect(readFileSync(victim, 'utf-8')).toBe('keep')
+    // an EMPTY file outside a gate-run.* directory, and one named otherwise inside it: never written
+    const emptyVictim = join(base, 'empty-victim')
+    const emptyOther = join(dir, 'other-empty')
+    writeFileSync(emptyVictim, ''); writeFileSync(emptyOther, '')
+    expect(markGateEntered({ GATE_VERDICT_FILE: emptyVictim })).toBe(false)
+    expect(markGateEntered({ GATE_VERDICT_FILE: emptyOther })).toBe(false)
+    expect(readFileSync(emptyVictim, 'utf-8')).toBe('')
+    expect(readFileSync(emptyOther, 'utf-8')).toBe('')
     expect(markGateEntered({ GATE_VERDICT_FILE: v })).toBe(false) // not there: never created
     expect(existsSync(v)).toBe(false)
     writeFileSync(v, 'x')
@@ -459,8 +467,9 @@ describe('the verdict mark', () => {
   })
 })
 
-// Every shipped gate leaves the mark: each one, run through the launcher switched on with a payload it allows, is
-// let through (an unmarked gate would be denied with "nincs verdikt-jel").
+// Every shipped gate leaves the mark, whatever it decides: each one runs directly with GATE_VERDICT_FILE on a prepared
+// empty verdict file, and the file must say "entered" afterwards. Then the same gate through the launcher, switched on,
+// must not be denied for a missing mark.
 describe('every shipped gate leaves the verdict mark', () => {
   const GATES: [string, string][] = [
     ['scripts/hooks/db-write-gate.mjs', 'Bash'], ['scripts/hooks/egress-gate.mjs', 'WebFetch'],
@@ -485,6 +494,12 @@ describe('every shipped gate leaves the verdict mark', () => {
         const inv = rel.endsWith('.py') ? `python3 -I -S "${g}"` : rel.endsWith('.sh') ? `bash "${g}"` : `"${process.execPath}" "${g}"`
         const cmd = failClosedGateRun(inv, rel.split('/').pop()!, 10, scratch)
         const payload = JSON.stringify({ session_id: 't', hook_event_name: 'PreToolUse', tool_name: tool, tool_input: tool === 'WebFetch' ? { url: 'https://example.com/', prompt: 'x' } : tool === 'Bash' ? { command: 'echo hello' } : { name: 'x' }, cwd: scratch })
+        const vdir = join(scratch, 'gate-run.TEST')
+        mkdirSync(vdir)
+        const vfile = join(vdir, 'verdict')
+        writeFileSync(vfile, '')
+        const direct = spawnSync('/bin/sh', ['-c', inv], { input: payload, encoding: 'utf-8', env: { ...process.env, CLAUDE_PROJECT_DIR: scratch, GATE_VERDICT_FILE: vfile } })
+        expect(readFileSync(vfile, 'utf-8'), `${rel} rc=${direct.status} ${direct.stderr.slice(0, 200)}`).toBe('entered\n')
         const r = spawnSync('/bin/sh', ['-c', cmd], { input: payload, encoding: 'utf-8', env: { ...process.env, CLAUDE_PROJECT_DIR: scratch, TMPDIR: tmpd } })
         expect(r.stderr, `${rel}: ${r.stderr.slice(0, 300)}`).not.toContain('nincs verdikt-jel')
         expect(r.stderr).not.toContain('a KAPU hibazott')
