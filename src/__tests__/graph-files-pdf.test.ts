@@ -191,6 +191,32 @@ describe('downloadPdf: addressing and the shared credential path', () => {
     expect(calls).toHaveLength(2)
   })
 
+  // The status is known from the headers alone: an error response's body is
+  // untrusted and may never arrive. A throwing body stands in for a stalled one
+  // deterministically, and must not be touched at all.
+  const unreadable403 = () => {
+    const res = new Response('synthetic error body', { status: 403 })
+    const bodySpy = vi.fn(() => Promise.reject(new Error('synthetic-error-body-must-not-be-read')))
+    res.arrayBuffer = bodySpy as typeof res.arrayBuffer
+    return { res, bodySpy }
+  }
+
+  it('reports a Graph 403 without reading the error body', async () => {
+    const { res, bodySpy } = unreadable403()
+    queue(tokenResponse(), res)
+    await expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/HTTP 403/)
+    expect(bodySpy).toHaveBeenCalledTimes(0)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('reports a storage 403 without reading the error body', async () => {
+    const { res, bodySpy } = unreadable403()
+    queue(tokenResponse(), redirect(), res)
+    await expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/HTTP 403/)
+    expect(bodySpy).toHaveBeenCalledTimes(0)
+    expect(calls).toHaveLength(3)
+  })
+
   it('rejects a response whose first 1024 bytes have no %PDF- header', async () => {
     queue(tokenResponse(), new Response('<html>not a pdf</html>'))
     await expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/nem PDF/)
@@ -681,6 +707,11 @@ describe('savePdfDownload (atomic local output)', () => {
       // path the module resolved at import.
       expect(freshClient.CREDS_PATH).toBe(credsPdf)
       expect(basename(freshClient.CREDS_PATH)).toBe('creds.pdf')
+      // The credential file as the destination itself: refused by the guard,
+      // before anything is written, with the bytes untouched.
+      await expect(fresh.savePdfDownload(dirname(credsPdf), 'creds.pdf', PDF)).rejects.toThrowError(/hitelesitesti/)
+      expect(readFileSync(credsPdf)).toEqual(CREDS_PDF_BYTES)
+      expect(readdirSync(dirname(credsPdf)).filter((n) => n.includes('.tmp'))).toEqual([])
       // A different source name in the same directory writes normally and lands
       // beside it: only the credentials inode is refused.
       const beside = await fresh.savePdfDownload(dirname(credsPdf), 'riport.docx', PDF)
@@ -709,6 +740,35 @@ describe('savePdfDownload (atomic local output)', () => {
       syncBuiltinESMExports()
     }
     expect(readFileSync(existing, 'utf-8')).toBe('old output')
+    expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
+  })
+
+  it('rejects when the temp handle close fails and keeps the old output (close before rename)', async () => {
+    const existing = join(outDir, 'riport.pdf')
+    writeFileSync(existing, 'sentinel old output')
+    const closeFailure = new Error('synthetic close failure')
+    // Captured BEFORE spying, so the fake open reaches the real one instead of
+    // calling itself. The real close runs (no fd leak), THEN rejects.
+    const realOpen: (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => Promise<fs.FileHandle> =
+      fs.open.bind(fs)
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+      const handle = await realOpen(path, flags, mode)
+      const realClose = handle.close.bind(handle)
+      handle.close = async () => {
+        await realClose()
+        throw closeFailure
+      }
+      return handle
+    })
+    syncBuiltinESMExports()
+    try {
+      const caught: unknown = await m.savePdfDownload(outDir, 'riport.docx', PDF).catch((e: unknown) => e)
+      expect(caught).toBe(closeFailure)
+    } finally {
+      openSpy.mockRestore()
+      syncBuiltinESMExports()
+    }
+    expect(readFileSync(existing, 'utf-8')).toBe('sentinel old output')
     expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
   })
 
