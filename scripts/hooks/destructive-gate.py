@@ -1472,8 +1472,10 @@ def _find_start_paths(toks, argstart):
 
 # The segmenter splits a command at a substitution, so `find $(echo /tmp) -delete` reaches the rule as a find with no
 # start and a -delete in another segment. A find whose span holds a substitution and a -delete is not decidable here.
-_FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.-])find\b[^;&|\n]*(?:\$\(|`)[^;&|\n]*-delete\b|'
-                                   r'(?<![\w/.-])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
+# A "find" right after a quote is text (a label, a test string), not a command: a quoted shell script is checked on
+# its own (the -c payload), where its find stands at the start.
+_FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)[^;&|\n]*-delete\b|'
+                                   r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
 def check_bash(cmd, _depth=0, cwd=None):
