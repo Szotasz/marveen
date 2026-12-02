@@ -5,6 +5,7 @@ import {
   UPLOAD_TIMEOUT,
   graphError,
   graphFetch,
+  getToken,
   loadCredentials,
   userPath,
   withTimeout,
@@ -465,23 +466,45 @@ export async function savePdfDownload(downloadDir: string, sourcePath: string, b
   return finalPath
 }
 
+export const PDF_TIMEOUT_MESSAGE = `${PREFIX}: a PDF letoltes szallitasa vagy torzse elidőzott (timeout/abort)`
+export const PDF_TRANSPORT_MESSAGE = `${PREFIX}: a PDF letoltes szallitasa vagy torzse elbukott`
+
 /**
- * Sanitize a transport/body failure into a generic PDF-specific error. Fetch,
- * arrayBuffer and undici can echo the requested URL -- a signed storage URL --
- * and low-level details into Error.message, so nothing from the original is
- * reflected: own errors (status/format/token diagnostics, all already safe)
- * pass through unchanged by prefix, aborts become a timeout message, and
- * anything else only its errno code survives. The original is never logged.
- * Pure and tested.
+ * Turn a transport/body failure into a FIXED PDF error. Fetch, arrayBuffer
+ * and undici echo the requested URL -- a signed storage URL -- into
+ * Error.message, and both the message and the errno code are writable by
+ * anyone, so a message that merely STARTS WITH the module prefix proves
+ * nothing. Nothing from the original is reflected: not the message, not the
+ * errno code, only whether it is an abort/timeout BY NAME. An abort or
+ * timeout becomes the fixed timeout message, everything else the fixed
+ * generic one. Own diagnostics (status, invalid redirect, non-PDF body,
+ * token, credentials) are thrown OUTSIDE pdfHop and never pass through here.
+ * The original is never logged.
  */
-function pdfTransportError(e: unknown): Error {
-  if (e instanceof Error && e.message.startsWith(`${PREFIX}:`)) return e
-  const name = e instanceof Error ? e.name : ''
-  if (name === 'AbortError' || name === 'TimeoutError') {
-    return new Error(`${PREFIX}: a PDF letoltes szallitasa vagy torzse elidőzott (timeout/abort)`)
+export function pdfTransportError(e: unknown): Error {
+  const name = (e as { name?: unknown } | null)?.name
+  if (name === 'AbortError' || name === 'TimeoutError') return new Error(PDF_TIMEOUT_MESSAGE)
+  return new Error(PDF_TRANSPORT_MESSAGE)
+}
+
+/** The one own token diagnostic getToken can throw across the network. */
+const PDF_TOKEN_FAILURE = /^graph-files: token request failed \(\d{3} [A-Za-z0-9_.-]+\)$/
+
+/**
+ * Mint the token for the authorized hop. Credentials are loaded first, so
+ * their diagnostics (own, local, no network) surface unchanged; inside
+ * getToken only its status-only "token request failed" is passed through, and
+ * a token-endpoint transport failure, timeout or unparsable body becomes the
+ * same fixed message as any other transport failure.
+ */
+async function pdfToken(): Promise<void> {
+  loadCredentials(PREFIX)
+  try {
+    await getToken(PREFIX)
+  } catch (e) {
+    if (e instanceof Error && PDF_TOKEN_FAILURE.test(e.message)) throw e
+    throw pdfTransportError(e)
   }
-  const code = (e as NodeJS.ErrnoException | null)?.code
-  return new Error(`${PREFIX}: a PDF letoltes szallitasa vagy torzse elbukott${typeof code === 'string' ? ` (${code})` : ''}`)
 }
 
 /**
@@ -493,7 +516,13 @@ function pdfTransportError(e: unknown): Error {
  * stalled first Graph body hang forever. A storage hop is a plain
  * unauthenticated GET with credentials: 'omit' -- no Bearer, no cookies -- with
  * its own hop controller (caller abort + per-hop timer, both listeners removed
- * when the hop ends). Both hops refuse to reflect transport errors verbatim.
+ * when the hop ends). Both hops reduce every transport/body error to a fixed
+ * message.
+ *
+ * On the authorized hop the token is minted by pdfToken first: its own
+ * diagnostics (credentials, status-only token failure) surface unchanged,
+ * and everything the fetches and the body reads can throw is reduced to a
+ * fixed message.
  */
 async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSignal) {
   const readBody = async (res: Response): Promise<Buffer> => {
@@ -504,7 +533,8 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }
   }
   if (authorized) {
-    const hop = await graphFetch<{ res: Response; body: Buffer | null }>(url, {
+    await pdfToken()
+    return graphFetch<{ res: Response; body: Buffer | null }>(url, {
       prefix: PREFIX,
       redirect: 'manual',
       headers: { Accept: 'application/pdf' },
@@ -517,7 +547,6 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }).catch((e: unknown) => {
       throw pdfTransportError(e)
     })
-    return hop
   }
   const controller = new AbortController()
   const onAbort = () => controller.abort()

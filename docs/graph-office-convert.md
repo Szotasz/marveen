@@ -33,18 +33,36 @@ readable only by its operator. Never pass a client secret or access token on
 the command line. An administrator must provision the app's permissions and
 any selected-site grant separately; this command grants nothing.
 
-## Permissions (documented vs. unverified)
+## Permissions (documented minimum vs. one measured case)
 
 The [conversion endpoint](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content-format?view=graph-rest-1.0)
-(`GET .../content?format=pdf`) documents **Files.ReadWrite.All** as the least-privileged
-*application* permission (Sites.ReadWrite.All is higher); the minimum
-*delegated* work-account permission is Files.Read. Do not assume that
-`Files.Read.All` — or a Sites.Selected *read* role alone — is a documented
-conversion permission. [Selected scopes](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)
-need an explicit per-resource grant, and whether `format=pdf` works against a
-site granted only a read role has **not** been verified on a live tenant here.
-Use the app registration the owner's administrator has already scoped and
-verified, without broadening it or relying on automatic consent.
+(`GET .../content?format=pdf`) still documents **Files.ReadWrite.All** as the
+least-privileged *application* permission (Sites.ReadWrite.All is higher); the
+minimum *delegated* work-account permission is Files.Read. That documented
+table is the broad app minimum; do not assume that `Files.Read.All` — or a
+Sites.Selected *read* role alone — is a documented conversion permission.
+[Selected scopes](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)
+need an explicit per-resource grant.
+
+**One narrowly measured case (2026-12-02).** A dedicated synthetic DOCX
+(8105 bytes) was converted on a test tenant whose app token had exactly the
+`Sites.Selected` roles, with a read grant on the site provisioned by the
+operator:
+
+| Request | Result |
+| --- | --- |
+| Item metadata | 200 |
+| Raw content (`/content`) | 302, then 200 |
+| Item on a site outside the grant | 403 |
+| PDF (`/content?format=pdf`) | 302, then 200, `application/pdf`, 92347 bytes, body starts with `%PDF-` |
+
+Enumerating the app's grants returned 403, so the inventory above comes from
+the operator's attestation, not from the app itself. This is a single
+measurement: nothing was measured with `Files.SelectedOperations.Selected`,
+and it is no guarantee for other tenants, other site grants, or other source
+formats. Use the app registration the owner's administrator has already
+scoped and verified, without broadening it or relying on automatic consent:
+this command never requests a broader permission.
 
 ## Network behavior
 
@@ -58,9 +76,12 @@ Each request and the body read are time-bounded. Error output is status-only;
 it never contains API bodies, credentials, or signed download URLs. HTTP 403
 means denied access (check app permissions and the site grant), 404 a missing
 item, 406/415 an unsupported conversion format, and 400 a rejected request or
-unsupported source format. Microsoft's documentation still states a **2 MB**
-source-size limit for conversion; no local measurement or fallback behavior
-beyond the documented endpoint exists here.
+unsupported source format. A failed request or body read (network error,
+timeout, abort) is reported as one fixed message, either the timeout/abort
+one or a generic failure; the underlying error's text and code are not
+shown. Microsoft's documentation still states a **2 MB**
+source-size limit for conversion; no fallback behavior beyond the documented
+endpoint exists here, and the limit itself was not measured.
 
 ## Output
 
@@ -73,5 +94,7 @@ failure. A normal failure removes the invocation's temporary file. Non-PDF
 `get` behavior is unchanged.
 
 Tests use synthetic PDFs and mocked HTTP only. They establish request shape,
-redirect handling, error handling, and local file behavior, rather than
-actual tenant authorization or Word-to-PDF rendering fidelity.
+redirect handling, error handling, and local file behavior. The single live
+measurement above establishes that the conversion endpoint answered for that
+one setup; it does not make the mock tests evidence of tenant authorization,
+and neither proves Word-to-PDF rendering fidelity.

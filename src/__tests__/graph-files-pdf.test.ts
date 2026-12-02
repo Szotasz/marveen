@@ -1,9 +1,22 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { linkSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { logger } from '../logger.js'
 
 // The canonical PDF download: `downloadPdf` on the existing graph-files
 // credentials/token/item addressing, plus the atomic local write. Everything
@@ -269,16 +282,29 @@ describe('downloadPdf: addressing and the shared credential path', () => {
     await stalledAssert
     expect(storageSignal).toBeInstanceOf(AbortSignal)
     expect(storageSignal?.aborted).toBe(true)
-    // Storage hop: unauthenticated request shape.
-    expect(new Headers(calls[1].init.headers).has('authorization')).toBe(false)
-    expect(calls[1].init.credentials).toBe('omit')
+    // Positive control: the authorized hop is the Graph request and it did
+    // carry the bearer (calls[0] is the token mint, not a Graph call).
+    const graphCalls = calls.filter((c) => c.url.includes(client.GRAPH_BASE))
+    expect(graphCalls).toHaveLength(1)
+    expect(graphCalls[0].init.credentials).not.toBe('omit')
+    expect(new Headers(graphCalls[0].init.headers).get('authorization')).toBe(`Bearer ${BEARER}`)
+    // The storage request is found BY ITS SIGNED URL, never by position.
+    const storageCalls = calls.filter((c) => c.url === SIGNED)
+    expect(storageCalls).toHaveLength(1)
+    expect(storageCalls[0].init.redirect).toBe('manual')
+    expect(storageCalls[0].init.credentials).toBe('omit')
+    expect(new Headers(storageCalls[0].init.headers).has('authorization')).toBe(false)
+    expect(new Headers(storageCalls[0].init.headers).has('cookie')).toBe(false)
+    expect(storageCalls[0].init.signal).toBe(storageSignal)
+    expect(tokenCalls).toBe(1)
   })
 
-  it('a pre-aborted external signal aborts the hop before any body is read', async () => {
+  it('a pre-aborted external signal reaches the Graph hop already aborted, and no body is read', async () => {
     const ac = new AbortController()
     ac.abort()
-    // fetch honours an already-aborted signal the way undici does: immediate
-    // AbortError, no response.
+    let bodyReads = 0
+    // fetch is invoked with the already-aborted signal and honours it the way
+    // undici does: immediate AbortError, no response, no network.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL, init: RequestInit = {}) => {
@@ -288,13 +314,26 @@ describe('downloadPdf: addressing and the shared credential path', () => {
           return tokenResponse()
         }
         if (init.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
-        throw new Error(`unexpected request: ${url}`)
+        const res = bodyRes(PDF)
+        res.arrayBuffer = () => {
+          bodyReads++
+          return Promise.resolve(PDF.buffer.slice(0) as ArrayBuffer)
+        }
+        return res
       }),
     )
     await expect(m.downloadPdf('riport.docx', 'onedrive', ac.signal)).rejects.toThrowError(/timeout/)
-    // Only the token mint happened: no Graph content fetch, no body read.
-    expect(calls).toHaveLength(1)
+    // Exactly one token mint and exactly one Graph request, found by URL.
     expect(tokenCalls).toBe(1)
+    const graphCalls = calls.filter((c) => c.url.includes(client.GRAPH_BASE))
+    expect(graphCalls).toHaveLength(1)
+    // The Graph request was handed a signal that was ALREADY aborted, so it
+    // could not proceed to a body; nothing was read on any path.
+    const graphSignal = graphCalls[0].init.signal
+    expect(graphSignal).toBeInstanceOf(AbortSignal)
+    expect(graphSignal?.aborted).toBe(true)
+    expect(bodyReads).toBe(0)
+    expect(calls.filter((c) => c.url === SIGNED)).toHaveLength(0)
   })
 })
 
@@ -353,6 +392,149 @@ describe('downloadPdf: transport/body errors never echo URLs or secrets', () => 
     await assertSanitized(m.downloadPdf('riport.docx'))
   })
 })
+
+describe('downloadPdf: transport errors become FIXED messages (no message, code or name passthrough)', () => {
+  // An Error's message and code are writable by anyone, and a low-level error
+  // can carry the signed URL: neither may survive, not even when the message
+  // is dressed up as one of this module's own diagnostics.
+  const LEAKS = [SIGNED, SECRET, BEARER, 'synthetic-signed-value']
+  const withCode = (e: Error, code: string) => {
+    Object.assign(e, { code })
+    return e
+  }
+  const injected: Array<[string, () => unknown]> = [
+    ['message disguised as an own graph-files diagnostic', () => new Error(`graph-files: ${SIGNED} ${SECRET} ${BEARER}`)],
+    ['errno code carrying the sentinels', () => withCode(new Error('fetch failed'), `${SIGNED} ${SECRET} ${BEARER}`)],
+    ['message and errno code both carrying the sentinels', () => withCode(new Error(`graph-files: ${SIGNED}`), SECRET)],
+    ['abort name on an error whose message carries the sentinels', () => {
+      const e = new Error(`This operation was aborted ${SIGNED} ${SECRET}`)
+      e.name = 'AbortError'
+      return withCode(e, BEARER)
+    }],
+    ['Error name dressed up as a graph-files diagnostic', () => {
+      const e = new Error(`${SIGNED} ${SECRET}`)
+      e.name = `graph-files: ${BEARER}`
+      return e
+    },
+    ['a non-Error throw carrying the sentinels', () => ({ message: `graph-files: ${SIGNED}`, code: SECRET })],
+  ]
+
+  const rejectingFetch = (target: 'graph' | 'storage', make: () => unknown) =>
+    async (url: string | URL, init: RequestInit): Promise<Response> => {
+      calls.push({ url: String(url), init })
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return tokenResponse()
+      }
+      const isGraph = String(url).includes(client.GRAPH_BASE)
+      if (target === 'graph') {
+        if (!isGraph) throw new Error(`unexpected request: ${url}`)
+      } else {
+        if (isGraph) return redirect()
+        if (String(url) !== SIGNED) throw new Error(`unexpected request: ${url}`)
+      }
+      throw make()
+    }
+
+  const bodyRejectingWith = (target: 'graph' | 'storage', make: () => unknown) =>
+    async (url: string | URL, init: RequestInit): Promise<Response> => {
+      calls.push({ url: String(url), init })
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return tokenResponse()
+      }
+      const isGraph = String(url).includes(client.GRAPH_BASE)
+      const res = bodyRes(PDF)
+      res.arrayBuffer = () => Promise.reject(make())
+      if (target === 'graph') {
+        if (!isGraph) throw new Error(`unexpected request: ${url}`)
+        return res
+      }
+      if (isGraph) return redirect()
+      if (String(url) !== SIGNED) throw new Error(`unexpected request: ${url}`)
+      return res
+    }
+
+  const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const
+
+  const catchFixed = async (
+    p: Promise<Buffer>,
+    expected: 'timeout' | 'generic',
+  ): Promise<void> => {
+    const logSpies = LOG_LEVELS.map((level) => vi.spyOn(logger, level))
+    let caught: unknown
+    try {
+      caught = await p.catch((e: unknown) => e)
+    } finally {
+      const logged = logSpies.flatMap((spy) => spy.mock.calls.flat())
+      logSpies.forEach((spy) => spy.mockRestore())
+      // The original exception is never logged either (not nested in a log
+      // record, not as an Error argument).
+      const text = JSON.stringify(logged, (_key, value: unknown) =>
+        value instanceof Error ? { name: value.name, message: value.message, code: (value as { code?: unknown }).code } : value,
+      )
+      expect(logged.some((entry) => entry instanceof Error)).toBe(false)
+      for (const leak of LEAKS) expect(text).not.toContain(leak)
+    }
+    expect(caught).toBeInstanceOf(Error)
+    const err = caught as Error & { code?: unknown }
+    const message = err.message
+    for (const leak of LEAKS) expect(message).not.toContain(leak)
+    expect(err.code).toBeUndefined()
+    expect(message).toBe(expected === 'timeout' ? m.PDF_TIMEOUT_MESSAGE : m.PDF_TRANSPORT_MESSAGE)
+  }
+
+  for (const [label, make] of injected) {
+    const expected = label.startsWith('abort name') ? 'timeout' : 'generic'
+    it(`Graph fetch: ${label}`, async () => {
+      vi.stubGlobal('fetch', vi.fn(rejectingFetch('graph', make)))
+      await catchFixed(m.downloadPdf('riport.docx'), expected)
+      expect(calls).toHaveLength(2)
+    })
+    it(`storage fetch: ${label}`, async () => {
+      vi.stubGlobal('fetch', vi.fn(rejectingFetch('storage', make)))
+      await catchFixed(m.downloadPdf('riport.docx'), expected)
+      expect(calls).toHaveLength(3)
+    })
+    it(`Graph body: ${label}`, async () => {
+      vi.stubGlobal('fetch', vi.fn(bodyRejectingWith('graph', make)))
+      await catchFixed(m.downloadPdf('riport.docx'), expected)
+      expect(calls).toHaveLength(2)
+    })
+    it(`storage body: ${label}`, async () => {
+      vi.stubGlobal('fetch', vi.fn(bodyRejectingWith('storage', make)))
+      await catchFixed(m.downloadPdf('riport.docx'), expected)
+      expect(calls).toHaveLength(3)
+    })
+  }
+
+  it('own diagnostics made outside the transport boundary are unchanged (token failure stays status-only)', async () => {
+    queue(new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 }))
+    const caught: unknown = await m.downloadPdf('riport.docx').catch((e: unknown) => e)
+    expect((caught as Error).message).toBe('graph-files: token request failed (401 invalid_client)')
+    expect(calls).toHaveLength(1)
+  })
+
+  // The token mint shares the boundary: only its status-only own diagnostic
+  // (an ordinary short error code) passes; anything a token-endpoint fetch or
+  // body can carry is reduced the same way.
+  const tokenSteps: Array<[string, () => Promise<Response>, 'generic' | 'timeout']> = [
+    ['fetch error dressed as an own diagnostic', async () => { throw new Error(`graph-files: ${SIGNED} ${SECRET}`) }, 'generic'],
+    ['fetch error whose errno code carries the sentinels', async () => { throw withCode(new Error('fetch failed'), `${SIGNED} ${BEARER}`) }, 'generic'],
+    ['token-endpoint timeout', async () => { throw new DOMException(`aborted ${SIGNED}`, 'AbortError') }, 'timeout'],
+    ['unparsable token body', async () => new Response(`${SIGNED} not json`, { status: 200 }), 'generic'],
+    ['error body whose code field echoes a signed URL', async () => new Response(JSON.stringify({ error: `invalid_client ${SIGNED}` }), { status: 401 }), 'generic'],
+  ]
+  it.each(tokenSteps)('token mint: %s becomes a fixed message', async (_label, step, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(url), init })
+      if (!isTokenUrl(url)) throw new Error(`unexpected request: ${url}`)
+      return step()
+    }))
+    await catchFixed(m.downloadPdf('riport.docx'), expected)
+    expect(calls).toHaveLength(1)
+  })
+}
 
 describe('downloadPdf: folder mode', () => {
   const FOLDER_CREDS = `${readFileSync(credsFile, 'utf-8')}\nSHAREPOINT_DRIVE_ID=b!drive\nSHAREPOINT_FOLDERS=Beszerzes:01AAA\n`
@@ -413,9 +595,21 @@ describe('savePdfDownload (atomic local output)', () => {
   })
 
   it('refuses a symlink destination', async () => {
-    symlinkSync(credsFile, join(outDir, 'riport.pdf'))
-    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/sima fajl/)
-    expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
+    // The symlink target is an ordinary, NON-credential file: the inode guard
+    // must not fire here, so the refusal is the not-a-regular-file one.
+    const otherDir = mkdtempSync(join(tmpdir(), 'graph-pdf-sentinel-'))
+    try {
+      const sentinel = join(otherDir, 'sentinel.txt')
+      writeFileSync(sentinel, 'plain sentinel, not a credential')
+      symlinkSync(sentinel, join(outDir, 'riport.pdf'))
+      await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/sima fajl/)
+      expect(readFileSync(sentinel, 'utf-8')).toBe('plain sentinel, not a credential')
+      expect(lstatSync(join(outDir, 'riport.pdf')).isSymbolicLink()).toBe(true)
+      expect(readdirSync(otherDir)).toEqual(['sentinel.txt'])
+      expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true })
+    }
   })
 
   it('refuses a hard link to the shared credential file (same inode)', async () => {
@@ -425,12 +619,61 @@ describe('savePdfDownload (atomic local output)', () => {
     expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
   })
 
+  // The module under test reads MARVEEN_MAIL_CREDS once, at import. Pointing
+  // it at a synthetic `creds.pdf` needs fresh modules; env and modules are
+  // restored in finally so no later test sees the substitute.
+  const CREDS_PDF_BYTES = Buffer.from(
+    ['TENANT_ID=t2', 'CLIENT_ID=c2', `CLIENT_SECRET=${SECRET}`, 'MAILBOX=ugynok@example.test'].join('\n'),
+  )
+
+  const withCredsPdfModule = async (run: (fresh: Mod, freshClient: Client, credsPdf: string) => Promise<void>) => {
+    const envName = 'MARVEEN_MAIL_CREDS'
+    const hadEnv = Object.prototype.hasOwnProperty.call(process.env, envName)
+    const prevEnv = process.env[envName]
+    const credsDir = mkdtempSync(join(tmpdir(), 'graph-pdf-creds-'))
+    const credsPdf = join(credsDir, 'creds.pdf')
+    writeFileSync(credsPdf, CREDS_PDF_BYTES)
+    try {
+      process.env[envName] = credsPdf
+      vi.resetModules()
+      const freshClient = await import('../graph-client.js')
+      const fresh = await import('../graph-files.js')
+      await run(fresh, freshClient, credsPdf)
+    } finally {
+      // Back to the shared fixture: env, then fresh modules built from it.
+      if (hadEnv) process.env[envName] = prevEnv
+      else delete process.env[envName]
+      vi.resetModules()
+      client = await import('../graph-client.js')
+      m = await import('../graph-files.js')
+      cliArgs = await import('../graph-files-cli-args.js')
+      client.resetGraphCaches()
+      rmSync(credsDir, { recursive: true, force: true })
+    }
+  }
+
   it('refuses the credential file itself as the destination (same path)', async () => {
-    // A source named like the creds file yields exactly the creds path as the
-    // output name (pdfFilename keeps 'creds.pdf' as 'creds.pdf').
-    await expect(m.savePdfDownload(dirname(credsFile), 'creds.pdf', PDF)).rejects.toThrowError(/hitelesitesti/)
+    // A source named like the credentials file (`creds.pdf`) yields exactly
+    // the credentials path as the output name (pdfFilename keeps it).
+    await withCredsPdfModule(async (fresh, freshClient, credsPdf) => {
+      // The destination the write WOULD have used is exactly the credentials
+      // path the module resolved at import.
+      expect(freshClient.CREDS_PATH).toBe(credsPdf)
+      expect(basename(freshClient.CREDS_PATH)).toBe('creds.pdf')
+      // A different source name in the same directory writes normally and lands
+      // beside it: only the credentials inode is refused.
+      const beside = await fresh.savePdfDownload(dirname(credsPdf), 'riport.docx', PDF)
+      expect(beside).toBe(resolve(dirname(realpathSync(beside)), 'riport.pdf'))
+      expect(readFileSync(beside)).toEqual(PDF)
+      // No write, no temp file, original bytes preserved.
+      expect(readFileSync(credsPdf)).toEqual(CREDS_PDF_BYTES)
+      expect(statSync(credsPdf).mode & 0o777).toBe(0o600)
+      expect(readdirSync(dirname(credsPdf)).sort()).toEqual(['creds.pdf', 'riport.pdf'])
+    })
+    // After the module restore the shared fixture is back in charge.
+    expect(process.env.MARVEEN_MAIL_CREDS).toBe(credsFile)
+    expect(client.CREDS_PATH).toBe(credsFile)
     expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
-    expect(readdirSync(dirname(credsFile)).filter((n) => n.includes('.tmp'))).toEqual([])
   })
 
   it('cleans its temp file and preserves the old output when the rename fails', async () => {
