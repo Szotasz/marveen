@@ -53,10 +53,12 @@ write_result() {
   [ "$FINALIZE_LAUNCHED" = "1" ] && return 0
   mkdir -p "$INSTALL_DIR/store" 2>/dev/null || true
   rj="$(rebase_json)"
+  # Written to a temp file and renamed: a reader (the status endpoint) never sees a half-written row.
   printf '{"status":%s,"phase":%s,"code":%s,"old":%s,"new":%s,"message":%s,"ts":%s%s}\n' \
     "$(_json_escape "$RESULT_STATUS")" "$(_json_escape "$RESULT_PHASE")" "$code" \
     "$(_json_escape "${OLD_VERSION:-unknown}")" "$(_json_escape "${NEW_VERSION:-unknown}")" \
-    "$(_json_escape "$RESULT_MSG")" "$(date +%s)" "${rj:+,\"rebase\":$rj}" > "$RESULT_FILE" 2>/dev/null || true
+    "$(_json_escape "$RESULT_MSG")" "$(date +%s)" "${rj:+,\"rebase\":$rj}" > "$RESULT_FILE.$$.tmp" 2>/dev/null \
+    && mv -f "$RESULT_FILE.$$.tmp" "$RESULT_FILE" 2>/dev/null || { rm -f "$RESULT_FILE.$$.tmp" 2>/dev/null; true; }
 }
 
 retry() {
@@ -2138,7 +2140,15 @@ settings_json_gate
 # XDG_RUNTIME_DIR is derived if unset (service env sometimes trims it), so the
 # systemd-run scope can be created instead of silently falling back to a direct
 # restart that self-kills and bricks the box.
-FINALIZE_SCRIPT="$INSTALL_DIR/store/update-finalize.sh"
+# Written to a temp file in the same directory and renamed into
+# place, never truncated in place. bash reads a running script from its open
+# file at an offset; an in-place rewrite (`cat >` onto the same inode) by a
+# later update.sh made a still-running finalizer read the NEW text from the OLD
+# offset (measured: 4 of 4 version pairs broke). The rename gives the new text
+# a new inode, and a running finalizer keeps reading its own. FINALIZE_SCRIPT
+# names the temp file only until the mv below.
+FINALIZE_SCRIPT_PATH="$INSTALL_DIR/store/update-finalize.sh"
+FINALIZE_SCRIPT="$FINALIZE_SCRIPT_PATH.$$.tmp"
 cat > "$FINALIZE_SCRIPT" <<'FINALIZE_EOF'
 #!/usr/bin/env bash
 # Detached update finalizer. Args:
@@ -2166,21 +2176,59 @@ cd "$INSTALL_DIR" 2>/dev/null || true
 # includes the rollback branch, git reset --hard included. The flip side: a
 # deliberate stop of a running finalizer needs SIGKILL, which leaves the last
 # stage= line as the marker.
+#
+# NO COMMAND SUBSTITUTION on the verdict path, and none in the
+# trap or the stage line. Measured (bash 5.2.15 and 5.2.21, from a file, under
+# setsid): when a trapped signal arrives while bash runs a $(...), bash 5.2
+# reports "trap: line 2: unexpected EOF while looking for matching `)'" and
+# "<this file>: line N: unexpected EOF", abandons the compound command it was
+# in, and goes on with the next top-level command. The verdict is written
+# inside `if _health; then ... _finish ...; fi`, and the next top-level command
+# is `_stage rollback`: one stray signal at write-verdict rolled a GOOD update
+# back and left no verdict (seen in the field, repeatedly). It does not
+# depend on what the trap runs: a trap without a $(...) broke the same way;
+# no $(...) on the path, or an ignored signal, did not. The signal is not
+# ignored here because an ignored signal is inherited by everything start.sh
+# starts. Keep this path free of $(...): the time comes from printf's %()T
+# (bash >= 4.2). macOS's bash 3.2 has no %()T: there `date` runs ONCE, here at
+# boot, before the restart, and the clock is that start plus $SECONDS.
 STAGE="boot"
-_stage() { STAGE="$1"; echo "[finalize] stage=$1 $(date '+%H:%M:%S')" >&2; }
+_PT=0; printf -v _now '%(%s)T' -1 2>/dev/null && _PT=1
+if [ "$_PT" = 0 ]; then
+  _T0=$(date +%s); _S0=$SECONDS; _Z=$(date +%z)
+  case "$_Z" in [+-][0-9][0-9][0-9][0-9]) _ZS=$(( (10#${_Z:1:2} * 3600 + 10#${_Z:3:2} * 60) * ${_Z:0:1}1 ));; *) _ZS=0;; esac
+fi
+_epoch() { if [ "$_PT" = 1 ]; then printf -v _now '%(%s)T' -1; else _now=$(( _T0 + SECONDS - _S0 )); fi; }
+_hms() {
+  if [ "$_PT" = 1 ]; then printf -v _now '%(%H:%M:%S)T' -1; return; fi
+  local d=$(( (_T0 + SECONDS - _S0 + _ZS) % 86400 ))
+  printf -v _now '%02d:%02d:%02d' $(( d / 3600 )) $(( d % 3600 / 60 )) $(( d % 60 ))
+}
+_stage() { STAGE="$1"; _hms; echo "[finalize] stage=$1 $_now" >&2; }
 # Same check as update.sh's native_module_loads (#950): this script runs on its own.
 native_module_loads() { node -e "new (require('better-sqlite3'))(':memory:').close()" >/dev/null 2>&1; }
 # Same as update.sh's npm_ci_deps (ISSUE3103): no install scripts but esbuild's, so no source build of better-sqlite3.
 npm_ci_deps() { npm ci --ignore-scripts --silent --include=dev || return $?; npm rebuild esbuild --silent; }
-trap 'echo "[finalize] SIGNAL caught in stage=${STAGE} $(date +%H:%M:%S)" >&2' TERM HUP INT
+trap '_hms; echo "[finalize] SIGNAL caught in stage=${STAGE} $_now" >&2' TERM HUP INT
 
-_esc() { printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '"%s"' "$1"; }
+# A JSON string literal of $2 into the variable named $1, in plain bash (no fork,
+# no $(...)): backslash, quote, \n, \r and \t are escaped, any other control
+# character becomes a space. Non-ASCII text stays as UTF-8, which is valid JSON.
+_escv() {
+  local s="$2"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//[[:cntrl:]]/ }"
+  printf -v "$1" '"%s"' "$s"
+}
 _write() { # status phase code message
-  local rb="$REBASE"
+  local rb="$REBASE" e1 e2 eo en e4 ts
   [ -n "$rb" ] && [ "$1" = "rolled-back" ] && rb="${rb/\"rollback\":false/\"rollback\":true}"
+  _escv e1 "$1"; _escv e2 "$2"; _escv eo "$OLD_SHORT"; _escv en "$NEW_SHORT"; _escv e4 "$4"
+  _epoch; ts="$_now"
+  # Written to a temp file and renamed: a reader never sees a half-written verdict.
   printf '{"status":%s,"phase":%s,"code":%s,"old":%s,"new":%s,"message":%s,"ts":%s%s}\n' \
-    "$(_esc "$1")" "$(_esc "$2")" "$3" "$(_esc "$OLD_SHORT")" "$(_esc "$NEW_SHORT")" \
-    "$(_esc "$4")" "$(date +%s)" "${rb:+,\"rebase\":$rb}" > "$RESULT_FILE" 2>/dev/null || true
+    "$e1" "$e2" "$3" "$eo" "$en" "$e4" "$ts" "${rb:+,\"rebase\":$rb}" > "$RESULT_FILE.$$.tmp" 2>/dev/null \
+    && mv -f "$RESULT_FILE.$$.tmp" "$RESULT_FILE" 2>/dev/null || { rm -f "$RESULT_FILE.$$.tmp" 2>/dev/null; true; }
 }
 # Channel report for the unattended auto-update. Plugin-independent (Bot API via
 # notify.sh), because at 4am the Telegram plugin may be down and the finalizer
@@ -2292,9 +2340,23 @@ else
 fi
 FINALIZE_EOF
 chmod +x "$FINALIZE_SCRIPT"
+RESULT_PHASE="restart"
+if ! mv -f "$FINALIZE_SCRIPT" "$FINALIZE_SCRIPT_PATH"; then
+  rm -f "$FINALIZE_SCRIPT" 2>/dev/null || true
+  RESULT_MSG="The update finalizer could not be put in place ($FINALIZE_SCRIPT_PATH); the services were not restarted."
+  exit 1
+fi
+FINALIZE_SCRIPT="$FINALIZE_SCRIPT_PATH"
 
 echo -e "  Szolgaltatasok ujrainditasa..."
-RESULT_PHASE="restart"
+# An "in-progress" verdict BEFORE the finalizer takes over. Until
+# now the result file kept the PREVIOUS run's verdict while the finalizer ran,
+# so a finalizer that died before its _write left an old "success" in place
+# (seen in the field: unchanged through several failed runs). The status endpoint
+# reports this row as running while it is fresh, and as "unknown" once it is
+# older than any finalizer can take (src/web/update-status.ts).
+RESULT_STATUS="in-progress"; RESULT_MSG=""
+write_result 0
 # The finalizer owns the result file from here; do not let our EXIT trap write.
 FINALIZE_LAUNCHED=1
 # MARVEEN_UPDATE_NOTIFY=1 (set by the unattended auto-update task) makes the
