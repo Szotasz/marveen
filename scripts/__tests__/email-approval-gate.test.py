@@ -612,6 +612,28 @@ with tempfile.TemporaryDirectory() as td:
     check("connector forward m1 with a matching approval: ALLOWED (control)", code == 0, f"exit={code}")
     code, _, _ = run_gate(store_c, connector("forward", messageId="m2", to=["a@b.hu"], body="Lásd lent."))
     check("LEVELKAPUGOOGLE1201: the forward-m1 approval does not forward m2", code == 2, f"exit={code}")
+    # Positive control for the unanchored-key deny: a reply_all with only anchored
+    # keys still gets an anchor, and its approval still lets it through.
+    payload = connector("reply_all", messageId="m1", body="Lásd lent.", replyAll=True, cc=["c@d.hu"])
+    code, _, err = run_gate(store_c, payload)
+    approve(store_c, anchor_from_stderr(err))
+    code, out, _ = run_gate(store_c, payload)
+    check("connector reply_all with known keys only and a matching approval: ALLOWED (control)",
+          code == 0, f"exit={code} out={out[:120]!r}")
+    code, _, err = run_gate(store_c, connector("forward", messageId="m1", to=["a@b.hu"], body="Lásd lent.",
+                                               threadId="t9"))
+    check("connector forward m1 plus threadId: a new anchor, the approval without it does not cover it",
+          code == 2 and anchor_from_stderr(err) is not None and "threadId" in err, f"exit={code} err={err[:200]!r}")
+    # PR #3247 fields are anchored, so a reply_all carrying them is approvable, not denied outright.
+    payload = connector("reply_all", messageId="m1", htmlBody="<p>Lásd <img src=\"cid:a\"></p>", mimeType="text/html",
+                        inlineImages=[{"cid": "a", "content": "aGk=", "contentType": "image/png"}])
+    code, _, err = run_gate(store_c, payload)
+    check("connector reply_all with mimeType and inlineImages: anchored, approval asked",
+          code == 2 and anchor_from_stderr(err) is not None, f"exit={code} err={err[:200]!r}")
+    approve(store_c, anchor_from_stderr(err))
+    code, out, _ = run_gate(store_c, payload)
+    check("connector reply_all with mimeType and inlineImages and a matching approval: ALLOWED",
+          code == 0, f"exit={code} out={out[:120]!r}")
 
     _ex_spec = importlib.util.spec_from_file_location("ee_1201", os.path.join(HOOKS, "email_extract.py"))
     _ex = importlib.util.module_from_spec(_ex_spec)
@@ -815,12 +837,35 @@ with tempfile.TemporaryDirectory() as td:
         check(f"standing: a connector {tool} with messageId and a listed to still needs approval",
               code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
     # k3: the forward/reply_all TOOL never takes the standing path, even when its
-    # original is named by another key than messageId.
+    # original is named by another key than messageId. Follow-up: such a key is not
+    # in the anchor, so the call is not even approvable (forward(id=m1) and
+    # forward(id=m2) would share one anchor) -- denied with no anchor to approve.
     for tool in ("forward", "reply_all"):
-        code, out, err = run_gate(store, connector(tool, id="m1", to=["dani@pelda.hu"],
+        for key, val in (("id", "m1"), ("ismeretlenKulcs", "x")):
+            code, out, err = run_gate(store, connector(tool, to=["dani@pelda.hu"], body="Kedves Ügyfelünk! Válasz.",
+                                                       **{key: val}))
+            check(f"connector {tool} with the unanchored key {key!r}: DENIED, no anchor to approve",
+                  code == 2 and anchor_from_stderr(err) is None and "nem horgonyozhato" in err
+                  and key in err, f"exit={code} err={err[:200]!r}")
+        code, out, err = run_gate(store, connector(tool, messageId="m1", threadId="t1", body="Kedves Ügyfelünk! Válasz."))
+        check(f"connector {tool} with messageId AND threadId: anchored (PR #3247), approval asked",
+              code == 2 and anchor_from_stderr(err) is not None and "threadId" in err, f"exit={code} err={err[:200]!r}")
+        code, out, err = run_gate(store, connector(tool, messageId="m1", body="Kedves Ügyfelünk! Válasz.",
+                                                   threadId=None, id=""))
+        check(f"connector {tool}: an unanchored key that is None or empty is no field (control)",
+              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} err={err[:200]!r}")
+    # A reply with replyAll set reaches every participant of the original, not the
+    # listed `to`, so it never takes the standing path (review k3 finding 2).
+    for flag in (True, "true", 1, ""):
+        code, out, err = run_gate(store, connector("reply", to=["dani@pelda.hu"], replyAll=flag,
                                                    body="Kedves Ügyfelünk! Válasz."))
-        check(f"LEVELKAPUGOOGLE1201: a connector {tool} without messageId and a listed to still needs approval",
-              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
+        check(f"standing: a connector reply with replyAll={flag!r} and a listed to still needs approval",
+              code == 2 and anchor_from_stderr(err) is not None and "allando cimzett" not in out,
+              f"exit={code} out={out[:120]!r}")
+    code, out, _ = run_gate(store, connector("reply", to=["dani@pelda.hu"], replyAll=False,
+                                             body="Kedves Ügyfelünk! Válasz."))
+    check("standing: a connector reply with replyAll=False and a listed to keeps the standing path (control)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:120]!r}")
     code, out, _ = run_gate(store, connector("send_message", to=["dani@pelda.hu"], subject="T",
                                              body="Kedves Ügyfelünk! Levél."))
     check("standing: a connector send_message to the listed address still passes (control)",

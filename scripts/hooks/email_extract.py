@@ -156,6 +156,9 @@ def _payload_text(data: str, raw: str):
     return ("\n".join(got), None)
 
 
+_MCP_BODY_FIELDS = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
+
+
 def collect_mcp_body(tool_input: dict, tool_name: str = ""):
     # By NAME when the caller knows it (MS365MAIL1024 round 2): a non-Graph tool
     # with an object body keeps the flat read, and a Graph tool without a Graph
@@ -163,8 +166,7 @@ def collect_mcp_body(tool_input: dict, tool_name: str = ""):
     # callers that have no name (collect_email_envelope's Bash path passes "").
     if (is_ms365_tool(tool_name) if tool_name else is_ms365_shaped(tool_input)):
         return ms365_text(tool_input)
-    fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    got = [str(tool_input[f]) for f in _MCP_BODY_FIELDS if tool_input.get(f)]
     return "\n".join(got)
 
 # --- recipients (new in PR1; consumed by the PR2 approval gate) --------------
@@ -886,6 +888,16 @@ HARDER_SEND_FIELDS = frozenset(
     {"account", "to", "cc", "subject", "body", "reply_to_uid", "reply_folder", "body_format"})
 
 
+# The input fields the flat path anchors for a reply_all / forward TOOL (mcp_op),
+# including the Gmail MCP fields of PR #3247 (MCP_OPTIONAL_FIELDS, inlineImages).
+# Any other key (an `id` naming the original) changes the letter without changing
+# the anchor, so its presence is fail-closed: an allow-list, because the claude.ai
+# connector's schema is not available locally.
+CONNECTOR_OP_FIELDS = frozenset(
+    {"to", "cc", "bcc", "messageId", "replyAll", "attachments", "inlineImages", *_MCP_BODY_FIELDS,
+     *(field for field, _ in MCP_OPTIONAL_FIELDS)})
+
+
 def is_harder_mail_tool(tool_name) -> bool:
     """A harder-mail letter tool: a send by its suffix, or any tool of the
     harder-mail server (its create_draft is a generic name another MCP may
@@ -995,9 +1007,10 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
     """PR2 entry point: one dict for the recipient+content hash anchor (to/cc/bcc/text), built from the
     SAME collectors the copy gate runs (no second extraction implementation).
     Returns {"to", "cc", "bcc", "text", "unreadable_reason"}; text is the combined
-    subject+body exactly as the copy gate audits it. On the Bash path the dict
-    also carries "html_sha256" and "attachments" when the command names them
-    (EMAILHTMLHORGONY929). The CALLER decides policy
+    subject+body exactly as the copy gate audits it. Optional keys, each only when
+    present: "html_sha256" (Bash --html, EMAILHTMLHORGONY929), "attachments" (Bash
+    --attach or MCP attachments), and on the MCP path "message_id", "reply_all" and
+    "mcp_op" (LEVELKAPUGOOGLE1201) plus the harder-mail fields. The CALLER decides policy
     (e.g. an empty recipient list on a send is itself grounds to deny)."""
     html_sha256, attachments, harder = None, [], {}
     # A prefixed name (mcp__gmail__v2_reply_all) is extracted like the bare one.
@@ -1038,6 +1051,10 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         op = re.search(r"(reply_all|forward)$", str(tool_name).lower().replace("-", "_"))
         if op:
             harder["mcp_op"] = op.group(1)
+            unknown = sorted(k for k, v in ti.items() if k not in CONNECTOR_OP_FIELDS and v not in (None, ""))
+            if unknown:
+                reason = (f"a hivasban a horgony altal nem fedett mezo van ({', '.join(unknown)}) -- "
+                          "egy ilyen mezo a levelet a horgony valtozasa nelkul valtoztatna meg")
         if not reason:
             attachments, reason = mcp_attachments(ti.get("attachments"))
         # PR #3247 review: an inlineImages file went out unanchored and unshown;
