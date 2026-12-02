@@ -1719,11 +1719,36 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if (rest.length && wrapperRunsItsArgs(segs, j, rest, names)) return true
     if (rest.length && assigns.some((a) => names.some((t) => wordNamesFile(a.value, t)))) return true
     if (subsName && substAsCode(rest, name)) return true
-    // (e) a here-string to a shell holding a substitution that reads the file (bash <<< "$(cat f)") needs no rule here:
-    // the gate denies it without one (on develop too); a dedicated check here survived as a mutant every gate test and
-    // five probe forms (sh -s, zsh with a backtick, python3, $(<f), the path in a variable).
+    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)"). This used to need no rule: the
+    // shared parser could not read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<`
+    // as one operator (self-pace-gate, 7d03a5e26) the gate decides it here, and fail-closed: denied unless every
+    // program the text reaches is a known data-only reader.
+    if (subsName && s.own.includes('<<<') && !hereStringOnlyReachesReaders(segs, j)) return true
   }
   return false
+}
+
+// Programs that only read the text on their stdin as data and cannot run it or write a file named in it. A list of
+// runners cannot be complete (any interpreter, scheduler, remote shell or tool with a shell escape reads stdin), so the
+// here-string rule asks the opposite question. Kept short on purpose: an entry here is a promise about every option.
+const STDIN_DATA_READERS = new Set(['wc', 'grep', 'head', 'tail', 'cut', 'tr', 'cat', 'jq'])
+// True when the here-string's segment and every segment a pipe takes its stdin on to start with one of those readers,
+// with no wrapper, compound keyword, group or process substitution in the span. Anything else is false (deny).
+function hereStringOnlyReachesReaders(segs, j) {
+  for (let m = j; m < segs.length; m++) {
+    if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
+    const own = segs[m].own ?? ''
+    if (/[<>]\(/.test(own)) return false
+    // Output sent to a descriptor (>&3, >&"${COPROC[1]}") or to a variable target (> "$f") leaves the span this rule
+    // can follow: the reader would hand the text to whatever holds that descriptor. 2>&1 and 1>&2 stay allowed.
+    if (/>&\s*\S|>\|?\s*["']?\$/.test(own.replace(/[12]>&[12](?![0-9])/g, ''))) return false
+    const words = wordsOf(own)
+    if (!words || !words.length) return false
+    const { rest, wrapped } = unwrapRun(words)
+    if (wrapped || !rest.length) return false
+    if (!STDIN_DATA_READERS.has(String(segCommand(rest)).split('/').pop())) return false
+  }
+  return true
 }
 
 // GATEPATHNORM1118: the run checks compare names as the command spells them. The same file spelled another way (a

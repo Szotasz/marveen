@@ -765,7 +765,7 @@ class NotifyAlert:
         env = dict(os.environ if self.environ is None else self.environ)
         for k in ("TMUX", "TMUX_PANE"):
             env.pop(k, None)
-        self.proc = subprocess.Popen(["bash", self.helper, text], env=env, stdin=subprocess.DEVNULL,
+        self.proc = subprocess.Popen(["bash", self.helper, "--html", text], env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return None
 

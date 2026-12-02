@@ -45,6 +45,8 @@ describe('renderCodexConfig relay profile', () => {
     expect(out.startsWith([
       'sandbox_mode = "workspace-write"',
       'approval_policy = "on-request"',
+      'project_doc_max_bytes = 262144',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
       'web_search = "disabled"',
       'check_for_update_on_startup = false',
@@ -131,12 +133,13 @@ describe('renderCodexOverrides relay profile', () => {
   })
 })
 
-describe('default rendering unchanged', () => {
-  it('keeps full-access output byte-identical to f8893083 for both renderers', () => {
-    // Golden strings from the full-access branches at f8893083.
+describe('default full-access rendering', () => {
+  it('keeps exact full-access output for both renderers', () => {
+    // Golden strings from f8893083, plus the project-doc settings.
     const servers = { 'marveen-dashboard': dashboardServerOverrides }
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       '[projects."/tmp/marveen-relay-ws"]', 'trust_level = "trusted"', '', '[mcp_servers]',
@@ -148,6 +151,7 @@ describe('default rendering unchanged', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', 'projects./tmp/marveen-relay-ws.trust_level="trusted"',
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
       'mcp_servers.marveen-dashboard.command="node"',
       'mcp_servers.marveen-dashboard.args=["dist/dashboard-mcp.js"]',
       'mcp_servers.marveen-dashboard.env_vars=["MARVEEN_DASHBOARD_TOKEN","MARVEEN_DASHBOARD_URL"]',

@@ -231,7 +231,8 @@ echo "=================================="
 seed="$(grep -n '^run_seed_refresh$' "$UPDATE" | cut -d: -f1)"
 call="$(grep -n 'refresh_channel_plugins "\$INSTALL_DIR" "\$HOME" ) || true$' "$UPDATE" | cut -d: -f1)"
 uptodate="$(grep -n '^if \[ "\$OLD_VERSION" = "\$NEW_VERSION" \]; then$' "$UPDATE" | cut -d: -f1)"
-restart="$(grep -n '^FINALIZE_SCRIPT=' "$UPDATE" | cut -d: -f1)"
+# The finalizer's first assignment (the temp path it is written to) marks where the restart part begins.
+restart="$(grep -n '^FINALIZE_SCRIPT=' "$UPDATE" | head -1 | cut -d: -f1)"
 if [ -n "$seed" ] && [ -n "$call" ] && [ -n "$uptodate" ] && [ -n "$restart" ] && [ "$seed" -lt "$call" ] && [ "$call" -lt "$uptodate" ] && [ "$call" -lt "$restart" ]; then
   pass "update.sh calls it in a subshell, never fatal, before the up-to-date exit and the restart"
 else

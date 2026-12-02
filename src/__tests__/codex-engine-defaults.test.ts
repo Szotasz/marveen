@@ -349,6 +349,8 @@ describe('B4 named relay permissions', () => {
     expect(renderCodexConfig(WS, {}, RELAY)).toBe([
       'sandbox_mode = "workspace-write"',
       'approval_policy = "on-request"',
+      'project_doc_max_bytes = 262144',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
       'web_search = "disabled"',
       'check_for_update_on_startup = false',
@@ -382,6 +384,8 @@ describe('B4 named relay permissions', () => {
       `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-cxdef-fixed/user-home/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none"}`,
       'features.apps=false',
       'projects./tmp/cxdef-ws.trust_level="trusted"',
+      'project_doc_max_bytes=262144',
+      'project_doc_fallback_filenames=["CLAUDE.md"]',
     ])
   })
 

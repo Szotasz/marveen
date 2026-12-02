@@ -2482,6 +2482,7 @@ window._i18n.hu = {
   'updates.toast.rolled_back':   'A frissítés nem sikerült, visszaálltunk a korábbi verzióra ({old}). {msg}',
   'updates.toast.failed':        'Frissítés sikertelen ({phase}): {msg}',
   'updates.toast.status_timeout':'A frissítés állapota nem érkezett meg időben. Nézd meg a store/update.log fájlt.',
+  'updates.toast.unknown':       'A frissítés kimenetele ismeretlen: az újraindítást végző folyamat ítélet nélkül állt le, így nem tudni, hogy a frissítés megmaradt-e vagy visszaállt. Nézd meg a store/update-finalize.log fájlt.',
 
   // --- Onboarding wizard ---
   'onboarding.identity.tab':     'Név',

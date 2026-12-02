@@ -1378,6 +1378,10 @@ export function maskInertLiterals(command, heredocs, lenient = false, comments =
     // backslash escape outside quotes: consumes the next character
     if (c === '\\' && i + 1 < src.length) { cur += src.slice(i, i + 2); i += 2; continue }
 
+    // a here-string operator is one token: its 2nd and 3rd `<` must not start a heredoc (`<<<"$l"` read as `<<"$l"`
+    // made the whole command unparseable, and `<<<x` took the body of a later heredoc)
+    if (src.startsWith('<<<', i)) { cur += '<<<'; i += 3; continue }
+
     // heredoc: <<TAG / <<-TAG / <<'TAG' / <<"TAG"
     const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/.exec(src.slice(i))
     if (here) {
@@ -1568,7 +1572,23 @@ const DATA_OWNERS = new Set(['curl', '[', '[[', 'test'])
 // remote/container executor.
 const HEREDOC_INTERPRETER_RX = /^(?:bash|sh|zsh|dash|ksh|ash|python[0-9.]*|node|nodejs|ruby|perl|php|ssh)$/
 
+// xargs hands its input to the command it names: `xargs -I{} sh -c {}` (or `xargs bash -c ...`) runs each line
+// of the heredoc through that shell; `xargs echo` or a bare `xargs` stays data. Read on
+// its own split, without the `{` of a brace group, because `-I{}` is xargs's own argument.
+function xargsRunsShell(before) {
+  const tokens = (before.split(/\n|;|\|\|?|&&?|\(/).pop() ?? '').trim().split(/\s+/).filter(Boolean)
+  while (tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]) ||
+    ['sudo', 'env', 'nice', 'time', 'exec', 'command', 'nohup', 'stdbuf'].includes(tokens[0]))) {
+    tokens.shift()
+  }
+  const runner = tokens[0]?.split('/').pop()
+  // GNU parallel runs each input line as a command through the shell even without a shell word (`parallel {}`).
+  if (runner === 'parallel') return true
+  return runner === 'xargs' && tokens.slice(1).some((t) => HEREDOC_INTERPRETER_RX.test(t.split('/').pop()))
+}
+
 function heredocOwnerRunsBody(before) {
+  if (xargsRunsShell(before)) return true
   // `before` is the command text up to the << redirect; the owner is the first
   // word of the last command segment.
   const seg = before.split(/\n|;|\|\|?|&&?|\(|\{/).pop() ?? ''
@@ -4829,9 +4849,14 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
     let stdinBodies = null
     const stdinCodes = () => {
       if (stdinBodies == null) {
-        // a heredoc of the command piped into this one reaches its stdin too (`cat <<'EOF' | bash`)
-        const piped = k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? '') ? segs[k - 1].bodies ?? [] : []
+        // a heredoc of a command piped into this one reaches its stdin too (`cat <<'EOF' | bash`), also through a
+        // stage that passes it on (`cat <<'EOF' | tee /dev/null | bash`): every heredoc upstream in the pipeline counts
+        const piped = pipelineUpstream(segs, k).flatMap((j) => segs[j].bodies ?? [])
         stdinBodies = [...(seg.bodies ?? []), ...piped].map((b) => ({ value: b, ansi: false }))
+        // so does a here-string upstream (`cat <<<'crontab -r' | bash`), and the words of an echo or printf upstream
+        // (`echo 'crontab -r' | bash`, also through `| tee /dev/null |`)
+        for (const j of pipelineUpstream(segs, k)) stdinBodies.push(...hereStringTargets(segs[j]))
+        for (const d of pipedEchoData(segs, k)) stdinBodies.push({ value: d, ansi: false })
         for (let j = 0; j < words.length; j++) {
           if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) stdinBodies.push(words[j + 1])
         }
@@ -4855,8 +4880,36 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
       }
       if (i === cmdIndex && (v === '.' || v === 'source') && args[i + 1]) {
         for (const c of stdinCodes()) push(c)
+        if (STDIN_PATHS.has(args[i + 1].value) && transformsUpstream(segs, k)) bad = true
       }
       const base = baseName(v)
+      // An argument-runner: xargs hands its stdin to the command it names. When that command is a shell
+      // (`xargs -I{} sh -c {}`, `xargs -0 bash -c`, through env/sudo/timeout too), the lines it reads are shell
+      // code, exactly as for `cat <<'EOF' | bash`: the heredoc, a heredoc piped in, or a here-string is decided
+      // recursively, so every rule (scheduler, pane, ...) reads it, not only the text scan. Any shell word after
+      // xargs counts (the strict direction: `xargs echo sh` is read as code too).
+      // xargs is a CMD_WRAPPER, so it stands BEFORE the command index (or is the command when nothing follows it); an
+      // xargs after the command word is an argument (`grep xargs f`).
+      // GNU parallel hands its input lines to the shell even without a shell word (`parallel {}`): its stdin is code.
+      if ((base === 'xargs' && (cmdIndex < 0 || i <= cmdIndex) && args.slice(i + 1).some((w) => SHELL_NAMES.has(baseName(w.value))))
+        || (base === 'parallel' && i <= cmdIndex)) {
+        for (const c of stdinCodes()) push(c)
+      }
+      // An argument-runner hands its input lines to its command as ARGUMENTS too (`cat <<'EOF' | xargs tmux`,
+      // `echo -r | xargs crontab`): the command it will run, with the lines put in (or into the -I token), is decided
+      // as code of its own, so the rules read the binary and its arguments together.
+      if ((base === 'xargs' || base === 'parallel') && (cmdIndex < 0 || i <= cmdIndex)) {
+        const run = argumentRunnerCommand(args, i)
+        // `xargs echo` / `xargs printf` only print the lines: they stay data, as in the heredoc relief of #2776.
+        if (run.words.length && !['echo', 'printf'].includes(baseName(run.words[0]))) {
+          for (const data of [...stdinCodes().map((c) => c.value), ...pipedEchoData(segs, k)]) {
+            const lines = data.split('\n').map((l) => l.trim()).filter(Boolean)
+            if (!lines.length) continue
+            if (run.replace) for (const line of lines) push({ value: run.words.map((w) => w.split(run.replace).join(line)).join(' '), ansi: false })
+            else push({ value: [...run.words, ...lines].join(' '), ansi: false })
+          }
+        }
+      }
       if (base === 'tmux') for (const c of tmuxGlobalOptions(args, i + 1).codes) push(c)
       // SELFPACEQUOTE1127: ssh hands the words after the host to the remote shell, which parses them again
       if (ssh && base === 'ssh' && !(cmdWord && EVAL_QUOTING_COMMANDS.has(cmdWord.value))) {
@@ -4870,6 +4923,62 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
       for (const c of runs.codes) push(c)
       if (!runs.stdin) continue
       for (const c of stdinCodes()) push(c)
+      if (inCommandPosition(args, i) && programFromStdin(args, i) && transformsUpstream(segs, k)) bad = true
+    }
+  }
+  // A loop that reads lines and runs them (`while read l; do eval "$l"; done <<'EOF'`, `sh -c "$l"`, `$l` as the
+  // command): when the command both reads and runs an expansion, every body it reads is code (the heredocs, the
+  // here-strings, an echo or printf piped into the read).
+  const parsed = segs.map((s) => { const w = splitCodeWords(s.own); return w == null ? null : argWords(w) })
+  const readAt = parsed.map((a) => { if (!a) return false; const ci = commandWordIndex(a); return ci >= 0 && READ_COMMANDS.has(a[ci].value) })
+  // A segment runs a read line when it evals or -c's it, runs it as the command word, pipes or here-strings it into a
+  // shell's stdin (`echo "$l" | sh`, `bash <<<"$l"`), or hands it to an argument-runner (`xargs tmux <<<"$l"`).
+  const runnerAt = parsed.map((a, k) => {
+    if (!a) return -1
+    const ci = commandWordIndex(a)
+    const at = a.findIndex((w, n) => (ci < 0 || n <= ci) && ['xargs', 'parallel'].includes(baseName(w.value)))
+    return at >= 0 && stdinHoldsExpansion(segs, k, splitCodeWords(segs[k].own) ?? []) ? at : -1
+  })
+  const shellFedAt = parsed.map((a, k) => {
+    if (!a) return false
+    const ci = commandWordIndex(a)
+    if (ci < 0 || !SHELL_NAMES.has(baseName(a[ci].value))) return false
+    if (a.some((w, n) => n > ci && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))) return false
+    return stdinHoldsExpansion(segs, k, splitCodeWords(segs[k].own) ?? [])
+  })
+  const runs = parsed.some((a, k) => a !== null && (runsExpansion(a) || shellFedAt[k] || runnerAt[k] >= 0))
+  if (readAt.some(Boolean) && runs) {
+    const lines = []
+    for (const [k, seg] of segs.entries()) {
+      for (const b of seg.bodies ?? []) { push({ value: b, ansi: false }); lines.push(b) }
+      const words = splitCodeWords(seg.own) ?? []
+      for (let j = 0; j < words.length; j++) {
+        if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) {
+          push(words[j + 1])
+          if (!words[j + 1].value.includes('$')) lines.push(words[j + 1].value)
+        }
+      }
+      if (readAt[k]) for (const d of pipedEchoData(segs, k)) { push({ value: d, ansi: false }); lines.push(d) }
+    }
+    const each = lines.flatMap((d) => d.split('\n').map((l) => l.trim()).filter(Boolean))
+    // the line handed to an argument-runner becomes its command's arguments, as for `cat <<'EOF' | xargs tmux`
+    for (const [k, at] of runnerAt.entries()) {
+      if (at < 0 || !parsed[k]) continue
+      const run = argumentRunnerCommand(parsed[k], at)
+      if (!run.words.length || ['echo', 'printf'].includes(baseName(run.words[0]))) continue
+      for (const line of each) {
+        push({ value: run.replace ? run.words.map((w) => w.split(run.replace).join(line)).join(' ') : [...run.words, line].join(' '), ansi: false })
+      }
+    }
+    // mapfile / readarray read the lines into ONE array: an expansion of it as the command word runs the lines as
+    // the words of one command (`"${A[@]}"`, `${A[0]} send-keys ...`)
+    if (parsed.some((a, k) => a && readAt[k] && a[commandWordIndex(a)].value !== 'read') && each.length) {
+      for (const a of parsed) {
+        if (!a) continue
+        const ci = commandWordIndex(a)
+        if (ci < 0 || !a[ci].value.startsWith('$')) continue
+        push({ value: [each.join(' '), ...a.slice(ci + 1).map((w) => w.value)].join(' '), ansi: false })
+      }
     }
   }
   return { codes, bad }
@@ -4877,6 +4986,169 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
 
 export function shellCodeStrings(command, opts = {}) {
   return scanShellCode(command, opts.strictStdin === true).codes.map((c) => c.value)
+}
+
+// The command an argument-runner (xargs, GNU parallel) runs: its words after the runner's own options, and the token
+// its input lines replace (-I R, -iR, --replace[=R]; parallel's `{}`), or null when the lines are appended. Inline
+// arguments of parallel (`::: a b`) end the command. A value option's value is skipped; an attached one (`-L1`, `-n9`)
+// is one word. Unknown options are read as flags: in doubt the words are kept, which errs toward reading more as code.
+const XARGS_VALUE_OPTS = new Set(['-I', '-L', '-n', '-P', '-s', '-E', '-d', '-a', '--max-args', '--max-lines', '--max-procs',
+  '--max-chars', '--eof', '--delimiter', '--arg-file', '--process-slot-var'])
+const PARALLEL_VALUE_OPTS = new Set(['-I', '-j', '-n', '-N', '-L', '-l', '-P', '-S', '-E', '-d', '-a', '-C', '--jobs', '--max-args',
+  '--max-replace-args', '--max-lines', '--sshlogin', '--arg-file', '--delimiter', '--eof', '--joblog', '--results',
+  '--tag-string', '--timeout', '--retries', '--colsep', '--tmpdir', '--workdir', '--wd'])
+function argumentRunnerCommand(args, at) {
+  const parallel = baseName(args[at].value) === 'parallel'
+  const valueOpts = parallel ? PARALLEL_VALUE_OPTS : XARGS_VALUE_OPTS
+  let replace = null
+  let j = at + 1
+  for (; j < args.length; j++) {
+    const v = args[j].value
+    if (v === '--') { j++; break }
+    if (!v.startsWith('-') || v === '-') break
+    if (v === '-I') { replace = args[j + 1]?.value ?? null; j++; continue }
+    if (/^-I./.test(v)) { replace = v.slice(2); continue }
+    if (v === '--replace' || v === '-i') { replace = '{}'; continue }
+    if (v.startsWith('--replace=')) { replace = v.slice('--replace='.length); continue }
+    if (/^-i./.test(v)) { replace = v.slice(2); continue }
+    if (valueOpts.has(v)) j++
+  }
+  const words = []
+  for (; j < args.length; j++) {
+    if (parallel && /^:::+$/.test(args[j].value)) break
+    words.push(args[j].value)
+  }
+  if (parallel && replace === null && words.some((w) => w.includes('{}'))) replace = '{}'
+  return { words, replace }
+}
+
+// What an argument-runner reads besides a heredoc or here-string: the words of an echo or printf piped into it
+// (`echo send-keys ... | xargs tmux`). printf's format is kept too: its text is output as well.
+// Any echo or printf upstream in the pipeline counts, also through a stage that passes the data on
+// (`echo ... | tee /dev/null | xargs tmux`): the strict direction, a transforming stage is not modelled.
+function pipedEchoData(segs, k) {
+  const out = []
+  for (const j of pipelineUpstream(segs, k)) {
+    const a = echoArgs(segs[j])
+    if (a) out.push(a.map((w) => w.value).join(' ').replace(/\\n/g, '\n'))
+  }
+  return out
+}
+
+// The here-string words of a segment (`<<<'text'`), as { value, ... } words.
+function hereStringTargets(seg) {
+  const words = splitCodeWords(seg.own) ?? []
+  const out = []
+  for (let j = 0; j < words.length; j++) {
+    if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) out.push(words[j + 1])
+  }
+  return out
+}
+
+// The stages that pass text on unchanged or as a subset of its lines (and the echo/printf/cat that start a pipeline).
+// Any other stage in front of a shell that reads its program from stdin may rewrite it (a harmless `xmux` turned into
+// `tmux` by sed, base64 decoded, a python or node filter): what the shell would run cannot be read here, so it denies.
+// An allowlist, so an unknown tool fails closed.
+const PASS_THROUGH_STAGES = new Set(['cat', 'tee', 'pv', 'buffer', 'grep', 'egrep', 'fgrep', 'head', 'tail', 'sort', 'uniq',
+  'echo', 'printf'])
+const STDIN_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+const DECODED_ESCAPE = /\\(?:[0-7]|x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|c|e|E)/
+// Does the shell at args[i] read its PROGRAM from stdin: no -c, and either -s or no script operand (`bash`, `sh -s x`,
+// not `bash script.sh`, whose stdin is only data for the script).
+// Is args[i] the command the segment runs: only assignments, wrappers (env, sudo, timeout 5, nice -n 5, ...), their
+// options and their values stand before it. A shell name as an argument (`grep -v zsh`) is not.
+const PREFIX_RUNNERS = new Set(['timeout', 'ionice', 'chrt', 'taskset', 'flock', 'caffeinate'])
+function inCommandPosition(args, i) {
+  for (let j = 0; j < i; j++) {
+    const v = args[j].value
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v) || CMD_WRAPPERS.has(baseName(v)) || PREFIX_RUNNERS.has(baseName(v))) continue
+    if (/^[-+]/.test(v) || /^\d+(?:\.\d+)?[smhd]?$/.test(v)) continue
+    return false
+  }
+  return true
+}
+
+// An option that takes the next word as its value (`-o pipefail`, `+O extglob`, `--rcfile f`, also last in a cluster
+// as `-eo pipefail`): that word is no script operand.
+const SHELL_VALUE_LONG = new Set(['--rcfile', '--init-file'])
+function programFromStdin(args, i) {
+  for (let j = i + 1; j < args.length; j++) {
+    const v = args[j].value
+    if (v === '--') return j + 1 >= args.length || STDIN_PATHS.has(args[j + 1].value) || args[j + 1].value === '-'
+    // `bash /dev/stdin`, `sh /dev/fd/0`: the script operand IS stdin
+    if (STDIN_PATHS.has(v)) return true
+    if (!/^[-+]/.test(v)) return false
+    if (/^-[A-Za-z]*c/.test(v)) return false
+    if (/^-[A-Za-z]*s/.test(v)) return true
+    if (SHELL_VALUE_LONG.has(v) || /^[-+][A-Za-z]*[oO]$/.test(v)) j++
+  }
+  return true
+}
+function transformsUpstream(segs, k) {
+  return pipelineUpstream(segs, k).some((j) => {
+    const words = splitCodeWords(segs[j].own)
+    if (words == null) return true
+    const a = argWords(words)
+    const ci = commandWordIndex(a)
+    if (ci < 0 || !PASS_THROUGH_STAGES.has(baseName(a[ci].value))) return true
+    // three of them cut inside a line with a flag, and can assemble a token no input line holds: grep -o /
+    // --only-matching (also in a cluster, -oE), head and tail -c / --bytes (also -c+3, -qc)
+    const name = baseName(a[ci].value)
+    const flags = a.slice(ci + 1).map((w) => w.value)
+    // a long option is taken by any prefix too (GNU getopt: `--only`, `--byte`, `--by=3`); from 3 characters on it counts
+    const longPrefix = (v, full) => { const p = v.split('=')[0]; return p.length >= 3 && p.startsWith('--') && full.startsWith(p) }
+    if (['grep', 'egrep', 'fgrep'].includes(name) && flags.some((v) => longPrefix(v, '--only-matching') || /^-[A-Za-z]*o/.test(v))) return true
+    if (['head', 'tail'].includes(name) && flags.some((v) => longPrefix(v, '--bytes') || /^-[A-Za-z]*c/.test(v))) return true
+    // an echo or printf that decodes an escape (`printf '\143rontab'`, `echo -e '\x63...'`, an argument of printf's %b)
+    // prints other text than it shows; \n, \t and \\ stay readable. echo counts even without -e: dash and zsh decode
+    // by default.
+    if (['echo', 'printf'].includes(baseName(a[ci].value))) return a.slice(ci + 1).some((w) => DECODED_ESCAPE.test(w.value))
+    return false
+  })
+}
+
+// The indexes of the segments piped, directly or through other stages, into segment k (nearest first).
+function pipelineUpstream(segs, k) {
+  const out = []
+  for (let j = k - 1; j >= 0 && /^\|&?$/.test(segs[j].sep ?? ''); j--) out.push(j)
+  return out
+}
+
+// The printed words of a segment that is an echo or printf (its -n/-e/-E flag word left out), or null.
+function echoArgs(seg) {
+  const words = splitCodeWords(seg.own)
+  if (words == null) return null
+  const a = argWords(words)
+  const ci = commandWordIndex(a)
+  if (ci < 0 || !['echo', 'printf'].includes(baseName(a[ci].value))) return null
+  const rest = a.slice(ci + 1).filter((w, n) => !(n === 0 && /^-[neE]+$/.test(w.value)))
+  return rest.length ? rest : null
+}
+
+// Does segment k get an expansion on its stdin: a here-string of an expansion (`<<<"$l"`), or an echo/printf of an
+// expansion piped in (`echo "$l" | ...`)?
+function stdinHoldsExpansion(segs, k, words) {
+  for (let j = 0; j < words.length; j++) {
+    if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && (words[j + 1]?.value ?? '').includes('$')) return true
+  }
+  return pipelineUpstream(segs, k).some((j) => (echoArgs(segs[j]) ?? []).some((w) => w.value.includes('$')))
+}
+
+// A word that runs a read line as code: eval with an expansion, a shell's -c with an expansion, or an expansion as the
+// command word itself (`$l`).
+const READ_COMMANDS = new Set(['read', 'mapfile', 'readarray'])
+
+function runsExpansion(args) {
+  const ci = commandWordIndex(args)
+  if (ci < 0) return false
+  const cmd = args[ci].value
+  if (cmd.startsWith('$')) return true
+  if (cmd === 'eval') return args.slice(ci + 1).some((w) => w.value.includes('$'))
+  if (SHELL_NAMES.has(baseName(cmd))) {
+    const c = args.findIndex((w, n) => n > ci && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))
+    return c >= 0 && (args[c + 1]?.value ?? '').includes('$')
+  }
+  return false
 }
 
 // tmux takes an exact command name or alias first, otherwise a prefix that only

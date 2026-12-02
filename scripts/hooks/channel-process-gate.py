@@ -264,7 +264,7 @@ NOTIFY_CMD = os.environ.get("CHANNEL_GATE_NOTIFY_CMD") or os.path.join(
 def notify(text):
     """Send through the install's fallback Telegram path. True on CONFIRMED delivery."""
     try:
-        r = subprocess.run([NOTIFY_CMD, text], capture_output=True, text=True, timeout=45)
+        r = subprocess.run([NOTIFY_CMD, "--html", text], capture_output=True, text=True, timeout=45)
     except (OSError, subprocess.SubprocessError) as e:
         sys.stderr.write(f"kuldes BUKOTT: {type(e).__name__} {e} ({NOTIFY_CMD})\n")
         return False
