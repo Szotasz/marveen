@@ -15,6 +15,9 @@
 //   4. SSE pane-stream ?token=<device key>        -> { kind: 'device' } (path-scoped)
 //   5. Federation inbound token, endpoint-scoped  -> { kind: 'federation', peer }
 //   6. mv_session cookie                          -> { kind: 'session', user }
+//                                                    (an approver login's: { kind: 'approver', user }, DELEGAPPROVER1123)
+//   6b. mv_operator cookie                        -> { kind: 'device', scope: 'operator' }
+//   6c. mv_colleague cookie                       -> { kind: 'colleague', colleague, person }  (colleague-sessions.ts)
 //   7. none of the above                          -> { kind: 'none' }
 //
 // requiresAuth() is the separate "is this path gated at all" predicate: public
@@ -36,21 +39,36 @@ import type http from 'node:http'
 import { checkBearerToken } from './dashboard-auth.js'
 import { identifyFederationCaller } from './federation/config.js'
 import { resolveSession } from './auth-sessions.js'
-import { resolveDeviceKey, type DeviceKeyScope } from './auth-device-keys.js'
+import { resolveDeviceKey, getCompanionKeyLimits, MESSENGER_ORIGIN_NOTE, type DeviceKeyScope } from './auth-device-keys.js'
 import { OPERATOR_COOKIE_NAME, resolveOperatorSession } from './operator-sessions.js'
+import { COLLEAGUE_COOKIE_NAME, resolveColleagueSession } from './colleague-sessions.js'
 import { sanitizeAgentIdent } from '../prompt-safety.js'
 import { isKnownAgent } from './agent-config.js'
 import type { AgentTokenResolver } from './agent-tokens.js'
 import { logger } from '../logger.js'
-import { getAgentMessage, getApproval, getDb } from '../db.js'
+import { countDashboardUsers, getAgentMessage, getApproval, getDashboardUserAccess, getDb } from '../db.js'
+import { SETUP_COOKIE_NAME, isSetupSession } from './public-access.js'
 import { readBody, stashPreReadBody, RequestBodyTooLargeError } from './http-helpers.js'
+import { OWNER_NAME, VOICE_CHANNEL_ID, DEFAULT_VOICE_CHANNEL_ID, RESERVED_AGENT_IDS, SYSTEM_SENDER_IDS, parseSystemSenderIds } from '../config.js'
+import { COMPANION_SENDER_ID } from './sanitize.js'
 import { agentVaultMode, isAgentReadableVaultId, readVaultAcl, type AgentVaultMode, type VaultAcl } from './vault-acl.js'
+import { parseTtsRequest } from './voice-directive.js'
 
 export type AuthResult =
   | { kind: 'token'; agent?: string; tokenAgent?: string }
   | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope }
   | { kind: 'federation'; peer: string }
   | { kind: 'session'; user: string }
+  // DOCKERHTTPS1119: a redeemed one-time setup code, on the public listener, while no dashboard user exists. It opens
+  // the first-run paths only (routes/auth.ts mayActAsOwnerOrFirstRun); every other owner gate refuses it.
+  | { kind: 'setup' }
+  // A colleague board login (colleague-sessions.ts). Its own kind on purpose: every owner check trusts 'session', and
+  // the colleague gate (colleague-gate.ts) keeps this kind on /api/board and /api/colleague only.
+  | { kind: 'colleague'; colleague: string; person: string }
+  // DELEGAPPROVER1123: a password+TOTP session of a login with role 'approver' (approver-access.ts). Its own kind on
+  // purpose, like 'colleague': every owner check trusts 'session', and the approver gate (approver-gate.ts) keeps this
+  // kind on its sign-in routes and the approval decide route.
+  | { kind: 'approver'; user: string }
   | { kind: 'none' }
 
 export const SESSION_COOKIE_NAME = 'mv_session'
@@ -120,6 +138,36 @@ export function isFederationWireEndpoint(path: string, method: string): boolean 
   )
 }
 
+// DOCKERHTTPS1119 (Dani 81108 N1): on the public listener a request with NO principal reaches only these
+// unauthenticated /api/ paths: the probes and the sign-in steps the page needs before a cookie exists. Every other
+// path requiresAuth() leaves open (avatars, the Teams card callback, the operator key login, ...) answers 404 there
+// unless a browser cookie came with it, so a future exception in requiresAuth does not reach the internet by itself.
+export const PUBLIC_LISTENER_OPEN_PATHS: ReadonlyArray<readonly [method: string, path: string]> = [
+  ['GET', '/api/auth/status'],
+  ['POST', '/api/auth/login'],
+  ['POST', '/api/auth/login/totp'],
+  ['POST', '/api/auth/setup-code'],
+  // DASHUSERGATE1123: the reset-code step of a forgotten password, typed into the sign-in window before any cookie.
+  ['POST', '/api/auth/password-reset/complete'],
+]
+
+// DOCKERHTTPS1119 (Geri's live run 81231, Dani): what a setup session (a redeemed one-time code, before the first
+// login) may reach among the gated paths: the wizard's state, so its first step renders, and creating the first
+// login. Everything else answers 403 setup_session_scope (403, not 401: a 401 would put the page's access notice
+// over the wizard). The owner gates of the routes still decide inside this list.
+export const SETUP_SESSION_PATHS: ReadonlyArray<readonly [method: string, path: string]> = [
+  ['GET', '/api/onboarding/status'],
+  ['POST', '/api/auth/users'],
+]
+
+export function setupSessionPath(path: string, method: string): boolean {
+  return SETUP_SESSION_PATHS.some(([m, p]) => m === method && p === path)
+}
+
+export function publicListenerOpenPath(path: string, method: string): boolean {
+  return PUBLIC_LISTENER_OPEN_PATHS.some(([m, p]) => m === method && p === path)
+}
+
 // Public (ungated) surfaces. These mirror the old inline exceptions exactly,
 // plus the new POST /api/auth/login (public + throttled) so the login form can
 // reach the server before a session exists.
@@ -129,9 +177,17 @@ export function requiresAuth(path: string, method: string): boolean {
   // DOCKERHTTPS1119: the second step of the login (the code after the password). Public like the login itself: it is
   // authorised by the pending token the right password returned, and throttled like the login.
   if (path === '/api/auth/login/totp' && method === 'POST') return false
+  // DOCKERHTTPS1119: the one-time setup code is redeemed before any cookie exists (public listener only).
+  if (path === '/api/auth/setup-code' && method === 'POST') return false
+  // DASHUSERGATE1123: a forgotten password's reset code. Public like the login: authorised by the one-time code the
+  // owner got in a private chat (and the second factor, when on), throttled like the login.
+  if (path === '/api/auth/password-reset/complete' && method === 'POST') return false
   // DASHOPERATOR1005: the operator page signs in with its key here, before any
   // cookie exists. The handler checks the key, the scope and the owner switch.
   if (path === '/api/operator/login' && method === 'POST') return false
+  // The colleague board login (routes/colleague.ts): public like the owner login, throttled, and it only ever mints a
+  // colleague session.
+  if (path === '/api/colleague/login' && method === 'POST') return false
   if (method === 'GET' && (path === '/api/marveen/avatar' || path === '/api/marveen/owner-avatar' || /^\/api\/agents\/[^/]+\/avatar$/.test(path))) return false
   if (path === '/.well-known/fleetq' && method === 'GET') return true
   // VIDEOREVIEW1002: <video src> cannot send a bearer header. The stream is
@@ -152,7 +208,13 @@ export function resolveAuth(
   method: string,
   dashboardToken: string,
   resolveAgentToken?: AgentTokenResolver,
+  publicListener = false,
 ): AuthResult {
+  // DOCKERHTTPS1119: on the public listener (Caddy's upstream) only browser cookies count. The shared token, a
+  // sub-agent's token, a device key, the SSE ?token= and the federation tokens are local credentials: refused
+  // there whatever the request carries (public-access.ts says why the listener, not a header, decides).
+  if (publicListener) return resolveCookieAuth(req, true)
+
   // 1. Bearer header -- unchanged, highest precedence. The optional agent claim
   //    rides along: it never affects WHETHER the request is authenticated, only
   //    what the routes can say about who asked.
@@ -202,11 +264,24 @@ export function resolveAuth(
     if (peer !== null) return { kind: 'federation', peer }
   }
 
+  return resolveCookieAuth(req, false)
+}
+
+/** Steps 5-6 (and, on the public listener, the setup session): the browser cookies. */
+function resolveCookieAuth(req: http.IncomingMessage, publicListener: boolean): AuthResult {
   // 5. Browser-login session cookie.
   const cookieValue = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]
   if (cookieValue) {
     const session = resolveSession(cookieValue)
-    if (session) return { kind: 'session', user: session.username }
+    if (session) {
+      // DELEGAPPROVER1123: an approver's session is never the owner's. Read on every request, so a disable or a
+      // missing second factor ends it at once (the revocation also deletes the session rows, routes/auth.ts).
+      const access = getDashboardUserAccess(session.userId)
+      if (access?.role === 'approver') {
+        return access.disabled || !access.totp_enabled ? { kind: 'none' } : { kind: 'approver', user: session.username }
+      }
+      return { kind: 'session', user: session.username }
+    }
   }
 
   // 6. Operator browser session (DASHOPERATOR1005). Resolves to the operator
@@ -216,6 +291,20 @@ export function resolveAuth(
   if (operatorCookie) {
     const op = resolveOperatorSession(operatorCookie)
     if (op) return { kind: 'device', device: op.device, deviceId: op.deviceId, scope: 'operator' }
+  }
+
+  // 7. DOCKERHTTPS1119: the setup session, on the public listener only, and only while no dashboard user exists
+  //    (disabled ones counted: a login that was ever set up ends the first run for good).
+  if (publicListener && isSetupSession(parseCookies(req.headers.cookie)[SETUP_COOKIE_NAME]) && countDashboardUsers(true) === 0) {
+    return { kind: 'setup' }
+  }
+
+  // 8. Colleague board session. Last, so an owner, operator or setup session in the
+  //    same browser always wins; the colleague gate in web.ts then fences this kind.
+  const colleagueCookie = parseCookies(req.headers.cookie)[COLLEAGUE_COOKIE_NAME]
+  if (colleagueCookie) {
+    const c = resolveColleagueSession(colleagueCookie)
+    if (c) return { kind: 'colleague', colleague: c.username, person: c.person }
   }
 
   return { kind: 'none' }
@@ -320,6 +409,12 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/kanban$/, why: 'create card' },
   { methods: ['PUT'], pattern: /^\/api\/kanban\/[^/]+$/, why: 'update card' },
   { methods: ['POST'], pattern: /^\/api\/kanban\/[^/]+\/(?:claim|release|move|comments|archive|unarchive|labels|blockers)$/, why: 'claim/release/move/comment/archive' },
+  // The scoped board (board-access.ts). Only an agent board-access.json lists gets past the board gate in web.ts;
+  // for such an agent the board gate closes the /api/kanban* entries above.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/board\/cards$/, why: 'scoped board: list / create visible cards' },
+  { methods: ['GET'], pattern: /^\/api\/board\/cards\/[^/]+$/, why: 'scoped board: read one visible card' },
+  { methods: ['POST'], pattern: /^\/api\/board\/cards\/[^/]+\/(?:comments|move)$/, why: 'scoped board: comment on / move a visible card' },
+  { methods: ['GET'], pattern: /^\/api\/board\/report$/, why: 'scoped board: daily report' },
   { methods: ['GET'], pattern: /^\/api\/memories(?:\/.*)?$/, why: 'memory search/read' },
   { methods: ['POST'], pattern: /^\/api\/memories$/, why: 'memory save (PreCompact prompt)' },
   { methods: ['PUT', 'PATCH'], pattern: /^\/api\/memories\/\d+$/, why: 'memory tier move / edit; DELETE stays out' },
@@ -327,6 +422,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/daily-log$/, why: 'daily log append (PreCompact prompt)' },
   { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll' },
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
+  { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; only the owner\'s approval applies it (SCHEDPROPOSAL1126)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
@@ -334,10 +430,15 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/vault\/([^/]+)$/, check: (m, c) => isAgentVaultReadAllowed(c.agent, m[1]!, c.vaultAcl()), why: 'secret read, ONLY ids store/vault-acl.json lists for the caller' },
   // The route judges every id itself (vaultReadRefused binds a sub-agent token to the ACL in any mode).
   { methods: ['POST'], pattern: /^\/api\/vault\/resolve$/, why: 'batch secret resolve (scripts/vault-resolve.mjs); per id, the ACL decides in the route' },
+  // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
+  { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
+  { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },
   { methods: ['GET'], pattern: /^\/api\/voice\/directive$/, why: 'voice-reply-directive hook' },
+  // TTSBIND1125 (a): the command the directive prescribes; bound to the caller below (agent=<itself>, no state_dir).
+  { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, why: 'voice reply (the voice-reply directive\'s curl)' },
   // VAULTSZELES826 (0) replay, Samu 74563: what sub-agents call today and must keep after AGENT_TOKENS.
   // The proposer is the authenticated token (routes/skills.ts proposedBy = auth.agent); approval stays the owner's.
   { methods: ['POST'], pattern: /^\/api\/skills\/propose$/, why: 'skill proposal (marveen-api.sh skill-propose, every agent CLAUDE.md)' },
@@ -411,6 +512,8 @@ export function agentScopeDenial(
 export interface IdentityLookups {
   /** to_agent of message <id>, or null when the row does not exist. */
   messageRecipient(id: number): string | null
+  /** MVDKSCOPE917: from_agent and to_agent of message <id>, or null when the row does not exist. */
+  messageParties(id: number): { from: string; to: string } | null
   /** agent_id owning memory <id>, or null when the row does not exist. */
   memoryOwner(id: number): string | null
   /** The agent that may consume approval <id> with its own token: the row's
@@ -421,6 +524,10 @@ export interface IdentityLookups {
 
 export const dbIdentityLookups: IdentityLookups = {
   messageRecipient: (id) => getAgentMessage(id)?.to_agent ?? null,
+  messageParties: (id) => {
+    const row = getAgentMessage(id)
+    return row ? { from: row.from_agent, to: row.to_agent } : null
+  },
   approvalGrantee: (id) => approvalGranteeOf(getApproval(id)),
   memoryOwner: (id) => {
     const row = getDb().prepare('SELECT agent_id FROM memories WHERE id = ?').get(id) as { agent_id: string } | undefined
@@ -447,6 +554,28 @@ export interface IdentityBinding {
    *  all refused with ONE reason (approvalNotGrantedReason), so the answer
    *  says nothing about whether the id exists. */
   rowGrantee?: (m: RegExpExecArray, lk: IdentityLookups) => string | null
+  /** TTSBIND1125: for a route whose identity is not a JSON body field (it sits in the query string, or the body is
+   *  text/plain): reads the raw request the way the ROUTE reads it and returns the reason to refuse, or null. */
+  rawCheck?: (agent: string, raw: RawIdentityRequest) => string | null
+}
+
+/** The request as the route sees it: content type, the body bytes (read once and stashed), the query string. */
+export interface RawIdentityRequest {
+  contentType: string | undefined
+  buf: Buffer
+  query: URLSearchParams
+}
+
+/** TTSBIND1125 (a), Dani's review on #3125: POST /api/voice/tts sends through the channel of the agent it names, so
+ *  a sub-agent token names itself. Read with the route's own parser (parseTtsRequest: the query string with a
+ *  text/plain body, or the JSON body), so the gate and the route cannot disagree about which agent is named. The
+ *  state_dir shape is refused: a dir is not an identity, and a sub-agent never needs to name one. */
+export function ttsIdentityViolation(agent: string, raw: RawIdentityRequest): string | null {
+  const t = parseTtsRequest(raw.contentType, raw.buf, raw.query, '')
+  if (!t) return null // unparseable JSON: the route answers 400 and sends nothing
+  if (t.stateDir) return `'state_dir' cannot be sent with a sub-agent token; name the agent instead (agent=${agent})`
+  if (t.agentId !== agent) return `'agent' must be the calling agent '${agent}', got ${JSON.stringify(t.agentId).slice(0, 80)}`
+  return null
 }
 
 /** Who may consume an approval row with a sub-agent token: the grantee the
@@ -491,6 +620,8 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, bodyFields: ['agent_id'], why: 'tool-log rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, bodyFields: ['agent_id'], why: 'skill-usage rows are written as the caller' },
+  { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, rawCheck: ttsIdentityViolation,
+    why: 'a voice reply goes out only through the caller\'s own channel: agent names the caller, never a state_dir' },
 ]
 
 function matchingBindings(method: string, path: string): Array<{ b: IdentityBinding; m: RegExpExecArray }> {
@@ -508,7 +639,7 @@ function matchingBindings(method: string, path: string): Array<{ b: IdentityBind
 // after the client has finished sending, and the route continues from the
 // stashed bytes with no client-timed gap between the check and its write.
 export function identityBindingNeedsBody(method: string, path: string): boolean {
-  return matchingBindings(method, path).some(({ b }) => !!(b.bodyFields || b.defaultsToMain || b.ownerLaneFields || b.rowOwner || b.rowGrantee))
+  return matchingBindings(method, path).some(({ b }) => !!(b.bodyFields || b.defaultsToMain || b.ownerLaneFields || b.rowOwner || b.rowGrantee || b.rawCheck))
 }
 
 /**
@@ -523,8 +654,15 @@ export function agentIdentityViolation(
   body: unknown,
   mainAgentId: string,
   lk: IdentityLookups = dbIdentityLookups,
+  raw?: RawIdentityRequest,
 ): string | null {
   for (const { b, m } of matchingBindings(method, path)) {
+    if (b.rawCheck) {
+      // Fail closed: a rawCheck route with no raw request to judge is refused, not waved through.
+      if (!raw) return 'the request could not be read for the identity check'
+      const reason = b.rawCheck(agent, raw)
+      if (reason) return reason
+    }
     if (b.pathAgentGroup !== undefined) {
       let named: string
       try { named = decodeURIComponent(m[b.pathAgentGroup] ?? '') } catch { return 'the agent named in the path is not decodable' }
@@ -582,6 +720,286 @@ function writeIdentityDenial(res: http.ServerResponse, agent: string, mainAgentI
   res.end(JSON.stringify(identityDenialBody(agent, mainAgentId, reason)))
 }
 
+// ---- Messenger device key (MVDKSCOPE917) ------------------------------------------
+//
+// A 'messenger' scoped device key (the voice-robot relay) may send a message as itself to the main agent, marked
+// MESSENGER_ORIGIN_NOTE, and read its own conversation. Nothing else, on ANY path (static files and the paths
+// requiresAuth leaves open included), so a route added later is closed to it without anyone closing it. Exact
+// method (HEAD is not GET), patterns anchored on the RAW url.pathname, and a check on every entry.
+
+/** Fields that change how a row is delivered (urgent, priority, the busy-pane exception, an authorised STOP): a
+ *  messenger key sends none of them, whatever the value. */
+const MESSENGER_REFUSED_FIELDS = ['urgent', 'priority', 'affects_current_work', 'stop_authorized'] as const
+
+export interface MessengerAllowEntry {
+  method: string
+  pattern: RegExp
+  why: string
+  /** The body is read (and stashed for the route) only for an entry that asks for it. */
+  needsBody?: boolean
+  check: (m: RegExpExecArray, ctx: { device: string; mainAgentId: string; url: URL; body: unknown; lookups: IdentityLookups }) => boolean
+}
+
+export const MESSENGER_ALLOWLIST: readonly MessengerAllowEntry[] = [
+  {
+    method: 'POST', pattern: /^\/api\/messages$/, needsBody: true,
+    why: 'send a message as itself, marked hang-robot, to the main agent only, with no delivery-changing field',
+    check: (_m, c) => {
+      const b = c.body
+      if (b === null || typeof b !== 'object' || Array.isArray(b)) return false
+      const o = b as Record<string, unknown>
+      if (o.from !== c.device) return false
+      if (o.origin_note !== MESSENGER_ORIGIN_NOTE) return false
+      if (o.to !== c.mainAgentId) return false
+      if (typeof o.content !== 'string') return false // the length cap below measures a string (review on #2957)
+      return MESSENGER_REFUSED_FIELDS.every((f) => !Object.prototype.hasOwnProperty.call(o, f))
+    },
+  },
+  {
+    method: 'GET', pattern: /^\/api\/messages$/,
+    why: 'its own conversation: exactly one agent parameter, naming itself (without it the route lists the whole fleet)',
+    check: (_m, c) => {
+      const agents = c.url.searchParams.getAll('agent')
+      return agents.length === 1 && agents[0] === c.device
+    },
+  },
+  {
+    method: 'GET', pattern: /^\/api\/messages\/(\d+)$/,
+    why: 'one message it sent or that is addressed to it; a missing row is refused',
+    check: (m, c) => {
+      const parties = c.lookups.messageParties(Number(m[1]))
+      return parties !== null && (parties.from === c.device || parties.to === c.device)
+    },
+  },
+]
+
+/** R1 (review on #2957, Samu's decision 81668): a messenger key sends at most this many messages per rolling hour;
+ *  more is a 429, so a stolen key, or a TV talking in the robot's room, cannot flood the main agent's queue. Per key
+ *  name, in memory (a dashboard restart resets it), counting only POSTs that passed every other check. */
+export const MESSENGER_POSTS_PER_HOUR = 3
+const MESSENGER_RATE_WINDOW_MS = 3_600_000
+/** And at most this many characters (code points) of content per message; longer is a 413 (Samu 81668). */
+export const MESSENGER_MAX_CONTENT_CHARS = 500
+const messengerPostTimes = new Map<string, number[]>()
+/** Tests only: forget every key's window. */
+export function resetMessengerRateLimit(): void { messengerPostTimes.clear() }
+function messengerPostAllowed(device: string, nowMs: number): boolean {
+  const recent = (messengerPostTimes.get(device) ?? []).filter((t) => nowMs - t < MESSENGER_RATE_WINDOW_MS)
+  const allowed = recent.length < MESSENGER_POSTS_PER_HOUR
+  if (allowed) recent.push(nowMs)
+  messengerPostTimes.set(device, recent)
+  return allowed
+}
+
+/** Why a messenger key's name is unusable, or null. A key named like an agent, the owner, the main agent or the
+ *  voice channel id is refused on every request: an agents/<name> directory made later must not turn the key into
+ *  that agent. The mint (routes/auth.ts) refuses these names too. */
+export function messengerNameTaken(name: string, mainAgentId: string): string | null {
+  const id = sanitizeAgentIdent(name)
+  if (id === sanitizeAgentIdent(mainAgentId)) return 'the main agent id'
+  if (isKnownAgent(id)) return 'a fleet agent'
+  if (id === sanitizeAgentIdent(OWNER_NAME)) return "the owner's name"
+  if (id === (VOICE_CHANNEL_ID ?? DEFAULT_VOICE_CHANNEL_ID)) return 'the voice channel id'
+  return null
+}
+
+/** Read the request body once and stash it for the route; null once a 413/400 has been written. */
+async function readAndStashBody(req: http.IncomingMessage, res: http.ServerResponse): Promise<{ buf: Buffer } | null> {
+  let buf: Buffer
+  try {
+    buf = await readBody(req)
+  } catch (err) {
+    const tooLarge = err instanceof RequestBodyTooLargeError
+    res.writeHead(tooLarge ? 413 : 400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: tooLarge ? (err as Error).message : 'request body could not be read' }))
+    return null
+  }
+  stashPreReadBody(req, buf)
+  return { buf }
+}
+
+function parseJsonOrUndefined(buf: Buffer): unknown {
+  if (buf.length === 0) return undefined
+  try { return JSON.parse(buf.toString()) } catch { return undefined }
+}
+
+function writeMessengerDenial(res: http.ServerResponse, device: string, reason: string, method: string, path: string): void {
+  logger.warn({ device, rule: 'device-key-scope', method, path, reason }, 'messenger device key: request refused (403)')
+  res.writeHead(403, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify({ error: `a messenger device key may not do this: ${reason}`, rule: 'device-key-scope', device }))
+}
+
+/** The messenger key's whole scope. Returns true when the request may proceed, false once a response is written. */
+async function messengerGate(
+  req: http.IncomingMessage, res: http.ServerResponse, url: URL, path: string, method: string,
+  device: string, mainAgentId: string, lookups: IdentityLookups,
+): Promise<boolean> {
+  const taken = messengerNameTaken(device, mainAgentId)
+  if (taken) {
+    writeMessengerDenial(res, device, `the key is named like ${taken}`, method, path)
+    return false
+  }
+  for (const e of MESSENGER_ALLOWLIST) {
+    if (e.method !== method) continue
+    const m = e.pattern.exec(path)
+    if (!m) continue
+    let body: unknown
+    if (e.needsBody) {
+      const read = await readAndStashBody(req, res)
+      if (!read) return false
+      body = parseJsonOrUndefined(read.buf)
+    }
+    let ok: boolean
+    try {
+      ok = e.check(m, { device, mainAgentId, url, body, lookups })
+    } catch (err) {
+      // A lookup failure must not open the door: fail closed.
+      logger.error({ err: (err as Error).message, device, method, path }, 'messenger device key: check failed')
+      ok = false
+    }
+    // The order is the allowlist (403), then the length (413), then the rate (429): a refused or oversized message
+    // never uses up the hour's quota.
+    if (ok && e.method === 'POST') {
+      const content = (body as Record<string, unknown>).content
+      if (typeof content === 'string' && [...content].length > MESSENGER_MAX_CONTENT_CHARS) {
+        logger.warn({ device, rule: 'device-key-content-length', method, path }, 'messenger device key: content too long (413)')
+        res.writeHead(413, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: `a messenger device key sends at most ${MESSENGER_MAX_CONTENT_CHARS} characters`, rule: 'device-key-content-length', device }))
+        return false
+      }
+      if (!messengerPostAllowed(device, Date.now())) {
+        logger.warn({ device, rule: 'device-key-rate', method, path }, 'messenger device key: rate limit (429)')
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '3600' })
+        res.end(JSON.stringify({ error: `a messenger device key sends at most ${MESSENGER_POSTS_PER_HOUR} messages an hour`, rule: 'device-key-rate', device }))
+        return false
+      }
+    }
+    if (ok) return true
+    writeMessengerDenial(res, device, `${method} ${path} outside what the key may send or read (${e.why})`, method, path)
+    return false
+  }
+  writeMessengerDenial(res, device, `${method} ${path} is outside the messenger allowlist`, method, path)
+  return false
+}
+
+// ---- Companion device key (FIGURAKULCS1125) ----------------------------------------
+//
+// A 'companion' scoped device key (the desktop companion on the owner's machine) may do two things, on ANY path, and
+// nothing else: send the owner's typed message as COMPANION_SENDER_ID to a recipient listed on the key (the main agent
+// when the key lists none), and list those recipients. The gate looks at the scope, never at kind === 'device' alone.
+// The body is an exact shape: from, to and content, no other field (no origin_note: the route writes it, no
+// delivery-changing field). A system or reserved id as the recipient is a 400, a recipient the key does not list a 403,
+// too long a 413, too many an hour a 429. With an address bound to the key, a request from any other address is a 403.
+
+export const COMPANION_POSTS_PER_HOUR = 30
+export const COMPANION_MAX_CONTENT_CHARS = 2000
+const COMPANION_BODY_FIELDS = new Set(['from', 'to', 'content'])
+const companionPostTimes = new Map<number, number[]>()
+/** Tests only: forget every key's window. */
+export function resetCompanionRateLimit(): void { companionPostTimes.clear() }
+function companionPostAllowed(deviceId: number, nowMs: number): boolean {
+  const recent = (companionPostTimes.get(deviceId) ?? []).filter((t) => nowMs - t < MESSENGER_RATE_WINDOW_MS)
+  const allowed = recent.length < COMPANION_POSTS_PER_HOUR
+  if (allowed) recent.push(nowMs)
+  companionPostTimes.set(deviceId, recent)
+  return allowed
+}
+
+/** The recipients a companion key may send to: its own list, or the main agent when it lists none. */
+export function companionRecipients(limits: { recipients: string[] | null }, mainAgentId: string): string[] {
+  return limits.recipients ?? [mainAgentId]
+}
+
+/** Why `to` can never be a companion recipient (a 400), or null: not a string, a federated address, a reserved or
+ *  system id, or the companion's own id. */
+export function companionRecipientInvalid(to: unknown): string | null {
+  if (typeof to !== 'string' || to === '') return 'to must be an agent id'
+  if (to.includes('/')) return 'a federated address is not a companion recipient'
+  const id = sanitizeAgentIdent(to)
+  if (id === COMPANION_SENDER_ID || RESERVED_AGENT_IDS.includes(id)) return `'${to}' is a reserved system id`
+  if (parseSystemSenderIds(SYSTEM_SENDER_IDS, sanitizeAgentIdent).has(id)) return `'${to}' is a system id`
+  return null
+}
+
+/** The address a request came from, IPv4-mapped IPv6 written as plain IPv4. */
+export function requestAddress(req: http.IncomingMessage): string {
+  return String(req.socket?.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '')
+}
+
+function writeCompanionRefusal(res: http.ServerResponse, status: number, device: string, rule: string, reason: string, method: string, path: string): void {
+  logger.warn({ device, rule, method, path, reason, status }, 'companion device key: request refused')
+  res.writeHead(status, { 'Content-Type': 'application/json', ...(status === 429 ? { 'Retry-After': '3600' } : {}) })
+  res.end(JSON.stringify({ error: `a companion device key may not do this: ${reason}`, rule, device }))
+}
+
+/** The companion key's whole scope. Returns true when the request may proceed, false once a response is written. */
+async function companionGate(
+  req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string,
+  device: string, deviceId: number, mainAgentId: string,
+): Promise<boolean> {
+  let limits: ReturnType<typeof getCompanionKeyLimits>
+  try {
+    limits = getCompanionKeyLimits(deviceId)
+  } catch (err) {
+    logger.error({ err: (err as Error).message, device, method, path }, 'companion device key: limits could not be read')
+    limits = null
+  }
+  if (!limits) {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', 'the key could not be verified', method, path)
+    return false
+  }
+  if (limits.boundIp !== null && requestAddress(req) !== limits.boundIp) {
+    writeCompanionRefusal(res, 403, device, 'device-key-address', 'this key is bound to another address', method, path)
+    return false
+  }
+  if (method === 'GET' && path === '/api/companion/recipients') return true
+  if (!(method === 'POST' && path === '/api/messages')) {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', `${method} ${path} is outside the companion allowlist`, method, path)
+    return false
+  }
+  const read = await readAndStashBody(req, res)
+  if (!read) return false
+  const body = parseJsonOrUndefined(read.buf)
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', 'the body is not a JSON object', method, path)
+    return false
+  }
+  const o = body as Record<string, unknown>
+  const extra = Object.keys(o).filter((k) => !COMPANION_BODY_FIELDS.has(k))
+  if (extra.length > 0) {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', `only from, to and content may be sent (not ${extra.join(', ')})`, method, path)
+    return false
+  }
+  if (o.from !== COMPANION_SENDER_ID) {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', `from must be '${COMPANION_SENDER_ID}'`, method, path)
+    return false
+  }
+  if (typeof o.content !== 'string' || o.content.trim() === '') {
+    writeCompanionRefusal(res, 403, device, 'device-key-scope', 'content must be a non-empty string', method, path)
+    return false
+  }
+  const invalid = companionRecipientInvalid(o.to)
+  if (invalid) {
+    writeCompanionRefusal(res, 400, device, 'device-key-recipient', invalid, method, path)
+    return false
+  }
+  if (!companionRecipients(limits, mainAgentId).includes(o.to as string)) {
+    writeCompanionRefusal(res, 403, device, 'device-key-recipient', `'${String(o.to)}' is not a recipient of this key`, method, path)
+    return false
+  }
+  // The order is the shape (403/400), then the length (413), then the rate (429): a refused or oversized message never
+  // uses up the hour's quota.
+  if ([...o.content].length > COMPANION_MAX_CONTENT_CHARS) {
+    writeCompanionRefusal(res, 413, device, 'device-key-content-length', `at most ${COMPANION_MAX_CONTENT_CHARS} characters`, method, path)
+    return false
+  }
+  if (!companionPostAllowed(deviceId, Date.now())) {
+    writeCompanionRefusal(res, 429, device, 'device-key-rate', `at most ${COMPANION_POSTS_PER_HOUR} messages an hour`, method, path)
+    return false
+  }
+  return true
+}
+
 /**
  * The whole request gate as web.ts runs it: resolve the principal, answer 401
  * for a gated path with no principal (unchanged behaviour), then apply the
@@ -600,9 +1018,21 @@ export async function gateRequest(
   url: URL,
   path: string,
   method: string,
-  opts: { dashboardToken: string; resolveAgentToken?: AgentTokenResolver; mainAgentId: string; identityLookups?: IdentityLookups; agentVaultAcl?: () => VaultAcl },
+  opts: { dashboardToken: string; resolveAgentToken?: AgentTokenResolver; mainAgentId: string; identityLookups?: IdentityLookups; agentVaultAcl?: () => VaultAcl; publicListener?: boolean },
 ): Promise<AuthResult | null> {
-  const auth = resolveAuth(req, url, path, method, opts.dashboardToken, opts.resolveAgentToken)
+  const auth = resolveAuth(req, url, path, method, opts.dashboardToken, opts.resolveAgentToken, opts.publicListener === true)
+  // Dani n1 (81264): a setup session counts as no principal here too, so it does not reach the self-authenticating
+  // public routes (the operator login, avatars, the video file, the Teams card callback) either.
+  if (opts.publicListener === true && (auth.kind === 'none' || auth.kind === 'setup') && path.startsWith('/api/') && !requiresAuth(path, method) && !publicListenerOpenPath(path, method)) {
+    res.writeHead(404, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Not found' }))
+    return null
+  }
+  if (auth.kind === 'setup' && requiresAuth(path, method) && !setupSessionPath(path, method)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'The setup code only lets you create the dashboard password. Create it, then sign in.', code: 'setup_session_scope' }))
+    return null
+  }
   if (requiresAuth(path, method) && auth.kind === 'none') {
     if (isFederationWireEndpoint(path, method)) {
       // 401s are otherwise silent; federation-endpoint auth failures are the
@@ -612,6 +1042,14 @@ export async function gateRequest(
     res.writeHead(401, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ error: 'Unauthorized' }))
     return null
+  }
+  // MVDKSCOPE917: a messenger key, on EVERY path (public and static ones included).
+  if (auth.kind === 'device' && auth.scope === 'messenger') {
+    return (await messengerGate(req, res, url, path, method, auth.device, opts.mainAgentId, opts.identityLookups ?? dbIdentityLookups)) ? auth : null
+  }
+  // FIGURAKULCS1125: a companion key, on EVERY path (public and static ones included).
+  if (auth.kind === 'device' && auth.scope === 'companion') {
+    return (await companionGate(req, res, path, method, auth.device, auth.deviceId, opts.mainAgentId)) ? auth : null
   }
   if (auth.kind !== 'token' || !auth.tokenAgent) return auth
   // Public paths (auth status, login, avatars, static assets) stay public for
@@ -628,24 +1066,16 @@ export async function gateRequest(
   }
   if (matchingBindings(method, path).length > 0) {
     let body: unknown
+    let raw: RawIdentityRequest | undefined
     if (identityBindingNeedsBody(method, path)) {
-      let buf: Buffer
-      try {
-        buf = await readBody(req)
-      } catch (err) {
-        const tooLarge = err instanceof RequestBodyTooLargeError
-        res.writeHead(tooLarge ? 413 : 400, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: tooLarge ? (err as Error).message : 'request body could not be read' }))
-        return null
-      }
-      stashPreReadBody(req, buf)
-      if (buf.length > 0) {
-        try { body = JSON.parse(buf.toString()) } catch { body = undefined }
-      }
+      const read = await readAndStashBody(req, res)
+      if (!read) return null
+      body = parseJsonOrUndefined(read.buf)
+      raw = { contentType: req.headers['content-type'], buf: read.buf, query: url.searchParams }
     }
     let reason: string | null
     try {
-      reason = agentIdentityViolation(agent, method, path, body, opts.mainAgentId, opts.identityLookups ?? dbIdentityLookups)
+      reason = agentIdentityViolation(agent, method, path, body, opts.mainAgentId, opts.identityLookups ?? dbIdentityLookups, raw)
     } catch (err) {
       // A lookup failure must not open the door: fail closed.
       logger.error({ err: (err as Error).message, agent, method, path }, 'agent token: identity lookup failed')

@@ -255,6 +255,9 @@ _t() {
     hu:macos.migration_hint) echo "  Ha volt korábbi AI asszisztensed (OpenClaw, egyéni bot), átmigrálhatod a memóriáját." ;;
     en:macos.migrate_missing) echo "  migrate.sh not found. Use the dashboard: http://localhost:${WEB_PORT:-3420} -> Migration" ;;
     hu:macos.migrate_missing) echo "  A migrate.sh nem található. Használd a dashboardot: http://localhost:${WEB_PORT:-3420} -> Költöztetés" ;;
+    # MIGRATEHINTPATH1122: the full path, since after the install the shell is not necessarily in the install folder.
+    en:macos.migrate_failed) echo "  The migration did not finish (the install itself is complete). Run it again any time: bash \"${INSTALL_DIR}/scripts/migrate.sh\", or use the dashboard: http://localhost:${WEB_PORT:-3420} -> Migration" ;;
+    hu:macos.migrate_failed) echo "  A költöztetés nem futott végig (maga a telepítés kész). Bármikor újrafuttathatod: bash \"${INSTALL_DIR}/scripts/migrate.sh\", vagy a dashboardon: http://localhost:${WEB_PORT:-3420} -> Költöztetés" ;;
     # ── Done section ──────────────────────────────────────────────────
     en:dash.token_hint) echo "  (Open once; the browser will remember the token)" ;;
     hu:dash.token_hint) echo "  (Nyisd meg egyszer, utana a bongeszo megjegyzi a tokent)" ;;
@@ -287,6 +290,8 @@ _t() {
     # ── Linux-specific ───────────────────────────────────────────────
     en:linux.low_ram_prefix) echo "Low RAM:" ;;
     hu:linux.low_ram_prefix) echo "Kevés memória:" ;;
+    en:linux.vps_aborted) echo "Installation aborted. Disable the MCP connectors you do not need, then run the installer again." ;;
+    hu:linux.vps_aborted) echo "Telepítés megszakítva. Tiltsd le a felesleges MCP-ket, majd futtasd újra." ;;
     # APTLOCK1: dpkg/apt lock waiting (fresh Ubuntu/WSL: apt-daily holds it briefly)
     en:linux.apt_lock_waiting_prefix) echo "The package manager is busy (another process holds the dpkg lock):" ;;
     hu:linux.apt_lock_waiting_prefix) echo "A csomagkezelő foglalt (egy másik folyamat fogja a dpkg zárolást):" ;;

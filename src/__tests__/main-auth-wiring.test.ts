@@ -29,7 +29,8 @@ describe('every main launch path applies main-auth and sources the post-file rig
       expect(post).toBeLessThan(cmd.indexOf('/x/claude'))
     }
     const src = readSrc('src', 'web', 'channel-monitor.ts')
-    expect(src.match(/config: mainRespawnConfigWithAuth\(\),/g)?.length).toBe(3)
+    expect(src.match(/const respawnConfig = mainRespawnConfigWithAuth\(\)/g)?.length).toBe(3)
+    expect(src.match(/config: respawnConfig,/g)?.length).toBe(3)
     expect(src).not.toMatch(/config: resolveMainConfigDecision\(\),/)
   })
 
@@ -68,7 +69,7 @@ describe('every main launch path applies main-auth and sources the post-file rig
     expect(call).toBeGreaterThan(-1)
     expect(call).toBeLessThan(sh.indexOf('respawn-pane -k -t'))
     // GROMZONEEDSAUTHGUARDS1109: the Gromzo needs-auth step sits between the Gromzo exports and claude
-    expect(sh).toContain(`\${PANE_AUTH_SRC}\${CFG_ENV}\${PANE_AUTH_POST}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
+    expect(sh).toContain(`\${PANE_AUTH_SRC}\${CFG_ENV}\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
   })
 
   it('stuck-modal-guard.sh reads the config helper on fd 3 now, as the other two callers do', () => {

@@ -113,6 +113,37 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(1)
   })
 
+  it('a usage error prints the failing verb\'s usage lines only, an unknown verb the verb names; --help the whole list', async () => {
+    const bad = await run(['skill-propose', 'my-skill'])
+    expect(bad.code).toBe(2)
+    expect(bad.stderr).toContain('FAIL: skill-propose: expected')
+    expect(bad.stderr).toContain('  skill-propose <skill-name> <skill-md-file>')
+    expect(bad.stderr).toContain('(each --ref-file goes as references/<its file name>, markdown only)')
+    expect(bad.stderr).not.toContain('kanban-list')
+    expect(bad.stderr).toContain('bash scripts/marveen-api.sh --help')
+    const unknown = await run(['kanban-get', 'abc'])
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain("FAIL: unknown verb: 'kanban-get'")
+    expect(unknown.stderr).toMatch(/verbs: message, message-close, directive-verify, .*kanban-list/)
+    expect(unknown.stderr).not.toContain('<content-file>')
+    const help = await run(['--help'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toContain('  kanban-comment <card-id> <author> <content-file>')
+    expect(seen).toHaveLength(0)
+  })
+
+  it('kanban-comment prints the answer without the echoed content; --json prints it whole', async () => {
+    const row = { id: 42, card_id: 'c-1', author: 'dani', content: 'hosszú komment '.repeat(50), created_at: 1, archived_note: 'x' }
+    reply = { status: 200, body: JSON.stringify(row) }
+    const short = await run(['kanban-comment', 'c-1', 'dani', file('k.txt', 'komment')])
+    expect(short.code).toBe(0)
+    expect(JSON.parse(short.stdout)).toEqual({ id: 42, card_id: 'c-1', author: 'dani', created_at: 1, archived_note: 'x' })
+    const whole = await run(['kanban-comment', 'c-1', 'dani', file('k.txt', 'komment'), '--json'])
+    expect(whole.code).toBe(0)
+    expect(JSON.parse(whole.stdout)).toEqual(row)
+    expect(JSON.parse(seen[1].body)).toEqual({ author: 'dani', content: 'komment' })
+  })
+
   it('memory-search: the accented query is encoded, and the label header is printed first', async () => {
     reply = { status: 200, body: '[]', headers: { 'X-Memory-Search': 'strict=true; relaxed=false; hits=0' } }
     const r = await run(['memory-search', 'dani', 'funkcionális', '--category', 'warm', '--strict', '--since', '2026-10-01'])
@@ -122,6 +153,49 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ agent: 'dani', q: 'funkcionális', category: 'warm', strict: '1', since: '2026-10-01' })
     expect(seen[0].url).toContain('q=funkcion%C3%A1lis')
     expect(r.stdout.split('\n')[0]).toBe('X-Memory-Search: strict=true; relaxed=false; hits=0')
+  })
+
+  it('kanban-list prints one card per row with the whole title; --json the whole board', async () => {
+    const title = 'Hosszú cím ' + 'x'.repeat(300)
+    const board = [
+      { id: 'abcd1234', status: 'in_progress', assignee: 'dani', priority: 'high', title, description: 'leírás', labels: [], version: 3 },
+      { id: 'ef567890', status: 'done', assignee: null, priority: 'low', title: 'rövid', description: null },
+    ]
+    reply = { status: 200, body: JSON.stringify(board) }
+    const r = await run(['kanban-list'])
+    expect(r.code).toBe(0)
+    expect(r.stdout).toBe(`abcd1234 in_progress dani high ${title}\nef567890 done None low rövid\n`)
+    const j = await run(['kanban-list', '--json'])
+    expect(JSON.parse(j.stdout)).toEqual(board)
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(['GET /api/kanban', 'GET /api/kanban'])
+    reply = { status: 200, body: '[]' }
+    expect((await run(['kanban-list'])).stdout).toBe('(0 cards)\n')
+    reply = { status: 200, body: '{"error":"x"}' }
+    expect((await run(['kanban-list'])).stdout).toBe('{"error":"x"}\n')
+  })
+
+  it('memory-search and memory-list print one row per memory with the whole content; --json the raw answer', async () => {
+    const long = 'első sor ' + 'x'.repeat(2000) + '\nmásodik sor'
+    const rows = [
+      { id: 7, category: 'hot', created_at: 1795572110, updated_at: null, agent_id: 'dani', keywords: 'k1, k2', content: long, embedding_model: 'm', chain_refs: '[]', use_count: 0 },
+      { id: 8, category: 'shared', created_at: 1795572110, updated_at: 1795600000, updated_by: 'eve', agent_id: 'eve', keywords: null, content: 'rövid' },
+    ]
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=2' } }
+    const s = await run(['memory-search', 'dani', 'q'])
+    expect(s.code).toBe(0)
+    const lines = s.stdout.split('\n')
+    expect(lines[0]).toBe('X-Memory-Search: strict=false; relaxed=false; hits=2')
+    expect(lines[1]).toMatch(/^#7 hot \d{4}-\d\d-\d\d \d\d:\d\d dani \[k1, k2\] első sor x+$/)
+    expect(s.stdout).toContain(long)
+    expect(s.stdout).toMatch(/\n#8 shared \S+ \S+ upd \S+ \S+ by eve eve \[\] rövid\n$/)
+    expect(s.stdout).not.toContain('embedding_model')
+    const l = await run(['memory-list', 'dani', 'hot'])
+    expect(l.stdout).toBe(s.stdout.split('\n').slice(1).join('\n'))
+    const j = await run(['memory-list', 'dani', 'hot', '--json'])
+    expect(JSON.parse(j.stdout)).toEqual(rows)
+    expect(new URL(seen[2].url, 'http://x').searchParams.get('limit')).toBe('40')
+    reply = { status: 200, body: '[]' }
+    expect((await run(['memory-list', 'dani', 'hot'])).stdout).toBe('(0 rows)\n')
   })
 
   it('memory-search: a missing label header is printed as MISSING, also on a 400', async () => {
@@ -216,6 +290,29 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(seen[2].body)).toEqual({ status: 'failed', result: 'mit csináltam' })
   })
 
+  it('HMACINBOUND1125: directive-verify accepts a row only when the server says sig_ok true', async () => {
+    reply = { status: 200, body: '{"id":7,"from_agent":"system","sig_ok":true}' }
+    expect((await run(['directive-verify', '7'])).code).toBe(0)
+    for (const body of ['{"id":7,"from_agent":"system","sig_ok":false}', '{"id":7,"from_agent":"system"}', 'not json']) {
+      reply = { status: 200, body }
+      const r = await run(['directive-verify', '7'])
+      expect(r.code, body).toBe(1)
+      expect(r.stderr, body).toContain('sig_ok is not true')
+    }
+  })
+
+  it('directive-verify prints the fields the acceptance check reads, the content whole; --json the whole row', async () => {
+    const row = { id: 7, from_agent: 'system', to_agent: 'dani', status: 'delivered', sig_ok: true, content: '[CONTEXT-GUARD] ' + 'é'.repeat(3000),
+      result: null, created_at: 1, delivered_at: 1, trace_id: null, freshness: { ageMinutes: 0, note: '' } }
+    reply = { status: 200, body: JSON.stringify(row) }
+    const r = await run(['directive-verify', '7'])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.stdout)).toEqual({ id: 7, from_agent: 'system', to_agent: 'dani', status: 'delivered', sig_ok: true, content: row.content })
+    const j = await run(['directive-verify', '7', '--json'])
+    expect(j.code).toBe(0)
+    expect(JSON.parse(j.stdout)).toEqual(row)
+  })
+
   it('directive-verify, daily-log and the three approval verbs', async () => {
     await run(['directive-verify', '43081'])
     await run(['daily-log', 'dani', file('d.txt', '## 14:00 -- Téma\nMi történt')])
@@ -270,6 +367,36 @@ describe('marveen-api.sh: what each verb sends', () => {
   it('kanban-assign: an assignee or a card id that is not one plain value exits 2 and sends nothing', async () => {
     for (const args of [['card-1', '../x'], ['card-1', 'a/b'], ['card-1', 'x\ny'], ['card-1', ''], ['card-1', '-lead'], ['card/1', 'marveen'], ['card-1', 'marveen', '--actor', 'Bad Actor']]) {
       const r = await run(['kanban-assign', ...args])
+      expect(r.code, JSON.stringify(args)).toBe(2)
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('kanban-project, note-add, note-list, note-done: the Projects and Notes pages through the helper', async () => {
+    let r = await run(['kanban-project', 'card-1', 'Spirit Lelle'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['PUT', '/api/kanban/card-1', { project: 'Spirit Lelle' }])
+    r = await run(['note-add', 'dani', 'Sára Tüttő', file('note.txt', ' hívd vissza \n'), '--due', '2026-12-01'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url]).toEqual(['POST', '/api/notes'])
+    expect(JSON.parse(seen.at(-1)!.body)).toEqual({ created_by: 'dani', assignee: 'Sára Tüttő', content: 'hívd vissza', due_date: '2026-12-01' })
+    r = await run(['note-list', '--assignee', 'dani'])
+    expect([r.code, seen.at(-1)!.method, seen.at(-1)!.url]).toEqual([0, 'GET', '/api/notes?assignee=dani'])
+    r = await run(['note-list'])
+    expect([r.code, seen.at(-1)!.url]).toEqual([0, '/api/notes'])
+    r = await run(['note-done', 'a1b2c3', 'dani', '--reason-file', file('why.txt', 'kész')])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['DELETE', '/api/notes/a1b2c3', { by: 'dani', reason: 'kész' }])
+  })
+
+  it('kanban-project, note-add, note-done: a bad id, name, date, empty or multi-line value exits 2 and sends nothing', async () => {
+    for (const args of [
+      ['kanban-project', 'card/1', 'P'], ['kanban-project', 'card-1', ''], ['kanban-project', 'card-1', 'a\nb'], ['kanban-project', 'card-1', 'x'.repeat(101)],
+      ['note-add', 'Bad Name', 'dani', file('n1.txt', 'x')], ['note-add', 'dani', 'dani', file('n2.txt', '  ')],
+      ['note-add', 'dani', 'dani', file('n3.txt', 'x'), '--due', '1.12'], ['note-add', 'dani', 'dani', file('n4.txt', 'x'.repeat(2001))],
+      ['note-done', '../x', 'dani'], ['note-done', 'a1', 'Bad Name'], ['note-list', 'extra'],
+    ]) {
+      const r = await run(args)
       expect(r.code, JSON.stringify(args)).toBe(2)
     }
     expect(seen).toEqual([])
@@ -400,6 +527,8 @@ describe('marveen-api.sh: failures are loud, and nothing is sent on a bad call',
       }, (err) => resolve(err ? (typeof err.code === 'number' ? err.code : -1) : 0))
     })
     // control: the fixture does reach the server with the shared token when nothing names another file
+    // (HMACINBOUND1125: directive-verify exits 0 only on a signed row, so the fixture answers sig_ok)
+    reply = { status: 200, body: '{"ok":true,"sig_ok":true}' }
     expect(await runIn(['directive-verify', '1'], {})).toBe(0)
     expect(seen).toHaveLength(1)
     expect(seen[0].headers.authorization).toBe(`Bearer ${SHARED}`)
@@ -534,10 +663,13 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "memory-update": ["5", "dani", f], "daily-log": ["dani", f], "taskstate-save": ["dani", j],',
     '        "approval-request": ["dani", "memory_maintenance", "60", f], "approval-status": ["ap-1"],',
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
-    '        "kanban-list": [], "schedules-list": [], "kanban-create": ["dani", "normal", f],',
+    '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "agents-list": [],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": [],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
+    '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
+    '        "password-reset-request": ["alice"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',

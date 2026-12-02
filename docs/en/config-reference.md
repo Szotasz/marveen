@@ -24,7 +24,8 @@ These files are managed by the dashboard and change at runtime. They are not che
 | `store/config-overrides.json` | dashboard UI | Settings-page overrides (plain values only, never contains secrets) |
 | `store/update.pid` | automatic | Update process PID file (concurrency lock) |
 | `store/telegram-topics.json` | `/topic new <name>` (Telegram) | The named topics of the main chat: `{ "chatId", "topics": { "<name>": <message_thread_id> } }` (0600); written only while `TELEGRAM_TOPICS_ENABLED` is on |
-| `store/extra-hooks.json` | by hand (optional) | Install-local extra hooks for every sub-agent's generated `settings.json`, after the built-in gates -- see below |
+| `store/extra-hooks.json` | by hand; the main agent only with `EXTRA_HOOKS_MAIN_AGENT_WRITE=on` (optional) | Install-local extra hooks for every sub-agent's generated `settings.json`, after the built-in gates -- see below |
+| `store/.extra-hooks-digest.json` | automatic (the dashboard) | The extras' digest last announced to the owner (0600): the sync compares `store/extra-hooks.json` and the files of `local-hooks/` against it and sends a security notice on a difference. No agent may write it (db-write-gate) |
 
 ### Dashboard language
 
@@ -184,7 +185,9 @@ Every dashboard-editable setting is a registry entry with the following fields:
 |-----|------|---------|----------|---------|
 | `MAIN_AGENT_ISOLATED_CONFIG` | boolean | `0` (off) | macOS only | yes |
 | `TELEGRAM_TOPICS_ENABLED` | boolean | `0` (off) | all | yes (channel start) |
+| `TELEGRAM_REACTIONS_ENABLED` | boolean | `0` (off) | all | yes (channel start) |
 | `TELEGRAM_REPLY_BUTTONS` | boolean | `1` (on) | all | yes (channel start) |
+| `TELEGRAM_REPLY_BUTTONS_MAX_AGE_HOURS` | int (min 0, max 8760) | `0` (never expire) | all | yes (channel start) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- main-agent config isolation (macOS)
 
@@ -319,6 +322,54 @@ still answers once when tapped.
 Running agents keep the old code until their own plugin process restarts: restarting the
 session brings it to them.
 
+#### `TELEGRAM_REPLY_BUTTONS_MAX_AGE_HOURS`: answer buttons expire
+
+**What it is for.** A button on an old question can still be tapped long after the conversation
+moved on. With a max age set (say `24`), a tap on a question older than that does not reach the
+agent: the toast asks to type the answer, and the question's buttons give way to a single "⏱ Expired,
+type your answer" button, as an answered question keeps its "✓ <label>". The age counts from the
+question's send time (the Telegram message's own timestamp), so it holds across a plugin restart.
+An answered question still gets "You already answered this." The buttons change on a tap only,
+never by themselves. The toasts and that label follow `AGENT_TEXT_LANG` (`en` as quoted here;
+any other value or unset: Hungarian, "⏱ Lejárt, írd be a választ"), like every toast of the button
+branch.
+
+**Setting it.** Dashboard: *Settings → Channels → `TELEGRAM_REPLY_BUTTONS_MAX_AGE_HOURS`*, or for
+example `TELEGRAM_REPLY_BUTTONS_MAX_AGE_HOURS=24` in `.env`. Whole hours from 0 to 8760; `0` (the
+default) turns it off, and the plugin source is then exactly what it is today. An invalid value
+means no expiry, logged in one line in `store/channels-failures.log`. It takes effect at the next
+channel start, for running agents when their session restarts.
+
+#### `TELEGRAM_REACTIONS_ENABLED`: Telegram reactions reach the agent
+
+**What it is for.** An emoji reaction the owner puts on a message never reached the agent: the
+plugin asks Telegram for its default update types, and reactions are not among them. With the
+switch on, the plugin asks for grammY's own default list plus `message_reaction`. A reaction goes
+on only from the paired owner in their private chat, through the plugin's own gate. The agent
+gets it as `(reaction 👍)` (like a sticker: `(sticker 😀)`), with the message it is on in
+`reply_to_message_id`. When the agent sent that message since the plugin started, `reply_to_text`
+carries a single-line excerpt of it (at most 300 characters, from the last 500 sent messages;
+after a restart only the id is left). Only an added reaction goes on, not a removed one; a custom
+emoji shows as `(custom emoji)`.
+
+A reaction has no message id of its own, so it is not written to the inbound evidence log: it can
+never be the evidence for an owner write command (such as `/model`), the inbound replay does not
+see it, and the conversation ledger does not record it. Nothing waits for an answer to it either:
+no "Dolgozom rajta…" placeholder, the Stop hook does not demand a Telegram reply, and instead of
+the mandatory-reply directive the agent gets a short note that this is a reaction, not a question.
+
+A reaction is not an approval either. The note says so, and also when a reaction arrives together
+with a message: if a step needs the owner's explicit go-ahead (an approval, something outward-facing
+or irreversible), the agent asks for it in writing and waits for a text answer. A thumbs-up on a
+"Mehet?" is one tap with no evidence row, and it does not say what it approves. The formal approval
+paths go through the approvals API, which a reaction never reaches.
+
+**Setting it.** Dashboard: *Settings → Channels → `TELEGRAM_REACTIONS_ENABLED`*, or
+`TELEGRAM_REACTIONS_ENABLED=1` in `.env`. Every reaction is one more turn for the agent, so it is
+off by default; off, the plugin source is exactly what it is today, and Telegram goes back to the
+default update types at the next start. It takes effect at the next channel start, for running
+agents when their session restarts.
+
 **API endpoints:**
 
 `GET /api/settings` -- fetch all non-secret settings:
@@ -391,12 +442,12 @@ start (so existing agents get it without a respawn).
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `event` | yes | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` or `Notification` |
+| `event` | yes | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` or `Notification`. With `EXTRA_HOOKS_MAIN_AGENT_WRITE` on, `PreToolUse` and `PostToolUse` only (see below) |
 | `matcher` | no | Claude Code matcher (regex), at most 500 characters; without it the hook runs on every call |
 | `script` | yes | Path relative to the project root, inside `local-hooks/` (gitignored), `.py`, `.mjs` or `.js`; letters, digits and `_ . / @ + -` only, no `..` |
 | `timeout` | no | Seconds, 1..600, default 10 |
-| `failClosed` | yes | `true`: the same wrapper as the built-in gates (a missing interpreter or any exit other than 0 and 2 = deny, deadline 2 s before the timeout). Allowed on `PreToolUse` only, because on `UserPromptSubmit` a crash would block every prompt. `false`: a plain call, a crash does not block |
-| `scope` | no | Only `"subagents"` (the default); any other value skips the entry |
+| `failClosed` | yes | `true`: the same wrapper as the built-in gates (a missing interpreter or any exit other than 0 and 2 = deny, deadline 2 s before the timeout). Allowed on `PreToolUse` only, because on `UserPromptSubmit` a crash would block every prompt. `false`: a plain call, a crash does not block. A `.py` script runs with `python3 -B` either way (no bytecode written) |
+| `scope` | no | `"subagents"` (the default): every sub-agent's generated settings. `"main"`: the main agent's project-local `.claude/settings.local.json`, the file the main session loads (the `--main-scope` egress parser uses it too), each command behind `[ "$CLAUDE_PROJECT_DIR" = '<root>' ] \|\| exit 0;`: a sub-agent session loads that file as well, and there the hook does nothing. Only the marked extra entries are replaced; the owner's own keys in the file stay. Any other value skips the entry. With `EXTRA_HOOKS_MAIN_AGENT_WRITE` on, `"main"` is skipped too |
 | `description` | no | Free text, not used by the scaffold |
 
 What an entry can NOT do: replace, remove or reorder a built-in hook (an extra is appended AFTER
@@ -408,9 +459,64 @@ contains a file name of `scripts/` or `scripts/hooks/`, where the built-in gates
 built-in injectors find their own entries by script name); rename a script whose name collides.
 
 Who may write it: `store/extra-hooks.json` and `local-hooks/` decide what runs in EVERY
-sub-agent's session. The intended writers are the operator and the main agent, which do not run
-the sub-agents' self-pace gate. What that gate guarantees is narrower than "a sub-agent cannot
-write them", so here is exactly what it does:
+sub-agent's session, with no gate in front of it. By default only the operator, by hand. The main
+agent only once the owner has switched `EXTRA_HOOKS_MAIN_AGENT_WRITE` on for this install
+(MAINEXTRAHOOKS1123):
+
+| Key | Value | Default | Where |
+|-----|-------|---------|-------|
+| `EXTRA_HOOKS_MAIN_AGENT_WRITE` | `on` / `off` | `off` | Settings, Agents tab, or `store/config-overrides.json` by hand |
+
+- Overrides-only: a `.env` line does not switch it on. Switching it on needs a logged-in owner
+  session or a full-scope device key, not the shared token.
+- The `db-write-gate` reads the switch straight from `store/config-overrides.json` on every call,
+  and only the literal `"on"` (trimmed, any case) opens it. A missing or unparsable file, a missing
+  key, `"off"`, `true`, `"1"`, `"yes"`: OFF.
+- OFF, the main agent is denied the pair exactly like a sub-agent: the `db-write-gate` denies it by
+  real path (file tools, MCP file tools, Bash). ON, the main agent installs the entry and the script
+  itself on the owner's request, with its native tools or Bash.
+- A sub-agent writes neither in either state.
+- No agent writes the switch itself: `store/config-overrides.json` is denied to every agent (since
+  APPROVALSLACK1030), so the main agent cannot flip its own switch. The announced digest
+  (`store/.extra-hooks-digest.json`) is denied the same way, so a pre-written digest cannot hide a
+  change.
+- Every other install gate file (`.claude/settings*.json`, `scripts/hooks/`,
+  `store/autonomy-config.json`, ...) stays denied to the main agent in both states.
+
+While the switch is ON the file may be agent-written, so the dashboard loads only gate-shaped
+entries from it:
+
+- `PreToolUse` and `PostToolUse` events. The rest (`UserPromptSubmit`, `SessionStart`,
+  `PreCompact`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUseFailure`) is
+  skipped: a context injector's output lands in the session as hook feedback the harness reads as
+  the user's, not as a message to judge, and the others are no gate.
+- No `"scope": "main"` entry either: it would write the main agent's own
+  `.claude/settings.local.json`, which no agent may change. One an earlier sync wrote is taken out
+  by the next one.
+- A skipped entry gets an error-level log line (`extra-hooks.json: invalid entries IGNORED`, the
+  reason reads `refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on`); the other entries load.
+- OFF, the file is the operator's own and the full event set is available.
+- Limit: switching it off does not vet what the main agent wrote while it was on. Read the file and
+  `local-hooks/` before switching off.
+- A `PreToolUse` or `PostToolUse` hook can still answer the model (a deny reason,
+  `additionalContext`), but only tied to one tool call.
+
+The owner is told of every change, whatever the switch says. On every sync (dashboard start,
+sub-agent spawn) the dashboard compares the sha256 of the file, of each script it names and of
+every other file under `local-hooks/` (a named script has `local-hooks/` on its import path, so a
+helper is code too) with the digest last announced (`store/.extra-hooks-digest.json`). On a
+difference a security notice goes to the owner (`notifySecurityEvent`, the Telegram or Slack alert
+channel): what is new, what changed, what went, and the switch state. A restart with unchanged
+files sends nothing; the first sync with a non-blank file announces it once; a deleted file is
+announced too. A lost or unparsable record can only cause a notice, never suppress one.
+Compiled Python counts like any other file (`__pycache__/`, `*.pyc`: Python runs them, so a planted
+one is code); only `.DS_Store` does not. A `.py` extra is started with `python3 -B`, so a normal run
+writes no bytecode and causes no notice. Where a `.py` extra already ran without `-B`, the first sync
+after the update announces the `__pycache__/` files it left, once.
+
+The operator and the main agent do not run the sub-agents' self-pace gate. What that gate
+guarantees for a sub-agent is narrower than "a sub-agent cannot write them", so here is exactly
+what it does:
 
 - It denies a sub-agent's native file-tool write (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`)
   to either, by name and by resolved real path.
@@ -433,10 +539,11 @@ write them", so here is exactly what it does:
   run as one OS user, so these files are in the same trust domain as every agent's own
   `settings.json`, which a sub-agent can also edit.
 - To make up for that limit, a change is made visible. Every time the extras are synced
-  (dashboard start, sub-agent spawn), the dashboard logs the sha256 of the file and of each
-  `local-hooks/` script it names (`extra-hooks.json: sha256 of the file and of each script it
-  names`). It logs once per distinct content: the first sync after a start always logs, later
-  ones only on a change. Compare the line across starts in `dashboard.log`.
+  (dashboard start, sub-agent spawn), the dashboard logs the sha256 of the file, of each
+  `local-hooks/` script it names and of the directory's other files (`extra-hooks.json: sha256 of
+  the file, of each script it names and of every other local-hooks/ file`). It logs once per
+  distinct content: the first sync after a start always logs, later ones only on a change. A
+  content the owner was not told about yet also goes to the owner as a notice (above).
 
 For the same reason a script may not live in an agent's own directory (`agents/<name>/`): there
 the agent writes with no gate at all.
@@ -475,6 +582,7 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 {
   "model": "claude-sonnet-5",
   "profileId": "developer-senior",
+  "displayName": "Researcher",
   "team": {
     "role": "member",
     "reportsTo": "marveen",
@@ -484,6 +592,8 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
   }
 }
 ```
+
+`displayName` (optional) is the name people read for the agent: the dashboard, the federation roster a peer pulls, Gromzo and a generated Slack manifest. The agent id, its folder and every route stay the folder name. Without it, the folder name shows with a capital first letter. It is edited in the agent detail window with the pencil next to the name, and needs the owner login (`PUT /api/agents/<name>` `{"displayName": "..."}`; the shared token cannot write it). The text becomes one line without control characters, cut to 60 characters; an empty name removes the field.
 
 ---
 
@@ -599,8 +709,10 @@ Key configuration variables live in the launchd plist (`~/Library/LaunchAgents/c
 | `OWNER_NAME` | Owner name (e.g. "Jónás Gergő") |
 | `BOT_NAME` | Main agent name (e.g. "Jarvis") |
 | `VOICE_TRANSCRIBE_INBOUND` | `1` = transcribe inbound voice notes for text-mode agents too (default off; per-agent `voice.transcribeInbound` overrides). See `voice.md` |
+| `USAGE_LIMIT_NOTICE_ROUTE` | Where the scheduler's usage-limit notice goes: `both` (default) = the owner's private chat (with the screen line) AND the main agent's message queue (without any screen text), `owner` = the owner's chat only, `main` = the main agent only (the owner's chat if the message cannot be written). When the main agent itself is out of usage, it goes to the owner's chat. Takes effect immediately. Only the owner can set `main` (an override key); a `.env` line `main` is ignored, `owner` still counts. |
 | `WEB_ONLY` | `true` = every background service off (schedule runner, router, monitors, worker pre-start). **Read from the process environment only** (`WEB_ONLY=true node dist/index.js`); a `.env` line has no effect, there is no dotenv |
 | `MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES` | A second instance (git worktree, a clone under a temp dir) runs no background services even without WEB_ONLY, because its schedule runner would fire the global scheduled tasks into the live sessions. `1` = run them anyway (a deliberate test instance), logged as a warning at start. **Process environment only**, as `WEB_ONLY`. A second instance is a git worktree or a clone under a temp dir (`/tmp`, `/private/tmp`, `/var/folders`, the OS tmpdir): a plain `git clone` OUTSIDE those counts as an install and runs the services, so there `WEB_ONLY=true` is the guard |
+| `MARVEEN_SPAWN_BROKER` | The dashboard routes its four central tmux helper calls through a small spawn broker process, so the dashboard's main process does not start each tmux child itself. `off` = the broker does not start, every such call runs directly from the dashboard process, as before the broker (useful for troubleshooting or stepping back). Any other value or unset = the broker is used. **Read from the process environment only**, like `WEB_ONLY`; a `.env` line has no effect, there is no dotenv. It is read when the broker starts, so a change needs a dashboard restart |
 | `MXD_DASH_SOCK` | marveen-mxd's dash.sock path. **The other way round: read from the `.env` file only** (per call), never from the process environment; without it the platform default, the live socket. A test instance sets it in its own `.env` |
 
 ---

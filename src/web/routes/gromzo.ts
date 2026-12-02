@@ -59,6 +59,11 @@ import {
   restartMainForGromzoNow, switchMainGromzoOff, switchMainGromzoOn,
 } from '../main-gromzo.js'
 import type { RouteContext } from './types.js'
+import { homedir } from 'node:os'
+import { configDirFor } from '../main-transcript-root.js'
+import { readExtraChannelPluginIds } from '../agent-process.js'
+import { GROMZO_PLUGIN_ID } from '../agent-extra-channels.js'
+import { cachedFor, claudeCacheRoot, orgBlockRows, ORG_BLOCK_CACHE_MS, type GromzoAgentSite, type OrgBlockRow } from '../org-managed-settings.js'
 
 /** The owner's dashboard session, and nothing else: a session principal, or a
  *  credential sent alongside a valid session cookie of the owner's password login:
@@ -99,6 +104,28 @@ export function ownerQrCaller(auth: RouteContext['auth'], req: http.IncomingMess
 }
 
 const STATUS_PATH = '/api/gromzo/status'
+
+/** GROMZOORGWARN1129: the agents that take the Gromzo channel, with the config dir and working dir their session runs
+ *  with (configDirFor: the launcher's own root, read back; the host default when it gives none). */
+function gromzoAgentSites(): GromzoAgentSite[] {
+  const host = join(homedir(), '.claude')
+  const sites: GromzoAgentSite[] = []
+  if (CHANNEL_PROVIDER === 'gromzo' || readExtraChannelPluginIds().includes(GROMZO_PLUGIN_ID)) {
+    sites.push({ agent: MAIN_AGENT_ID, configDir: configDirFor(MAIN_AGENT_ID) ?? host, cwd: PROJECT_ROOT })
+  }
+  for (const name of listAgentNames()) {
+    if (name === MAIN_AGENT_ID || !readAgentGromzo(name)) continue
+    sites.push({ agent: name, configDir: configDirFor(name) ?? host, cwd: agentDir(name) })
+  }
+  return sites
+}
+/** The status is read often: the files are read at most once per ORG_BLOCK_CACHE_MS. */
+const orgBlockCache = (): (() => OrgBlockRow[]) => cachedFor(ORG_BLOCK_CACHE_MS, () => {
+  try { return orgBlockRows(gromzoAgentSites(), GROMZO_PLUGIN_ID, claudeCacheRoot()) } catch { return [] }
+})
+let gromzoOrgBlocks = orgBlockCache()
+/** Test seam: a fresh cache, so each case reads the files again. */
+export function resetGromzoOrgBlocksForTest(): void { gromzoOrgBlocks = orgBlockCache() }
 const OWNER_QR_PATH = '/api/gromzo/owner-qr'
 const AGENTS_PATH = '/api/gromzo/agents'
 const AGENT_ACTION_RE = /^\/api\/gromzo\/agents\/([^/]{1,64})\/(enable|disable|consent|restart)$/
@@ -570,6 +597,10 @@ export async function tryHandleGromzo(ctx: RouteContext): Promise<boolean> {
       // GROMZOPLUGREG1109 (Samu 73877): on a gromzo install the main agent's pending reason (one word), null once it may
       // take its Gromzo channel, so the dashboard shows WHY the main agent is not reachable over Gromzo yet.
       if (CHANNEL_PROVIDER === 'gromzo') out.mainPending = mainGromzoPendingReason(MAIN_AGENT_ID)
+      // GROMZOORGWARN1129: the organization's claude.ai managed settings leave the Gromzo channel off for these agents
+      // (their inbound messages are dropped silently). Only the agent id, a reason word and a bool pass.
+      const orgBlock = gromzoOrgBlocks()
+      if (orgBlock.length) out.orgBlock = orgBlock
       // Only a bool passes (never an id); a failure only as a lower-case code.
       if (wantOwner && out.linked === true) {
         if (typeof r.owner_seat === 'boolean') out.ownerSeat = r.owner_seat

@@ -51,13 +51,15 @@ The dashboard listens on the server's `127.0.0.1:3420` only. Plain http on a pub
   ```bash
   MARVEEN_DOMAIN=marveen.example.com docker compose --profile tls up -d
   ```
-  Caddy gets a certificate automatically and forwards to the dashboard. Open `https://marveen.example.com/?token=...`, using the token from the log.
+  Caddy gets a certificate automatically and forwards to the dashboard. Open `https://marveen.example.com/`: before the dashboard password exists it asks for the one-time **setup code**, the `Marveen setup code` line in `docker compose logs marveen` (it works once, for 2 hours; `docker compose restart marveen` prints a new one). On the HTTPS address the dashboard accepts only the browser login: the access token, agent tokens and device keys work on `127.0.0.1:3420` only (the Bridge and an SSH tunnel keep using that). Only ports 80 and 443 open to the internet (Caddy's); the dashboard's 3420 stays on `127.0.0.1`. Caddy's config is written from `MARVEEN_DOMAIN` when it starts (HTTPS with HSTS, no referrer), so there is no file to edit. `COMPOSE_PROFILES=tls` in the environment does the same as `--profile tls`.
 
 The link carries the install's access token. Set the dashboard password in the wizard's first step; after that you log in with it, and the token link is not needed.
 
 ## On a Hostinger VPS
 
-Hostinger's Docker Manager deploys [`docker/hostinger-compose.yml`](../docker/hostinger-compose.yml), the file the "Deploy on Hostinger" button points at. It is the same Marveen and Ollama as `docker-compose.yml`, made for a panel that gets this one file and not the repository: a pinned Marveen version, no `build:`, no Caddy, and a default for every setting (the language is English unless you set `MARVEEN_LANG`).
+Hostinger's Docker Manager deploys [`docker/hostinger-compose.yml`](../docker/hostinger-compose.yml), the file the "Deploy on Hostinger" button points at. It is the same Marveen and Ollama as `docker-compose.yml`, made for a panel that gets this one file and not the repository: a pinned Marveen version, no `build:`, and a default for every setting (the language is English unless you set `MARVEEN_LANG`).
+
+- **HTTPS on the VPS's own name (optional):** set two environment variables for the project: `MARVEEN_DOMAIN` to the VPS's host name (Hostinger gives each VPS one, e.g. `srv123456.hstgr.cloud`, or use your own domain pointed at the VPS) and `COMPOSE_PROFILES=tls`. Caddy then gets a certificate and serves the dashboard at `https://<that name>`; only ports 80 and 443 open, 3420 stays on `127.0.0.1`. The first visit asks for the one-time setup code: the `Marveen setup code` line in **View logs**. Without these two variables nothing changes.
 
 - **The dashboard link:** in Docker Manager, open the project's **⋮** menu and choose **View logs**; the link is in the `marveen` container's output.
 - **Opening the dashboard:** it listens on the VPS's `127.0.0.1:3420` only, as above. Use the Marveen Bridge, or an SSH tunnel from your computer (Hostinger's Docker VPS template logs you in as `root`):
@@ -65,6 +67,22 @@ Hostinger's Docker Manager deploys [`docker/hostinger-compose.yml`](../docker/ho
   ssh -L 3420:127.0.0.1:3420 root@<your VPS's IP>
   ```
   then open the link from the log on your computer.
+- **Locked out (lost password or phone):** see [Locked out](#locked-out-lost-password-or-phone); on Hostinger with `docker exec -it <name>-marveen-1 ...` over SSH.
+
+### Lock down the server
+
+[`docker/host-hardening.sh`](../docker/host-hardening.sh) locks down the VPS itself (not the container). Run it once, as root, on Ubuntu or Debian:
+
+```bash
+curl -fsSLo host-hardening.sh https://raw.githubusercontent.com/Szotasz/marveen/v<version>/docker/host-hardening.sh && sudo bash host-hardening.sh
+```
+
+Use the version you run (the image tag), so the script is the one that was tested with it. It:
+
+- turns off password SSH (keys only), but **only if root or a sudo user can already sign in with a key** (as the SSH server's own settings say); without one it stops and changes nothing, so you are not locked out. Add your key first: `ssh-copy-id root@<your VPS's IP>`. It then lists the keys that will still work (fingerprint and comment) and asks you to type `yes` if one of them is yours: a key your provider or the image put there is not yours. `--yes` answers it without the question;
+- starts fail2ban on SSH;
+- sets the firewall (ufw): incoming only your SSH port, 80 and 443. Docker-published ports skip ufw, so it also adds a rule to Docker's `DOCKER-USER` chain (in `/etc/ufw/after.rules`, kept across reboots) that lets only 80 and 443 reach a container from outside;
+- prints what it changed and what was already in place. Running it again changes nothing.
 
 ## The setup wizard
 
@@ -93,6 +111,23 @@ EOF
 `bad_name_patterns` is a list of Python regular expressions for the wrong forms; `correction` is the line the check shows next to a hit. A file that cannot be read as this shape stops outgoing e-mail until it is fixed, so check the JSON before you save it.
 
 If you decide you need no name rule, say so in the file, and the warning stops: `{"bad_name_patterns": [], "no_name_rule": true, "no_name_rule_reason": "<why>"}`.
+
+## Locked out: lost password or phone
+
+A forgotten password needs no terminal when a private chat with the owner is set up (Slack DM or Telegram): ask Marveen for a reset code, which goes to that chat only, and enter it under "I have a reset code" in the dashboard's sign-in window (see [dashboard-auth-recovery.md](dashboard-auth-recovery.md)). The commands below are the path that always works.
+
+The break-glass commands run inside the container, on the server (being on the machine is the proof). The image has no TypeScript runner, so they run with node, not `npm run`:
+
+```bash
+# the two-step sign-in off (lost phone and backup codes)
+docker compose exec marveen node dist/dashboard-user-cli.js totp:off <username>
+# a new dashboard password (asks for it twice)
+docker compose exec marveen node dist/dashboard-user-cli.js reset-password <username>
+# list the logins
+docker compose exec marveen node dist/dashboard-user-cli.js list
+```
+
+On a Hostinger VPS there is no `docker compose` project folder of your own: log in with SSH, find the container with `docker ps` (its name ends in `-marveen-1`), and run the same command with `docker exec -it <that name> node dist/dashboard-user-cli.js ...`. Each command leaves an audit line and, when a channel is set up, tells the owner.
 
 ## What is where
 

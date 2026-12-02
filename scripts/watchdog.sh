@@ -65,14 +65,44 @@ agent_launch_env() {
   fi
 }
 
+# WDSANDBOXNODE1119: the node to run the dashboard's code with. This script's PATH (below) has the Homebrew,
+# Linuxbrew and /usr/local bins, not a node from nvm or elsewhere, so the dashboard records the one it runs on
+# (process.execPath) in store/.dashboard-node at start. It is taken only as one line holding an absolute path to an
+# existing executable file, with no quote and no colon (it also goes in front of PATH for npm start); anything else is
+# ignored and never run. Otherwise the node on PATH, and a log line says so. Prints nothing when there is neither.
+dashboard_node() {
+  local F="$INSTALL_DIR/store/.dashboard-node" N=""
+  if [ -f "$F" ]; then N="$(cat "$F" 2>/dev/null; printf x)"; N="${N%x}"; N="${N%$'\n'}"; fi
+  case "$N" in
+    *"'"*|*'"'*|*:*|*$'\n'*) ;;
+    /*) if [ -f "$N" ] && [ -x "$N" ]; then printf '%s' "$N"; return 0; fi ;;
+  esac
+  N="$(command -v node)"
+  echo "$(timestamp) [watchdog] dashboard node not recorded or not usable ($F); using the node on PATH: ${N:-none}" >> "$LOG"
+  printf '%s' "$N"
+}
+
 # BASHSANDBOX1022: an agent on the owner's BASH_SANDBOX_AGENTS list runs its Bash in Claude
 # Code's sandbox, from a --settings file the dashboard writes on every start of it (and removes
 # for an agent the switch does not list). A restart from here must carry the same file, or the
-# first auto-recovery would bring the agent back unsandboxed. The file's presence decides: this
-# script cannot read the dashboard's settings, and a stale file errs on the restrictive side.
+# first auto-recovery would bring the agent back unsandboxed.
+# WDSANDBOXMARKER1119: the file on disk does not decide (any process of this user can delete or
+# edit it). The restart writes it the way the dashboard's start does, through the same function
+# (scripts/bash-sandbox-sync.mjs -> dist/web/bash-sandbox.js), from the owner's list and sources.
+# Prints the flag (empty for an unlisted agent); returns 1 when the file cannot be produced (no
+# node or dist, an unreadable owner source, a write failure, an unexpected answer): the caller
+# then does not start the agent, as the dashboard refuses it (fail closed).
 agent_sandbox_flag() {
-  local F="$INSTALL_DIR/store/bash-sandbox/$1.settings.json"
-  if [ -f "$F" ]; then printf " --settings '%s'" "$F"; fi
+  local NODE OUT
+  NODE="$(dashboard_node)"
+  [ -n "$NODE" ] || return 1
+  OUT="$("$NODE" "$INSTALL_DIR/scripts/bash-sandbox-sync.mjs" "$1" 2>>"$LOG")" || return 1
+  case "$OUT" in
+    "settings=") return 0 ;;
+    *"'"*|*$'\n'*) return 1 ;;
+    "settings=/"*"/store/bash-sandbox/$1.settings.json") printf " --settings '%s'" "${OUT#settings=}" ;;
+    *) return 1 ;;
+  esac
 }
 
 # CODEMODEFOLLOW1119: the dashboard decides whether an agent runs in Code Mode (resolveCodeModeLaunch: the owner's
@@ -91,7 +121,7 @@ agent_code_mode_env() {
 # fixtures (scripts/__tests__/watchdog-config-isolation.test.sh).
 if [ "${1:-}" = "--sandbox-flag" ]; then
   [ -n "${2:-}" ] || { echo "usage: watchdog.sh --sandbox-flag <agent-id>" >&2; exit 2; }
-  echo "flag=$(agent_sandbox_flag "$2")"
+  if FLAG="$(agent_sandbox_flag "$2")"; then echo "flag=$FLAG"; else echo "flag=REFUSED"; fi
   exit 0
 fi
 if [ "${1:-}" = "--code-mode-env" ]; then
@@ -199,6 +229,69 @@ package_start_refusal() {
   fi
 }
 
+# AGENTISO1123 (PR-A): this restart launches with --dangerously-skip-permissions and writes no profile settings, so
+# it must not start an agent whose security profile is strict (it would run in bypass, not dontAsk), nor one whose
+# configured profile is missing or unreadable (the dashboard refuses that start). Both are left to the dashboard's
+# start path. Resolved as the TS side does: agent-config.json securityProfile (absent, blank or 'default' = none
+# configured; then a team.role 'leader' gets 'applier', everyone else 'default'), then
+# templates/profiles/<id>.json -> permissionMode. A none-configured profile that cannot be read falls back to
+# default.json, as on the TS side. Prints "strict", "unknown" or nothing (may start).
+agent_profile_refusal() {
+  local cfg="${1%/}/agent-config.json" out
+  if out="$(python3 - "$cfg" "$INSTALL_DIR/templates/profiles" <<'PY'
+import json, os, sys
+cfg_path, profiles = sys.argv[1], sys.argv[2]
+try:
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+except Exception:
+    cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+stored = cfg.get("securityProfile")
+stored = stored.strip() if isinstance(stored, str) else ""
+explicit = bool(stored) and stored != "default"
+team = cfg.get("team") if isinstance(cfg.get("team"), dict) else {}
+pid = stored if explicit else ("applier" if team.get("role") == "leader" else "default")
+
+def load(name):
+    if "/" in name or name in (".", ".."):
+        return None
+    try:
+        with open(os.path.join(profiles, name + ".json"), encoding="utf-8") as fh:
+            p = json.load(fh)
+    except Exception:
+        return None
+    fs = p.get("filesystem") if isinstance(p, dict) else None
+    if not isinstance(fs, dict) or not isinstance(fs.get("allow"), list) or not isinstance(fs.get("deny"), list):
+        return None
+    return p
+
+p = load(pid)
+if p is None:
+    if explicit:
+        print("unknown")
+        sys.exit(0)
+    p = load("default") or {}
+print("strict" if p.get("permissionMode") == "strict" else "")
+PY
+)"; then
+    printf '%s' "$out"
+  else
+    # No python3: refuse only an agent that names a profile; one with none configured starts as before.
+    grep -Eq '"securityProfile"[[:space:]]*:[[:space:]]*"[^"]' "$cfg" 2>/dev/null \
+      && ! grep -Eq '"securityProfile"[[:space:]]*:[[:space:]]*"[[:space:]]*default[[:space:]]*"' "$cfg" 2>/dev/null \
+      && printf 'unknown'
+  fi
+}
+
+# Self-test hook: watchdog.sh --check-profile <agent-dir>
+if [ "${1:-}" = "--check-profile" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --check-profile <agent-dir>" >&2; exit 2; }
+  echo "profile=$(agent_profile_refusal "$2")"
+  exit 0
+fi
+
 # Self-test hook: watchdog.sh --check-package <agent-dir> [hidden-list-file]
 if [ "${1:-}" = "--check-package" ]; then
   [ -n "${2:-}" ] || { echo "usage: watchdog.sh --check-package <agent-dir> [hidden-list-file]" >&2; exit 2; }
@@ -269,7 +362,9 @@ request_open_redelivery() {
 DASHBOARD_PID=$(ps -ef | grep "node dist/index.js" | grep -v grep | awk '{print $2}' | head -1)
 if [ -z "$DASHBOARD_PID" ]; then
   echo "$(timestamp) [watchdog] Dashboard down, restarting..." >> "$LOG"
-  cd "$INSTALL_DIR" && nohup npm start >> "$INSTALL_DIR/logs/dashboard.log" 2>&1 &
+  # WDSANDBOXNODE1119: npm and the node it starts come from the dashboard's own node directory first.
+  NODE_BIN="$(dashboard_node)"
+  cd "$INSTALL_DIR" && PATH="${NODE_BIN:+$(dirname "$NODE_BIN"):}$PATH" nohup npm start >> "$INSTALL_DIR/logs/dashboard.log" 2>&1 &
   sleep 5
   NEW_PID=$(ps -ef | grep "node dist/index.js" | grep -v grep | awk '{print $2}' | head -1)
   echo "$(timestamp) [watchdog] Dashboard restarted (PID: ${NEW_PID:-?})" >> "$LOG"
@@ -341,13 +436,20 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
     continue
   fi
 
+  # AGENTISO1123: no restart attempt for these, so there is nothing to loop on; one line per agent per tick.
+  PROFILE_REFUSAL="$(agent_profile_refusal "$AGENT_DIR")"
+  if [ -n "$PROFILE_REFUSAL" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: strict/unknown profile ($PROFILE_REFUSAL): left to the dashboard start path" >> "$LOG"
+    continue
+  fi
+
   echo "$(timestamp) [watchdog] $AGENT_ID missing, restarting..." >> "$LOG"
 
   resolve_agent_provider "$AGENT_DIR"
 
   CHAN_DIR="$AGENT_DIR/.claude/channels/$AGENT_PROVIDER"
   BOT_TOKEN=$(grep "$TOKEN_VAR" "$CHAN_DIR/.env" 2>/dev/null | cut -d= -f2- | head -1)
-  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5-20251001'))" 2>/dev/null || echo "claude-haiku-4-5-20251001")
+  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5'))" 2>/dev/null || echo "claude-haiku-4-5")
 
   if [ -z "$BOT_TOKEN" ]; then
     echo "$(timestamp) [watchdog] $AGENT_ID: no $AGENT_PROVIDER bot token, skipping" >> "$LOG"
@@ -359,8 +461,12 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
   # watchdog restart must not hand the agent a different python3 (#1626 review).
   FLEET_VENV_PREFIX="$(fleet_venv_prefix "$INSTALL_DIR" "$LOG")"
   CODE_MODE_ENV="$(agent_code_mode_env "$AGENT_ID" "$AGENT_DIR")"
+  if ! SANDBOX_FLAG="$(agent_sandbox_flag "$AGENT_ID")"; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: bash-sandbox settings could not be produced (fail-closed, BASH_SANDBOX_AGENTS)" >> "$LOG"
+    continue
+  fi
 
-  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && ${CODE_MODE_ENV}cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official$(agent_sandbox_flag "$AGENT_ID")"
+  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && ${CODE_MODE_ENV}cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official${SANDBOX_FLAG}"
 
   tmux new-session -d -s "$SESSION_NAME" "$CMD" 2>/dev/null
   sleep 2

@@ -38,6 +38,7 @@ import {
   answerFirstRunGates,
   shSingleQuote,
   fleetVenvPathPrefix,
+  disallowedToolsFlag,
 } from './agent-process.js'
 import { sendSystemDirective } from './system-directive.js'
 import { isRestartInFlight, beginRestart, endRestart } from './restart-lock.js'
@@ -46,6 +47,7 @@ import { paneRunsClaude, scheduleHardRestartVerify } from './hard-restart-verify
 import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
 import { resolveMainConfigDecision, type MainConfigDecision } from './main-config-decision.js'
 import { cfgKindFromDecision, mainAuthConflictText, prepareMainAuth } from './main-auth.js'
+import { mainCustomProviderLaunchEnv, MainCustomProviderBroken } from './main-custom-provider-env.js'
 import { runMainContinueRestart, type ContinueRestartResult } from './main-rotation-continue.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, collectPollerEvidence, reapForeignMainPollers, reapGromzoOrphans, scheduleGromzoOrphanReap } from './channel-poller-reap.js'
@@ -1205,12 +1207,20 @@ export function buildMainSessionRespawnCmd(opts: {
   gromzoTokenFile?: string | null
   /** GROMZONOPROVIDER1108: test seam for mainGromzoPrimaryReady when the primary is the Gromzo plugin. */
   gromzoPrimaryReady?: boolean
+  /** AGENT_DISALLOWED_TOOLS as the launch flag (disallowedToolsFlag); absent: read from the settings. Test seam. */
+  disallowedTools?: string
   /**
    * CHANNELUNCONF1110: false when the primary is a token provider with no token (mainPrimaryConfigured): the respawn
    * then comes back WITHOUT the primary channel, exactly as channels.sh, channel-watchdog.sh and stuck-modal-guard.sh
    * launch it. Absent: configured (the launch as before).
    */
   channelConfigured?: boolean
+  /**
+   * HOSTINGERRETEST1125: the main agent's custom provider env (mainCustomProviderLaunchEnv), '' or absent when it has
+   * none. Set: it goes after the auth files, as channels.sh's CUSTOM_PROVIDER_ENV does, and the --model flag is dropped
+   * (the provider's model rides ANTHROPIC_MODEL; a flag would override it).
+   */
+  customProviderEnv?: string
 }): string {
   // GROMZONOPROVIDER1108: on a gromzo install the Gromzo plugin is the PRIMARY (never also an extra). It comes back only
   // when the main agent can take it (mainGromzoPrimaryReady); otherwise this respawn is a gromzo-pending session with
@@ -1284,6 +1294,8 @@ export function buildMainSessionRespawnCmd(opts: {
         : []),
     // MAINAUTH1107: the post-file right AFTER the config branch (a static piece: no mode logic in this builder).
     `&& { [ ! -f ${shSingleQuote(PANE_AUTH_POST_PATH)} ] || . ${shSingleQuote(PANE_AUTH_POST_PATH)}; }`,
+    // HOSTINGERRETEST1125: the custom provider after the auth files, as channels.sh's CUSTOM_PROVIDER_ENV.
+    ...(opts.customProviderEnv ? [`&& ${opts.customProviderEnv}`] : []),
     // GROMZOMAINAGENT1106: the plugin names itself with MXD_AGENT (main-gromzo-launch.ts).
     // MXDAGENTSOCKID1106: and its token file, so a protected main agent's hello is not refused.
     ...(gromzoSlug ? [`&& export MXD_AGENT="${gromzoSlug}" MXD_SCOPE="both"`] : []),
@@ -1300,7 +1312,9 @@ export function buildMainSessionRespawnCmd(opts: {
     // the 5th launch sink; it must use the same escaper as the other four (the
     // allowlist is the belt, this is the braces). shSingleQuote makes the value
     // one inert shell word. See model-id-injection.test.ts.
-    ...(opts.model ? ['--model', shSingleQuote(opts.model)] : []),
+    ...(opts.model && !opts.customProviderEnv ? ['--model', shSingleQuote(opts.model)] : []),
+    // Parity with channels.sh/channel-watchdog.sh: without it every recovery respawn drops AGENT_DISALLOWED_TOOLS.
+    ...[(opts.disallowedTools ?? disallowedToolsFlag()).trim()].filter(Boolean),
     ...(channelsList.length > 0 ? [['--channels', ...channelsList].join(' ')] : []),
   ].join(' ')
 }
@@ -1355,6 +1369,11 @@ export function respawnMainSessionFresh(): void {
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
     // Same rationale as the resume path: respawn-pane -k kills the parent claude
     // but leaves grandchild pollers alive, and two pollers on one bot token race
     // for getUpdates (409). Reap BEFORE respawning, never after.
@@ -1382,7 +1401,8 @@ export function respawnMainSessionFresh(): void {
       // The main session always starts a new conversation -- this is the whole
       // point of the nightly restart (drop the accumulated context).
       continueSession: false,
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
     })
     // c5296a52: the two reaps above kill the pane's claude, and channels.sh starts the session
     // WITHOUT remain-on-exit -- so the pane and the session can already be gone by the time we get
@@ -1449,6 +1469,11 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
     // Reap any orphan bun/node poller BEFORE we respawn. tmux respawn-pane -k
     // kills the parent claude process but leaves grandchild pollers running -
     // see channel-poller-reap.ts. Without this, the freshly-respawned
@@ -1493,7 +1518,8 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
       // isolated CLAUDE_CONFIG_DIR (macOS), else it re-authenticates from the
       // rotating Keychain and 401s. Returns null when isolation is off/no token,
       // preserving the prior shared-root behaviour.
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
     })
     if (opts.byMonitor) monitorMainRespawnAt = Date.now()
     execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
@@ -1782,12 +1808,17 @@ export function createMainChannelsSession(): MainSessionCreateResult {
 // but starts a clean session -- exactly what scripts/channels.sh does -- so a
 // wedged plugin gets a brand-new process even on pure-tmux installs. Distinct
 // from the stage-3 resume (which keeps --continue) by clearing session state.
-function respawnMarveenSessionFresh(): boolean {
+function respawnMarveenSessionFresh(): { ok: boolean; error?: string } {
   const provider = getProvider(getMainAgentProvider())
   // #1954: mark the respawn for the schedule-runner from the START, not the
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
     // Same first-run-picker guard as resumeMarveenSession.
     ensureSharedClaudeOnboarded()
     const claudeCmd = buildMainSessionRespawnCmd({
@@ -1803,7 +1834,8 @@ function respawnMarveenSessionFresh(): boolean {
       // Same channels.sh-bypass concern as resumeMarveenSession: this fresh
       // respawn also skips channels.sh, so it must carry the isolated config
       // itself or it 401s on the rotating macOS Keychain. null when off/no token.
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
     })
     execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
     // MXDAGENTSOCKID1106 (b): the old claude's gromzo plugin outlives it (it ignores a closed stdin); sweep it once the respawn landed.
@@ -1819,7 +1851,7 @@ function respawnMarveenSessionFresh(): boolean {
     // leaving the channel offline until manual intervention.
     schedulePluginUnlockAfterRespawn(MAIN_CHANNELS_SESSION, provider.type)
     writeRespawnStamp() // coordinate with the systemd-timer watchdog (covers the keepalive path too)
-    return true
+    return { ok: true }
   } catch (err) {
     // When the pane/session is entirely GONE (not just the claude process
     // wedged), respawn-pane fails with 'can't find pane' and there is nothing to
@@ -1837,10 +1869,17 @@ function respawnMarveenSessionFresh(): boolean {
         'Fresh respawn: pane gone -- falling back to full session recreate (channels.sh)',
       )
       const result = createMainChannelsSession()
-      return result === 'started' || result === 'grace'
+      return { ok: result === 'started' || result === 'grace' }
+    }
+    // RESPAWNREASON1125: a custom provider that cannot be used stopped the respawn before anything was killed; the
+    // caller (the dashboard restart) names that, instead of a generic respawn-pane failure. The message names the
+    // provider and the missing piece (a vault key's id, never its value).
+    if (err instanceof MainCustomProviderBroken) {
+      logger.error({ err: err.message }, 'Fresh session respawn refused: the main agent custom provider cannot be used')
+      return { ok: false, error: `restart refused, the main agent's running session is kept: ${err.message}` }
     }
     logger.error({ err }, 'Fresh session respawn failed')
-    return false
+    return { ok: false }
   } finally {
     endRespawn()
   }
@@ -2035,19 +2074,20 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     logger.warn({ plist: MAIN_CHANNELS_PLIST }, 'Hard restart: launchd channels plist absent -- falling back to respawn-pane')
   }
 
-  // Linux: respawn-pane ONLY -- NEVER `systemctl --user restart`. The channels
-  // unit (e.g. marveen-channels.service) runs with KillMode=control-group and
-  // the shared tmux SERVER lives in its cgroup, so restarting the unit kills the
-  // tmux server and with it EVERY agent session, not just the main one.
-  // respawn-pane replaces only the claude process in the main channels pane,
-  // leaving the server and all other sessions intact.
-  if (respawnMarveenSessionFresh()) {
+  // Linux: respawn-pane, not `systemctl --user restart`. The shared tmux SERVER
+  // lives in the channels unit's cgroup; the shipped unit
+  // (scripts/systemd/marveen-channels.service) runs KillMode=process, so a unit
+  // restart no longer takes the fleet down (it did under the old
+  // control-group mode, 2026-06-26), but it reruns all of channels.sh.
+  // respawn-pane replaces only the claude process in the main channels pane.
+  const fresh = respawnMarveenSessionFresh()
+  if (fresh.ok) {
     marveenLastHardRestart = Date.now()
     noteOwnHardRestartStamp(marveenLastHardRestart) // respawnMarveenSessionFresh wrote the stamp
     verifyHardRestartLater()
     return { ok: true }
   }
-  return { ok: false, error: 'hard restart failed: tmux respawn-pane failed' }
+  return { ok: false, error: fresh.error ?? 'hard restart failed: tmux respawn-pane failed' }
 }
 
 // 8c338dc4: the plan rotation's opt-in continue restart (POST /api/claude-plans/rotate with
@@ -2599,7 +2639,7 @@ function checkMainKeepaliveStaleness(): void {
   if (!staleDueToSleep) {
     sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
   }
-  if (respawnMarveenSessionFresh()) {
+  if (respawnMarveenSessionFresh().ok) {
     marveenLastKeepaliveRespawn = now
     monitorMainRespawnAt = Date.now()
     // Suppress the process-down handler during the respawn window (reuses the

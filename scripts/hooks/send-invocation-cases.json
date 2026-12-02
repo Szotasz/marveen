@@ -2183,6 +2183,2741 @@
       "name": "JSCDSEND1104: control, gtimeout in front of a non-sender",
       "cmd": "gtimeout 10 ls",
       "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: S03",
+      "cmd": "set -- https://api.resend.com/emails; eval 'curl -A https://api.re\"\"send.com/emails -d @m.json \"$1\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: S24",
+      "cmd": "echo https://api.resend.com/emails | xargs curl -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: eval literal send",
+      "cmd": "eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: eval literal send unquoted",
+      "cmd": "eval curl -X POST https://api.resend.com/emails -d x",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: xargs -I",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: xargs -n1 wget",
+      "cmd": "echo https://api.sendgrid.com/v3/mail/send | xargs -n1 wget --post-file m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: xargs curl, no mail host on the line",
+      "cmd": "cat urls.txt | xargs curl -s -O",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: eval of a read",
+      "cmd": "eval 'curl -s https://api.sendgrid.com/v3/stats'",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: eval ssh-agent",
+      "cmd": "eval \"$(ssh-agent -s)\"",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: xargs grep",
+      "cmd": "echo a | xargs grep -n x",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: eval of a mail program line",
+      "cmd": "eval 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: eval -- before a send",
+      "cmd": "eval -- 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: xargs --replace=URL",
+      "cmd": "echo https://api.resend.com/emails | xargs --replace=URL curl -d @m.json URL",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: xargs curl GET read with a mail host on the line",
+      "cmd": "echo https://api.sendgrid.com/v3/stats | xargs curl -s",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: a host split by quotes in the assignment of a variable URL",
+      "cmd": "X=https://api.re''send.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: a host split by double quotes in the assignment, wget",
+      "cmd": "X=\"https://api.send\"grid.com/v3/mail/send; wget --post-file m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: control: an assignment without a mail host, variable URL",
+      "cmd": "X=https://example.test/hook; curl -d @m.json \"$X\"",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: M3: a tab after the host in a quoted URL (Resend)",
+      "cmd": "curl -d @m.json 'https://api.resend.com\t/emails'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: M3: a space after the host in a quoted URL (Resend)",
+      "cmd": "curl -d @m.json 'https://api.resend.com /emails'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: M3: a tab after the host in a quoted URL (SendGrid)",
+      "cmd": "curl -d @m.json 'https://api.sendgrid.com\t/v3/mail/send'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: M3: control: a space after a foreign host",
+      "cmd": "curl -d @m.json 'https://example.test /hook'",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E01 eval nested four times",
+      "cmd": "eval eval eval eval curl -X POST https://api.resend.com/emails -d x",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E02 eval nested three times",
+      "cmd": "eval eval eval curl -X POST https://api.resend.com/emails -d x",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E03 eval nested twice",
+      "cmd": "eval eval curl -X POST https://api.resend.com/emails -d x",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E04 builtin eval",
+      "cmd": "builtin eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E05 command eval",
+      "cmd": "command eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E06 escaped eval",
+      "cmd": "\\eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E07 quoted eval",
+      "cmd": "'eval' 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E08 eval after an env assignment",
+      "cmd": "X=1 eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E09 eval inside bash -c",
+      "cmd": "bash -c \"eval 'curl -X POST https://api.resend.com/emails -d x'\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E10 bash -c inside eval",
+      "cmd": "eval \"bash -c 'curl -X POST https://api.resend.com/emails -d x'\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E11 eval inside bash -c inside eval inside bash -c",
+      "cmd": "bash -c 'eval \"bash -c \\\"eval curl -X POST https://api.resend.com/emails -d x\\\"\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E12 eval with a semicolon list",
+      "cmd": "eval 'true; curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E13 eval with words split over arguments",
+      "cmd": "eval curl -X POST 'https://api.resend.com'/emails -d x",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E14 eval after && in a group",
+      "cmd": "{ true && eval 'curl -X POST https://api.sendgrid.com/v3/mail/send -d @m.json'; }",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E17 eval nested four times around bash -c",
+      "cmd": "eval eval eval \"bash -c 'curl -X POST https://api.resend.com/emails -d x'\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: E18 control: eval of a harmless line",
+      "cmd": "eval 'echo hello'",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X01 xargs -I with the body flag as the replace string",
+      "cmd": "echo -d | xargs -I -d curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X02 xargs -I with the method flag as the replace string",
+      "cmd": "echo -X | xargs -I -X curl -X POST https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X03 xargs -I, replace string is the Graph action word",
+      "cmd": "echo sendMail | xargs -I sendMail curl -X POST -d @m.json https://graph.microsoft.com/v1.0/me/sendMail",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X04 xargs -I, replace string is a piece of the mail host",
+      "cmd": "echo resend | xargs -I resend curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X05 xargs -I, replace string is the body flag, SendGrid",
+      "cmd": "echo -d | xargs -I -d curl -d @m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X06 xargs -I, replace string is the body flag, Graph",
+      "cmd": "echo -d | xargs -I -d curl -d @m.json https://graph.microsoft.com/v1.0/me/sendMail",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X07 xargs -I, replace string POST",
+      "cmd": "echo POST | xargs -I POST curl -X POST https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X08 xargs -I, replace string is --post-file (wget)",
+      "cmd": "echo --post-file | xargs -I --post-file wget --post-file m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X09 xargs -I, replace string is the method word (httpie)",
+      "cmd": "echo POST | xargs -I POST http POST https://api.resend.com/emails a=b",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X10 xargs -I, replace string is the item (httpie)",
+      "cmd": "echo a=b | xargs -I a=b http https://api.resend.com/emails a=b",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X11 xargs -I, replace string is the Gmail send word",
+      "cmd": "echo send | xargs -I send curl -X POST -d @m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X12 xargs -I, replace string is the Graph host label",
+      "cmd": "echo graph | xargs -I graph curl -X POST -d @m.json https://graph.microsoft.com/v1.0/me/sendMail",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X13 control: literal send through xargs, no replace",
+      "cmd": "echo x | xargs curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X14 control: literal send through xargs -I{}",
+      "cmd": "echo x | xargs -I{} curl -d @m.json https://api.resend.com/emails -H 'X: {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X16 xargs with a full path to curl",
+      "cmd": "echo https://api.resend.com/emails | xargs /usr/bin/curl -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X17 xargs through env",
+      "cmd": "echo https://api.resend.com/emails | xargs env curl -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X18 xargs through sh -c",
+      "cmd": "echo https://api.resend.com/emails | xargs sh -c 'curl -d @m.json \"$0\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X19 xargs -0 -n 1 -P 2",
+      "cmd": "printf 'https://api.resend.com/emails' | xargs -0 -n 1 -P 2 curl -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X20 xargs -a file template",
+      "cmd": "xargs -a urls.txt curl -d @m.json # https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X21 xargs --replace then eval",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} sh -c 'eval curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X22 xargs -J (BSD) with the body flag as the replace string",
+      "cmd": "echo -d | xargs -J -d curl -d @m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X23 xargs -I glued, replace string is the body flag",
+      "cmd": "echo -d | xargs -I-d curl -d @m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review: X24 xargs -I, replace string is the at-file",
+      "cmd": "echo @m.json | xargs -I @m.json curl -d @m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F01 xargs -I % sh -c with double quotes",
+      "cmd": "echo https://api.resend.com/emails | xargs -I % sh -c \"curl -d @m.json %\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F02 xargs -n1 sh -c with $1 and a dummy $0",
+      "cmd": "echo https://api.resend.com/emails | xargs -n1 sh -c 'curl -d @m.json \"$1\"' _",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F03 xargs -I{} env X={} bash -c",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} env X={} bash -c 'curl -d @m.json \"$X\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F04 xargs -I{} with -- before the template",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} -- curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F05 xargs --replace (default braces)",
+      "cmd": "echo https://api.resend.com/emails | xargs --replace curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F06 xargs -i (default braces)",
+      "cmd": "echo https://api.resend.com/emails | xargs -i curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F07 xargs -s 100 -I{} curl",
+      "cmd": "echo https://api.resend.com/emails | xargs -s 1000 -I{} curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F08 xargs -L1 -I{} wget",
+      "cmd": "echo https://api.sendgrid.com/v3/mail/send | xargs -L1 -I{} wget --post-file m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F09 xargs -d newline -I{} curl",
+      "cmd": "echo https://api.resend.com/emails | xargs -d '\\n' -I{} curl -d @m.json {}",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F10 xargs --max-args=1 curl",
+      "cmd": "echo https://api.resend.com/emails | xargs --max-args=1 curl -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F11 xargs -n 1 -I {} sh -c nested eval",
+      "cmd": "echo https://api.resend.com/emails | xargs -n 1 -I {} sh -c 'eval \"curl -d @m.json {}\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F12 xargs -I{} bash -lc",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} bash -lc 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F13 xargs -I{} sh -c, host only in the fed word, sendmail inside",
+      "cmd": "echo a@b.example | xargs -I{} sh -c 'sendmail {} < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F14 xargs python -c style foreign template, mail host fed in",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} echo {}",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F15 builtin builtin eval",
+      "cmd": "builtin builtin eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F16 command -p eval",
+      "cmd": "command -p eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F17 builtin command eval",
+      "cmd": "builtin command eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F18 command -- eval",
+      "cmd": "command -- eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F19 builtin -- eval",
+      "cmd": "builtin -- eval 'curl -X POST https://api.resend.com/emails -d x'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F20 eval five deep, harmless inside (false stop check)",
+      "cmd": "eval eval eval eval eval echo hello",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F21 sh -c five deep, harmless inside (false stop check)",
+      "cmd": "sh -c 'sh -c \"sh -c \\\"sh -c echo\\\\ hi\\\"\"'",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F22 control: xargs grep with a mail host fed in",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} grep -c x {}",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F23 control: xargs curl read, -I{}",
+      "cmd": "echo https://api.sendgrid.com/v3/stats | xargs -I{} curl -s {}",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F26 host followed by a space inside quotes",
+      "cmd": "curl -X POST -d @m.json 'https://api.sendgrid.com /v3/mail/send'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F27 xargs -J % (BSD) appended form",
+      "cmd": "echo https://api.resend.com/emails | xargs -J % curl -d @m.json %",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F28 xargs with replace string equal to the client name",
+      "cmd": "echo curl | xargs -I curl curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: F32 control: xargs rm",
+      "cmd": "ls *.tmp | xargs rm -f",
+      "expected": false
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G01 bash -lc with a literal send",
+      "cmd": "bash -lc 'curl -d @m.json https://api.resend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G02 xargs -I{} bash -c (control, expected stop)",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} bash -c 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G04 xargs -I{} bash -l -c",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} bash -l -c 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G06 xargs -I{} sh -c eval double-quoted",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} sh -c 'eval \"curl -d @m.json {}\"'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G07 xargs -n 1 -I {} sh -c eval unquoted",
+      "cmd": "echo https://api.resend.com/emails | xargs -n 1 -I {} sh -c 'eval curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G08 xargs -I {} sh -c plain",
+      "cmd": "echo https://api.resend.com/emails | xargs -I {} sh -c 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G09 xargs -n 1 -I{} sh -c plain",
+      "cmd": "echo https://api.resend.com/emails | xargs -n 1 -I{} sh -c 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G10 eval double-quoted variable URL, no xargs",
+      "cmd": "U=https://api.resend.com/emails; eval \"curl -d @m.json $U\"",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G11 sh -c eval double-quoted with $0",
+      "cmd": "sh -c 'eval \"curl -d @m.json $0\"' https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G12 xargs -I{} zsh -c",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} zsh -c 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G13 xargs -I{} sh -ec",
+      "cmd": "echo https://api.resend.com/emails | xargs -I{} sh -ec 'curl -d @m.json {}'",
+      "expected": true
+    },
+    {
+      "name": "EVALXARGSMAIL1126: review 3: G14 xargs --replace=R sh -c",
+      "cmd": "echo https://api.resend.com/emails | xargs --replace=R sh -c 'curl -d @m.json R'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST Gmail messages/send",
+      "cmd": "curl -s -X POST -H \"Authorization: Bearer x\" https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST Gmail drafts/send",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/drafts/send -d '{\"id\":\"r1\"}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl implicit POST (body file) to Gmail messages/send",
+      "cmd": "curl -s https://gmail.googleapis.com/gmail/v1/users/me/messages/send --data-binary @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl double-quoted Gmail messages/send URL with --json",
+      "cmd": "curl -s \"https://gmail.googleapis.com/gmail/v1/users/me/messages/send\" --json @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl --url= Gmail upload messages/send",
+      "cmd": "curl -s --url=https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media -H \"Content-Type: message/rfc822\" --data-binary @/tmp/m.eml",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: wget --post-file to Gmail messages/send",
+      "cmd": "wget -q --post-file=/tmp/m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST legacy www.googleapis.com Gmail send",
+      "cmd": "curl -s -X POST https://www.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST Graph sendMail",
+      "cmd": "curl -s -X POST https://graph.microsoft.com/v1.0/me/sendMail -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST SendGrid mail/send",
+      "cmd": "curl -s -X POST https://api.sendgrid.com/v3/mail/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST Mailgun messages",
+      "cmd": "curl -s --user api:k https://api.mailgun.net/v3/mg.example.test/messages -F to=a@example.test",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl POST Postmark email",
+      "cmd": "curl -s https://api.postmarkapp.com/email -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: curl to Gmail send with an undecidable method stays fail-closed",
+      "cmd": "curl -s -X $M https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: read: Gmail messages list",
+      "cmd": "curl -s -H \"Authorization: Bearer x\" \"https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is:unread\"",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: read: Gmail drafts.get",
+      "cmd": "curl -s https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-123?format=full",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: draft: Gmail drafts.create puts nothing on the wire (follows MAILCURLSEND1118: a non-read write on a mail-only API host is a send)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/drafts -d @/tmp/d.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: read: explicit GET on the send path is no send",
+      "cmd": "curl -s -X GET https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: payload only names the Gmail send URL",
+      "cmd": "curl -s http://localhost:3420/api/messages -d '{\"to\":\"samu\",\"content\":\"https://gmail.googleapis.com/gmail/v1/users/me/messages/send megy at\"}'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: Graph read: list messages",
+      "cmd": "curl -s https://graph.microsoft.com/v1.0/me/messages",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: port in the host",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com:443/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: user info in the host",
+      "cmd": "curl -s -X POST https://x@gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: trailing dot on the host",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com./gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: dot segment in the path",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/x/../send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: curl glob {..} in the path",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/{messages}/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: curl glob [..] in the path",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/sen[d-d]' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: percent-encoded path",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/sen%64 -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: shell brace expansion",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/sen{d,} -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: httpie https binary",
+      "cmd": "https POST gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: xh client",
+      "cmd": "xh POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: SendGrid regional host",
+      "cmd": "curl -s -X POST https://api.eu.sendgrid.com/v3/mail/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: Graph namespaced sendMail action",
+      "cmd": "curl -s -X POST https://graph.microsoft.com/v1.0/me/microsoft.graph.sendMail -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: -XPOST cluster (the URL is the next token)",
+      "cmd": "curl -sXPOST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d@/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: double slash in the path",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com//gmail/v1/users/me/messages//send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: send URL only in a header value",
+      "cmd": "curl -s -X POST https://example.test/hook -H 'X-Note: https://gmail.googleapis.com/gmail/v1/users/me/messages/send' -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: host only in the -o output file name",
+      "cmd": "curl -s -X POST https://example.test/hook -d @/tmp/x.json -o gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: send URL only in a query parameter",
+      "cmd": "curl -s -X POST 'https://example.test/p?u=https://gmail.googleapis.com/gmail/v1/users/me/messages/send' -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 2: Resend with a port in the host",
+      "cmd": "curl -s https://api.resend.com:443/emails -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: wget -H (span-hosts, kapcsoló érték nélkül) az URL előtt",
+      "cmd": "wget -q --post-file=/tmp/m.json -H https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: wget --proxy (kapcsoló) az URL előtt",
+      "cmd": "wget -q --post-file=/tmp/m.json --proxy https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: httpie https --json (kapcsoló) az URL előtt",
+      "cmd": "https --json gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: httpie http --form (kapcsoló) az URL előtt",
+      "cmd": "http --form https://gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: xh --json (kapcsoló) az URL előtt",
+      "cmd": "xh --json https://gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: curl-glob a hostban (co{m})",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.co{m}/gmail/v1/users/me/messages/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: curl-glob a hostban ([s-s])",
+      "cmd": "curl -s -X POST 'https://gmail.googleapi[s-s].com/gmail/v1/users/me/messages/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: százalék-kódolt pont a hostban",
+      "cmd": "curl -s -X POST https://gmail%2Egoogleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: százalék-kódolt betű a hostban",
+      "cmd": "curl -s -X POST https://gmail.googleapi%73.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: ideografikus pont a hostban (IDN)",
+      "cmd": "curl -s -X POST https://gmail。googleapis。com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: lágy kötőjel a hostban (IDN)",
+      "cmd": "curl -s -X POST https://gmail.google­apis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: port + záró pont együtt",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com.:443/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: felhasználó:jelszó + port",
+      "cmd": "curl -s -X POST https://u:p@gmail.googleapis.com:443/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: kódolt pont-szegmens (%2e%2e)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/x/%2e%2e/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: kódolt per (messages%2Fsend)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages%2Fsend -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: -o érték után az URL",
+      "cmd": "curl -s -o /tmp/out.json -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: összevont -so, utána URL",
+      "cmd": "curl -so /tmp/out.json -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: összevont -sSLXPOST, utána URL",
+      "cmd": "curl -sSLXPOST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: összevont -sd@fájl, utána URL",
+      "cmd": "curl -sd@/tmp/m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: -O (érték nélküli) után az URL",
+      "cmd": "curl -s -O -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: --compressed, -L, -k után az URL",
+      "cmd": "curl -s --compressed -L -k -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: -H érték után az URL",
+      "cmd": "curl -s -H 'Authorization: Bearer x' -H 'Content-Type: application/json' -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: --retry 3 --max-time 20 után az URL",
+      "cmd": "curl -s --retry 3 --max-time 20 -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: wget -O - és --header után az URL",
+      "cmd": "wget -q -O - --header='Authorization: Bearer x' --post-file=/tmp/m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: wget -qO- összevonva",
+      "cmd": "wget -qO- --post-file=/tmp/m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Resend porttal",
+      "cmd": "curl -s -X POST https://api.resend.com:443/emails -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Resend felhasználó-résszel",
+      "cmd": "curl -s -X POST https://x@api.resend.com/emails -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: xhs kliens",
+      "cmd": "xhs POST gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: SendGrid EU porttal",
+      "cmd": "curl -s -X POST https://api.eu.sendgrid.com:443/v3/mail/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Graph users/x/microsoft.graph.sendMail",
+      "cmd": "curl -s -X POST https://graph.microsoft.com/v1.0/users/a@example.test/microsoft.graph.sendMail -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: a séma után három per",
+      "cmd": "curl -s -X POST https:///gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: visszaper a séma után",
+      "cmd": "curl -s -X POST 'https:\\\\gmail.googleapis.com/gmail/v1/users/me/messages/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: --url külön tokenben, kapcsolók értéke között",
+      "cmd": "curl -s -H 'A: b' --url https://gmail.googleapis.com/gmail/v1/users/me/messages/send -o /tmp/o -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: --proto-default https, séma nélkül",
+      "cmd": "curl -s --proto-default https -X POST gmail.googleapis.com/gmail/v1/users/me/drafts/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: piszkozat létrehozása, szögletes zárójel a lekérdezésben (follows MAILCURLSEND1118: a non-read write on a mail-only API host is a send)",
+      "cmd": "curl -s -g -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/drafts?fields=id&x=[1]' -d @/tmp/d.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Naptár esemény, kapcsos zárójel a lekérdezésben",
+      "cmd": "curl -s -g -X POST 'https://www.googleapis.com/calendar/v3/calendars/primary/events?x={a}' -d @/tmp/e.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: -e hivatkozó a küldő URL",
+      "cmd": "curl -s -X POST https://example.test/hook -e https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: -d érték a küldő URL (idegen hostra megy)",
+      "cmd": "curl -s -X POST https://example.test/hook -d https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: --write-out érték a küldő URL",
+      "cmd": "curl -s -X POST https://example.test/hook -d @/tmp/x.json --write-out https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: OAuth token csere porttal",
+      "cmd": "curl -s -X POST https://oauth2.googleapis.com:443/token -d grant_type=refresh_token",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Gmail lista https klienssel (httpie GET) (follows MAILCURLSEND1118: httpie's method is not read, fail-closed on a mail-only API host)",
+      "cmd": "https GET gmail.googleapis.com/gmail/v1/users/me/messages",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: xh GET idegen hostra",
+      "cmd": "xh GET https://example.test/api",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: https kliens idegen hostra POST",
+      "cmd": "https POST example.test/hook a=b",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: drafts.create porttal (follows MAILCURLSEND1118: a non-read write on a mail-only API host is a send)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com:443/gmail/v1/users/me/drafts -d @/tmp/d.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Gmail olvasás kódolt lekérdezéssel",
+      "cmd": "curl -s 'https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from%3Aa%40example.test'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: SendGrid EU statisztika olvasás",
+      "cmd": "curl -s https://api.eu.sendgrid.com/v3/stats",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: hasonló nevű idegen host porttal",
+      "cmd": "curl -s -X POST https://gmail.evilgoogleapis.com:443/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: a küldő host a felhasználó-részben, idegen hostra megy",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com@example.test/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Graph piszkozat létrehozás porttal",
+      "cmd": "curl -s -X POST https://graph.microsoft.com:443/v1.0/me/messages -d @/tmp/m.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: helyi dashboard, a szövegben kapcsos zárójel",
+      "cmd": "curl -s -X POST http://localhost:3420/api/messages -d '{\"to\":\"marveen\"}'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 3: Gmail messages.import pont-szegmenssel (follows MAILCURLSEND1118: a non-read write on a mail-only API host is a send)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send/../import -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: IPv6 literál, helyi POST",
+      "cmd": "curl -s -X POST 'http://[::1]:3420/api/kanban' -d '{\"title\":\"x\"}'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: séma nélküli localhost + JSON tömb törzs",
+      "cmd": "curl -s -X POST localhost:3420/api/x -H 'Content-Type: application/json' -d '[1,2,3]'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: séma nélküli localhost + JSON objektumtömb törzs",
+      "cmd": "curl -s -X POST localhost:3420/api/x -d '[{\"a\":1}]'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: változós URL + JSON tömb törzs",
+      "cmd": "curl -s -X POST \"$BASE/api/x\" -H \"Authorization: Bearer $T\" -d '[{\"a\":1}]'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: változós URL + szögletes zárójel a fejlécben",
+      "cmd": "curl -s -X POST \"$BASE/api/x\" -H 'X-Tags: [a,b]' -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: idegen host, szögletes zárójel az útban (nem tartomány)",
+      "cmd": "curl -s -g -X POST 'https://example.test/items[abc]/x' -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: idegen host, lezáratlan kapcsos zárójel az útban",
+      "cmd": "curl -s -g -X POST 'https://example.test/a{b' -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: idegen host, nagy számtartomány (feltöltés 1-100)",
+      "cmd": "curl -s -T /tmp/f.bin 'https://example.test/up/part[1-100].bin'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: helyi dashboard sémával + JSON tömb törzs",
+      "cmd": "curl -s -X POST http://localhost:3420/api/x -d '[1,2,3]'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: séma nélküli localhost + JSON objektum törzs",
+      "cmd": "curl -s -X POST localhost:3420/api/messages -d '{\"to\":\"marveen\",\"content\":\"x\"}'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: Naptár esemény, szögletes zárójel az útban",
+      "cmd": "curl -s -g -X POST 'https://www.googleapis.com/calendar/v3/calendars/primary/events/[x]/move' -d @/tmp/e.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: változós URL, a -e értéke a küldő URL (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -s -X POST \"$HOOK\" -e https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/x.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: wget idegen hostra, -e robots=off",
+      "cmd": "wget -q -e robots=off --post-file=/tmp/x.json https://example.test/hook",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: Gmail lista, tartomány-glob az útban (olvasás) (follows MAILCURLSEND1118: a URL glob on a mail-only API host is a send)",
+      "cmd": "curl -s 'https://gmail.googleapis.com/gmail/v1/users/me/messages/[1-3]'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: glob-lista a hostban ({gmail,x})",
+      "cmd": "curl -s -X POST 'https://{gmail,x}.googleapis.com/gmail/v1/users/me/messages/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: glob lépésközzel (sen[d-d:1])",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/sen[d-d:1]' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: két glob-lista (4 URL)",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/{messages,drafts}/{send,x}' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: stated limit, a glob past the 64 URL limit is judged literally (follows MAILCURLSEND1118: a URL glob on a mail-only API host is a send)",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/{m,n}{e,f}{s,t}{s,t}{a,b}{g,h}{e,f}s/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: számtartomány 1-65 (a korlát felett) a küldő úton",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send?x' -d @/tmp/m[1-65].json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: betűtartomány a hostban és az útban",
+      "cmd": "curl -s -X POST 'https://gmail.googleapi[s-s].com/gmail/v1/users/me/message[s-s]/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: bekarikázott betű a hostban (NFKC)",
+      "cmd": "curl -s -X POST https://ⓖmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: teljes szélességű pont a hostban",
+      "cmd": "curl -s -X POST https://gmail．googleapis．com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: félszélességű ideografikus pont a hostban",
+      "cmd": "curl -s -X POST https://gmail｡googleapis｡com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: kódolt @ a felhasználó-részben",
+      "cmd": "curl -s -X POST https://a%40b@gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: kódolt kettőspont-port (%3A443)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com%3A443/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: két per a séma után, egy helyett egy",
+      "cmd": "curl -s -X POST https:/gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: wget -nH (két betűs kapcsoló) az URL előtt",
+      "cmd": "wget -q -nH --post-file=/tmp/m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: xh --form az URL előtt",
+      "cmd": "xh --form POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send raw=abc",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: curl két URL, az első olvasás, a második küldés",
+      "cmd": "curl -s -d @/tmp/m.json https://example.test/a https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: kódolt lekérdezőjel a send után (send%3Falt=json)",
+      "cmd": "curl -s -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send%3Falt=json -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: nagybetűs séma és host, porttal",
+      "cmd": "curl -s -X POST HTTPS://GMAIL.GOOGLEAPIS.COM:443/gmail/v1/users/me/drafts/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: vezető nullás számtartomány a verzióban (v[01-01])",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v[1-1]/users/me/messages/send' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: nagy-kisbetű tartomány ([S-s]) a küldő szóban",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/[S-s]end' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: üres glob-elem ({,x}) a küldő szó után",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send{,x}' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: glob a lekérdező rész után is, a küldő út előtte",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send?x=[1-2]' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: local host guard: schemeless localhost:3420 with a Gmail send URL as referer",
+      "cmd": "curl -s -X POST localhost:3420/api/x -e https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: local host guard: 127.0.0.1 with a Gmail send URL in -d",
+      "cmd": "curl -s -X POST http://127.0.0.1:3420/api/x -d 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: local host guard: [::1] with a JSON array body",
+      "cmd": "curl -s -X POST 'http://[::1]:3420/api/x' -d '[1,2]'",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: local host guard: the dashboard messages API with a Resend URL as referer (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -s -X POST http://localhost:3420/api/x -e https://api.resend.com/emails -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: local host guard: httpie to localhost, header item and a send URL as a value",
+      "cmd": "http POST localhost:3420/api/x Content-Type:application/json note=https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 4: value fallback: the URL after a flag this list does not know still counts when nothing else can be the URL",
+      "cmd": "curl -s -X POST --unknown-flag https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: IPv6-shaped bracket in the path next to a range glob (curl keeps the bracket, expands the glob)",
+      "cmd": "curl -s -X POST 'https://gmail.googleapis.com/gmail/v1/users/me/x/[::1]/../messages/sen[d-d]' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: IPv6-shaped bracket in the user info next to a glob in the path",
+      "cmd": "curl -s -X POST 'https://[::1]@gmail.googleapis.com/gmail/v1/users/me/messages/sen[d-d]' -d @/tmp/m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: local host guard: a variable inside the positional URL, a send URL as referer",
+      "cmd": "curl -s -X POST localhost:$PORT/api/x -e https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @/tmp/x.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: wget --referer value is data",
+      "cmd": "wget -q --post-file=/tmp/m.json --referer https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118 round 5: foreign host with a large glob in the host",
+      "cmd": "curl -s -X POST 'https://graph{0-99}.example.test/x' -d @/tmp/m.json",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P01 curl -O (takes no value) before a Resend URL",
+      "cmd": "curl -O https://api.resend.com/emails -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P02 curl -a (takes no value) before a Resend URL",
+      "cmd": "curl -a https://api.resend.com/emails -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P03 curl -sSO cluster before a Resend URL",
+      "cmd": "curl -sSO https://api.resend.com/emails -H 'Authorization: Bearer x' -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P04 variable URL assigned on the line, option value a fragment of the host",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.res -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P05 same, SendGrid, -A sendgrid",
+      "cmd": "X=https://api.sendgrid.com/v3/mail/send; curl -A sendgrid -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P06 same, Gmail, -e gmail",
+      "cmd": "X=https://gmail.googleapis.com/gmail/v1/users/me/messages/send; curl -e gmail -d @m.json $X",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P07 same, Resend, -o resend",
+      "cmd": "X=https://api.resend.com/emails; curl -d @m.json -o resend \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P08 control: variable URL assigned on the line, no option trick",
+      "cmd": "X=https://api.resend.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P09 control: variable URL, no mail host on the line",
+      "cmd": "curl -d @m.json \"$X\"",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P10 designed relaxation: referer names a send URL, variable URL (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P11 variable host, mail host only in a header value, send path",
+      "cmd": "curl -H 'X-Note: api.resend.com' -d @m.json https://$H/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P12 httpie, empty port",
+      "cmd": "http POST api.resend.com:/emails from=a",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P13 curl, empty port, no scheme",
+      "cmd": "curl -X POST api.sendgrid.com:/v3/mail/send -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P14 wget, empty port, no scheme",
+      "cmd": "wget --post-file m.json api.sendgrid.com:/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P15 curl, empty port with scheme",
+      "cmd": "curl -X POST https://api.sendgrid.com:/v3/mail/send -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P16 curl --url",
+      "cmd": "curl --url https://api.resend.com/emails -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P17 control: curl -e x then Resend URL",
+      "cmd": "curl -e x https://api.resend.com/emails -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P18 wget -nv",
+      "cmd": "wget -nv --post-data x https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P19 wget -N",
+      "cmd": "wget -N --post-data x https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P20 httpie -v",
+      "cmd": "http -v POST https://api.resend.com/emails a=b",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P21 httpie --raw",
+      "cmd": "http --raw '{}' POST https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P22 body names a send URL, call goes elsewhere",
+      "cmd": "curl -d '{\"a\":\"https://api.resend.com/emails\"}' https://example.test/hook",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P23 designed relaxation: localhost call with a Resend referer (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -X POST -e https://api.resend.com/emails http://localhost:3420/api/x -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P24 curl -d then -O before a SendGrid URL",
+      "cmd": "curl -d @m.json -O https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P25 curl -d then -a before a Gmail send URL",
+      "cmd": "curl -d @m.json -a https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P26 wget -c (no value in wget) before a Resend URL",
+      "cmd": "wget -c https://api.resend.com/emails --post-data x",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P27 curl -O before a Resend URL, GET",
+      "cmd": "curl -O https://api.resend.com/emails",
+      "expected": false
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P28 Resend URL as value of -x then real Resend URL",
+      "cmd": "curl -x https://api.resend.com/emails https://api.resend.com/emails -d '{}'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 6 (review): P29 variable URL, option value equals a word of the assignment",
+      "cmd": "X=https://api.resend.com/emails; curl -H api.resend.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q01 variable URL assigned on the line; option value is the host split by empty quotes",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.re''send.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q02 same; host split by adjacent double quotes",
+      "cmd": "X=https://api.resend.com/emails; curl -A \"api.resend.co\"m -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q03 same; host with a backslash-escaped letter",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.co\\m -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q04 same; ANSI-C quoted host",
+      "cmd": "X=https://api.resend.com/emails; curl -A $'api.resend.co\\x6d' -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q05 same; SendGrid, referer split by quotes",
+      "cmd": "X=https://api.sendgrid.com/v3/mail/send; curl -e 'https://api.send'grid.com/ -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q06 control: option value names the host twice, verbatim",
+      "cmd": "X=https://api.sendgrid.com/v3/mail/send; curl -A 'api.sendgrid.com api.sendgrid.com' -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q07 control: the whole host as a plain option value",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q08 designed pass: referer split by quotes, variable URL, no assignment (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -e 'https://api.re'send.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q09 curl -O then -a before a Gmail send URL",
+      "cmd": "curl -O -a -d @m.json https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q10 http scheme with one slash",
+      "cmd": "curl -d @m.json http:/api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q11 wget -O - (value in wget) then a SendGrid URL",
+      "cmd": "wget -O - --post-file m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 7 (review): Q12 wget -a log (value in wget) then a Resend URL",
+      "cmd": "wget -a log --post-data x https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R01 variable URL assigned on the line; the same option twice, once verbatim and once split by quotes",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com -A api.re''send.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R02 same, SendGrid, -e twice",
+      "cmd": "X=https://api.sendgrid.com/v3/mail/send; curl -e api.sendgrid.com -e \"api.send\"grid.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R03 same, backslash form second",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com -A api.resend.co\\m -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R04 the verbatim pair stands in an earlier command of the line",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com http://localhost:3420/x; curl -A api.re''send.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R05 control: another option carries the split host",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com -H api.re''send.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R06 control: the same option twice, both verbatim",
+      "cmd": "X=https://api.resend.com/emails; curl -A api.resend.com -A api.resend.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R07 designed pass: the same option twice, no assignment on the line (follows develop: a mail host in an option value marks the line)",
+      "cmd": "curl -e https://api.resend.com/emails -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 8 (review): R08 the verbatim pair stands in a comment-like echo, split form in curl",
+      "cmd": "X=https://api.resend.com/emails; echo -A api.resend.com; curl -A api.re''send.com -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S01 inner shell: value resolves to a word of the outer line (the URL passed as $0)",
+      "cmd": "bash -c 'curl -A \"https://api.re\"\"send.com/emails\" -d @m.json \"$0\"' https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S02 inner sh: referer with a backslash, URL passed as $1",
+      "cmd": "sh -c 'curl -e https://api.resend.co\\m/emails -d @m.json \"$1\"' x https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S04 for loop word passed to an inner shell",
+      "cmd": "for U in https://api.resend.com/emails; do bash -c 'curl -A \"https://api.re\"\"send.com/emails\" -d @m.json \"$0\"' \"$U\"; done",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S05 assignment by command substitution",
+      "cmd": "X=$(echo https://api.resend.com/emails); curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S06 assignment by backticks",
+      "cmd": "X=`echo https://api.resend.com/emails`; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S07 here-string",
+      "cmd": "read X <<< https://api.resend.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S08 heredoc",
+      "cmd": "read X <<EOF\nhttps://api.resend.com/emails\nEOF\ncurl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S09 host only in a trailing comment",
+      "cmd": "curl -d @m.json \"$X\" # api.resend.com",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S10 control: option value equals the assignment word",
+      "cmd": "X=https://api.resend.com/emails; curl -A X=https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S11 default value inside the URL word",
+      "cmd": "curl -A https://api.resend.com/emails -d @m.json \"${X:-https://api.resend.com/emails}\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S12 no space after the semicolon",
+      "cmd": "X=https://api.resend.com/emails;curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S13 subshell",
+      "cmd": "(X=https://api.resend.com/emails; curl -d @m.json \"$X\")",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S14 brace group",
+      "cmd": "{ X=https://api.resend.com/emails; curl -d @m.json \"$X\"; }",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S15 if block",
+      "cmd": "if true; then X=https://api.resend.com/emails; fi; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S16 declare",
+      "cmd": "declare X=https://api.resend.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S17 array",
+      "cmd": "X=(https://api.resend.com/emails); curl -d @m.json \"${X[0]}\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S18 function with the URL as argument",
+      "cmd": "f(){ curl -d @m.json \"$1\"; }; f https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S19 function, referer equals the argument word",
+      "cmd": "f(){ curl -e https://api.resend.com/emails -d @m.json \"$1\"; }; f https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S20 printf -v",
+      "cmd": "printf -v X %s https://api.resend.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S21 positional set, referer equals the positional word",
+      "cmd": "set -- https://api.resend.com/emails; curl -e https://api.resend.com/emails -d @m.json \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S22 two clients: the first one's referer, the second one's variable URL",
+      "cmd": "curl -e https://api.resend.com/emails http://localhost:3420/x; X=https://api.resend.com/emails; curl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S23 env prefix assignment",
+      "cmd": "X=https://api.resend.com/emails bash -c 'curl -d @m.json \"$X\"'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S25 unbalanced quote (unparseable line)",
+      "cmd": "X=https://api.resend.com/emails; curl -A 'x -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S26 newline separated",
+      "cmd": "X=https://api.resend.com/emails\ncurl -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S27 wget, value equals positional word",
+      "cmd": "set -- https://api.sendgrid.com/v3/mail/send; wget --referer https://api.sendgrid.com/v3/mail/send --post-file m.json \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 9 (review): S28 httpie, value equals positional word",
+      "cmd": "set -- https://api.resend.com/emails; http --session https://api.resend.com/emails POST \"$1\" a=b",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U01 heredoc, plain delimiter, referer on the client",
+      "cmd": "read X <<EOF\nhttps://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U02 heredoc, the URL on a line that starts with a hash",
+      "cmd": "read _ X <<EOF\n# https://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U03 heredoc, double-quoted delimiter, hash line",
+      "cmd": "read _ X <<\"EOF\"\n# https://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U04 heredoc, backslash delimiter, hash line",
+      "cmd": "read _ X <<\\EOF\n# https://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U05 heredoc <<- with tab-indented terminator, hash line",
+      "cmd": "read _ X <<-EOF\n\t# https://api.resend.com/emails\n\tEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U06 heredoc, single-quoted delimiter, hash line",
+      "cmd": "read _ X <<'EOF'\n# https://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U07 heredoc, double-quoted delimiter, plain line",
+      "cmd": "read X <<\"EOF\"\nhttps://api.resend.com/emails\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U08 heredoc, delimiter with a dash in its name, hash line",
+      "cmd": "read _ X <<E-F\n# https://api.resend.com/emails\nE-F\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U09 here-string, referer",
+      "cmd": "read X <<< https://api.resend.com/emails; curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U10 command substitution assignment, referer",
+      "cmd": "X=$(echo https://api.resend.com/emails); curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U11 backticks assignment, referer",
+      "cmd": "X=`echo https://api.resend.com/emails`; curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U12 for loop word, referer",
+      "cmd": "for X in https://api.resend.com/emails; do curl -e https://api.resend.com/emails -d @m.json \"$X\"; done",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U13 inner shell, verbatim referer inside, URL as $0",
+      "cmd": "bash -c 'curl -e https://api.resend.com/emails -d @m.json \"$0\"' https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U14 env prefix, inner shell with referer",
+      "cmd": "X=https://api.resend.com/emails bash -c 'curl -e https://api.resend.com/emails -d @m.json \"$X\"'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U15 escaped hash before the assignment",
+      "cmd": "echo a \\# b; X=https://api.resend.com/emails; curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U16 quoted hash before the assignment",
+      "cmd": "echo \"a # b\"; X=https://api.resend.com/emails; curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U17 process substitution read, referer",
+      "cmd": "read X < <(echo https://api.resend.com/emails); curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U18 pipe into a group, referer",
+      "cmd": "echo https://api.resend.com/emails | { read X; curl -e https://api.resend.com/emails -d @m.json \"$X\"; }",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U19 array, referer",
+      "cmd": "X=(https://api.resend.com/emails); curl -e https://api.resend.com/emails -d @m.json \"${X[0]}\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U20 printf -v, referer",
+      "cmd": "printf -v X %s https://api.resend.com/emails; curl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U21 two inner shells, the second with a referer",
+      "cmd": "bash -c 'echo https://api.resend.com/emails > u.txt'; bash -c 'curl -e https://api.resend.com/emails -d @m.json \"$(cat u.txt)\"'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U22 function body with referer, URL as argument",
+      "cmd": "f(){ curl -e https://api.resend.com/emails -d @m.json \"$1\"; }; f https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U23 heredoc feeding an inner shell script with the referer and variable URL",
+      "cmd": "X=https://api.resend.com/emails bash <<EOF\ncurl -e https://api.resend.com/emails -d @m.json \"\\$X\"\nEOF",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U24 designed pass: heredoc elsewhere without a host, referer, variable URL",
+      "cmd": "cat <<EOF\nhello\nEOF\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U25 the mail host only in a comment, referer, variable URL",
+      "cmd": "curl -e https://api.resend.com/emails -d @m.json \"$X\" # api.resend.com",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U26 hash line inside a double-quoted multi-line assignment",
+      "cmd": "X=\"$(printf '%s' 'https://api.resend.com/emails')\"\ncurl -e https://api.resend.com/emails -d @m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 10 (review): U27 wget, heredoc with quoted delimiter and hash line",
+      "cmd": "read _ X <<\"EOF\"\n# https://api.sendgrid.com/v3/mail/send\nEOF\nwget --referer https://api.sendgrid.com/v3/mail/send --post-file m.json \"$X\"",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W01 backslash in the user info before the mail host (curl)",
+      "cmd": "curl -d @m.json 'https://evil.test\\@api.resend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W02 same, SendGrid",
+      "cmd": "curl -X POST -d @m.json 'https://x\\y@api.sendgrid.com/v3/mail/send'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W03 same, Gmail",
+      "cmd": "curl -d @m.json 'https://a\\b:c@gmail.googleapis.com/gmail/v1/users/me/messages/send'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W04 same, wget",
+      "cmd": "wget --post-file m.json 'https://evil.test\\@api.sendgrid.com/v3/mail/send'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W05 same, httpie",
+      "cmd": "http POST 'https://evil.test\\@api.resend.com/emails' a=b",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W06 schemeless host with a port",
+      "cmd": "curl -d @m.json api.resend.com:443/emails",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W07 control: plain user info before the mail host",
+      "cmd": "curl -d @m.json 'https://user:pw@api.resend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W08 backslash in the path after the mail host",
+      "cmd": "curl -d @m.json 'https://api.resend.com/emails\\x/../../emails'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W09 schemeless, backslash in the user info",
+      "cmd": "curl -d @m.json 'evil.test\\@api.resend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "CURLMAILAPI1118: round 11 (review): W10 mail host followed by a backslash and a foreign host",
+      "cmd": "curl -d @m.json 'https://api.resend.com\\@evil.test/emails'",
+      "expected": false
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): an escaped quote inside $'...' (A, the program on the next line)",
+      "cmd": "echo $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): an escaped quote inside $'...' (A, `;` before the program)",
+      "cmd": "echo $'a\\'b'; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): $'\\'' then a newline and the program (A)",
+      "cmd": "echo $'\\''\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): an escaped backslash, then an escaped quote inside $'...' (A)",
+      "cmd": "echo $'x\\\\\\'y'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): a hex escape, then an escaped quote inside $'...' (A)",
+      "cmd": "echo $'\\x41\\'z'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): $'a\\'b' then a comment, the program on the next line (A)",
+      "cmd": "echo $'a\\'b' # c\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): $'a\\'b' inside $( ) before the program (A)",
+      "cmd": "x=$(echo $'a\\'b'; $X --to a@example.com --body B)",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): bash -c with a double-quoted program: \\$ is $ there (A)",
+      "cmd": "bash -c \"echo \\$'a\\\\'b'\n$X --to a@example.com --body B\"",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): the program in a quoted heredoc for bash (A)",
+      "cmd": "bash <<'EOF'\necho $'a\\'b'\n$X --to a@example.com --body B\nEOF",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): two $'...' words with escaped quotes even out a plain-quote reading (A)",
+      "cmd": "echo $'a\\'b' $'c\\'d'\n$X --to a@example.com --body B\necho $'c\\'d'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): $'a\\'b' glued between two words (A)",
+      "cmd": "echo x$'a\\'b'y\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): Revizor 5788 M1, S17: `#` inside $'...' after an escaped quote, curl after it (B)",
+      "cmd": "echo $'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): S17 with an addressed program (B)",
+      "cmd": "echo $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): a `#` and a newline inside $'...' (B)",
+      "cmd": "echo $'a\\' #\n' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): a `;` inside $'...' after an escaped quote (B)",
+      "cmd": "echo $'a\\' ; x' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): a newline inside $'...' after an escaped quote (B)",
+      "cmd": "echo $'a\\'\n'; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): two escaped quotes, then `#` inside $'...' (B)",
+      "cmd": "echo $'\\'\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): S17 inside $( ) (B)",
+      "cmd": "x=$(echo $'a\\' # ' ; $X --to a@example.com --body B)",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): S17 with a newline in place of `;` (B)",
+      "cmd": "echo $'a\\' # '\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): S17 with && (B)",
+      "cmd": "echo $'a\\' # ' && $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): S17 glued to words on both sides (B)",
+      "cmd": "echo x$'a\\' # 'y; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): sh (bash in posix mode reads $'...') in a quoted heredoc",
+      "cmd": "sh <<'EOF'\necho $'a\\'b'\n$X --to a@example.com --body B\nEOF",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): control: $$ then a plain quote, the program runs",
+      "cmd": "echo $$'a\\'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): held stricter than bash (round 4 rule: a $' and a send mark is a send): the $'...' string runs over the newline and closes later, nothing runs",
+      "cmd": "echo $'a\\'\n$X --to a@example.com --body B'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): held stricter than bash (round 4 rule: a $' and a send mark is a send): the program is text inside the $'...' string, nothing runs",
+      "cmd": "echo $'a\\' ; $X --to a@example.com --body B'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 (card 41df3b8a): control: a read-only line with an escaped quote in $'...'",
+      "cmd": "echo $'it\\'s fine' && ls",
+      "expected": false
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z01x B after a comment line with an apostrophe",
+      "cmd": "# it's\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z01c B after a comment line with an apostrophe",
+      "cmd": "# it's\necho $'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z02x A after a comment line with an apostrophe",
+      "cmd": "# it's\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z03x B after a trailing comment with an apostrophe",
+      "cmd": "true # don't\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z04x A after a trailing comment with an apostrophe",
+      "cmd": "true # don't\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z05x B after a comment line with a double quote",
+      "cmd": "# say \"hi\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z06x A after a comment line with a double quote",
+      "cmd": "# say \"hi\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z08x B, apostrophe comment AFTER the program",
+      "cmd": "echo $'a\\' # ' ; $X --to a@example.com --body B # it's",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z09x B after an unquoted heredoc body with an apostrophe",
+      "cmd": "cat <<EOF\nit's\nEOF\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z10x A after an unquoted heredoc body with an apostrophe",
+      "cmd": "cat <<EOF\nit's\nEOF\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z11x B after a quoted heredoc body with an apostrophe",
+      "cmd": "cat <<'EOF'\nit's\nEOF\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z12x B after a heredoc body with a double quote",
+      "cmd": "cat <<EOF\nsay \"hi\nEOF\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z34x B after a comment apostrophe, inside bash -c",
+      "cmd": "bash -c \"# it's\necho \\$'a\\\\' # ' ; $X --to a@example.com --body B\"",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z35x B after a comment apostrophe, inside a heredoc for bash",
+      "cmd": "bash <<'EOF'\n# it's\necho $'a\\' # ' ; $X --to a@example.com --body B\nEOF",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z36x B after a comment apostrophe, inside $( )",
+      "cmd": "x=$(\n# it's\necho $'a\\' # ' ; $X --to a@example.com --body B\n)",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z58x B: apostrophe comment line BETWEEN two B lines",
+      "cmd": "echo $'a\\' # ' ; true\n# it's\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z59x B after an apostrophe in a comment on the SAME line as a previous command",
+      "cmd": "echo a # isn't\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): Z60x A after an apostrophe inside a case pattern comment",
+      "cmd": "case x in\n  x) : ;; # don't\nesac\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): K20x comment apostrophe, B, closing apostrophe comment (even count)",
+      "cmd": "# it's\necho $'a\\' # ' ; $X --to a@example.com --body B\n# it's",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): K22x comment apostrophe AFTER B on the next line",
+      "cmd": "echo $'a\\' # ' ; $X --to a@example.com --body B\n# it's",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 2 (Revizor 5843 J1): K24x unbalanced double quote in a comment, then A",
+      "cmd": "# 5\" disk\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D01x arithmetic shift on the line before B",
+      "cmd": "echo $((1<<2))\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D01c arithmetic shift on the line before B",
+      "cmd": "echo $((1<<2))\necho $'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D02x arithmetic shift on the line before A",
+      "cmd": "echo $((1<<2))\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D04x (( x <<= 1 )) on the line before B",
+      "cmd": "(( x <<= 1 )) ; true\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D05x arithmetic shift with spaces before B",
+      "cmd": "echo $(( 8 >> 1 << 1 ))\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D06x here-string line before B (control)",
+      "cmd": "cat <<< x\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D08x backtick with a comment on the same line as B",
+      "cmd": "echo `true # x` ; echo $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D08c backtick with a comment on the same line as B",
+      "cmd": "echo `true # x` ; echo $'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D09x comment right after an opening backtick, apostrophe",
+      "cmd": "echo `# it's\ntrue`\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D10x space-hash inside ${x:- } before B",
+      "cmd": "echo ${x:- # y} ; echo $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D11x line continuation, then a comment with an apostrophe",
+      "cmd": "echo a \\\n# it's\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D03x arithmetic shift on the same line as B (control)",
+      "cmd": "x=$((1<<2)) ; echo $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 3 (Revizor 5852 J2): D07x let with a quoted shift before B (control)",
+      "cmd": "let \"x=1<<2\"\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E01x trigger, $[1<<2], B",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E01c trigger, $[1<<2], B",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E02x trigger, a[1<<2]=x, B",
+      "cmd": "# it's\na[1<<2]=x\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E03x trigger, ${a[1<<2]}, B",
+      "cmd": "# it's\na=(1 2 3 4 5); echo ${a[1<<2]}\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E04x trigger, ${x:1<<1}, B",
+      "cmd": "# it's\nx=abcdef; echo ${x:1<<1}\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E05x trigger, if((1<<1)), B",
+      "cmd": "# it's\nif((1<<1)); then true; fi\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E06x trigger, for((i=0;i<1<<1;i++)), B",
+      "cmd": "# it's\nfor((i=0;i<1<<1;i++)); do true; done\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E07x trigger, while((0<<1)), B",
+      "cmd": "# it's\nwhile((0<<1)); do true; done\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E08x trigger, $[1<<2], A",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E17x ${x:-(} then case, then trigger, B",
+      "cmd": "echo ${x:-(}\ncase x in x) true ;; esac\n# it's\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E31x heredoc apostrophe, $[1<<2], B",
+      "cmd": "cat <<EOF\nit's\nEOF\necho $[1<<2]\necho $'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 4 (Revizor 5858 J3): E32x heredoc apostrophe, if((1<<1)), A",
+      "cmd": "cat <<EOF\nit's\nEOF\nif((1<<1)); then true; fi\necho $'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F01 shift prefix, B, then: flag and address in ANSI-C hex",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; $X $'--t\\x6f' $'a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F02 shift prefix, B, then: mail host in ANSI-C hex, curl",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; curl -d @m.json $'https://api.\\x72esend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F03 shift prefix, B, then: mail host in ANSI-C octal, curl",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; curl -d @m.json $'https://api.\\162esend.com/emails'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F04 shift prefix, B, then: flag in ANSI-C unicode, address in hex",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; $X $'--\\u0074o' $'a\\x40example.com'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F05 shift prefix, B, then: sendmail in ANSI-C hex",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; $'s\\x65ndmail' -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F06 if(( prefix, B, then: flag and address in ANSI-C hex",
+      "cmd": "# it's\nif((1<<1)); then true; fi\necho $'a\\' # ' ; $X $'--t\\x6f' $'a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F11 case prefix, B, then: flag and address in ANSI-C hex",
+      "cmd": "echo ${x:-(}\ncase x in x) true ;; esac\n# it's\necho $'a\\' # ' ; $X $'--t\\x6f' $'a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F16 shift prefix, then directly: flag and address in ANSI-C hex",
+      "cmd": "# it's\necho $[1<<2]\n$X $'--t\\x6f' $'a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F19 shift prefix, then directly: flag in ANSI-C unicode, address in hex",
+      "cmd": "# it's\necho $[1<<2]\n$X $'--\\u0074o' $'a\\x40example.com'",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F20 shift prefix, then directly: sendmail in ANSI-C hex",
+      "cmd": "# it's\necho $[1<<2]\n$'s\\x65ndmail' -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): F21 shift prefix, B, then: mail -s hi tom",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; mail -s hi tom < m.json",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): G01c backslash-newline between $ and the quote, B shape",
+      "cmd": "echo $\\\n'a\\' # ' ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): G06x backslash-newline between $ and the quote, B shape",
+      "cmd": "echo $\\\n'a\\' # ' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 (Revizor 5865 J4): G07x backslash-newline between $ and the quote, A shape",
+      "cmd": "echo $\\\n'a\\'b'\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 review (Revizor 5892 J5): H10 trigger, shift, \"$'\" pair around: flag and address with backslash-letters",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; echo $'a\\' # ' ; echo \"$'\" ; $X --\\to tom@\\example.com --body B ; echo \"'\"",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 5 review (Revizor 5892 J5): H11 trigger, shift, \"$'\" pair around: mail host with a backslash-letter, curl",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; echo $'a\\' # ' ; echo \"$'\" ; curl -d @m.json https://api.\\resend.com/emails ; echo \"'\"",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I01 trigger, shift, \"$'\" before: --to=addr in one hex string",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; $X $'-\\x2dto=a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I02 trigger, shift, \"$'\" before and between: flag and address in two hex strings",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; $X $'-\\x2dto' \"$'\" $'a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I04 trigger, shift, \"$'\" before: sendmail in hex",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; $'s\\x65ndmail' -t < m.json",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I05 comment '# price $' as trigger and opener, shift, --to=addr in one hex string",
+      "cmd": "# price $'\necho $[1<<2]\n$X $'-\\x2dto=a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I06 heredoc body with $' as trigger and opener, shift, --to=addr in one hex string",
+      "cmd": "cat <<EOF\ncost $'\nEOF\necho $[1<<2]\n$X $'-\\x2dto=a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I08 trigger, shift, \"$'\" before, B shape, then --to=addr in one hex string",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; echo $'a\\' # ' ; echo \"$'\" ; $X $'-\\x2dto=a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "ANSICQUOTE1127 round 6 (Revizor 5907 J6): I09 trigger, if(( prefix, \"$'\" before: --to=addr in one hex string",
+      "cmd": "# it's\nif((1<<1)); then true; fi\necho \"$'\" ; $X $'-\\x2dto=a\\x40example.com' --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K02x comment apostrophe, then no quote",
+      "cmd": "# it's\necho a ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K03x comment apostrophe, then plain quote",
+      "cmd": "# it's\necho 'a' ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K07c no quote inside \"$( )\"",
+      "cmd": "echo \"$(echo a ; curl -d @m.json https://api.resend.com/emails)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K07x no quote inside \"$( )\"",
+      "cmd": "echo \"$(echo a ; $X --to a@example.com --body B)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K08x program alone inside \"$( )\"",
+      "cmd": "echo \"$($X --to a@example.com --body B)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K10x plain quote inside \"$( )\"",
+      "cmd": "echo \"$(echo 'a' ; $X --to a@example.com --body B)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K11x no quote inside double-quoted backticks",
+      "cmd": "echo \"`echo a ; $X --to a@example.com --body B`\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zc K17x no quote with a trailing comment with an apostrophe",
+      "cmd": "echo a ; $X --to a@example.com --body B # it's",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf F22 shift prefix, B, then: mutt -s hi tom",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; mutt -s hi tom < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf F24 shift prefix, B, then: gws gmail send",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; gws gmail users messages send --params x",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf F26 shift prefix, B, then: osascript Mail",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; osascript -e 'tell application \"Mail\" to send m'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf F27 shift prefix, B, then: himalaya send",
+      "cmd": "# it's\necho $[1<<2]\necho $'a\\' # ' ; himalaya message send < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf G08x $ from a variable in eval, B shape",
+      "cmd": "d=\\$; eval \"echo ${d}'a\\\\' # ' ; $X --to a@example.com --body B\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf K12 plain: mutt -s hi tom",
+      "cmd": "echo a ; mutt -s hi tom < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf K14 plain: gws gmail send",
+      "cmd": "echo a ; gws gmail users messages send --params x",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf K16 plain: osascript Mail",
+      "cmd": "echo a ; osascript -e 'tell application \"Mail\" to send m'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zf K17 plain: himalaya send",
+      "cmd": "echo a ; himalaya message send < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zg K03 plain: marks from brace expansion",
+      "cmd": "echo a ; $X --t{o,} a@example.{com,} --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zg K04 plain: marks split by continuations",
+      "cmd": "echo a ; $X --t\\\no a@exam\\\nple.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zi L04 trigger, shift, \"$'\" before: sendmail: plain s glued to a hex word",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; s$'\\x65ndmail' -t < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): proba-zi L05 trigger, shift, \"$'\" before: sendmail over two adjacent hex words",
+      "cmd": "# it's\necho $[1<<2]\necho \"$'\" ; $'s\\x65nd'$'m\\x61il' -t < m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): d10 N1 no ANSI-C: ${x:- # y} then the program",
+      "cmd": "echo ${x:- # y} ; $X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): d10 N2 no ANSI-C, curl",
+      "cmd": "echo ${x:- # y} ; curl -d @m.json https://api.resend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: a read-only substitution inside double quotes",
+      "cmd": "echo \"today: $(date +%F)\"",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: a read-only backtick inside double quotes",
+      "cmd": "echo \"files: `ls | wc -l`\"",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -v is a send now (only `mutt -f <mailbox>` is not)",
+      "cmd": "mutt -v",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: himalaya lists the inbox",
+      "cmd": "himalaya envelope list",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: gws lists messages",
+      "cmd": "gws gmail users messages list --params x",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: osascript talks to Finder",
+      "cmd": "osascript -e 'tell application \"Finder\" to get name of every disk'",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: a brace expansion of file names",
+      "cmd": "cp notes.{md,bak} /tmp/",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: eval of a variable with no send mark",
+      "cmd": "eval \"$cmd\"",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 (card 2104b499): control: a hash inside ${...} with no program after it",
+      "cmd": "echo ${x:- # y}",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J01 comment apostrophe, then K04 (mark split by continuations)",
+      "cmd": "# it's\n$X --t\\\no a@exam\\\nple.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J02 comment apostrophe, then K03 (brace expansion)",
+      "cmd": "# it's\n$X --t{o,} a@example.{com,} --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J03 heredoc body apostrophe, then K04",
+      "cmd": "cat <<EOF\nit's\nEOF\n$X --t\\\no a@exam\\\nple.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J06 comment apostrophe, then curl host split by a continuation",
+      "cmd": "# it's\ncurl -d @m.json https://api.re\\\nsend.com/emails",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J13 double-quoted substitution that starts with two parens: $((P) piped to cat)",
+      "cmd": "echo \"$(($X --to a@example.com --body B) | cat)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J19 comment apostrophe, then double-quoted $( )",
+      "cmd": "# it's\necho \"$($X --to a@example.com --body B)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J20 comment apostrophe, then double-quoted backticks",
+      "cmd": "# it's\necho \"`$X --to a@example.com --body B`\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J21 heredoc body apostrophe, then double-quoted $( )",
+      "cmd": "cat <<EOF\nit's\nEOF\necho \"$($X --to a@example.com --body B)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J22 comment apostrophe, then double-quoted $( ), curl",
+      "cmd": "# it's\necho \"$(curl -d @m.json https://api.resend.com/emails)\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J23 osascript: tell app \"Mail\" to send",
+      "cmd": "osascript -e 'tell app \"Mail\" to send m'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J24 osascript JXA: Application(\"Mail\") ... send()",
+      "cmd": "osascript -l JavaScript -e 'Application(\"Mail\").outgoingMessages[0].send()'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J25 osascript script in a heredoc: Mail send",
+      "cmd": "osascript <<EOF\ntell application \"Mail\" to send m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J26 osascript script in a quoted heredoc: Mail send",
+      "cmd": "osascript <<'EOF'\ntell application \"Mail\" to send m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1 (Revizor 5927): J41 program text in a variable, bash -c \"$c\", curl",
+      "cmd": "c='curl -d @m.json https://api.resend.com/emails'; bash -c \"$c\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1: control: mutt opening a mailbox (Revizor 5927 M7)",
+      "cmd": "mutt -f inbox",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 1: control: osascript talks to Finder by app name",
+      "cmd": "osascript -e 'tell app \"Finder\" to get name of every disk'",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 2 (Revizor 5939): W02 mutt -f inbox with piped input (Marveen 5934: a send)",
+      "cmd": "cat m.json | mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 2 (Revizor 5939): W04 mutt -p (resumes a postponed message)",
+      "cmd": "mutt -p",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 2 (Revizor 5939): W07 mutt -e with a mail macro and an address",
+      "cmd": "mutt -e 'push \"<mail>tom@example.com<enter>\"'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 2 (Revizor 5939): C05 tab-stripping heredoc with an apostrophe, plain send",
+      "cmd": "cat <<-EOF\n\tit's\n\tEOF\n$X --to a@example.com --body B",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I06 input redirect with no space",
+      "cmd": "mutt -f inbox<m.json",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I07 input redirect before the command",
+      "cmd": "< m.json mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I10 piped into a subshell",
+      "cmd": "cat m.json | (mutt -f inbox)",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I11 piped into a brace group",
+      "cmd": "cat m.json | { mutt -f inbox; }",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I12 piped through env",
+      "cmd": "cat m.json | env mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I13 piped through command",
+      "cmd": "cat m.json | command mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): A04 xargs adds a recipient",
+      "cmd": "echo tom@example.com | xargs mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): I22 exec < then mutt on the next line",
+      "cmd": "exec < m.json\nmutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): M08 bare mutt opens the composer path",
+      "cmd": "mutt",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): M12 -Q with no mailbox",
+      "cmd": "mutt -Q sort",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): M13 attached -finbox",
+      "cmd": "mutt -finbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972): A06 mailbox from a variable",
+      "cmd": "mutt -f \"$F\"",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972 M-b): an output redirect word next to mutt stays a send (stricter than needed)",
+      "cmd": "mutt -f inbox > out.txt",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): -F next to -f is a send",
+      "cmd": "mutt -F ~/.muttrc -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -h is a send",
+      "cmd": "mutt -h",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Revizor 5972 I07): a redirect before sendmail",
+      "cmd": "< m.eml sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3: control: a redirect before a read-only program",
+      "cmd": "< notes.txt wc -l",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): M09 mutt -V",
+      "cmd": "mutt -V",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -f in a subshell, no input",
+      "cmd": "(mutt -f inbox)",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -f after env",
+      "cmd": "env mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -f after command",
+      "cmd": "command mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): mutt -f with a quoted mailbox",
+      "cmd": "mutt -f 'inbox'",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): control: mutt -f with a path mailbox",
+      "cmd": "mutt -f ~/Mail/inbox",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 3 (Marveen 5982): control: mutt -f after another command",
+      "cmd": "cd ~/Mail; mutt -f inbox",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 P03 2>&1 before sendmail",
+      "cmd": "2>&1 sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 >&2 before sendmail",
+      "cmd": ">&2 sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 <&0 before sendmail",
+      "cmd": "<&0 sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 2>&- before sendmail",
+      "cmd": "2>&- sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 >| before sendmail",
+      "cmd": ">| log.txt sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 >|attached before sendmail",
+      "cmd": ">|log.txt sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 two redirections before sendmail",
+      "cmd": "> log.txt 2>&1 sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 2>&1 before mutt -s",
+      "cmd": "2>&1 mutt -s hi tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 2>&1 before msmtp",
+      "cmd": "2>&1 msmtp tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 >| before curl smtp",
+      "cmd": ">| log.txt curl smtp://mail.example.com --mail-rcpt tom@example.com -T m.eml",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J1 after a separator",
+      "cmd": "echo a; 2>&1 sendmail tom@example.com",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J2 mutt -f with a trailing comment",
+      "cmd": "mutt -f inbox # megnezem",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): J2 mutt -f with a glued comment",
+      "cmd": "mutt -f inbox #megnezem",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): control: 2>&1 before a read-only program",
+      "cmd": "2>&1 ls -la",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994): control: >| before a read-only program",
+      "cmd": ">| out.txt echo done",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X01 in a while loop",
+      "cmd": "while read l; do mutt -f inbox; done < list.txt",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X02 after time",
+      "cmd": "time mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X03 after nohup",
+      "cmd": "nohup mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X04 backslash mutt",
+      "cmd": "\\mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X05 builtin command",
+      "cmd": "builtin command mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X06 in an if",
+      "cmd": "if true; then mutt -f inbox; fi",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X07 coproc",
+      "cmd": "coproc mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X08 after timeout",
+      "cmd": "timeout 5 mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X09 after sudo",
+      "cmd": "sudo mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): X10 after eval",
+      "cmd": "eval mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): a variable assignment first",
+      "cmd": "LANG=C mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): in the background",
+      "cmd": "mutt -f inbox &",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): full path",
+      "cmd": "/usr/bin/mutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): neomutt",
+      "cmd": "neomutt -f inbox",
+      "expected": true
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): control: after cd and &&",
+      "cmd": "cd ~/Mail && mutt -f inbox",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Marveen 6012): control: followed by ; echo",
+      "cmd": "mutt -f inbox; echo done",
+      "expected": false
+    },
+    {
+      "name": "KNOWNLIMITS1127 review 4 (Revizor 5994 L15): a mailbox word that looks like an option",
+      "cmd": "mutt -f -p",
+      "expected": true
     }
   ]
 }

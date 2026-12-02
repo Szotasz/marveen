@@ -9,6 +9,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { ensureInboundSigKey } from './inbound-sig.js'
 import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
 import type { Server as HttpServer } from 'node:http'
@@ -17,21 +18,24 @@ import { getEffectiveSettingValue } from './settings-store.js'
 import { parseStoreWatchExclude } from './config-registry.js'
 import { ownerAlertChatOverride, resolveOwnerChatId } from './owner-chat.js'
 import { initDatabase, backfillEmbeddings } from './db.js'
-import { runDecaySweep, runDailyDigest } from './memory.js'
+import { runDecaySweep, runDailyDigest, armDailyDigest } from './memory.js'
 import { scheduleDecaySweep } from './decay-schedule.js'
 import { DECAY_SWEEP_INTERVAL_MS } from './db.js'
 import { initHeartbeat, stopHeartbeat, ensureHeartbeatWorkerHidden } from './heartbeat.js'
 import { ensureHeartbeatAgent, shouldBootHeartbeatAgent, HEARTBEAT_AGENT_NAME } from './web/heartbeat-agent-scaffold.js'
 import { startAgentProcess } from './web/agent-process.js'
+import { recordDashboardNode } from './web/bash-sandbox.js'
 import { runLogRotationSweep, LOG_ROTATION_SWEEP_MS } from './web/log-rotation.js'
 import { sweepScheduledRunSnapshots } from './web/scheduled-run-snapshot.js'
 import { renameSharedCredentialsIfSafe, fleetTokenBootPass } from './web/claude-credentials-guard.js'
 import { startWebServer } from './web.js'
 import { removeCredentialTmpLeftovers } from './web/agent-package/remote.js'
 import { flushPendingPackageNotices, reapInterruptedPackageInstalls } from './web/agent-package/install.js'
+import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
 import { notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
+import { startSpawnBroker } from './web/spawn-broker.js'
 import { startInviteMonitor, stopInviteMonitor } from './web/channel-invites.js'
 import { ensureDiscordChannelGroup } from './web/discord-group-bootstrap.js'
 import { startChannelRequestWatcher, stopChannelRequestWatcher } from './web/channel-request-watcher.js'
@@ -423,7 +427,6 @@ function releaseLock(): void {
 // digest timers and release the pidfile on the way out).
 let stopDecaySweep: (() => void) | null = null
 let digestTimer: NodeJS.Timeout | null = null
-let digestInterval: NodeJS.Timeout | null = null
 let logRotationInterval: NodeJS.Timeout | null = null
 let scheduledRunSnapshotSweepInterval: NodeJS.Timeout | null = null
 let heartbeatStarted = false
@@ -448,7 +451,6 @@ const shutdown = (): void => {
     try { stopStoreWatcher() } catch (err) { logger.warn({ err }, 'stopStoreWatcher threw during shutdown') }
     if (stopDecaySweep) stopDecaySweep()
     if (digestTimer) clearTimeout(digestTimer)
-    if (digestInterval) clearInterval(digestInterval)
     if (logRotationInterval) clearInterval(logRotationInterval)
     if (scheduledRunSnapshotSweepInterval) clearInterval(scheduledRunSnapshotSweepInterval)
 
@@ -500,9 +502,21 @@ async function main(): Promise<void> {
 
   await acquireLock()
 
+  // HMACINBOUND1125: the inbound signature key first, so every row this process writes is signed and the
+  // channel coordinator (a separate process) finds the key when it writes its next handoff row.
+  if (!ensureInboundSigKey()) logger.error('inbound signature key could not be created (store/.inbound-sig-key): rows are written unsigned and no row gets the owner\'s voice')
   // Database
   initDatabase()
+  startSpawnBroker()
   logger.info('Adatbazis inicializalva')
+
+  // WDSANDBOXNODE1119: the node this dashboard runs on, for scripts/watchdog.sh (its PATH may not hold it, e.g. nvm).
+  // A failure is only logged: the watchdog then falls back to the node on its PATH, as before.
+  try {
+    if (recordDashboardNode()) logger.info({ node: process.execPath }, 'dashboard node recorded for the watchdog')
+  } catch (err) {
+    logger.warn({ err }, 'dashboard node not recorded; the watchdog uses the node on its PATH')
+  }
 
   // MIOAGENTINSTALL1114 T3: an atomic write of the agent package credential interrupted between write and rename
   // leaves its tmp file (holding the token) in the store; nothing else ever removes it.
@@ -522,6 +536,14 @@ async function main(): Promise<void> {
     if (reaped.setAside + reaped.removedMarkers + reaped.badMarkers + reaped.blocked > 0) logger.warn({ reaped }, 'agent package installs: interrupted-install cleanup')
   } catch (err) {
     logger.error({ err }, 'agent package interrupted-install cleanup did not run')
+  }
+  // MIOAGENTB4-1122 (plan 8.4, D11, Samu (2)): the trace of an interrupted package UPDATE of an agent that no longer
+  // exists goes; a living agent's trace stays until its next successful apply.
+  try {
+    const removed = removeOrphanUpdatingTraces((n) => listAgentNames().includes(n))
+    if (removed > 0) logger.info({ removed }, 'agent package update traces of removed agents deleted')
+  } catch (err) {
+    logger.warn({ err }, 'agent package update trace cleanup did not run')
   }
 
   // GROMZOGATECONF1030 (c): the sub-agents' sender-role gates move from their own agent-config.json (which the agent
@@ -567,13 +589,10 @@ async function main(): Promise<void> {
   sweepScheduledRunSnapshots()
   scheduledRunSnapshotSweepInterval = setInterval(() => sweepScheduledRunSnapshots(), LOG_ROTATION_SWEEP_MS)
 
-  // Daily digest at 23:00. Timer handles kept so shutdown can drop them.
+  // Daily digest at 23:00 local time, re-armed after every run (armDailyDigest)
+  // so a daylight-saving change does not shift it and a failing run does not stop
+  // it. The handle is kept so shutdown can drop it.
   function scheduleDailyDigest() {
-    const now = new Date()
-    const target = new Date(now)
-    target.setHours(23, 0, 0, 0)
-    if (target <= now) target.setDate(target.getDate() + 1)
-    const msUntil = target.getTime() - now.getTime()
     // Resolved per run, not captured once: a wizard install pairs AFTER boot,
     // so a value read at startup would stay the placeholder for the life of
     // the process and the first digest would go nowhere.
@@ -585,11 +604,10 @@ async function main(): Promise<void> {
       }
       runDailyDigest(chatId).catch((err) => logger.error({ err }, 'Napi naplo hiba'))
     }
-    digestTimer = setTimeout(() => {
-      runDigest()
-      digestInterval = setInterval(runDigest, 24 * 60 * 60 * 1000)
-    }, msUntil)
-    logger.info({ nextRun: target.toLocaleString('hu-HU') }, 'Napi naplo utemezve')
+    armDailyDigest(runDigest, (timer, msUntil) => {
+      digestTimer = timer
+      logger.info({ nextRun: new Date(Date.now() + msUntil).toLocaleString('hu-HU') }, 'Napi naplo utemezve')
+    })
   }
   scheduleDailyDigest()
 

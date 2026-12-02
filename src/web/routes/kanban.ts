@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import {
   listKanbanCards, kanbanAssigneeExists, createKanbanCard, writeKanbanCard, KANBAN_WRITABLE_FIELDS, KANBAN_CREATE_FIELDS,
@@ -30,6 +31,7 @@ import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, KANBAN_LA
 import { agentDir, listAgentNames, readAgentDisplayName } from '../agent-config.js'
 import { shellWord } from '../sanitize.js'
 import { nicknameFor } from '../team-nicknames.js'
+import { readBoardAccess, type BoardAccessConfig } from '../board-access.js'
 import { isAgentRunning } from '../agent-process.js'
 import { resolveKanbanDispatch, parseDispatchSkipAgents } from '../../kanban-dispatch.js'
 import { generateBreakdown } from '../llm-breakdown.js'
@@ -154,10 +156,11 @@ export function kanbanMoveInstructions(id: string, target: string): string {
   // gives the reader no reason to ever read it. Two agent incidents on one card
   // (2026-09-15, 7ed56208) confirmed the failure mode -- the reader ran exactly
   // this probe, saw a status, and never saw the override sitting one field over.
+  // --json: the helper's default is one row per card, without the description this probe needs.
   // The helper prints the list on stdout, or nothing (its FAIL line goes to stderr, exit 1); an empty or non-list
   // answer is reported, never a Python traceback.
   const statusProbe =
-    `  ${api} kanban-list | python3 -c "import sys,json;s=sys.stdin.read();d=(json.loads(s) if s.lstrip().startswith('[') else s);c=(next((x for x in d if x.get('id')=='${id}'),None) if isinstance(d,list) else None);print(('status: '+str(c.get('status'))+chr(10)+'description: '+((c.get('description') or '').strip() or '(nincs)')) if c else ('nincs ilyen kartya' if isinstance(d,list) else 'ismeretlen -- a kartya-lista nem jott meg (a FAIL sor fent mondja, miert): '+str(d)[:120]))"`
+    `  ${api} kanban-list --json | python3 -c "import sys,json;s=sys.stdin.read();d=(json.loads(s) if s.lstrip().startswith('[') else s);c=(next((x for x in d if x.get('id')=='${id}'),None) if isinstance(d,list) else None);print(('status: '+str(c.get('status'))+chr(10)+'description: '+((c.get('description') or '').strip() or '(nincs)')) if c else ('nincs ilyen kartya' if isinstance(d,list) else 'ismeretlen -- a kartya-lista nem jott meg (a FAIL sor fent mondja, miert): '+str(d)[:120]))"`
   return [
     'MIELŐTT NEKIKEZDESZ: nézd meg a kártya AKTUÁLIS státuszát ÉS leírását. Ez az üzenet egy foglalt session sorában KÉSHET, és közben a munka elkészülhetett -- a leírás pedig a kártya saját, ennél a sablonnál erősebb szabályait hordozhatja (lásd lent):',
     statusProbe,
@@ -230,10 +233,37 @@ export function kanbanMoveInstructions(id: string, target: string): string {
 // PUT, X16 on /move). An empty or blank string names nobody, so it counts as no actor (X15). With no actor, a browser
 // session's user made the change (the dashboard's own edits may send none), so the rows name them; a token caller
 // without one stays anonymous (NULL), as before.
+// KANBANSYSACTOR1123 (review N1 on #3044): the `system:` prefix is reserved for the server's own writers (the done-card
+// sweep's KANBAN_SWEEP_ACTOR). An API caller asserting it is refused, so an archive an agent or a person made can never
+// read as the sweep. The check ignores case and leading blanks, as a reader of the rows would.
+// KANBANSYSACTORINVIS1130 (follow-up to #3044): a reader of the rows does not see invisible marks either, so
+// "​system:auto-archive" or "sys­tem:x" reads as the sweep too. The reserved-prefix test runs on the actor with
+// every invisible mark removed (the category rule of src/homoglyph.ts: Cf, Zl, Zp, Zs other than the ASCII space, Cc
+// other than tab/newline/CR) and NFKC-folded (a fullwidth "ｓｙｓｔｅｍ：" is "system:"). Review 6117031537 on #3242:
+// the class also takes every Default_Ignorable_Code_Point, so the invisible marks that are not Cf (the combining
+// grapheme joiner and the variation selectors, Mn; the Hangul filler, Lo) are removed too. Only the test sees the
+// cleaned form: an actor that passes is stored exactly as sent.
+const ACTOR_INVISIBLE_G = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}|(?![\t\n\r])\p{Cc}/gu
+function claimsReservedActor(actor: string): boolean {
+  return /^\s*system:/i.test(actor.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
+}
 function kanbanWriteActor(actor: unknown, auth: RouteContext['auth']): { error: string } | { actor: string | undefined } {
   if (actor !== undefined && actor !== null && typeof actor !== 'string') return { error: 'actor must be a string or null' }
+  if (typeof actor === 'string' && claimsReservedActor(actor)) return { error: 'actor must not start with "system:" (reserved for the server)' }
   if (typeof actor === 'string' && actor.trim() !== '') return { actor }
   return { actor: auth?.kind === 'session' && auth.user ? auth.user : undefined }
+}
+
+// KANBANARCHIVEACTOR1122: the archive / unarchive body is optional and carries at most an actor. An empty
+// body, or one with only whitespace, is no actor (then a browser session's user, as kanbanWriteActor does);
+// malformed JSON or a body that is not an object is a 400, not a silent "nobody".
+async function archiveActorFromBody(req: IncomingMessage, ctx: RouteContext): Promise<{ error: string } | { actor: string | undefined }> {
+  const raw = (await readBody(req)).toString().trim()
+  if (raw === '') return kanbanWriteActor(undefined, ctx.auth)
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return { error: 'invalid JSON body' } }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'body must be a JSON object' }
+  return kanbanWriteActor((parsed as { actor?: unknown }).actor, ctx.auth)
 }
 
 // KANBANASSIGNFRAME1008 (SECSZIVEK1007 follow-up): the dispatch goes out in the
@@ -272,7 +302,7 @@ export function buildKanbanDispatchContent(card: { id: string; priority?: string
 // dispatched_at is the once-only guard; errors never block the card move.
 // `actor` is the mover reported by the caller: an agent that moves its own card
 // to in_progress must not be woken with an assignment for work it just started.
-function fireKanbanDispatch(id: string, actor?: string | null): void {
+export function fireKanbanDispatch(id: string, actor?: string | null): void {
   try {
     const card = getKanbanCard(id)
     if (!card || card.dispatched_at) return
@@ -367,7 +397,7 @@ function reportUndeliveredDispatch(id: string, unreachable: string): void {
 // The /move and the PUT call this once per transition anyway; the dedupe is for
 // the second entry point, POST /api/kanban/:id/notify-unblocked, which the card
 // script calls after its own DB move and which a caller may repeat.
-function notifyUnblockedCards(blockerId: string, actor?: string | null): { freed: string[]; alreadyNotified: string[] } {
+export function notifyUnblockedCards(blockerId: string, actor?: string | null): { freed: string[]; alreadyNotified: string[] } {
   const result = { freed: [] as string[], alreadyNotified: [] as string[] }
   let freed: ReturnType<typeof getCardsUnblockedBy>
   try {
@@ -655,6 +685,65 @@ export function parseClaimTtl(raw: unknown): number | null {
   if (typeof n !== 'number' || !Number.isInteger(n)) return null
   if (n < KANBAN_CLAIM_MIN_TTL_SEC || n > KANBAN_CLAIM_MAX_TTL_SEC) return null
   return n
+}
+
+export interface KanbanAssigneeEntry {
+  name: string
+  type: string
+  displayName?: string
+  nickname?: string
+  /** Other names the same person is written under on cards (board-access.json). */
+  aliases?: string[]
+}
+
+/** Comparison key shared with web/app.js assigneeKey(): accents, case and separators folded. */
+export function assigneeMatchKey(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, '-')
+}
+
+/**
+ * The colleagues of store/board-access.json join the assignee list, so the board's
+ * assignee filter can select a person, not only an agent. A person who is already
+ * listed as a person (the owner, the bot or an earlier colleague, matched by name or
+ * id) gets the aliases on that entry instead of a second one. An agent entry is never
+ * a match: a person whose id or name equals an agent's id ("reka") gets an entry of
+ * their own, and the agent keeps its entry without the person's aliases. Aliases are
+ * matched only against the person's own name and id, for the same reason.
+ *
+ * Entry names stay unique by match key, because the board finds an entry by its name
+ * (the filter, the lanes, the assignee pickers). When the person's name folds to an
+ * agent's id, the entry is named after the first of the person's other spellings that
+ * no entry uses ("Réka K."); with no such spelling the person has no name of their own
+ * on the board and is left out, so the agent is not listed twice.
+ */
+export function withBoardColleagues(entries: KanbanAssigneeEntry[], cfg: BoardAccessConfig): KanbanAssigneeEntry[] {
+  if (!cfg.enabled || cfg.broken) return entries
+  const out = entries.map((e) => ({ ...e }))
+  for (const person of cfg.people.values()) {
+    const ownKeys = new Set([assigneeMatchKey(person.name), assigneeMatchKey(person.id)])
+    const names = [person.name, ...person.assignees]
+    const existing = out.find((e) => e.type !== 'agent' && ownKeys.has(assigneeMatchKey(e.name)))
+    let target: KanbanAssigneeEntry
+    if (existing) {
+      target = existing
+    } else {
+      const taken = new Set(out.map((e) => assigneeMatchKey(e.name)))
+      const entryName = names.find((n) => { const k = assigneeMatchKey(n); return k !== '' && !taken.has(k) })
+      if (entryName === undefined) continue
+      target = { name: entryName, type: 'colleague', nickname: nicknameFor(entryName) }
+    }
+    const seen = new Set([assigneeMatchKey(target.name), ...(target.aliases ?? []).map(assigneeMatchKey)])
+    const aliases = [...(target.aliases ?? [])]
+    for (const n of names) {
+      const k = assigneeMatchKey(n)
+      if (!k || seen.has(k)) continue
+      seen.add(k)
+      aliases.push(n)
+    }
+    if (aliases.length) target.aliases = aliases
+    if (!existing) out.push(target)
+  }
+  return out
 }
 
 export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
@@ -984,11 +1073,11 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       displayName: readAgentDisplayName(name) || name,
       nickname: nicknameFor(name),
     }))
-    json(res, [
+    json(res, withBoardColleagues([
       { name: OWNER_NAME, type: 'owner', nickname: nicknameFor(OWNER_NAME) },
       { name: BOT_NAME, type: 'bot', nickname: nicknameFor(BOT_NAME) },
       ...agents,
-    ])
+    ], readBoardAccess()))
     return true
   }
 
@@ -1401,8 +1490,12 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const kanbanArchiveMatch = path.match(/^\/api\/kanban\/([^/]+)\/archive$/)
   if (kanbanArchiveMatch && method === 'POST') {
     const id = decodeURIComponent(kanbanArchiveMatch[1])
+    // KANBANARCHIVEACTOR1122: an optional {actor} body, under the same rule as the PUT and /move
+    // (kanbanWriteActor). An empty body stays valid: the dashboard's button and older callers send none.
+    const who = await archiveActorFromBody(req, ctx)
+    if ('error' in who) { json(res, { error: who.error }, 400); return true }
     revertIdeaFromKanban(id)
-    if (archiveKanbanCard(id)) { json(res, { ok: true }); return true }
+    if (archiveKanbanCard(id, who.actor)) { json(res, { ok: true }); return true }
     json(res, { error: 'Kártya nem található' }, 404)
     return true
   }
@@ -1425,7 +1518,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const kanbanUnarchiveMatch = path.match(/^\/api\/kanban\/([^/]+)\/unarchive$/)
   if (kanbanUnarchiveMatch && method === 'POST') {
     const id = decodeURIComponent(kanbanUnarchiveMatch[1])
-    if (unarchiveKanbanCard(id)) { json(res, { ok: true }); return true }
+    const who = await archiveActorFromBody(req, ctx)
+    if ('error' in who) { json(res, { error: who.error }, 400); return true }
+    if (unarchiveKanbanCard(id, who.actor)) { json(res, { ok: true }); return true }
     json(res, { error: 'Kártya nem található vagy nincs archiválva' }, 404)
     return true
   }

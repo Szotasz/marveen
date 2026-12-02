@@ -212,19 +212,20 @@ describe('which call site asks which predicate (source pin, every route file)', 
     // auth.ts mayActAsOwner: users list, key revoke, user delete, the one inside mayActAsOwnerOrFirstRun, and the
     // user create's branch decided once (ONBOARDOWNERPW1107: the owner's proof, or the first-run pass recounted
     // before the insert); first-run: the first user and the first key mint.
-    for (const [f, n, first] of [['auth.ts', 6, 2] /* DOCKERHTTPS1119: + totpOwner, the two-step sign-in's owner gate (no first-run pass) */, ['security.ts', 0, 1], ['operator-access.ts', 1, 0], ['onboarding.ts', 3, 2] /* ONBOARDNOTG1108: + the wizard close flag; DOCKERUX1118: + the install language switch (owner session only, no first-run pass) */, ['claude-plans-login.ts', 1, 1]] as const) {
+    for (const [f, n, first] of [['auth.ts', 12, 2] /* DOCKERHTTPS1119: + totpOwner, the two-step sign-in's owner gate (no first-run pass); MVDKSCOPE917: + the messenger key mint (owner only, no first-run pass); DELEGAPPROVER1123: + the approver list, create and change (owner only, no first-run pass); FIGURAKULCS1125: + the companion key mint (owner only, no first-run pass); + the key list's bound address (owner only, a read: the key list itself stays open) */, ['security.ts', 0, 1], ['operator-access.ts', 1, 0], ['onboarding.ts', 3, 2] /* ONBOARDNOTG1108: + the wizard close flag; DOCKERUX1118: + the install language switch (owner session only, no first-run pass) */, ['claude-plans-login.ts', 1, 1]] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, n, first])
     }
   })
   it('the kind gates in front of issuance let only the Bridge owner through as a device (and a full key for the first login)', () => {
     expect((src('auth.ts').match(/kindAllowed\(auth, (?:USER|DEVICE_KEY)_ADMIN_KINDS\) && !bridgeOwner\(auth, req\)/g) ?? []).length).toBe(6)
     expect((src('auth.ts').match(/kindAllowed\(auth, (?:USER|DEVICE_KEY)_ADMIN_KINDS\)\) \{/g) ?? []).length).toBe(0)
-    expect(src('auth.ts')).toContain('!bridgeOwner(auth, req) && !firstLoginKey)')
+    // DOCKERHTTPS1119: and the public listener's setup session for the first login (the owner gate decides)
+    expect(src('auth.ts')).toContain('!bridgeOwner(auth, req) && !firstLoginKey && !firstLoginSetup)')
     expect(src('security.ts')).toContain('!bridgeOwner(auth, req)')
     expect(src('operator-access.ts')).toContain('!bridgeOwner(auth, req)')
   })
   it('the agent, channel, plan, provider and connector gates take the owner gate; only agent create, channel setup and a channel\'s first pairing approve take the first-run setup', () => {
-    for (const [f, owner, first] of [['agents.ts', 21, 3] /* MAINAUTHSWITCH1107: + the main auth switch */, ['connectors.ts', 10, 0] /* MAINAUTH1107: + agent-*-api-key writes */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 3, 0]] as const) {
+    for (const [f, owner, first] of [['agents.ts', 23, 3] /* MAINAUTHSWITCH1107: + the main auth switch; HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass) */, ['connectors.ts', 10, 0] /* MAINAUTH1107: + agent-*-api-key writes */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, owner, first])
     }
     expect(src('agents.ts')).toContain("firstPairing ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'first-pairing') : mayActAsOwner(ctx.auth, req)")

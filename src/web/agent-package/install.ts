@@ -13,14 +13,14 @@ import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, isAbsolute, relative, sep } from 'node:path'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
 import { writeAgentBase } from '../agent-create.js'
 import { ensureFleetRosterSection, fleetBaseRulesBlock } from '../agent-scaffold.js'
 import { appendSkillAudit, globalSkillsRoot, quarantineOn, scanSkillDir } from '../skill-quarantine.js'
 import {
-  AVATAR_PATH_RE, TEXT_PATH_RE, scanManifestText, scanPackageText, MANIFEST_TEXT_MAX_CHARS, VerifiedPackage,
+  AVATAR_PATH_RE, IMPORT_TOKEN_RE, TEXT_PATH_RE, isForbiddenCodePoint, scanManifestText, scanPackageText, MANIFEST_TEXT_MAX_CHARS, VerifiedPackage,
 } from './verify.js'
 import {
   PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, hasPackageManifestFile, installMarkerState,
@@ -114,9 +114,9 @@ export function readPackageManifest(dir: string): ManifestRead {
  * The record's bytes. The payload is the signed payload exactly as signed: this is the ONE caller of
  * unverifiedPayloadBytes (plan 4.1, mutant 55); nothing shown or written into a file the CLI reads comes from it.
  */
-export function manifestRecordText(pkg: VerifiedPackage, at: string): string {
+export function manifestRecordText(pkg: VerifiedPackage, at: string, installedAt: string = at): string {
   const payload = Buffer.from(pkg.unverifiedPayloadBytes()).toString('utf8')
-  const head = JSON.stringify({ schema: 1, payloadSha256: pkg.payloadSha256, kid: pkg.kid, installedAt: at, updatedAt: at })
+  const head = JSON.stringify({ schema: 1, payloadSha256: pkg.payloadSha256, kid: pkg.kid, installedAt, updatedAt: at })
   return head.slice(0, -1) + ',"payload":' + payload + '}\n'
 }
 
@@ -163,7 +163,7 @@ function isLink(p: string): boolean {
   }
 }
 
-export type PendingNoticeKind = 'set_aside' | 'set_aside_failed' | 'orphan_marker' | 'bad_marker' | 'marker_blocked' | 'fallback_refused' | 'fallback_scan_finding'
+export type PendingNoticeKind = 'set_aside' | 'set_aside_failed' | 'orphan_marker' | 'bad_marker' | 'marker_blocked' | 'fallback_refused' | 'fallback_scan_finding' | 'start_scan_finding'
 
 export function pendingNoticesDir(): string {
   return join(leftoversDir(), 'pending-notices')
@@ -200,6 +200,8 @@ export function noticeText(n: { kind: string; name: string; path: string }): str
       return `Agent "${n.name}" could not be started from its fallback folder: its package files are missing or its shell is broken (${n.path}). Start it again from the dashboard to see the reason.`
     case 'fallback_scan_finding':
       return `Agent "${n.name}" started from its fallback folder, and its combined instructions contain text the package rules would refuse. The agent is running; check its PACKAGE.md and LOCAL.md (${n.path}).`
+    case 'start_scan_finding':
+      return `Agent "${n.name}" started, and its combined instructions contain text the package rules would refuse. The agent is running; check its PACKAGE.md and LOCAL.md (${n.path}).`
     default:
       return `Agent package installer notice for "${n.name}": ${n.path}`
   }
@@ -288,6 +290,8 @@ function removeMarker(name: string): void {
 export interface InstallContext {
   name: string
   pkg: VerifiedPackage
+  /** The name the owner chose in the install dialog (MIOAGENTB4-1122, Samu 83718), already cleaned; else the package's. */
+  displayName?: string
   model: string
   driveFolder: string
   lang: 'hu' | 'en'
@@ -325,7 +329,29 @@ export function step3bShell(c: InstallContext): void {
 
 /** Step 4: the agent base (writeAgentBase); the display name is the verified one (D10), cut for display. */
 export function step4Base(c: InstallContext): void {
-  writeAgentBase(c.name, { model: c.model, profileId: 'default', customProvider: null, displayName: displayNameOf(c.pkg) })
+  writeAgentBase(c.name, { model: c.model, profileId: 'default', customProvider: null, displayName: c.displayName ?? displayNameOf(c.pkg) })
+}
+
+/** The longest name the install dialog may send; longer is a 400 invalid_display_name (Samu 83741). */
+export const OWNER_DISPLAY_NAME_MAX_INPUT = 200
+
+/**
+ * The display name the owner typed in the install dialog, cleaned the way the package's own is held (MIOAGENTB4-1122,
+ * Samu 83718): line breaks, tabs and every S11 code point become a space, runs of white space one space, no white
+ * space at either end, at most 60 code points. It renames only what the dashboard shows (agent-config displayName):
+ * the agent id, the folder and the marker stay the slug. Returns undefined when nothing is left (the package's name
+ * then stays) and null when the text breaks a manifest text rule after the cleaning (an import token, a trigger
+ * entity): the route answers 400 invalid_display_name.
+ */
+export function ownerDisplayName(raw: string): string | undefined | null {
+  const spaced = Array.from(raw, (ch) => {
+    const cp = ch.codePointAt(0)!
+    return cp === 0x0a || cp === 0x0d || cp === 0x09 || isForbiddenCodePoint(cp) ? ' ' : ch
+  }).join('')
+  const collapsed = spaced.replace(/\p{White_Space}+/gu, ' ').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  const cut = Array.from(collapsed).slice(0, MANIFEST_TEXT_MAX_CHARS.displayName).join('').replace(/\p{White_Space}+$/u, '')
+  if (cut === '') return undefined
+  return scanManifestText(cut, MANIFEST_TEXT_MAX_CHARS.displayName) === null ? cut : null
 }
 
 /** Plan 6.1: the verified display name, at most 60 characters (it is already one line without control characters). */
@@ -348,12 +374,33 @@ export function packageDiskFiles(pkg: VerifiedPackage): Array<{ path: string; by
   return out
 }
 
+/**
+ * PRI3HARDEN1118: a recursive mkdir follows a symlink standing on its path, so a same-user process could swap a
+ * folder for a link between step 2 and the write and send the package files elsewhere (e.g. into the global skills
+ * root, past the quarantine). Each folder component is made on its own and checked with lstat, so a link already
+ * standing on the path stops the write. This narrows the window, it does not close it: a swap between the lstat and
+ * the write is still possible (Node has no openat/O_NOFOLLOW-per-component here).
+ */
+export function mkdirInsideAgentDir(dir: string, folder: string): void {
+  const rel = relative(dir, folder)
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('package folder resolves outside the agent directory')
+  let cur = dir
+  for (const part of rel.split(sep).filter((x) => x !== '')) {
+    cur = join(cur, part)
+    try { mkdirSync(cur, { mode: 0o755 }) } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err
+    }
+    // One component at a time: a link (or anything but a plain folder) found here stops the write.
+    if (!lstatSync(cur).isDirectory()) throw new Error('package folder resolves outside the agent directory')
+  }
+}
+
 /** Step 5: the package files (0644; folders 0755). */
 export function step5Files(c: InstallContext): void {
   const dir = agentDirOf(c.name)
   for (const f of packageDiskFiles(c.pkg)) {
     const p = join(dir, f.path)
-    mkdirSync(dirname(p), { recursive: true, mode: 0o755 })
+    mkdirInsideAgentDir(dir, dirname(p))
     atomicWriteFileSync(p, f.bytes, { mode: 0o644 })
   }
 }
@@ -366,7 +413,7 @@ export function step6Local(c: InstallContext): void {
 /** Step 7: the package record. */
 export function step7Manifest(c: InstallContext): void {
   const p = manifestPathOf(agentDirOf(c.name))
-  mkdirSync(dirname(p), { recursive: true, mode: 0o755 })
+  mkdirInsideAgentDir(agentDirOf(c.name), dirname(p))
   atomicWriteFileSync(p, manifestRecordText(c.pkg, c.now.toISOString()), { mode: 0o644 })
 }
 
@@ -644,6 +691,76 @@ export function packageStartRefusal(name: string, dir: string): string | null {
   return null
 }
 
+/**
+ * The package layer and the local layer, joined exactly as the EPERM fallback expands them, scanned in REPORT mode:
+ * a finding is logged and the owner told, the start goes on. Both start paths run it, so they behave alike (Samu
+ * 81355, PRI3HARDEN1118 point 2); blocking stays with PACKAGE.md at install. The owner is told once per agent and
+ * finding (Dani 80640): the last told finding is kept in a stamp, a clean start removes it, a different finding is
+ * told again. One stamp for both paths, so a fallback after a normal start does not tell the same finding twice.
+ */
+/**
+ * Whether a LOCAL.md import target stays inside the agent's own folder (Samu 81392). Only a relative path without a
+ * `..` segment, not absolute, not `~`, whose real location (the file, or its nearest existing ancestor) is inside the
+ * folder's real path: a symlink inside the folder that points out is not local. Anything that cannot be told is not.
+ */
+function isAgentLocalImport(dir: string, target: string): boolean {
+  if (target === '' || isAbsolute(target) || target.startsWith('~') || target.split(/[\\/]/).includes('..')) return false
+  let root: string
+  try { root = realpathSync(dir) } catch { return false }
+  let p = join(dir, target)
+  for (;;) {
+    try {
+      const real = realpathSync(p)
+      return real === root || real.startsWith(root + sep)
+    } catch { /* not there yet: check the nearest existing ancestor */ }
+    const up = dirname(p)
+    if (up === p) return false
+    p = up
+  }
+}
+
+function reportLayerFinding(name: string, dir: string, pkg: string, local: string, kind: 'fallback_scan_finding' | 'start_scan_finding'): void {
+  // LOCAL.md is written by the owner AND by the agent itself, and an import there is attached at the next start
+  // with no Read gate or hook seeing it (Dani 81388). So only an import that stays inside the agent's folder is
+  // silent; an absolute, ~ or .. one, or one leaving through a symlink, is reported (Samu 81392). The silent ones
+  // are neutralized in LOCAL.md only, so every other finding there, and an import in PACKAGE.md, is still seen (the
+  // import rule ranks high, so skipping its finding would hide a later one). The regex is the verifier's own.
+  const localImport = new RegExp(`${IMPORT_TOKEN_RE.source}(\\S*)`, 'gu')
+  const localForScan = local.replace(localImport, (m: string, target: string) => (isAgentLocalImport(dir, target) ? `_${target}` : m))
+  const finding = scanPackageText(Buffer.from(`\n${pkg}\n\n\n${localForScan}\n`, 'utf8'))
+  const stamp = join(leftoversDir(), 'layer-scan-noticed', `${name}.txt`)
+  if (finding === null) {
+    try { unlinkSync(stamp) } catch { /* none */ }
+    return
+  }
+  logger.warn({ name, kind, reason: finding.reason, rule: finding.rule }, 'package start: PACKAGE.md + LOCAL.md have a package text rule finding; starting anyway (report only)')
+  const key = `${finding.reason}:${finding.rule}`
+  let told: string | null = null
+  try { told = readFileSync(stamp, 'utf8') } catch { /* never told */ }
+  if (told === key) return
+  writePendingNotice(kind, name, dir, new Date())
+  try {
+    mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 })
+    atomicWriteFileSync(stamp, key, { mode: 0o600 })
+  } catch (err) {
+    logger.warn({ err, name }, 'package start: the finding notice stamp could not be stored; the next start tells again')
+  }
+}
+
+/** The normal start path's report scan (see reportLayerFinding). A package agent only; never throws. */
+export function reportPackageLayersAtStart(name: string, dir: string): void {
+  try {
+    const claude = regularFileBytes(join(dir, 'CLAUDE.md'))
+    if (claude === null || !startsWithPackageShell(claude)) return
+    const pkg = regularFileBytes(join(dir, 'PACKAGE.md'))
+    if (pkg === null) return
+    const local = regularFileBytes(join(dir, 'LOCAL.md'))
+    reportLayerFinding(name, dir, pkg.toString('utf8'), local === null ? '' : local.toString('utf8'), 'start_scan_finding')
+  } catch (err) {
+    logger.warn({ err, name }, 'package start: the report scan failed; starting anyway')
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The EPERM fallback (plan 4.4)
 // ---------------------------------------------------------------------------
@@ -774,11 +891,7 @@ export function prepareFallbackClaudeMd(name: string, dir: string, fallbackCwd: 
     // sections carry an at-sign after white space, e.g. "[Uzenet @..."), which would raise a false notice on every
     // fallback. The layers are scanned joined exactly as they stand in the expanded file, so a shape formed across
     // their boundary is still seen.
-    const finding = scanPackageText(Buffer.from(`\n${pkg}\n\n\n${local}\n`, 'utf8'))
-    if (finding !== null) {
-      logger.warn({ name, reason: finding.reason, rule: finding.rule }, 'EPERM fallback: the expanded CLAUDE.md has a package text rule finding; starting anyway (report only)')
-      writePendingNotice('fallback_scan_finding', name, dir, new Date())
-    }
+    reportLayerFinding(name, dir, pkg, local, 'fallback_scan_finding')
     chmodSync(fallbackCwd, 0o700)
     const target = join(fallbackCwd, 'CLAUDE.md')
     writeFileSync(target, expanded, { mode: 0o600, flag: 'wx' })

@@ -3,17 +3,33 @@
 `scripts/hooks/db-write-gate.mjs` is a PreToolUse gate for every agent, the main agent included. It denies:
 
 1. an SQL write on the dashboard database's security tables (`approvals`, `approval_events`, `approval_slack_posts`,
-   `auth_sessions`, `dashboard_users`, `device_keys`, `vault_ssh_keys`, and the support access tables
-   `support_consents` and `support_password_state`), `PRAGMA writable_schema`, and any write on `sqlite_master` /
-   `sqlite_schema`;
+   `approval_teams_cards`, `approval_gromzo_posts`, `approval_telegram_posts`, `approval_telegram_state`, `agent_create_specs`, `auth_sessions`, `colleague_sessions`, `dashboard_users`, `device_keys`, `vault_ssh_keys`, and the support access tables
+   `support_consents` and `support_password_state`, `approver_scopes`, and the owner's custom commands
+   `custom_commands`), `PRAGMA writable_schema`, and any write on `sqlite_master` / `sqlite_schema`;
+   and an `agent_messages` write that could forge who is speaking (CHANINBOUNDFORGE1125). The router frames a row as
+   the owner speaking or as a system directive by its `from_agent` alone, and honours the delivery flags as stored;
+   `/api/messages` refuses those senders and flags to the shared token, so a direct SQL write may not set them either:
+   - INSERT / REPLACE only as `INTO agent_messages (<columns>) VALUES (<literals>)`, no flag column
+     (`stop_authorized`, `urgent`, `priority`, `affects_current_work`), and every row's `from_agent` a plain quoted
+     literal naming the main agent or an existing `agents/<id>/`, never a reserved sender (the channel coordinator,
+     `system`, the voice channel's default id and the one in `.env` `VOICE_CHANNEL_ID`, a future owner-voice id).
+     No column list, `INSERT .. SELECT`, a parameter, a shell or f-string expansion, concatenation or an UPSERT is
+     denied: the gate cannot read the sender there;
+   - UPDATE never of `from_agent` or a flag; `content` or `to_agent` only with a WHERE pinned to one plain, allowed
+     `from_agent` literal (your own pending row), no `OR`, no subquery; a status / result / timestamp update is free;
+   - no DROP / ALTER / CREATE TABLE or VIEW on it, no trigger or index on it, no trigger that writes it.
+   The real lock is a server-side mark on the row (HMACINBOUND1125); this rule is the text brake below.
 2. a file-level write of `store/claudeclaw.db` (and its `-wal`, `-shm`, `-journal`);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
-   `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/extra-hooks.json`, `store/autonomy-config.json`, the main
+   `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
    `~/.config/git/config`;
    and the owner-gated agent settings the dashboard keeps in `store/` (GATEFILES1110): `store/custom-providers.json`
    (each provider's `baseUrl`) and `store/context-guard.json`. Their API routes are owner-gated; only the dashboard
    writes them;
+   and the install-local extra hooks, `store/extra-hooks.json` and the whole `local-hooks/` directory, unless the owner
+   has switched `EXTRA_HOOKS_MAIN_AGENT_WRITE` on (MAINEXTRAHOOKS1123, below), plus the extras' digest last announced to
+   the owner, `store/.extra-hooks-digest.json`, always (a pre-written one would hide a change from the owner's notice);
    and the support state of this machine, one folder outside the install tree: `~/.marveen/support` (SUPPORTKULCS1109,
    D5: the narrow token, the group record, the kit with the dispatcher every support line binds, the spool and the run
    folder). Only the support routine writes it (install-kit from the installer and the updater; enable, disable and
@@ -33,22 +49,91 @@ For a sub-agent only, it also denies a write of the files listed in `SUBAGENT_PR
 The same list holds every agent's `agents/<name>/agent-config.json` (GATEFILES1110: `customProvider`, `model`,
 `oauthTokenFile`), any agent's, not only the caller's own. The main agent's skills write it directly, so it stays free
 for the main agent. Renaming a whole `agents/<name>` directory is not judged by this entry (stated limit).
+The install-local extra hooks are on it too, always (MAINEXTRAHOOKS1123): `store/extra-hooks.json` and the whole
+`local-hooks/` directory (`EXTRA_HOOKS_PAIR` in the hook). A sub-agent writes neither, as its code would run in every
+other agent's session; the sub-agents' self-pace gate keeps its own rule for the pair. The MAIN agent writes them only
+while the owner's opt-in `EXTRA_HOOKS_MAIN_AGENT_WRITE` is on (fleet review of #3064, condition (a); an
+overrides-only key, default `off`). The hook reads it straight from `store/config-overrides.json` on every call
+(`mainExtraHooksWriteOn`), fail-closed: only the string `"on"` (trimmed, any case) opens the pair; a missing or
+unparsable file, a missing key, `"off"`, a boolean or any other value keeps it on the main agent's list, as before the
+switch existed, and the operator writes the pair by hand. `store/config-overrides.json` itself is on the every-agent
+list above (APPROVALSLACK1030), so no agent flips the switch. With the switch on, the dashboard loads only
+`PreToolUse`/`PostToolUse` extras and no `"scope": "main"` one from the file, and tells the owner of every change of it
+or of a `local-hooks/` file (`docs/config-reference.md`, "extra-hooks.json"). An extra is appended after the built-in
+gates and cannot replace or remove one (`src/web/extra-hook-entries.ts`). On the main agent's list `local-hooks/`
+takes a QUOTED bare `*` that no program re-shells as the literal name (`sqlite3 -readonly <db> "SELECT count(*) ..."`
+from the root passes); an unquoted `cp x *` there is denied.
 A bare `*` in a sub-agent's own directory reaches that file, so an UNQUOTED glob there is denied (`cp x *`). A QUOTED
 argument of a python/node script file is data, its glob no pattern (GATESCRIPTARG1111):
 `python3 scripts/supabase-logs.py <ref> "select count(*) ..."` passes, like `sqlite3 x.db "select count(*) ..."`.
 Inline code (`-c`, `-e`, `-m`, stdin), a heredoc a script reads, bun/deno and the shell family stay strict, and a
 protected path handed to a script is still denied.
+The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
+CLAUDE.local.md and .claude/CLAUDE.md files and the .claude/{rules,skills,commands,agents,output-styles} trees of
+the install root and of each ancestor of it the user may write, ~/.claude/CLAUDE.md and
+~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .claude-config files included. The caller's
+own agent directory stays free: an agent writes its own skills, rules and CLAUDE.md, and proposes a shared skill
+through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
+another's.
 
 **A file the command writes and then runs** (INSTRWRITEEXEC1105) is judged as the commands it holds. GATEOPENFORMS1118
 widened what counts as running it: a copy of it under another name (a copier, a link, a redirect or a pipe that takes
 its text), a run behind a wrapper, a leading assignment or a compound command's reserved word, a shell start-up variable
 naming it, a program that takes it as its code file through an option (or make's default makefile), its text used as
 code through a command substitution, and a run in the directory a wrapper moves to or after a directory change this
-gate cannot follow. Text that is only written, copied, read or sent on still passes.
+gate cannot follow. Text that is only written, copied, read or sent on still passes. GATEPATHNORM1118: the file is the
+same file under any spelling of its path (a relative name after a directory change, `./`, `../`, a doubled slash, `/./`,
+or an absolute path for a file written by a relative name, and the same for a copy of it): every name a later segment
+uses is resolved at the directory that segment runs in. Where that directory cannot be followed, a name with the same
+last path part counts.
+
+GATEPATHNORM1118 (a-e) turns the rule around, class by class, instead of listing more programs. A later program that
+names the file (any spelling of it: an operand, an option value, an assignment, its stdin) runs it, unless it is a
+known reader, a copier, a data transformer, a sender, a file handler (`touch`, `mkdir`, `rm`; `chmod` stays a runner),
+the caller's own script or a shell function the command defines, a container, or another host. A copy is followed
+through any program that reads the file and writes a redirect (except the caller's own scripts, a container and
+another host), through a command substitution only into a printer (`echo`, `printf`), and through `tar -C`, `split`,
+a brace or glob source and a symlink to its directory. A variable that holds the file's text (`X=$(cat f)`,
+`export X=$(<f)`, `read`/`mapfile`) is code wherever a shell takes it as code: `eval`, a shell's `-c`, a here-string
+to a shell, the command word. A spelling built from the command's own literal assignments (`S=/abs; ... $S/a.sh`)
+counts as well. All of this acts only when the written text names a protected path.
+
+The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
+a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
+like any program's. A script whose text the command writes itself (a heredoc, `echo`/`printf`) keeps the exception:
+the run rules read its text, and the data handed to it stays data. On a case-insensitive file system (macOS, Windows)
+a case variant of the written file's path is the same file. `$PWD` and `${PWD}` stand for the directory the segment
+runs in.
+
+There is one exception to "the data stays data": a wrapper written here whose text runs a positional parameter. That
+means `$1`, `"$@"`, `${1}` or `$*` as the command, or after `exec`, `eval`, a shell with its options, `source` or `.`
+(for example `exec sh "$@"`). Its arguments are run positions, so handing it the written file runs that file. A
+wrapper that only reads or prints its argument (`wc -l "$1"`, `echo "$1"`) does not count. A braced positional with a
+modifier (`${1:-x}`, `${1-x}`, `${@}`, `${1#p}`) is the same parameter; a length (`${#1}`) is not. A shell function the
+command defines (`f() { ...; }`, `function g { ...; }`) is such a wrapper, its body read as its text. A wrapper that
+runs `"$@"` as the command, handed `sh FILE`, is a shell run of FILE and is judged as `sh FILE` directly; handed
+`sh -c FILE`, it is not. The braced form may also be two digits (`${10}`) or hold one nested expansion
+(`${1:-${2}}`). A function that hands a positional argument to another function the command defines runs what that
+function runs (`g() { "$@"; }; f() { g "$@"; }`). A shell option that takes an argument (`-o NAME`, `+o NAME`,
+`-O NAME`, `+O NAME`) is not the script word, so `sh -o errexit FILE` runs FILE, as `sh FILE` does. A braced
+positional is read however deep its modifier nests (`${1:-${2:-${3}}}`), and a function chain has no depth limit.
+bash's `--rcfile RC` and `--init-file RC` take an argument, so the next word is the script; the rc file they name is a
+run too (an interactive shell runs it).
+
+**Shell code is a command of its own** (Refs #2974, #2975). The code a command hands to a shell (`sh`/`bash -c`, also
+behind a wrapper such as `timeout`, `eval`, `trap`, a nested `-c`, a shell reading a heredoc or a here-string on stdin)
+is judged as a command by every rule above, in the caller's own context (its cwd, main agent or sub-agent), down to
+eight levels; deeper nesting is denied. So a file-level database write (`bash -c 'rm store/claudeclaw.db'`) is denied
+like the same write at the top level, and a `cd` to an unknown directory counts as the install inside the code too
+(`bash -c 'cd $X && echo x > scripts/hooks/f'`). A shell with a script operand reads its stdin as the script's data,
+not as code (`bash x.sh <<'E' ... E`), unless `-s` is given. The inner code is judged in the cwd the command started
+in, not the one an earlier `cd` of the same command moved to.
 
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
-written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. The
+written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. What the caller's
+own script, a container or another host does with the file is not read: a script that copies it for a later shell, or
+a container that mounts the install, passes. The
 owner's approval becomes trustworthy only once GROMZODONTES1030 (F1-F3) moves the decision to the mxd store.
 
 ## Vész-helyreállítás
@@ -79,3 +164,21 @@ What still works for an agent in the main checkout: `git status`, `git diff`, `g
 `git fetch origin`, `git pull --ff-only origin <branch>` (a fast-forward from the remote itself), and
 `git checkout -- <paths>` / `git restore <paths>` to put back the reviewed content of single files (the host update
 skill's clean-up step, after the diff is saved).
+
+## Full deny texts
+
+The deny message is short: its first sentence is the rule, the second (`Elkapva: ...`) names what the gate caught in
+the call (the protected path, the git call or the file), then the right way and a pointer here. The full lists, the
+exceptions and the limits are below, verbatim as the message used to carry them.
+
+### Git-iras
+
+Git-iras a telepitesben TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). A futo telepites fo checkoutjaban (cwd vagy -C) csak olvaso git mehet, plusz pontosan "git fetch [origin]", "git pull --ff-only origin <ag>", es a "git checkout -- <utak>" / "git restore <utak>" ref nelkul. Tiltott ott: merge (--ff-only origin/<ag> is: egy worktree-bol atirt refbol huzna), reset (origin/-lal is), checkout <ag>, switch, rebase, cherry-pick, apply, am, stash, clean, restore --source, pull nem-origin forrasbol, es barmilyen -c. Mindenhol tiltott: a refs/remotes/* irasa (update-ref, refspec, branch -f origin-nevvel), a remote.*.url/pushurl/fetch, core.hooksPath, include.path, includeIf.*, url.*.insteadOf config-irasa (--global/--system is), es a GIT_CONFIG_*/GIT_DIR/GIT_WORK_TREE kornyezeti valtozo. Fejleszteni worktree-ben kell: egy SAJAT, a telepitesen KIVULI worktree-ben minden git mehet (checkout, fetch, teszt), de a celt LITERALIS abszolut uttal add meg: "git -C /Users/marvin/<worktree> ..." vagy "cd /Users/marvin/<worktree> && git ..." (&&-vel). Valtozo ("-C $W") vagy $(...) eseten a kapu a celt nem ismeri, es a telepitesnek veszi, kiveve ha a valtozot ugyanaz a parancs elotte egyszer, feltetel nelkul, literalis uttal adja meg (W=/abs/wt; git -C $W ..., VARDEFDB1121); ugyanigy egy ;-vel lancolt cd utan, ha a mappa most nem letezik (bukott cd utan a git a telepitesben futna; APPROVALDBGATE1030, Dani 60251). Elrontott prod fa helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz (a gazda sajat terminaljaban, vagy jovahagyas-keressel a pontos paranccsal). (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)
+
+### Telepitesi kapu-fajlok
+
+Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a futo telepites .claude/settings.json, .claude/settings.local.json, scripts/hooks/, scripts/self-pace-gate.mjs, store/autonomy-config.json, store/agent-sender-role-gates.json, store/config-overrides.json, store/.owner-slack-target, store/.net-target-hosts.json, store/.extra-hooks-digest.json, store/custom-providers.json, store/context-guard.json es store/.dashboard-totp.json fajljat (GATEFILES1110, DOCKERHTTPS1119: ezeket az owner-kapus API-ut irja), sem a store/.dashboard-node fajlt (WDSANDBOXNODE1119: csak a dashboard inditasa irja), sem a store/extra-hooks.json fajlt es a local-hooks/ mappat, amig a gazda a store/config-overrides.json-ban nem kapcsolta be az EXTRA_HOOKS_MAIN_AGENT_WRITE kapcsolot (MAINEXTRAHOOKS1123: alapbol KI, ilyenkor a gazda irja kezzel; bekapcsolva csak a fo agens irhatja, sub-agens soha), sem a store/bash-sandbox/ es store/code-mode/ mappat (WDSANDBOXMARKER1119: ezeket csak a dashboard inditasa es a watchdog irja), sem BARMELY agens agents/<nev>/.claude/settings.json, settings.local.json es .claude-config/settings.json fajljat (ezeket csak a dashboard irja; Write/Edit, cp/mv/tee/>/sed -i/python, symlinken vagy ..-on at sem; tar -x/unzip/patch/cpio/7z celkonyvtar nelkul a telepites gyokereben vagy a scripts/-ben sem). Egy git worktree SAJAT masolata szabad: ott fejlessz, es PR-ral kerul a telepitesbe. Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet KOZVETLENUL futtatni is (python3 scripts/hooks/x.py); egy masik szkriptnek vagy ertelmezonek ARGUMENTUMKENT adott vedett ut viszont tilt, mert az irhat bele. Valtoztatas a gazda jovahagyasaval a fo ugynokon at. Ha egy feloldatlan valtozo utan vedett ut-veg all ($X/.claude/settings.json), azt nem tudom ellenorizni, ezert tiltom: kifejezett ut kell. Ha a parancs idezese nem bonthato fel (idezojeles parancs-behelyettesites) ES vedett utat emlit, tiltom. Egy fajlba irt szoveg, ami csak EMLITI a vedett utat (uzenet, komment), atmegy; az nem, amit ugyanaz a parancs utana futtat (egy szkript). Elrontott telepites helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz. (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)
+
+### ENVRELAXGATE1104
+
+Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre). NEM irhatod a futo telepites .env fajljat (SUDO_AGENTS, MAIN_AGENT_ID es a kapuk lazito kapcsoloi innen jonnek), sem a store/provenance-gate-rules.json, store/outgoing-copy-gate-rules.json, store/credential-gate.json, store/egress-measure-hosts.json es store/.fleet-memgate-observe es store/claude-plans.json fajlt (ez utobbit az owner-kapus /api/claude-plans irja), sem a kvota-kapu bemeneteit, a store/claude-plans-state.json, store/usage-latest.json es store/.claude-rate-limits.json fajlt (PLANSSTATEGATE1125: ezeket a dashboard, a futtatott szkriptek es a statusLine-parancs irjak, tool-hivas nem), sem a limit-monitor.sh gazda-riasztas postaladajat (store/owner-alert-outbox/) es belyegeit (store/.limit-monitor-quota-state, store/.limit-monitor-heartbeat) es naplojat (store/limit-monitor.log: a #3198 dashboardja ennek mtime-jat is futasnak szamolja; QUOTAGATE1128: ezeket csak a szkript irja, idozitobol, tool-hivas nem), sem a SAJAT projekt-konyvtarad .claude/settings.json es settings.local.json fajljat, sem a SAJAT CLAUDE_CONFIG_DIR settings.json es settings.local.json fajljat, sem a ~/.claude/settings.json es settings.local.json fajlt (ott elnek a kapu-hookjaid), sem a kozos Claude-logint, a ~/.claude/.credentials.json fajlt (SHAREDCREDWRITE1201: a fo agens bejelentkezese, ahol fajlban el; a Claude Code sajat frissitese es a dashboard worker-promote-ja nem eszkozhivas), sem a fo agens izolalt config-konyvtaranak (.channels-config) egyetlen valodi fajljat (settings.json, settings.local.json, .claude.json, plugins/*.json), sem egy MCP-szerverlistat (ENVRELAXMCPCFG1104: egy oda irt szerver a kovetkezo indulaskor parancskent fut): barmely agens agents/<nev>/.mcp.json es .claude-config/.claude.json fajljat, a SAJAT CLAUDE_CONFIG_DIR .claude.json-jat, a telepites .mcp.json fajljat es a ~/.claude.json-t, a `claude mcp add|add-json|remove` paranccsal sem (barmely --scope); sem a Claude Code plugin-fajat (~/.claude/plugins, a telepites plugins/ mappaja, ~/marveen-local-plugins, a config-direk plugins/ mappaja es registry-jei) es a kozos ~/.claude/agents, skills, hooks fat, a `claude plugin` paranccsal sem (csak list, validate, marketplace list, --help), es `--plugin-dir`-rel sem (PLUGINCODEWRITE1104; plugin-deploy a fo agensen at); sem barmely agens Telegram inbound-evidence naplojat (agents/<nev>/.claude/channels/telegram/inbound-evidence.jsonl es .1, es a folotte allo telegram/ es channels/ konyvtarat celzo parancsot; TGINREPLAYGATE1104: a pluginja irja, nem eszkozhivas); sem barmely agens agents/<nev>/agent-config.json fajljat (GATEFILES1110: customProvider, model, oauthTokenFile; az API-n owner-kapus, valtoztatas a fo agensen at); sem a store/extra-hooks.json fajlt es a local-hooks/ mappat (MAINEXTRAHOOKS1123: ezek minden sub-agens sessionjeben futnak; a gazda irja, vagy az EXTRA_HOOKS_MAIN_AGENT_WRITE bekapcsolasa utan a fo agens a gazda kereserol, kerd tole); egy python/node SZKRIPTFAJLNAK idezve atadott argumentum adat, a csillaga nem minta (GATESCRIPTARG1111: python3 x.py "count(*)" szabad; a -c/-e kod, a shell es az idezetlen * szigoru marad); ha a cwd egy ilyen fan belul van, minden nem-olvaso parancs tilt: elobb lepj ki onnan. amit ez a kapu NEM lat (limit): egy nem a szegmens elejen allo claude-ot: szkriptbol, bash -c / sh -c-bol, xargs-szal, $(which claude)-dal, valtozobol (C=claude; $C) vagy npx @anthropic-ai/claude-code alakban inditottat. Mindezt: letrehozni es torolni sem (Write/Edit, cp/mv/rm/tee/>/sed -i/python, symlinken vagy ..-on at sem). Olvasni szabad (cat/grep/sed -n/jq). Egy git worktree SAJAT .env-je szabad. Ha valtoztatas kell, kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert); o a gazda jovahagyasaval irja. (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)

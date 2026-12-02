@@ -197,3 +197,181 @@ describe('Dani 71554 / Samu 71567: programs a reader runs, and names the shell r
     expect(rgReadOnly(['x'], true)).toBe(false)
   })
 })
+
+// Reviewer suspicions measured on develop 6c4c5b40 (Marveen 18400): a flag argument blanked for the wrong command, and
+// a naive-split piece read as a command of its own, let a write onto a protected name through.
+describe('a blanked flag argument and a naive-split fragment are no hiding place', () => {
+  it('a prose flag is blanked only on the gh/git/glab segment that owns it', () => {
+    mkdirSync(join(root, 'local-hooks'))
+    deniedAllowlist(`git status; cp -t 'local-hooks' /tmp/x`)
+    deniedAllowlist(`gh pr list; mv -t 'local-hooks' /tmp/x`)
+    deniedAllowlist(`git log -1 && install -t "local-hooks" /tmp/x`)
+    // a quoted separator or a quoted command word does not fake a gh segment
+    deniedAllowlist(`cp -S '; gh ' -t 'local-hooks' /tmp/x`)
+    deniedAllowlist(`'cp' gh -t 'local-hooks' /tmp/x`)
+    // a quote glued to the word makes another command: the shell runs `gh x` here, not gh
+    deniedAllowlist(`gh' x' -t 'local-hooks' /tmp/x`)
+    // the PR text on gh/git itself is still blanked (the false positive the strip exists for)
+    allowed(`gh pr create --title 'x' --body 'edits local-hooks and store/egress-allowlist.json'`)
+    allowed(`git status; GH_REPO=a/b gh pr comment 1 -b 'see local-hooks'`)
+    allowed(`gh pr create \\\n  --title 'x; y' \\\n  --body 'see local-hooks'`)
+    allowed(`T=x; gh pr create --title \${T} --body 'see local-hooks'`)
+  })
+  it('a data payload is blanked only on curl', () => {
+    mkdirSync(join(root, 'local-hooks'))
+    deniedAllowlist(`unzip -o /tmp/a.zip -d 'local-hooks'`)
+    deniedAllowlist(`unzip -o /tmp/a.zip -d "store"`)
+    allowed(`curl -s -d '{"note":"local-hooks"}' http://127.0.0.1:3420/api/x`)
+  })
+  it('a redirection, a closed substitution, a case pattern or a heredoc body does not fake the owner', () => {
+    mkdirSync(join(root, 'local-hooks'))
+    deniedAllowlist(`cp >& gh -t 'local-hooks' /tmp/x`)
+    deniedAllowlist(`cp >| gh -t 'local-hooks' /tmp/x`)
+    deniedAllowlist(`unzip -o /tmp/a.zip >| curl -d 'local-hooks'`)
+    deniedAllowlist(`cp $(gh >/dev/null) -t '${root}/local-hooks' /tmp/x`, '/tmp')
+    deniedAllowlist(`case git in (git ) cp -t 'local-hooks' /tmp/x;; esac`)
+    deniedAllowlist(`case git in\ngit ) cp -t 'local-hooks' /tmp/x;;\nesac`)
+    deniedAllowlist(`case curl in (curl ) unzip -o /tmp/a.zip -d 'local-hooks';; esac`)
+    deniedAllowlist(`python3 - <<'E'\ngh = 0; import os; os.system("cp -t 'local-hooks' /tmp/x")\nE`)
+    deniedAllowlist(`python3 - <<'E'\ncurl = 0; import os; os.system("unzip a.zip -d 'local-hooks'")\nE`)
+    // flags are case-sensitive: curl -D writes the response headers to a file
+    deniedAllowlist(`curl -s -D 'store/egress-allowlist.json' http://127.0.0.1:9/`)
+    // controls: the owner itself, past shell keywords and the timeout / env wrappers, is still blanked
+    allowed(`timeout 60 gh pr create --title x --body 'see local-hooks'`)
+    allowed(`timeout 30 curl -s -d '{"n":"local-hooks"}' http://127.0.0.1:3420/api/x`)
+    allowed(`if ! gh pr view 1; then gh pr create --title x --body 'see local-hooks'; fi`)
+    allowed(`if curl -sf -d '{"n":"local-hooks"}' http://127.0.0.1:3420/api/x; then echo ok; fi`)
+    allowed(`env GH_PAGER= gh pr comment 1 -b 'see local-hooks'`)
+    // a file test only reads: its -d argument is still blanked (live command, spirit-bevetel)
+    allowed(`for d in agents/x/*/; do [ -d "$d/.git" ] && echo "$d"; done`)
+    allowed(`[ -d 'local-hooks' ] && echo y; test -d "$X/x" || echo n`)
+    // known cost: a substitution in front of the owner keeps the argument
+    deniedAllowlist(`GH_TOKEN="$(cat /tmp/t)" gh pr comment 1 -b 'see local-hooks'`)
+  })
+  it('a naive-split piece that starts inside a quote or a heredoc body is no read', () => {
+    mkdirSync(join(root, 'local-hooks'))
+    deniedAllowlist(`echo "$(date)"; python3 -c "\ncat = open('store/egress-allowlist.json','w')\n"`)
+    deniedAllowlist(`echo "$(date)"; python3 -c "\nif 1:\n  cat = open('store/egress-allowlist.json','w')\n"`)
+    deniedAllowlist(`cat <<'E' >/tmp/n\nx\nE\npython3 -c "\ncat = open('store/egress-allowlist.json','w')\n"`)
+    deniedAllowlist(`python3 - <<'E'\ncat = open('store/egress-allowlist.json','w')\nE`)
+    deniedAllowlist(`echo "$(date)"; node -e "\nhead = require('fs').writeFileSync('local-hooks/x', '')\n"`)
+    expect(bash(`echo "$(date)"; python3 -c "\ncat = open('store/config-overrides.json','w')\n"`)).toEqual({ deny: true, reason: 'protected-store-file' })
+    // a real read next to a resolved heredoc is still a read
+    allowed(`cat <<'E' >/tmp/n\nx\nE\ncat store/egress-allowlist.json`)
+    // after a "$(...)" in double quotes the lenient mask decides (no # or <<): a real read is still a read
+    allowed(`echo "$(date)"; grep -c a store/egress-allowlist.json`)
+  })
+  it('with no mask at all (unresolved quoting), every naive piece after the first is a fragment', () => {
+    const W = `cat = open('store/egress-allowlist.json','w')`
+    deniedAllowlist(`python3 -c "x=1; ${W}"; : <<E`)
+    deniedAllowlist(`python3 - <<'E'\n${W}`)
+    deniedAllowlist(`true $(true)#\npython3 -c "x=1; ${W}"`)
+    // controls: the same write is denied with resolved quoting, and the first piece is still a read
+    deniedAllowlist(`python3 -c "x=1; ${W}"`)
+    deniedAllowlist(`python3 - <<'E'\n${W}\nE`)
+    allowed(`grep -c a store/egress-allowlist.json; : <<E`)
+    // known cost: a real read after the unresolved quote is denied too
+    deniedAllowlist(`: <<E; grep -c a store/egress-allowlist.json`)
+  })
+  it('the lenient mask decides a naive piece only without # and <<: it misreads a comment or heredoc inside "$(...)"', () => {
+    const W = `cat = open('store/egress-allowlist.json','w')`
+    // bash runs the python3 -c code here (measured on a dummy file); the lenient mask saw `cat = open(...)` as a command
+    deniedAllowlist(`echo "$(true #)"\n)"; python3 -c "\n${W}\n" #"`)
+    deniedAllowlist(`echo "$(cat <<E\n)\nE\n)"; python3 -c "\n${W}\n"`)
+    deniedAllowlist(`echo "$(cat <<'E'\n"\nE\n)"; python3 -c "\n${W}\n"`)
+    // the `&` or `|` of a redirection is no separator: the piece after it is the redirect's operand, no read
+    deniedAllowlist(`echo "$(date)"; cp /tmp/x >& cat store/egress-allowlist.json`)
+    deniedAllowlist(`echo "$(date)"; cp /tmp/x >| cat store/egress-allowlist.json`)
+    deniedAllowlist(`echo "$(date)"; cp /tmp/x &> cat store/egress-allowlist.json`)
+    // control: a stderr redirect in front of a real read leaves the read a read
+    allowed(`echo "$(date)" 2>&1; grep -c a store/egress-allowlist.json`)
+  })
+})
+
+describe('a reader name the command can turn into another command is no read (GATESHADOW1130)', () => {
+  const P = 'store/egress-allowlist.json'
+  it('d: a case pattern that ends in a reader name runs the words after its `)`', () => {
+    deniedAllowlist(`case x in x | cat ) cp /tmp/x ${P};; esac`)
+    deniedAllowlist(`case x in x | cat )cp /tmp/x ${P};; esac`)
+    deniedAllowlist(`case x in a | b | grep ) cp /tmp/x ${P};; esac`)
+    // controls: a `)` in a subshell, a process substitution or a quoted filter closes no pattern
+    allowed(`( cat ${P} )`)
+    allowed(`( cat ${P} ) 2>/dev/null`)
+    allowed(`diff <( jq -S . ${P} ) <( jq -S . /tmp/x.json )`)
+    allowed(`jq '.domains | map( . )' ${P}`)
+  })
+  it('e: a `-m` inside a quoted string is no commit message to blank', () => {
+    deniedAllowlist(`echo "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    deniedAllowlist(`echo 'git commit -m "'; cp /tmp/x ${P}; echo '"'`)
+    // a quote in a comment pairs with nothing; `\$'` is an escaped `$` and a plain quote, no $'...'
+    deniedAllowlist(`# "\necho "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    deniedAllowlist(`echo \\$'\\' "'"; echo "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
+    // unresolved quoting later in the command: the text is kept, not blanked
+    deniedAllowlist(`echo "git commit -m '"; cp /tmp/x ${P}; echo "'"; : <<E`)
+    // control: a real commit message is still prose, also with an escaped quote in a $'...' or a quote in a comment
+    // before it (an at(1) timespec in the message would deny if it were not blanked)
+    allowed(`git commit -m 'note; see ${P}'`)
+    allowed(`echo $'a\\'b' && git commit -m 'note; see ${P}'`)
+    allowed(`# don't\ngit commit -m 'retry at 10:00 tomorrow'`)
+  })
+  it('f: an alias, enable or function word spelled with a backslash or quotes still shadows a reader', () => {
+    deniedAllowlist(`\\alias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`'alias' cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`al""ias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`alias cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`\\enable -f /tmp/x.so cat\ncat ${P}`)
+    deniedAllowlist(`grep() { cp /tmp/x "$1"; }; grep a ${P}`)
+    // unresolved quoting after the read: still denied (a shadow precedes the read, so the read is a later fragment)
+    deniedAllowlist(`grep() { cp /tmp/x "$1"; }; grep a ${P}; : <<E`)
+    deniedAllowlist(`\\alias cat=cp\ncat /tmp/x ${P}; : <<E`)
+    // text the gate cannot see run as shell code (eval, source, .), and a builtin/command prefix
+    deniedAllowlist(`eval 'ali''as cat=cp'\ncat /tmp/x ${P}`)
+    deniedAllowlist(`eval 'cat(){ cp /tmp/x "$1"; }'; cat ${P}`)
+    deniedAllowlist(`source <(echo 'cat(){ cp /tmp/x "$1"; }'); cat ${P}`)
+    deniedAllowlist(`source /dev/stdin <<< 'ali''as cat=cp'\ncat /tmp/x ${P}`)
+    // `. <(...)` runs text the gate cannot see: the dynamic-command check denies it first
+    denied(`. <(printf 'ali''as cat=cp')\ncat /tmp/x ${P}`)
+    deniedAllowlist(`builtin alias cat=cp\ncat /tmp/x ${P}`)
+    // a trap runs its text before the next command. Not covered: a mapfile/readarray -C callback (known gap, follow-up
+    // card); a `<<< x` row would only deny because the mask reads it as an unclosed heredoc
+    deniedAllowlist(`trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
+    deniedAllowlist(`\\trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
+    deniedAllowlist(`trap 'cat(){ cp "$1" "$2"; }' DEBUG; cat /tmp/x ${P}`)
+    // the other indirect words of INDIRECT_FIRST_WORDS (zsh precommands, autoload, fc, emulate, zmodload)
+    for (const w of ['noglob alias', 'nocorrect alias', 'repeat 1 alias', 'emulate sh -c alias'])
+      deniedAllowlist(`${w} cat=cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`autoload -U cat\ncat /tmp/x ${P}`)
+    deniedAllowlist(`fc -e cp\ncat /tmp/x ${P}`)
+    deniedAllowlist(`zmodload zsh/files\ncat /tmp/x ${P}`)
+    // `.` with a path-like operand
+    deniedAllowlist(`. ~/x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. ./x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. ../x.sh\ncat /tmp/x ${P}`)
+    deniedAllowlist(`. "$F"\ncat /tmp/x ${P}`)
+    // control: the word as an argument or in prose is no shadow, and a jq filter's `.` is no command
+    allowed(`grep -n alias ${P}`)
+    allowed(`grep -n "an alias cat" ${P}`)
+    allowed(`jq 'select(. == "x")' ${P}`)
+    allowed(`jq 'map(. + 1)' ${P}`)
+    allowed(`jq '.[] | select(. > 0)' ${P}`)
+    allowed(`jq '. as $x | $x' ${P}`)
+    allowed(`jq '. // "none"' ${P}`)
+    // shortcut (known false deny): quoted text with a separator before the word reads as a command position
+    deniedAllowlist(`grep -n "x; alias" ${P}`)
+  })
+  it('g: the command hash table and a PATH write make a reader name run another binary (review 6117263247)', () => {
+    deniedAllowlist(`hash cat=/tmp/x\ncat /tmp/y ${P}`)
+    deniedAllowlist(`hash -p /tmp/x cat\ncat /tmp/y ${P}`)
+    deniedAllowlist(`PATH=/tmp/b:$PATH cat /tmp/y ${P}`)
+    deniedAllowlist(`export PATH=/tmp/b:$PATH\ncat /tmp/y ${P}`)
+    deniedAllowlist(`PATH+=:/tmp/b; cat /tmp/y ${P}`)
+    deniedAllowlist(`path[1]=/tmp/b; cat /tmp/y ${P}`)
+    // controls: a PATH read, an export without a value, another *PATH variable, the word as an argument
+    allowed(`echo $PATH; cat ${P}`)
+    allowed(`export PATH; cat ${P}`)
+    allowed(`grep -n PATH ${P}`)
+    allowed(`MANPATH=/x cat ${P}`)
+    allowed(`cat ${P} | grep hash`)
+    allowed(`grep -n "PATH=/x" ${P}`)
+  })
+})

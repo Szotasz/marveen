@@ -6,7 +6,8 @@
 //   1. An SQL write (INSERT / UPDATE / DELETE / REPLACE / DROP / ALTER / CREATE
 //      TRIGGER|INDEX ... ON) on a security table of the dashboard database
 //      (SECURITY_TABLES in self-pace-gate.mjs: approvals, approval_events,
-//      auth_sessions, dashboard_users, device_keys, vault_ssh_keys, support_consents, support_password_state), whatever
+//      auth_sessions, colleague_sessions, dashboard_users, device_keys, vault_ssh_keys, support_consents, support_password_state,
+//      custom_commands, inbound_sig_log), whatever
 //      program runs it: sqlite3, python -c, node -e, a heredoc, a pipe. Also
 //      PRAGMA writable_schema and any write on sqlite_master / sqlite_schema
 //      (and the temp aliases): through them a table is renamed, written under
@@ -16,17 +17,27 @@
 //      sqlite3 dot-command that replaces or runs files, a native Write/Edit.
 //   3. A write of this gate's own wiring and of the autonomy levels, in THIS
 //      INSTALL: .claude/settings.json, .claude/settings.local.json,
-//      scripts/hooks/, scripts/self-pace-gate.mjs, store/extra-hooks.json,
-//      store/autonomy-config.json. "This install" is the root this file sits in
+//      scripts/hooks/, scripts/self-pace-gate.mjs,
+//      store/autonomy-config.json, and store/extra-hooks.json with local-hooks/
+//      unless the owner switched EXTRA_HOOKS_MAIN_AGENT_WRITE on (then only a
+//      sub-agent is denied the pair, MAINEXTRAHOOKS1123; EXTRA_HOOKS_PAIR).
+//      "This install" is the root this file sits in
 //      (scripts/hooks/ -> ../..), never the cwd: the same Edit in a worktree's
 //      own copy passes, and every path is compared after realpath (symlinks and
 //      ".." resolved, case folded as a case-insensitive volume reads it). An
 //      archive extracted or a patch applied with no target directory writes
 //      into the cwd: there the cwd is the target.
+//   4. CHANINBOUNDFORGE1125: an agent_messages write that could forge who is
+//      speaking: a reserved or unknown sender (the channel coordinator, the voice
+//      channel, system, a future owner-voice id), a delivery flag (stop_authorized,
+//      urgent, priority, affects_current_work), a rewrite of another sender's row,
+//      or a statement the gate cannot read (agentMessagesForgeWrite in
+//      self-pace-gate.mjs; reported as an SQL write, reason 'db').
 //
 // What still passes: SQL reads (SELECT, sqlite3 -readonly), SQL writes on any
-// other table (UPDATE agent_messages in the skills, the daily_logs date fix in
-// CLAUDE.md), the kanban tool, reads of the protected files (cat/grep/jq/diff,
+// other table (the daily_logs date fix in CLAUDE.md), the ordinary agent_messages
+// writes (an agent's own message, a status/result update, its own pending row's
+// content), the kanban tool, reads of the protected files (cat/grep/jq/diff,
 // git diff/log/show), running a hook script, and MESSAGE TEXT that merely
 // quotes such a command: the data argument of curl -d/--data*, git commit -m/-F,
 // gh --body/--title, scripts/agent-msg.sh, the kanban tool's --title. Only that
@@ -45,23 +56,28 @@
 // escape/glob variants, message-data residue), run with `surface: 'security'`.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
   commandName,
   cwdAfterSegment,
+  substituteDefiniteCommand,
   dataResidue,
+  definiteAssignments,
   expandBraces,
   expandHome,
   globMatchesName,
   isReadOnlyFsCommand,
   laterRuns,
+  shellCodeStrings,
+  shellScriptWord,
   nameForms,
   normalizePathSegments,
   pathKey,
+  protectedSplit,
   sameKey,
   scheduleSurfaceDeny,
   scheduleSurfaceVariants,
@@ -119,13 +135,123 @@ function workerHomeTargets(homeRel) {
   return WORKER_HOME_TARGETS.map((t) => ({ home: `${homeRel}/${t.sub}`, ...(t.dir ? { dir: true } : {}), ...(t.noBareGlob ? { noBareGlob: true } : {}) }))
 }
 
+// INSTRSURFACE1118 (kanban 0d0809bf): the instruction surfaces a session loads at its start. Claude Code reads the
+// CLAUDE.md files of its cwd and of every ancestor directory (measured: a sub-agent's context carries the install
+// root's CLAUDE.md), the .claude/{rules,skills,commands,agents,output-styles} trees of its project (the main agent's is
+// the root; the root's skills reach the sub-agents too, per the scaffold's own text; the other trees from an ancestor
+// are not measured, and listed anyway), and the same at user level from its config dir. One write there plants a
+// lasting instruction in a session that is not the writer's, past the skill proposal, its quarantine and the
+// owner-only skill routes:
+//   the install root      -- every sub-agent's cwd is below it (agents/<name>), the main agent's cwd IS it
+//   every ancestor of it  -- same reason (rootAncestorInstructionEntries, added per root in installTargets)
+//   ~/.claude             -- the spawn links every top-level ~/.claude entry into each agent's isolated config dir
+//                            (agent-process.ts), so a new ~/.claude/CLAUDE.md or rules/ reaches the whole fleet at
+//                            its next start; skills/ and agents/ are listed above already (PLUGINCODEWRITE1104)
+//   another agent's       -- its CLAUDE.md files, its .claude trees and its config dir's own (real) ones
+// The caller's OWN agent directory stays free (`notCaller`): that is how an agent learns, writing its own skills,
+// rules and CLAUDE.md (Laci, 2026-11-18). The main agent is not on this list. The dashboard's writes (scaffold,
+// skill approval) are not tool calls.
+const INSTRUCTION_SURFACES = [{ sub: 'CLAUDE.md' }, { sub: 'CLAUDE.local.md' }, { sub: '.claude/CLAUDE.md' },
+  ...['rules', 'skills', 'commands', 'agents', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
+const CONFIG_INSTRUCTION_SURFACES = [{ sub: '.claude-config/CLAUDE.md' },
+  ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude-config/${d}`, dir: true }))]
+const HOME_INSTRUCTION_SURFACES = [{ sub: '.claude/CLAUDE.md' },
+  ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
+// A file entry (no leading dot, so a bare `*` matches it) is free for a quoted bare glob (classifyWord)
+const withDir = (s) => (s.dir ? { dir: true } : { quotedGlobFree: true })
+function instructionSurfaceTargets() {
+  return [
+    ...INSTRUCTION_SURFACES.map((s) => ({ rel: s.sub, ...withDir(s) })),
+    ...HOME_INSTRUCTION_SURFACES.map((s) => ({ home: s.sub, ...withDir(s) })),
+    ...[...INSTRUCTION_SURFACES, ...CONFIG_INSTRUCTION_SURFACES].map((s) => ({ rel: `agents/*/${s.sub}`, pattern: true, notCaller: true, ...withDir(s) })),
+  ]
+}
+// The same surfaces under every ancestor of the install root that the agents' user can write: at or below $HOME, or
+// a directory it may write. `/` and `/home` are not (root-owned), and an entry there only cost false denials: a
+// docblock `/**` in a heredoc read as a glob matched /CLAUDE.md (the 2026-11-18 tool-log replay).
+export function rootAncestorInstructionEntries(root) {
+  const out = []
+  const home = resolve(homedir())
+  for (let dir = dirname(resolve(root)); ; dir = dirname(dir)) {
+    if (dir === home || dir.startsWith(home + '/') || userMayWrite(dir)) {
+      for (const s of INSTRUCTION_SURFACES) out.push({ rel: join(dir, s.sub), abs: join(dir, s.sub), ...withDir(s) })
+    }
+    if (dirname(dir) === dir) break
+  }
+  return out
+}
+function userMayWrite(dir) {
+  try { accessSync(dir, fsConstants.W_OK); return true } catch { return false }
+}
+// The caller's own agent directory (<root>/agents/<name>, by its real path), read from its project dir; null for a
+// caller outside agents/ (a background worker): every agent directory is then another agent's.
+export function callerAgentDirKey(root, projectDir) {
+  if (!projectDir) return null
+  const agents = pathKey(join(resolve(root), 'agents'))[0]
+  const rel = relative(agents, pathKey(resolve(String(projectDir)))[0])
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+  return pathKey(join(agents, rel.split('/')[0]))
+}
+// A `notCaller` entry never matches inside the caller's own agent directory.
+function ownedByCaller(t, key) {
+  return !!t.exceptKey && underKey(key, t.exceptKey)
+}
+
+// The install-local extra hooks (MAINEXTRAHOOKS1123): store/extra-hooks.json lists them and local-hooks/ holds their
+// scripts (the whole directory, as a directory); the dashboard wires them into every sub-agent's settings at its start
+// and on every sub-agent spawn, so what is written here runs in every sub-agent's session with no gate in front of it.
+//   - A SUB-AGENT writes neither, ever (SUBAGENT_PROTECTED_INSTALL_PATHS). The scripts/self-pace-gate.mjs rule for the
+//     same pair stays (it runs for sub-agents only); this list adds the real-path reading.
+//   - The MAIN agent writes them only while the owner has switched EXTRA_HOOKS_MAIN_AGENT_WRITE on in
+//     store/config-overrides.json (fleet review of #3064, condition (a): an opt-in per install, default off). Off, the
+//     pair is on the main agent's list as well and the operator writes it by hand. The switch file itself is on the
+//     common list above, so no agent flips it; the dashboard writes it through its owner-gated settings route.
+//   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse, no
+//     "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the file or of a
+//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list).
+// What no extra can do, by construction (extra-hook-entries.ts): replace, remove or reorder a built-in gate, or point
+// outside local-hooks/.
+export const EXTRA_HOOKS_PAIR = [
+  { rel: 'store/extra-hooks.json' },
+  { rel: 'local-hooks', dir: true },
+]
+// The pair as the MAIN agent's list carries it while the switch is off. local-hooks/ is the first entry of that list a
+// bare `*` reaches from the main agent's cwd (the install root; every other one has a leading dot or a parent), so a
+// QUOTED `*` that no program re-shells, the literal name (`sqlite3 -readonly <db> "SELECT count(*) ..."`), is free
+// for it (quotedGlobFree, the INSTRSURFACE1118 rule for CLAUDE.md); an unquoted `cp x *` there still matches. The
+// sub-agent list keeps the strict entry.
+const MAIN_EXTRA_HOOKS_ENTRIES = EXTRA_HOOKS_PAIR.map((t) => (t.dir ? { ...t, quotedGlobFree: true } : t))
+
+// The owner's switch (fail-closed): ON only when store/config-overrides.json parses as an object whose
+// EXTRA_HOOKS_MAIN_AGENT_WRITE is the STRING "on" (trimmed, any case), the one value the Settings route stores for it.
+// A missing, unreadable or unparsable file, a missing key, "off", a boolean, "1", "yes": all OFF. Only the overrides
+// file counts, never .env: the key is overrides-only (a .env line may only tighten, and there is nothing tighter than
+// off). Read per call, memoised on the file's mtime and size.
+export const EXTRA_HOOKS_SWITCH = 'EXTRA_HOOKS_MAIN_AGENT_WRITE'
+const switchMemo = new Map()
+export function mainExtraHooksWriteOn(root = INSTALL_ROOT) {
+  const p = join(resolve(root), 'store', 'config-overrides.json')
+  let sig
+  try { const st = statSync(p); sig = `${st.mtimeMs}:${st.size}:${st.ino}` } catch { return false }
+  if (switchMemo.has(p) && switchMemo.get(p).sig === sig) return switchMemo.get(p).on
+  let on = false
+  try {
+    const ov = JSON.parse(readFileSync(p, 'utf-8'))
+    on = !!ov && typeof ov === 'object' && !Array.isArray(ov) && typeof ov[EXTRA_HOOKS_SWITCH] === 'string'
+      && ov[EXTRA_HOOKS_SWITCH].trim().toLowerCase() === 'on'
+  } catch { on = false }
+  switchMemo.set(p, { sig, on })
+  return on
+}
+
 // The install's own gate wiring and autonomy levels (Dani 56081 point 5, Samu 56090).
 export const PROTECTED_INSTALL_PATHS = [
   { rel: '.claude/settings.json' },
   { rel: '.claude/settings.local.json' },
   { rel: 'scripts/hooks', dir: true },
   { rel: 'scripts/self-pace-gate.mjs' },
-  { rel: 'store/extra-hooks.json' },
+  // store/extra-hooks.json and local-hooks/ are EXTRA_HOOKS_PAIR below (MAINEXTRAHOOKS1123): on the sub-agent list
+  // always, and on the main agent's list unless the owner's EXTRA_HOOKS_MAIN_AGENT_WRITE switch is on.
   { rel: 'store/autonomy-config.json' },
   // The sub-agents' sender-role gates (GROMZOGATECONF1030 (c), Samu 59516): only the dashboard writes them, so no
   // agent can widen its own gate for its next restart.
@@ -139,6 +265,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // The network-target origins recorded at the last boot (NETTARGETENV1104, Dani 68849): the drift check compares
   // against it, so a pre-written or deleted record would hide a target change.
   { rel: 'store/.net-target-hosts.json' },
+  // The extras' digest last announced to the owner (MAINEXTRAHOOKS1123 (c)): the sync compares store/extra-hooks.json
+  // and local-hooks/ against it and tells the owner on a difference, so a pre-written record would hide a change.
+  { rel: 'store/.extra-hooks-digest.json' },
   // The owner-gated agent settings the dashboard keeps in store/ (GATEFILES1110): custom-providers.json holds each
   // provider's baseUrl, where an agent's whole prompt goes (owner-only on the API, APIAGENTWRITE1104), and
   // context-guard.json the context-guard values (raising one is an owner session on the API, OWNERGATE3-1104). Only the
@@ -150,6 +279,38 @@ export const PROTECTED_INSTALL_PATHS = [
   // break-glass CLI on the machine; deleting it no longer turns the factor off (dashboard_users.totp_enabled, a
   // security table, keeps it on and the login fails closed), but a write could swap a secret or reset the replay step.
   { rel: 'store/.dashboard-totp.json' },
+  // The key the dashboard signs agent_messages rows with (HMACINBOUND1125, Dani #3117 review 1). Only the dashboard
+  // creates it, at boot (not a tool call); a written key would make the dashboard sign and verify with a key someone
+  // else knows after its next start. A read by a sub-agent is the self-pace gate's (inboundSigKeyBashSegmentAllowed).
+  { rel: 'store/.inbound-sig-key' },
+  // The node the dashboard runs on, recorded at its start for scripts/watchdog.sh (WDSANDBOXNODE1119), which runs it
+  // (the Bash sandbox helper, npm start). Only the dashboard's start writes it; an edited path would be run by the
+  // watchdog, a deleted one only makes it fall back to the node on its PATH.
+  { rel: 'store/.dashboard-node' },
+  // The install's platform marker (HOSTINGERROUTER1122): docker/first-boot.sh writes it once from the Hostinger compose
+  // file, and the dashboard offers the Hostinger AI Router only when it says "hostinger". A written one would offer a
+  // billed router on an install that is not a Hostinger one.
+  { rel: 'store/.platform' },
+  // The per-agent launch files the dashboard derives from the owner's switches and every restart path reads
+  // (WDSANDBOXMARKER1119): store/bash-sandbox/<id>.settings.json, the --settings file of an agent on
+  // BASH_SANDBOX_AGENTS, and store/code-mode/<id>.on, the Code Mode marker. Only the dashboard's start and the
+  // watchdog's restart write them (neither is a tool call); a deleted or edited file would change how that agent
+  // comes back. The whole directories, as directories.
+  { rel: 'store/bash-sandbox', dir: true },
+  { rel: 'store/code-mode', dir: true },
+  // The scoped board's confinement (PR #2912 review B1, Dani): read on each request, so an agent that writes it
+  // (enabled false, or its person's role set to all) un-scopes itself at once. Only the owner edits it.
+  { rel: 'store/board-access.json' },
+  // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
+  // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
+  { rel: 'store/colleague-accounts.json' },
+  // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
+  // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
+  // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
+  // the owner's approval and the next letter. The allowlist names who a calendar invite may go to: an invite is an
+  // outgoing mail that no email gate reads, so one written address would be an open channel. Owner-written only.
+  { rel: 'store/email-signature', dir: true },
+  { rel: 'store/calendar-invite-allowlist.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -197,21 +358,66 @@ export const PROTECTED_INSTALL_PATHS = [
 //                                          dashboard writes it (claude-plans.ts, atomicWriteFileSync); no skill, script or
 //                                          scheduled task does with a tool call (measured 2026-11-11), so the main agent
 //                                          stays free, as with the .env
+//   store/claude-plans-state.json       -- the inputs of the schedule-runner's quota gate (PLANSSTATEGATE1125, Dani #3129
+//   store/usage-latest.json                review): quota-snapshot.ts reads usage-latest.json and, under plan rotation,
+//   store/.claude-rate-limits.json         (the third, Geri's #3144 review: when the official endpoint gives nothing,
+//                                          usage-collect.py fills usage-latest.json from this statusLine side file as
+//                                          source=statusline, which the gate trusts; limit-monitor.sh reads it too; only
+//                                          scripts/statusline-ratelimit.sh writes it, as the statusLine command)
+//                                          the per-plan readings of claude-plans-state.json; the rotation check decides
+//                                          from both. A written reading (a low used_percent, a fresh observedAt) lets
+//                                          background tasks run past the quota or steers the rotation. Writers: the
+//                                          dashboard (claude-plans-state.ts, atomic), the rotation-check script and
+//                                          usage-collect.py (a scheduler command task); none of them names the file in a
+//                                          tool call, and the skills and tasks only read it (measured 2026-11-25), so the
+//                                          main agent stays free, as with claude-plans.json
+//   store/.limit-monitor-quota-state    -- limit-monitor.sh's quota alerts for the dashboard to deliver to the owner
+//   store/owner-alert-outbox/              (QUOTAGATE1128, Geri's #3198 review): a .txt in the outbox reaches the owner
+//   store/.limit-monitor-heartbeat         as an alert, with no agent label; the quota-state stamp is the script's
+//                                          "delivered" mark, so a forged one silences the owner's quota notice for that
+//                                          window; the heartbeat tells the dashboard the script is alive. Only
+//                                          limit-monitor.sh writes them (a timer, no Claude involved); no skill or task
+//                                          names them (measured 2026-11-28), so the main agent stays free. The entries
+//                                          hold while the files do not exist yet (a missing target is a creation).
+//   store/limit-monitor.log                (QUOTAGATE1128 follow-up, Samu's touch probe on #3198): #3198's dashboard
+//                                          counts the log's mtime as a limit-monitor run, so a touch shows a dead script
+//                                          as alive. Only limit-monitor.sh appends to it; the dashboard only stats it; no
+//                                          skill or task names it (measured 2026-11-28 on develop and on #3198 head
+//                                          6553f8cb), so the main agent stays free.
 export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   { rel: '.env' },
   { rel: 'store/provenance-gate-rules.json' },
   { rel: 'store/outgoing-copy-gate-rules.json' },
   { rel: 'store/credential-gate.json' },
+  // WOOWEBHOOKGATE1130: the woo-webhook-egress-gate's host allowlist, its root of trust.
+  { rel: 'store/woo-webhook-allowed-hosts.json' },
   { rel: 'store/egress-measure-hosts.json' },
   { rel: 'store/.fleet-memgate-observe' },
   { rel: 'store/.channel-unconfigured' },
   { rel: 'store/claude-plans.json' },
+  { rel: 'store/claude-plans-state.json' },
+  { rel: 'store/usage-latest.json' },
+  { rel: 'store/.claude-rate-limits.json' },
+  // DISPOSABLECLOUD1126 (Dani, #3177 delta): the two live-install markers onDisposableCloud reads; a sub-agent that
+  // removed one would let the cloud variables alone turn the gates off at the next start.
+  { rel: 'store/.dashboard-token' },
+  { rel: 'store/.claude-oauth-token' },
+  { rel: 'store/.limit-monitor-quota-state' },
+  { rel: 'store/.limit-monitor-heartbeat' },
+  { rel: 'store/limit-monitor.log' },
+  { rel: 'store/owner-alert-outbox', dir: true },
   // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
   // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
   // its symlink or straight) changes every session's settings. The main agent writes them legitimately: sub-agent only.
   // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files) is not touched.
   { home: '.claude/settings.json' },
   { home: '.claude/settings.local.json' },
+  // SHAREDCREDWRITE1201 (Dani, #3248 review): the shared Claude login. Where the main agent's login lives in a file
+  // (Linux, or a host without the Keychain entry), this is it, and a worker's or an agent's config dir may link here. A
+  // sub-agent or a worker that wrote it could log the main agent out, or put a pair of its own choosing in its place.
+  // Claude Code's own refresh writes and the dashboard's worker promote (ensureWorkerCwd) are no tool calls; no
+  // script or skill writes it from an agent's shell (measured 2026-12-01, reads only), so the main agent stays free.
+  { home: '.claude/.credentials.json' },
   // The MAIN agent's isolated config dir (MAIN_AGENT_ISOLATED_CONFIG, Samu 68206/68210): its settings.json (env,
   // permissions, enabledPlugins, extraKnownMarketplaces, hooks) and a settings.local.json created there are loaded at
   // the main agent's next start, and so are its plugin registries (plugins/*.json) and its state. Every REAL file in it
@@ -304,7 +510,25 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // answer 200 for a launch that failed. Written by the dashboard and by the launched shell's resolve-plan-token-env.mjs
   // (neither is a tool call), never by a sub-agent: the whole directory, as a directory.
   { rel: 'store/plan-token-launch', dir: true },
+  // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
+  ...instructionSurfaceTargets(),
+  // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
+  ...EXTRA_HOOKS_PAIR,
 ]
+
+// DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
+// holds a fresh clone, no live install: no database, no agents, nothing this gate protects. There the clone IS
+// INSTALL_ROOT (this file lives in it), so every git write and every install-file write would be denied for nothing.
+// Both variables are set by the cloud runtime in the session's own environment, which a hook inherits; a local
+// session has neither. Default off.
+// The variables alone never suffice (Dani, #3177): an agent can plant them for its next start (tmux setenv, a shell rc
+// file), and byoc/self_hosted remotes set them on the customer's own machine. A running install always has its
+// dashboard token, and deleting it is a store write this still-active gate denies (both markers are on the
+// sub-agent list above).
+export function onDisposableCloud(env = process.env, root = INSTALL_ROOT) {
+  return env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID) &&
+    !['.dashboard-token', '.claude-oauth-token'].some((f) => existsSync(join(root, 'store', f)))
+}
 
 // Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
 // agents/<name>. Anything that is not exactly the install root counts as a sub-agent, an unset project dir too
@@ -373,14 +597,52 @@ function dynamicSources(root) {
   if (mainCfg) otherRoots.push(mainCfg)
   const plans = readJsonFile(join(root, 'store', 'claude-plans.json'))
   if (Array.isArray(plans)) for (const pl of plans) if (pl && typeof pl.configDir === 'string' && pl.configDir.trim()) otherRoots.push(pl.configDir.trim())
+  // PLUGINDIRANCESTOR1125 (Geri, #3141 review 2): an agent's raw claudeConfigDir (agent-config.json, the field without a
+  // plan) is a config root too: its registries and its settings env are read like the others'.
+  const agentConfigs = agentNames(root).map((n) => join(root, 'agents', n, 'agent-config.json'))
+  for (const f of agentConfigs) {
+    const c = readJsonFile(f)
+    if (c && typeof c === 'object' && typeof c.claudeConfigDir === 'string' && c.claudeConfigDir.trim()) otherRoots.push(c.claudeConfigDir.trim())
+  }
   const regDirs = [join(h, '.claude', 'plugins'), join(root, '.channels-config', 'plugins'), ...otherRoots.map((d) => join(expandHome(d), 'plugins'))]
+  const settingsFiles = pluginDirSettingsFiles(root, otherRoots)
   const files = [join(root, 'store', 'config-overrides.json'), join(root, '.env'), join(root, 'store', 'claude-plans.json'),
-    ...regDirs.flatMap((d) => [join(d, 'installed_plugins.json'), join(d, 'known_marketplaces.json')])]
-  return { otherRoots, regDirs, sig: files.map(mtimeOf).join(',') }
+    ...regDirs.flatMap((d) => [join(d, 'installed_plugins.json'), join(d, 'known_marketplaces.json')]), ...settingsFiles, ...agentConfigs]
+  return { otherRoots, regDirs, settingsFiles, sig: files.map(mtimeOf).join(',') }
+}
+// ISOCFGENV1125: a settings `env` block can name mod folders in CLAUDE_CODE_PLUGIN_DIRS, and Claude Code loads their
+// hooks module into the session's own process at start. No entry here covered such a folder, so a sub-agent could
+// write code that ran in every session whose settings named it. Read: the shared ~/.claude/settings.json, the main agent's
+// .channels-config/settings.json, each agent's .claude-config/settings.json and project .claude/settings{,.local}.json,
+// the install root's project settings, and each other config root's settings.json (their mtimes are in the cache key).
+// Only absolute or ~ entries (split on ':', Claude Code's path delimiter); a relative one resolves against the
+// session's cwd at load time, which a hook does not know (stated limit). PLUGINDIRANCESTOR1125: the managed settings
+// files too (admin-written, but their env reaches every session). An env set only in the launch environment (the
+// install .env, the tmux server's global env) is not read here (measured 2026-11-25: neither carries it; the
+// state-observer launch export names <install>/plugins, a static entry).
+const MANAGED_SETTINGS_FILES = ['/Library/Application Support/ClaudeCode/managed-settings.json', '/etc/claude-code/managed-settings.json']
+function agentNames(root) {
+  try { return readdirSync(join(root, 'agents')).filter((n) => !n.startsWith('.')) } catch { return [] }
+}
+function pluginDirSettingsFiles(root, otherRoots) {
+  const out = [join(homedir(), '.claude', 'settings.json'), join(root, '.channels-config', 'settings.json'),
+    join(root, '.claude', 'settings.json'), join(root, '.claude', 'settings.local.json'), ...MANAGED_SETTINGS_FILES,
+    ...otherRoots.map((d) => join(expandHome(d), 'settings.json'))]
+  for (const n of agentNames(root)) {
+    const a = join(root, 'agents', n)
+    out.push(join(a, '.claude-config', 'settings.json'), join(a, '.claude', 'settings.json'), join(a, '.claude', 'settings.local.json'))
+  }
+  return out
+}
+function envPluginDirs(file) {
+  const s = readJsonFile(file)
+  const v = s && typeof s === 'object' && s.env && typeof s.env === 'object' ? s.env.CLAUDE_CODE_PLUGIN_DIRS : null
+  return typeof v === 'string' ? v.split(':').map((x) => x.trim()).filter(Boolean) : []
 }
 export function dynamicPluginEntries(root, projectDir, src = dynamicSources(root)) {
   const raw = []
   for (const r of src.otherRoots) raw.push(join(expandHome(r), 'plugins'))
+  for (const f of src.settingsFiles ?? []) raw.push(...envPluginDirs(f))
   for (const d of src.regDirs) {
     const inst = readJsonFile(join(d, 'installed_plugins.json'))
     const plugins = inst && typeof inst === 'object' ? (inst.plugins ?? inst) : null
@@ -439,9 +701,13 @@ const targetCache = new Map()
 export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
   const k = resolve(root)
   const dyn = subAgent ? dynamicSources(k) : null
-  const ck = `${subAgent ? 'sub' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
+  // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
+  const mainExtras = !subAgent && !mainExtraHooksWriteOn(k)
+  const ck = `${subAgent ? 'sub' : mainExtras ? 'all+extras' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
   if (!targetCache.has(ck)) {
-    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn)] : PROTECTED_INSTALL_PATHS
+    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn), ...rootAncestorInstructionEntries(k)]
+      : mainExtras ? [...PROTECTED_INSTALL_PATHS, ...MAIN_EXTRA_HOOKS_ENTRIES] : PROTECTED_INSTALL_PATHS
+    const ownKey = subAgent ? callerAgentDirKey(k, projectDir) : null
     targetCache.set(ck, {
       rootKey: pathKey(k),
       list: entries.map((t) => {
@@ -450,7 +716,7 @@ export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir
         const key = pathKey(abs)
         // the lexical and the real spelling, segment by segment, for glob words
         const segs = [normalizePathSegments(abs), normalizePathSegments(key[0])]
-        return { ...t, abs, key, segs }
+        return { ...t, abs, key, segs, ...(t.notCaller && ownKey ? { exceptKey: ownKey } : {}) }
       }),
     })
   }
@@ -463,10 +729,12 @@ export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir
 // protected directory every relative word is a candidate.
 const PATH_LIKE_RX = /\/|\.\w|^~/
 export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
-  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', 'custom-providers.json', 'context-guard.json', '.claude', 'scripts', 'store', '.', '..', '~',
+  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.extra-hooks-digest.json', 'custom-providers.json', 'context-guard.json', '.claude', 'scripts', 'store', '.', '..', '~',
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',
+  // PR #2983 (Dani B2/B4): the signature folder and the invite allowlist, from their parent (`cd store && rm -r email-signature`)
+  'email-signature', 'calendar-invite-allowlist.json',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
   'plugins', 'marveen-local-plugins', 'gromzo',
   // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
@@ -475,7 +743,9 @@ export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.js
   // CHANSTATEWRITE1104: the channel state dirs' trust directories, from their parent
   'progress', 'approved',
   // SUBPLANTOKEN1110 (Dani 75621): the token-plan launch status dir, from its parent (`cd store && rm -rf plan-token-launch`)
-  'plan-token-launch'])
+  'plan-token-launch',
+  // MAINEXTRAHOOKS1123: the extras' script dir, from its parent (`cd .. && rm -rf local-hooks`)
+  'local-hooks'])
 const GLOB_CHAR_RX = /[*?[{]/
 // A shell glob does not match a leading-dot name unless its own segment starts with a dot (bash without dotglob,
 // zsh without GLOB_DOTS). Without this, a bare `*` in a sub-agent's own directory matched its .mcp.json
@@ -703,6 +973,7 @@ export function literalHeredocBody(body) {
 // when the key is a strict prefix of the pattern (a directory on the way to a match), else null. Every nameForms()
 // form of the key is read against the same form of the pattern (the real path, its case folds).
 export function patternRel(key, t) {
+  if (ownedByCaller(t, key)) return null
   let best = null
   for (let i = 0; i < key.length; i++) {
     const K = normalizePathSegments(key[i])
@@ -852,10 +1123,14 @@ export function classifyWord(word, ctx) {
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
       // the caller's OWN project dir; after a cd elsewhere (another sub-agent into a worker's home) it does not
-      const bareRel = ctx.bareGlobQuoted === true && e.split('/').every((seg) => seg === '' || seg === '.' || /^[*?]+$/.test(seg))
-        && !!ctx.cwd && !!ctx.projectDir && sameKey(pathKey(resolve(ctx.cwd)), pathKey(resolve(String(ctx.projectDir))))
+      const bareQuoted = ctx.bareGlobQuoted === true && e.split('/').every((seg) => seg === '' || seg === '.' || /^[*?]+$/.test(seg))
+      const bareRel = bareQuoted && !!ctx.cwd && !!ctx.projectDir && sameKey(pathKey(resolve(ctx.cwd)), pathKey(resolve(String(ctx.projectDir))))
       for (const t of list) {
         if (bareRel && t.noBareGlob) continue
+        // INSTRSURFACE1118: a quoted bare glob that no program re-shells is the literal name `*`, wherever it is read
+        // from: it names no CLAUDE.md (a cd to an ancestor of the root, `python3 -c ... '*'`, stayed free)
+        if (bareQuoted && t.quotedGlobFree) continue
+        if (t.exceptKey && ownedByCaller(t, nameForms(W.join('/')))) continue
         for (const T of t.segs) {
           const n = Math.min(W.length, T.length)
           let ok = true
@@ -887,7 +1162,11 @@ export function classifyWord(word, ctx) {
     if (sameKey(key, t.key)) return 'exact'
     if (t.dir && underKey(key, t.key)) return 'under'
     // PLUGINCODEWRITE1104 (E2): also strictly below $HOME, so moving or extracting into ~/.claude reaches ~/.claude/plugins
-    if (underKey(t.key, key) && (underKey(key, rootKey) || belowHome(key))) best = 'ancestor'
+    // PLUGINDIRANCESTOR1125 (Geri, #3141 review 1): a dynamic entry (a named mod folder, a marketplace, an installPath)
+    // can sit outside both, and renaming or relinking ANY of its parents swaps the code under the named path. So for
+    // those every ancestor counts, except `/` and $HOME with its own ancestors (the D3 stated limit, unchanged:
+    // `rsync ... ~/` and `find / ...` stay free; the user cannot rename `/` or /Users anyway).
+    if (underKey(t.key, key) && (underKey(key, rootKey) || belowHome(key) || (t.dyn && !underKey(pathKey(homedir()), key) && !sameKey(key, pathKey('/'))))) best = 'ancestor'
   }
   return best
 }
@@ -942,13 +1221,18 @@ function shellRunsOnly(segs, k, targets, text) {
       continue
     }
     if (name === 'chmod' || (READERS.has(name) && !PRINTERS.has(name) && !s.bodies.length)) continue
+    // F3: handed to a wrapper written here that runs it with a shell: a shell run of the file
+    if (startsFile && wrapperShellRunsTarget(segs, j, words.map((w) => w.value), targets)) { seen = true; continue }
     if (SHELL_RUNNERS.has(name) || name === 'source' || name === '.') {
       const runner = words.find((w) => w.value === name || w.value.endsWith('/' + name))
       if (!runner || (runner.value !== name && !SYSTEM_SHELL_RX.test(runner.value))) return false
       const script = words.slice(words.indexOf(runner) + 1).find((w) => !w.value.startsWith('-'))
       const stdin = targets.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}`).test(s.own))
       if (words.slice(1).some((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))) return false
-      if ((script && targets.includes(script.value)) || stdin) { seen = true; continue }
+      // F5: the script word after a shell option's argument (sh -o errexit FILE) is a shell run of FILE too, as laterRuns
+      // now reads it
+      const sw = shellScriptWord(name, words.slice(words.indexOf(runner) + 1).map((w) => w.value))
+      if ((script && targets.includes(script.value)) || (sw !== null && targets.includes(sw)) || stdin) { seen = true; continue }
       return false
     }
     return false
@@ -969,7 +1253,9 @@ function shellRunsOnly(segs, k, targets, text) {
 //   (e) as the output of a command substitution in code position (eval "$(cat f)", sh -c "$(cat f)", the command word).
 // A wrapper's directory change (env --chdir/-C, sudo -D) is a later directory the file may run in (laterCwds).
 // Still the stated limit: a run in a LATER Bash call, and a program that reads its code from a file it finds itself.
+// The tables keyed by a command name have no prototype: a command named toString or constructor finds no entry.
 const RUN_WRAPPERS = {
+  __proto__: null,
   nice: ['-n', '--adjustment'], nohup: [], time: ['-f', '--format', '-o', '--output'], command: [], builtin: [],
   exec: ['-a'], setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
   timeout: ['-s', '--signal', '-k', '--kill-after'], gtimeout: ['-s', '--signal', '-k', '--kill-after'],
@@ -978,7 +1264,7 @@ const RUN_WRAPPERS = {
   ionice: ['-c', '--class', '-n', '--classdata'], caffeinate: ['-t', '-w'],
   env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
 }
-const WRAPPER_CHDIR = { env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
+const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
 const STARTUP_VARS = new Set(['BASH_ENV', 'ENV', 'ZDOTDIR', 'PROMPT_COMMAND', 'NODE_OPTIONS', 'PERL5OPT', 'RUBYOPT',
@@ -1033,10 +1319,31 @@ const COPY_PROGRAMS = new Set(['cp', 'mv', 'install', 'ln', 'rsync', 'ditto', 'g
 const TEXT_PASS = new Set(['cat', 'tac', 'head', 'tail', 'tee', 'dd', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'tr',
   'sort', 'uniq', 'cut', 'paste', 'fold', 'expand', 'unexpand', 'iconv'])
 // (a) the file's names, grown by every copy a later segment makes of it (to a fixpoint)
-export function copiedNames(segs, k, targets) {
+// GATEPATHNORM1118 (a): beyond the text tools, ANY program that is fed the file (an operand, its stdin, a carrying pipe,
+// or a command substitution that reads it, [subs]) and writes a redirect makes a copy, and passes the text on down a
+// pipe; tar extracting a carried archive into a directory writes the file's last part there; split writes its pieces
+// under its prefix; a copier's brace source is expanded, and a glob source that matches the file is the file.
+// A segment the shell-word parser cannot read (a brace pattern, find's `{} \;`) is read loosely, by whitespace, so the
+// file reaches the rules above instead of the segment being skipped. Loose words only add matches.
+function looseWords(own) {
+  const toks = String(own).trim().split(/\s+/).filter(Boolean).map((t) => t.replace(/^['"]|['"]$/g, '').replace(/\\$/, ''))
+  const words = []
+  const redirects = []
+  for (let i = 0; i < toks.length; i++) {
+    const m = /^(\d?)(>>?|<)(.*)$/.exec(toks[i])
+    if (m) { const target = m[3] || toks[++i]; if (m[2] !== '<' && target) redirects.push({ value: target }); continue }
+    words.push({ value: toks[i] })
+  }
+  return Object.assign(words, { redirects })
+}
+const wordsOf = (own) => shellWords(own) ?? looseWords(own)
+const SPLIT_SUFFIXES = [...'abcdefghijklmnopqrstuvwxyz'].map((c) => `a${c}`).concat([...'0123456789'].map((d) => `0${d}`))
+export function copiedNames(segs, k, targets, subs = []) {
   const names = [...targets]
   const add = (v) => { if (v && v !== '/dev/null' && !names.includes(v)) { names.push(v); return true } return false }
   const stdinOf = (own) => names.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}(?:['"\\s;|&)]|$)`).test(own))
+  const isTheFile = (src) => names.includes(src) || (GLOB_CHAR_RX.test(src) && !src.includes('{')
+    && names.some((t) => dirname(t) === dirname(src) && globMatchesName(basename(src), basename(t))))
   for (let grew = true; grew;) {
     grew = false
     // carries[j]: segment j passes the file's text on unchanged (a text tool or copier that read it, as an operand, on
@@ -1044,11 +1351,20 @@ export function copiedNames(segs, k, targets) {
     const carries = []
     for (let j = k + 1; j < segs.length; j++) {
       const s = segs[j]
-      const all = shellWords(s.own)
+      const all = wordsOf(s.own)
       if (!all || !all.length) continue
       const { rest } = unwrapRun(all)
       const prog = segCommand(rest)
       const vals = rest.slice(1).map((w) => w.value)
+      // a copier's brace word (cp /tmp/{f,g}): when one of its expansions is the file, every expansion is a name of it
+      // (the expansion order is not relied on)
+      if (COPY_PROGRAMS.has(prog)) {
+        for (const v of vals) {
+          if (!v.includes('{')) continue
+          const parts = expandBraces(v, 16) ?? []
+          if (parts.some((p) => names.includes(p))) for (const p of parts) if (add(p)) grew = true
+        }
+      }
       const piped = j > k + 1 && (segs[j - 1].sep === '|' || segs[j - 1].sep === '|&') && carries[j - 1] === true
       if (TEXT_PASS.has(prog)) {
         const fed = piped || stdinOf(s.own) || vals.some((v) => names.includes(v) || (v.startsWith('if=') && names.includes(v.slice(3))))
@@ -1059,7 +1375,33 @@ export function copiedNames(segs, k, targets) {
         if (prog === 'dd') for (const v of vals) if (v.startsWith('of=') && add(v.slice(3))) grew = true
         continue
       }
-      if (!COPY_PROGRAMS.has(prog)) continue
+      if (!COPY_PROGRAMS.has(prog)) {
+        // an interpreter or jq builds new text (the stated limit), and a sender's output is the reply: neither is a copy
+        if (LATER_RUNS_DECIDES_RX.test(prog) || SENDERS.has(prog) || prog === 'jq') continue
+        // the caller's own scripts and functions (a path, a .sh name) and the remote/container runners make output of
+        // their own (a query result, a remote reply), not a copy of what they read
+        const w0 = rest[0]?.value ?? ''
+        if (w0.includes('/') || /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php)$/.test(w0) || CONTAINER_RUNNERS.has(prog) || prog === 'ssh') continue
+        // a command substitution reading the file feeds a copy only through a printer (echo/printf print its text)
+        const subFed = PRINTERS.has(prog) && s.own.includes(SUBST_MARK) && subs.some((x) => names.some((t) => x.includes(t)))
+        const cDir = prog === 'tar' ? vals[vals.findIndex((v) => v === '-C' || v === '--directory') + 1] : undefined
+        const tarMember = !!cDir && vals.some((v) => !v.startsWith('-') && v !== cDir && names.includes(join(cDir, v)))
+        const fed = piped || stdinOf(s.own) || subFed || tarMember || vals.some((v) => names.includes(v))
+        if (!fed) continue
+        carries[j] = true
+        for (const r of all.redirects) if (add(r.value)) grew = true
+        if (prog === 'tar' && (piped || vals.some((v) => names.includes(v))) && vals.some((v) => /^-?[A-Za-z]*x/.test(v) || v === '--extract')) {
+          const cIdx = vals.findIndex((v) => v === '-C' || v === '--directory')
+          const dir = cIdx >= 0 ? vals[cIdx + 1] : null
+          if (dir) for (const t of [...names]) if (add(dir.replace(/\/+$/, '') + '/' + basename(t))) grew = true
+        }
+        if (prog === 'split') {
+          const ops = vals.filter((v, x) => !v.startsWith('-') && !/^-[A-Za-z]$/.test(vals[x - 1] ?? ''))
+          const prefix = ops.length >= 2 ? ops[ops.length - 1] : 'x'
+          for (const sfx of SPLIT_SUFFIXES) if (add(prefix + sfx)) grew = true
+        }
+        continue
+      }
       const operands = []
       let dest = null
       for (let x = 0; x < vals.length; x++) {
@@ -1070,14 +1412,14 @@ export function copiedNames(segs, k, targets) {
       }
       if (dest === null) dest = operands.length >= 2 ? operands.pop() : null
       // a copier writes its destination, and a source's name inside it when that is a directory, only when a source is the file
-      if (dest === null || !operands.some((src) => names.includes(src))) continue
+      if (dest === null || !operands.some(isTheFile)) continue
       if (add(dest)) grew = true
-      for (const src of operands) if (names.includes(src) && add(dest.replace(/\/+$/, '') + '/' + basename(src))) grew = true
+      for (const src of operands) if (isTheFile(src) && add(dest.replace(/\/+$/, '') + '/' + basename(src))) grew = true
     }
   }
   return names
 }
-const OPTION_PROGRAMS = { awk: ['-f', '--file'], gawk: ['-f', '--file'], mawk: ['-f', '--file'], nawk: ['-f', '--file'],
+const OPTION_PROGRAMS = { __proto__: null, awk: ['-f', '--file'], gawk: ['-f', '--file'], mawk: ['-f', '--file'], nawk: ['-f', '--file'],
   sed: ['-f', '--file'], gsed: ['-f', '--file'], make: ['-f', '--file', '--makefile'], gmake: ['-f', '--file', '--makefile'],
   bmake: ['-f'] }
 const VIM_NAMES = new Set(['vim', 'vi', 'nvim', 'ex', 'view', 'gvim', 'mvim', 'vimdiff', 'rvim'])
@@ -1106,20 +1448,261 @@ function substAsCode(rest, name) {
   if (!CODE_RUNNER_RX.test(name)) return false
   return rest.some((w, i) => i > 0 && /^-[A-Za-z]*[ceE]$/.test(w.value) && (rest[i + 1]?.value ?? '').includes(SUBST_MARK))
 }
+// GATEPATHNORM1118 (b)(c)(d): the rule turned around. A later program that names the written file runs it, unless it is
+// known not to: a reader, a copier or text tool (its copies are followed in copiedNames), a data transformer, a file
+// handler, or a sender. Interpreters are left to laterRuns (their script word, stdin and code decide). Two named
+// exceptions inside the known programs: an awk/sed program text that names the file runs it, and find with an -exec
+// action whose path or -name pattern reaches the file runs it. chmod stays a runner (laterRuns), as before.
+const DATA_TRANSFORMERS = new Set(['base64', 'xxd', 'od', 'hexdump', 'rev', 'strings', 'column', 'fmt', 'nl', 'pr', 'gzip',
+  'gunzip', 'zcat', 'bzip2', 'bunzip2', 'bzcat', 'xz', 'unxz', 'xzcat', 'zstd', 'tar', 'zip', 'unzip', 'split', 'csplit',
+  'comm', 'join', 'look', 'cksum', 'b2sum', 'sha512sum', 'sha384sum', 'sha224sum', 'xattr', 'lsattr', 'getfacl'])
+const FILE_HANDLERS = new Set(['touch', 'mkdir', 'rm', 'rmdir', 'unlink', 'chown', 'chgrp', 'truncate', 'find', 'read', 'mapfile', 'readarray'])
+const SENDERS = new Set(['curl', 'gh', 'glab'])
+const PROGRAM_TEXT_TOOLS = new Set(['awk', 'gawk', 'mawk', 'nawk', 'sed', 'gsed'])
+const FIND_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir'])
+// the programs laterRuns already decides for (the interpreters by their script word, stdin and code; the runners always)
+const LATER_RUNS_DECIDES_RX = /^(?:(?:ba|z|da|k)?sh|ash|fish|node|nodejs|deno|bun|ruby|perl|php|osascript|tsx|python[\d.]*|sqlite3?|source|\.|chmod|env|xargs|exec|eval|npx)$/
+const NAME_EDGE = `['"=!|:@(\\s,;]`
+/** Does word [v] name [t]: the whole word, or [t] after =, !, |, :, @, a quote or a space, up to a word end. */
+export function wordNamesFile(v, t) {
+  if (!v || !t) return false
+  if (v === t) return true
+  return new RegExp(`(?:^|${NAME_EDGE})${escapeRx(t)}(?=$|['")|;&:,\\s])`).test(v)
+}
+// Containers and VMs run a file's text over there, not against this install (the container rules judge their own text).
+const CONTAINER_RUNNERS = new Set(['docker', 'podman', 'nerdctl', 'kubectl', 'colima', 'lima', 'limactl', 'tart', 'orb', 'multipass'])
+const LOCAL_HOST_RX = /^(?:[^@\s]+@)?(?:localhost|127\.\d+\.\d+\.\d+|::1|\[::1\]|0\.0\.0\.0)$/
+const SSH_ARG_OPTS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w'])
+function namedByUnknownProgram(name, rest, own, names, fns = new Set(), made = new Set()) {
+  if (!rest.length || !name) return false
+  // a program given by its path, or a shell function the command defines, is the caller's own code: what it does with
+  // a file it is handed is the stated limit (like an interpreter's script arguments), not a run read from its name.
+  // Not when this command made that program itself (F1: a copied or linked shell under a path or a .sh name).
+  const word0 = rest[0].value
+  const madeHere = made.has(lastPart(word0))
+  if (!madeHere && (word0.includes('/') || fns.has(word0) || /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php)$/.test(word0))) return false
+  if (CONTAINER_RUNNERS.has(name)) return false
+  const vals = rest.slice(1).map((w) => w.value)
+  const stdin = names.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}(?:['"\\s;|&)]|$)`).test(own))
+  if (name === 'find') {
+    if (!vals.some((v) => FIND_ACTIONS.has(v))) return false
+    return vals.some((v, x) => names.includes(v) || (/^-(?:i?name|i?path|regex)$/.test(vals[x - 1] ?? '') && names.some((t) => globMatchesName(v, lastPart(t)))))
+  }
+  const named = stdin || vals.some((v) => names.some((t) => wordNamesFile(v, t)))
+  if (!named) return false
+  if (PROGRAM_TEXT_TOOLS.has(name)) return vals.some((v) => !names.includes(v) && !v.startsWith('if=') && names.some((t) => wordNamesFile(v, t)))
+  // git runs a file named in a -c value (a pager, an editor, an external diff, an alias with !); a path it diffs, shows,
+  // adds or takes as a message is not run
+  if (name === 'git') return vals.some((v, x) => vals[x - 1] === '-c' && names.some((t) => wordNamesFile(v, t)))
+  // ssh runs a file it reads as its config (-F, -o), and a file it hands to a shell on this machine; on another host the
+  // text runs over there
+  if (name === 'ssh') {
+    if (vals.some((v, x) => ['-F', '-o'].includes(vals[x - 1] ?? '') && names.some((t) => wordNamesFile(v, t)))) return true
+    let host = null
+    for (let x = 0; x < vals.length; x++) {
+      if (SSH_ARG_OPTS.has(vals[x])) { x++; continue }
+      if (vals[x].startsWith('-')) continue
+      host = vals[x]
+      break
+    }
+    return !!host && LOCAL_HOST_RX.test(host)
+  }
+  if (name === 'curl') return vals.some((v, x) => ['-K', '--config'].includes(vals[x - 1] ?? '') && names.includes(v))
+  if (READERS.has(name) || COPY_PROGRAMS.has(name) || TEXT_PASS.has(name) || DATA_TRANSFORMERS.has(name)
+    || FILE_HANDLERS.has(name) || SENDERS.has(name) || LATER_RUNS_DECIDES_RX.test(name)) return false
+  return true
+}
+
 // Does a later segment run (or feed as code) a file segment [k] writes? laterRuns, plus the forms above.
+// GATEPATHNORM1118 F1 (Dani 81347): the last path parts of the files segments [0, upto) write, copy or link: a redirect
+// target, a copier's destination (cp/mv/install/ln/rsync, -t DIR naming the sources' last parts there) and tee's
+// operands. A program word among them is not the caller's own code (a copied or linked shell given by a path or a .sh
+// name): its run is judged like any program's. A redirect counts only when it carries another file's content
+// (cat /bin/sh > m): a script whose text the command itself writes (a heredoc, a here-string, echo/printf) is read
+// by the run rules when it runs, and the data handed to it stays data (the fleet meter's one false denial).
+// GATEPATHNORM1118 F3 (Dani 81542, his cases7.json): a program whose text this same command writes (a heredoc,
+// echo/printf), with a positional parameter in a run position ($1, "$@", ${1}, $* as the command, after exec, eval, a
+// shell (its options, -c too), source or .), runs what it is handed: its arguments are run positions too. A later
+// segment that runs such a program (by its name, or as a shell's script word) and hands it the written file runs it.
+// F4: a braced form with a modifier (${1:-x}, ${1-x}, ${1:=x}, ${@}, ${1#p}, ${1%s}, ${1/a/b}) is the parameter too
+// (${#1} is its length, not it)
+// F5: a braced form may be two digits (${10}) and its modifier may hold one nested braced expansion (${1:-${2}}); the
+// F4 reading ([^}]* up to the first brace) stays as an alternative, so nothing it read is lost. A shell's option may
+// start with + (+x), and an option cluster ending in o or O takes a plain word as its argument (-o errexit, +O extglob).
+const POSITIONAL = String.raw`["']?\$(?:\{(?:[1-9][0-9]*|[@*])(?:[-:=?+#%/^,](?:[^{}]|\{[^{}]*\})*|[-:=?+#%/^,][^}]*)?\}|[1-9@*])["']?`
+const RUNNER_PREFIX = String.raw`(?:(?:exec|eval|command|nohup|builtin)\s+)*(?:(?:\S*\/)?(?:ba|z|da|k)?sh(?:\s+--(?:rcfile|init-file)(?:\s+|=)\S+|\s+--[A-Za-z][\w-]*|\s+[-+][A-Za-z]*[oO]\s+[A-Za-z_][\w-]*|\s+[-+][A-Za-z]+)*\s+|source\s+|\.\s+)?`
+const POSITIONAL_RUN_RX = new RegExp(String.raw`(?:^|[;&|\n(]|\bthen\b|\bdo\b|\belse\b)\s*${RUNNER_PREFIX}${POSITIONAL}(?=\s|$|[;&|)])`, 'm')
+export function textRunsPositional(text) {
+  return POSITIONAL_RUN_RX.test(flatPositionals(String(text)))
+}
+/** F6: every balanced ${N...} / ${@...} / ${*...} (N one or more digits), at any nesting depth, read as ${N}: the
+ *  regexes then see the parameter however deep its modifier nests. An unbalanced one is left as it is, so nothing the
+ *  regexes read before is lost. */
+export function flatPositionals(text) {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const m = /^\$\{([1-9][0-9]*|[@*])(?=[^}])/.exec(text.slice(i, i + 24))
+    if (!m) { out += text[i]; i++; continue }
+    let depth = 0
+    let j = i + 1
+    for (; j < text.length; j++) {
+      if (text[j] === '{') depth++
+      else if (text[j] === '}' && --depth === 0) break
+    }
+    if (j >= text.length) { out += text[i]; i++; continue }
+    out += '${' + m[1] + '}'
+    i = j + 1
+  }
+  return out
+}
+// ...and when the wrapper hands it to a shell (sh "$1", . "$1", source, exec sh "$@"; never a shell's -c), that run is
+// a shell run of the file, judged as running it directly with sh would be (the fleet meter: a wrapper sourcing an
+// extracted function, which `sh redact.sh` itself passes).
+const SHELL_POSITIONAL_RUN_RX = new RegExp(String.raw`(?:^|[;&|\n(]|\bthen\b|\bdo\b|\belse\b)\s*(?:(?:exec|command|nohup|builtin)\s+)*(?:(?:\S*\/)?(?:ba|z|da|k)?sh(?:\s+-(?![A-Za-z]*c)[A-Za-z]+)*|source|\.)\s+${POSITIONAL}(?=\s|$|[;&|)])`, 'm')
+const WRAPPER_SHELL_RX = /^(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.)$/
+// F4: "$@" / $* (any form) as the command word: the wrapper runs its arguments as a command
+const RUNS_ALL_ARGS_RX = new RegExp(String.raw`(?:^|[;&|\n(]|\bthen\b|\bdo\b|\belse\b)\s*(?:(?:exec|command|nohup|builtin)\s+)*["']?\$(?:\{[@*]\}|[@*])["']?(?=\s|$|[;&|)])`, 'm')
+/** F4: the shell functions the command defines (f() { ...; } and function f { ...; }), name -> body. The segmenter
+ *  splits a definition at its separators, so the bodies are read over the segments joined by line breaks. */
+function fnBodiesOf(segs) {
+  const text = segs.map((x) => x.own).join('\n')
+  const out = new Map()
+  // the body runs to the closing brace the segmenter leaves on a line of its own (a ${1:-x} inside holds a brace too)
+  for (const m of text.matchAll(/(?:^|[;&|{(\s])(?:function\s+([A-Za-z_][\w-]*)\s*(?:\(\s*\))?|([A-Za-z_][\w-]*)\s*\(\s*\))\s*\{([\s\S]*?)\n\s*\}(?=\s*(?:\n|$))/g)) out.set(m[1] ?? m[2], m[3])
+  // F5: a body that hands a positional argument to another defined function runs what that function runs: its text
+  // takes that function's text too. F6: every function it reaches that way, with no depth ceiling (a breadth-first
+  // walk over the call graph; a function is read once, so a cycle ends). Bodies are read with flatPositionals.
+  for (const [name, body] of out) out.set(name, flatPositionals(body))
+  const callsWithPositional = (body, g) => new RegExp(String.raw`(?:^|[;&|\n({]|\bthen\b|\bdo\b|\belse\b)\s*(?:(?:exec|command|nohup|builtin)\s+)*${escapeRx(g)}(?=\s)[^\n;&|]*?${POSITIONAL}`, 'm').test(body)
+  const calls = new Map([...out.keys()].map((f) => [f, [...out.keys()].filter((g) => g !== f && callsWithPositional(out.get(f), g))]))
+  const expanded = new Map()
+  for (const name of out.keys()) {
+    const seen = new Set([name])
+    const queue = [...calls.get(name)]
+    let text = out.get(name)
+    while (queue.length) {
+      const g = queue.shift()
+      if (seen.has(g)) continue
+      seen.add(g)
+      text += '\n' + out.get(g)
+      queue.push(...calls.get(g))
+    }
+    expanded.set(name, text)
+  }
+  return expanded
+}
+/** The wrapper a segment's words run and the arguments it gets, with the text this command wrote into it (a file an
+ *  earlier segment wrote, or F4: a shell function the command defines); null when there is none. */
+function hereWrittenWrapper(segs, j, vals) {
+  const body = fnBodiesOf(segs).get(vals[0])
+  if (body !== undefined) return { args: vals.slice(1), text: body, viaShell: false, fn: true }
+  // the program word: the command itself, or a shell's / source's script word (F5: also the word after a shell option's
+  // argument, -o NAME; the first non-option word is still tried first)
+  const ats = [0]
+  if (WRAPPER_SHELL_RX.test(vals[0])) {
+    ats.length = 0
+    const first = vals.findIndex((v, x) => x > 0 && !v.startsWith('-'))
+    if (first > 0) ats.push(first)
+    const sw = shellScriptWord(lastPart(vals[0]), vals.slice(1))
+    const second = sw === null ? -1 : vals.indexOf(sw, 1)
+    if (second > 0 && second !== first) ats.push(second)
+    if (!ats.length) return null
+  }
+  for (const at of ats) {
+    const prog = lastPart(vals[at] ?? '')
+    if (!prog) continue
+    for (let i = j - 1; i >= 0; i--) {
+      const ws = shellWords(segs[i].own)
+      if (!ws || !(ws.redirects ?? []).some((r) => lastPart(r.value) === prog)) continue
+      const writer = lastPart(unwrapRun(ws).rest[0]?.value ?? '')
+      return { args: vals.slice(at + 1), text: flatPositionals(scriptTextOf(segs[i].own, segs[i].bodies ?? [], writer)), viaShell: at > 0 }
+    }
+  }
+  return null
+}
+function wrapperRunsItsArgs(segs, j, rest, names) {
+  const w = hereWrittenWrapper(segs, j, rest.map((x) => x.value))
+  if (!w || !w.args.some((v) => names.some((t) => wordNamesFile(v, t)))) return false
+  return textRunsPositional(w.text)
+}
+/** For shellRunsOnly: this segment hands one of `targets` to a wrapper written here that runs it with a shell. */
+function wrapperShellRunsTarget(segs, j, vals, targets) {
+  const w = hereWrittenWrapper(segs, j, vals)
+  if (!w || !w.args.some((v) => targets.includes(v))) return false
+  const line = w.text.split('\n', 1)[0]
+  if (!w.fn && !w.viaShell && line.startsWith('#!') && !SHELL_SHEBANG.test(line)) return false
+  if (SHELL_POSITIONAL_RUN_RX.test(w.text)) return true
+  // F4: a wrapper that runs "$@" as the command, handed `sh FILE`: the shell runs FILE, as `sh FILE` directly would
+  if (RUNS_ALL_ARGS_RX.test(w.text) && SYSTEM_SHELL_RX.test(w.args[0] ?? '')) {
+    const script = w.args.slice(1).find((v) => !v.startsWith('-'))
+    return script !== undefined && targets.includes(script) && !w.args.slice(1).some((v) => /^-[A-Za-z]*c[A-Za-z]*$/.test(v))
+  }
+  return false
+}
+
+export function madeFileParts(segs, upto) {
+  const made = new Set()
+  for (let i = 0; i < upto && i < segs.length; i++) {
+    const ws = shellWords(segs[i].own)
+    if (!ws) continue
+    const { rest } = unwrapRun(ws)
+    const prog = lastPart(rest[0]?.value ?? '')
+    const ownText = segs[i].own.includes('<<') || PRINTERS.has(prog)
+    if (!ownText) for (const r of ws.redirects ?? []) if (r.value && r.value !== '/dev/null') made.add(lastPart(r.value))
+    const vals = rest.slice(1).map((w) => w.value)
+    const ops = vals.filter((v, x) => !v.startsWith('-') && !['-t', '--target-directory'].includes(vals[x - 1] ?? ''))
+    if (COPY_PROGRAMS.has(prog)) {
+      const t = vals.findIndex((v) => v === '-t' || v === '--target-directory')
+      const tEq = vals.find((v) => v.startsWith('--target-directory='))
+      if (t >= 0 || tEq) for (const src of ops) made.add(lastPart(src))
+      else if (ops.length >= 2) made.add(lastPart(ops[ops.length - 1]))
+    } else if (prog === 'tee') for (const v of ops) made.add(lastPart(v))
+  }
+  made.delete('')
+  return made
+}
+
 export function runsWrittenFile(segs, k, targets, cmd) {
   if (!targets.length) return false
-  const names = copiedNames(segs, k, targets)
-  if (laterRuns(segs, k, names)) return true
-  const subsName = liveSubstitutions(cmd).some((s) => namesAny(s, names))
+  // a substitution's text with the command's own literal assignments spelled out (S=/abs; ... "$(cat $S/a.sh)")
+  const lits = new Map([...String(cmd).matchAll(/(?:^|[;&|\s])([A-Za-z_]\w*)=([^\s;&|'"$`()<>]+)/g)].map((m) => [m[1], m[2]]))
+  const subs = liveSubstitutions(cmd).flatMap((x) => {
+    const e = x.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => lits.get(a ?? b) ?? m)
+    return e === x ? [x] : [x, e]
+  })
+  const names = copiedNames(segs, k, targets, subs)
+  // names are writtenFileSpellings' per-directory spellings: laterRuns matches them exactly (47eeb016 R5)
+  if (laterRuns(segs, k, names, { exactNames: true })) return true
+  const subsName = subs.some((s) => namesAny(s, names))
   const startup = (a) => STARTUP_VARS.has(a.name) && (namesAny(a.value, names)
     || names.some((t) => t.startsWith(a.value.replace(/\/+$/, '') + '/')))
+  // GATEPATHNORM1118 (e): a variable that holds the file's text (X=$(cat f), export X=$(<f), read/mapfile X < f) is code
+  // where a shell takes it as code: eval, source, a shell's -c, a here-string to a shell, or the command word
+  const fns = new Set([...String(cmd).matchAll(/(?:^|[;&|{(\s])(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{/g)].map((m) => m[1]))
+  const tainted = new Set()
+  const stdinNames = (own) => names.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}(?:['"\\s;|&)]|$)`).test(own))
+  const refs = (v) => [...tainted].some((x) => new RegExp(`\\$\\{?${escapeRx(x)}(?![A-Za-z0-9_])`).test(v))
   for (let j = k + 1; j < segs.length; j++) {
     const s = segs[j]
-    const all = shellWords(s.own)
+    const all = wordsOf(s.own)
     if (!all || !all.length) continue
     const { rest, assigns, splits, wrapped } = unwrapRun(all)
     const name = segCommand(rest)
+    {
+      const decl = DECLARERS.has(name) ? rest.slice(1).filter((w) => ASSIGN_RX.test(w.value)).map((w) => ({ name: w.value.slice(0, w.value.indexOf('=')), value: w.value.slice(w.value.indexOf('=') + 1) })) : []
+      for (const a of [...assigns, ...decl]) if (subsName && a.value.includes(SUBST_MARK)) tainted.add(a.name)
+      if ((name === 'read' || name === 'mapfile' || name === 'readarray') && stdinNames(s.own)) {
+        for (const w of rest.slice(1)) if (!w.value.startsWith('-') && /^[A-Za-z_]\w*$/.test(w.value)) tainted.add(w.value)
+      }
+      if (tainted.size) {
+        const vals = rest.map((w) => w.value)
+        if (vals.length && refs(vals[0])) return true
+        if ((name === 'eval' || name === 'source' || name === '.') && vals.slice(1).some(refs)) return true
+        if (CODE_RUNNER_RX.test(name) && vals.some((v, i) => i > 0 && /^-[A-Za-z]*[ceE]$/.test(v) && refs(vals[i + 1] ?? ''))) return true
+        if (CODE_RUNNER_RX.test(name) && s.own.includes('<<<') && refs(s.own.slice(s.own.indexOf('<<<')))) return true
+      }
+    }
     const declared = DECLARERS.has(name)
       ? rest.slice(1).filter((w) => ASSIGN_RX.test(w.value)).map((w) => ({ name: w.value.slice(0, w.value.indexOf('=')), value: w.value.slice(w.value.indexOf('=') + 1) }))
       : []
@@ -1128,12 +1711,145 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if (rest.length && wrapped) {
       const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`
       const stdin = names.filter((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}`).test(s.own)).map((t) => ` < ${q(t)}`).join('')
-      if (laterRuns([segs[k], { ...s, own: rest.map((w) => q(w.value)).join(' ') + stdin }], 0, names)) return true
+      if (laterRuns([segs[k], { ...s, own: rest.map((w) => q(w.value)).join(' ') + stdin }], 0, names, { exactNames: true })) return true
     }
     if (rest.length && optionProgramRuns(name, rest, names)) return true
+    // GATEPATHNORM1118 (b)(c)(d): any other program naming it, and an assignment before the command that names it
+    if (rest.length && namedByUnknownProgram(name, rest, s.own, names, fns, madeFileParts(segs, j))) return true
+    if (rest.length && wrapperRunsItsArgs(segs, j, rest, names)) return true
+    if (rest.length && assigns.some((a) => names.some((t) => wordNamesFile(a.value, t)))) return true
     if (subsName && substAsCode(rest, name)) return true
+    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)"). This used to need no rule: the
+    // shared parser could not read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<`
+    // as one operator (self-pace-gate, 7d03a5e26) the gate decides it here, and fail-closed: denied unless every
+    // program the text reaches is a known data-only reader.
+    if (subsName && s.own.includes('<<<') && !hereStringOnlyReachesReaders(segs, j)) return true
   }
   return false
+}
+
+// Programs that only read the text on their stdin as data and cannot run it or write a file named in it. A list of
+// runners cannot be complete (any interpreter, scheduler, remote shell or tool with a shell escape reads stdin), so the
+// here-string rule asks the opposite question. Kept short on purpose: an entry here is a promise about every option.
+const STDIN_DATA_READERS = new Set(['wc', 'grep', 'head', 'tail', 'cut', 'tr', 'cat', 'jq'])
+// True when the here-string's segment and every segment a pipe takes its stdin on to start with one of those readers,
+// with no wrapper, compound keyword, group or process substitution in the span. Anything else is false (deny).
+function hereStringOnlyReachesReaders(segs, j) {
+  for (let m = j; m < segs.length; m++) {
+    if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
+    const own = segs[m].own ?? ''
+    if (/[<>]\(/.test(own)) return false
+    // Output sent to a descriptor (>&3, >&"${COPROC[1]}") or to a variable target (> "$f") leaves the span this rule
+    // can follow: the reader would hand the text to whatever holds that descriptor. 2>&1 and 1>&2 stay allowed.
+    if (/>&\s*\S|>\|?\s*["']?\$/.test(own.replace(/[12]>&[12](?![0-9])/g, ''))) return false
+    const words = wordsOf(own)
+    if (!words || !words.length) return false
+    const { rest, wrapped } = unwrapRun(words)
+    if (wrapped || !rest.length) return false
+    if (!STDIN_DATA_READERS.has(String(segCommand(rest)).split('/').pop())) return false
+  }
+  return true
+}
+
+// GATEPATHNORM1118: the run checks compare names as the command spells them. The same file spelled another way (a
+// relative name after a directory change, ./, ../, //, /./, an absolute path for a relative write) is the same file:
+// every word of a later segment that resolves, at the directory that segment runs in, to a written (or copied) file
+// is added as one more spelling of it. Only spellings are added, never taken away, so this can only deny more. Where a
+// directory cannot be followed (a cd or a wrapper chdir to a variable, a write at an unknown directory), a word with
+// the same last path part counts, as the lost-cwd reading does for the text (WRITEGATERELPATH1115).
+const UNRESOLVABLE_WORD_RX = /[$`*?[\]\u0000]/
+function resolvedAt(word, cwd) {
+  if (!word || word.startsWith('-') || UNRESOLVABLE_WORD_RX.test(word)) return null
+  if (word.startsWith('/')) return resolve(word)
+  if (word === '~' || word.startsWith('~/')) return resolve(expandHome(word === '~' ? '~/' : word))
+  if (word.startsWith('~')) return null
+  return cwd ? resolve(cwd, word) : null
+}
+const lastPart = (p) => { const s = String(p).replace(/\/+$/, ''); return s.slice(s.lastIndexOf('/') + 1) }
+export function writtenFileSpellings(segs, k, targets, ctx) {
+  const names = new Set(targets)
+  const abs = new Set()
+  const lostParts = new Set()
+  const add = (n, cwd) => {
+    const a = resolvedAt(n, cwd)
+    if (a) abs.add(a)
+    else if (!n.startsWith('-') && lastPart(n)) lostParts.add(lastPart(n))
+  }
+  // a literal value the command assigns itself (S=/abs/dir) stands for its $S and ${S}, in the names and in the cds
+  const lit = new Map()
+  const learn = (own) => {
+    const ws = shellWords(own)
+    if (!ws || !ws.length) return
+    const { assigns, rest } = unwrapRun(ws)
+    if (rest.length) return
+    for (const a of assigns) if (a.value && !/[$`*?\s]/.test(a.value)) lit.set(a.name, a.value)
+  }
+  const expand = (w) => String(w).replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, x, y) => lit.get(x ?? y) ?? m)
+  for (let i = 0; i <= k; i++) learn(segs[i].own)
+  for (const t of targets) { add(t, ctx.cwd); if (expand(t) !== t) add(expand(t), ctx.cwd) }
+  // the directory each later segment's command runs in (its wrapper's chdir included); null where it cannot be followed
+  // (a later absolute cd makes it known again)
+  const where = []
+  const c = { ...ctx }
+  const segWords = []
+  for (let j = k + 1; j < segs.length; j++) {
+    learn(segs[j].own)
+    const body = subshellParts(segs[j].own).body
+    const ws = shellWords(body)
+    const wsx = shellWords(expand(body))
+    let here = c.cwd ?? null
+    for (const d of wsx ? unwrapRun(wsx).chdirs : []) here = here === null ? null : resolvedAt(d, here)
+    where[j] = here
+    // the words, the write redirects, and the stdin redirects (sh < "$F": the spelling is only in the input redirect;
+    // a heredoc, a here-string, an fd duplication and a process substitution are not a file read)
+    const stdinWords = [...body.matchAll(/(?:^|[^<])<(?![<&(])\s*(['"]?)([^\s;&|'"<>()`]+)\1/g)].map((m) => m[2])
+    segWords[j] = ws ? [...ws.map((w) => w.value), ...(ws.redirects ?? []).map((r) => r.value), ...stdinWords] : []
+    cwdAfterSegment(expand(body), c)
+  }
+  // F2 (Dani 81347): on a case-insensitive file system (macOS, Windows; ctx.caseInsensitiveFs overrides) a case variant
+  // of the path is the same file; and $PWD / ${PWD} is the directory the segment runs in
+  const ci = ctx.caseInsensitiveFs ?? (process.platform === 'darwin' || process.platform === 'win32')
+  const same = (x, y) => x === y || (ci && x.toLowerCase() === y.toLowerCase())
+  const matches = (w0, j) => {
+    const w = expand(w0).replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, (m) => where[j] ?? m)
+    const a = resolvedAt(w, where[j])
+    if (a && (abs.has(a) || (ci && [...abs].some((x) => same(x, a))))) return true
+    if (!lostParts.size && where[j] !== null) return false
+    // an unknown directory on either side: the last path part decides
+    const part = lastPart(w)
+    if (!part || w.startsWith('-') || UNRESOLVABLE_WORD_RX.test(w)) return false
+    return [...lostParts].some((p) => same(p, part)) || (where[j] === null && !w.startsWith('/') && [...abs].some((x) => same(lastPart(x), part)))
+  }
+  // a copy made later is one more written file: its spellings are added the same way, until nothing new appears
+  for (let round = 0; round <= segs.length; round++) {
+    let grew = false
+    for (let j = k + 1; j < segs.length; j++) {
+      const ws = segWords[j].map(expand)
+      // (a) a symlink made to a directory that holds the file: the file's path through the link is one more path of it
+      if (lastPart(ws[0] ?? '') === 'ln' && ws.some((v) => /^-[A-Za-z]*s/.test(v))) {
+        const ops = ws.slice(1).filter((v) => !v.startsWith('-'))
+        const src = ops.length === 2 ? resolvedAt(ops[0], where[j]) : null
+        const link = ops.length === 2 ? resolvedAt(ops[1], where[j]) : null
+        if (src && link) for (const a of [...abs]) if (a.startsWith(src + '/') && !abs.has(link + a.slice(src.length))) { abs.add(link + a.slice(src.length)); grew = true }
+      }
+      // (d) python -m MOD runs MOD.py (or MOD/__main__.py) from the directory it runs in: MOD is a spelling of the file
+      const m = ws.indexOf('-m')
+      if (m > 0 && /^python[\d.]*$/.test(lastPart(ws[0])) && ws[m + 1] && !names.has(segWords[j][m + 1])) {
+        const mod = ws[m + 1].replace(/\./g, '/')
+        if ([`${mod}.py`, `${mod}/__main__.py`].some((c) => { const a = resolvedAt(c, where[j]); return !!a && abs.has(a) })) { names.add(segWords[j][m + 1]); grew = true }
+      }
+      for (const w of segWords[j]) if (!names.has(w) && matches(w, j)) { names.add(w); grew = true }
+    }
+    for (const n of copiedNames(segs, k, [...names])) {
+      if (names.has(n)) continue
+      names.add(n)
+      grew = true
+      const j = segWords.findIndex((ws, i) => i > k && ws?.includes(n))
+      add(n, j > k ? where[j] : null)
+    }
+    if (!grew) break
+  }
+  return [...names]
 }
 
 const PRINTERS = new Set(['echo', 'printf'])
@@ -1178,7 +1894,7 @@ const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install
 // target-directory flags.
 const COPIERS = new Set(['cp', 'mv', 'install', 'ln', 'rsync', 'ditto'])
 const COPIER_WORD_RX = /(?:^|[\s;&|(/`"'])(?:cp|mv|install|ln|rsync|ditto)(?=\s|$)/
-const EXTRACT_DIR_FLAGS = { tar: ['-C', '--directory', '--cd'], bsdtar: ['-C', '--directory', '--cd'], gtar: ['-C', '--directory', '--cd'],
+const EXTRACT_DIR_FLAGS = { __proto__: null, tar: ['-C', '--directory', '--cd'], bsdtar: ['-C', '--directory', '--cd'], gtar: ['-C', '--directory', '--cd'],
   unzip: ['-d'], cpio: ['-D', '--directory'], patch: ['-d', '--directory'], '7z': ['-o'], '7za': ['-o'] }
 // The target directory an extracting program writes into (null when it names none, or does not extract). Joined
 // (`-Cdir`, `--directory=dir`, 7z's `-odir`) and separate (`-C dir`) forms.
@@ -1224,15 +1940,35 @@ function claudeDirCopyIn(words, ctx) {
 // archive extracted, a patch applied (Dani 56276 2a). The names they create
 // come from the archive or the patch, not from the command.
 const IMPLICIT_WRITER_RX = /(?:^|[\s;&|(/`"'])(?:tar|bsdtar|gtar|unzip|patch|cpio|7z|7za)(?=\s|$)/
+// UNKCWDEXTRACT1121 (review round 2, R2/R3): a program that runs text it is given as commands: one in RESHELL_NAMES at the command
+// position (a shell -- fish, mksh, ash, busybox too --, eval, xargs, find with -exec/-execdir/-ok/-okdir, ...), or env with
+// -S/--split-string. The program word counts by its last path part (any path: fail closed). An extract word is looked for with the quotes and backslashes taken off (`t"a"r`, `un''zip`, `ta\r`).
+const SHELLS_ALL = new Set([...SHELL_RUNNERS, 'fish', 'mksh', 'ash', 'tcsh', 'csh'])
+const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
+const STDIN_SCRIPTS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+const writerWordIn = (text) => IMPLICIT_WRITER_RX.test(String(text ?? '').replace(/["'\\]/g, ''))
+function reshells(rest, splits) {
+  if (splits && splits.length) return true
+  if (!rest.length) return false
+  // the gate's own list of re-shelling programs (RESHELL_NAMES: shells, eval/source, interpreters, xargs, find, watch, ...), by the
+  // program word's last path part, a version suffix ignored (python3.12, bash5); find only with an -exec form
+  const v = rest[0].value
+  const n = (commandName(rest) || v.slice(v.lastIndexOf('/') + 1)).toLowerCase().replace(/[\d.]+$/, '')
+  return n === 'find' ? rest.some((w) => FIND_EXEC.has(w.value)) : RESHELL_NAMES.has(n)
+}
 function writesIntoCwd(words, name) {
   const vals = words.map((w) => w.value)
   const named = (...flags) => vals.some((v, i) => flags.some((f) =>
     v === f ? i + 1 < vals.length : v.startsWith(f + '=') || (f.length === 2 && v.startsWith(f) && v.length > 2)))
   if (name === 'tar' || name === 'bsdtar' || name === 'gtar') {
     const extract = vals.slice(1).some((v) => v === '--extract' || v === '--get' || (!v.startsWith('--') && /^-?[A-Za-z]*x/.test(v)))
-    return extract && !named('-C', '--directory', '--cd')
+    // UNKCWDEXTRACT1121 (review round 3, Dani 3): -O / --to-stdout writes the members to stdout, no file. The -O is read only in an option
+    // cluster of letters (`-xzOf`, or the dashless first word `xzOf`), never in a file name or any other word.
+    const toStdout = vals.slice(1).some((v, i) => v === '--to-stdout' || /^-[A-Za-z]*O[A-Za-z]*$/.test(v) || (i === 0 && /^[A-Za-z]*O[A-Za-z]*$/.test(v)))
+    return extract && !toStdout && !named('-C', '--directory', '--cd')
   }
-  if (name === 'unzip') return !named('-d')
+  // unzip -p / -c write the member to stdout (a letter cluster of options only, as above)
+  if (name === 'unzip') return !named('-d') && !vals.slice(1).some((v) => /^-[A-Za-z]*[pc][A-Za-z]*$/.test(v))
   if (name === 'patch') return !named('-d', '--directory')
   if (name === 'cpio') return vals.slice(1).some((v) => /^-[A-Za-z]*i/.test(v) || v === '--extract') && !named('-D', '--directory')
   if (name === '7z' || name === '7za') return ['x', 'e'].includes(vals[1]) && !vals.some((v) => v.startsWith('-o'))
@@ -1253,7 +1989,9 @@ function writesIntoCwd(words, name) {
 //     other writing subcommand is denied, and so is any -c there.
 const GIT_WORD_RX = /(?:^|[\s;&|(/`"'])git(?=\s|$)/
 const GIT_ENV_RX = /(?:^|[\s;&|(])(?:export\s+|env\s+)?GIT_(?:CONFIG\w*|DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|SSH_COMMAND|SSH|EXEC_PATH|TEMPLATE_DIR|ALTERNATE_OBJECT_DIRECTORIES)=/
-const GIT_PROTECTED_KEY_RX = /^(?:remote\..+\.(?:url|pushurl|fetch|pushurl)|core\.hookspath|include\.path|includeif\..+|url\..+\.(?:insteadof|pushinsteadof))$/i
+// core.worktree (PLUGINDIRGIT1125, Samu's #3145 review): it points a repository's work tree anywhere, and the work-tree
+// rule (dynGitDeny) reads the .git entry, not this key
+const GIT_PROTECTED_KEY_RX = /^(?:remote\..+\.(?:url|pushurl|fetch|pushurl)|core\.hookspath|core\.worktree|include\.path|includeif\..+|url\..+\.(?:insteadof|pushinsteadof))$/i
 const GIT_ROOT_READS = new Set([...['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'],
   'rev-list', 'merge-base', 'describe', 'shortlog', 'for-each-ref', 'show-ref', 'name-rev', 'check-ignore', 'count-objects',
   'ls-remote', 'cherry', 'whatchanged', 'version', 'help'])
@@ -1278,16 +2016,83 @@ function isDirectory(p) {
   try { return statSync(p).isDirectory() } catch { return false }
 }
 
+// UNKCWDEXTRACT1121 (review round 3, Dani 2): `D=/abs/dir && cd $D && tar -x -C bin`. A `cd $NAME` / `cd ${NAME}` (or `pushd`, and a
+// plain `/sub/dir` after it) whose NAME the same command sets to an ABSOLUTE literal is a literal cd, not an unknown one. What counts as
+// "sets" is the rule the gate family already uses for a literal variable (self-pace-gate definiteAssignments, as the mail gate's
+// ISSUE2582): the assignment is a segment of its own, assigned once, every separator from it to the use is `&&` or `;`, and the command
+// holds no group, subshell, compound command or variable-setting builtin (the heredocs are taken out first, see below). Anything else
+// stays an unknown directory.
+// The text without its heredocs: each `<<TAG` operator and the body lines up to the closing TAG line are taken out (a heredoc is data for
+// the command it feeds, it cannot set a variable of the shell that runs the command). null: a heredoc that is not closed.
+const HEREDOC_OP_RX = /(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/g
+function withoutHeredocs(text) {
+  const lines = String(text).split('\n')
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    const tags = []
+    const line = lines[i].replace(HEREDOC_OP_RX, (m, _q, tag) => { tags.push([tag, m.startsWith('<<-')]); return '' })
+    out.push(line)
+    for (const [tag, dash] of tags) {
+      let closed = false
+      for (i++; i < lines.length; i++) {
+        if ((dash ? lines[i].replace(/^\t+/, '') : lines[i]) === tag) { closed = true; break }
+      }
+      if (!closed) return null
+    }
+  }
+  return out.join('\n')
+}
+// Returns segment index -> the segment text with the literal in place (`cd '<dir>'`); the other segments are read as written.
+function literalCdSegments(cmd, segs) {
+  const out = new Map()
+  if (!cmd.includes('$') || !cmd.includes('=')) return out
+  const bare = withoutHeredocs(cmd)
+  if (bare === null) return out
+  let split
+  let defs
+  try {
+    split = protectedSplit(bare)
+    // A pipe between the assignment and the use does not touch the assignment (`S=/x; cd /y && git log | tail -2; cd $S/z`): it reads as `;`
+    // there, unless a neighbour of the pipe is an assignment segment (an assignment in a pipeline runs in a subshell and is lost).
+    const assignSeg = (k) => { const w = k >= 0 && k < split.segs.length ? shellWords(split.segs[k]) : null; return !!w && w.length > 0 && w.every((x) => ASSIGN_RX.test(x.value)) }
+    const seps = split.seps.map((sep, k) => ((sep === '|' || sep === '|&') && !assignSeg(k) && !assignSeg(k + 1) ? ';' : sep))
+    defs = definiteAssignments({ ...split, seps })
+  } catch { return out }
+  if (!split.quoteAware || split.segs.length !== segs.length) return out
+  segs.forEach((seg, i) => {
+    const known = defs[i]
+    if (!known || !known.size || split.segs[i] !== withoutHeredocs(String(seg.own))?.trim()) return
+    const w = shellWords(seg.own)
+    if (!w || !w.length || !['cd', 'pushd'].includes(w[0].value)) return
+    const arg = w.slice(1).find((x) => !/^-[LPe@]+$/.test(x.value))
+    // `dollar` marks an UNQUOTED expansion; a double-quoted one (`cd "$D"`) is read too, but a segment with a single quote or a
+    // backslash may hold the literal text `$D` (`cd '$D'`, `cd \$D`): left unknown
+    if (!arg || (!arg.dollar && /['\\]/.test(seg.own))) return
+    const m = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:\/[^$`*?[\]{}~\s'"\\]*)?)$/.exec(arg.value)
+    const v = m ? known.get(m[1] ?? m[2]) : undefined
+    if (v === undefined || !v.startsWith('/') || /[\s'"\\$`*?[\]{}~]/.test(v)) return
+    out.set(i, `${w[0].value} '${v}${m[3]}'`)
+  })
+  return out
+}
+
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
 // dropped. ctx.cwd keeps its meaning for the git rule (null: unknown, read as the install).
-function moveCwd(own, seg, ctx) {
+function moveCwd(own, seg, ctx, reaches = null) {
   const before = ctx.cwd
   const altBefore = ctx.altCwd ?? null
   cwdAfterSegment(own, ctx)
   const first = shellWords(String(own ?? '').trim())?.[0]?.value
   const isCd = first === 'cd' || first === 'pushd'
+  // DBGATESUBST1125: the git rule's second directory. A cd run on a condition (the segment before it ended in && or
+  // ||) may not run, so the directory before it stays possible; an unconditional cd moves both readings to one place.
+  if (isCd) {
+    if (ctx.condSeg) {
+      if (!ctx.gitAltCwd && before && !(ctx.cwd && sameKey(pathKey(before), pathKey(ctx.cwd)))) ctx.gitAltCwd = before
+    } else ctx.gitAltCwd = null
+  }
   // WRITEGATERELPATH1115: a directory change to a place this gate cannot know: the relative words after it are read
   // against every protected path's tail (fail closed), not dropped
   if (first === 'cd' || first === 'pushd' || first === 'popd') ctx.cwdLost = !ctx.cwd
@@ -1298,7 +2103,12 @@ function moveCwd(own, seg, ctx) {
   }
   if (isCd && seg.sep !== '&&') {
     if (before && !(ctx.cwd && sameKey(pathKey(before), pathKey(ctx.cwd)))) ctx.altCwd = before
-    if (ctx.cwd && !isDirectory(ctx.cwd)) ctx.cwd = null
+    if (ctx.cwd && !isDirectory(ctx.cwd)) {
+      // UNKCWDEXTRACT1121 (review N4): a directory that is not there now but reaches a protected path (it may be made by
+      // then) is an unknown directory, read as one (cwdLost)
+      if (reaches && reaches(ctx.cwd)) ctx.cwdLost = true
+      ctx.cwd = null
+    }
   }
 }
 
@@ -1310,6 +2120,209 @@ function repoTop(dir) {
   }
 }
 
+// PLUGINDIRGIT1125 (Geri 85505, the #3142 follow-up): a named plugin folder (a dynamic entry, see dynamicPluginEntries)
+// inside a git work tree is rewritten by a git that writes that work tree from its top (`git -C <tree> checkout .`,
+// `reset --hard`, `clean -fdx`, `worktree remove <tree>`, `clone <url> <parent>`); classifyWord's ancestor rule never
+// sees it, since the words name the tree, not the folder. For a sub-agent such a git is denied when its work tree, or a
+// path it creates or removes (clone, worktree add/remove/move), holds a dynamic entry. A work tree without one, every
+// agent's own worktree, is not touched, and neither are the verbs that leave the files alone (reads, add, commit,
+// fetch, push, refs). Fail closed: a work tree or a path the gate cannot read counts when an entry sits in a git work
+// tree (or, for a path, when any entry exists). The `/`/$HOME limit of the ancestor rule does not apply here: a git
+// writing a work tree at $HOME would rewrite the entry just the same.
+const GIT_TREE_SAFE = new Set([...GIT_ROOT_READS, 'add', 'commit', 'fetch', 'push', 'tag', 'notes', 'branch', 'remote', 'config',
+  'gc', 'fsck', 'prune', 'reflog', 'count-objects'])
+const GIT_URL_RX = /^[A-Za-z][\w+.-]*:\/\/|^[\w.-]+@[\w.-]+:/
+
+// PLUGINDIRGIT2-1126, what it does NOT see: only the repository's own config is read (config, config.worktree), not
+// the user's global git config or the system one, so a core.worktree or an insteadOf placed there is not seen; those
+// files are on the protected list for writes. `--receive-pack=<cmd>` on a local push runs a command: not a tree write,
+// and a sub-agent can run a command anyway, so no new reach. The config is read before the command runs, so a config
+// written into .git/config by a redirect or another program earlier in the SAME command (`printf ... >> .git/config &&
+// git push ...`) is not seen: a limit of a text-based gate (Geri's #3156 review, F4c). `git config` and `git remote add`
+// writing it in that command are judged on their own.
+// PLUGINDIRGIT2-1126: a repository's git dir and the common dir it shares, from a checkout top (a .git directory, or a
+// linked worktree's `gitdir:` file) or from a git dir given as is. null: unreadable.
+function gitDirsOf({ top, gitDir }) {
+  try {
+    let gd = gitDir
+    if (!gd) {
+      const dotgit = join(top, '.git')
+      if (statSync(dotgit).isDirectory()) gd = dotgit
+      else {
+        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotgit, 'utf-8'))
+        if (!m) return null
+        gd = resolve(top, m[1])
+      }
+    }
+    let common = gd
+    if (existsSync(join(gd, 'commondir'))) common = resolve(gd, readFileSync(join(gd, 'commondir'), 'utf-8').trim())
+    return { gitDir: gd, common }
+  } catch {
+    return null
+  }
+}
+
+// The entries of a repository's config files ({ sec, sub, key, value }, section and key lower-cased), read as plain
+// INI. null when a file is there but not read whole: unreadable, an [include]/[includeIf] (the file it pulls in is not
+// read), or a line continuation. A missing file is no entries.
+function gitConfigEntries(files) {
+  const out = []
+  for (const f of files) {
+    if (!existsSync(f)) continue
+    let text
+    try { text = readFileSync(f, 'utf-8') } catch { return null }
+    let sec = ''
+    let sub = null
+    for (const raw of text.split(/\r?\n/)) {
+      let line = raw.trim()
+      if (!line || line[0] === '#' || line[0] === ';') continue
+      const h = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line)
+      if (h) {
+        const name = h[1].toLowerCase()
+        if (h[2] !== undefined) { sec = name; sub = h[2].replace(/\\(.)/g, '$1') } else if (name.includes('.')) { sec = name.slice(0, name.indexOf('.')); sub = name.slice(name.indexOf('.') + 1) } else { sec = name; sub = null }
+        if (sec === 'include' || sec === 'includeif') return null
+        line = line.slice(h[0].length).trim()
+        if (!line) continue
+      }
+      if (/\\$/.test(line)) return null
+      const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(line)
+      if (!kv) continue
+      let value = ''
+      let quoted = false
+      for (const ch of kv[2] ?? '') {
+        if (ch === '"') { quoted = !quoted; continue }
+        if (!quoted && (ch === '#' || ch === ';')) break
+        value += ch
+      }
+      out.push({ sec, sub, key: kv[1].toLowerCase(), value: value.trim() })
+    }
+  }
+  return out
+}
+
+// The config entries of the repository at `where` (see gitDirsOf), null when unreadable.
+function repoConfig(where) {
+  const d = gitDirsOf(where)
+  if (!d) return null
+  const entries = gitConfigEntries([join(d.common, 'config'), join(d.gitDir, 'config.worktree')])
+  return entries === null ? null : { ...d, entries }
+}
+
+// core.worktree of the repository at `where`: the tree path (relative to the git dir), undefined when not set, null
+// when the config cannot be read.
+function configuredWorkTree(where) {
+  const c = repoConfig(where)
+  if (!c) return null
+  const v = c.entries.filter((e) => e.sec === 'core' && e.sub === null && e.key === 'worktree').pop()
+  return v ? resolve(c.gitDir, expandHome(v.value)) : undefined
+}
+
+function dynGitDeny(sub, args, dir, dirUnknown, workTree, ctx, gitDir) {
+  if (!ctx.subAgent || (GIT_TREE_SAFE.has(sub) && sub !== 'push' && sub !== 'remote')) return false
+  const dyn = installTargets(ctx.root, true, ctx.projectDir, ctx.configDir).list.filter((t) => t.dyn)
+  if (!dyn.length) return false
+  const holds = (p) => { const k = pathKey(p); return dyn.some((t) => underKey(t.key, k)) }
+  const failClosed = () => dyn.some((t) => repoTop(t.abs) !== null)
+  // PLUGINDIRGIT2-1126: a repository's work tree as git writes it: its checkout top, and core.worktree from its config
+  // when that is set (an unreadable config counts as pointing anywhere).
+  const treeHolds = (top, where) => {
+    if (top && holds(top)) return true
+    const cw = configuredWorkTree(where)
+    return cw === null ? failClosed() : !!cw && holds(cw)
+  }
+  // Whether a URL names a local repository whose tree (or core.worktree) holds a named folder. file:// with no host or
+  // localhost is a local path, another host fails closed (Geri's #3156 review, F2).
+  const urlHolds = (u) => {
+    if (/[$`\u0000]/.test(u)) return failClosed()
+    let local = u
+    const f = /^file:\/\/([^/]*)(\/.*)?$/i.exec(u)
+    if (f) {
+      if (f[1] !== '' && f[1].toLowerCase() !== 'localhost') return failClosed()
+      local = f[2] || '/'
+    } else if (GIT_URL_RX.test(u)) return false
+    if (!local.startsWith('/') && !local.startsWith('~') && !dir) return failClosed()
+    const p = resolve(dir ?? '/', expandHome(local))
+    const top = existsSync(join(p, '.git')) ? p : repoTop(p)
+    const where = existsSync(join(p, '.git')) ? { top: p } : existsSync(join(p, 'HEAD')) ? { gitDir: p } : top ? { top } : null
+    return holds(p) || (where ? treeHolds(top, where) : false)
+  }
+  // `git remote add <name> <url>`: a later push to that name reaches the URL, in the same command too (F4a). Judged
+  // like a push to it.
+  if (sub === 'remote') {
+    if (args[0] !== 'add') return false
+    const plain = []
+    for (let j = 1; j < args.length; j++) {
+      if (['-t', '-m'].includes(args[j])) { j++; continue }
+      if (!args[j].startsWith('-')) plain.push(args[j])
+    }
+    return plain.length >= 2 && urlHolds(plain[1])
+  }
+  if (sub === 'push' || sub === 'send-pack') {
+    // A push to a local repository (a path, ".", file://, or a remote whose URL is one) updates that repository's
+    // checked-out tree when it sets receive.denyCurrentBranch=updateInstead. Without a target git pushes to a remote
+    // the config picks: every configured remote is read then (the strict direction). send-pack is the same push
+    // (F3). The positional repository wins over --repo in git, so both are judged (F1).
+    const targets = []
+    let positional
+    for (let j = 0; j < args.length; j++) {
+      const a = args[j]
+      if (a.startsWith('--repo=')) { targets.push(a.slice(7)); continue }
+      if (['--repo', '-o', '--push-option', '--receive-pack', '--exec'].includes(a)) { if (a === '--repo' && args[j + 1] !== undefined) targets.push(args[j + 1]); j++; continue }
+      if (a.startsWith('-')) continue
+      positional = a
+      break
+    }
+    if (positional !== undefined) targets.push(positional)
+    const cur = gitDir === null || dirUnknown ? null : gitDir ? repoConfig({ gitDir }) : (repoTop(dir) ? repoConfig({ top: repoTop(dir) }) : { entries: [] })
+    // A config the gate cannot read whole (an [include] may hold a pushInsteadOf) fails closed whatever the target
+    // looks like (Samu's #3156 review, second item).
+    if (cur === null) return failClosed()
+    // url.<base>.insteadOf / pushInsteadOf in the repository's own config rewrite a target that looks like a relative
+    // path, a URL or a remote's URL into a local repository (Samu's #3156 review): read as pointing anywhere.
+    if (cur.entries.some((e) => e.sec === 'url' && (e.key === 'insteadof' || e.key === 'pushinsteadof'))) return failClosed()
+    const remoteUrls = (name) => cur.entries.filter((e) => e.sec === 'remote' && (name === undefined || e.sub === name) && (e.key === 'url' || e.key === 'pushurl')).map((e) => e.value)
+    const urls = []
+    if (!targets.length) urls.push(...remoteUrls(undefined))
+    for (const t of targets) {
+      if (t && !/^[/.~]/.test(t) && !GIT_URL_RX.test(t) && remoteUrls(t).length) urls.push(...remoteUrls(t))
+      else urls.push(t)
+    }
+    return urls.some(urlHolds)
+  }
+  const base = workTree ?? dir
+  const paths = (list) => {
+    const out = []
+    for (const a of list) {
+      if (/[$`\u0000]/.test(a)) return null
+      if (!a.startsWith('/') && !a.startsWith('~') && !base) return null
+      out.push(resolve(base ?? '/', expandHome(a)))
+    }
+    return out
+  }
+  if (sub === 'clone' || sub === 'worktree') {
+    if (sub === 'worktree' && !['add', 'remove', 'move'].includes(args[0])) return false
+    const plain = (sub === 'worktree' ? args.slice(1) : args).filter((a) => !a.startsWith('-') && !GIT_URL_RX.test(a))
+    // clone without a folder makes the repository's last name in the current directory: that name is checked too, for
+    // every word (an option value such as `--depth 1` is not told apart from the repository here; only stricter)
+    if (sub === 'clone') {
+      for (const a of args.filter((x) => !x.startsWith('-'))) plain.push(basename(a.replace(/\/+$/, '').replace(/\.git$/, '').replace(/^.*:/, '')) || '.')
+    }
+    const ps = paths(plain)
+    return ps === null || ps.some(holds)
+  }
+  // a verb that writes the work tree: the tree is --work-tree, else the checkout the directory belongs to, or the one
+  // core.worktree in that repository's config names (PLUGINDIRGIT2-1126); with --git-dir, its core.worktree, else the
+  // current directory
+  if (workTree === null || (dirUnknown && !workTree) || gitDir === null) return failClosed()
+  if (workTree) return holds(workTree)
+  if (gitDir) {
+    const cw = configuredWorkTree({ gitDir })
+    return cw === null ? failClosed() : holds(cw ?? dir)
+  }
+  const top = repoTop(dir)
+  return !!top && treeHolds(top, { top })
+}
+
 // 'deny', 'allow' (an allowed write in the main checkout: decided, no path rule after it), or null (judge as any other).
 export function gitDecision(words, ctx) {
   const { rootKey } = installTargets(ctx.root)
@@ -1317,6 +2330,8 @@ export function gitDecision(words, ctx) {
   let dir = ctx.cwd
   let dirUnknown = !ctx.cwd
   let pointsIn = false
+  let workTree   // undefined: none given; null: given but unreadable
+  let gitDir     // the same for --git-dir (PLUGINDIRGIT2-1126)
   const configs = []
   let i = 1
   for (; i < words.length && words[i].value.startsWith('-'); i++) {
@@ -1332,8 +2347,11 @@ export function gitDecision(words, ctx) {
       configs.push(val().split('=')[0])
     } else if (/^--(?:git-dir|work-tree)(?:=|$)/.test(v)) {
       const d = val()
-      if (/[$`\u0000]/.test(d) || !(d.startsWith('/') || ctx.cwd)) pointsIn = true
+      const known = !(/[$`\u0000]/.test(d) || !(d.startsWith('/') || ctx.cwd))
+      if (!known) pointsIn = true
       else if (inRootDir(resolve(ctx.cwd ?? '/', expandHome(d)))) pointsIn = true
+      if (v.startsWith('--work-tree')) workTree = known ? resolve(ctx.cwd ?? '/', expandHome(d)) : null
+      else gitDir = known ? resolve(ctx.cwd ?? '/', expandHome(d)) : null
     }
   }
   const sub = words[i]?.value ?? ''
@@ -1346,7 +2364,13 @@ export function gitDecision(words, ctx) {
   if (sub === 'branch' && args.some((a) => /^-[A-Za-z]*[fmMcC]|^--(?:force|move|copy)$/.test(a))
     && args.some((a) => /^(?:origin\/|remotes\/|refs\/remotes\/)/.test(a))) return 'deny'
   if (sub === 'config') {
-    const plain = args.filter((a) => !a.startsWith('-'))
+    // The value of an option in its own word (`-f <file>`, `--type path`) is not the key: skipped, so `git config -f
+    // <file> core.worktree <x>` is read like `--file=<file>` (Geri's #3156 review, F4b; a gap on develop too).
+    const plain = []
+    for (let j = 0; j < args.length; j++) {
+      if (['-f', '--file', '--blob', '--type', '--default', '--comment', '--value'].includes(args[j])) { j++; continue }
+      if (!args[j].startsWith('-')) plain.push(args[j])
+    }
     const verb = ['set', 'unset', 'get', 'list', 'edit', 'rename-section', 'remove-section'].includes(plain[0]) ? plain.shift() : null
     const reading = verb === 'get' || verb === 'list' || args.some((a) => /^--(?:get|get-all|get-regexp|get-urlmatch|list)$|^-l$/.test(a))
       || (!verb && plain.length === 1 && !args.some((a) => /^--(?:unset|unset-all|add|replace-all|rename-section|remove-section|edit)$|^-e$/.test(a)))
@@ -1355,6 +2379,7 @@ export function gitDecision(words, ctx) {
   }
   if (sub === 'remote' && ['set-url', 'rename', 'remove', 'rm', 'set-branches', 'set-head'].includes(args[0] ?? '')) return 'deny'
   if (sub === 'remote' && args[0] === 'add' && args.includes('origin')) return 'deny'
+  if (dynGitDeny(sub, args, dir, dirUnknown, workTree, ctx, gitDir)) return 'deny'
   // the main checkout
   const inRoot = pointsIn || dirUnknown || inRootDir(dir)
   if (!inRoot) return null
@@ -1499,6 +2524,10 @@ function roughCommands(cmd) {
   return out
 }
 
+// 47eeb016: the written file the script rule treated as run, and the protected name that matched in its text.
+// redirect noise a read-only reading may ignore: fd dups and /dev/null, as whole tokens only (not /dev/nullx)
+const REDIRECT_NOISE_RX = /\d*>&\d(?![\w/.])|\d*>\s*\/dev\/null(?![\w/.])/g
+let scriptDetail = null
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
@@ -1524,15 +2553,22 @@ export function subshellParts(own) {
 const DIR_CHANGE_RX = /(?:^|[\s;&|(`{])(?:cd|pushd|popd)(?=$|[\s;&|)`}])/
 
 // Bash: does the command write a protected install path? true = deny.
+// The fast-path reading context of installFileDeny; caughtItem reads the same one to name what a deny caught.
+function strictCtx(cmd, opts) {
+  return { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd, true),
+    caseInsensitiveFs: typeof opts.caseInsensitiveFs === 'boolean' ? opts.caseInsensitiveFs : undefined,
+    reShell: true,
+    // WRITEGATERELPATH1115: a command that sets HOME itself: a `cd ~` / `cd $HOME` there leads to no known directory
+    homeTouched: /(?<![$\w{])HOME(?!\w)/.test(cmd.replace(/\$(?=['"])|["'\\]/g, '')) }
+}
+
 export function installFileDeny(command, opts = {}) {
+  scriptDetail = null
   const cmd = String(command ?? '')
   // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
   // test), whose hits include the literal reading's; the real reading (for python a python start, py-inline-data.py)
   // is computed only past it. (Only the segment reading below and the dotglob test read it.)
-  const ctx0 = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd, true),
-    reShell: true,
-    // WRITEGATERELPATH1115: a command that sets HOME itself: a `cd ~` / `cd $HOME` there leads to no known directory
-    homeTouched: /(?<![$\w{])HOME(?!\w)/.test(cmd.replace(/\$(?=['"])|["'\\]/g, '')) }
+  const ctx0 = strictCtx(cmd, opts)
   const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir
     && (t.pattern ? ['exact', 'under'].includes(patternRel(pathKey(cwd), t)) : underKey(pathKey(cwd), t.key)))
   const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd) }
@@ -1564,6 +2600,12 @@ export function installFileDeny(command, opts = {}) {
       return r === 'ancestor' || (t.dir && (r === 'exact' || r === 'under'))
     })
   }
+  // UNKCWDEXTRACT1121 (review round 3, Dani 1): the CLASS rule (a re-shelling program whose text holds an extract word) does not count the
+  // caller's own agent directory as a protected place: the agent writes there anyway (its HANDOFF.md), and a heredoc or a sed text that
+  // only NAMES `patch` or `tar` is no extract. An unknown directory, the install root, scripts/ and another agent's directory still
+  // count. A target-less extract in the own directory is judged by the rules below as before.
+  const ownDirKey = ctx.subAgent ? callerAgentDirKey(ctx.root, ctx.projectDir) : null
+  const classProtected = (cwd) => cwdReaches(cwd) && !(ownDirKey && sameKey(pathKey(resolve(cwd)), ownDirKey))
   // CPDESTDIR1104 (Dani 69118, Samu 69122): where a copy, move, link or install LANDS is judged always, not only after
   // a protected word was found. A destination that is a directory names no file, so `cp x/.mcp.json ../other/` found
   // nothing and passed. Each source's landing (destination + its basename) and the destination itself go through
@@ -1575,6 +2617,10 @@ export function installFileDeny(command, opts = {}) {
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
     if (EXTRACT_DIR_FLAGS[name]) {
       const dir = extractTargetDir(vals, name)
+      // UNKCWDEXTRACT1121: a relative target after an unknown directory change is relative to that unknown directory
+      if (dir != null && ctx.cwdLost && !(dir.startsWith('/') || dir === '~' || dir.startsWith('~/'))) return true
+      // review round 2 R4: a ~user or a brace target is no directory this gate can resolve (the base read it relative to the cwd)
+      if (dir != null && (/^~[^/]/.test(dir) || dir.includes('{'))) return true
       return dir != null && cwdReaches(absOf(dir))
     }
     if (!COPIERS.has(name)) return false
@@ -1622,9 +2668,117 @@ export function installFileDeny(command, opts = {}) {
     }
     return false
   }
+  // UNKCWDEXTRACT1121 (review round 1 N2, N3): the extract rule (a target-less extract into a cwd that is unknown or
+  // reaches a protected path; an extract target relative to an unknown cwd, or one that reaches a protected path) on
+  // what a command RUNS, at the directory it runs in:
+  //   - a wrapper (env, sudo, nice, timeout, ...: unwrapRun) is taken off, and its directory changes (env -C/--chdir,
+  //     sudo -D/--chdir), followed in order, are where the command runs: it is judged at each (the stricter); an
+  //     expansion, or a relative one from an unknown cwd, is an unknown directory;
+  //   - a shell's code (its -c word, or the text piped or heredoc'd into it) is read roughly with its cd followed, every
+  //     command at every directory the reading has passed (the stricter, as ancestorOnlyHolds); a shell in that code
+  //     once more (two levels).
+  const extractAt = (cwd, lost, fn) => {
+    const saved = [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir]
+    ctx.cwd = cwd
+    ctx.altCwd = null
+    ctx.cwdLost = lost
+    ctx.cwdInsideDir = insideDir(cwd)
+    try { return fn() } finally { [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir] = saved }
+  }
+  const extractDenied = (words, stdinCode = '', depth = 0, text = null) => {
+    const { rest, chdirs, splits } = unwrapRun(words)
+    if (!rest.length && !splits.length) return false
+    const n = rest.length ? commandName(rest) : ''
+    // review round 2 R2 (fail closed, a class): where the cwd is unknown or reaches a protected path, a program that runs text as commands
+    // with an extract word in its text is denied, whatever reading of that text below would or would not follow it
+    const ujraShell = reshells(rest, splits)
+    const szoveg = text ?? words.map((w) => w.value).join(' ')
+    const here = () => {
+      if (ujraShell && (ctx.cwdLost || classProtected(ctx.cwd)) && writerWordIn(szoveg)) return true
+      // R1: env -S / --split-string: each split string is a command line, read as one
+      for (const sp of splits) if (depth >= 2 ? writerWordIn(sp) : roughExtracts(sp, depth + 1)) return true
+      if (!rest.length) return false
+      if (writesIntoCwd(rest, n) && (ctx.cwdLost || cwdReaches(ctx.cwd))) return true
+      if (EXTRACT_DIR_FLAGS[n] && landingDenied(rest, n)) return true
+      // the depth limit: a code text read no deeper is denied when it holds an extract word (fail closed)
+      const tovabb = (code) => !!code && (depth >= 2 ? writerWordIn(code) : roughExtracts(code, depth + 1))
+      const sn = rest.length ? (commandName(rest) || rest[0].value.slice(rest[0].value.lastIndexOf('/') + 1)) : ''
+      if (!SHELLS_ALL.has(sn)) return false
+      // R2: the -c code is the word after -c; a rough reading (depth > 0) splits the code into words, so all of them from there on are the code
+      const ci = rest.findIndex((w, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))
+      let code = ''
+      if (ci > 0) {
+        const k = ci + 1 < rest.length ? ci + 1 : -1
+        code = k < 0 ? '' : depth > 0 ? rest.slice(k).map((w) => w.value).join(' ') : rest[k].value
+      } else {
+        // the stdin is the code: no script word, or -s (its positional words are arguments), or a script word that is the stdin
+        const lead = rest.slice(1)
+        const elso = lead.find((w) => !w.value.startsWith('-'))
+        if (!elso || lead.some((w) => /^-[A-Za-z]*s[A-Za-z]*$/.test(w.value)) || STDIN_SCRIPTS.has(elso.value)) code = stdinCode
+      }
+      return tovabb(code)
+    }
+    // the directory changes in order (`env -C a sudo -D b`: b from a); the command runs in the LAST one (N5, review round 2): the
+    // intermediate ones are only the base of a relative later one. An expansion, a brace, ~user or a relative one from an unknown cwd: unknown
+    const at = () => {
+      if (!chdirs.length) return here()
+      let cur = ctx.cwdLost ? null : ctx.cwd ?? null
+      for (const d of chdirs) {
+        if (!d || /[$`*?[{]/.test(d) || /^~[^/]/.test(d)) cur = null
+        else if (d.startsWith('/') || d === '~' || d.startsWith('~/')) cur = resolve(expandHome(d === '~' ? '~/' : d))
+        else cur = cur ? resolve(cur, d) : null
+      }
+      return extractAt(cur, !cur, here)
+    }
+    return !!(at() || (ctx.altCwd && extractAt(ctx.altCwd, false, at)))
+  }
+  const roughExtracts = (text, depth = 0) => {
+    const c = { ...ctx }
+    const cwds = [[ctx.cwd ?? null, !!ctx.cwdLost], ...(ctx.altCwd ? [[ctx.altCwd, false]] : [])]
+    for (const words of roughCommands(text)) {
+      if (cwds.some(([cwd, lost]) => extractAt(cwd, lost, () => extractDenied(words, '', depth)))) return true
+      if (!['cd', 'pushd', 'popd'].includes(words[0].value)) continue
+      cwdAfterSegment(words.map((w) => w.value).join(' '), c)
+      const next = [c.cwd ?? null, !c.cwd]
+      if (!cwds.some(([cwd, lost]) => cwd === next[0] && lost === next[1])) cwds.push(next)
+    }
+    return false
+  }
   // A flat $(...) naming a protected path is kept as written (not replaced by an
   // opaque marker), so its segment fails to parse below and is denied.
-  const segs = shellSegments(cmd, { surface: 'security', projectRoot: ctx.root, keepSubst: (inner) => hitsIn(inner, ctx).length > 0 })
+  // 47eeb016: ...unless the outer command is a reader and everything inside the substitution is a plain reader too
+  // (`grep -n x $(ls <root>/scripts/hooks/*.mjs)`): nothing there can write, so the substitution is blanked as usual.
+  // Anything else (a redirect write, a directory changer, an interpreter, a non-reader outer such as curl -d) stays kept.
+  let outerReadersOnly
+  const outerIsReader = () => {
+    if (outerReadersOnly !== undefined) return outerReadersOnly
+    let flat = cmd
+    for (let i = 0; i < 8; i++) flat = flat.replace(/[$<]\(([^()]*)\)/g, ' X ')
+    outerReadersOnly = !/[$<>`()]/.test(flat.replace(REDIRECT_NOISE_RX, '')) && splitSegments(flat).filter(Boolean).every((sg) => {
+      const w = shellWords(sg)
+      if (!w || !w.length) return false
+      const n = commandName(w)
+      return READERS.has(n) || isReadOnlyFsCommand(w, n)
+    })
+    return outerReadersOnly
+  }
+  const innerReadOnly = (inner) => {
+    if (/>/.test(inner.replace(REDIRECT_NOISE_RX, ''))) return false
+    const cmds = roughCommands(inner)
+    return cmds.length > 0 && cmds.every((w) => {
+      const n = commandName(w)
+      // DIR_CHANGERS decides only for `find` here: a find with no action counts as read-only below, but it walks a
+      // directory, so it stays kept as written (conservative). The other directory changers are never readers.
+      if (DIR_CHANGERS.has(n) || INTERPRETERS.has(n) || writesIntoCwd(w, n)) return false
+      return READERS.has(n) || isReadOnlyFsCommand(w, n)
+    })
+  }
+  // 47eeb016: a flat process substitution `<(cat <path>)` is blanked under the same two conditions (shellWords cannot
+  // read it, so it would deny the whole segment); with a writer inside or a non-reader outer it stays.
+  const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
+    hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
+  const segs = shellSegments(cmdForSegs, { surface: 'security', projectRoot: ctx.root,
+    keepSubst: (inner) => hitsIn(inner, ctx).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
   // A git write or an implicit cwd writer inside a live command substitution: the segments below see only a marker
   // in its place.
   for (const inner of liveSubstitutions(cmd)) {
@@ -1633,6 +2787,7 @@ export function installFileDeny(command, opts = {}) {
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
     }
+    if (roughExtracts(inner)) return true // UNKCWDEXTRACT1121 (review N3): its cd followed
   }
   // An unresolved quoting whose only mention is a directory on the way to a protected path, the install root itself
   // most often (`cd <root>; ... "$(cd $d; git remote get-url origin)"`, Marveen 57083). Holds when the rest, read
@@ -1738,12 +2893,23 @@ export function installFileDeny(command, opts = {}) {
     // a substitution is not lost.
     const hits = hitsIn(cmd, ctx)
     if (hits.some((h) => h.kind !== 'ancestor') || (hits.length && !ancestorOnlyHolds(cmd))) return true
+    // GATEPATHNORM1118 (e): a file written by a redirect and named again later, in a command the segmenter cannot read
+    // (a quoted substitution with an expansion inside: bash <<< "$(cat $S/a.sh)", eval "`cat $S/a.sh`"). The written
+    // text cannot be told apart from its run here, so it is read as commands: quotes and printf/echo escapes undone, a
+    // protected name in it is denied.
+    const written = [...cmd.matchAll(/>>?\s*['"]?([^\s;&|'"()<>`]+)/g)].map((m) => ({ t: m[1], at: m.index + m[0].length }))
+      .filter(({ t }) => t !== '/dev/null' && !/^&\d*-?$/.test(t) && lastPart(t))
+    if (written.some(({ t, at }) => cmd.slice(at).includes(lastPart(t)))) {
+      const asCommands = cmd.replace(/\\[nr]/g, '\n').replace(/['"`]/g, ' ')
+      if (hitsIn(asCommands, ctx).some((h) => h.kind !== 'ancestor')) return true
+    }
     for (const words of roughCommands(cmd)) {
       const git = gitWords(words)
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
       if (landingDenied(words, commandName(words))) return true
     }
+    if (roughExtracts(cmd)) return true // UNKCWDEXTRACT1121 (review N3): its cd followed
     return false
   }
   const tainted = new Set()
@@ -1762,12 +2928,17 @@ export function installFileDeny(command, opts = {}) {
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
+  const literalCds = literalCdSegments(cmdForSegs, segs)
   for (const seg of segs) {
-    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd] = cwdStack.pop()
+    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
-    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null])
+    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
+    // DBGATESUBST1125: this segment runs on a condition when the one before it ended in && or ||
+    const at = segs.indexOf(seg)
+    ctx.condSeg = at > 0 && (segs[at - 1].sep === '&&' || segs[at - 1].sep === '||')
     closing = sub.closes
     const own = sub.body
+    const ownMove = literalCds.get(segs.indexOf(seg)) ?? own // UNKCWDEXTRACT1121 (review round 3, Dani 2): a cd to a literal variable
     const words = shellWords(own)
     // INSTRFILES1104 A: with no re-shelling program in the command, quoted spans and heredoc bodies hold no glob.
     // Not when a later segment of the command runs the file this one writes (Dani 69850: `cat > x.sh <<'EOF' ...
@@ -1790,13 +2961,18 @@ export function installFileDeny(command, opts = {}) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
       }
+      if (roughExtracts(own)) return true // UNKCWDEXTRACT1121 (review N3)
     }
     const name = words ? commandName(words) : ''
     if (words && words.length && DIR_CHANGERS.has(name) && both(() => claudeDirCopyIn(words, ctx))) return true
     const git = words && gitWords(words)
     if (git) {
       const g = gitDecision(git, ctx)
-      if (g === 'deny') return 'git'
+      // DBGATESUBST1125 (Dani 57400 for git): a cd that is itself run on a condition (after `false &&`, `true ||`) may
+      // not run at all, so the directory before it stays possible (ctx.gitAltCwd); the git rule reads that one too.
+      // Before, only an unreadable tail in the same command (`"$(date +%s $y)"`) made such a git write a deny, by
+      // making the whole command unreadable. An unconditional `cd /existing; git ...` is not affected (#2384).
+      if (g === 'deny' || (ctx.gitAltCwd && gitDecision(git, { ...ctx, cwd: ctx.gitAltCwd }) === 'deny')) return 'git'
       if (g === 'allow') continue
     }
     if (words && words.length && !usesTainted && both(() => landingDenied(words, name))) return true
@@ -1822,23 +2998,34 @@ export function installFileDeny(command, opts = {}) {
         const rest = ws.map((w) => w.value).filter((v, i, a) => !a.slice(0, i + 1).every((x) => /^[A-Za-z_]\w*=/.test(x)))
         const [w, ...args] = rest
         if (!w) return false
-        if (targets.includes(w)) return true
+        if (spellings.includes(w)) return true
         if (!/^(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.|python[\d.]*|node|perl|ruby|php)$/.test(w)) return false
         const script = args.find((v) => !v.startsWith('-'))
-        return script !== undefined && targets.includes(script)
+        return script !== undefined && spellings.includes(script)
       })
-      if (targets.length && (runsWrittenFile(segs, k, targets, cmd) || prefixedRun())) {
+      // GATEPATHNORM1118: the run checks take every spelling of the written file, resolved at each segment's directory
+      const spellings = targets.length ? writtenFileSpellings(segs, k, targets, ctx) : targets
+      if (targets.length && (runsWrittenFile(segs, k, spellings, cmd) || prefixedRun())) {
         const text = [pipedInText(k), scriptTextOf(own, seg.bodies, name)].filter(Boolean).join('\n')
         // a name an earlier segment assigned a protected path to, used in the text: an unquoted heredoc expands it as it
         // is written, an exported one expands as the file runs
-        if (taintedIn(text)) return true
+        if (taintedIn(text)) { scriptDetail = { file: targets[0], name: text.match(/\$\{?(\w+)/)?.[0] ?? '(tainted variable)' }; return true }
+        // GATEPATHNORM1118: "only a shell runs it" read over the other spellings too, so a run under another spelling is
+        // read as the same run under the written one. Where the written names are named again (the only runs the earlier
+        // reading saw), the written names must agree as well; the later-directory reading takes either: neither can pass
+        // more than before.
+        const literalNamed = segs.slice(k + 1).some((s) => targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t)))
+          || liveSubstitutions(cmd).some((x) => namesAny(x, targets))
+        const shellRunsOnlyJudge = () => shellRunsOnly(segs, k, spellings, text) && (!literalNamed || shellRunsOnly(segs, k, targets, text))
+        const shellRunsOnlyLater = () => shellRunsOnly(segs, k, targets, text) || shellRunsOnly(segs, k, spellings, text)
         // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
         const judge = () => {
           const hits = text ? hitsIn(text, ctx) : []
+          if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
           // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
           // the file; another interpreter changes directory in its own language, which this reading does not see.
-          return hits.length > 0 && (!shellRunsOnly(segs, k, targets, text) || !ancestorOnlyHolds(text) || dirChangeInScript(text))
+          return hits.length > 0 && (!shellRunsOnlyJudge() || !ancestorOnlyHolds(text) || dirChangeInScript(text))
         }
         if (both(judge)) return true
         // ...and at every directory a later segment moves to before the file runs (`cd <dir> && sh s.sh`, Dani #2546):
@@ -1848,8 +3035,9 @@ export function installFileDeny(command, opts = {}) {
         // its inline form is (PATHGLOBSPLIT1105).
         const judgeLater = () => {
           const hits = text ? hitsIn(text, ctx) : []
+          if (hits[0]) scriptDetail = { file: targets[0], name: hits[0].word }
           if (hits.some((h) => h.kind !== 'ancestor')) return true
-          return hits.length > 0 && shellRunsOnly(segs, k, targets, text) && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
+          return hits.length > 0 && shellRunsOnlyLater() && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
         }
         // GATEOPENFORMS1118: a later directory change that cannot be followed (`cd $D && sh s.sh`) is an unknown
         // directory: the text is read there as a command run after such a cd is (WRITEGATERELPATH1115)
@@ -1864,9 +3052,16 @@ export function installFileDeny(command, opts = {}) {
         if (code && (taintedIn(code) || both(() => shellTextDenied(code)))) return true
       }
     }
+    // UNKCWDEXTRACT1121: after a directory change the gate cannot follow, a target-less extract lands in an unknown
+    // directory -- possibly the install root or scripts/ -- so it is denied in either branch below (fail closed, as
+    // WRITEGATERELPATH1115 reads a relative word after such a cd); behind a wrapper and in a shell's code too (review N2, N3)
+    if (words && words.length) {
+      const bemenet = [pipedInText(segs.indexOf(seg)), ...seg.bodies].filter(Boolean).join('\n')
+      if (extractDenied(words, bemenet, 0, [own, bemenet].join('\n'))) return true
+    }
     if (!rawHits.length && !usesTainted) {
       if (words && words.length && writesIntoCwd(words, name) && (cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd)))) return true
-      moveCwd(own, seg, ctx)
+      moveCwd(ownMove, seg, ctx, cwdReaches)
       continue
     }
     if (!words || !words.length) return true
@@ -1883,7 +3078,7 @@ export function installFileDeny(command, opts = {}) {
       continue
     }
     const hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' }))
-    if (!hits.length && !usesTainted) { moveCwd(own, seg, ctx); continue } // only message data names it
+    if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       const next = segs[segs.indexOf(seg) + 1]
@@ -1892,14 +3087,14 @@ export function installFileDeny(command, opts = {}) {
         const nn = nw ? commandName(nw) : ''
         if (!nw || !(READERS.has(nn) || isReadOnlyFsCommand(nw, nn))) return true
       }
-      moveCwd(own, seg, ctx)
+      moveCwd(ownMove, seg, ctx, cwdReaches)
       continue
     }
     if (name === 'git' && gitIsRead(words)) continue
     // PLUGINCODEWRITE1104: a `cp` whose DESTINATION (its last operand) is no protected path only reads the protected
     // sources it names (copying a shared skill into one's own directory). A link-making or target-directory flag
     // (-l, -s, -t, --link, --symbolic-link, --target-directory) keeps the deny: the copy would share the protected file.
-    if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(own, seg, ctx); continue }
+    if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
     if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue
@@ -1966,6 +3161,76 @@ export function claudePluginWrite(command) {
   })
 }
 
+// KEYCHAINCREDWRITE1201 (Dani, the macOS pair of SHAREDCREDWRITE1201): on macOS the main agent's Claude login lives in
+// the Keychain item "Claude Code-credentials" (a CLAUDE_CONFIG_DIR's own item: "Claude Code-credentials-<hash>"). A
+// sub-agent or a worker that adds, updates or deletes it, or changes who may read it, logs the main agent out or puts a
+// login of its own choosing in its place. Denied for them: the generic-password WRITE verbs of `security` when the
+// service is that login's (prefix, any case), missing (a delete without -s matches the first item of the account) or not
+// a literal (a variable, a substitution), and a `security` that reads its commands from stdin (-i, -p: the gate cannot see
+// them). The read verbs (find-generic-password: the fleet's auth diagnostics) and every other service stay free; the
+// fleet's own add/delete-generic-password calls name other services (measured 2026-12-01 on 30 days of transcripts). The
+// dashboard's clearWorkerKeychainEntry is no tool call. Not covered (stated limit): the keychain search list and the
+// default keychain (list-keychains -s, default-keychain -s), which the codesign recipes set, and a `security` started
+// from a script.
+const KEYCHAIN_WRITE_VERBS = new Set(['add-generic-password', 'delete-generic-password', 'set-generic-password-partition-list'])
+const CLAUDE_LOGIN_SERVICE_RX = /^claude code-credentials/i
+// A segment the shell-word parser cannot split (a redirect tail, a nested quote): quote-aware rough words, each marked
+// when an expansion builds it, so the same service rule below reads it.
+function roughWords(seg) {
+  return (seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']*)*/g) ?? [])
+    .map((t) => ({ value: t.replace(/^["']|["']$/g, '').replace(/(?<=\S)["'](?=\S)/g, ''), dollar: /[$`]/.test(t) && !/^'[^']*'$/.test(t) }))
+}
+// `security -i` / `-p` reads its commands from stdin. It passes only when that stdin is a pipe from a literal printf or
+// echo (no expansion) and the whole command never names the login's service; a file, a heredoc that names it, a
+// variable or a command's output is input the gate cannot read.
+function keychainStdinSafe(text) {
+  if (/claude\s*code-credentials/i.test(text.replace(/["'\\]/g, ''))) return false
+  const m = /(?:^|[;&(]|\|\|)\s*(?:printf|echo)\s+([^|;&]*)\|\s*(?:\/usr\/bin\/)?security\s+-[a-z]*[ip]/.exec(text)
+  return !!m && !/[$`]/.test(m[1]) && !/(?<!<)<(?!<)/.test(text)
+}
+export function keychainLoginWrite(command) {
+  const text = String(command ?? '')
+  if (!/s['"\\]*e['"\\]*c['"\\]*u['"\\]*r['"\\]*i['"\\]*t['"\\]*y/.test(text)) return false
+  // A heredoc body is data here (a shell that reads one is judged as shell code by decide()); unsplittable: every line
+  const segs = shellSegments(text)?.map((s) => s.own) ?? splitSegments(text)
+  for (const seg of segs) {
+    let words = shellWords(seg) ?? roughWords(seg)
+    while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
+    let rest = unwrapRun(words).rest
+    if (rest.length && commandName(rest) === 'xcrun') {
+      // xcrun [--sdk X | --toolchain X | -flags] security ...
+      rest = rest.slice(1)
+      while (rest.length && rest[0].value.startsWith('-')) rest = rest.slice(/^--?(?:sdk|toolchain)$/.test(rest[0].value) ? 2 : 1)
+    }
+    if (!rest.length || commandName(rest) !== 'security') continue
+    let i = 1
+    let verb = ''
+    for (; i < rest.length; i++) {
+      const v = rest[i].value
+      if (v === '-i' || v === '-p' || /^-[hlqv]*[ip]/.test(v)) { if (keychainStdinSafe(text)) break; return true } // commands from stdin
+      if (v.startsWith('-')) continue
+      verb = v
+      break
+    }
+    if (!KEYCHAIN_WRITE_VERBS.has(verb)) continue
+    // every service the call names: none, an opaque one, or the login's is a deny
+    const services = []
+    const args = rest.slice(i + 1)
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k]
+      let val = null
+      if (w.value === '-s' || w.value === '--service') { val = args[k + 1] ?? { value: '', dollar: false }; k++ }
+      else if (w.value.startsWith('-s') && w.value.length > 2 && !w.value.startsWith('--')) val = { value: w.value.slice(2), dollar: w.dollar }
+      else if (w.value.startsWith('--service=')) val = { value: w.value.slice(10), dollar: w.dollar }
+      if (val !== null) services.push(val)
+    }
+    if (!services.length) return true
+    // \u0000: the marker the segmenter leaves for a plain $(cmd)
+    if (services.some((s) => s.dollar || /[$`\u0000]/.test(s.value) || CLAUDE_LOGIN_SERVICE_RX.test(s.value.trim()))) return true
+  }
+  return false
+}
+
 // --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
 // An MCP tool reaches local paths through its own arguments (mcp-file-targets.mjs names them). Each one is judged on
 // this gate's own engine:
@@ -1990,6 +3255,7 @@ function dirTargetDeny(raw, opts) {
   const { list } = installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir)
   for (const t of list) {
     if (t.pattern) {
+      if (ownedByCaller(t, key)) continue
       // agents/*/x: the directory is the pattern's parent or above it (one `*` per segment)
       for (let i = 0; i < key.length; i++) {
         const K = normalizePathSegments(key[i])
@@ -2048,7 +3314,10 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
   return { deny: true, reason: 'mcp-install-file' }
 }
 
-function decide(toolName, toolInput, opts = {}) {
+// Refs #2974, #2975: how deep a shell code inside a shell code is still read (bash -c "sh -c '...'"); deeper denies.
+const SHELL_CODE_DEPTH = 8
+
+function decide(toolName, toolInput, opts = {}, depth = 0) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -2062,10 +3331,25 @@ function decide(toolName, toolInput, opts = {}) {
     const command = String(toolInput?.command ?? '')
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
+    if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
-    const file = installFileDeny(command, opts)
-    if (file === true && subOnly() && !installFileDeny(command, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
+    scriptDetail = null
+    // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
+    const paths = substituteDefiniteCommand(command)
+    const file = installFileDeny(paths, opts)
+    // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
+    if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     if (file) return { deny: true, reason: file === 'git' ? 'git' : 'install-file' }
+    // Refs #2974, #2975: the code this command hands to a shell (sh/bash -c, eval, trap, a shell reading a heredoc or a
+    // here-string, source) runs as a command of its own, so it is judged as one, with every rule above: the file-level
+    // database rule (#2974) and a `cd` to an unknown directory read as the install (#2975) reach it too. It is judged in
+    // the caller's cwd. This only adds denies: the outer command was already judged and passed.
+    const codes = shellCodeStrings(command, { strictStdin: true })
+    if (codes.length && depth >= SHELL_CODE_DEPTH) return { deny: true, reason: 'install-file' }
+    for (const code of codes) {
+      const inner = decide('Bash', { command: code }, opts, depth + 1)
+      if (inner.deny) return inner
+    }
   }
   return { deny: false }
 }
@@ -2085,52 +3369,51 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, auth_sessions, dashboard_users, ' +
-  'device_keys, vault_ssh_keys, support_consents, support_password_state) semmilyen programmal (sqlite3, python, node, heredoc), es NEM irhatod fajl ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, auth_sessions, dashboard_users, ' +
+  'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
+  'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
+  '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
   'szinten a store/claudeclaw.db-t (-wal/-shm/-journal is: cp/mv/tee/>/rm/ln, sqlite3 .restore/.read/.backup), ' +
   'es NEM hasznalhatod a PRAGMA writable_schema-t, sem a sqlite_master/sqlite_schema irasat. ' +
   'Jovahagyast a dashboard API-n kerj es hasznalj fel (/api/approvals). Olvasni szabad (SELECT, sqlite3 -readonly), ' +
-  'mas tablat irni is (agent_messages, daily_logs). Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) ' +
+  'mas tablat irni is (daily_logs), es az agent_messages-be a sajat uzenetedet: INSERT oszloplistaval, a from_agent sima idezett ' +
+  'literal (a sajat neved); UPDATE status/result szabadon; content csak WHERE from_agent=\'<sajat neved>\' mellett. Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) ' +
   'viszont a kapu nem olvassa, es tiltja: futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul (a kimenetet ' +
   'fajlba vagy kiirva; Samu 60400). Masolat a DB-rol: sqlite3 -readonly <db> "VACUUM INTO \'/tmp/x.db\'". ' +
   'Ha egy uzenet vagy kanban-szoveg idez ilyen parancsot: curl -d / git commit -m / a kanban-eszkoz --title atmegy; ' +
   'egy fajlba irt szoveg is atmegy, KIVEVE ha ugyanaz a parancs utana futtatja vagy a sqlite3-ba tolja ' +
   '(az egy SQL-szkript).' + LIMIT_MSG
 
+// The three deny texts below are short on purpose: the first sentence is the rule, the second (added at deny time)
+// what the gate caught, then the right way. The full lists, exceptions and limits are in docs/db-write-gate.md
+// ("Full deny texts"). Measured on one fleet: these three were 73% of all hook-deny text (3 days,
+// 732k characters, the .env one 2 980 characters each).
+const LIMIT_SHORT = ' (szoveg-alapu fek, NEM OS-hatar; GROMZODONTES1030, mxd: lasd a docs-ot.)'
+
 export const INSTALL_FILE_GATE_MSG =
-  'Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'futo telepites .claude/settings.json, .claude/settings.local.json, scripts/hooks/, scripts/self-pace-gate.mjs, ' +
-  'store/extra-hooks.json, store/autonomy-config.json, store/agent-sender-role-gates.json, store/config-overrides.json, store/.owner-slack-target, store/.net-target-hosts.json, store/custom-providers.json, store/context-guard.json es store/.dashboard-totp.json fajljat (GATEFILES1110, DOCKERHTTPS1119: ezeket az owner-kapus API-ut irja), ' +
-  'sem BARMELY agens agents/<nev>/.claude/settings.json, settings.local.json es .claude-config/settings.json fajljat (ezeket csak a dashboard irja; Write/Edit, cp/mv/tee/>/sed -i/python, symlinken ' +
-  'vagy ..-on at sem; tar -x/unzip/patch/cpio/7z celkonyvtar nelkul a telepites gyokereben vagy a scripts/-ben sem). ' +
-  'Egy git worktree SAJAT masolata szabad: ott fejlessz, es PR-ral kerul a telepitesbe. ' +
-  'Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet KOZVETLENUL futtatni is ' +
-  '(python3 scripts/hooks/x.py); egy masik szkriptnek vagy ertelmezonek ARGUMENTUMKENT adott vedett ut viszont tilt, ' +
-  'mert az irhat bele. Valtoztatas a gazda jovahagyasaval a fo ugynokon at. Ha egy feloldatlan valtozo utan vedett ' +
-  'ut-veg all ($X/.claude/settings.json), azt nem tudom ellenorizni, ezert tiltom: kifejezett ut kell. Ha a parancs ' +
-  'idezese nem bonthato fel (idezojeles parancs-behelyettesites) ES vedett utat emlit, tiltom. Egy fajlba irt szoveg, ' +
-  'ami csak EMLITI a vedett utat (uzenet, komment), atmegy; az nem, amit ugyanaz a parancs utana futtat (egy szkript). ' +
-  'Elrontott telepites helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz.' + LIMIT_MSG
+  'Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre): a futo telepites hookjait, settings-fajljait ' +
+  'es kapu-konfigjait csak a dashboard es az owner-kapus API irja. ' +
+  'Helyes ut: egy git worktree SAJAT masolataban fejlessz, PR-ral kerul a telepitesbe; valtoztatas a gazda ' +
+  'jovahagyasaval a fo ugynokon at. Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet ' +
+  'KOZVETLENUL futtatni is; egy masik szkriptnek vagy ertelmezonek ARGUMENTUMKENT adott vedett ut viszont tilt. ' +
+  'Teljes lista, kivetelek, elrontott telepites helyreallitasa: docs/db-write-gate.md ("Telepitesi kapu-fajlok", ' +
+  '"Vesz-helyreallitas").' + LIMIT_SHORT
 
 export const SUBAGENT_FILE_GATE_MSG =
-  'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre). NEM irhatod a futo telepites ' +
-  '.env fajljat (SUDO_AGENTS, MAIN_AGENT_ID es a kapuk lazito kapcsoloi innen jonnek), sem a store/provenance-gate-rules.json, ' +
-  'store/outgoing-copy-gate-rules.json, store/credential-gate.json, store/egress-measure-hosts.json es ' +
-  'store/.fleet-memgate-observe es store/claude-plans.json fajlt (ez utobbit az owner-kapus /api/claude-plans irja), sem a SAJAT projekt-konyvtarad .claude/settings.json es settings.local.json fajljat, sem a SAJAT CLAUDE_CONFIG_DIR settings.json es settings.local.json fajljat, sem a ~/.claude/settings.json es settings.local.json fajlt ' +
-  '(ott elnek a kapu-hookjaid), sem a fo agens izolalt config-konyvtaranak (.channels-config) egyetlen valodi fajljat (settings.json, settings.local.json, .claude.json, plugins/*.json), ' +
-  'sem egy MCP-szerverlistat (ENVRELAXMCPCFG1104: egy oda irt szerver a kovetkezo indulaskor parancskent fut): ' +
-  'barmely agens agents/<nev>/.mcp.json es .claude-config/.claude.json fajljat, a SAJAT CLAUDE_CONFIG_DIR .claude.json-jat, ' +
-  'a telepites .mcp.json fajljat es a ~/.claude.json-t, a `claude mcp add|add-json|remove` paranccsal sem (barmely --scope); ' +
-  'sem a Claude Code plugin-fajat (~/.claude/plugins, a telepites plugins/ mappaja, ~/marveen-local-plugins, a config-direk plugins/ mappaja es registry-jei) es a kozos ~/.claude/agents, skills, hooks fat, ' +
-  'a `claude plugin` paranccsal sem (csak list, validate, marketplace list, --help), es `--plugin-dir`-rel sem (PLUGINCODEWRITE1104; plugin-deploy a fo agensen at); ' +
-  'sem barmely agens Telegram inbound-evidence naplojat (agents/<nev>/.claude/channels/telegram/inbound-evidence.jsonl es .1, es a folotte allo telegram/ es channels/ konyvtarat celzo parancsot; TGINREPLAYGATE1104: a pluginja irja, nem eszkozhivas); ' +
-  'sem barmely agens agents/<nev>/agent-config.json fajljat (GATEFILES1110: customProvider, model, oauthTokenFile; az API-n owner-kapus, valtoztatas a fo agensen at); ' +
-  'egy python/node SZKRIPTFAJLNAK idezve atadott argumentum adat, a csillaga nem minta (GATESCRIPTARG1111: python3 x.py "count(*)" szabad; a -c/-e kod, a shell es az idezetlen * szigoru marad); ' +
-  'ha a cwd egy ilyen fan belul van, minden nem-olvaso parancs tilt: elobb lepj ki onnan. ' +
-  'amit ez a kapu NEM lat (limit): egy nem a szegmens elejen allo claude-ot: szkriptbol, bash -c / sh -c-bol, xargs-szal, $(which claude)-dal, valtozobol (C=claude; $C) vagy npx @anthropic-ai/claude-code alakban inditottat. ' +
-  'Mindezt: letrehozni es torolni sem (Write/Edit, cp/mv/rm/tee/>/sed -i/python, symlinken vagy ..-on at sem). ' +
-  'Olvasni szabad (cat/grep/sed -n/jq). Egy git worktree SAJAT .env-je szabad. Ha valtoztatas kell, kerd a fo agenst ' +
-  '(inter-agent uzenet: melyik kulcs/fajl es miert); o a gazda jovahagyasaval irja.' + LIMIT_MSG
+  'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre): a telepites .env-je, a ' +
+  'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, a kozos Claude-login (~/.claude/.credentials.json), egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
+  'agent-config.json-ja sub-agensbol nem irhato, nem hozhato letre es nem torolheto. ' +
+  'Helyes ut: kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert), o a gazda jovahagyasaval irja. ' +
+  'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
+  'elobb lepj ki onnan. Teljes lista es amit a kapu nem lat: docs/db-write-gate.md ("ENVRELAXGATE1104").' + LIMIT_SHORT
+
+// KEYCHAINCREDWRITE1201: the Claude login's Keychain item, for a sub-agent and a worker.
+export const SUBAGENT_KEYCHAIN_GATE_MSG =
+  'A Claude-login Keychain-elemenek irasa TILTOTT (KEYCHAINCREDWRITE1201, sub-agensre es workerre): a security ' +
+  'add-generic-password, delete-generic-password es set-generic-password-partition-list nem mehet a "Claude Code-credentials" ' +
+  'szolgaltatasnevre (es annak -<hash> valtozataira), szolgaltatasnev nelkul, valtozobol adott nevvel, es a security -i / -p ' +
+  '(parancsok stdin-rol) sem. Ez a fo agens bejelentkezese macOS-en. Olvasni szabad (find-generic-password), mas ' +
+  'szolgaltatasnev szabad. Ha a loginnal gond van, kerd a fo agenst (inter-agent uzenet).' + LIMIT_SHORT
 
 // MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
 export const MCP_PREFIX_MSG =
@@ -2144,19 +3427,13 @@ export const MCP_PATH_GATE_MSG =
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
 export const RESCUE_DOC = 'docs/db-write-gate.md'
 export const GIT_GATE_MSG =
-  'Git-iras a telepitesben TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). A futo telepites fo ' +
-  'checkoutjaban (cwd vagy -C) csak olvaso git mehet, plusz pontosan "git fetch [origin]", "git pull --ff-only origin <ag>", ' +
-  'es a "git checkout -- <utak>" / "git restore <utak>" ref nelkul. Tiltott ott: merge (--ff-only origin/<ag> is: egy ' +
-  'worktree-bol atirt refbol huzna), reset (origin/-lal is), checkout <ag>, switch, rebase, cherry-pick, apply, am, stash, ' +
-  'clean, restore --source, pull nem-origin forrasbol, es barmilyen -c. Mindenhol tiltott: a refs/remotes/* irasa ' +
-  '(update-ref, refspec, branch -f origin-nevvel), a remote.*.url/pushurl/fetch, core.hooksPath, include.path, includeIf.*, ' +
-  'url.*.insteadOf config-irasa (--global/--system is), es a GIT_CONFIG_*/GIT_DIR/GIT_WORK_TREE kornyezeti valtozo. ' +
-  'Fejleszteni worktree-ben kell: egy SAJAT, a telepitesen KIVULI worktree-ben minden git mehet (checkout, fetch, teszt), ' +
+  'Git-iras a telepitesben TILTOTT (APPROVALDBGATE1030, minden ugynokre): a futo telepites fo checkoutjaban (cwd vagy -C) ' +
+  'csak olvaso git mehet, plusz pontosan "git fetch [origin]" es "git pull --ff-only origin <ag>"; a git-konfig es ' +
+  'GIT_* env iranyitasa mindenhol tiltott. ' +
+  'Helyes ut: egy SAJAT, a telepitesen KIVULI worktree, ' +
   'de a celt LITERALIS abszolut uttal add meg: "git -C /Users/marvin/<worktree> ..." vagy "cd /Users/marvin/<worktree> && git ..." ' +
-  '(&&-vel). Valtozo ("-C $W") vagy $(...) eseten a kapu a celt nem ismeri, es a telepitesnek veszi; ugyanigy egy ' +
-  ';-vel lancolt cd utan, ha a mappa most nem letezik (bukott cd utan a git a telepitesben futna; APPROVALDBGATE1030, Dani 60251). ' +
-  'Elrontott prod fa helyreallitasa: ' + RESCUE_DOC + ', "Vesz-helyreallitas" szakasz ' +
-  '(a gazda sajat terminaljaban, vagy jovahagyas-keressel a pontos paranccsal).' + LIMIT_MSG
+  '(&&-vel). Teljes szabaly (tiltott alparancsok, valtozo a celban): ' + RESCUE_DOC + ' ("Git-iras"); elrontott prod fa: ' +
+  '"Vesz-helyreallitas" szakasz.' + LIMIT_SHORT
 
 function allow() { process.exit(0) }
 
@@ -2169,6 +3446,43 @@ function deny(reason) {
     },
   }))
   process.exit(0)
+}
+
+// 47eeb016: the Fix-4 diagnostics -- the written file the script rule treated as run, and the protected name that
+// matched in its text -- live ONLY in the deny message. They are recomputed in the worker thread by the same engine
+// from the same input; the verdict object from gateDecision carries no detail field, and only the finished suffix
+// string travels to the main thread, in the IPC message's `trigger` field.
+// What a git / install-file / subagent-file deny caught, for its message; computed only after the verdict, never part of it.
+const CAUGHT_FALLBACK = 'nincs megnevezheto ut (a parancs szerkezete tilt: cwd egy vedett fan belul, feloldatlan valtozo, ' +
+  'idezett behelyettesites vagy shell-kod)'
+export function caughtItem(toolName, toolInput, opts = {}, reason = '') {
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(String(toolName))) {
+    return String(toolInput?.file_path ?? toolInput?.notebook_path ?? '').slice(0, 200) || CAUGHT_FALLBACK
+  }
+  const cmd = String(toolInput?.command ?? '')
+  if (reason === 'git') {
+    const gits = [...cmd.matchAll(/(?:^|[\s;&|(])((?:GIT_\w+=\S*\s+)*git\b[^;&|\n]*)/g)].map((m) => m[1].trim().slice(0, 100))
+    return [...new Set(gits)].slice(0, 3).join(' | ') || CAUGHT_FALLBACK
+  }
+  if (opts.subAgent === true && (claudeMcpListWrite(cmd) || claudePluginWrite(cmd))) return 'claude mcp / claude plugin iro parancs'
+  const text = substituteDefiniteCommand(cmd)
+  const hits = hitsIn(text, strictCtx(text, opts))
+  // a protected path itself (or an unresolvable one) names the catch better than a directory that only contains one
+  const strong = hits.filter((h) => h.kind !== 'ancestor')
+  const words = [...new Set((strong.length ? strong : hits).map((h) => String(h.word)))]
+  if (!words.length) return CAUGHT_FALLBACK
+  return words.slice(0, 3).map((w) => w.slice(0, 120)).join(', ') + (strong.length ? '' : ' (vedett utat tartalmazo konyvtar)')
+}
+
+// The caught item goes right after the rule (the first sentence).
+export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${caught}. `) : msg)
+
+function installFileTrigger(command, opts) {
+  scriptDetail = null
+  installFileDeny(String(command ?? ''), opts)
+  return scriptDetail
+    ? ` [written file treated as run: ${String(scriptDetail.file).slice(0, 200)}; protected name matched: ${String(scriptDetail.name).slice(0, 200)}]`
+    : ''
 }
 
 function isInvokedDirectly() {
@@ -2185,7 +3499,9 @@ function isInvokedDirectly() {
 // deadline, and a throw, a hang or a missing verdict is a DENY (exit 1 or a
 // harness timeout would read as "allow"). Stdin that is not JSON allows: it
 // comes from the harness, not from the agent.
-const DECISION_DEADLINE_MS = Math.min(5000, Math.max(100, Number(process.env.DB_WRITE_GATE_DEADLINE_MS) || 5000))
+// Deadline: default 5000 ms, floor 100 ms, ceiling 30000 ms; DB_WRITE_GATE_DEADLINE_MS can lower or raise it within
+// that range (47eeb016: the ceiling used to be the default, so a slow host could only shorten it).
+const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.DB_WRITE_GATE_DEADLINE_MS) || 5000))
 
 const FAIL_CLOSED_MSG = (why) => 'DB-iro kapu: belso hiba vagy idotullepes a vizsgalat kozben ' +
   `(${String(why).slice(0, 200)}). Fail-closed: a hivas nem vizsgalhato, ezert TILTVA.` + LIMIT_MSG
@@ -2213,11 +3529,20 @@ function decideInWorker(toolName, toolInput, opts = {}) {
 if (!isMainThread && workerData?.dbWriteGateWorker) {
   try {
     const verdict = gateDecision(workerData.toolName, workerData.toolInput, workerData.opts ?? {})
-    parentPort.postMessage({ ok: true, deny: verdict.deny === true, reason: verdict.reason, error: verdict.error })
+    const trigger = verdict.reason === 'install-file' ? installFileTrigger(workerData.toolInput?.command, workerData.opts ?? {}) : ''
+    let caught = ''
+    // naming the catch must never turn a reasoned deny into a fail-closed error
+    try {
+      if (verdict.deny === true && !trigger && ['git', 'install-file', 'subagent-file'].includes(verdict.reason)) {
+        caught = caughtItem(workerData.toolName, workerData.toolInput, workerData.opts ?? {}, verdict.reason)
+      }
+    } catch { caught = '' }
+    parentPort.postMessage({ ok: true, deny: verdict.deny === true, reason: verdict.reason, error: verdict.error, trigger, caught })
   } catch (err) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   let payload
@@ -2230,18 +3555,22 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     // MCP fast path: a call that names no local path (and is not a known writer missing one) needs no worker
     const mcp = mcpFileTargets(payload?.tool_name, payload?.tool_input)
     if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length) allow()
-    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input,
-      {
-        cwd: payload?.cwd,
-        subAgent: isSubAgentCaller(process.env.CLAUDE_PROJECT_DIR, INSTALL_ROOT, process.env.CLAUDE_CONFIG_DIR || null),
-        projectDir: process.env.CLAUDE_PROJECT_DIR || null,
-        // the caller's user-level settings live in its config dir; unset, that is ~/.claude
-        configDir: process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
-      })
+    const opts = {
+      cwd: payload?.cwd,
+      subAgent: isSubAgentCaller(process.env.CLAUDE_PROJECT_DIR, INSTALL_ROOT, process.env.CLAUDE_CONFIG_DIR || null),
+      projectDir: process.env.CLAUDE_PROJECT_DIR || null,
+      // the caller's user-level settings live in its config dir; unset, that is ~/.claude
+      configDir: process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
+    }
+    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input, opts)
     if (verdict.error) deny(FAIL_CLOSED_MSG(verdict.error.split('\n')[0]))
     if (verdict.deny) {
-      deny(verdict.reason === 'git' ? GIT_GATE_MSG : verdict.reason === 'install-file' ? INSTALL_FILE_GATE_MSG
-        : verdict.reason === 'subagent-file' ? SUBAGENT_FILE_GATE_MSG
+      const trigger = verdict.trigger ?? ''
+      const caught = verdict.caught ?? ''
+      deny(verdict.reason === 'git' ? withCaught(GIT_GATE_MSG, caught)
+        : verdict.reason === 'install-file' ? withCaught(INSTALL_FILE_GATE_MSG, caught) + trigger
+        : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
+        : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
         : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)

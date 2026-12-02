@@ -26,6 +26,7 @@ hardcoded -- so each agent speaks/listens on its own bot.
 import math
 import os
 import re
+import shutil
 import sys
 import json
 import socket
@@ -95,6 +96,66 @@ def _token(state_dir):
     return m.group(1).strip().strip('"').strip("'")
 
 
+WHISPER_SAMPLE_RATE = 16000
+
+
+def _decode_audio(path):
+    """Decode any audio file to 16 kHz mono float32 samples in [-1, 1) with ffmpeg.
+
+    faster-whisper decodes a file PATH through PyAV, and 1.2.1 calls
+    av.open(..., metadata_errors="ignore"). PyAV 19 removed that keyword
+    (present in 18.1.0's av/container/core.pyi, gone from 19.0.1), so a fresh
+    install that resolves av 19 dies on every voice message with
+    "TypeError: open() got an unexpected keyword argument 'metadata_errors'"
+    (measured 2026-09-30, av 19.0.0 + faster-whisper 1.2.1). Handing
+    transcribe() a numpy array skips faster-whisper's decoder entirely, so the
+    PyAV version no longer matters. ffmpeg is already a hard dependency of the
+    voice installer (it encodes the outbound opus).
+
+    Missing ffmpeg is NOT fatal here: the dashboard's PATH may lack it (e.g.
+    PATH=/usr/bin:/bin under launchd) while PyAV, on av < 19, decodes the file
+    fine on its own. So ffmpeg is looked up on PATH and in the usual Homebrew /
+    /usr/local locations; if it is nowhere, one line goes to stderr and the
+    path is returned unchanged, handing the decode back to faster-whisper. On
+    av < 19 that keeps transcribing; on av 19 it still fails loudly with the
+    TypeError, now preceded by a line that says why the fallback was taken.
+    The stderr line comes first on purpose: transcribeVoiceFile() logs only
+    the first 200 characters of stderr."""
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg is None:
+        print(_FFMPEG_MISSING_MSG, file=sys.stderr, flush=True)
+        return path
+    import numpy as np
+    try:
+        pcm = subprocess.run(
+            [ffmpeg, "-nostdin", "-loglevel", "error", "-i", path,
+             "-ac", "1", "-ar", str(WHISPER_SAMPLE_RATE), "-f", "s16le", "-"],
+            check=True, capture_output=True,
+        ).stdout
+    except FileNotFoundError:
+        # Found a moment ago, gone (or not executable) now: same fallback.
+        print(_FFMPEG_MISSING_MSG, file=sys.stderr, flush=True)
+        return path
+    return np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+
+
+_FFMPEG_MISSING_MSG = "ffmpeg not found on PATH, falling back to faster-whisper's own decoder"
+# Checked after PATH, in order: Apple Silicon Homebrew, Intel Homebrew / manual installs.
+_FFMPEG_FALLBACK_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
+def _find_ffmpeg():
+    """Absolute path of an executable ffmpeg (PATH first, then the fallback dirs), or None."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for d in _FFMPEG_FALLBACK_DIRS:
+        cand = os.path.join(d, "ffmpeg")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def _whisper(path, words=False):
     # ADDITIV (2026-09-12): a words=False ag VALTOZATLAN -- a stt.sh es a canary erre epul, es a
     # repetition-teszt a stdoutjat kapja el. A words=True ag KULON kimenet (JSON), uj hivoknak:
@@ -104,8 +165,8 @@ def _whisper(path, words=False):
     # Hungarian accents/diacritics, at a cost in latency and memory. Default
     # stays 'small'; set MARVEEN_WHISPER_MODEL=medium to trade speed for accuracy.
     m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
-    segs, _ = m.transcribe(path, language="hu", beam_size=5, condition_on_previous_text=False,
-                           word_timestamps=words)
+    segs, _ = m.transcribe(_decode_audio(path), language="hu", beam_size=5,
+                           condition_on_previous_text=False, word_timestamps=words)
     segs = list(segs)
     if not words:
         print(" ".join(s.text.strip() for s in segs).strip())
@@ -402,6 +463,34 @@ def _piper_prosody_args(environ=None):
     return args
 
 
+# Per-agent voice style (pitch/tempo): the dashboard builds the ffmpeg chain
+# from the agent's voice-config (src/web/voice-style.ts) and passes it in
+# MARVEEN_VOICE_STYLE_AF. Only the shapes that builder emits are accepted
+# (asetrate/aresample/atempo with plain numbers); anything else is ignored
+# with a warning, so a malformed value can never inject other filters.
+_ATEMPO = r"atempo=\d+(?:\.\d+)?"
+_STYLE_AF_RE = re.compile(
+    r"^(?:asetrate=\d+,aresample=\d+(?:,%s)*|%s(?:,%s)*)$" % (_ATEMPO, _ATEMPO, _ATEMPO))
+
+
+def _voice_style_filters(environ=None):
+    """ffmpeg filters for the voice style: the per-agent chain if given, else the legacy VOICE_PITCH."""
+    if environ is None:
+        environ = os.environ
+    style = (environ.get("MARVEEN_VOICE_STYLE_AF") or "").strip()
+    if style:
+        if _STYLE_AF_RE.fullmatch(style):
+            return [style]
+        try:
+            sys.stderr.write("voice: ignoring MARVEEN_VOICE_STYLE_AF=%r (unexpected filter shape)\n" % style)
+        except Exception:
+            pass
+    pitch = environ.get("VOICE_PITCH", "1.0")
+    if pitch and pitch != "1.0":
+        return ["asetrate=22050*%s,aresample=22050" % pitch]
+    return []
+
+
 def speak(voice_onnx, state_dir, chat_id, text):
     token = _token(state_dir)
     fd_wav, wav = tempfile.mkstemp(suffix=".wav")
@@ -411,15 +500,12 @@ def speak(voice_onnx, state_dir, chat_id, text):
     try:
         subprocess.run([VENV_PY, "-m", "piper", "-m", voice_onnx, "-f", wav, *_piper_prosody_args()],
                        input=apply_pronunciation(text, state_dir=state_dir).encode(), check=True)
-        # Optional voice style: deeper + slower (e.g. a melancholic android tone).
-        # asetrate lowers pitch AND slows playback; aresample restores the container
-        # rate (so the lower pitch sticks). Distribution-safe default = 1.0 (off,
-        # natural Piper voice); set VOICE_PITCH in the host env (e.g. dashboard
-        # plist) to style a specific deployment. TODO: per-agent voice-style config.
-        pitch = os.environ.get("VOICE_PITCH", "1.0")
-        filters = []
-        if pitch and pitch != "1.0":
-            filters.append("asetrate=22050*%s,aresample=22050" % pitch)
+        # Optional voice style. Per agent: MARVEEN_VOICE_STYLE_AF from the
+        # dashboard (pitch + tempo, see _voice_style_filters). Legacy,
+        # install-wide: VOICE_PITCH in the host env -- asetrate shifts pitch AND
+        # playback speed; aresample restores the container rate (so the pitch
+        # sticks). Default: no style filter (natural Piper voice).
+        filters = _voice_style_filters()
         # TAIL PAD: the last word or two of voice replies was regularly
         # reported cut off. Measured: the opus encode keeps the full length
         # (3.664s vs 3.657s WAV), but Piper
@@ -462,7 +548,8 @@ def canary(voice_onnx, expected_text):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         from faster_whisper import WhisperModel
         m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
-        segs, _ = m.transcribe(wav, language="hu", beam_size=5, condition_on_previous_text=False)
+        segs, _ = m.transcribe(_decode_audio(wav), language="hu", beam_size=5,
+                               condition_on_previous_text=False)
         transcript = " ".join(s.text.strip() for s in segs).strip()
         exp_words = _normalize(expected_text).split()
         got_words = set(_normalize(transcript).split())

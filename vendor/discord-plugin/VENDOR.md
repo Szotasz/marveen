@@ -5,6 +5,15 @@
 - **Pinned**: version 0.0.4. `0.0.4/upstream/server.ts` is the upstream file **verbatim**
   (sha256 `6edc17d9e9d04930967361ba51c8e03b8f8508647a1dfc11d79ee6a0eb1010b7`), identical to the
   marketplace copy and to upstream main on 2026-11-11 (last code commit there: 48aa4351, 2026-04-14).
+- **Pinned, also**: version 0.0.6 (DCPLUGIN006, 2026-11-23). `0.0.6/upstream/server.ts` is the marketplace file
+  verbatim (sha256 `400387f4dd86ca1fea85a15a545ff8a486efaccffc7ee46c67b29f889904a515`). Upstream 0.0.4 -> 0.0.6 adds
+  a `list_emojis` tool, its own `create_thread` tool, and skips the thread-starter system message.
+  `0.0.6/overlay/` is the 0.0.4 overlay three-way merged onto it (`git merge-file`, base: 0.0.4 upstream). The one
+  conflict was `create_thread`: the overlay's (DCEXT1111 F5) stays, and upstream's tool definition and case are
+  dropped (a `MARVEEN-PATCH(dc006)` line marks the case). `marveen-ext.ts` is the 0.0.4 file unchanged. Tests:
+  `src/__tests__/patch-discord-plugin-006.test.ts`. 0.0.4 stays vendored for installs whose cache still holds it.
+  - PR5 (DCEXT1111 G2, D4, D5): the same diff as on 0.0.4 (`git diff` of `0.0.4/overlay/`, applied three-way).
+    `discord-plugin-ext.test.ts` runs on 0.0.6 too (`discord-plugin-ext-006.test.ts`).
 - **Ours**: `0.0.4/overlay/` -- the plugin as Marveen runs it. Changed lines in `server.ts` carry
   a `MARVEEN-PATCH(...)` / `MARVEEN-EXT` marker; the new logic lives in `marveen-ext.ts`.
   Review it as a diff: `diff 0.0.4/upstream/server.ts 0.0.4/overlay/server.ts`.
@@ -62,6 +71,15 @@
       (commands registered earlier stay, and are refused);
     - A6: the bot's own threads (A1 list) get a recovery cursor too; at start at most 20 of them are looked into,
       with the same 10-minute lock and per-channel caps.
+  - Hermes parity, PR5 (Zoli 2026-11-11):
+    - G2: `pin_message` / `unpin_message`, listed only with `DISCORD_ADMIN_ACTIONS=pin`, only in allowed channels.
+      Deleting messages and changing roles are not built (an inventory test pins that);
+    - D4: the answered message gets ✅ once the reply has gone out to that chat (never for a failed reply), with or
+      without an ack reaction (Zoli 2026-11-15); an ack set in access.json stays as it was;
+    - D5: `edit_message` over 2000 characters: the first part is the edit, the rest new messages after it (reply's
+      chunking, max 8 parts, refused before anything changes). It cuts at `textChunkLimit` like `reply`, on purpose:
+      an edited answer splits where the same answer sent fresh would. A channel that cannot take new messages refuses
+      a multi-part edit before editing; a failed follow-up reports the edit and how many new messages went out.
 - **How it gets in**: `scripts/patch-discord-plugin.py`, at every channel start, puts the overlay
   over a cached `server.ts` ONLY when that file is this exact upstream version (or our own earlier
   output). Any other file -- a plugin update -- is left as shipped, with one loud log line.

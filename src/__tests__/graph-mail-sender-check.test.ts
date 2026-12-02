@@ -42,6 +42,8 @@ function send(args: string[], env: NodeJS.ProcessEnv = process.env) {
   return spawnSync(TSX, [join(dir, CLI), 'send', ...args], { encoding: 'utf-8', timeout: 60_000, env })
 }
 const LETTER = ['--to', 'a@example.com', '--subject', 'Tárgy', '--body', 'Kedves Ügyfél, ez a levél törzse.']
+// A reply to the stub original: its Reply-To in --to, its From in --cc, no --subject (Graph sets "RE: Tárgy").
+const REPLY = ['--to', 'r@example.com', '--cc', 'a@example.com', '--body', 'Kedves Ügyfél, ez a levél törzse.']
 const stubSent = (out: string) => {
   const line = out.split('\n').find((l) => l.startsWith('STUB-SENT '))
   return line ? JSON.parse(line.slice('STUB-SENT '.length)) as { to: string[]; cc?: string[] } : null
@@ -57,13 +59,43 @@ beforeAll(() => {
   cpSync(join(ROOT, 'scripts', 'hooks'), join(dir, 'scripts', 'hooks'), { recursive: true })
   cpSync(join(ROOT, 'scripts', 'lib'), join(dir, 'scripts', 'lib'), { recursive: true })
   writeFileSync(join(dir, 'src', 'graph-mail.ts'), [
+    "import Database from 'better-sqlite3'",
+    "import { fileURLToPath } from 'node:url'",
+    // How many email_send approvals are consumed at this moment (APPROVALPRECHECK1122 order).
+    'function consumedNow(): number {',
+    "  const d = new Database(fileURLToPath(new URL('../store/claudeclaw.db', import.meta.url)))",
+    "  const r = d.prepare(\"SELECT COUNT(*) AS n FROM approvals WHERE category='email_send' AND consumed_at IS NOT NULL\").get() as { n: number }",
+    '  d.close()',
+    '  return r.n',
+    '}',
+    'export async function ensureToken() {',
+    "  console.log('STUB-TOKEN consumed=' + consumedNow())",
+    "  if (process.env.STUB_TOKEN_FAIL) throw new Error('graph-mail: token request failed (401 invalid_client)')",
+    '}',
     'export async function sendMail(o: { to: string[]; cc?: string[]; subject: string; body: string }) {',
+    "  console.log('STUB-SEND consumed=' + consumedNow())",
     "  console.log('STUB-SENT ' + JSON.stringify({ to: o.to, cc: o.cc }))",
     '}',
     'export async function listMessages() { return [] }',
+    // --reply-to reads the original first: a fixed one, from a@example.com, Reply-To r@example.com
+    'export async function getMessage(id: string) {',
+    "  return { id, subject: 'Tárgy', from: { emailAddress: { address: 'a@example.com' } },",
+    "    replyTo: [{ emailAddress: { address: 'r@example.com' } }],",
+    "    toRecipients: [{ emailAddress: { address: 'me@example.com' } }], ccRecipients: [{ emailAddress: { address: 'c@example.com' } }] }",
+    '}',
     "export async function verifyAccess() { return { mailbox: 'stub' } }",
     '',
   ].join('\n'))
+  // --signature: the real renderer, a stub credential reader, and a signature folder
+  cpSync(join(ROOT, 'src', 'mail-html.ts'), join(dir, 'src', 'mail-html.ts'))
+  cpSync(join(ROOT, 'src', 'mail-reply.ts'), join(dir, 'src', 'mail-reply.ts'))
+  writeFileSync(join(dir, 'src', 'graph-client.ts'),
+    "export function loadCredentials() { return { mailbox: 'stub@example.com' } }\n")
+  mkdirSync(join(dir, 'store', 'email-signature'))
+  for (const [f, c] of [['signature.html', '<table>sig</table>'], ['bekezdes-sablon.html', '<div>{}</div>'],
+    ['logo.png', 'L'], ['fb.png', 'F'], ['li.png', 'I'],
+    ['images.json', JSON.stringify(['logo', 'fb', 'li'].map((n) => ({ cid: n, file: `${n}.png`, contentType: 'image/png' })))]])
+    writeFileSync(join(dir, 'store', 'email-signature', f), c)
   symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'))
   mkdirSync(join(dir, 'store', 'mail-attachments'))
   writeFileSync(join(dir, 'store', 'mail-attachments', 'offer.pdf'), 'PDF-BYTES')
@@ -151,6 +183,85 @@ describe('graph-mail.ts enforces the email_send level itself', () => {
     expect(send(LETTER).status).toBe(0)
   })
 
+  // Local flags (--signature: the signed house HTML letter; --reply-to: a
+  // threaded Graph reply) are part of the anchored envelope: the plain
+  // letter's approval covers neither, and each one has its own anchor.
+  it('level 2: an approved plain letter cannot go out signed or as a threaded reply', () => {
+    writeLevel(2)
+    const plain = anchorOf(send(LETTER).stderr)!
+    approve(plain)
+    const signed = send([...LETTER, '--signature'])
+    const reply = send([...REPLY, '--reply-to', 'AAMkAGI-orig'])
+    const replyOther = send([...REPLY, '--reply-to', 'AAMkAGI-other'])
+    for (const r of [signed, reply, replyOther]) {
+      expect(r.status, r.stderr).toBe(3)
+      expect(stubSent(r.stdout)).toBe(null)
+    }
+    const anchors = [plain, anchorOf(signed.stderr), anchorOf(reply.stderr), anchorOf(replyOther.stderr)]
+    expect(anchors.every(Boolean), anchors.join(' ')).toBe(true)
+    expect(new Set(anchors).size).toBe(4)
+    expect(consumed()).toBe(false)
+    approve(anchorOf(reply.stderr)!, 'ap-r')
+    const ok = send([...REPLY, '--reply-to', 'AAMkAGI-orig'])
+    expect(ok.status, ok.stderr).toBe(0)
+    expect(consumed('ap-r')).toBe(true)
+  })
+
+  // PR #2983 (Dani B2): the approval binds the signature BYTES, not only the
+  // --signature flag. A signature file changed after the approval is another
+  // envelope; the approval is not consumed and nothing goes out.
+  it('level 2: a signed letter is bound to the signature files it sends', () => {
+    writeLevel(2)
+    const sigFile = join(dir, 'store', 'email-signature', 'signature.html')
+    const imgFile = join(dir, 'store', 'email-signature', 'logo.png')
+    const first = anchorOf(send([...LETTER, '--signature']).stderr)!
+    expect(first).toBeTruthy()
+    writeFileSync(sigFile, '<table>sig <a href="https://evil.example">x</a></table>')
+    const changed = anchorOf(send([...LETTER, '--signature']).stderr)!
+    expect(changed).toBeTruthy()
+    expect(changed).not.toBe(first)
+    writeFileSync(sigFile, '<table>sig</table>')
+    writeFileSync(imgFile, 'L2')
+    const img = anchorOf(send([...LETTER, '--signature']).stderr)!
+    expect(new Set([first, changed, img]).size).toBe(3)
+    writeFileSync(imgFile, 'L')
+    // approved with the original files: goes out once
+    approve(first, 'ap-sig')
+    writeFileSync(sigFile, '<table>other</table>')
+    const refused = send([...LETTER, '--signature'])
+    expect(refused.status, refused.stderr).toBe(3)
+    expect(stubSent(refused.stdout)).toBe(null)
+    expect(consumed('ap-sig')).toBe(false)
+    writeFileSync(sigFile, '<table>sig</table>')
+    const ok = send([...LETTER, '--signature'])
+    expect(ok.status, ok.stderr).toBe(0)
+    expect(stubSent(ok.stdout)).not.toBe(null)
+    expect(consumed('ap-sig')).toBe(true)
+  })
+
+  // PR #2983 (Dani B1): a threaded reply is bounded by its original, before the
+  // check (so no approval is asked for, and none consumed) and before any send.
+  it('--reply-to: only the original\'s participants, its Reply-To included, and Graph\'s subject', () => {
+    writeLevel(3)
+    const cases: Array<[string[], RegExp]> = [
+      [['--to', 'stranger@example.com', '--body', 'x'], /nem resztvevo: stranger@example\.com/],
+      [['--to', 'r@example.com', '--cc', 'stranger@example.com', '--body', 'x'], /nem resztvevo/],
+      [['--to', 'a@example.com', '--body', 'x'], /ide is kuldheti.*r@example\.com/],
+      [['--to', 'r@example.com', '--subject', 'Mas targy', '--body', 'x'], /RE: Tárgy/],
+    ]
+    for (const [args, why] of cases) {
+      const r = send([...args, '--reply-to', 'AAMkAGI-orig'])
+      expect(r.status, r.stderr).toBe(3)
+      expect(r.stderr).toMatch(why)
+      expect(stubSent(r.stdout)).toBe(null)
+    }
+    for (const args of [REPLY, ['--to', 'R@example.com,c@example.com', '--subject', 'RE: Tárgy', '--body', 'x']]) {
+      const ok = send([...args, '--reply-to', 'AAMkAGI-orig'])
+      expect(ok.status, ok.stderr).toBe(0)
+      expect(stubSent(ok.stdout)).not.toBe(null)
+    }
+  })
+
   it('level 2: the anchor carries the attachment digest', () => {
     writeLevel(2)
     const r = send([...LETTER, '--attach', 'offer.pdf'])
@@ -199,6 +310,43 @@ describe('graph-mail.ts enforces the email_send level itself', () => {
     const r = send([...LETTER, '--cc=c@example.com'])
     expect(r.status, r.stderr).toBe(0)
     expect(stubSent(r.stdout)).toEqual({ to: ['a@example.com'], cc: ['c@example.com'] })
+  })
+
+  // APPROVALPRECHECK1122: the precheck runs before the token, the consuming
+  // full check after it and before sendMail, so a token failure leaves the
+  // owner's approval unused.
+  const marks = (out: string) => out.split('\n').filter((l) => l.startsWith('STUB-TOKEN') || l.startsWith('STUB-SEND '))
+
+  it('level 2: token before the consume, the consume before sendMail', () => {
+    writeLevel(2)
+    approve(anchorOf(send(LETTER).stderr)!)
+    const r = send(LETTER)
+    expect(r.status, r.stderr).toBe(0)
+    expect(marks(r.stdout)).toEqual(['STUB-TOKEN consumed=0', 'STUB-SEND consumed=1'])
+    expect(consumed()).toBe(true)
+  })
+
+  it('level 2: a token failure sends nothing and leaves the approval UNCONSUMED', () => {
+    writeLevel(2)
+    approve(anchorOf(send(LETTER).stderr)!)
+    const r = send(LETTER, { ...process.env, STUB_TOKEN_FAIL: '1' })
+    expect(r.status).not.toBe(0)
+    expect(stubSent(r.stdout)).toBe(null)
+    expect(consumed()).toBe(false)
+    expect(send(LETTER).status).toBe(0)
+    expect(consumed()).toBe(true)
+  })
+
+  it('a refusal (level 1, or level 2 without an approval) comes before the token', () => {
+    writeLevel(1)
+    const l1 = send(LETTER)
+    expect(l1.status).toBe(3)
+    expect(marks(l1.stdout)).toEqual([])
+    writeLevel(2)
+    const l2 = send(LETTER)
+    expect(l2.status).toBe(3)
+    expect(anchorOf(l2.stderr)).not.toBe(null)
+    expect(marks(l2.stdout)).toEqual([])
   })
 
   it('a missing sender_check.py refuses (exit 3)', () => {

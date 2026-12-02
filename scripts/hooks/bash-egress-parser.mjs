@@ -84,11 +84,15 @@
 //
 // WHAT THIS DOES NOT CLOSE -- said here so nobody reads "merged" as "closed" (owner/Marveen 29047):
 // the name-and-shape list will never be complete. Still open, by family:
-//   - network calls INSIDE a script file: only a PYTHON file named on the command line is read
-//     (EGRESSPYFILE1113, `python3 f.py`), and only when the install turned it on ("script_files" in
-//     the vendor-hosts file; OFF by default, "log" records without blocking); a shell / node / other
-//     script, a module it imports, a file the same command writes first, a path computed at run
-//     time, and a host that is a format placeholder (`%s`, `{x}`) are not;
+//   - network calls INSIDE a script file: only a file named on the command line of python
+//     (EGRESSPYFILE1113, `python3 f.py`), node / deno / bun or bash / sh / zsh / dash / ksh
+//     (EGRESSZKRIPTFAJL1127) is read, a downloader the Python or JS file starts as a child program
+//     included, and only when the install turned it on ("script_files" in the vendor-hosts file; OFF
+//     by default, "log" records without blocking). A shell file is read as TEXT (literal external URLs
+//     in its curl / wget code), so a script it calls in turn is not followed. Not read: a script run
+//     by its own name (`./f.sh`) or sourced (`source` / `.`), a file over 1 MiB, a `~/` path, any other
+//     interpreter, a module it imports, a file the same command writes first, a path computed at run
+//     time, and a host that is a format placeholder (`%s`, `{x}`);
 //   - a program that reaches an interpreter through a PIPE or a file rather than through a heredoc /
 //     here-string attached to the interpreter itself;
 //   - for an INTERPRETER one-liner (not curl / wget): values bound by builtins other than `for` and a
@@ -131,6 +135,11 @@ export const BLOCK_LOG = process.env.BASH_EGRESS_BLOCK_LOG || join(ROOT, 'store'
 // `x.api.elevenlabs.io` are other hosts. A missing or unreadable file, or an entry that is not
 // a plain DNS name, means no exception: today's behaviour (deny). This is NOT
 // store/egress-allowlist.json -- that one is the WebFetch / quarantine-reader list.
+// Adding a download host (EGRESSREDIR1125): a redirect's target is not checked (the stated limit in the header above),
+// so the chain is measured when the named host goes on the list, with a HEAD on the real URL (`curl -sIL <url>`, every
+// Location line; it passes once the first host is listed), and every host of the chain is listed in the same round.
+// Hosts written down from memory miss: huggingface.co model files went to us.aws.cdn.hf.co, a host not among the ones
+// added for them.
 // AGENTEGRESS1111: BASH_EGRESS_AGENT_VENDOR_HOSTS adds the agent's hosts and domains to the
 // global lists. BASH_EGRESS_VENDOR_HOSTS still only overrides the global path; the agent list
 // never replaces it, and only an absolute path to a regular file contributes exceptions.
@@ -273,7 +282,7 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // resolve through a gateway, not the literal host). A one-liner reaches all of them through a curl
 // binding (PHP curl_exec, pycurl) or a stream wrapper (PHP ftps://, Perl LWP gopher://), so an
 // http/ftp-only list let `php -r '...curl_init("sftp://host/")...curl_exec(...)'` out untouched.
-const URL_RE = /\b(?:https?|ftps?|sftp|scp|tftp|smbs?|dict|gophers?|imaps?|pop3s?|smtps?|ldaps?|telnet|mqtt|rtsp):\/\/[^\s'"`<>\\)]+/gi
+const URL_RE = /\b(?:https?|wss?|ftps?|sftp|scp|tftp|smbs?|dict|gophers?|imaps?|pop3s?|smtps?|ldaps?|telnet|mqtt|rtsp):\/\/[^\s'"`<>\\)]+/gi
 const INTERPRETER = /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|perl|ruby|php|deno|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?)$/
 const CODE_FLAG = new Set(['-c', '-e', '-E', '-r', '--eval', '-p', '--print', 'eval'])
 // PowerShell (WSL reaches the Windows side with powershell.exe): its code flag is -Command (any
@@ -446,7 +455,77 @@ function readPyFile(abs) {
   } catch { return null }
 }
 function pythonScriptRun(args, base) {
-  const k = pythonScriptIndex(args)
+  return scriptFileAt(args, pythonScriptIndex(args), base)
+}
+// EGRESSZKRIPTFAJL1127: the program file of a `node|deno|bun [options] file [args]` run. -e / -p / eval
+// runs are one-liners (judged elsewhere). deno and bun take a file only after `run` or as a word with a
+// JS / TS extension: their other subcommands (fmt, test, install ...) are not a program run.
+const JS_RUNTIME = /^(?:node(?:js)?|deno|bun)$/
+const JS_VALUE_FLAG = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
+  '--input-type', '--env-file', '--env-file-if-exists', '--title', '--stack-size'])
+export function jsScriptIndex(cmd, args) {
+  let k = 0
+  const sub = cmd === 'deno' || cmd === 'bun'
+  if (sub && args[0] === 'run') k = 1
+  for (; k < args.length; k++) {
+    const w = args[k]
+    if (w === '-') return -1
+    if (w === '--') { k++; break }
+    if (!w.startsWith('-')) break
+    if (/^-(?:e|p|pe|ep)$|^--(?:eval|print)(?:=|$)/.test(w)) return -1
+    if (cmd !== 'deno' && cmd !== 'bun' && (w === '-c' || w === '--check')) return -1   // node: syntax check, no run
+    if (JS_VALUE_FLAG.has(w)) k++
+  }
+  if (k >= args.length) return -1
+  if (sub && args[0] !== 'run' && !/\.[cm]?[jt]sx?$/.test(args[k])) return -1
+  return k
+}
+// EGRESSZKRIPTFAJL1127: the program file of a `bash|sh|zsh|dash|ksh [options] file [args]` run. A -c run
+// is judged as a command string elsewhere; -s (stdin) and -n (no execution) read no file here.
+export function shellScriptIndex(args, shell = 'bash') {
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k]
+    if (w === '-') return -1
+    if (w === '--') return k + 1 < args.length ? k + 1 : -1
+    if (!w.startsWith('-') && !w.startsWith('+')) return k
+    if (/^[-+][A-Za-z]+$/.test(w) && /[csn]/.test(w.slice(1))) return -1
+    k += shellOptionValues(w, shell)
+  }
+  return -1
+}
+// The JS / TS program files of a node / deno / bun run: the one jsScriptIndex places, and every other
+// word named like a JS / TS file. A runtime option that takes a value (`--inspect-port N`, `deno -c
+// deno.json`, `bun --cwd .`, and the ones a later runtime adds) can hide the program from the index;
+// it cannot hide a file named `*.js` / `*.ts`. Extra arguments read here are only judged, never run.
+// node -c / --check among node's OWN options (before the program file) is a syntax check: nothing runs. The same
+// word after the program file is the script's argument, and the script runs (Dani, #3180 review: argv = ['-c', ...]).
+function nodeSyntaxCheck(args) {
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k]
+    if (w === '--' || !w.startsWith('-')) return false
+    if (w === '-c' || w === '--check') return true
+    if (JS_VALUE_FLAG.has(w)) k++
+  }
+  return false
+}
+// deno / bun subcommands that read source without running it.
+const JS_NO_RUN_SUB = new Set(['fmt', 'lint', 'check', 'doc', 'info', 'install', 'i', 'add', 'remove', 'rm', 'uninstall',
+  'upgrade', 'init', 'create', 'types', 'compile', 'bundle', 'build', 'outdated', 'pm', 'link', 'unlink', 'publish', 'completions'])
+export function jsScriptRuns(cmd, args, base) {
+  if ((cmd === 'deno' || cmd === 'bun') && JS_NO_RUN_SUB.has(args.find((w) => !w.startsWith('-')) ?? '')) return []
+  if (cmd !== 'deno' && cmd !== 'bun' && nodeSyntaxCheck(args)) return []
+  const seen = new Set()
+  const runs = []
+  const k = jsScriptIndex(cmd, args)
+  for (let i = 0; i < args.length; i++) {
+    if (i !== k && (args[i].startsWith('-') || !/\.[cm]?[jt]sx?$/.test(args[i]))) continue
+    const run = scriptFileAt(args, i, base)
+    if (run !== null && !seen.has(run.file)) { seen.add(run.file); runs.push(run) }
+  }
+  return runs
+}
+// The program file at args[k], read from disk; null when there is none to read (see pythonScriptRun).
+function scriptFileAt(args, k, base) {
   if (k === -1) return null
   // The word as written first (a quoted name may hold a `>`); then without a redirect glued to it
   // (`fetch.py>out.txt`, review of #2736): the words here are already unquoted, so the two cannot
@@ -525,7 +604,13 @@ export function commandIndex(mw) {
 // 10 would-be blocks. Browser automation (chromium / playwright / puppeteer) is deliberately NOT in
 // this list: it is the fleet's mandated browser-verify path on its own domains, and an own-domain
 // allowlist is direction (b). Stated as open, measured, and left to the owner.
-const NET_PRIMITIVE = /\b(?:urllib|requests\.|http\.client|httplib|httpx|aiohttp|urlopen|socket\.|fetch\s*\(|https?\.(?:get|request)\s*\(|axios|node-fetch|undici|got\s*\(|LWP::|HTTP::Tiny|Net::HTTP|open-uri|IO::Socket|file_get_contents|curl_exec|Invoke-WebRequest)|-M(?:LWP|HTTP::Tiny|IO::Socket|Net::HTTP)/
+const NET_PRIMITIVE = /\b(?:urllib|requests\.|http\.client|httplib|httpx|aiohttp|urlopen|socket\.|fetch\s*\(|https?\.(?:get|request)\s*\(|axios|node-fetch|undici|got\s*\(|LWP::|HTTP::Tiny|Net::HTTP|open-uri|IO::Socket|file_get_contents|curl_exec|Invoke-WebRequest|WebSocket|websockets?\.)|-M(?:LWP|HTTP::Tiny|IO::Socket|Net::HTTP)/
+// EGRESSZKRIPTFAJL1127: a script FILE that starts a downloader as a child program. Only for files (behind
+// "script_files"): a one-liner carrying `subprocess` + curl to localhost is the fleet's message path, and
+// for a file too only an EXTERNAL URL in it denies.
+const DOWNLOADER_WORD = /\b(?:curl|wget)\b/
+const PY_RUNS_PROGRAM = /\b(?:subprocess|os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)|pty\.spawn)\b/
+const JS_RUNS_PROGRAM = /\b(?:child_process|execSync|execFileSync|spawnSync|execa|Bun\.spawn|Deno\.Command|Deno\.run)\b/
 
 export function hostOf(url) {
   const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url)
@@ -547,9 +632,34 @@ export function isPrivateTarget(host) {
   return MDNS_NAME.test(h)
 }
 export function isLocalHost(host) { return LOCAL_HOSTS.has(host) || isPrivateTarget(host) }
+// CDPSUTI1126 (P2): the agent browsers' DevTools ports (src/web/agent-browser.ts PORT_FIRST..PORT_LAST). Their CDP
+// endpoint hands every cookie of the logged-in profile, HttpOnly included, to any local process that connects, so a
+// LOOPBACK host on one of these ports is not local here. Decided by the literal port, like the host: a port held in a
+// variable stays unread (http://localhost:$PORT is the dashboard's form). A text fence: a script file is not read.
+const AGENT_BROWSER_PORT_FIRST = 9400
+const AGENT_BROWSER_PORT_LAST = 9499
+function isLoopback(host) { return LOCAL_HOSTS.has(host) || (CANON_IPV4.test(host) && host.startsWith('127.')) }
+// CDPSUTI1126 (P2b): a port a command computes (`$(...)`, a backtick, or a variable assigned from one) reaches this
+// point as liftSubstitutions' `$$...` placeholder. Only the ports file knows an agent browser's port, so a loopback
+// host on a computed port counts as one; a plain variable ($PORT, the dashboard's form) stays unread.
+function isAgentBrowserPort(port) {
+  const p = String(port ?? '')
+  if (/^\$\$+$/.test(p)) return true
+  return /^\d+$/.test(p) && Number(p) >= AGENT_BROWSER_PORT_FIRST && Number(p) <= AGENT_BROWSER_PORT_LAST
+}
+// A loopback host on an agent-browser port is returned as host:port, which no local / private / vendor rule matches.
+function agentBrowserDest(host, port) { return isLoopback(host) && isAgentBrowserPort(port) ? `${host}:${port}` : host }
+function readsAgentBrowserPorts(text) {
+  return /\bports\.json\b/.test(text) && /agent-browser/.test(text) && LOOPBACK_NAME.test(text)
+}
+const AGENT_BROWSER_PORTS_FILE = { deny: true, reason: 'agent-browser-ports-file', hosts: ['<agent-browser ports.json>'] }
+const LOOPBACK_NAME = /\blocalhost\b|\b127(?:\.\d{1,3}){3}\b|\[::1\]/i
+const AUTHORITY_PORT = /^(?:[^@/?#]*@)?(?:\[[^\]]*\]|[^/:?#]*):(\d+|\$\$+(?![A-Za-z0-9_{]))/
 export function isExternal(url) {
   const h = hostOf(url)
   if (h === null || h === '') return false
+  const port = AUTHORITY_PORT.exec(String(url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, ''))?.[1]
+  if (agentBrowserDest(h, port) !== h) return true
   return !isLocalHost(h)
 }
 function spans(masked) {
@@ -870,7 +980,7 @@ export function destHost(value) {
   if (authority.includes('\\')) return authority.toLowerCase()
   const m = /^(?:[^@/?#]*@)?(\[[^\]]*\]|[^/:?#]*)/.exec(noScheme)
   const h = m ? m[1].toLowerCase() : ''
-  if (HOSTNAME.test(h)) return h
+  if (HOSTNAME.test(h)) return agentBrowserDest(h, AUTHORITY_PORT.exec(noScheme)?.[1])
   // A host still holding a `$` after this command's own assignments and loops were expanded is
   // computed at run time (the environment, printf -v, a read from a file, a substitution): with the
   // switch on it would go unchecked, so it denies (#1931, round 3).
@@ -919,6 +1029,9 @@ export function curlPartHosts(name, v) {
   const f = colonFields(s)
   if (f.length !== 4) return [`<unresolved: ${s.toLowerCase()}>`]
   push(f[0]); push(f[2])
+  // CDPSUTI1126 (P2): the connection goes to HOST2:PORT2, so a loopback HOST2 on an agent-browser port is a destination
+  const to = partHost(f[2])
+  if (to && agentBrowserDest(to, f[3]) !== to) out.push(agentBrowserDest(to, f[3]))
   return out
 }
 // Every external destination host in a curl argv (the words AFTER `curl`).
@@ -1099,7 +1212,8 @@ function stdinFeeds(orig, masked, herestrings, env) {
     if (nl === -1) continue
     const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
     const rel = endRx.exec(orig.slice(nl + 1))
-    feeds.push({ at: m.index, text: orig.slice(nl + 1, rel ? nl + 1 + rel.index : orig.length), expands: m[3] != null })
+    const end = rel ? nl + 1 + rel.index : orig.length
+    feeds.push({ at: m.index, start: nl + 1, end, text: orig.slice(nl + 1, end), expands: m[3] != null })
   }
   for (const at of herestrings) {
     const raw = hereStringWord(orig, at + 3)
@@ -1235,9 +1349,24 @@ export function shellCommandCall(cmd, text) {
     if (w === '--' || w === '-') return sawC && k + 1 < argv.length ? { body: argv[k + 1], args: argv.slice(k + 2) } : null
     if (!w.startsWith('-') && !w.startsWith('+')) return sawC ? { body: w, args: argv.slice(k + 1) } : null
     if (/^[-+][A-Za-z]+$/.test(w) && w.includes('c')) sawC = true
-    if (w === '-o' || w === '+o' || w === '-O' || w === '+O') k++
+    k += shellOptionValues(w, cmd)
   }
   return null
+}
+// How many of the following words a shell option word takes as its value (measured 2026-11-27 with the
+// real shells). bash, sh and dash: every o / O in a cluster takes one, wherever it stands and in order
+// (`-eo pipefail`, `-oe pipefail`, `-oc pipefail '...'`, `-oO a b`). zsh and ksh: the rest of the word
+// after the first o / O is the option name (`-oerrexit`, `-eoerrexit`), so only an o / O that ENDS the
+// word takes the next one (Dani, #3182 review). bash's --rcfile / --init-file and zsh's --emulate take one.
+const SHELL_LONG_VALUE = new Set(['--rcfile', '--init-file', '--emulate'])
+export function shellOptionValues(w, shell = 'bash') {
+  if (SHELL_LONG_VALUE.has(w)) return 1
+  if (!/^[-+][A-Za-z]+$/.test(w)) return 0
+  if (/^(?:zsh|ksh)$/.test(String(shell).split('/').pop())) {
+    const at = w.slice(1).search(/[oO]/)
+    return at !== -1 && at === w.length - 2 ? 1 : 0
+  }
+  return (w.slice(1).match(/[oO]/g) ?? []).length
 }
 export function shellCommandBody(cmd, text) {
   return shellCommandCall(cmd, text)?.body ?? null
@@ -1522,7 +1651,7 @@ const STDIN_PATH = /^(?:\/dev\/(?:stdin|fd\/0)|\/proc\/[^/\s]+\/fd\/0)$/
 // The substitution a shell in span [a, b) reads its program from -- its first operand, or the target
 // of a `<` redirection -- as its source text (`<(...)`), or null. Read on the masked words with their
 // offsets, against the lifted substitutions' ranges.
-function shellProgramFromSubstitution(masked, a, b, { innerAts, innerEnds }) {
+function shellProgramFromSubstitution(masked, a, b, { innerAts, innerEnds }, shell) {
   const toks = [...masked.slice(a, b).matchAll(/\S+/g)].map((m) => ({ w: m[0], s: a + m.index, e: a + m.index + m[0].length }))
   const subst = (t) => {
     const n = innerAts.findIndex((p, x) => p < t.e && innerEnds[x] > t.s)
@@ -1541,7 +1670,7 @@ function shellProgramFromSubstitution(masked, a, b, { innerAts, innerEnds }) {
       continue
     }
     if (k <= ci || operandSeen) continue
-    if (w === '-o' || w === '+o' || w === '-O' || w === '+O') { k++; continue }
+    if (shellOptionValues(w, shell)) { k += shellOptionValues(w, shell); continue }
     if ((w.startsWith('-') || w.startsWith('+')) && w !== '-' && w !== '--') continue
     if (w === '--' || w === '-') continue
     operandSeen = true
@@ -1559,7 +1688,7 @@ function shellProgramFromSubstitution(masked, a, b, { innerAts, innerEnds }) {
 // run-time value cannot be told here (an unquoted expansion, which may split or vanish, or a word
 // that is nothing but an expansion) names no script file, so the shell may still read stdin; a
 // quoted option is an option.
-function shellInputs(masked, orig, a, b) {
+function shellInputs(masked, orig, a, b, shell) {
   const words = [...masked.slice(a, b)].map((ch, x) => (ch === ' ' && /\S/.test(orig[a + x]) ? 'q' : ch)).join('')
   const spans = [...words.matchAll(/\S+/g)]
   const toks = spans.map((m) => m[0])
@@ -1588,7 +1717,7 @@ function shellInputs(masked, orig, a, b) {
     wordEnd = start + raw.length
     const kind = shellWordKind(raw)
     if (kind === null) { undecided = true; continue }
-    if (kind === '-o' || kind === '+o' || kind === '-O' || kind === '+O') { k++; continue }
+    if (shellOptionValues(kind, shell)) { k += shellOptionValues(kind, shell); continue }
     if (/^-[A-Za-z]*s[A-Za-z]*$/.test(kind)) readsStdin = true
     if (kind.startsWith('-') || kind.startsWith('+')) continue
     operand = true
@@ -1881,6 +2010,7 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
     // Since curl https:// and wget can leave the deny list, this hook is their only gate: a command
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
+    if (depth === 0 && readsAgentBrowserPorts(norm)) return AGENT_BROWSER_PORTS_FILE
     return fetches ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
   // Shell functions (class 1): cut out of the text, judged per call (see functionDefs). defsText is
@@ -1911,6 +2041,17 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
   const feeds = stdinFeeds(orig, masked, herestrings, env)
+  // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
+  // loopback host is reaching an agent browser's DevTools port, however the port travels in between. A heredoc body
+  // counts only when a shell or an interpreter runs it: one written to a file (`cat > f <<EOF`) is data.
+  if (depth === 0) {
+    const data = feeds.filter((f) => {
+      if (f.start === undefined) return false
+      const c = commandWordAt(orig, masked, f.at, env)
+      return c !== null && !SHELL.test(c) && !INTERPRETER.test(c.toLowerCase()) && !/[$*?[{]/.test(c) && !funcs.has(c)
+    })
+    if (readsAgentBrowserPorts(blankRanges(norm, data.map((f) => [f.start, f.end])))) return AGENT_BROWSER_PORTS_FILE
+  }
   // A `while read u; do ...; done <<< "URL"` (or `<<EOF` body, or `read u <<< "URL"`) binds u to
   // the fed lines in the same command, exactly like `for u in URL`: the values join the loop values.
   const reads = collectReads(orig, masked)
@@ -2070,7 +2211,7 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
         // cannot be read here: the same source as the pipe below, so it denies the same way, curl named
         // or not (#1931 delta review 5572280679, 3). `source <(...)` is denied in envIndirect.
         if (SHELL.test(cmd) && shellCommandCall(cmd, text) === null) {
-          const src = shellProgramFromSubstitution(masked, a, b, lifted)
+          const src = shellProgramFromSubstitution(masked, a, b, lifted, cmd)
           if (src) return { deny: true, reason: 'shell-substitution', hosts: [`<${cmd} runs the output of ${src}>`] }
           // A program FILE that is a file descriptor (/dev/stdin, /dev/fd/N, /proc/PID/fd/N) is whatever
           // the redirections, a pipe or an earlier `exec 3< <(...)` opened (#1931 review 6): it cannot
@@ -2085,13 +2226,13 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
         // (`exec 3< <(...); bash <&3`) runs whatever that descriptor was opened on, which cannot be read
         // here: it denies, curl named or not, like the pipe below (#1931 review 7).
         if (SHELL.test(cmd) && shellCommandCall(cmd, text) === null) {
-          const { operand, stdinDup } = shellInputs(masked, orig, a, b)
+          const { operand, stdinDup } = shellInputs(masked, orig, a, b, cmd)
           if (!operand && stdinDup) return { deny: true, reason: 'shell-stdin-dup', hosts: [`<${cmd} reads its commands from ${stdinDup}>`] }
         }
         // A shell that reads its program from stdin (no -c string, no script file) runs whatever the
         // pipe or redirection hands it: `echo 'curl URL' | sh`. A heredoc / here-string feed is judged
         // above; any other input cannot be read here, so with curl or wget in sight it denies.
-        if (SHELL.test(cmd) && shellCommandCall(cmd, text) === null && !shellInputs(masked, orig, a, b).operand
+        if (SHELL.test(cmd) && shellCommandCall(cmd, text) === null && !shellInputs(masked, orig, a, b, cmd).operand
           && !shellNoExec(masked, orig, a, b) && !feeds.some((f) => f.at >= a && f.at <= b) && (fetches || stdinTainted || /(?:^|[^|])\|&?\s*$/.test(masked.slice(0, a)))) {
           return { deny: true, reason: 'shell-stdin', hosts: [`<${cmd} reads its commands from stdin>`] }
         }
@@ -2111,20 +2252,51 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
       else if (INTERPRETER.test(cmd.toLowerCase()) && hasCodeFlag(cmd, mw.slice(i + 1)) && usesNetwork(cmd, text)) target = 'one-liner'
       // EGRESSPYFILE1113: a Python program run from a FILE (`python3 fetch.py [args]`). Its body is read
       // from disk and judged like a heredoc body (4.), with the URLs of the run's own arguments added.
-      if (!target && scriptFileMode !== 'off' && PYTHON.test(cmd.toLowerCase())) {
-        const run = pythonScriptRun(args, cwdAt(masked, orig, a))
-        if (run !== null && pythonUsesNetwork(run.body)) {
-          // A URL in a COMMENT is not a destination: comments are blanked when the scan can vouch for
-          // where the strings end (the whole body otherwise).
-          const text = pythonCodeOnly(run.body.normalize('NFKC'), true) ?? run.body
-          const found = [...`${text}\n${run.args.join('\n')}`.matchAll(URL_RE)].map((m) => m[0]).filter(isExternal).map(hostOf)
-          const hosts = [...new Set(found)].filter((h) => !PLACEHOLDER_HOST.test(h) && !vendorHosts.has(h) && !hostInDomains(h, vendorDomains))
-          if (hosts.length && scriptFileMode === 'on') return { deny: true, reason: 'script-file-external', hosts, file: run.file }
-          if (hosts.length) {
-            const seen = scriptFileFindings.find((f) => f.file === run.file)
-            if (seen) for (const h of hosts) seen.hosts.add(h)
-            else scriptFileFindings.push({ file: run.file, hosts: new Set(hosts) })
+      // EGRESSZKRIPTFAJL1127: a downloader the file STARTS (`subprocess.run(["curl", URL])`, measured
+      // 2026-11-27: passed even with the switch on), a node / deno / bun file, and a shell script file
+      // are read the same way, behind the same switch.
+      if (!target && scriptFileMode !== 'off') {
+        const lc = cmd.toLowerCase()
+        const base = () => cwdAt(masked, orig, a)
+        const external = (text, runArgs) => [...new Set([...`${text}\n${runArgs.join('\n')}`.matchAll(URL_RE)]
+          .map((m) => m[0]).filter(isExternal).map(hostOf).map((h) => h.replace(/[.,;:]+$/, '')))]
+          // Text that is not a host (`.`, `...`, a regex piece) cannot go on the vendor list and only fills the log.
+          .filter((h) => /^(?:[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|\[[0-9a-f:.]+\])$/iu.test(h))
+          .filter((h) => !PLACEHOLDER_HOST.test(h) && !vendorHosts.has(h) && !hostInDomains(h, vendorDomains))
+        let found = null
+        if (PYTHON.test(lc)) {
+          const run = pythonScriptRun(args, base())
+          if (run !== null) {
+            // A URL in a COMMENT is not a destination: comments are blanked when the scan can vouch for
+            // where the strings end (the whole body otherwise).
+            const text = pythonCodeOnly(run.body.normalize('NFKC'), true) ?? run.body
+            const starts = PY_RUNS_PROGRAM.test(text) && DOWNLOADER_WORD.test(text)
+            if (pythonUsesNetwork(run.body) || starts) found = { run, hosts: external(text, run.args), reason: 'script-file-external' }
           }
+        } else if (JS_RUNTIME.test(lc)) {
+          for (const run of jsScriptRuns(lc, args, base())) {
+            if (!NET_PRIMITIVE.test(run.body) && !(JS_RUNS_PROGRAM.test(run.body) && DOWNLOADER_WORD.test(run.body))) continue
+            const hosts = external(run.body, run.args)
+            if (hosts.length) { found = { run, hosts, reason: 'script-file-external' }; break }
+          }
+        } else if (SHELL.test(cmd) && shellCommandCall(cmd, text) === null) {
+          // A whole script file is read as TEXT, not through classify(): the command analysis is built for
+          // one command line and fails closed on a real script (measured on scripts/marveen-api.sh and
+          // agent-msg-get.sh: "unparseable", Dani #3180). A file whose code (comment lines dropped) names
+          // curl / wget is judged on the external URLs in it and in the run's arguments; a destination
+          // built at run time passes, as in a Python file.
+          const run = scriptFileAt(args, shellScriptIndex(args, cmd), base())
+          if (run !== null) {
+            const code = run.body.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+            // a curl / wget line, or an interpreter one-liner using a network primitive (`python3 -c 'urllib...'`)
+            if (DOWNLOADER_WORD.test(code) || NET_PRIMITIVE.test(code)) found = { run, hosts: external(code, run.args), reason: 'script-file-shell-external' }
+          }
+        }
+        if (found !== null && found.hosts.length) {
+          if (scriptFileMode === 'on') return { deny: true, reason: found.reason, hosts: found.hosts, file: found.run.file }
+          const seen = scriptFileFindings.find((f) => f.file === found.run.file)
+          if (seen) for (const h of found.hosts) seen.hosts.add(h)
+          else scriptFileFindings.push({ file: found.run.file, hosts: new Set(found.hosts) })
         }
       }
       if (!target) continue

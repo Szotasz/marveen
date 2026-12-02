@@ -120,7 +120,10 @@ add_if() {
 #   agent-package-installing, agent-package-leftovers, agent-package-hidden.json -- the package installer's
 #     install markers, set-aside folders and derived hidden list (plan 4.2, 7.2): state of an install in
 #     progress on THIS machine; a restored marker would hide a restored agent
-STORE_SKIP=" whisper health cowork venv-garmin venv-pdf dhl-chrome-profile fedex-labels fedex-vam archery-basis backups darwin-relay scheduled-runs agent-package-credential.json agent-package-installing agent-package-leftovers agent-package-hidden.json "
+#   bash-sandbox -- the per-agent Bash sandbox settings (BASHSANDBOX1022): the dashboard and the watchdog rewrite
+#     them from the owner's settings on every start, so a restore loses nothing; the folder is read-only (0555),
+#     and a staged copy of it kept the 0555, so the stage cleanup's rm -rf failed and the run exited 1
+STORE_SKIP=" whisper health cowork venv-garmin venv-pdf dhl-chrome-profile fedex-labels fedex-vam archery-basis backups darwin-relay scheduled-runs agent-package-credential.json agent-package-installing agent-package-leftovers agent-package-hidden.json bash-sandbox .inbound-sig-key "
 if [[ -d store ]]; then
   while IFS= read -r _entry; do
     _name="$(basename "${_entry}")"
@@ -266,14 +269,36 @@ fi
 # every local branch that origin does not already have closes the gap for a few
 # hundred KB (the full history is 26 MB, but the shared part is recoverable by
 # cloning origin). Restore, after cloning origin:
-#   git fetch <restored>/repo/local-commits.bundle 'refs/heads/*:refs/heads/*'
+#   git fetch <restored>/repo/local-commits.bundle 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+#
+# Tags as well as branches: a rollback point is often a tag cut before a rebase
+# or a reset, and a commit that ONLY a tag points at is reached by neither
+# --branches nor origin's tracking refs. With a branch-only selection such a tag
+# lives on this disk and in no backup, and nothing says so.
+#
+# But only the tags whose commit origin does not have. `--not --remotes=origin`
+# excludes commits, not tag objects: a plain --tags would carry every annotated
+# release tag a clone comes with, and the bundle would never be absent. A tag
+# on a commit origin has is left out -- the commit comes back with the clone,
+# the tag name does not.
 if command -v git >/dev/null 2>&1 && [[ -d "${REPO_ROOT}/.git" ]]; then
   BUNDLE="$(mktemp -t claudeclaw-bundle.XXXXXX)"
+  LOCAL_TAGS=()
+  OFF_ORIGIN="$(git -C "${REPO_ROOT}" rev-list --tags --not --remotes=origin 2>/dev/null || true)"
+  if [[ -n "${OFF_ORIGIN}" ]]; then
+    while read -r tag_ref; do
+      tag_commit="$(git -C "${REPO_ROOT}" rev-parse -q --verify "${tag_ref}^{commit}" 2>/dev/null || true)"
+      if [[ -n "${tag_commit}" ]] && grep -qxF "${tag_commit}" <<<"${OFF_ORIGIN}"; then
+        LOCAL_TAGS+=("${tag_ref}")
+      fi
+    done < <(git -C "${REPO_ROOT}" for-each-ref --format='%(refname)' refs/tags)
+  fi
   # An empty ref set makes `git bundle` refuse with "empty bundle", which is
   # the GOOD case (everything is already pushed), not an error -- so a failure
   # here just drops the file instead of failing the backup.
+  # ${arr[@]+...}: an empty array under `set -u` is an error on bash 3.2 (macOS).
   if git -C "${REPO_ROOT}" bundle create "${BUNDLE}" \
-       --branches --not --remotes=origin >/dev/null 2>&1; then
+       --branches ${LOCAL_TAGS[@]+"${LOCAL_TAGS[@]}"} --not --remotes=origin >/dev/null 2>&1; then
     echo "backup: local-commits.bundle $(wc -c < "${BUNDLE}" | awk '{print $1}') bytes"
   else
     rm -f "${BUNDLE}"; BUNDLE=""
@@ -295,7 +320,7 @@ fi
   echo "See docs/MIGRATION.md for the full runbook (TCC, launchd paths, one-bot-one-poller, venv rebuild)."
   echo "--- repo/ ---"; sed 's,^,repo/,' "${REPOLIST}" 2>/dev/null || true
   if [[ -n "${BUNDLE}" ]]; then
-    echo "repo/local-commits.bundle   (git bundle: local branches absent from origin)"
+    echo "repo/local-commits.bundle   (git bundle: local branches absent from origin, and tags whose commit origin lacks)"
   fi
   echo "--- home/ ---"; sed 's,^,home/,' "${HOMELIST}" 2>/dev/null || true
 } > "${MANIFEST}"
@@ -362,8 +387,16 @@ echo "backup: wrote ${ARCHIVE} ($(wc -c < "${ARCHIVE}" | awk '{print $1}') bytes
 #     small and useless -- the 09-04 shape -- shows up here even if the
 #     manifest itself was built wrong).
 ARCHIVE_LIST="$(mktemp -t claudeclaw-verify.XXXXXX)"
-trap 'rm -f "${REPOLIST}" "${HOMELIST}" "${MANIFEST}" "${ARCHIVE_LIST}"; [[ -n "${BUNDLE}" ]] && rm -f "${BUNDLE}"; rm -rf "${STAGE}"' EXIT
-tar -tzf "${ARCHIVE}" > "${ARCHIVE_LIST}"
+trap 'rm -f "${REPOLIST}" "${HOMELIST}" "${MANIFEST}" "${ARCHIVE_LIST}" "${ARCHIVE_LIST}.raw"; [[ -n "${BUNDLE}" ]] && rm -f "${BUNDLE}"; rm -rf "${STAGE}"' EXIT
+# The listing is taken under a UTF-8 locale and normalized to NFC (2026-11-22):
+# under launchd the locale is C, and bsdtar then prints every non-ASCII byte as
+# an octal escape (`e\314\201s`), so no accented path could ever match the raw
+# UTF-8 manifest; and even in UTF-8 the macOS listing is NFD while the manifest
+# is NFC (see nfc_lines). The raw listing goes to a file first, so a tar failure
+# still stops the script under `set -e` instead of vanishing inside a pipe.
+LC_ALL=C.UTF-8 tar -tzf "${ARCHIVE}" > "${ARCHIVE_LIST}.raw"
+nfc_lines < "${ARCHIVE_LIST}.raw" > "${ARCHIVE_LIST}"
+rm -f "${ARCHIVE_LIST}.raw"
 
 missing=0
 while IFS= read -r want; do
@@ -378,7 +411,7 @@ while IFS= read -r want; do
     echo "backup: MISSING from the archive: ${want}" >&2
     missing=$((missing + 1))
   fi
-done < <(sed -e 's/  *(.*)$//' "${MANIFEST}")
+done < <(sed -e 's/  *(.*)$//' "${MANIFEST}" | nfc_lines)
 
 # Load-bearing by name. Each one has already been lost or nearly lost once:
 # the memory directories and the local-commit bundle on 2026-09-04, the

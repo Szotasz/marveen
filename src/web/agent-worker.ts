@@ -1,6 +1,7 @@
 import { tmuxStderr } from './tmux-stderr.js'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, symlinkSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, symlinkSync, realpathSync, renameSync } from 'node:fs'
+import { writeMcpJsonFile } from './atomic-write.js'
 import { join } from 'node:path'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -27,7 +28,7 @@ import { notifyChannel } from '../notify.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY } from './hook-registration-guard.js'
 import { exactTmuxTarget } from '../tmux-target.js'
-import { injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER } from './agent-scaffold.js'
+import { injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun } from './agent-scaffold.js'
 
 // =============================================================================
 // Interactive-tmux agent worker (jun.15 subscription migration).
@@ -376,7 +377,10 @@ function clearWorkerKeychainEntry(ctx: WorkerCtx): void {
  */
 function seedWorkerCredentials(ctx: WorkerCtx): boolean {
   if (process.platform === 'darwin') clearWorkerKeychainEntry(ctx)
-  const credentialsJson = readClaudeCodeOauthJson()
+  // WORKERLOGOUTWARN1121: with a fleet setup-token the worker is launched with CLAUDE_CODE_OAUTH_TOKEN from it (see the
+  // launch line), so a Keychain miss is not a logged-out worker: no warning then (seen on a standard user started
+  // without a GUI session: the read failed and the warning fired although the worker had its token).
+  const credentialsJson = readClaudeCodeOauthJson({ warnOnMiss: !hasFleetOauthToken() })
   if (!credentialsJson) return false
   if (!existsSync(ctx.configDir)) mkdirSync(ctx.configDir, { recursive: true })
   writeFileSync(join(ctx.configDir, '.credentials.json'), credentialsJson, { mode: 0o600 })
@@ -489,8 +493,9 @@ function lstatSyncSafe(p: string): ReturnType<typeof lstatSync> | null {
 
 interface WorkerSettings { enabledPlugins?: Record<string, boolean>; [k: string]: unknown }
 
-/** The fleet-freeze PreToolUse gate in the worker's own settings (KILLSWITCH1022). */
-export const WORKER_FREEZE_GATE_CMD = `bash "${join(PROJECT_ROOT, 'scripts', 'hooks', 'fleet-freeze-gate.sh')}"`
+/** The fleet-freeze PreToolUse gate in the worker's own settings (KILLSWITCH1022), fail-closed: a missing or broken
+ * gate file (exit 127/1), a signal or a timeout blocks the call instead of letting it through while the fleet is frozen. */
+export const WORKER_FREEZE_GATE_CMD = failClosedGateRun(`bash "${join(PROJECT_ROOT, 'scripts', 'hooks', 'fleet-freeze-gate.sh')}"`, 'fleet-freeze-gate.sh', 15)
 
 /**
  * KILLSWITCH1022: the worker runs tools too (--dangerously-skip-permissions),
@@ -560,6 +565,67 @@ export function withWorkerGates(settings: WorkerSettings): WorkerSettings {
   return out
 }
 
+type OauthPair = { accessToken?: unknown; refreshToken?: unknown; expiresAt?: unknown }
+
+function readCredentialsJson(p: string): { whole: Record<string, unknown>; oauth: OauthPair | null } | null {
+  try {
+    const whole = JSON.parse(readFileSync(p, 'utf-8'))
+    if (!whole || typeof whole !== 'object' || Array.isArray(whole)) return null
+    const o = (whole as Record<string, unknown>).claudeAiOauth
+    return { whole: whole as Record<string, unknown>, oauth: o && typeof o === 'object' ? (o as OauthPair) : null }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * WORKERCREDPROMOTE: without a fleet token the worker's .credentials.json is a symlink to the shared
+ * ~/.claude/.credentials.json. Claude Code writes a refreshed OAuth pair with a staging file and a rename,
+ * so a worker's own (proactive) refresh replaces that symlink with a private file. The refresh token is
+ * single-use: the private file then holds the only live pair and the shared login the spent one; the next
+ * refresher on the shared root gets invalid_grant and Claude Code empties the shared login. Relinking by
+ * deleting the private file threw the live pair away, and the install needed a new /login.
+ *
+ * Before the relink: when the worker's pair is newer than the shared one (a non-empty refresh token that
+ * differs from the shared one, and a later expiresAt, or a shared login that is missing, unreadable or
+ * already emptied), only its claudeAiOauth block is written into the shared login (every other key of the
+ * shared file stays), via a 0600 staging file and a rename. Token values are never logged.
+ * Returns what it did; it never throws.
+ */
+export function promoteWorkerCredentials(workerPath: string, sharedPath: string): 'promoted' | 'shared-kept' | 'skipped' {
+  try {
+    const w = readCredentialsJson(workerPath)
+    const wo = w?.oauth
+    if (!wo || typeof wo.refreshToken !== 'string' || wo.refreshToken === '') return 'skipped'
+    const s = existsSync(sharedPath) ? readCredentialsJson(sharedPath) : null
+    const so = s?.oauth
+    const sharedDead = !so || typeof so.refreshToken !== 'string' || so.refreshToken === ''
+    const wExp = typeof wo.expiresAt === 'number' ? wo.expiresAt : 0
+    const sExp = so && typeof so.expiresAt === 'number' ? so.expiresAt : 0
+    // An equal expiresAt keeps the shared login: without a later expiry there is no evidence the worker's pair is newer.
+    if (!sharedDead && (so!.refreshToken === wo.refreshToken || wExp <= sExp)) return 'shared-kept'
+    // A symlinked shared login (some hosts link ~/.claude/.credentials.json elsewhere) keeps its link: write its target.
+    const target = existsSync(sharedPath) ? realpathSync(sharedPath) : sharedPath
+    // Re-read right before the write: if the main session refreshed the shared login meanwhile, that pair is the live
+    // one and stays (the read-modify-write window is then the few lines below, not the whole decision above).
+    const s2 = existsSync(target) ? readCredentialsJson(target) : null
+    if ((s2?.oauth?.refreshToken ?? null) !== (so?.refreshToken ?? null)) return 'shared-kept'
+    const merged = { ...(s2?.whole ?? {}), claudeAiOauth: w!.whole.claudeAiOauth }
+    const tmp = `${target}.tmp.${process.pid}.workerpromote`
+    // A leftover staging file (a crash between write and rename) would keep its old mode: remove it, then create
+    // exclusively, so the 0600 always applies.
+    rmSync(tmp, { force: true })
+    writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, target)
+    logger.warn({ workerPath, sharedDead }, 'worker: promoted the worker-written OAuth pair into the shared login before relinking (WORKERCREDPROMOTE)')
+    return 'promoted'
+  } catch (err) {
+    // the code only: a message could carry a fragment of the file it failed on
+    logger.warn({ code: (err as NodeJS.ErrnoException | null)?.code ?? 'unknown' }, 'worker: could not promote the worker-written OAuth pair')
+    return 'skipped'
+  }
+}
+
 /**
  * Build (idempotently) the worker's isolated cwd + CLAUDE_CONFIG_DIR:
  *  - empty project .mcp.json (defense in depth);
@@ -578,7 +644,7 @@ export function ensureWorkerCwd(ctx: WorkerCtx = ctxSlow): void {
   if (!existsSync(ctx.scratchDir)) mkdirSync(ctx.scratchDir, { recursive: true })
 
   const mcpPath = join(ctx.home, '.mcp.json')
-  if (!existsSync(mcpPath)) writeFileSync(mcpPath, '{"mcpServers":{}}\n')
+  if (!existsSync(mcpPath)) writeMcpJsonFile(mcpPath, '{"mcpServers":{}}\n')
 
   if (!existsSync(ctx.configDir)) mkdirSync(ctx.configDir, { recursive: true })
 
@@ -605,7 +671,11 @@ export function ensureWorkerCwd(ctx: WorkerCtx = ctxSlow): void {
       const st = lstatSyncSafe(linkPath)
       if (st) {
         if (st.isSymbolicLink()) needsLink = false
-        else rmSync(linkPath, { recursive: true, force: true })
+        else {
+          // WORKERCREDPROMOTE: a worker-written OAuth pair newer than the shared login goes into the shared login first.
+          if (entry === '.credentials.json') promoteWorkerCredentials(linkPath, target)
+          rmSync(linkPath, { recursive: true, force: true })
+        }
       }
       if (needsLink) {
         try { symlinkSync(target, linkPath) }

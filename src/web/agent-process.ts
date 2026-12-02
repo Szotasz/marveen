@@ -1,8 +1,10 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync } from 'node:fs'
-import { encodeClaudeProjectDir } from '../claude-project-dir.js'
+import { CHANNEL_TOKEN_UNSET, codexRelayDir } from './agent-engine.js'
+import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
+import { encodeClaudeProjectDir, projectDirHasSession } from '../claude-project-dir.js'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { brokerExecFile, brokerExecFileSync, isReadOnlyTmuxChain, spawnBrokerActive } from './spawn-broker.js'
 import { randomBytes } from 'node:crypto'
 import { AGENT_LOCAL_BASE_URL } from '../config.js'
 import { makeLazyBinResolver } from '../platform.js'
@@ -13,6 +15,7 @@ import {
   shouldClearTruncatedPreamble,
   detectsPastePlaceholder,
   pastePlaceholderLocation,
+  inputBoxText,
   detectPaneState,
   parkedInputText,
   parkedInputRowCount,
@@ -41,13 +44,14 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
 import { probeExtraPluginsInTree, combineLiveness } from './extra-channel-liveness.js'
 import { loadCustomProvider, type CustomProviderDef } from './custom-providers.js'
 import { decideOwnOauthToken, ownOauthTokenExport, ownOauthLaunchVerdict, resolveOauthTokenFileSetting } from './agent-oauth-token-file.js'
+import { routerAvailable, routerAuthPresent, subAgentClaudeAuthMissing, HOSTINGER_ROUTER_PROVIDER_ID, HOSTINGER_ROUTER_DEFAULT_MODEL } from './hostinger-router.js'
 import { inheritedAuthUnset } from './inherited-auth-unset.js'
 import { copyProjectsOnce, currentAuthKeyMode, hostApiKey, isolatedDirReady, stampAllowed } from './auth-key-mode.js'
 import { worksourceRootFor } from './worksource-queue.js'
@@ -60,7 +64,7 @@ import {
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, writeMcpJsonFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
 import { paneTyped } from './pane-text.js'
 import { withSessionSendLock, tryAcquireSessionSendLane, type SendLockMode } from './session-send-lock.js'
@@ -105,12 +109,12 @@ export function fleetVenvPathPrefix(venvDir: string = FLEET_PYTHON_VENV, exists:
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
 import { isSingleLineEnvValue, readEnvFile } from '../env.js'
-import { loadProfileTemplate, profileWantsThinChiefHandoff, type ProfileTemplate } from './profiles.js'
+import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile } from './agent-team.js'
-import { helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
+import { dashboardTokenPathFor, helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
-import { enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection } from './agent-scaffold.js'
-import { packageStartRefusal, prepareFallbackClaudeMd } from './agent-package/install.js'
+import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
+import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
 import { recordInjectedPrompt, forgetInjectedPrompt } from './injected-prompt-registry.js'
 import { getSecret } from './vault.js'
@@ -126,6 +130,13 @@ import { notifyChannel, alertIsRedirected } from '../notify.js'
 const tmuxBin = makeLazyBinResolver('tmux')
 const claudeBin = makeLazyBinResolver('claude')
 
+/** AGENT_DISALLOWED_TOOLS as a launch flag (leading space), or '' when none is set. */
+export function disallowedToolsFlag(): string {
+  let tools: string[] = []
+  try { tools = disallowedToolList(String(getEffectiveSettingValue('AGENT_DISALLOWED_TOOLS') ?? '')) } catch { return '' }
+  return tools.length > 0 ? ` --disallowedTools ${shSingleQuote(tools.join(','))}` : ''
+}
+
 // Shared async pacing helper. Replaces the blocking synchronous `/bin/sleep`
 // (execFileSync) pauses in the tmux-driving injection hot-path so a pacing wait
 // no longer parks the libuv event loop (the dashboard-accepts-TCP-but-never-
@@ -139,6 +150,7 @@ import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { isOpenRouterOneMillionModel } from '../context-guard.js'
+import { disallowedToolList } from '../config-registry.js'
 export { CHANNEL_PLUGIN_IDS }
 
 // Pure: compute the enabledPlugins map for a sub-agent so that exactly its own
@@ -338,6 +350,49 @@ export function hasFleetOauthToken(): boolean {
   }
 }
 
+// HOSTINGERSUBAGENTAUTH1122 (Geri #3045 B1): a key-only install (no fleet token, a non-empty ANTHROPIC_API_KEY in
+// .env). The launcher runs a shared-mode Claude sub-agent on that host key, so the agent does have auth.
+function hostKeyOnlyInstall(): boolean {
+  const env = join(PROJECT_ROOT, '.env')
+  return currentAuthKeyMode(env, FLEET_OAUTH_TOKEN_PATH) === 'keyonly' && hostApiKey(env).trim() !== ''
+}
+
+// HOSTINGERSUBAGENTAUTH1122: the shared ~/.claude holds a Claude login of its own (explicitConfigDirLacksOwnLogin's
+// rules: answers true on macOS, where the login is in the Keychain and a file check proves nothing). Without a
+// CLAUDE_CONFIG_DIR, Claude Code keeps its user state in <home>/.claude.json, not in ~/.claude/.claude.json, so a
+// Console login's primaryApiKey is read from there too (Dani #3045 F1).
+export function sharedClaudeLoginPresent(home: string = homedir(), platform: NodeJS.Platform = process.platform): boolean {
+  if (!explicitConfigDirLacksOwnLogin(join(home, '.claude'), platform)) return true
+  try {
+    const state: unknown = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))
+    const key = state && typeof state === 'object' ? (state as Record<string, unknown>).primaryApiKey : undefined
+    return typeof key === 'string' && key.trim() !== ''
+  } catch { return false }
+}
+
+/**
+ * HOSTINGERSUBAGENTAUTH1122: what the create form needs to know before a new sub-agent is made. On a router install
+ * with no Claude login, a new Claude agent could not sign in: the form warns, and when the main agent already runs on
+ * the router it preselects the router (the user can still change it). Elsewhere both are false and nothing changes.
+ */
+export function readSubAgentAuthAdvice(): { claudeAuthMissing: boolean; routerSuggested: boolean; routerProviderId: string; routerModel: string } {
+  const claudeAuthMissing = subAgentClaudeAuthMissing({
+    routerInstall: routerAvailable(PROJECT_ROOT),
+    isMainAgent: false,
+    needsClaudeLogin: true,
+    tokenExported: hasFleetOauthToken(),
+    hostKeyLaunch: hostKeyOnlyInstall(),
+    configuredConfigDir: false,
+    sharedLoginPresent: sharedClaudeLoginPresent(),
+  })
+  return {
+    claudeAuthMissing,
+    routerSuggested: claudeAuthMissing && routerAuthPresent(MAIN_AGENT_ID),
+    routerProviderId: HOSTINGER_ROUTER_PROVIDER_ID,
+    routerModel: HOSTINGER_ROUTER_DEFAULT_MODEL,
+  }
+}
+
 // H1 silent-degradation hardening (2026-06-30, refined 2026-07-10).
 //
 // When the fleet OAuth token is absent, channel sub-agents skip isolation and
@@ -534,6 +589,74 @@ function maybeAlertSharedConfigCollision(name: string): void {
 // Consequence for a fresh agent: no `projects` entry is provisioned, and Claude Code
 // creates its own inside the isolated config dir. That is the intended end state.
 const ISOLATED_CONFIG_SKIP = new Set(['settings.json', 'plugins', '.credentials.json', 'projects'])
+
+// The isolated dir must carry no Anthropic credential, but on Linux Claude Code
+// also keeps remote MCP servers' OAuth tokens in that same .credentials.json.
+// Only these keys survive a spawn (MCPOAUTHWIPE1119).
+const ISOLATED_CREDENTIALS_KEEP_KEYS = ['mcpOAuth', 'mcpOAuthClientConfig'] as const
+const ISOLATED_CREDENTIALS_MAX_BYTES = 1024 * 1024
+
+// Drop everything but the MCP OAuth keys from an isolated .credentials.json.
+// A symlink is unlinked, never followed (its target may be the shared
+// ~/.claude/.credentials.json). Anything unreadable, or holding no MCP key, is
+// removed as before. A failed rewrite removes the file too: a credential that
+// should have been dropped must never survive.
+function scrubIsolatedCredentialsFile(path: string, name: string): void {
+  // rmSync removes a symlink itself, never its target.
+  const remove = (): void => { try { rmSync(path, { force: true }) } catch { /* absent */ } }
+  // Opened ONCE without following a link, every check made on that descriptor,
+  // so the file cannot be swapped for a link between the check and the read.
+  let fd: number
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+    remove() // ELOOP (a symlink) or unopenable
+    return
+  }
+  let raw: string | null = null
+  try {
+    const st = fstatSync(fd)
+    // A clean file is now kept across spawns (before, every spawn deleted it), and it holds refresh tokens:
+    // narrow a wider mode here, on the descriptor, which cannot follow a link swapped in at the path.
+    if (st.isFile() && (st.mode & 0o077)) fchmodSync(fd, 0o600)
+    if (st.isFile() && st.size <= ISOLATED_CREDENTIALS_MAX_BYTES) {
+      const buf = Buffer.alloc(ISOLATED_CREDENTIALS_MAX_BYTES + 1)
+      let n = 0
+      for (;;) {
+        const got = readSync(fd, buf, n, buf.length - n, null)
+        if (got === 0) break
+        n += got
+        if (n > ISOLATED_CREDENTIALS_MAX_BYTES) break
+      }
+      if (n <= ISOLATED_CREDENTIALS_MAX_BYTES) raw = buf.subarray(0, n).toString('utf-8')
+    }
+  } catch { raw = null } finally { closeSync(fd) }
+  if (raw === null) { remove(); return }
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { remove(); return }
+  if (!isPlainObject(parsed)) { remove(); return }
+  const kept: Record<string, unknown> = {}
+  for (const key of ISOLATED_CREDENTIALS_KEEP_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(parsed, key) && isPlainObject(parsed[key])) kept[key] = parsed[key]
+  }
+  const keptKeys = Object.keys(kept)
+  if (keptKeys.length === 0) { remove(); return }
+  if (Object.keys(parsed).length === keptKeys.length) return // already clean: no rewrite, mtime kept
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
+  try {
+    // Created 0600 (the umask can only narrow it); no chmod after the rename,
+    // since chmod would follow a link swapped in at `path`.
+    writeFileSync(tmp, JSON.stringify(kept), { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, path)
+  } catch {
+    try { unlinkSync(tmp) } catch { /* never created */ }
+    remove()
+    logger.warn({ name }, 'isolated-config: could not rewrite .credentials.json, removed it')
+    return
+  }
+  logger.info({ name, kept: keptKeys }, 'isolated-config: dropped the Anthropic credential from .credentials.json, kept MCP OAuth tokens')
+}
 
 export function ensureIsolatedChannelConfigDir(
   name: string,
@@ -1220,19 +1343,31 @@ function provisionIsolatedConfigDir(
     // an otherwise correctly authenticated agent lands on the login picker
     // (measured on korall, 2026-08-19). It needs a REAL file of its own here.
     const perUserAgent = readAgentRunAsUser(name) != null
-    for (const entry of readdirSync(realClaude)) {
-      if (ISOLATED_CONFIG_SKIP.has(entry) || (perUserAgent && entry === '.claude.json')) {
-        // Defensively drop a real .credentials.json that an older build may have
-        // symlinked/copied here, so the env-var token is the only auth source.
-        // An own_team agent is the exception: its .credentials.json IS its own
-        // /login credential, written here by `claude auth login`, and deleting it
-        // on every spawn logs the agent out (OWNTEAMCREDWIPE1008).
-        const stale = join(cfg, entry)
-        if (entry === '.credentials.json' && readAgentAuthMode(name) !== 'own_team') {
-          try { rmSync(stale, { force: true }) } catch { /* absent */ }
-        }
-        continue
+    // Defensively drop the Anthropic credential from a .credentials.json that
+    // an older build may have symlinked/copied here, so the env-var token is
+    // the only auth source. Claude Code also keeps remote MCP servers' OAuth
+    // tokens (mcpOAuth) in this file, so only those keys survive: deleting
+    // the whole file logged an agent out of its OAuth MCP servers on every
+    // spawn (MCPOAUTHWIPE1119).
+    // An own_team agent is the exception: its .credentials.json IS its own
+    // /login credential, written here by `claude auth login`, and deleting it
+    // on every spawn logs the agent out (OWNTEAMCREDWIPE1008).
+    // This runs whether or not the shared dir holds a .credentials.json: the
+    // Linux credentials-guard renames that file, and a macOS host never has one
+    // (ISOCREDSCRUB1119).
+    if (readAgentAuthMode(name) !== 'own_team') {
+      const stale = join(cfg, '.credentials.json')
+      // A per-user agent runs as another OS user: a rewrite by the router
+      // would hand the file to the router's user at 0600 and lock the agent
+      // out of it (see writeJsonAtomic), so it keeps the whole-file removal.
+      if (perUserAgent) {
+        try { rmSync(stale, { force: true }) } catch { /* absent */ }
+      } else {
+        scrubIsolatedCredentialsFile(stale, name)
       }
+    }
+    for (const entry of readdirSync(realClaude)) {
+      if (ISOLATED_CONFIG_SKIP.has(entry) || (perUserAgent && entry === '.claude.json')) continue
       const link = join(cfg, entry)
       let needsLink = true
       try {
@@ -1309,6 +1444,13 @@ function provisionIsolatedConfigDir(
     //
     // enabledPlugins is explicitly never inherited -- it is decided by the
     // scope call above and must not survive from the dir's own older copy.
+    //
+    // `env` IS inherited, deliberately (ISOCFGENV1125): it is user-level, so it
+    // reaches the session's hooks too (PATH, NODE_OPTIONS, CLAUDE_CODE_PLUGIN_DIRS),
+    // but no agent can write this file (db-write-gate: agents/*/.claude-config/
+    // settings.json), so what survives here is the owner's own setting. The code
+    // a CLAUDE_CODE_PLUGIN_DIRS entry names is guarded separately: the gate
+    // reads these files and denies a sub-agent's write into every folder named.
     const ownSettingsPath = join(cfg, 'settings.json')
     if (existsSync(ownSettingsPath)) {
       try {
@@ -1321,8 +1463,9 @@ function provisionIsolatedConfigDir(
             // 'hooks' is excluded here too: the shared copy just dropped it
             // (#1305), so without this exclusion an isolated dir that already
             // carries the old derived hooks would inherit them right back as a
-            // "target-only" key on every re-provision.
-            if (key !== 'enabledPlugins' && key !== 'hooks' && key !== 'disableAllHooks' && !(key in settings)) {
+            // "target-only" key on every re-provision. 'skillOverrides' likewise: agent-config.json is its only own
+            // source (merged below), so a cleared field must not come back from the last provisioned copy.
+            if (key !== 'enabledPlugins' && key !== 'hooks' && key !== 'disableAllHooks' && key !== 'skillOverrides' && !(key in settings)) {
               settings[key] = value
               inherited.push(key)
             }
@@ -1341,6 +1484,13 @@ function provisionIsolatedConfigDir(
         logger.warn({ err, name, path: ownSettingsPath }, 'isolated-config: unparseable own settings.json, rewriting from shared')
       }
     }
+    // The agent's own skillOverrides (agent-config.json, PUT /api/agents/:name) are merged by skill name over the
+    // shared ones, the agent's value winning. The key-level rule above would let the shared object replace them whole.
+    const ownSkillOverrides = readAgentSkillOverrides(name)
+    if (ownSkillOverrides) {
+      const shared = isPlainObject(settings.skillOverrides) ? settings.skillOverrides : {}
+      settings.skillOverrides = { ...shared, ...ownSkillOverrides }
+    }
     // #1837: the shared copy can carry the operator's permissions.defaultMode
     // (bypassPermissions is a common operator setting), which would make a
     // strict profile's allow-list inert. Pinned AFTER the own-settings merge so
@@ -1352,6 +1502,9 @@ function provisionIsolatedConfigDir(
         logger.info({ name }, 'isolated-config: strict profile, permissions.defaultMode pinned to dontAsk (#1837)')
       }
     }
+    // AGENT_EFFORT_LEVEL: after the merge, so neither a stale own entry nor the shared env can override the level.
+    const effort = agentEffortLevel(name)
+    if (effort) setEffortEnv(settings, effort)
     // Atomic: the file's CONTENT now depends on reading its own previous
     // content back. A torn write would fail the parse on the next start, the
     // code would fall back to the shared file, and that is precisely the
@@ -2085,7 +2238,11 @@ function runTmux(target: string | null | TmuxTarget, tmuxArgs: string[], opts: {
   // makes tmux emit `can't find session: agent-X` / `no server running`; without
   // this those leaked as ~450 bare (non-pino) lines into store/dashboard.log.
   // Callers that care read err.stderr via logger.warn({ err }).
+  if (!spawnBrokerActive()) {
   execFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), stdio: ['ignore', 'ignore', 'pipe'] })
+  } else {
+    brokerExecFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), stdio: ['ignore', 'ignore', 'pipe'] }, { readOnly: isReadOnlyTmuxChain(tmuxArgs) })
+  }
 }
 
 let tmuxBatch: Map<string, { out?: string; err?: unknown }> | null = null
@@ -2141,10 +2298,17 @@ export function prefetchPaneCaptures(sessions: string[]): void {
     let positionalFailure = false
     let error: unknown
     try {
+      if (!spawnBrokerActive()) {
       out = execFileSync(inv.file, inv.args, {
         timeout: 3000 + 200 * eligible.length,
         encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
       })
+      } else {
+        out = brokerExecFileSync(inv.file, inv.args, {
+          timeout: 3000 + 200 * eligible.length,
+          encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+        }, { readOnly: isReadOnlyTmuxChain(args) })
+      }
     } catch (err) {
       failed = true
       error = err
@@ -2202,9 +2366,15 @@ function captureTmux(target: string | null | TmuxTarget, tmuxArgs: string[], opt
       return hit.out as string
     }
     try {
+      if (!spawnBrokerActive()) {
       const out = execFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
       tmuxBatch.set(key, { out })
       return out
+      } else {
+        const out = brokerExecFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }, { readOnly: isReadOnlyTmuxChain(tmuxArgs) })
+        tmuxBatch.set(key, { out })
+        return out
+      }
     } catch (err) {
       tmuxBatch.set(key, { err })
       if (host == null && runAsUser == null) batchListSessionsFailed = true
@@ -2213,7 +2383,11 @@ function captureTmux(target: string | null | TmuxTarget, tmuxArgs: string[], opt
   }
   // stdout piped (we return it); stderr piped too so tmux's `can't find session`
   // noise lands in err.stderr on failure rather than the parent stderr / dashboard.log.
+  if (!spawnBrokerActive()) {
   return execFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } else {
+    return brokerExecFileSync(inv.file, inv.args, { timeout: opts.timeout ?? (host ? 8000 : 3000), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }, { readOnly: isReadOnlyTmuxChain(tmuxArgs) })
+  }
 }
 
 // Extra time after the execFile timeout before the fallback timer gives up on the child.
@@ -2225,6 +2399,7 @@ function captureTmuxAsync(target: string | null | TmuxTarget, tmuxArgs: string[]
   const { host } = resolveTarget(target, tmuxArgs)
   const inv = tmuxInvocationFor(tmuxArgs, target)
   const timeout = opts.timeout ?? (host ? 8000 : 3000)
+  if (!spawnBrokerActive()) {
   return new Promise<string>((resolve, reject) => {
     let settled = false
     let fallback: ReturnType<typeof setTimeout> | undefined
@@ -2249,6 +2424,14 @@ function captureTmuxAsync(target: string | null | TmuxTarget, tmuxArgs: string[]
     // The sync twin runs with stdin 'ignore'; close ours so an ssh-routed call never waits on it.
     child?.stdin?.end()
   })
+  } else {
+    return brokerExecFile(inv.file, inv.args, { timeout, killSignal: 'SIGKILL', encoding: 'utf-8' }, { readOnly: isReadOnlyTmuxChain(tmuxArgs) })
+      .then(({ stdout }) => stdout)
+      .catch(err => {
+        if (err.timedOut) err.code = 'ETIMEDOUT'
+        throw Object.assign(err, { stdout: err.stdout ?? '', stderr: err.stderr ?? '' })
+      })
+  }
 }
 
 // Tri-state run state. For a remote agent a failed list-sessions query is
@@ -2301,10 +2484,22 @@ export function sessionExistsOnHost(host: string | null, session: string): boole
 export function getAgentRunningSince(name: string, session: string = agentSessionName(name)): number | null {
   try {
     const target = agentTmuxTarget(name)
-    const host = target.host
-    const out = captureTmux(target, ['display-message', '-p', '-t', exactTmuxTarget(session), '#{session_created}']).trim()
-    const ts = parseInt(out, 10)
-    return Number.isFinite(ts) ? ts : null
+    // Never `display-message -t <session> '#{session_created}'` here. On tmux
+    // 3.2a (the Ubuntu 22.04 package) a time-key format (session_created,
+    // session_activity, window_activity, ...) expanded for a -t target that does
+    // not exist dereferences a NULL session and the tmux SERVER segfaults --
+    // every agent session on the host dies with it (fixed in tmux 3.3). The
+    // session can vanish between the caller's running-check and this read (the
+    // roster's run state is cached), and that race took a whole fleet down
+    // twice. `list-sessions` takes no target, so read it and match the name here.
+    const out = captureTmux(target, ['list-sessions', '-F', '#{session_created} #{session_name}'])
+    for (const line of out.split('\n')) {
+      const sp = line.indexOf(' ')
+      if (sp <= 0 || line.slice(sp + 1) !== session) continue
+      const ts = parseInt(line.slice(0, sp), 10)
+      return Number.isFinite(ts) ? ts : null
+    }
+    return null
   } catch {
     return null
   }
@@ -2329,6 +2524,12 @@ export function agentHasChannel(name: string): boolean {
   if (token) return true
   if (agentProvider === 'telegram') return !!parseTelegramToken(name)
   return false
+}
+
+// The mcp-list-channel warning's reader (ensureMcpListChannelSection): the primary channel, or a configured co-listen
+// one (AGENTEXTRACH1006). An extra counts by configuration alone, so a doubtful case keeps the warning.
+export function agentMayCarryChannel(name: string): boolean {
+  return agentHasChannel(name) || readAgentExtraChannels(name).length > 0
 }
 
 // Remote agent launch (ssh). Starts a DETACHED tmux session on the laptop so
@@ -2494,7 +2695,7 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureMemoryFactChangeSection(name)
   ensureFleetAuthSection(name)
   ensureEvidenceSection(name)
-  ensureMcpListChannelSection(name)
+  ensureMcpListChannelSection(name, agentMayCarryChannel)
   ensureMessageCloseSection(name)
   // #2232: a strict (dontAsk) agent's recipes for the creation-time text, through the helper.
   ensureStrictApiSection(name)
@@ -2533,6 +2734,179 @@ export function resolveCodeModeLaunch(name: string, claudeConfigDir: string | nu
   return false
 }
 
+// Null when `path` is (now) a real directory; otherwise the reason it is not.
+// Creates a missing directory non-recursively (its parent was checked first).
+function ensureRealRelayDir(path: string): string | null {
+  const unreachable = (err: unknown) => `relay spool path is unreachable (${(err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))}): ${path}`
+  let st
+  try {
+    st = lstatSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return unreachable(err)
+    try {
+      try {
+        mkdirSync(path, { mode: 0o700 })
+      } catch (mkErr) {
+        if ((mkErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkErr
+      }
+      st = lstatSync(path)
+    } catch (err2) {
+      return unreachable(err2)
+    }
+  }
+  if (st.isSymbolicLink()) return `relay spool path is a symlink: ${path}`
+  if (!st.isDirectory()) return `relay spool path is not a directory: ${path}`
+  return null
+}
+
+// codexSandbox=relay (CARD 2436459e): the dashboard relay daemon runs OUTSIDE
+// the Codex workspace-write sandbox and is the only holder of the agent's
+// dashboard token. Codex starts the MCP shim outside the command sandbox
+// (measured on Codex 0.163.0, Linux); it holds no secret and uses the spool under
+// store/, which the relay profile hides from the sandbox. The daemon starts
+// after launcher validation and before tmux, so readiness failure leaves no session.
+async function startDashboardRelayDaemon(name: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  await stopDashboardRelay(name)
+  const relayDir = codexRelayDir(name)
+  mkdirSync(join(PROJECT_ROOT, 'store'), { recursive: true, mode: 0o700 })
+  // Verify the whole spool chain (parent first) before any chmod, rm or open.
+  const auditDir = join(PROJECT_ROOT, 'store', 'codex-relay-audit')
+  for (const path of [join(PROJECT_ROOT, 'store', 'codex-relay'), relayDir, join(relayDir, 'requests'), join(relayDir, 'responses'), auditDir]) {
+    const reason = ensureRealRelayDir(path)
+    if (reason) return { ok: false, error: reason }
+  }
+  for (const path of [relayDir, join(relayDir, 'requests'), join(relayDir, 'responses')]) chmodSync(path, 0o700)
+  // A marker left behind by a SIGKILLed daemon would make a daemon that never
+  // comes up look ready, so any stale one goes before the spawn; the fresh
+  // daemon re-creates it naming its own pid, and readiness is that pid.
+  rmSync(join(relayDir, 'relay.ready'), { force: true })
+  const dashboardUrl = process.env.MARVEEN_DASHBOARD_URL || 'http://localhost:3420'
+  const logFd = openSync(join(relayDir, 'relay.log'), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+  // The per-request audit trail lives under store/, OUTSIDE the sandbox-writable
+  // workspace, alongside the relay's protected spool, log and pid file.
+  const relayChild = spawn(process.execPath, [
+    join(PROJECT_ROOT, 'scripts', 'codex-relay', 'relay.mjs'),
+    '--agent', name,
+    '--relay-dir', relayDir,
+    '--token-file', dashboardTokenPathFor(name),
+    '--dashboard-url', dashboardUrl,
+    '--audit-log', join(auditDir, `${name}.log`),
+  ], { detached: true, stdio: ['ignore', logFd, logFd] })
+  rmSync(join(relayDir, 'relay.pid'), { force: true })
+  writeFileSync(join(relayDir, 'relay.pid'), String(relayChild.pid), { flag: 'wx', mode: 0o600 })
+  relayChild.unref()
+  const readyMarker = join(relayDir, 'relay.ready')
+  // Ready only when the marker names THE pid we spawned: a marker written by
+  // anyone else is not proof this daemon came up.
+  const daemonReady = () => {
+    try {
+      return readFileSync(readyMarker, 'utf-8').trim() === String(relayChild.pid)
+    } catch {
+      return false // absent or unreadable yet: keep polling until the deadline
+    }
+  }
+  const deadline = Date.now() + 3000
+  while (!daemonReady() && Date.now() < deadline) await delay(100)
+  if (!daemonReady()) {
+    relayChild.kill('SIGKILL')
+    rmSync(join(relayDir, 'relay.pid'), { force: true })
+    closeSync(logFd)
+    return { ok: false, error: 'relay daemon did not become ready' }
+  }
+  closeSync(logFd)
+  return { ok: true }
+}
+
+// Counterpart of startDashboardRelayDaemon for stopAgentProcess: the daemon was
+// spawned detached, outside the tmux session, so it survives kill-session and
+// must be stopped on its own pid. SIGTERM makes relay.mjs unlink relay.ready
+// and exit 0; escalate to SIGKILL only if it is still alive after 2s.
+// True when ps still proves the pid is THIS agent's relay daemon: interpreter,
+// then exactly this script, this agent, this relay dir, then --token-file.
+function isRelayDaemonCommand(command: string, name: string, relayDir: string): boolean {
+  const text = command.trim()
+  const script = join(PROJECT_ROOT, 'scripts', 'codex-relay', 'relay.mjs')
+  const expected = ` ${script} --agent ${name} --relay-dir ${relayDir} --token-file`
+  // argv[0] is the interpreter: this process's own execPath (which may contain spaces) or one whitespace-free token.
+  let rest: string
+  if (text.startsWith(`${process.execPath} `)) rest = text.slice(process.execPath.length)
+  else {
+    const m = /^\S+( .*)$/s.exec(text)
+    if (!m) return false
+    rest = m[1]
+  }
+  return rest === expected || rest.startsWith(`${expected} `)
+}
+
+export async function stopDashboardRelay(name: string, opts: { readCmdline?: (pid: number) => string } = {}): Promise<void> {
+  const relayDir = codexRelayDir(name)
+  const pidPath = join(relayDir, 'relay.pid')
+  if (!existsSync(pidPath)) return
+  // A stale pid file may name a pid the kernel has reused. Require a positive
+  // integer and verify this agent's daemon command before sending any signal.
+  const discardPidFile = (reason: string, pid?: number) => {
+    logger.warn({ relayDir, pid, reason }, 'stopDashboardRelay: refusing relay.pid, removing the file without signalling')
+    rmSync(pidPath, { force: true })
+  }
+  // ps works on Linux and macOS. Injectable so tests can replay pid reuse
+  // or a vanished process between the pre-signal and SIGKILL-time checks.
+  const readCmdline = opts.readCmdline ?? ((pid: number) => execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf-8' }))
+  const rawPid = readFileSync(pidPath, 'utf-8').trim()
+  if (!/^[0-9]+$/.test(rawPid)) {
+    discardPidFile(`relay.pid content is not a bare non-negative integer: ${JSON.stringify(rawPid)}`)
+    return
+  }
+  const pid = Number.parseInt(rawPid, 10)
+  if (pid <= 0) {
+    discardPidFile('relay.pid content is not a positive pid', pid)
+    return
+  }
+  let cmdline: string
+  try {
+    cmdline = readCmdline(pid)
+  } catch (err) {
+    discardPidFile(`cannot read ps command for pid ${pid} (${err instanceof Error ? err.message : String(err)})`, pid)
+    return
+  }
+  if (!isRelayDaemonCommand(cmdline, name, relayDir)) {
+    discardPidFile(`pid ${pid} is not this agent's relay daemon (cmdline is not <interpreter> ${join(PROJECT_ROOT, 'scripts', 'codex-relay', 'relay.mjs')} --agent ${name} --relay-dir ${relayDir} --token-file ...)`, pid)
+    return
+  }
+  try {
+    try { process.kill(pid, 'SIGTERM') } catch { /* ESRCH: already gone */ }
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        break // ESRCH: the daemon is gone.
+      }
+      await delay(100)
+    }
+    if (Date.now() >= deadline) {
+      // R2-1 review (fix 8): the identity check above ran before SIGTERM, and
+      // the daemon may have exited during the poll window with the kernel
+      // reusing the pid meanwhile -- an unconditional SIGKILL here could hit
+      // an unrelated process, so the cmdline is re-verified first.
+      let cmdlineAtDeadline: string | undefined
+      try {
+        cmdlineAtDeadline = readCmdline(pid)
+      } catch {
+        /* ps command unreadable: the process is gone, nothing to signal */
+      }
+      if (cmdlineAtDeadline !== undefined) {
+        if (!isRelayDaemonCommand(cmdlineAtDeadline, name, relayDir)) {
+          logger.warn({ relayDir, pid }, 'stopDashboardRelay: pid no longer this agent\'s relay daemon at SIGKILL time (pid reuse?); skipping SIGKILL')
+        } else {
+          try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+        }
+      }
+    }
+  } finally {
+    rmSync(pidPath, { force: true })
+  }
+}
+
 export async function startAgentProcess(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
   const dir = agentDir(name)
   if (!existsSync(dir)) return { ok: false, error: 'Agent not found' }
@@ -2541,6 +2915,61 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   if (packageRefusal !== null) {
     logger.warn({ name, refusal: packageRefusal }, 'agent start refused by the package guard')
     return { ok: false, error: packageRefusal }
+  }
+  // PRI3HARDEN1118 point 2 (Samu 81355): PACKAGE.md + LOCAL.md scanned in report mode on every start, as the EPERM
+  // fallback does; nothing is blocked here.
+  reportPackageLayersAtStart(name, dir)
+
+  // Dispatch before Claude authentication, plans, rotation or model resolution.
+  try {
+    const engineConfig = readAgentEngineConfig(name)
+    if (engineConfig.engine === 'codex') {
+      validateAgentEngineConfig(name, readJsonObjectForWrite(join(dir, 'agent-config.json')))
+      if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
+        return { ok: false, error: 'Codex agents cannot own channel bindings' }
+      }
+      if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
+      // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
+      if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
+        logger.info({ name }, '.mcp.json narrowed to 0600')
+      }
+      scaffoldAgentDir(name)
+      // codexIdentity=overrides: the third launcher argument is the agent's own
+      // overrides file, so its identity rides on argv instead of the shared
+      // seat's config.toml (see renderCodexOverrides). Default stays two args.
+      const launcherArgs = engineConfig.codexIdentity === 'overrides'
+        ? [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir, join(dir, '.codex-overrides')]
+        : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
+      const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
+        encoding: 'utf-8', timeout: 10000,
+        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox },
+      }).trim()}`
+      // Compose first: the launcher only prints and validates the binary/profile.
+      // Then start the relay daemon and spool before tmux; readiness failure
+      // refuses the start without leaving an agent session behind.
+      if (engineConfig.codexSandbox === 'relay') {
+        const relay = await startDashboardRelayDaemon(name)
+        if (!relay.ok) return { ok: false, error: relay.error }
+      }
+      const session = agentSessionName(name)
+      try {
+        runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command], { timeout: 10000 })
+      } catch (err) {
+        if (engineConfig.codexSandbox === 'relay') {
+          try {
+            await stopDashboardRelay(name)
+          } catch (stopErr) {
+            logger.warn({ err: stopErr, name }, 'failed to stop the relay daemon after tmux new-session failed')
+          }
+        }
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+      requeueAbandonedAndNotify(name)
+      return { ok: true }
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 
   // Remote agents are handled entirely by the ssh path above (with its own
@@ -2598,6 +3027,15 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
   if (remote.host && remote.workdir) {
     return startRemoteAgentProcess(name, remote.host, remote.workdir, opts)
+  }
+
+  // AGENTISO1123 (PR-A): an explicitly configured security profile that is missing or unreadable refuses the start
+  // (fail-closed) instead of falling back to the permissive `default`. Decided before any scaffolding is written;
+  // the resolved profile is reused below, so the settings are written from the very profile this check read.
+  const startProfile = decideStartProfile(resolveAgentSecurityProfile(name), readAgentSecurityProfile(name) !== 'default')
+  if (!startProfile.ok) {
+    logger.error({ name, error: startProfile.error }, 'security profile: agent NOT started (fail-closed, no fallback to default)')
+    return { ok: false, error: startProfile.error }
   }
 
   // Opt-in per-agent auto-memory isolation (local agents only; a remote
@@ -2830,7 +3268,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // `leader` (tech-lead) -> 'applier' (Supabase retained), everyone else ->
     // 'default' (deny-by-default). Keeps a fresh install's tech-lead an applier
     // without hardcoding agent names.
-    const profile = loadProfileTemplate(resolveAgentSecurityProfile(name))
+    const profile = startProfile.profile
     writeAgentSettingsFromProfile(name, profile)
     rewriteAgentClaudeMdOnStart(name, profile)
     // A sub-agent must load ONLY its own channel plugin. The user-scope
@@ -2883,12 +3321,20 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         // loads as project-scope MCP config. An empty .mcp.json already present would
         // override .claude/mcp.json, so write to the same file Claude Code reads.
         const mcpJsonPath = join(agentDir(name), '.mcp.json')
-        const mcpConfig = {
-          mcpServers: {
-            'plugin:telegram:telegram': buildTelegramMcpServerConfig(bunBin, pluginDir, agentChannelDir),
-          },
-        }
-        writeFileSync(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
+        // JSONCLOBBER926B (same risk as the worksource block below): a rewrite from
+        // scratch here would destroy any OTHER MCP server the agent has configured in
+        // this file (e.g. gmail/google-calendar for a secretary-role agent) on every
+        // single respawn -- not a hypothetical, measured live on garagizike 2026-11-21:
+        // a restart wiped 4 Google MCP servers down to just the telegram entry. Read
+        // the existing file first and keep every entry that is not this one; an
+        // existing but corrupt .mcp.json is refused (readJsonObjectForWrite throws),
+        // same as the worksource block, so the agent starts without the tee wiring
+        // rather than silently destroying an unreadable file.
+        let mcpConfig: { mcpServers: Record<string, unknown> } = { mcpServers: {} }
+        const existingMcpConfig = readJsonObjectForWrite(mcpJsonPath)
+        if (isPlainObject(existingMcpConfig.mcpServers)) mcpConfig = { mcpServers: existingMcpConfig.mcpServers }
+        mcpConfig.mcpServers['plugin:telegram:telegram'] = buildTelegramMcpServerConfig(bunBin, pluginDir, agentChannelDir)
+        writeMcpJsonFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
         useMcpJsonForChannel = true
         logger.info({ name, pluginVersion, pluginDir }, 'Wrote per-agent mcp.json for telegram plugin')
       } catch (err) {
@@ -2960,7 +3406,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
           // string entirely, so there is nothing to quote and nothing to escape.
           env: { WORKSOURCE_AGENT_ID: name, WORKSOURCE_DIR: worksourceRootFor(name) },
         }
-        writeFileSync(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
+        writeMcpJsonFile(mcpJsonPath, JSON.stringify(mcpConfig, null, 2))
         // The dev-channels flag takes a TAGGED LIST (`server:<name>` for a manually
         // configured MCP server, `plugin:<name>@<marketplace>` for a plugin one).
         // Measured by the reviewer on the PR head: without the value the CLI exits
@@ -3000,10 +3446,14 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         const existing = JSON.parse(readFileSync(mcpJsonPath, 'utf-8')) as { mcpServers?: Record<string, unknown> }
         if (existing?.mcpServers?.worksource) {
           delete existing.mcpServers.worksource
-          writeFileSync(mcpJsonPath, JSON.stringify(existing, null, 2))
+          writeMcpJsonFile(mcpJsonPath, JSON.stringify(existing, null, 2))
           logger.info({ name }, 'worksource channel unwired for agent (opted out)')
         }
       } catch { /* absent or unreadable -> nothing to unwire */ }
+    }
+    // MCPJSON0600-1121: a .mcp.json from before this fix (0644) is narrowed to 0600 at the next spawn.
+    if (name !== MAIN_AGENT_ID && tightenMcpJsonMode(join(agentDir(name), '.mcp.json'))) {
+      logger.info({ name }, '.mcp.json narrowed to 0600')
     }
 
     if (name !== MAIN_AGENT_ID) {
@@ -3248,6 +3698,22 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     if (planToken && !oauthTokenEnv.includes(`--strict --status ${shSingleQuote(planToken.statusPath)}`)) {
       return refusePlanTokenLaunch(name, planToken.secretId, readAgentClaudePlan(name) ?? undefined, 'plan-token-not-in-launch-env')
     }
+    // HOSTINGERSUBAGENTAUTH1122: a Claude agent with no way to sign in on a router install is refused, loudly, instead
+    // of starting on the login screen of a shared ~/.claude that holds no login.
+    if (subAgentClaudeAuthMissing({
+      routerInstall: routerAvailable(PROJECT_ROOT),
+      isMainAgent: name === MAIN_AGENT_ID,
+      needsClaudeLogin: isClaude && authMode !== 'api' && authMode !== 'own_team',
+      tokenExported: oauthTokenEnv !== '',
+      // The same condition the host-key branch below uses to export ANTHROPIC_API_KEY (keep the two in step).
+      hostKeyLaunch: keyMode === 'keyonly' && needsFleetOauth && !configuredConfigDir && !ownTokenFile && !planToken
+        && hostApiKey(join(PROJECT_ROOT, '.env')).trim() !== '',
+      configuredConfigDir,
+      sharedLoginPresent: sharedClaudeLoginPresent(),
+    })) {
+      logger.error({ name, model }, 'no-claude-auth: router install without a Claude login -- agent NOT started; switch it to the Hostinger AI Router or add a Claude login')
+      return { ok: false, error: 'no-claude-auth: this install has no Claude subscription login. Switch the agent to the Hostinger AI Router (agent settings, Model), add a Claude login, or give the agent its own auth.' }
+    }
     if (ownLaunch.kind === 'own') {
       logger.info(
         { name, path: ownLaunch.path, fingerprint: ownLaunch.fingerprint },
@@ -3320,7 +3786,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       ? join(claudeConfigDir, 'projects')
       : join(homedir(), '.claude', 'projects')
     const encodedProject = encodeClaudeProjectDir(dir)
-    const hasPriorSession = existsSync(join(projectsRoot, encodedProject))
+    // #3086 M1: a session file, not just the folder (an imported file memory creates the folder before any run).
+    const hasPriorSession = projectDirHasSession(join(projectsRoot, encodedProject))
     // opts.fresh forces a brand-new conversation (auto-restart 'fresh' mode):
     // omit --continue so the heavy accumulated context is dropped. Without it
     // we resume the prior session (the 'continue' mode / normal restart).
@@ -3367,7 +3834,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // channel-less agent, whose tools then reported 'failed to connect' until
     // the agent was restarted. A channel agent
     // re-exports its OWN dir right after this, via channelSetup below.
-    const unsetTokens = 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR'
+    const unsetTokens = CHANNEL_TOKEN_UNSET
     // CODEMODEFLAG1119: every launch sets the Code Mode variable explicitly, 1 or 0, so neither an inherited value nor
     // a settings.json env block decides it.
     const codeModeEnv = codeModeLaunchEnv(codeModeOn)
@@ -3478,7 +3945,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
@@ -3702,6 +4169,13 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
       } catch (err) {
         logger.warn({ err, name }, 'post-stop gromzo-orphan reap failed')
       }
+    }
+    // codexSandbox=relay: the daemon is not a child of the tmux session, so it
+    // needs its own shutdown (no-op unless its relayDir/relay.pid exists).
+    try {
+      await stopDashboardRelay(name)
+    } catch (err) {
+      logger.warn({ err, name }, 'relay daemon stop failed')
     }
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
@@ -4476,6 +4950,10 @@ export async function clearInputBuffer(session: string, host: string | null = nu
 const PLACEHOLDER_DISCARD_MAX = 3
 // Settle window after a Ctrl-C so the next capture reflects the cleared box.
 const PLACEHOLDER_DISCARD_SETTLE_MS = 450
+// How long a press waits for the input box to be redrawn before the clear stops pressing. Measured 2026-11-24
+// 03:30 on a loaded host: the box still showed the stub 450 ms after each press, so presses 2 and 3 went on a
+// box the TUI had already emptied, and the session quit. A frame identical to the pressed one proves nothing.
+const PLACEHOLDER_REDRAW_WAIT_MS = 3000
 
 // Card 71263d15 (a2): the pane's process as tmux reports it ("<pane_pid> <pane_current_command>"),
 // or null when the pane cannot be read (a pane whose process exited is gone: no remain-on-exit).
@@ -4523,8 +5001,8 @@ async function discardPlaceholderBuffer(session: string, host: string | null = n
   let lastPane: string | null = null
   let presses = 0
   try {
+    let pane = capturePane(session, host)
     for (let i = 0; i < PLACEHOLDER_DISCARD_MAX; i++) {
-      const pane = capturePane(session, host)
       if (pane == null) {
         logger.warn({ session, presses }, 'discardPlaceholderBuffer: pane capture failed; stopping (presses so far in the field)')
         return { outcome: 'failed', lastPane }
@@ -4547,11 +5025,21 @@ async function discardPlaceholderBuffer(session: string, host: string | null = n
         return { outcome: 'failed', lastPane }
       }
       presses++
-      await delay(PLACEHOLDER_DISCARD_SETTLE_MS)
+      // Another press only on a box redrawn SINCE this press that still holds the stub (checked at the loop top).
+      const pressedBox = inputBoxText(pane)
+      const deadline = Date.now() + PLACEHOLDER_REDRAW_WAIT_MS
+      do {
+        await delay(PLACEHOLDER_DISCARD_SETTLE_MS)
+        pane = capturePane(session, host)
+      } while (pane != null && inputBoxText(pane) === pressedBox && Date.now() < deadline)
+      if (pane != null && inputBoxText(pane) === pressedBox) {
+        lastPane = pane
+        logger.warn({ session, presses, waitedMs: PLACEHOLDER_REDRAW_WAIT_MS }, 'discardPlaceholderBuffer: input box not redrawn since the press; no further Ctrl-C')
+        return { outcome: 'failed', lastPane }
+      }
     }
-    const finalPane = capturePane(session, host)
-    if (finalPane != null) lastPane = finalPane
-    return { outcome: finalPane != null && pastePlaceholderLocation(finalPane) == null ? 'cleared' : 'failed', lastPane }
+    if (pane != null) lastPane = pane
+    return { outcome: pane != null && pastePlaceholderLocation(pane) == null ? 'cleared' : 'failed', lastPane }
   } finally {
     if (presses > 0) {
       const after = paneProcessOf(session, host)
