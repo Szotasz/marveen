@@ -73,7 +73,7 @@ if policy:
     # pythonHookCommand() in src/web/agent-scaffold.ts, for this one script.
     inv = 'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/sender-role-gate.py" --policy ' + policy
     # The gate runs through the launcher (failClosedGateRun: gate-run.sh, deadline = hook timeout - 3).
-    run = '/bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" sender-role-gate.py 7 ' + inv
+    run = '/bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=sender-role-gate.py 7 ' + inv
     fail = ("governance-kapu (fail-closed): sender-role-gate.py: a kapu nem 0-val vagy 2-vel lepett ki "
             "(rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. "
             "Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.")

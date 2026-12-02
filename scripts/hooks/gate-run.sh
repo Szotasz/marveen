@@ -1,7 +1,8 @@
 #!/bin/sh
 # gate-run.sh -- the launcher every PreToolUse gate runs through (HOOKFAILCLOSED1202).
 #
-# usage: /bin/sh <install>/scripts/hooks/gate-run.sh LABEL DEADLINE_SEC INTERPRETER [ARGS...]
+# usage: /bin/sh <install>/scripts/hooks/gate-run.sh gate=LABEL DEADLINE_SEC INTERPRETER [ARGS...]
+# (gate=LABEL, not a bare script name: a bare name is read as a relative script path by the stale-hook prune)
 #
 # WHY. Claude Code blocks a tool call only on exit 2 or on exit 0 with a deny on stdout. Every other
 # outcome lets the call through: exit 1, a signal, a missing command, invalid output, and its own hook
@@ -33,7 +34,7 @@ if [ "$#" -lt 3 ]; then
   echo "governance-kapu (fail-closed): gate-run.sh: hianyzo argumentum. A hivas TILTVA." >&2
   exit 2
 fi
-label=$1
+label=${1#gate=}
 deadline=$2
 shift 2
 case $0 in

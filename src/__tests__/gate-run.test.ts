@@ -253,7 +253,7 @@ describe('gate-run.sh, switched ON', () => {
   it('the launcher deadline sits inside the coreutils one, which sits inside the hook timeout', () => {
     for (const t of [5, 10, 15, 120]) {
       const cmd = failClosedGateRun('/bin/true', 'x.sh', t, '/i')
-      expect(cmd).toContain(`gate-run.sh" x.sh ${gateLauncherDeadlineSec(t)} /bin/true`)
+      expect(cmd).toContain(`gate-run.sh" gate=x.sh ${gateLauncherDeadlineSec(t)} /bin/true`)
       expect(gateLauncherDeadlineSec(t)).toBeLessThan(t - 1)
     }
   })

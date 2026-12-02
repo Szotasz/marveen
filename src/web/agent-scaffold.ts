@@ -466,7 +466,9 @@ export function failClosedGateRun(invocation: string, label: string, hookTimeout
   if (!/^[A-Za-z0-9_.-]+$/.test(label)) throw new Error(`gate label must be a plain file name, got: ${label}`)
   if (/["\\`]/.test(launcherRoot)) throw new Error(`launcher root must need no escaping inside double quotes, got: ${launcherRoot}`)
   const t = gateDeadlineSec(hookTimeoutSec)
-  const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" ${label} ${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
+  // gate=<name>, never the bare name: a bare script name is a token the stale-hook prune reads as a relative (and
+  // so missing) script path, and it removed the whole gate (measured on a copy of the live settings).
+  const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" gate=${label} ${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
   return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${run}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
@@ -2694,7 +2696,9 @@ export function injectEgressGate(existing: Record<string, unknown>): void {
   }
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
-    ...prev.filter((e) => !JSON.stringify(e).includes('egress-gate.mjs')),
+    // '/egress-gate.mjs', not 'egress-gate.mjs': the latter also matched woo-webhook-egress-gate.mjs and dropped that
+    // gate whenever this one was rewritten (HOOKFAILCLOSED1202, measured on a copy of the live settings).
+    ...prev.filter((e) => !JSON.stringify(e).includes('/egress-gate.mjs')),
     entry,
   ]
 }
@@ -3256,12 +3260,11 @@ export function ensureTelegramCopyGate(name: string): boolean {
   const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
   // Two failure modes, same as the email gate: not wired at all, or wired under
   // a matcher that no longer names the Telegram tools.
-  const wiredHere = ptu.some((e) => {
-    const j = JSON.stringify(e)
-    return j.includes('outgoing-copy-gate.py')
-      && (e as { matcher?: unknown })?.matcher === TELEGRAM_COPY_GATE_MATCHER
-  })
-  if (wiredHere && hookCommandWired(JSON.stringify(ptu), command)) return false
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202): the copy gate also sits under the Slack matcher, so
+  // a whole-array check took an up-to-date Slack entry for an up-to-date Telegram one, and the reverse.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === TELEGRAM_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
   injectTelegramCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
@@ -3281,12 +3284,10 @@ export function ensureSlackCopyGate(name: string): boolean {
   const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
   // Two failure modes, same as the email gate: not wired at all, or wired under
   // a matcher that no longer names the Slack tools.
-  const wiredHere = ptu.some((e) => {
-    const j = JSON.stringify(e)
-    return j.includes('outgoing-copy-gate.py')
-      && (e as { matcher?: unknown })?.matcher === SLACK_COPY_GATE_MATCHER
-  })
-  if (wiredHere && hookCommandWired(JSON.stringify(ptu), command)) return false
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === SLACK_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
   injectSlackCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
