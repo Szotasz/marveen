@@ -17384,6 +17384,12 @@ async function pollUpdateOutcome(resetBtn) {
         renderDiagnoseOffer()
         return
       }
+      if (st === 'unknown') {
+        // The finalizer stopped without a verdict; neither a success nor a known failure.
+        if (resetBtn) resetBtn()
+        showToast(t('updates.toast.unknown'), { kind: 'warn', duration: 30000 })
+        return
+      }
       // failed
       if (resetBtn) resetBtn()
       showToast(t('updates.toast.failed', { phase: result.phase || '?', msg: result.message || ('code ' + result.code) }), 'error')
