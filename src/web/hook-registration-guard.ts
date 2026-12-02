@@ -50,6 +50,8 @@ export const KNOWN_HOOK_SCRIPTS: readonly string[] = [
   // inbound's thread, PreToolUse judges the Google Chat reply), in both the
   // project settings and the sub-agent template.
   'googlechat-thread-guard.py',
+  // OWNERSTEP1202: the owner-step gate on the channel reply tools, project settings and the sub-agent scaffold.
+  'owner-action-gate.py',
   'inbox-drain.py',
   'channel-inbox-drain.py',
   'ledger-capture.py',

@@ -111,6 +111,9 @@ jobs:
       # question (the guard blocks one that would open a new thread); hermetic,
       # the state dir is a tmp directory.
       - run: python3 scripts/__tests__/googlechat-thread-guard.test.py
+      # OWNERSTEP1202: the owner-step gate blocks a channel reply; its false-positive guards (question, report,
+      # quotation, negation, someone else) and its fail-open direction are a reviewed decision, so they run here.
+      - run: python3 scripts/__tests__/owner-action-gate.test.py
       # ORSICTX912: the sentinel preCheck's SKIP is "no model turn" -- an
       # error path that said SKIP would silence the community sentinel for
       # good, so its fail-direction cases are gate instruments (hermetic:

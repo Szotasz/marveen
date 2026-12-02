@@ -114,6 +114,9 @@ const EXPECTED: Record<string, string[]> = {
     // WOOWEBHOOKGATE1130: a WooCommerce webhook's delivery_url must be on the host
     // allowlist (store/woo-webhook-allowed-hosts.json); fail-closed tail.
     'woo-webhook-egress-gate.mjs @ ^mcp__.*__(create|update)_webhook$',
+    // OWNERSTEP1202: a channel reply that hands the owner a UI step the agent could take itself is stopped,
+    // unless it is marked owner-only with a permission proposal. Fail-open on an internal error.
+    'owner-action-gate.py @ mcp__plugin_telegram_telegram__reply|mcp__plugin_telegram_telegram__edit_message|mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message|mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message',
   ],
   Stop: ['marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py', 'slack_progress_clear.py', 'login-lost-alert.py'],
   StopFailure: ['ledger-turn-failure.py', 'login-lost-alert.py'],
