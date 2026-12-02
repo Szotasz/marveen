@@ -792,6 +792,67 @@ describe('savePdfDownload (atomic local output)', () => {
   })
 })
 
+describe('downloadPdf: an unfollowed redirect body is released', () => {
+  // A redirect whose status is known from the headers alone leaves an unread
+  // body behind. The synthetic stream stays open (pull never enqueues or closes)
+  // so the only way it can ever end is an explicit cancel(): no timers, no I/O.
+  const openRedirect = (location = SIGNED) => {
+    let cancels = 0
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+      },
+      cancel() {
+        cancels++
+      },
+    })
+    const res = new Response(stream, { status: 302, headers: { Location: location } })
+    return {
+      res,
+      cancels: () => cancels,
+      // Test-side release only; closing never runs the cancel algorithm, so it
+      // cannot influence the count under assertion.
+      release: async () => {
+        if (!stream.locked) await stream.cancel().catch(() => undefined)
+        else controller?.close()
+      },
+    }
+  }
+
+  const run = async (steps: Array<Promise<Response> | Response>, redirects: ReturnType<typeof openRedirect>[]) => {
+    try {
+      queue(tokenResponse(), ...steps, bodyRes(PDF))
+      const bytes = await m.downloadPdf('riport.docx')
+      // Positive control first: the redirect really was followed to a valid
+      // final PDF, so a wrong cancel count cannot hide behind a failed download.
+      expect(Buffer.from(bytes)).toEqual(PDF)
+      expect(calls).toHaveLength(steps.length + 2)
+      expect(redirects.map((r) => r.cancels())).toEqual(redirects.map(() => 1))
+    } finally {
+      for (const r of redirects) await r.release()
+    }
+  }
+
+  it('cancels the unused body of the first authorized Graph redirect exactly once', async () => {
+    const graph = openRedirect()
+    await run([graph.res], [graph])
+    // The redirect was the authorized Graph hop, found by URL.
+    expect(calls[1].url).toContain(client.GRAPH_BASE)
+    expect(new Headers(calls[1].init.headers).get('authorization')).toBe(`Bearer ${BEARER}`)
+  })
+
+  it('cancels the unused body of a subsequent unauthenticated storage redirect exactly once', async () => {
+    const storage = openRedirect('https://download.example.test/f2?sig=synthetic-second-hop')
+    await run([redirect(), storage.res], [storage])
+    // The followed redirect was an unauthenticated storage hop: no bearer.
+    expect(calls[2].url).toBe(SIGNED)
+    expect(new Headers(calls[2].init.headers).has('authorization')).toBe(false)
+    expect(calls[2].init.credentials).toBe('omit')
+    expect(calls[3].url).toBe('https://download.example.test/f2?sig=synthetic-second-hop')
+  })
+})
+
 describe('parseGetArgs (src/graph-files-cli-args.ts, used by scripts/graph-files.ts)', () => {
   it('parses the plain path', () => {
     expect(cliArgs.parseGetArgs(['mappa/riport.docx'])).toEqual({ path: 'mappa/riport.docx', pdf: false, sharepoint: false })
