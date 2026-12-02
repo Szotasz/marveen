@@ -108,11 +108,18 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
       `\t${AT}~/.ssh/id_rsa`,
       `mail: someone${AT}example.com`,
       `(${AT}paren.txt) and note:${AT}colon.txt`,
+      `one;${AT}semi.txt`,
+      '```',
+      `${AT}fenced.txt`,
+      '```',
     ].join('\n')
     const body = buildSoulBody(soul)!
     expect(body).toContain(`\\${AT}canary.txt`)
     expect(body).toContain(`see \\${AT}../outside.txt here`)
     expect(body).toContain(`\t\\${AT}~/.ssh/id_rsa`)
+    // The same rule as the pane delivery (neutralizeAtMentions): after a semicolon, and inside a code block too.
+    expect(body).toContain(`one;\\${AT}semi.txt`)
+    expect(body).toContain('```\n\\' + `${AT}fenced.txt\n` + '```')
     expect(body).toContain(`someone${AT}example.com`)
     expect(body).toContain(`(${AT}paren.txt) and note:${AT}colon.txt`)
     // The rule measured in a CLAUDE.md: nothing expandable is left (an at-sign at a line start or after whitespace).
