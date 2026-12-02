@@ -65,6 +65,25 @@ export interface CreatePromiseInput {
 /** How long after its deadline a promise may stay open before the main agent hears of it. */
 export const PROMISE_ESCALATION_SECONDS = 3600
 
+/**
+ * How many OPEN promises one agent may hold at once. It caps outstanding work,
+ * not a lifetime total: closed rows never count, so closing frees a slot at once.
+ * An open row counts whatever its state otherwise is -- nudged, escalated, overdue.
+ */
+export const MAX_OPEN_PROMISES_PER_AGENT = 20
+
+/**
+ * createPromise refused a new promise because `MAX_OPEN_PROMISES_PER_AGENT` open
+ * ones are already held. The message is fixed on purpose: it never carries what
+ * the caller submitted.
+ */
+export class PromiseLimitError extends Error {
+  constructor() {
+    super(`an agent may hold at most ${MAX_OPEN_PROMISES_PER_AGENT} open promises`)
+    this.name = 'PromiseLimitError'
+  }
+}
+
 // Eight lowercase hex characters, cut from a UUID exactly like the kanban card id
 // in web/routes/kanban.ts. Never taken from the request.
 const PROMISE_ID_ATTEMPTS = 5
@@ -86,6 +105,12 @@ function isPromiseIdCollision(err: unknown): boolean {
  * created_at and updated_at are both that value, and every close/reminder field
  * starts as NULL.
  *
+ * The agent may hold at most MAX_OPEN_PROMISES_PER_AGENT open promises: the open
+ * rows of exactly `input.agent` are counted (closed ones never are), and at the
+ * cap a PromiseLimitError is thrown before anything is written. The count and the
+ * insert run in ONE immediate transaction, so two connections cannot both pass
+ * the count.
+ *
  * The id is generated here (randomUUID().slice(0, 8)); an id the request carried is
  * never accepted. A primary-key collision -- 2^32 ids, so astronomically rare -- is
  * retried with a fresh id, PROMISE_ID_ATTEMPTS ids in all. Any other SQLite error,
@@ -96,16 +121,21 @@ export function createPromise(db: Database.Database, input: CreatePromiseInput, 
     INSERT INTO promises (id, agent, to_whom, what, due_at, card_id, status, close_reason, nudged_at, escalated_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'open', NULL, NULL, NULL, ?, ?)
   `)
-  for (let attempt = 1; ; attempt++) {
-    const id = randomUUID().slice(0, 8)
-    try {
-      insert.run(id, input.agent, input.to_whom, input.what, input.due_at, input.card_id ?? null, now, now)
-    } catch (err) {
-      if (attempt >= PROMISE_ID_ATTEMPTS || !isPromiseIdCollision(err)) throw err
-      continue
+  const openCount = db.prepare(`SELECT count(*) AS n FROM promises WHERE agent = ? AND status = 'open'`)
+  const file = db.transaction((): PromiseRow => {
+    if ((openCount.get(input.agent) as { n: number }).n >= MAX_OPEN_PROMISES_PER_AGENT) throw new PromiseLimitError()
+    for (let attempt = 1; ; attempt++) {
+      const id = randomUUID().slice(0, 8)
+      try {
+        insert.run(id, input.agent, input.to_whom, input.what, input.due_at, input.card_id ?? null, now, now)
+      } catch (err) {
+        if (attempt >= PROMISE_ID_ATTEMPTS || !isPromiseIdCollision(err)) throw err
+        continue
+      }
+      return getPromise(db, id)!
     }
-    return getPromise(db, id)!
-  }
+  })
+  return file.immediate()
 }
 
 export interface PromiseFilters {

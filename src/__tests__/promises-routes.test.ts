@@ -1165,6 +1165,118 @@ describe('the sub-agent allowlist and the method surface', () => {
   })
 })
 
+describe('the per-agent open-promise cap (POST)', () => {
+  // The server clock, frozen: the cap itself is clock-free, but every deadline below
+  // has to be future relative to `now` (the grace). Restored so no other test sees a
+  // stopped clock.
+  const NOW = 1900000500
+  const DUE = NOW + 3600
+  const CAP_429 = { error: 'Open promise limit reached', rule: 'promise-open-limit', limit: 20 }
+
+  /** Files `n` promises for `cred`, each expected to be accepted. */
+  async function fill(cred: Credential, n: number, overrides: Record<string, unknown> = {}): Promise<void> {
+    for (let i = 0; i < n; i++) {
+      const r = await call('POST', '/api/promises', cred, { ...VALID, due_at: DUE, ...overrides })
+      expect(r.status, `filing #${i + 1} of ${n}`).toBe(201)
+    }
+  }
+
+  /** Every table's row count: nothing anywhere else in the database may move on a 429. */
+  const tableCounts = (): Array<[string, number]> =>
+    ((getDb().prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all() as Array<{ name: string }>)
+      .map((t) => [t.name, (getDb().prepare(`SELECT count(*) AS n FROM "${t.name}"`).get() as { n: number }).n] as [string, number]))
+
+  beforeEach(() => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW * 1000)
+    onTestFinished(() => clock.mockRestore())
+  })
+
+  it('the_21st_open_promise_is_a_429_that_writes_nothing', async () => {
+    const a = asAgent('agent-a')
+    await fill(a, 20)
+    expect(rowCount()).toBe(20)
+    expect(rows().every((p) => p.agent === 'agent-a' && p.status === 'open')).toBe(true)
+
+    const before = rows()
+    const tablesBefore = tableCounts()
+    const r = await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })
+    expect({ status: r.status, json: r.json }).toEqual({ status: 429, json: CAP_429 })
+    // no Retry-After: the capacity frees up when a promise closes, not at a known time
+    expect(r.headers['retry-after']).toBeUndefined()
+    expect(rows()).toEqual(before)
+    expect(tableCounts()).toEqual(tablesBefore) // no promise, no queue row, no board write
+
+    // A second refusal changes nothing either.
+    const again = await call('POST', '/api/promises', a, { ...VALID, due_at: DUE + 60 })
+    expect(again.status).toBe(429)
+    expect(again.json).toEqual(CAP_429)
+    expect(rows()).toEqual(before)
+  })
+
+  it('the_cap_is_per_authenticated_agent_and_no_request_field_moves_it', async () => {
+    await fill(asAgent('agent-a'), 20)
+    const before = rows()
+
+    // agent-b's OWN credential, with the body and the header all naming agent-a:
+    // the cap stays with the credential, so the filing is agent-b's and is accepted.
+    const spoof = await call('POST', '/api/promises', asAgent('agent-b'), {
+      ...VALID, due_at: DUE, agent: 'agent-a', agent_id: 'agent-a', from: 'agent-a',
+    }, { 'x-agent-id': 'agent-a' })
+    expect(spoof.status).toBe(201)
+    expect(spoof.json.promise.agent).toBe('agent-b')
+
+    // The shared token naming agent-a is refused outright, as always -- and writes nothing.
+    const warn = vi.spyOn((await import('../logger.js')).logger, 'warn').mockImplementation(() => undefined as never)
+    try {
+      const shared = await call('POST', '/api/promises', MAIN, { ...VALID, due_at: DUE, agent: 'agent-a' }, { 'x-agent-id': 'agent-a' })
+      expect(shared.status).toBe(403)
+      expect(shared.json.rule).toBe('agent-identity-binding')
+      expect(rowCount()).toBe(21)
+    } finally {
+      warn.mockRestore()
+    }
+
+    // agent-a is still exactly at the cap.
+    const denied = await call('POST', '/api/promises', asAgent('agent-a'), { ...VALID, due_at: DUE })
+    expect(denied.status).toBe(429)
+    expect(denied.json).toEqual(CAP_429)
+    expect(rows().filter((p) => p.agent === 'agent-a')).toEqual(before)
+  })
+
+  it('closing_one_promise_frees_exactly_one_slot', async () => {
+    const a = asAgent('agent-a')
+    await fill(a, 20)
+    expect((await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })).status).toBe(429)
+
+    // done frees one...
+    const done = rows()[0]!
+    expect((await put(done.id, a, closeBody('done', 'finished'))).status).toBe(200)
+    const refilled = await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })
+    expect(refilled.status).toBe(201)
+    // ...and the very next one is at the cap again.
+    const next = await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })
+    expect(next.status).toBe(429)
+    expect(next.json).toEqual(CAP_429)
+
+    // withdrawn frees one, just the same.
+    const withdrawn = rows().find((p) => p.agent === 'agent-a' && p.status === 'open')!
+    expect((await put(withdrawn.id, a, closeBody('withdrawn', 'dropped'))).status).toBe(200)
+    expect((await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })).status).toBe(201)
+    expect((await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })).status).toBe(429)
+  })
+
+  it('open_rows_still_count_once_nudged_or_escalated', async () => {
+    const a = asAgent('agent-a')
+    await fill(a, 20)
+    // The sweep's markers are set; the rows are open, so the cap still sees all 20.
+    getDb().prepare(`UPDATE promises SET nudged_at = ?, escalated_at = ? WHERE agent = 'agent-a' AND status = 'open'`)
+      .run(NOW, NOW + 3600)
+    const r = await call('POST', '/api/promises', a, { ...VALID, due_at: DUE })
+    expect({ status: r.status, json: r.json }).toEqual({ status: 429, json: CAP_429 })
+    expect(rows().filter((p) => p.agent === 'agent-a' && p.escalated_at !== null)).toHaveLength(20)
+  })
+})
+
 describe('the domain helpers the route stands on', () => {
   const { closePromise, createPromise, getPromise, listPromises } = domain
   type Closed = Extract<ReturnType<typeof closePromise>, { kind: 'closed' | 'unchanged' }>
@@ -1198,8 +1310,14 @@ describe('the domain helpers the route stands on', () => {
     expect(doneRow).toMatchObject({ kind: 'closed' })
     expect(withdrawnRow).toMatchObject({ kind: 'closed' })
 
-    // no page and no limit: every row comes back, in the module's order
-    for (let i = 0; i < 60; i++) make({ due_at: 2000 + i })
+    // no page and no limit: every row comes back, in the module's order. The rows go
+    // in through SQL, not createPromise: this is a fixture for the listing order, and
+    // agent-a is already at the per-agent open-promise cap here.
+    const bulk = getDb().prepare(`
+      INSERT INTO promises (id, agent, to_whom, what, due_at, card_id, status, close_reason, nudged_at, escalated_at, created_at, updated_at)
+      VALUES (?, 'agent-a', 'Dani', 'a promise', ?, NULL, 'open', NULL, NULL, NULL, 1000, 1000)
+    `)
+    for (let i = 0; i < 60; i++) bulk.run(String(i).padStart(8, '0'), 2000 + i)
     const all = listPromises(getDb(), { agent: 'agent-a' })
     expect(all).toHaveLength(61)
     expect(all.map((p) => p.due_at)).toEqual([1000, ...Array.from({ length: 60 }, (_, i) => 2000 + i)])

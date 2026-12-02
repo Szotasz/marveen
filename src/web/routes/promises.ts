@@ -1,7 +1,7 @@
 import type http from 'node:http'
 import { getDb } from '../../db.js'
 import { MAIN_AGENT_ID } from '../../config.js'
-import { closePromise, createPromise, listPromises, type PromiseCloseStatus, type PromiseFilters, type PromiseStatus } from '../../promises.js'
+import { closePromise, createPromise, listPromises, MAX_OPEN_PROMISES_PER_AGENT, PromiseLimitError, type PromiseCloseStatus, type PromiseFilters, type PromiseRow, type PromiseStatus } from '../../promises.js'
 import { identityDenialBody } from '../auth-gate.js'
 import { json, methodNotAllowed, readBodyOrRefuse } from '../http-helpers.js'
 import { logger } from '../../logger.js'
@@ -10,6 +10,7 @@ import type { RouteContext } from './types.js'
 // Promise log v1 -- the HTTP half (domain: src/promises.ts).
 //
 //   POST /api/promises                      record a promise         -> 201 {promise}
+//                                                                    (429 at the caller's open-promise cap)
 //   GET  /api/promises[?agent=&status=]     list                    -> 200 PromiseRow[]
 //   PUT  /api/promises/:id                  close (done|withdrawn)  -> 200 {promise}
 //
@@ -266,7 +267,19 @@ async function handleWrite(ctx: RouteContext, auth: Principal, rawId: string | n
       }
       cardId = rawCard
     }
-    const promise = createPromise(getDb(), { agent: caller, to_whom: toWhom, what, due_at: dueAt, card_id: cardId }, now)
+    // At the per-agent open-promise cap: a 429 with a fixed body, nothing written.
+    // Only the cap is caught here -- every other failure is storage's, and is thrown
+    // to the server handler. The cap belongs to `caller`, the authenticated agent:
+    // nothing in the request can move it to another agent. No Retry-After: the
+    // capacity frees up when a promise closes, not at any known time.
+    let promise: PromiseRow
+    try {
+      promise = createPromise(getDb(), { agent: caller, to_whom: toWhom, what, due_at: dueAt, card_id: cardId }, now)
+    } catch (err) {
+      if (!(err instanceof PromiseLimitError)) throw err
+      json(res, { error: 'Open promise limit reached', rule: 'promise-open-limit', limit: MAX_OPEN_PROMISES_PER_AGENT }, 429)
+      return true
+    }
     json(res, { promise }, 201)
     return true
   }
