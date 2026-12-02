@@ -153,6 +153,24 @@ describe('sub-agent limit (Revizor P1)', () => {
     expect(f.entries.map((e) => [e.agent, e.model])).toEqual([['revizor', 'Fable']])
     expect(f.entries[0].resetsAt).toBe(new Date(2026, 11, 2, 22, 0).getTime())
   })
+  it('P2: a quoted notification does not count (inter-agent message, grep line, finding)', () => {
+    expect(findModelLimitBanner('❯ [Uzenet @revizor-tol]: az al-ügynök leállt: ' + NOTE + '\n')).toBeNull()
+    expect(findModelLimitBanner('store/channels.log:812: ' + NOTE + '\n❯ ')).toBeNull()
+    expect(findModelLimitBanner('- A1/A2: az értesítés („' + NOTE + '”) a szülőbe megy\n')).toBeNull()
+  })
+  it('P2: the sweep gives no entry for a quoted notification in an Opus agent', () => {
+    const quoted = findModelLimitBanner('❯ [Uzenet @revizor-tol]: ' + NOTE)
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'marveen', banner: quoted, planId: 'max', model: 'claude-opus-5-5' }], NOW, ZONE)
+    expect(f.entries).toHaveLength(0)
+  })
+  it('P2: a model id that does not fit the named model is refused', () => {
+    expect(findModelLimitBanner(NOTE.replace('claude-fable-5-2', 'claude-opus-5-5'))).toBeNull()
+  })
+  it('P2: wrapped mid-word every 60 characters from the notification start still counts', () => {
+    const one = '⏺ ' + NOTE
+    const wrapped = (one.match(/.{1,60}/g) as string[]).join('\n') + '\n❯ '
+    expect(findModelLimitBanner(wrapped)).toMatchObject({ model: 'Fable', source: 'subagent', resetsText: '10pm (Europe/Budapest)' })
+  })
   it('a plan-wide wording in a notification is not a model', () => {
     expect(findModelLimitBanner('Agent terminated early due to an API error: You have hit your session limit · resets 6am')).toBeNull()
   })

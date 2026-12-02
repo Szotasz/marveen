@@ -68,13 +68,26 @@ export function parseModelLimitLine(line: string): ModelLimitBanner | null {
   }
 }
 
-/** The newest sub-agent limit notification in a text (the live region joined into one line), or null. */
-export function findSubagentLimit(text: string): ModelLimitBanner | null {
+// The notification line as Claude Code opens it: optional pane glyphs, then `Agent "<name>" failed:`.
+const NOTIFICATION_START_RX = /^[\s⎿●⏺>]*Agent "[^"\n]{1,80}" failed:\s*/
+const NOTIFICATION_MAX_LINES = 5
+
+/**
+ * The sub-agent limit in one notification text, or null. With `anchored`, the limit has to come right after
+ * the notification opening (no other text in between). When the line names the model id the API was asked
+ * for, it has to contain the model word (Revizor P2: consistency, not just the wording).
+ */
+export function findSubagentLimit(text: string, anchored = false): ModelLimitBanner | null {
   let last: RegExpExecArray | null = null
   SUBAGENT_LIMIT_RX.lastIndex = 0
-  for (let m = SUBAGENT_LIMIT_RX.exec(text); m; m = SUBAGENT_LIMIT_RX.exec(text)) last = m
+  for (let m = SUBAGENT_LIMIT_RX.exec(text); m; m = SUBAGENT_LIMIT_RX.exec(text)) {
+    if (anchored && m.index !== 0) break
+    last = m
+    if (anchored) break
+  }
   if (!last || NOT_A_MODEL.has(last[1].toLowerCase())) return null
   const idm = last[3] ? /model sent to the API:\s*([A-Za-z0-9.\-\[\]]+)/.exec(last[3]) : null
+  if (idm && !idm[1].toLowerCase().includes(last[1].split(' ')[0].toLowerCase())) return null
   const resets = last[2] ? last[2].trim() || null : null
   return {
     model: last[1],
@@ -93,8 +106,18 @@ export function findModelLimitBanner(pane: string | null): ModelLimitBanner | nu
     const hit = parseModelLimitLine(lines[i])
     if (hit) return hit
   }
-  // A wrapped sub-agent notification: join the region's lines (a wrap breaks inside words too, so no space).
-  return findSubagentLimit(lines.map((l) => l.replace(/^\s+/, ' ')).join('').replace(/[ \t]+/g, ' '))
+  // A sub-agent notification counts only where it OPENS a pane line (Revizor P2: a quoted notification in an
+  // inter-agent message, a grep line or a finding must not count). From such a line on, the next few lines are
+  // joined, because a long notification wraps (a wrap breaks inside words too, so no space is added).
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!NOTIFICATION_START_RX.test(lines[i])) continue
+    const chunk = lines.slice(i, i + NOTIFICATION_MAX_LINES)
+      .map((l, k) => (k === 0 ? l.replace(NOTIFICATION_START_RX, '') : l.replace(/^\s+/, ' ')))
+      .join('').replace(/[ \t]+/g, ' ')
+    const hit = findSubagentLimit(chunk, true)
+    if (hit) return hit
+  }
+  return null
 }
 
 const MONTHS: Record<string, number> = {
