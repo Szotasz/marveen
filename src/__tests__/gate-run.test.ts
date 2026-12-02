@@ -115,7 +115,10 @@ describe('gate-run.sh, switched ON', () => {
       }
 
       it('a missing gate file blocks', () => {
-        const r = run(shell, wired(join(inst, 'scripts', 'hooks', 'nincs-ilyen.sh')))
+        // node on a missing file exits 1, as a real node gate would (a shell running a missing script exits 2 on dash
+        // and 127 on bash: 2 blocks by itself, so it would not show the fail-closed path)
+        const missing = join(inst, 'scripts', 'hooks', 'nincs-ilyen.mjs')
+        const r = run(shell, failClosedGateRun(`"${process.execPath}" "${missing}"`, 'nincs-ilyen.mjs', HOOK_TIMEOUT, inst))
         expect(r.rc).toBe(2)
         expect(r.stderr).toContain(GATE_FAIL_CLOSED_TAG)
       })
@@ -149,7 +152,9 @@ describe('gate-run.sh, switched ON', () => {
         const alive = spawnSync('/bin/sh', ['-c', `kill -0 ${child}`]).status === 0
         // With job control (bash, the macOS /bin/sh) the deadline ends the gate's process group. dash has no job
         // control without a tty, so there only the gate is ended; the child is cleaned up here.
-        const shellHasJobControl = spawnSync(shell, ['-c', 'set -m 2>/dev/null && echo y'], { encoding: 'utf-8' }).stdout.trim() === 'y'
+        // the launcher's own test: is "m" in $- after set -m (dash turns it off while still exiting 0)
+        // asked of /bin/sh, which runs the launcher whatever shell runs the tail around it (dash on Debian/Ubuntu)
+        const shellHasJobControl = spawnSync('/bin/sh', ['-c', 'set -m 2>/dev/null; case $- in *m*) echo y ;; esac'], { encoding: 'utf-8' }).stdout.trim() === 'y'
         if (shellHasJobControl) expect(alive).toBe(false)
         else expect(r.stderr).toContain('gyerekfolyamata eletben maradhatott')
         if (alive) spawnSync('/bin/sh', ['-c', `kill ${child}`])
