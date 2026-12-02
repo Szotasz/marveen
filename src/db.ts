@@ -8,7 +8,7 @@ import { logger } from './logger.js'
 import { TOOL_TIMEOUTS } from './tool-timeouts.js'
 import { triggerLikeClause } from './homoglyph.js'
 import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
-import { compareDeliveryOrder, deliveryRankSql } from './delivery-order.js'
+import { compareDeliveryOrder, deliveryRankSql, rankedSenders } from './delivery-order.js'
 import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
 import { toBudapestTs, type TsRange } from './date-range.js'
 
@@ -5578,6 +5578,74 @@ export function countHighForPairSince(from: string, to: string, sinceSec: number
   // urgent = 0: an urgent row never spends the pair's high budget (it is above high by its own column).
   return (db.prepare('SELECT count(*) AS n FROM agent_messages WHERE from_agent = ? AND to_agent = ? AND created_at >= ? AND priority > 0 AND urgent = 0')
     .get(from, to, sinceSec) as { n: number }).n
+}
+
+// FEATURE 1A (web/message-priority.ts, decidePairBudget): the stored history one unordered pair of local
+// agents brings to its budget decision, read in ONE statement. `from` and `to` are the stored ids of the
+// proposed row's sender and recipient; the pair is UNORDERED, so both directions of its traffic count.
+//
+// WHAT COUNTS (CTE `countable`): the pair's rows in either direction, created at or before `nowSec`, that
+// an ordinary local agent wrote -- not urgent, not from a ranked sender (delivery-order.ts), no
+// slash-qualified id on either side -- and that come AFTER the pair's last human turn. Every status
+// counts: a delivered, done or failed row spent the budget exactly like a pending one, and a row held by
+// this budget (the failed one with PAIR_BUDGET_HELD_PREFIX) is itself an ordinary row of the pair. Normal
+// and HIGH both count; the hourly high budget (countHighForPairSince) is a separate rule. There is no
+// content-based exemption (a completion report is a message like any other), and stop_authorized /
+// affects_current_work do not exempt a row either.
+//
+// THE HUMAN TURN (CTE `last_human`): the newest row one of the human sender ids wrote to EITHER endpoint
+// of the pair. Those ids are rankedSenders() without 'system': the owner from the dashboard, a coordinator
+// handoff, the enabled voice channel, the companion -- read from the stored id, never inferred from
+// content, origin_note, priority or urgent. Creation is the turn, whatever the row's later status. A
+// system notice is not a turn, and neither is an agent answering the owner: a turn is a human row COMING
+// IN. With no such row the episode starts at the beginning of stored history. Rows of the same second are
+// ordered by id, so a row stored before the human in that second is out of the episode and one stored
+// after it is in.
+//
+// WHAT COMES BACK: `count`, the countable rows created at or after `sinceSec` (the rolling window, both
+// ends inclusive), and `heldInEpisode`, whether ANY countable row of the episode -- whatever its age, the
+// window does not apply here -- is a held one. That second answer is what makes the main agent's notice
+// exactly-once per episode without any in-memory state: the failed held row is the marker, and only a
+// later human turn clears it.
+export const PAIR_BUDGET_HELD_PREFIX = 'held: pair budget'
+
+export function countPairMessagesSinceHumanTurn(from: string, to: string, sinceSec: number, nowSec: number): { count: number; heldInEpisode: boolean } {
+  const ranked = rankedSenders()
+  const human = ranked.filter((id) => id !== 'system')
+  const slots = (ids: readonly string[]): string => ids.map(() => '?').join(', ')
+  // rankedSenders() always holds 'system' and the fixed owner-channel ids, so neither list is empty here.
+  // Should one ever be, `IN ()` is a syntax error; it degrades instead: a missing human list matches no
+  // human row, a missing exempt list exempts nobody.
+  const humanFrom = human.length > 0 ? `h.from_agent IN (${slots(human)})` : '0 = 1'
+  const notRanked = ranked.length > 0 ? `AND m.from_agent NOT IN (${slots(ranked)})` : ''
+  const row = db.prepare(`
+    WITH last_human AS (
+      SELECT h.created_at, h.id
+      FROM agent_messages h
+      WHERE ${humanFrom}
+        AND h.to_agent IN (?, ?)
+        AND h.created_at <= ?
+      ORDER BY h.created_at DESC, h.id DESC
+      LIMIT 1
+    ),
+    countable AS (
+      SELECT m.created_at, m.status, m.result
+      FROM agent_messages m
+      LEFT JOIN last_human lh ON 1 = 1
+      WHERE ((m.from_agent = ? AND m.to_agent = ?) OR (m.from_agent = ? AND m.to_agent = ?))
+        AND m.created_at <= ?
+        AND m.urgent = 0
+        ${notRanked}
+        AND instr(m.from_agent, '/') = 0 AND instr(m.to_agent, '/') = 0
+        AND (lh.id IS NULL
+          OR m.created_at > lh.created_at
+          OR (m.created_at = lh.created_at AND m.id > lh.id))
+    )
+    SELECT count(CASE WHEN created_at >= ? THEN 1 END) AS count,
+           coalesce(sum(status = 'failed' AND instr(coalesce(result, ''), ?) = 1), 0) > 0 AS held_in_episode
+    FROM countable
+  `).get(...human, from, to, nowSec, from, to, to, from, nowSec, ...ranked, sinceSec, PAIR_BUDGET_HELD_PREFIX) as { count: number; held_in_episode: number }
+  return { count: row.count, heldInEpisode: row.held_in_episode === 1 }
 }
 
 // Last moment a PULL-delivery agent proved it is alive on the API, in epoch
