@@ -380,7 +380,9 @@ describe('the tool-call hook', () => {
     const missing = join(ROOT, 'nincs', 'fleet-freeze-gate.sh')
     const template = hookCommandFrom(readFileSync(join(REPO, 'templates', 'settings.json.template'), 'utf-8').split('{{PROJECT_ROOT}}').join(REPO))
     const project = hookCommandFrom(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')).split('$CLAUDE_PROJECT_DIR').join(REPO)
+    // PROJECT_ROOT is this test's scratch root, which has no gate launcher: point it at the repo's (HOOKFAILCLOSED1202).
     const worker = WORKER_FREEZE_GATE_CMD.split(join(ROOT, 'scripts', 'hooks', 'fleet-freeze-gate.sh')).join(real)
+      .split(join(ROOT, 'scripts', 'hooks', 'gate-run.sh')).join(join(REPO, 'scripts', 'hooks', 'gate-run.sh'))
     rmSync(FLEET_FREEZE_PATH, { force: true })
     for (const cmd of [template, project, worker]) {
       expect(cmd).toContain(real)

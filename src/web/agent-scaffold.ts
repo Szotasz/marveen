@@ -383,7 +383,7 @@ export function hookCommand(scriptPath: string, args: readonly string[] = [], ho
   // stated way out is worse than a loud error.
   const miss = `governance-kapu: a hook interpretere nem talalhato (${HOOK_NODE_BIN}). A kapu ezert BLOKKOL. Javitas: inditsd ujra a dashboardot, az ujrairja a hook-utakat.`
   const invocation = gateInvocation(`"${HOOK_NODE_BIN}"`, scriptPath, args)
-  return `test -x "${HOOK_NODE_BIN}" || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec)}`
+  return `test -x "${HOOK_NODE_BIN}" || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath))}`
 }
 
 // The python twin of hookCommand(). The outgoing-copy-gate is a .py script, so
@@ -404,7 +404,7 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
   // whose digest hashes compiled Python like any other file). A flag, not PYTHONDONTWRITEBYTECODE: -I ignores every
   // PYTHON* variable. Off (every built-in gate), the command is byte-identical to before.
   const invocation = gateInvocation(opts.noBytecode ? 'python3 -I -S -B' : 'python3 -I -S', scriptPath, args)
-  return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec)}`
+  return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath))}`
 }
 
 // Card 723bbb70: the gate command's exit status is made FAIL-CLOSED here, in one place for every gate
@@ -439,15 +439,36 @@ function gateInvocation(interpreter: string, scriptPath: string, args: readonly 
   return [interpreter, `"${scriptPath}"`, ...args].join(' ')
 }
 
+// HOOKFAILCLOSED1202: the gate itself runs through scripts/hooks/gate-run.sh, which adds what this tail
+// cannot: a deadline without coreutils `timeout`, a clean `env -i` environment, a log line per denial
+// and the owner's emergency switch (all behind store/.gate-run-v2; without it the launcher execs the
+// gate as before). The tail stays the outer net: a missing or broken launcher exits non-0/2 and blocks.
+// The launcher's own deadline sits one second inside the `timeout` one, so its logged denial comes first.
+export const GATE_LAUNCHER_REL = 'scripts/hooks/gate-run.sh'
+
+/** Where a gate's launcher is taken from: the same `$CLAUDE_PROJECT_DIR` a project-relative gate path uses, else this install. */
+export function gateLauncherRootFor(scriptPath: string): string {
+  return scriptPath.startsWith('$CLAUDE_PROJECT_DIR/') ? '$CLAUDE_PROJECT_DIR' : PROJECT_ROOT
+}
+
+/** The launcher's deadline inside a hook whose timeout is `hookTimeoutSec`: three seconds earlier, at least one. */
+export function gateLauncherDeadlineSec(hookTimeoutSec: number): number {
+  return Math.max(1, Math.floor(hookTimeoutSec) - 3)
+}
+
 /**
  * The run-and-map tail of a gate command (exported for tests and for the main agent's hand-written
- * project settings, which carry the same shape around a $CLAUDE_PROJECT_DIR path).
+ * project settings, which carry the same shape around a $CLAUDE_PROJECT_DIR path). `launcherRoot` is
+ * the install the launcher is taken from: PROJECT_ROOT for every generated command, the literal
+ * `$CLAUDE_PROJECT_DIR` in the main agent's project settings.
  */
-export function failClosedGateRun(invocation: string, label: string, hookTimeoutSec: number): string {
+export function failClosedGateRun(invocation: string, label: string, hookTimeoutSec: number, launcherRoot: string = PROJECT_ROOT): string {
   if (!/^[A-Za-z0-9_.-]+$/.test(label)) throw new Error(`gate label must be a plain file name, got: ${label}`)
+  if (/["\\`]/.test(launcherRoot)) throw new Error(`launcher root must need no escaping inside double quotes, got: ${launcherRoot}`)
   const t = gateDeadlineSec(hookTimeoutSec)
+  const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" ${label} ${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
-  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${invocation}; else ${invocation}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
+  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${run}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
 
 // Wired-already predicate for the ensure* migrations: is `command` present in
@@ -1993,11 +2014,23 @@ const EMAIL_APPROVAL_MATCHERS = [
   EMAIL_GATE_MATCHER.split('|').slice(6).join('|'),
 ]
 export const EMAIL_APPROVAL_COMMAND = failClosedGateRun(
-  'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10,
+  'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
 )
 
+// The exact approval commands earlier versions wrote (HOOKFAILCLOSED1202: before the gate ran through
+// gate-run.sh). Still exact matches, never a substring: removal and the health count treat them as the
+// approval hook, so an upgrade replaces the old entries instead of leaving them beside the new ones.
+export const LEGACY_EMAIL_APPROVAL_COMMANDS: readonly string[] = [
+  'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
+]
+
+/** Is `command` the approval hook, in the current or an earlier exact form? */
+export function isEmailApprovalCommand(command: unknown): boolean {
+  return typeof command === 'string' && (command === EMAIL_APPROVAL_COMMAND || LEGACY_EMAIL_APPROVAL_COMMANDS.includes(command))
+}
+
 // EXACTAPPROVALREMOVE (card f2ccb0bb, round 2): remove ONLY the hook objects whose
-// command is EXACTLY EMAIL_APPROVAL_COMMAND. The old substring filter dropped the
+// command is EXACTLY EMAIL_APPROVAL_COMMAND (or one of its LEGACY_ exact forms). The old substring filter dropped the
 // WHOLE PreToolUse entry, so sibling hooks living in the same matcher entry -- and
 // innocent mentions of the gate anywhere else in an entry -- were lost with it.
 // A matcher whose hooks array becomes empty drops out; everything else survives.
@@ -2008,7 +2041,7 @@ export function removeEmailApprovalGate(existing: Record<string, unknown>): void
     for (const e of hooks.PreToolUse as unknown[]) {
       const entry = e as { hooks?: unknown }
       if (!Array.isArray(entry.hooks)) { keptEntries.push(e); continue }
-      const keptHooks = entry.hooks.filter((h) => (h as { command?: unknown })?.command !== EMAIL_APPROVAL_COMMAND)
+      const keptHooks = entry.hooks.filter((h) => !isEmailApprovalCommand((h as { command?: unknown })?.command))
       if (keptHooks.length === entry.hooks.length) { keptEntries.push(e); continue } // nothing removed: untouched
       if (keptHooks.length > 0) keptEntries.push({ ...entry, hooks: keptHooks }) // siblings survive in place
       // else: every hook was the approval hook, so the matcher entry drops out
@@ -3666,7 +3699,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   // idempotent: after one pass they are the pristine injector-written set.
   const exactApprovalHooksOf = (entries: unknown[]) => (entries as { hooks?: unknown }[])
     .flatMap((e) => (Array.isArray(e.hooks) ? e.hooks : []))
-    .filter((h) => (h as { command?: unknown })?.command === EMAIL_APPROVAL_COMMAND)
+    .filter((h) => isEmailApprovalCommand((h as { command?: unknown })?.command))
   const needApproval = JSON.stringify(exactApprovalHooksOf(ptu))
     !== JSON.stringify(exactApprovalHooksOf(expectedApprovals))
   const needEmail = agentGetsEmailGate(name)
