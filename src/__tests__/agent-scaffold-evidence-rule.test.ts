@@ -126,6 +126,46 @@ describe('evidence-rule scaffold block', () => {
     expect(evidenceBody).toContain('nem a kapu megkerülése')
   })
 
+  // Three recurring forms of "declared without looking", each measured on a live install and
+  // each corrected by hand in a generated block, where the next start wiped the correction.
+  // (1) A failed fetch read as absence (2026-09-14): a 403 on a web page became "the product has
+  //     no such feature"; the feature was in the phone app, and its store listing said so.
+  // (2) A scheduled task reported as "did not run", twice, without reading its schedule: the task
+  //     runs twice a week, so a three-day-old output was the normal state.
+  // (3) Menu and action names given to the owner from memory (2026-10-18, twice in one day): the
+  //     translated interface names them differently, and the owner could not find them.
+  // The rules bind every agent, so both audiences carry them.
+  describe('failed fetch, scheduled task, menu name', () => {
+    for (const [who, body] of [['main agent', buildEvidenceBody(true)], ['sub-agent', buildEvidenceBody(false)]] as const) {
+      it(`${who}: a failed fetch is not "having looked", and the surface looked at is named`, () => {
+        expect(body).toContain('Nem veszel egy sikertelen lekérést (403, 404, időtúllépés) megnézésnek')
+        expect(body).toContain('nem következik, hogy a tartalom vagy a funkció nincs')
+        expect(body).toContain('(weboldal, alkalmazás, API)')
+      })
+
+      it(`${who}: "did not run" needs the schedule read first and a due time passed`, () => {
+        expect(body).toContain('Nem mondod egy ütemezett feladatra, hogy nem futott le, amíg meg nem nézted, mikorra van ütemezve')
+        expect(body).toContain('`task-config.json`')
+        expect(body).toContain('egy esedékes időpont után is hiányzik a futás nyoma')
+      })
+
+      it(`${who}: a menu or action name comes from a screenshot or the documentation, else it is a marked guess`, () => {
+        expect(body).toContain('**Menü- és műveletnév, amit a gazdának megadsz**')
+        expect(body).toContain('képernyőképről vagy a hivatalos dokumentációból')
+        expect(body).toContain('ha fejből írod, az tipp, és jelöld annak')
+      })
+    }
+
+    it('the two prohibitions sit in the "never" list, the menu name in the concrete-detail list', () => {
+      const body = buildEvidenceBody(false)
+      const never = body.slice(body.indexOf('Amit SOSEM csinálsz:'), body.indexOf('Hol ellenőrizz'))
+      expect(never).toContain('sikertelen lekérést')
+      expect(never).toContain('ütemezett feladatra')
+      const concrete = body.slice(body.indexOf('### A konkrétum mindig forrásból jön'), body.indexOf('Ha nem találsz forrást'))
+      expect(concrete).toContain('Menü- és műveletnév')
+    })
+  })
+
   it('keeps Hungarian accents and uses no em dash, like its sibling blocks', () => {
     expect(evidenceBody).toContain('ellenőrizz')
     expect(evidenceBody).not.toContain('—')

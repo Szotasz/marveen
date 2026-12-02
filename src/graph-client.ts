@@ -146,15 +146,27 @@ export function loadCredentials(modulePrefix = 'graph'): GraphCredentials {
 // it is within 60s of expiry so an in-flight request never races the cutover.
 let cachedToken: { value: string; expiresAt: number; clientId: string } | null = null
 
+/**
+ * Run `fn` under a hard timeout. `external`, when given, is combined with the
+ * internal timer: either one aborting aborts the signal `fn` sees. A caller
+ * that does not pass one keeps the behaviour this always had, which is why the
+ * PDF download can hand its own AbortSignal in without touching other users.
+ */
 export async function withTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  /** Normalized to accept null: `RequestInit.signal` is nullable. */
+  external?: AbortSignal | null,
 ): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort()
+  if (external?.aborted) onAbort()
+  else external?.addEventListener('abort', onAbort, { once: true })
   try {
     return await fn(controller.signal)
   } finally {
+    external?.removeEventListener('abort', onAbort)
     clearTimeout(timer)
   }
 }
@@ -202,24 +214,39 @@ export async function getToken(modulePrefix = 'graph'): Promise<string> {
   return json.access_token
 }
 
-export interface GraphFetchInit extends RequestInit {
+export interface GraphFetchInit<T = unknown> extends RequestInit {
   /** Longer ceiling for uploads/downloads; defaults to the 20s request one. */
   timeoutMs?: number
   /** Module prefix for error messages ('graph-calendar', ...). */
   prefix?: string
+  /**
+   * Optional bounded complete-response consumption: run while the request's
+   * timeout window is still open, on the SAME signal the request itself used.
+   * Without it graphFetch resolves at the response headers -- its timeout
+   * wiring is then torn down, so a body read by the caller would run on a
+   * signal no longer connected to the caller's abort (the stalled-PDF-body
+   * defect). Callers that read the body themselves keep the old behaviour;
+   * only the PDF download opts in.
+   */
+  consumeResponse?: (res: Response, signal: AbortSignal) => Promise<T>
 }
 
-export async function graphFetch(path: string, init?: GraphFetchInit): Promise<Response> {
+export async function graphFetch(path: string, init?: GraphFetchInit): Promise<Response>
+export async function graphFetch<T>(
+  path: string,
+  init: GraphFetchInit<T> & { consumeResponse: (res: Response, signal: AbortSignal) => Promise<T> },
+): Promise<T>
+export async function graphFetch<T = Response>(path: string, init?: GraphFetchInit<T>): Promise<Response | T> {
   const prefix = init?.prefix ?? 'graph'
   const token = await getToken(prefix)
-  const { timeoutMs, prefix: _p, ...rest } = init ?? {}
+  const { timeoutMs, prefix: _p, signal: callerSignal, consumeResponse, ...rest } = init ?? {}
   // A body that is not a string is a binary upload: leave Content-Type to the
   // caller (or to fetch), because forcing application/json on raw bytes makes
   // Graph store the file with the wrong type.
   const isJsonBody = rest.body === undefined || typeof rest.body === 'string'
   return withTimeout(
-    (signal) =>
-      fetch(`${GRAPH_BASE}${path}`, {
+    async (signal) => {
+      const res = await fetch(`${GRAPH_BASE}${path}`, {
         ...rest,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -227,8 +254,12 @@ export async function graphFetch(path: string, init?: GraphFetchInit): Promise<R
           ...(rest.headers ?? {}),
         },
         signal,
-      }),
+      })
+      if (!consumeResponse) return res
+      return await consumeResponse(res, signal)
+    },
     timeoutMs ?? REQUEST_TIMEOUT_MS,
+    callerSignal,
   )
 }
 
