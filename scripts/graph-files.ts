@@ -4,7 +4,7 @@
 //
 //   tsx scripts/graph-files.ts verify [--sharepoint]
 //   tsx scripts/graph-files.ts ls [path] [--sharepoint]
-//   tsx scripts/graph-files.ts get <remote path> [--sharepoint]        -> store/graph-downloads/
+//   tsx scripts/graph-files.ts get <remote path> [--pdf] [--sharepoint]  -> store/graph-downloads/
 //   tsx scripts/graph-files.ts put <file in drop dir> --to <remote path> [--sharepoint]
 //   tsx scripts/graph-files.ts mkdir <remote path> [--sharepoint]
 //   tsx scripts/graph-files.ts rm <remote path> --yes [--sharepoint]
@@ -32,7 +32,9 @@ import {
   createFolder,
   deleteItem,
   downloadFile,
+  downloadPdf,
   listChildren,
+  savePdfDownload,
   search,
   uploadFile,
   verifyFilesAccess,
@@ -69,6 +71,39 @@ function positional(): string | undefined {
     return a
   }
   return undefined
+}
+
+export interface GetArgs {
+  path: string
+  pdf: boolean
+}
+
+/**
+ * `get` argument parsing, pure and tested. `--pdf` and `--sharepoint` are
+ * booleans and never eat the filename; `--` ends the options, so a remote
+ * name that begins with `-` still reaches us (`get -- -weird.docx`).
+ * Unrecognized options are refused instead of silently treated as a path.
+ */
+export function parseGetArgs(args: string[]): GetArgs {
+  let path: string | undefined
+  let pdf = false
+  let endOfOptions = false
+  for (const a of args) {
+    if (!endOfOptions && a === '--') {
+      endOfOptions = true
+    } else if (!endOfOptions && a === '--pdf') {
+      pdf = true
+    } else if (!endOfOptions && a === '--sharepoint') {
+      // Boolean, consumed by target().
+    } else if (!endOfOptions && a.startsWith('--')) {
+      throw new Error(`graph-files: ismeretlen kapcsolo a get-hez: ${a}`)
+    } else {
+      if (path !== undefined) throw new Error('graph-files: get pontosan egy tavoli utvonalat fogad')
+      path = a
+    }
+  }
+  if (path === undefined || !path.trim()) throw new Error('graph-files: get requires a remote path')
+  return { path, pdf }
 }
 
 /**
@@ -129,10 +164,12 @@ async function main(): Promise<void> {
       break
     }
     case 'get': {
-      const path = positional()
-      if (!path) {
-        console.error('get requires a remote path')
-        process.exit(2)
+      const { path, pdf } = parseGetArgs(process.argv.slice(3))
+      if (pdf) {
+        const bytes = await downloadPdf(path, target())
+        const out = await savePdfDownload(DOWNLOAD_DIR, path, bytes)
+        console.log(`letoltve: ${out} (${human(bytes.byteLength)})`)
+        break
       }
       const bytes = await downloadFile(path, target())
       mkdirSync(DOWNLOAD_DIR, { recursive: true })
@@ -202,7 +239,19 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err))
-  process.exit(1)
-})
+// Run the CLI only when this file is the entry point, so tests can import the
+// pure argument parser without triggering a Graph call.
+function invokedDirectly(): boolean {
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return false
+  }
+}
+
+if (invokedDirectly()) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  })
+}
