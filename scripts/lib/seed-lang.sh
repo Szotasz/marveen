@@ -13,6 +13,31 @@
 # A seeder sources this once. Without it (an older image, a test harness that slices one loop out of a script) the
 # caller defines the fallback: hu, the plain file, i.e. the behaviour before seed A.
 
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# WHY AN UPDATER STEP LIVES IN THIS LANGUAGE HELPER (the updater hop, scripts/lib/updater-hop.sh).
+# An update.sh that is already RUNNING on an install cannot be changed by a release: bash executes its old text to the
+# end, and that old text writes the old finalizer. Every update.sh since v1.50 sources THIS file in its main shell
+# right after its git pull and before it writes the finalizer, so this is the one place a release can reach it. When,
+# and only when, an OLDER update.sh (one without MARVEEN_UPDATER_HOP, no hop already received, no rebase in progress)
+# sources this file, the update continues in the update.sh the pull brought. Sourced from anywhere else (the new
+# update.sh, the installers, seed-refresh, docker, a test), the block below does nothing at all: no function, no
+# variable, no file, no process. Do not move it below the definitions, and do not drop it while installs from before
+# the hop may still update.
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+if [ "${BASH_SOURCE[1]##*/}" = update.sh ] && [ -z "${MARVEEN_UPDATER_HOP:-}" ] && [ -z "${MARVEEN_UPDATE_HOP_FROM:-}" ] \
+   && [ -n "${OLD_VERSION_FULL:-}" ] && [ -z "${REBASE_OUTCOME:-}" ] && [ -f "${BASH_SOURCE[0]%/*}/updater-hop.sh" ]; then
+  # shellcheck source=updater-hop.sh
+  . "${BASH_SOURCE[0]%/*}/updater-hop.sh"
+  marveen_updater_hop "$OLD_VERSION_FULL" "${STASHED_AUTO:-0}" "$@" || {
+    # The pulled update.sh does not parse: back to the tree this update started from, its stash restored, a failure.
+    marveen_updater_hop_refuse "$OLD_VERSION_FULL"
+    if declare -F restore_stash_before_exit >/dev/null; then restore_stash_before_exit; fi
+    RESULT_STATUS="failed"; RESULT_PHASE="updater-hop"
+    RESULT_MSG="A letoltott update.sh nem ertelmezheto (bash -n); a frissites megallt, a korabbi verzio maradt."
+    exit 1
+  }
+fi
+
 _seed_lang_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=persona-template.sh
 . "$_seed_lang_dir/persona-template.sh"
