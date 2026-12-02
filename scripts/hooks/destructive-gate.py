@@ -82,6 +82,13 @@ BANNED_CMDS = {'rm', 'mv', 'shred', 'sudo', 'mkfs', 'dd'}
 # 'rm' a listan marad, de NEM feltetel nelkul: sajat, szukebb szabalya van lentebb
 # (_rm_allowed). A halmazban azert all, hogy egy jovobeli szerkesztes ne felejtse el:
 # ez tovabbra is destruktiv parancs, csak nem mindig tiltott.
+# DESTRUNLINK1130: ugyanazt a torlest mas nev is elvegzi. Ezek az rm SZABALYA ala esnek
+# (_rm_allowed: a munkakonyvtar alatt szabad, kivul es a vedett utakon nem), nem uj tiltas.
+# Az rmdir szandekosan NINCS itt: csak ures konyvtarat torol, adat nem vesz el (a teszt
+# artalmatlan parancskent pin-eli).
+RM_LIKE_CMDS = {'rm', 'unlink'}
+# Tobbfunkcios binarisok: az elso argumentum a valodi parancsnev (busybox rm x).
+MULTICALL_CMDS = {'busybox', 'toybox'}
 
 # A telepites gyokere. A sajat helyzetebol szarmazik -- <ROOT>/scripts/hooks/ezafajl --,
 # nem konfigbol: egy kapunak nem lehet olyan bemenete, amit a vizsgalt fel is at tud irni.
@@ -342,21 +349,37 @@ def _prose_quote_ranges(text, keep_ranges, code_ranges=()):
 
 
 def _script_arg_ranges(text):
-    """Az ertelmezonek -c/-e utan atadott idezett szkript tartomanyai: ez FUTO KOD."""
+    """Az ertelmezonek -c/-e utan atadott idezett szkript tartomanyai: ez FUTO KOD.
+
+    DESTRUNLINK1130 (Samu, #3259): a szkript-kapcsolo nem mindig az elso, es rovid kapcsolo-csoport vegen is allhat
+    (`perl -ne '...'`, `perl -n -e '...'`, `bash -lc '...'`, `python3 -u -c '...'`). A kapcsolo-lanc vegigolvasva,
+    az elso olyan kapcsolo utan, amely szkriptet var ES idezojel koveti, a szoveg kod.
+    """
     out = []
     state = _quote_map(text)
-    for m in re.finditer(r'(?<![\w-])(python3?|bash|sh|zsh|node|perl|ruby|php)\s+(-\w|--\w+)', text):
-        if m.group(2) not in SCRIPT_FLAGS:
-            continue
+    for m in re.finditer(r'(?<![\w-])(python3?|bash|sh|zsh|node|perl|ruby|php)(?=[ \t])', text):
         k = m.end()
-        while k < len(text) and text[k] in ' \t':
-            k += 1
-        if k < len(text) and text[k] in ('"', "'"):
-            k += 1
+        while True:
+            while k < len(text) and text[k] in ' \t':
+                k += 1
+            f = re.match(r'--[A-Za-z][\w-]*|-[A-Za-z0-9]+', text[k:])
+            if not f or state[k]:
+                break
+            flag = f.group(0)
+            k += len(flag)
+            takes_script = flag in SCRIPT_FLAGS or (not flag.startswith('--') and flag[-1] in 'ceEp')
+            if not takes_script:
+                continue
             j = k
-            while j < len(text) and state[j]:
+            while j < len(text) and text[j] in ' \t':
                 j += 1
-            out.append((k, j))
+            if j < len(text) and text[j] in ('"', "'"):
+                j += 1
+                e = j
+                while e < len(text) and state[e]:
+                    e += 1
+                out.append((j, e))
+            break
     return out
 
 
@@ -720,6 +743,11 @@ def _wrapper_walk(toks):
             return None, scripts
         base = os.path.basename(toks[i][0])
         if toks[i][0] in _KEYWORDS and not toks[i][1]:
+            i += 1
+            continue
+        # DESTRUNLINK1130 (Samu): a multicall binary runs its next word as the command, so `busybox sh -c`,
+        # `busybox env rm` and `busybox xargs unlink` are walked like the bare forms.
+        if base in MULTICALL_CMDS and not toks[i][1] and i + 1 < len(toks) and not toks[i + 1][0].startswith('-'):
             i += 1
             continue
         if base in _WRAPPERS and not toks[i][1]:
@@ -1285,7 +1313,12 @@ _PAYLOAD_RULES = (
     (r'\bDir\.(delete|rmdir|unlink)\b',                         'rm'),
     (r'\bFile(?:Utils)?\.(rename|mv|move)\b',                   'mv'),
     (r'\b(rmtree|remove_tree)\s*\(',                            'rm'),   # Perl File::Path
-    (r'(?<![\w.])unlink\s*\(',                                  'rm'),   # Perl builtin
+    # Perl builtin, zarojellel vagy anelkul (unlink "x", unlink $f, unlink @l, unlink <*.t>,
+    # unlink glob ...): DESTRUNLINK1130, a zarojel nelkuli alak atment.
+    (r'(?<![\w.])unlink(?:\s*[(\'"$@<]|\s+glob\b)',             'rm'),
+    # ... and without a visible argument or with a list form (Samu, #3259): `unlink qw(...)`, `unlink for @ARGV`,
+    # `unlink map {...} @ARGV`, `unlink shift`, a bare `unlink` ($_) at the end of a statement.
+    (r'(?<![\w.])unlink(?:\s+(?:qw|for|foreach|map|grep|shift|pop|sort|reverse|keys|values)\b|\s*(?:[;}),\x27\x22]|$))', 'rm'),
     (r'(?<![\w.])rename\s*\(',                                  'mv'),   # Perl builtin
 )
 _PAYLOAD_RE = tuple((re.compile(p), c) for p, c in _PAYLOAD_RULES)
@@ -1406,8 +1439,50 @@ def check_payload(payload, _depth=0, cwd=None):
         check_bash(inner, _depth + 1, cwd)
 
 
+# DESTRUNLINK1130 (Samu, #3259 review): the start paths of a find stand AFTER its global options. GNU: -H -L -P,
+# -D <debugopts>, -O<level>; BSD: -E -X -d -s -x (combinable), and -f <path>, which names a start path itself.
+# "--" ends the options. Without skipping them, `find -L /tmp -delete` was read as a find of the cwd.
+_FIND_GLOBAL_FLAGS_RE = re.compile(r'^-[HLPEXdsx]+$')
+
+
+def _find_start_paths(toks, argstart):
+    """The start paths of a find whose arguments begin at argstart (empty: none given, the cwd)."""
+    i, starts = argstart, []
+    while i < len(toks):
+        t = toks[i][0]
+        if t == '--':
+            i += 1
+            break
+        if t == '-f' and i + 1 < len(toks):
+            starts.append(toks[i + 1])
+            i += 2
+            continue
+        if t == '-D':
+            i += 2
+            continue
+        if re.match(r'^-O\d*$', t) or _FIND_GLOBAL_FLAGS_RE.match(t):
+            i += 1
+            continue
+        break
+    while i < len(toks) and not toks[i][0].startswith(('-', '(', '!')):
+        starts.append(toks[i])
+        i += 1
+    return starts
+
+
+# The segmenter splits a command at a substitution, so `find $(echo /tmp) -delete` reaches the rule as a find with no
+# start and a -delete in another segment. A find whose span holds a substitution and a -delete is not decidable here.
+# A "find" right after a quote is text (a label, a test string), not a command: a quoted shell script is checked on
+# its own (the -c payload), where its find stands at the start.
+_FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)[^;&|\n]*-delete\b|'
+                                   r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
+
+
 def check_bash(cmd, _depth=0, cwd=None):
     text = scannable(cmd)
+    if _FIND_DELETE_SUBST_RE.search(text):
+        block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
+              'nem tudja eldonteni, ezert nem engedi at.')
     # A munkakonyvtar szegmensrol szegmensre valtozhat (`cd X && rm y`), ezert
     # vegigvisszuk. Ismeretlen (None) cwd eseten a relativ utak nem eldonthetok, es a
     # nem eldonthetot a kapu nem engedi at.
@@ -1445,6 +1520,17 @@ def check_bash(cmd, _depth=0, cwd=None):
 
         for name, argstart in names:
             base = os.path.basename(name)
+            if base in MULTICALL_CMDS and argstart < len(toks) and not toks[argstart][1]:
+                base, argstart = os.path.basename(toks[argstart][0]), argstart + 1
+            if base == 'find' and any(t == '-delete' for t, _sp in toks[argstart:]):
+                # DESTRUNLINK1130: a `find -delete` a kiindulo utak alatt torol, tehat azokra
+                # all az rm szabalya. A kiindulo utak a kifejezes elso eleme elott allnak;
+                # ha nincs ilyen, a find a cwd-bol indul.
+                starts = _find_start_paths(toks, argstart) or [('.', False)]
+                ok, why = _rm_allowed(starts, 0, cwd)
+                if not ok:
+                    block('find -delete, amit a kapu nem engedhet at: %s.\n(a teljes szegmens: %s)'
+                          % (why, seg[:160]))
             _check_hooks_dir(base, toks, argstart, seg, cwd)
             if base == 'git':
                 _check_git(toks, argstart, cwd, idx)
@@ -1452,7 +1538,7 @@ def check_bash(cmd, _depth=0, cwd=None):
             if base == 'gh':
                 _check_gh(toks, argstart)
                 continue
-            if base == 'rm':
+            if base in RM_LIKE_CMDS:
                 ok, why = _rm_allowed(toks, argstart, cwd)
                 if not ok:
                     if _live_install(PROJECT_ROOT) and why.startswith('ez ELES'):
