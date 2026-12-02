@@ -71,3 +71,18 @@ describe('update.sh hands the verdict over (source pins)', () => {
     expect(launch).toBeGreaterThan(back)
   })
 })
+
+describe('the dashboard never starts update.sh as an updater hop (source pin)', () => {
+  const ROUTE = readFileSync(join(__dirname, '..', 'web', 'routes', 'updates.ts'), 'utf-8')
+
+  it('the spawn environment drops every hop variable after copying process.env and before the spawn', () => {
+    const start = ROUTE.indexOf('const updateEnv: NodeJS.ProcessEnv = { ...process.env')
+    const spawnAt = ROUTE.indexOf("spawn('/bin/bash', [join(PROJECT_ROOT, 'update.sh')]", start)
+    expect(start).toBeGreaterThan(0)
+    expect(spawnAt).toBeGreaterThan(start)
+    const between = ROUTE.slice(start, spawnAt)
+    for (const v of ['MARVEEN_UPDATE_HOP_FROM', 'MARVEEN_UPDATE_HOP_STASHED', 'MARVEEN_UPDATE_HOP_PID']) {
+      expect(between).toContain(`delete updateEnv['${v}']`)
+    }
+  })
+})

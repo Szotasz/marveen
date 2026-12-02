@@ -13,6 +13,19 @@ NC='\033[0m'
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$INSTALL_DIR"
 
+# The updater hop (scripts/lib/updater-hop.sh). MARVEEN_UPDATER_HOP marks this update.sh as one that knows the hop,
+# so scripts/lib/seed-lang.sh leaves it alone. A hop into this script brings the commit the update started from and
+# whether the previous update.sh auto-stashed; they are taken over here and unset, so nothing below inherits them.
+MARVEEN_UPDATER_HOP=1
+UPDATE_HOPPED_FROM="${MARVEEN_UPDATE_HOP_FROM:-}"
+UPDATE_HOP_STASHED="${MARVEEN_UPDATE_HOP_STASHED:-0}"
+# A hop keeps the process (exec), so its pid matches; a stray variable in a manual shell does not, and is ignored.
+if [ -n "$UPDATE_HOPPED_FROM" ] && [ "${MARVEEN_UPDATE_HOP_PID:-}" != "$$" ]; then
+  echo "update.sh: MARVEEN_UPDATE_HOP_FROM is set, but this run did not come in by a hop; it is ignored." >&2
+  UPDATE_HOPPED_FROM=""; UPDATE_HOP_STASHED=0
+fi
+unset MARVEEN_UPDATE_HOP_FROM MARVEEN_UPDATE_HOP_STASHED MARVEEN_UPDATE_HOP_PID
+
 # HOSTINGERDOCKER1107: in the container the image owns the code (docker/code-sync.py) and the claude CLI version; a
 # git pull here would be overwritten by the next start, or fail on a tree with no .git. Update with a new image.
 if [ -f "$INSTALL_DIR/.env" ] && grep -qx 'MARVEEN_DEPLOYMENT=docker' "$INSTALL_DIR/.env"; then
@@ -48,9 +61,38 @@ rebase_json() {
     "$(_json_escape "${REBASE_NEW:-}")" "$(_json_escape "${REBASE_BACKUP:-}")" "$(_json_escape "${REBASE_OUTCOME:-}")" \
     "$(_json_escape "${REBASE_WHY:-}")" "$([ "${RESULT_STATUS:-}" = "rolled-back" ] && echo true || echo false)"
 }
+# A run that came in by the updater hop and stops with an error before the finalizer took over. While the dist on disk
+# is still the one of the commit the update started from (the build marker says so), the tree goes back to that commit
+# and the auto-stash (taken by the previous update.sh) is put back: the install stays on the version that worked, tree
+# and dist together. Once the NEW version is built (a failure between the build and the finalizer), the tree stays on
+# it with its dist (a tree reset alone would pair the old sources with the new dist), and the marker is dropped so
+# the next update restarts onto it. The failure
+# paths that already reset to OLD_VERSION_FULL (it IS that commit after a hop) and popped the stash leave nothing to do.
+updater_hop_failed_restore() {
+  local head built stashed="${STASHED_AUTO:-$UPDATE_HOP_STASHED}"
+  head="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  built="$(cat "$INSTALL_DIR/dist/.built-commit" 2>/dev/null || true)"
+  if [ -n "$built" ] && [ "$built" != "$UPDATE_HOPPED_FROM" ] && [ "$built" = "$head" ]; then
+    # The services still run the previous version. Without the marker the next update takes the stale-dist branch:
+    # it rebuilds and restarts through the finalizer, instead of reporting "already up to date" over a restart that
+    # never happened.
+    rm -f "$INSTALL_DIR/dist/.built-commit" 2>/dev/null || true
+    RESULT_MSG="${RESULT_MSG:+$RESULT_MSG }A frissites a letoltott update.sh-ban, az uj verzio leforditasa utan allt meg; a fa es a dist az uj verzion maradt (${head:0:8}), a szolgaltatasok nem indultak ujra. A kovetkezo frissites ujraforditja es ujrainditja."
+  else
+    if [ "$head" != "$UPDATE_HOPPED_FROM" ]; then git -C "$INSTALL_DIR" reset -q --hard "$UPDATE_HOPPED_FROM" 2>/dev/null || true; fi
+    RESULT_MSG="${RESULT_MSG:+$RESULT_MSG }A frissites a letoltott update.sh-ban allt meg; a fa visszaallt a kiindulo verziora (${UPDATE_HOPPED_FROM:0:8})."
+  fi
+  if [ "$stashed" = "1" ]; then
+    if declare -F pop_auto_stash >/dev/null; then pop_auto_stash || true; else git -C "$INSTALL_DIR" stash pop -q 2>/dev/null || true; fi
+    STASHED_AUTO="0"  # quoted: tests slice update.sh from the first bare "STASHED_AUTO=0" line (the stash block below)
+  fi
+  [ "${RESULT_PHASE:-init}" = "init" ] && RESULT_PHASE="updater-hop"
+  return 0
+}
 write_result() {
   local code="${1:-$?}" rj
   [ "$FINALIZE_LAUNCHED" = "1" ] && return 0
+  if [ -n "${UPDATE_HOPPED_FROM:-}" ] && [ "$code" != "0" ]; then updater_hop_failed_restore; fi
   mkdir -p "$INSTALL_DIR/store" 2>/dev/null || true
   rj="$(rebase_json)"
   # Written to a temp file and renamed: a reader (the status endpoint) never sees a half-written row.
@@ -265,7 +307,9 @@ trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"' 
 # the store/ directory bounded while preserving one prior run.
 UPDATE_LOG="$INSTALL_DIR/store/update.log"
 mkdir -p "$(dirname "$UPDATE_LOG")"
-if [ -f "$UPDATE_LOG" ]; then
+# After an updater hop the log is already open: stdout goes to the previous update.sh's tee, which is still running.
+# A second rotation or tee would move the file under it or write every line twice.
+if [ -f "$UPDATE_LOG" ] && [ -z "$UPDATE_HOPPED_FROM" ]; then
   LOG_SIZE=$(wc -c <"$UPDATE_LOG" 2>/dev/null | tr -d ' ')
   if [ -n "$LOG_SIZE" ] && [ "$LOG_SIZE" -gt 1048576 ]; then
     mv "$UPDATE_LOG" "$UPDATE_LOG.1" 2>/dev/null || true
@@ -283,7 +327,9 @@ fi
 # Redirect stdout+stderr through tee. When this shell exits, the
 # write-end of the pipe closes, tee reads EOF, flushes its buffer,
 # and exits -- so no explicit wait is needed.
-exec > >(tee -a "$UPDATE_LOG") 2>&1
+if [ -z "$UPDATE_HOPPED_FROM" ]; then
+  exec > >(tee -a "$UPDATE_LOG") 2>&1
+fi
 
 echo ""
 if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
@@ -413,6 +459,11 @@ fi
 # was wrong twice: nothing was dropped, and the conflict markers were left in
 # the working tree (ANETTUPDATESTASH1102).
 STASHED_AUTO=0
+# After an updater hop the previous update.sh already stashed (before its pull): this run owns that stash and pops it at
+# the restore points below. Only a stash this updater made is claimed.
+if [ "$UPDATE_HOP_STASHED" = "1" ] && git stash list -1 --format=%gs 2>/dev/null | grep -q 'marveen-update-auto-stash'; then
+  STASHED_AUTO=1
+fi
 # INSTALLDIRTYTREE1103: first undo the drift the INSTALL itself left in tracked
 # files (the reformatted .claude/settings.json, the Bridge's headless installer,
 # the npm lock line). Only provably generated changes are restored; anything a
@@ -699,6 +750,18 @@ OLD_VERSION=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 # Full SHA snapshot for a safe rollback: ff-only means OLD is a strict ancestor
 # of NEW, so reset --hard $OLD_VERSION_FULL reverts without a force-push.
 OLD_VERSION_FULL=$(git rev-parse HEAD 2>/dev/null || echo "")
+# After an updater hop the pull already happened in the previous update.sh: this update started from the commit it
+# hands over, which is the rollback target and the base of every OLD..NEW diff below (the pull here is a no-op).
+if [ -n "$UPDATE_HOPPED_FROM" ]; then
+  if git cat-file -e "${UPDATE_HOPPED_FROM}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$UPDATE_HOPPED_FROM" HEAD 2>/dev/null; then
+    OLD_VERSION_FULL="$UPDATE_HOPPED_FROM"
+    OLD_VERSION=$(git rev-parse --short "$OLD_VERSION_FULL" 2>/dev/null || echo "unknown")
+    echo -e "  Updater hop: ez az update.sh folytatja a frissitest (kiindulas: ${OLD_VERSION})"
+  else
+    echo -e "  ${ORANGE}FIGYELEM:${NC} az atadott kiindulo commit (${UPDATE_HOPPED_FROM:0:8}) nem a HEAD ose; a frissites a mostani HEAD-rol indul."
+    UPDATE_HOPPED_FROM=""
+  fi
+fi
 
 # Divergence-detect: ff-only refuses only when the two sides have BOTH moved.
 # Being merely AHEAD is not a divergence -- it is the normal state of an install
@@ -877,6 +940,21 @@ NEW_VERSION=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 # again in this script (no checkout), so this is the commit any build below
 # produces and the value we compare the marker against.
 NEW_VERSION_FULL=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
+# The updater hop, from this release on (scripts/lib/updater-hop.sh): when the pull changed update.sh, the rest of
+# this update runs in the pulled one, so a fix in update.sh or in its finalizer works on the update that brings it.
+# Never twice: a run that came in by a hop does not hop again.
+if [ -z "$UPDATE_HOPPED_FROM" ] && [ "$OLD_VERSION_FULL" != "$NEW_VERSION_FULL" ] && [ -f "$INSTALL_DIR/scripts/lib/updater-hop.sh" ] \
+   && ! git diff --quiet "$OLD_VERSION_FULL" "$NEW_VERSION_FULL" -- update.sh 2>/dev/null; then
+  # shellcheck source=scripts/lib/updater-hop.sh
+  . "$INSTALL_DIR/scripts/lib/updater-hop.sh"
+  if ! marveen_updater_hop "$OLD_VERSION_FULL" "$STASHED_AUTO" "$@"; then
+    marveen_updater_hop_refuse "$OLD_VERSION_FULL"
+    restore_stash_before_exit
+    RESULT_PHASE="updater-hop"
+    RESULT_MSG="A letoltott update.sh nem ertelmezheto (bash -n); a frissites megallt, a korabbi verzio maradt."
+    exit 1
+  fi
+fi
 BUILT_COMMIT_FILE="$INSTALL_DIR/dist/.built-commit"
 
 # ─────────────────────────────────────────────────────────────────────────────
