@@ -65,9 +65,14 @@ else
   CHAT_ID=""
 fi
 
+HTML_MODE=0
+if [ "$1" = "--html" ]; then
+  HTML_MODE=1
+  shift
+fi
 MESSAGE="$1"
 if [ -z "$MESSAGE" ]; then
-  echo "Hasznalat: $0 \"uzenet\""
+  echo "Hasznalat: $0 [--html] \"uzenet\""
   exit 1
 fi
 
@@ -191,7 +196,12 @@ elif [ -z "$TOKEN" ] || [ "$CHAT_OK" -eq 0 ]; then
     echo "Hiba: ALLOWED_CHAT_ID nincs beallitva (az ok a fenti sorban), es Slack-ertesites sem ment ki"
     exit 1
   fi
-elif send_telegram_message "$TOKEN" "$CHAT_ID" "$MESSAGE" --data-urlencode "parse_mode=HTML"; then
+elif
+  _TG_MSG="$MESSAGE"
+  if [ "$HTML_MODE" -eq 0 ]; then
+    _TG_MSG="$(printf '%s' "$MESSAGE" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
+  fi
+  send_telegram_message "$TOKEN" "$CHAT_ID" "$_TG_MSG" --data-urlencode "parse_mode=HTML"; then
   echo "Ertesites elkuldve."
 else
   echo "Hiba: ertesites kuldese sikertelen (reszletek fent)." >&2

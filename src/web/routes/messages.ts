@@ -3,6 +3,7 @@ import {
   getAgentConversation, getAgentConversationThreads,
   getKanbanSeqByIdPrefix,
   markMessageDone, closeOpenMessage, closeMessageAsRecipient, getAgentMessage,
+  getDb, markPendingMessageFailed, countPairMessagesSinceHumanTurn, PAIR_BUDGET_HELD_PREFIX,
   closeOtelSpan,
   getPendingBacklogByAgent,
   countNewerMessagesForRows,
@@ -30,7 +31,7 @@ import { getFederationConfig } from '../federation/config.js'
 import { containsPrivateData } from '../federation/capabilities.js'
 import { FEDERATION_MAX_CONTENT_BYTES } from '../federation/bridge.js'
 import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federation/outbound-scrub.js'
-import { decidePriority, parsePriorityField } from '../message-priority.js'
+import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, pairBudgetWindowHours } from '../message-priority.js'
 import { rankedSenders } from '../../delivery-order.js'
 import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
 import type { RouteContext } from './types.js'
@@ -555,19 +556,90 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: parsedPriority.error }, 400)
       return true
     }
-    // Review point 1: the owner's own rows (and the voice channel's) already rank above a peer high by
-    // their sender (delivery-order.ts), so the per-pair budget, which exists to bound PEER highs, does not
-    // apply to them: an explicit "high" is stored as asked and never downgraded.
-    //
-    // Precedence (delivery-order.ts): STOP, urgent, system/owner, high, the rest. An urgent row is
-    // already above high by its own column, so it does not go through the per-pair budget at all
-    // and is stored with priority 0: it never spends that budget.
-    const decided = urgent === true
-      ? { priority: 0 as const, downgraded: false }
-      : rankedSenders().includes(from.trim())
-        ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
-        : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
-    const msg = createAgentMessage(from.trim(), storedTo, normalizedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, affectsCurrentWork: affects.value })
+    // FEATURE 1A: the opt-in inter-agent pair budget (web/message-priority.ts), read fresh per request. It
+    // applies only to a pair of two DISTINCT local agents, so what is already known here decides without a
+    // history read: OFF, an urgent row, a ranked sender, a federated id, a self-addressed row, or an
+    // endpoint that is not a local agent (the voice mailbox, an external system) all take the original
+    // path, untouched. The known-agent checks run only while the budget is ON: they are filesystem probes,
+    // and OFF must cost nothing. Ranked senders match on the exact stored id, as delivery-order.ts ranks them.
+    const pairFrom = from.trim()
+    const pairBudget = pairBudgetLimit()
+    const pairUrgent = urgent === true
+    const pairBudgeted = pairBudget > 0
+      && !pairUrgent
+      && !rankedSenders().includes(pairFrom)
+      && !pairFrom.includes('/') && !storedTo.includes('/')
+      && pairFrom !== storedTo
+      && isKnownAgent(sanitizeAgentIdent(pairFrom))
+      && isKnownAgent(sanitizeAgentIdent(storedTo))
+    let decided: { priority: 0 | 1; downgraded: boolean }
+    let msg: AgentMessage
+    if (pairBudgeted) {
+      const rankedSenderIds = rankedSenders()
+      const windowHours = pairBudgetWindowHours()
+      // One IMMEDIATE transaction from the history read to the insert: the count and the row that depends
+      // on it are written under the same write lock, so two senders of the pair cannot read the same count
+      // and both slip under the budget. Everything in it is synchronous (createAgentMessage's own
+      // transaction nests as a savepoint) and nothing is answered before it returns. A throw rolls the
+      // whole thing back: a held row never commits without its notice.
+      const outcome = getDb().transaction(():
+        | { held: true; row: AgentMessage; notify: boolean }
+        | { held: false; decided: { priority: 0 | 1; downgraded: boolean }; msg: AgentMessage } => {
+        const nowSec = Math.floor(Date.now() / 1000)
+        const history = countPairMessagesSinceHumanTurn(pairFrom, storedTo, nowSec - windowHours * 3600, nowSec)
+        const decision = decidePairBudget({
+          budget: pairBudget, from: pairFrom, to: storedTo, urgent: pairUrgent,
+          rankedSenderIds, localAgentPair: true,
+          previousCount: history.count, heldInEpisode: history.heldInEpisode,
+        })
+        if (decision.hold) {
+          // The row is written as asked and failed at once: it is the evidence of the attempt, and the
+          // durable marker that keeps the main agent to ONE notice per episode. It never reaches a queue or
+          // a pull claim, nothing answers it with a completion notice, and no retry revives it (the
+          // abandoned-message requeue matches its own exact result). Priority 0 whatever was asked: a held
+          // HIGH spends nothing of the hourly high budget and is never called downgraded.
+          const [a, b] = [pairFrom, storedTo].sort()
+          const held = createAgentMessage(pairFrom, storedTo, normalizedContent, trimmedOriginNote, null, { urgent: pairUrgent, priority: 0, affectsCurrentWork: affects.value })
+          const reason = `${PAIR_BUDGET_HELD_PREFIX}; pair=${a},${b}; count=${decision.count}; limit=${pairBudget}; window_hours=${windowHours}; re-send manually`
+          if (!markPendingMessageFailed(held.id, reason)) throw new Error(`pair budget: held row ${held.id} could not be marked failed`)
+          const heldRow = getAgentMessage(held.id)
+          if (!heldRow || heldRow.status !== 'failed') throw new Error(`pair budget: held row ${held.id} is not stored as failed`)
+          if (decision.notify) {
+            // Internal only (system -> the main agent): no human channel is asked to carry it.
+            createAgentMessage('system', MAIN_AGENT_ID,
+              `[pair-budget] ${a} <-> ${b}: message ${decision.count} exceeds limit ${pairBudget} in ${windowHours}h since the last human turn or rolling-window boundary. Held message id ${held.id}. To release, re-send manually as the owner, or wait for a human turn/window expiry and re-send. Held rows are never auto-retried.`)
+          }
+          return { held: true, row: heldRow, notify: decision.notify }
+        }
+        // Allowed: for a sender that is neither urgent nor ranked the ordinary decision is decidePriority,
+        // and the insert follows it inside the transaction that read the history.
+        const allowed = decidePriority(parsedPriority.level, pairFrom, storedTo, nowSec)
+        return { held: false, decided: allowed, msg: createAgentMessage(pairFrom, storedTo, normalizedContent, trimmedOriginNote, null, { urgent: pairUrgent, priority: allowed.priority, affectsCurrentWork: affects.value }) }
+      }).immediate()
+      if (outcome.held) {
+        // The queue is read AFTER the commit, like every queue answer: the held row is failed and not in the
+        // depth, and the first hold's notice is -- only when this recipient is the main agent.
+        logger.warn({ id: outcome.row.id, from: outcome.row.from_agent, to: outcome.row.to_agent, result: outcome.row.result, notified: outcome.notify }, 'Agent message held: the inter-agent pair budget is exceeded')
+        json(res, { ...outcome.row, held: true, reason: outcome.row.result, queue: getRecipientQueueState(storedTo) })
+        return true
+      }
+      decided = outcome.decided
+      msg = outcome.msg
+    } else {
+      // Review point 1: the owner's own rows (and the voice channel's) already rank above a peer high by
+      // their sender (delivery-order.ts), so the per-pair budget, which exists to bound PEER highs, does not
+      // apply to them: an explicit "high" is stored as asked and never downgraded.
+      //
+      // Precedence (delivery-order.ts): STOP, urgent, system/owner, high, the rest. An urgent row is
+      // already above high by its own column, so it does not go through the per-pair budget at all
+      // and is stored with priority 0: it never spends that budget.
+      decided = urgent === true
+        ? { priority: 0 as const, downgraded: false }
+        : rankedSenders().includes(from.trim())
+          ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
+          : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
+      msg = createAgentMessage(from.trim(), storedTo, normalizedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, affectsCurrentWork: affects.value })
+    }
     if (isVoiceMailbox) {
       markMessageDone(msg.id, VOICE_MAILBOX_RESULT)
       logger.info({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, 'Voice-channel answer stored in the mailbox (no session delivery)')
