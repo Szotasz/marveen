@@ -214,7 +214,7 @@ export async function getToken(modulePrefix = 'graph'): Promise<string> {
   return json.access_token
 }
 
-export interface GraphFetchInit extends RequestInit {
+export interface GraphFetchInit<T = unknown> extends RequestInit {
   /** Longer ceiling for uploads/downloads; defaults to the 20s request one. */
   timeoutMs?: number
   /** Module prefix for error messages ('graph-calendar', ...). */
@@ -228,15 +228,15 @@ export interface GraphFetchInit extends RequestInit {
    * defect). Callers that read the body themselves keep the old behaviour;
    * only the PDF download opts in.
    */
-  consumeResponse?: (res: Response, signal: AbortSignal) => Promise<unknown>
+  consumeResponse?: (res: Response, signal: AbortSignal) => Promise<T>
 }
 
 export async function graphFetch(path: string, init?: GraphFetchInit): Promise<Response>
 export async function graphFetch<T>(
   path: string,
-  init: GraphFetchInit & { consumeResponse: (res: Response, signal: AbortSignal) => Promise<T> },
+  init: GraphFetchInit<T> & { consumeResponse: (res: Response, signal: AbortSignal) => Promise<T> },
 ): Promise<T>
-export async function graphFetch<T = Response>(path: string, init?: GraphFetchInit): Promise<Response | T> {
+export async function graphFetch<T = Response>(path: string, init?: GraphFetchInit<T>): Promise<Response | T> {
   const prefix = init?.prefix ?? 'graph'
   const token = await getToken(prefix)
   const { timeoutMs, prefix: _p, signal: callerSignal, consumeResponse, ...rest } = init ?? {}

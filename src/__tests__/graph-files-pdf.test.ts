@@ -759,8 +759,7 @@ describe('savePdfDownload (atomic local output)', () => {
     const closeFailure = new Error('synthetic close failure')
     // Captured BEFORE spying, so the fake open reaches the real one instead of
     // calling itself. The real close runs (no fd leak), THEN rejects.
-    const realOpen: (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => Promise<fs.FileHandle> =
-      fs.open.bind(fs)
+    const realOpen = fs.open.bind(fs)
     const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
       const handle = await realOpen(path, flags, mode)
       const realClose = handle.close.bind(handle)
