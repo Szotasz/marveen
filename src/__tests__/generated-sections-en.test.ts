@@ -317,6 +317,17 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
     expect(proseIds(sc.buildAutonomyBody(OWN, true, false)).some((x) => x.endsWith('api-uzenet.txt'))).toBe(true)
   })
 
+  it('evidence rule: the failed-fetch, scheduled-task and menu-name rules are in the English body for both audiences', () => {
+    setLang('en')
+    for (const main of B) {
+      const body = sc.buildEvidenceBody(main, false)
+      expect(body).toContain('You do not count a failed fetch (403, 404, timeout) as having looked')
+      expect(body).toContain('You do not say a scheduled task did not run until you have looked at when it is scheduled')
+      expect(body).toContain('**A menu or action name you give the owner**')
+    }
+    setLang(null)
+  })
+
   it('the roster with no other agent says so in English', () => {
     expect(en.ROSTER_TEXT_EN.none).toBe('(no registered agent)')
   })
@@ -499,7 +510,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'api-helper': 'ef9b6257ec9e285f',
   'autonomy': '909f1d98acff1d70',
   'background-checkpoint': '04505f8789507f70',
-  'evidence': '9dff6e8bd9b8d64c',
+  'evidence': '7c2b382610a519b6',
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
