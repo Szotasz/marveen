@@ -90,6 +90,7 @@ describe('PUT /api/agents/:name with the bare shared token', () => {
     claudeMd: '# injected\n', soulMd: 'injected', mcpJson: '{"mcpServers":{"x":{"command":"true"}}}',
     authMode: 'shared', apiKey: 'k', claudePlan: '', memoryIsolation: true, customProvider: null, codeMode: true,
     engine: 'codex', codexConfigDir: '/tmp/codex-home-x', skillOverrides: { 'guard-skill': 'name-only' }, displayName: 'Renamed',
+    env: { TEAM_AGENT_LABEL: 'injected' },
   }
   for (const field of AGENT_PUT_OWNER_FIELDS) {
     it(`${field}: 403 owner_session_required, and no file changed`, async () => {
