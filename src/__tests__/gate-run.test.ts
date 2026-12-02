@@ -434,6 +434,7 @@ describe('the verdict mark', () => {
   })
 
   it('the helpers write only into an existing, empty "verdict" file in a gate-run.* directory, never elsewhere', async () => {
+    // @ts-expect-error -- plain .mjs hook script, no types
     const { markGateEntered } = await import('../../scripts/hooks/gate-verdict.mjs')
     const victim = join(base, 'victim.txt')
     writeFileSync(victim, 'keep')
