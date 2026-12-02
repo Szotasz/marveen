@@ -1,15 +1,16 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 // The canonical PDF download: `downloadPdf` on the existing graph-files
 // credentials/token/item addressing, plus the atomic local write. Everything
 // is mocked HTTP + synthetic PDFs; no tenant authorization or rendering
 // fidelity is claimed. The leading-dash and CLI parsing cases live in the
-// parseGetArgs describe at the bottom (scripts/graph-files.ts).
+// parseGetArgs describe at the bottom (src/graph-files-cli-args.ts, the same
+// helper scripts/graph-files.ts imports).
 
 const dir = mkdtempSync(join(tmpdir(), 'graph-pdf-'))
 const credsFile = join(dir, 'creds')
@@ -27,13 +28,15 @@ writeFileSync(
 
 type Mod = typeof import('../graph-files.js')
 type Client = typeof import('../graph-client.js')
-type Script = typeof import('../../scripts/graph-files.js')
+type CliArgs = typeof import('../graph-files-cli-args.js')
 let m: Mod
 let client: Client
-let script: Script
+let cliArgs: CliArgs
 const calls: Array<{ url: string; init: RequestInit }> = []
 let tokenCalls = 0
 let baseFetch: (url: string | URL, init?: RequestInit) => Promise<Response>
+
+const isTokenUrl = (url: string | URL) => String(url).includes('login.microsoftonline.com')
 
 const tokenResponse = () => new Response(JSON.stringify({ access_token: BEARER, expires_in: 3600 }), { status: 200 })
 const bodyRes = (b: Buffer) => new Response(b as Uint8Array<ArrayBuffer>)
@@ -44,6 +47,7 @@ const queue = (...steps: Array<Promise<Response> | Response>) => {
     'fetch',
     vi.fn(async (url: string | URL, init: RequestInit = {}) => {
       calls.push({ url: String(url), init })
+      if (isTokenUrl(url)) tokenCalls++
       const next = list.shift()
       if (!next) throw new Error(`unexpected request: ${url}`)
       return next instanceof Promise ? await next : next
@@ -54,10 +58,10 @@ const queue = (...steps: Array<Promise<Response> | Response>) => {
 beforeAll(async () => {
   client = await import('../graph-client.js')
   m = await import('../graph-files.js')
-  script = await import('../../scripts/graph-files.js')
+  cliArgs = await import('../graph-files-cli-args.js')
   baseFetch = async (url, init = {}) => {
     calls.push({ url: String(url), init })
-    if (url.includes('login.microsoftonline.com')) {
+    if (isTokenUrl(url)) {
       tokenCalls++
       return tokenResponse()
     }
@@ -164,7 +168,9 @@ describe('downloadPdf: addressing and the shared credential path', () => {
     [500, 'HTTP 500'],
   ])('reports HTTP %s status-only, never reflecting the response body', async (status, needle) => {
     queue(tokenResponse(), new Response(`${SECRET} ${BEARER} ${SIGNED}`, { status: status as number }))
-    const err = await m.downloadPdf('riport.docx').catch((e: Error) => e)
+    const caught: unknown = await m.downloadPdf('riport.docx').catch((e: unknown) => e)
+    expect(caught instanceof Error).toBe(true)
+    const err = caught as Error
     expect(err.message).toContain(needle)
     expect(err.message).not.toContain(SECRET)
     expect(err.message).not.toContain(BEARER)
@@ -190,35 +196,161 @@ describe('downloadPdf: addressing and the shared credential path', () => {
     expect(Buffer.from(await m.downloadPdf('riport.docx'))).toEqual(odd)
   })
 
-  it('aborts a hung request and a stalled body within the request timeout', async () => {
+  it('aborts a hung first Graph request deterministically under fake timers', async () => {
     vi.useFakeTimers()
-    const hangRequest = (_url: string | URL, init: RequestInit) =>
-      new Promise<Response>((_, reject) => {
-        init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    const seen: Array<AbortSignal | null | undefined> = []
+    const hangRequest = (url: string | URL, init: RequestInit) => {
+      seen.push(init.signal)
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
       })
+    }
     vi.stubGlobal('fetch', vi.fn(hangRequest))
-    const hung = m.downloadPdf('riport.docx')
-    const hungAssert = expect(hung).rejects.toThrow()
-    await vi.advanceTimersByTimeAsync(200_000)
+    const hungAssert = expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/timeout/)
+    await vi.advanceTimersByTimeAsync(client.UPLOAD_TIMEOUT + 1000)
     await hungAssert
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((s) => s instanceof AbortSignal)).toBe(true)
+    expect(seen.every((s) => s?.aborted)).toBe(true)
+  })
 
-    let bodySignal: AbortSignal | undefined
+  it('aborts a stalled first Graph body after the headers resolved', async () => {
+    vi.useFakeTimers()
+    const seen: Array<AbortSignal | null | undefined> = []
     const stallBody = async (url: string | URL, init: RequestInit) => {
       calls.push({ url: String(url), init })
-      if (String(url).includes('login.microsoftonline.com')) return tokenResponse()
-      bodySignal = init.signal
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return tokenResponse()
+      }
+      seen.push(init.signal)
       const res = bodyRes(PDF)
+      const sig = init.signal
       res.arrayBuffer = () =>
         new Promise<ArrayBuffer>((_, reject) => {
-          bodySignal?.addEventListener('abort', () => reject(new Error('aborted body')), { once: true })
+          sig?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
         })
       return res
     }
     vi.stubGlobal('fetch', vi.fn(stallBody))
-    const stalled = m.downloadPdf('riport.docx')
-    const stalledAssert = expect(stalled).rejects.toThrow(/aborted|timeout/)
-    await vi.advanceTimersByTimeAsync(200_000)
+    const stalledAssert = expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/timeout/)
+    await vi.advanceTimersByTimeAsync(client.UPLOAD_TIMEOUT + 1000)
     await stalledAssert
+    // Exactly one Graph hop; the body read ran on a live abortable signal that
+    // the timeout actually aborted.
+    expect(seen.length).toBe(1)
+    expect(seen[0]).toBeInstanceOf(AbortSignal)
+    expect(seen[0]?.aborted).toBe(true)
+  })
+
+  it('aborts a stalled unauthenticated storage body too', async () => {
+    vi.useFakeTimers()
+    let storageSignal: AbortSignal | null | undefined
+    const stallStorage = async (url: string | URL, init: RequestInit) => {
+      calls.push({ url: String(url), init })
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return tokenResponse()
+      }
+      if (String(url).includes(client.GRAPH_BASE)) return redirect()
+      if (String(url) !== SIGNED) throw new Error(`unexpected request: ${url}`)
+      storageSignal = init.signal
+      const res = bodyRes(PDF)
+      const sig = init.signal
+      res.arrayBuffer = () =>
+        new Promise<ArrayBuffer>((_, reject) => {
+          sig?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      return res
+    }
+    vi.stubGlobal('fetch', vi.fn(stallStorage))
+    const stalledAssert = expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/timeout/)
+    await vi.advanceTimersByTimeAsync(client.UPLOAD_TIMEOUT + 1000)
+    await stalledAssert
+    expect(storageSignal).toBeInstanceOf(AbortSignal)
+    expect(storageSignal?.aborted).toBe(true)
+    // Storage hop: unauthenticated request shape.
+    expect(new Headers(calls[1].init.headers).has('authorization')).toBe(false)
+    expect(calls[1].init.credentials).toBe('omit')
+  })
+
+  it('a pre-aborted external signal aborts the hop before any body is read', async () => {
+    const ac = new AbortController()
+    ac.abort()
+    // fetch honours an already-aborted signal the way undici does: immediate
+    // AbortError, no response.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init: RequestInit = {}) => {
+        calls.push({ url: String(url), init })
+        if (isTokenUrl(url)) {
+          tokenCalls++
+          return tokenResponse()
+        }
+        if (init.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
+        throw new Error(`unexpected request: ${url}`)
+      }),
+    )
+    await expect(m.downloadPdf('riport.docx', 'onedrive', ac.signal)).rejects.toThrowError(/timeout/)
+    // Only the token mint happened: no Graph content fetch, no body read.
+    expect(calls).toHaveLength(1)
+    expect(tokenCalls).toBe(1)
+  })
+})
+
+describe('downloadPdf: transport/body errors never echo URLs or secrets', () => {
+  const poisonous = new Error(`boom ${SIGNED} ${SECRET} ${BEARER}`)
+
+  const assertSanitized = async (p: Promise<Buffer>): Promise<void> => {
+    const caught: unknown = await p.catch((e: unknown) => e)
+    expect(caught instanceof Error).toBe(true)
+    const err = caught as Error
+    expect(err.message).not.toContain(SIGNED)
+    expect(err.message).not.toContain(SECRET)
+    expect(err.message).not.toContain(BEARER)
+    expect(err.message).toContain('graph-files')
+  }
+
+  const bodyRejecting = (target: 'graph' | 'storage') =>
+    async (url: string | URL, init: RequestInit): Promise<Response> => {
+      calls.push({ url: String(url), init })
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return tokenResponse()
+      }
+      if (target === 'graph') {
+        if (!String(url).includes(client.GRAPH_BASE)) throw new Error(`unexpected request: ${url}`)
+        const res = bodyRes(PDF)
+        res.arrayBuffer = () => Promise.reject(poisonous)
+        return res
+      }
+      if (String(url).includes(client.GRAPH_BASE)) return redirect()
+      if (String(url) !== SIGNED) throw new Error(`unexpected request: ${url}`)
+      const res = bodyRes(PDF)
+      res.arrayBuffer = () => Promise.reject(poisonous)
+      return res
+    }
+
+  it('wraps a first Graph fetch failure', async () => {
+    queue(tokenResponse(), Promise.reject(poisonous))
+    await assertSanitized(m.downloadPdf('riport.docx'))
+    expect(calls).toHaveLength(2)
+  })
+
+  it('wraps a storage fetch failure', async () => {
+    queue(tokenResponse(), redirect(), Promise.reject(poisonous))
+    await assertSanitized(m.downloadPdf('riport.docx'))
+    expect(calls).toHaveLength(3)
+  })
+
+  it('wraps a rejected first Graph body', async () => {
+    vi.stubGlobal('fetch', vi.fn(bodyRejecting('graph')))
+    await assertSanitized(m.downloadPdf('riport.docx'))
+  })
+
+  it('wraps a rejected storage body', async () => {
+    vi.stubGlobal('fetch', vi.fn(bodyRejecting('storage')))
+    await assertSanitized(m.downloadPdf('riport.docx'))
   })
 })
 
@@ -286,6 +418,21 @@ describe('savePdfDownload (atomic local output)', () => {
     expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
   })
 
+  it('refuses a hard link to the shared credential file (same inode)', async () => {
+    linkSync(credsFile, join(outDir, 'riport.pdf'))
+    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/hitelesitesti/)
+    expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
+    expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
+  })
+
+  it('refuses the credential file itself as the destination (same path)', async () => {
+    // A source named like the creds file yields exactly the creds path as the
+    // output name (pdfFilename keeps 'creds.pdf' as 'creds.pdf').
+    await expect(m.savePdfDownload(dirname(credsFile), 'creds.pdf', PDF)).rejects.toThrowError(/hitelesitesti/)
+    expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
+    expect(readdirSync(dirname(credsFile)).filter((n) => n.includes('.tmp'))).toEqual([])
+  })
+
   it('cleans its temp file and preserves the old output when the rename fails', async () => {
     const existing = join(outDir, 'riport.pdf')
     writeFileSync(existing, 'old output')
@@ -312,30 +459,30 @@ describe('savePdfDownload (atomic local output)', () => {
   })
 })
 
-describe('parseGetArgs (scripts/graph-files.ts)', () => {
+describe('parseGetArgs (src/graph-files-cli-args.ts, used by scripts/graph-files.ts)', () => {
   it('parses the plain path', () => {
-    expect(script.parseGetArgs(['mappa/riport.docx'])).toEqual({ path: 'mappa/riport.docx', pdf: false })
+    expect(cliArgs.parseGetArgs(['mappa/riport.docx'])).toEqual({ path: 'mappa/riport.docx', pdf: false })
   })
 
   it('treats --pdf and --sharepoint as booleans that never eat a filename', () => {
-    expect(script.parseGetArgs(['--pdf', 'riport.docx', '--sharepoint'])).toEqual({
+    expect(cliArgs.parseGetArgs(['--pdf', 'riport.docx', '--sharepoint'])).toEqual({
       path: 'riport.docx',
       pdf: true,
     })
-    expect(script.parseGetArgs(['riport.docx', '--pdf'])).toEqual({ path: 'riport.docx', pdf: true })
+    expect(cliArgs.parseGetArgs(['riport.docx', '--pdf'])).toEqual({ path: 'riport.docx', pdf: true })
   })
 
   it('supports -- for a filename starting with a dash', () => {
-    expect(script.parseGetArgs(['--pdf', '--', '-weird.docx'])).toEqual({ path: '-weird.docx', pdf: true })
-    expect(script.parseGetArgs(['--', '--double-dash'])).toEqual({ path: '--double-dash', pdf: false })
+    expect(cliArgs.parseGetArgs(['--pdf', '--', '-weird.docx'])).toEqual({ path: '-weird.docx', pdf: true })
+    expect(cliArgs.parseGetArgs(['--', '--double-dash'])).toEqual({ path: '--double-dash', pdf: false })
     // After --, every argument is literal: a second one is still too many paths.
-    expect(() => script.parseGetArgs(['--pdf', '--', '-x', '--pdf'])).toThrowError(/egy tavoli/)
+    expect(() => cliArgs.parseGetArgs(['--pdf', '--', '-x', '--pdf'])).toThrowError(/egy tavoli/)
   })
 
   it('refuses unknown options, duplicate paths and a missing path', () => {
-    expect(() => script.parseGetArgs(['--wat', 'x'])).toThrowError(/ismeretlen/)
-    expect(() => script.parseGetArgs(['a.docx', 'b.docx'])).toThrowError(/egy tavoli/)
-    expect(() => script.parseGetArgs(['--pdf'])).toThrowError(/remote path/)
-    expect(() => script.parseGetArgs(['   '])).toThrowError(/remote path/)
+    expect(() => cliArgs.parseGetArgs(['--wat', 'x'])).toThrowError(/ismeretlen/)
+    expect(() => cliArgs.parseGetArgs(['a.docx', 'b.docx'])).toThrowError(/egy tavoli/)
+    expect(() => cliArgs.parseGetArgs(['--pdf'])).toThrowError(/remote path/)
+    expect(() => cliArgs.parseGetArgs(['   '])).toThrowError(/remote path/)
   })
 })

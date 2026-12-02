@@ -9,7 +9,7 @@ change permissions.
 ```sh
 tsx scripts/graph-files.ts get 'Jelentesek/riport.docx' --pdf
 tsx scripts/graph-files.ts get 'Jelentesek/riport.docx' --pdf --sharepoint
-tsx scripts/graph-files.ts get -- '-furcsa-nev.docx' --pdf   # name starting with '-'
+tsx scripts/graph-files.ts get --pdf -- '-furcsa-nev.docx'   # name starting with '-'; options go BEFORE --, everything after -- is a literal path
 ```
 
 The remote path is addressed exactly like every other `graph-files get`:

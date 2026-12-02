@@ -1,5 +1,6 @@
 import { logger } from './logger.js'
 import {
+  CREDS_PATH,
   GRAPH_BASE,
   UPLOAD_TIMEOUT,
   graphError,
@@ -9,7 +10,7 @@ import {
   withTimeout,
 } from './graph-client.js'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { lstat, open, rename, unlink } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 
@@ -420,11 +421,26 @@ export function pdfFilename(sourceName: string): string {
  * A directory or symlink destination is refused; an existing regular file is
  * replaced atomically, and survives every failure -- on any error the temp
  * file this invocation created is removed and the old output stays.
+ *
+ * The credential file is never a valid destination, even as a REGULAR file:
+ * the shared credentials path is resolved once via the shared config
+ * (CREDS_PATH), and a destination whose inode matches it -- the file itself
+ * reached by name, or a hard link planted in the download directory -- is
+ * refused before anything is written. No credential content is read or echoed.
  */
+function refuseCredentialDestination(finalPath: string): void {
+  const shared = statSync(CREDS_PATH, { throwIfNoEntry: false })
+  const dest = statSync(finalPath, { throwIfNoEntry: false })
+  if (shared && dest && shared.dev === dest.dev && shared.ino === dest.ino) {
+    throw new Error(`${PREFIX}: a cel fajl a kozos hitelesitesti fajl (azonos inode), nem irom felul: ${finalPath}`)
+  }
+}
+
 export async function savePdfDownload(downloadDir: string, sourcePath: string, bytes: Buffer): Promise<string> {
   mkdirSync(downloadDir, { recursive: true })
   const dir = realpathSync(downloadDir)
   const finalPath = resolve(dir, pdfFilename(basename(sourcePath)))
+  refuseCredentialDestination(finalPath)
   try {
     const existing = await lstat(finalPath)
     if (!existing.isFile()) {
@@ -450,31 +466,79 @@ export async function savePdfDownload(downloadDir: string, sourcePath: string, b
 }
 
 /**
+ * Sanitize a transport/body failure into a generic PDF-specific error. Fetch,
+ * arrayBuffer and undici can echo the requested URL -- a signed storage URL --
+ * and low-level details into Error.message, so nothing from the original is
+ * reflected: own errors (status/format/token diagnostics, all already safe)
+ * pass through unchanged by prefix, aborts become a timeout message, and
+ * anything else only its errno code survives. The original is never logged.
+ * Pure and tested.
+ */
+function pdfTransportError(e: unknown): Error {
+  if (e instanceof Error && e.message.startsWith(`${PREFIX}:`)) return e
+  const name = e instanceof Error ? e.name : ''
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    return new Error(`${PREFIX}: a PDF letoltes szallitasa vagy torzse elidőzott (timeout/abort)`)
+  }
+  const code = (e as NodeJS.ErrnoException | null)?.code
+  return new Error(`${PREFIX}: a PDF letoltes szallitasa vagy torzse elbukott${typeof code === 'string' ? ` (${code})` : ''}`)
+}
+
+/**
  * One hop: fetch `url` and, when it is the final (non-redirect) response, read
- * its body inside the SAME timeout window, so a stalled body is bounded too.
- * The Graph hop goes through graphFetch (Bearer + Accept); a storage hop is a
- * plain unauthenticated GET with credentials: 'omit' -- no Bearer, no cookies.
+ * its body inside the SAME timeout window and on the same abort wiring, so a
+ * stalled body is bounded and cancellable too. The Graph hop opts into
+ * graphFetch's consumeResponse for exactly that reason -- a plain graphFetch
+ * resolves at the headers and detaches its timeout/abort wiring, which let a
+ * stalled first Graph body hang forever. A storage hop is a plain
+ * unauthenticated GET with credentials: 'omit' -- no Bearer, no cookies -- with
+ * its own hop controller (caller abort + per-hop timer, both listeners removed
+ * when the hop ends). Both hops refuse to reflect transport errors verbatim.
  */
 async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSignal) {
-  let body: Buffer | null = null
-  const res = await withTimeout(
-    async (hopSignal) => {
-      const r = authorized
-        ? await graphFetch(url, {
-            prefix: PREFIX,
-            redirect: 'manual',
-            headers: { Accept: 'application/pdf' },
-            timeoutMs: UPLOAD_TIMEOUT,
-            signal: hopSignal,
-          })
-        : await fetch(url, { method: 'GET', redirect: 'manual', credentials: 'omit', signal: hopSignal })
-      if (!REDIRECT_STATUSES.has(r.status)) body = Buffer.from(await r.arrayBuffer())
-      return r
-    },
-    UPLOAD_TIMEOUT,
-    signal,
-  )
-  return { res, body: body as Buffer | null }
+  const readBody = async (res: Response): Promise<Buffer> => {
+    try {
+      return Buffer.from(await res.arrayBuffer())
+    } catch (e) {
+      throw pdfTransportError(e)
+    }
+  }
+  if (authorized) {
+    const hop = await graphFetch<{ res: Response; body: Buffer | null }>(url, {
+      prefix: PREFIX,
+      redirect: 'manual',
+      headers: { Accept: 'application/pdf' },
+      timeoutMs: UPLOAD_TIMEOUT,
+      signal,
+      consumeResponse: async (r) => ({
+        res: r,
+        body: REDIRECT_STATUSES.has(r.status) ? null : await readBody(r),
+      }),
+    }).catch((e: unknown) => {
+      throw pdfTransportError(e)
+    })
+    return hop
+  }
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT)
+  try {
+    const r = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      credentials: 'omit',
+      signal: controller.signal,
+    }).catch((e: unknown) => {
+      throw pdfTransportError(e)
+    })
+    if (REDIRECT_STATUSES.has(r.status)) return { res: r, body: null as Buffer | null }
+    return { res: r, body: await readBody(r) }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /**

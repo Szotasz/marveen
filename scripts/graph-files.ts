@@ -40,6 +40,7 @@ import {
   verifyFilesAccess,
   type DriveTarget,
 } from '../src/graph-files.js'
+import { parseGetArgs } from '../src/graph-files-cli-args.js'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -73,38 +74,8 @@ function positional(): string | undefined {
   return undefined
 }
 
-export interface GetArgs {
-  path: string
-  pdf: boolean
-}
-
-/**
- * `get` argument parsing, pure and tested. `--pdf` and `--sharepoint` are
- * booleans and never eat the filename; `--` ends the options, so a remote
- * name that begins with `-` still reaches us (`get -- -weird.docx`).
- * Unrecognized options are refused instead of silently treated as a path.
- */
-export function parseGetArgs(args: string[]): GetArgs {
-  let path: string | undefined
-  let pdf = false
-  let endOfOptions = false
-  for (const a of args) {
-    if (!endOfOptions && a === '--') {
-      endOfOptions = true
-    } else if (!endOfOptions && a === '--pdf') {
-      pdf = true
-    } else if (!endOfOptions && a === '--sharepoint') {
-      // Boolean, consumed by target().
-    } else if (!endOfOptions && a.startsWith('--')) {
-      throw new Error(`graph-files: ismeretlen kapcsolo a get-hez: ${a}`)
-    } else {
-      if (path !== undefined) throw new Error('graph-files: get pontosan egy tavoli utvonalat fogad')
-      path = a
-    }
-  }
-  if (path === undefined || !path.trim()) throw new Error('graph-files: get requires a remote path')
-  return { path, pdf }
-}
+// parseGetArgs lives in src/graph-files-cli-args.ts: one parser, imported by
+// this CLI and by the src test suite (which cannot reach outside src/).
 
 /**
  * Resolve a local upload path inside the drop directory and refuse anything

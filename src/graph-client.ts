@@ -155,7 +155,8 @@ let cachedToken: { value: string; expiresAt: number; clientId: string } | null =
 export async function withTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs = REQUEST_TIMEOUT_MS,
-  external?: AbortSignal,
+  /** Normalized to accept null: `RequestInit.signal` is nullable. */
+  external?: AbortSignal | null,
 ): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -218,19 +219,34 @@ export interface GraphFetchInit extends RequestInit {
   timeoutMs?: number
   /** Module prefix for error messages ('graph-calendar', ...). */
   prefix?: string
+  /**
+   * Optional bounded complete-response consumption: run while the request's
+   * timeout window is still open, on the SAME signal the request itself used.
+   * Without it graphFetch resolves at the response headers -- its timeout
+   * wiring is then torn down, so a body read by the caller would run on a
+   * signal no longer connected to the caller's abort (the stalled-PDF-body
+   * defect). Callers that read the body themselves keep the old behaviour;
+   * only the PDF download opts in.
+   */
+  consumeResponse?: (res: Response, signal: AbortSignal) => Promise<unknown>
 }
 
-export async function graphFetch(path: string, init?: GraphFetchInit): Promise<Response> {
+export async function graphFetch(path: string, init?: GraphFetchInit): Promise<Response>
+export async function graphFetch<T>(
+  path: string,
+  init: GraphFetchInit & { consumeResponse: (res: Response, signal: AbortSignal) => Promise<T> },
+): Promise<T>
+export async function graphFetch<T = Response>(path: string, init?: GraphFetchInit): Promise<Response | T> {
   const prefix = init?.prefix ?? 'graph'
   const token = await getToken(prefix)
-  const { timeoutMs, prefix: _p, signal: callerSignal, ...rest } = init ?? {}
+  const { timeoutMs, prefix: _p, signal: callerSignal, consumeResponse, ...rest } = init ?? {}
   // A body that is not a string is a binary upload: leave Content-Type to the
   // caller (or to fetch), because forcing application/json on raw bytes makes
   // Graph store the file with the wrong type.
   const isJsonBody = rest.body === undefined || typeof rest.body === 'string'
   return withTimeout(
-    (signal) =>
-      fetch(`${GRAPH_BASE}${path}`, {
+    async (signal) => {
+      const res = await fetch(`${GRAPH_BASE}${path}`, {
         ...rest,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -238,7 +254,10 @@ export async function graphFetch(path: string, init?: GraphFetchInit): Promise<R
           ...(rest.headers ?? {}),
         },
         signal,
-      }),
+      })
+      if (!consumeResponse) return res
+      return await consumeResponse(res, signal)
+    },
     timeoutMs ?? REQUEST_TIMEOUT_MS,
     callerSignal,
   )
