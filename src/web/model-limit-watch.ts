@@ -30,7 +30,7 @@ import { usesFleetToken } from './claude-plan-fleet-wiring.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { readModelFor } from './model-fallback-runner.js'
 import { MODEL_LIMITS_PATH, readModelLimits, type ModelLimitEntry, type ModelLimitsFile } from './model-limit-store.js'
-import { findModelLimitBanner, resetsAtFrom, type ModelLimitBanner } from '../model-limit-banner.js'
+import { findModelLimitBanner, parseModelLimitLine, resetsAtFrom, type ModelLimitBanner } from '../model-limit-banner.js'
 
 export { MODEL_LIMITS_PATH, readModelLimits, EMPTY_MODEL_LIMITS, liveModelLimits } from './model-limit-store.js'
 export type { ModelLimitEntry, ModelLimitsFile } from './model-limit-store.js'
@@ -143,13 +143,33 @@ export const TRANSCRIPT_LOOKBACK_MS = 20 * 60_000
 const TRANSCRIPT_TAIL_BYTES = 512 * 1024
 
 /**
- * Sub-agent limits in transcript lines (JSONL). Only records the harness marked as a task notification
- * (origin.kind === 'task-notification') count: a peer message or a quote cannot set that field. The
- * notification summary is parsed with the same line-anchored reader as the pane.
+ * Model limits in transcript lines (JSONL), from records only the harness writes, so a peer message or a quote
+ * cannot fake one:
+ * - the API error record itself (type assistant, isApiErrorMessage true, error rate_limit or status 429). Measured
+ *   2026-12-02 in a sub-agent transcript (subagents/agent-*.jsonl, isSidechain true, model "<synthetic>"), its
+ *   text is the bare limit line; a sidechain record is a sub-agent's limit;
+ * - a task notification in the parent (origin.kind === 'task-notification') whose summary carries the limit.
  */
 export function limitsFromTranscriptLines(lines: string[], sinceMs: number): TranscriptLimit[] {
   const out: TranscriptLimit[] = []
   for (const line of lines) {
+    if (line.includes('"isApiErrorMessage":true')) {
+      let rec: { type?: string; timestamp?: string; isApiErrorMessage?: boolean; isSidechain?: boolean; error?: string;
+        apiErrorStatus?: number; message?: { content?: unknown } }
+      try { rec = JSON.parse(line) } catch { continue }
+      if (rec.type !== 'assistant' || rec.isApiErrorMessage !== true) continue
+      if (rec.error !== 'rate_limit' && rec.apiErrorStatus !== 429) continue
+      const at = Date.parse(rec.timestamp ?? '')
+      if (!Number.isFinite(at) || at < sinceMs) continue
+      const c = rec.message?.content
+      const text = typeof c === 'string' ? c
+        : Array.isArray(c) ? c.map((x) => (x && typeof x === 'object' && 'text' in x ? String((x as { text: unknown }).text) : '')).join('\n') : ''
+      for (const l of text.split('\n')) {
+        const b = parseModelLimitLine(l)
+        if (b) { out.push({ banner: { ...b, source: rec.isSidechain ? 'subagent' : 'banner' }, atMs: at }); break }
+      }
+      continue
+    }
     if (!line.includes('task-notification') || !line.includes('Agent terminated early')) continue
     let rec: { type?: string; timestamp?: string; origin?: { kind?: string }; message?: { content?: unknown } }
     try { rec = JSON.parse(line) } catch { continue }
@@ -166,14 +186,21 @@ export function limitsFromTranscriptLines(lines: string[], sinceMs: number): Tra
   return out
 }
 
-function transcriptLimits(agent: string, nowMs: number): TranscriptLimit[] {
+export function transcriptLimits(agent: string, nowMs: number): TranscriptLimit[] {
   const since = nowMs - TRANSCRIPT_LOOKBACK_MS
   const out: TranscriptLimit[] = []
   for (const dir of transcriptDirsFor(agent, PROJECT_ROOT)) {
-    let files: string[] = []
-    try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl')) } catch { continue }
-    for (const f of files) {
-      const path = join(dir, f)
+    // Session transcripts, plus each session's sub-agent transcripts (<session>/subagents/*.jsonl).
+    let paths: string[] = []
+    try {
+      for (const f of readdirSync(dir)) {
+        if (f.endsWith('.jsonl')) paths.push(join(dir, f))
+        else {
+          try { paths.push(...readdirSync(join(dir, f, 'subagents')).filter((x) => x.endsWith('.jsonl')).map((x) => join(dir, f, 'subagents', x))) } catch { /* no sub-agents */ }
+        }
+      }
+    } catch { continue }
+    for (const path of paths) {
       try {
         const st = statSync(path)
         if (st.mtimeMs < since) continue

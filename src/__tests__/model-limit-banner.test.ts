@@ -233,6 +233,22 @@ describe('transcript source (Revizor P3)', () => {
     const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: null, planId: null, events: ev }], new Date(2026, 11, 2, 22, 5).getTime(), ZONE)
     expect(f.entries).toHaveLength(0)
   })
+  it('the harness API error record in a sub-agent transcript (measured shape) is a sub-agent event', () => {
+    const api = (o: Record<string, unknown>) => JSON.stringify({
+      type: 'assistant', timestamp: '2026-12-02T16:52:26.665Z', isSidechain: true, isApiErrorMessage: true, error: 'rate_limit',
+      apiErrorStatus: 429, agentId: 'a5', message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: W + ' · resets 10pm (Europe/Budapest)' }] },
+      ...o,
+    })
+    const ev = limitsFromTranscriptLines([api({})], since)
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ atMs: Date.parse('2026-12-02T16:52:26.665Z') })
+    expect(ev[0].banner).toMatchObject({ model: 'Fable', source: 'subagent', resetsText: '10pm (Europe/Budapest)' })
+    expect(limitsFromTranscriptLines([api({ isSidechain: false })], since)[0].banner.source).toBe('banner')
+    // the same text in an ordinary record (a reply quoting it) is not an event
+    expect(limitsFromTranscriptLines([api({ isApiErrorMessage: undefined })], since)).toHaveLength(0)
+    expect(limitsFromTranscriptLines([api({ type: 'user' })], since)).toHaveLength(0)
+    expect(limitsFromTranscriptLines([api({ error: 'overloaded', apiErrorStatus: 529 })], since)).toHaveLength(0)
+  })
   it('the measured real pane block (4 lines, word-wrapped, two-space indent) is read', () => {
     const block = '⏺ Agent "Fable limit shape probe 2" failed: Agent terminated early due to an API\n  error: ' + W +
       ' · resets 10pm (Europe/Budapest) (error\n  type rate_limit, HTTP 429, request id req_<id>, model sent\n  to the API: claude-fable-5-2)\n'
