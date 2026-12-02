@@ -280,7 +280,7 @@ const TOOLS = [
           "type": "integer",
           "minimum": 0,
           "maximum": 253402300799,
-          "description": "The deadline: UTC Unix seconds, a whole number. 0 and a past deadline are accepted."
+          "description": "The deadline: UTC Unix seconds, a whole number. The API accepts deadlines at or after server now minus a 60-second grace; 0 and older past deadlines are rejected."
         },
         "card_id": {
           "type": "string",

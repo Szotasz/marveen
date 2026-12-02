@@ -132,7 +132,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
   promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
-                (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only)
+                (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only; API requires due >= server now - 60)
   promise-close <id> <agent> done|withdrawn <reason-file>
                 (closes one of the agent's own promises with the reason from the file; prints the row as JSON)
   promise-list <agent> [--status open|done|withdrawn]

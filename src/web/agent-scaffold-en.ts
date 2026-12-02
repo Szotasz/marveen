@@ -474,6 +474,9 @@ export function buildSystemDirectiveAuthBodyEn(name: string, helper: boolean, f:
     'can be done in the meantime.',
     '(The `[telegram-wake]` and `[Inbox]` nudges, and the `<scheduled-task>` blocks, do NOT belong',
     'here -- they have their own frame.)',
+    'Promise notices (a due reminder or an overdue escalation) are internal system reminders: at the',
+    'deadline the reminder goes to the promising agent; if still open, escalation goes to the main agent one hour later. To see the promise\'s',
+    `text, list promises and match its id -- never forward such a notice automatically to a human.`,
   ].join('\n')
 }
 

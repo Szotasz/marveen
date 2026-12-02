@@ -54,6 +54,10 @@ const MAX_CLOSE_REASON_BYTES = 2000
 // 9999-12-31T23:59:59Z. A deadline is a JSON number of UTC Unix SECONDS; a
 // millisecond timestamp lies past this and is refused, never re-scaled.
 const MAX_DUE_AT = 253402300799
+// A newly filed promise may not already be overdue: the smallest accepted due_at
+// is the server clock minus this grace, which absorbs ordinary clock skew and
+// request delay. An inclusive margin: now-60 is accepted, now-61 is not.
+const DUE_AT_PAST_GRACE_SECONDS = 60
 const MAX_BODY_BYTES = 65536
 // A caller-supplied name echoed in a 403 reason is cut to this, whatever its length.
 const REASON_NAME_MAX = 64
@@ -238,11 +242,16 @@ async function handleWrite(ctx: RouteContext, auth: Principal, rawId: string | n
     if (toWhom === null) { invalid(res, 'to_whom'); return true }
     const what = textField(body.what, MAX_WHAT_BYTES)
     if (what === null) { invalid(res, 'what'); return true }
-    // A JSON number only. A past deadline and 0 are fine; a string, a fraction, a
-    // negative, an unsafe integer and anything past 9999 are not. No unit is
-    // guessed and no date text is parsed.
+    // A JSON number only. A string, a fraction, a negative, an unsafe integer and
+    // anything past 9999 are not. No unit is guessed and no date text is parsed.
+    // A newly filed promise may not already be overdue: a valid safe integer must
+    // also be at least now minus the grace, so an ancient or zero deadline is a
+    // 400 here (older rows and fixtures in the table are untouched).
     const dueAt = body.due_at
-    if (typeof dueAt !== 'number' || !Number.isSafeInteger(dueAt) || dueAt < 0 || dueAt > MAX_DUE_AT) {
+    if (
+      typeof dueAt !== 'number' || !Number.isSafeInteger(dueAt) || dueAt < 0 || dueAt > MAX_DUE_AT ||
+      dueAt < now - DUE_AT_PAST_GRACE_SECONDS
+    ) {
       invalid(res, 'due_at')
       return true
     }

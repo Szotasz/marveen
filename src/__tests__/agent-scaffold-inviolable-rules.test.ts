@@ -96,4 +96,18 @@ describe('generateClaudeMd: the inviolable rules survive refactors', () => {
     expect(src).toMatch(/a skill a MAGYARÁZAT, nem a szabály/)
     expect(src).toMatch(/akkor is kötelezőek, ha a skill nincs betöltve/)
   })
+
+  it('keeps the promise-notice rule in the system-directive section, both languages', () => {
+    // The generated directive must explain what a promise notice is (an internal
+    // system reminder, escalating to the main agent one hour later), point at the
+    // promise id as the only way to see the text, and forbid auto-forwarding to a
+    // human. Both generated halves are pinned, Hungarian and English.
+    const enPath = join(__dirname, '..', 'web', 'agent-scaffold-en.ts')
+    const en = readFileSync(enPath, 'utf-8')
+    for (const text of [src, en]) {
+      expect(text).toMatch(/Promise notices|ígéret-értesítések/)
+      expect(text).toMatch(/one hour later|egy órával később a fő-agensnek/)
+      expect(text).toMatch(/never forward|soha ne továbbítsd/)
+    }
+  })
 })

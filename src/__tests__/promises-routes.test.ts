@@ -6,7 +6,7 @@
 // 403 "agent-token-scope" is the gate's own, a request that "reaches the route" got
 // there through the real allowlist, and every "nothing was written" is read back
 // from the table. Credentials are generated here; nothing installed is read.
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, onTestFinished, vi } from 'vitest'
 import http from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -290,17 +290,20 @@ describe('POST /api/promises', () => {
     expect(row(p.id).agent).toBe('agent-a')
   })
 
-  it('post_accepts_past_due_and_optional_card_reference', async () => {
+  it('post_accepts_deadlines_at_or_after_the_grace_and_optional_card_reference', async () => {
     const cardsBefore = kanbanCards()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1900000123 * 1000)
+    onTestFinished(() => clock.mockRestore())
     const now = Math.floor(Date.now() / 1000)
     const longCard = 'Az09_-'.repeat(10) + 'Az09' // exactly 64 characters, mixed case
     expect(longCard).toHaveLength(64)
     const cases: Array<[string, Record<string, unknown>, number, string | null]> = [
-      ['a past deadline, no card', { due_at: now - 86400 }, now - 86400, null],
-      ['epoch zero, an explicit null card', { due_at: 0, card_id: null }, 0, null],
+      ['a deadline one second inside the grace, no card', { due_at: now - 59 }, now - 59, null],
+      ['the inclusive grace edge, now-60', { due_at: now - 60 }, now - 60, null],
+      ['an explicit null card, a fresh deadline', { due_at: now + 1, card_id: null }, now + 1, null],
       ['a future deadline, a card that does not exist', { due_at: now + 3600, card_id: 'no-such-card_9' }, now + 3600, 'no-such-card_9'],
       ['the last representable second, a one-character card', { due_at: 253402300799, card_id: 'A' }, 253402300799, 'A'],
-      ['the first second, a 64-character card id with its case kept', { due_at: 1, card_id: longCard }, 1, longCard],
+      ['a 64-character card id with its case kept', { due_at: now + 2, card_id: longCard }, now + 2, longCard],
     ]
     for (const [why, overrides, dueAt, cardId] of cases) {
       const r = await call('POST', '/api/promises', asAgent('agent-a'), { ...VALID, ...overrides })
@@ -314,6 +317,31 @@ describe('POST /api/promises', () => {
 
     // A loose reference: nothing was read from or written to the board.
     expect(kanbanCards()).toEqual(cardsBefore)
+  })
+
+  it('post_rejects_an_already_overdue_deadline_with_no_writes', async () => {
+    // The server clock, frozen: the grace is measured against now, and the exact
+    // edge has to be deterministic. Restored so no other test sees a stopped clock.
+    const now = 1900000123
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    try {
+      const bad: Array<[string, number]> = [
+        ['one second past the grace', now - 61],
+        ['a day overdue', now - 86400],
+        ['epoch zero', 0],
+        ['the first second', 1],
+        ['an ancient deadline', 1000],
+      ]
+      for (const [why, dueAt] of bad) {
+        const count = rowCount()
+        const r = await call('POST', '/api/promises', asAgent('agent-a'), { ...VALID, due_at: dueAt })
+        expect({ why, status: r.status, json: r.json }, why).toEqual({ why, status: 400, json: invalid('due_at') })
+        expect(rowCount(), why).toBe(count)
+      }
+      expect(rowCount()).toBe(0)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('post_validates_payload_without_writes', async () => {
@@ -474,9 +502,11 @@ describe('POST /api/promises', () => {
   })
 
   it('body_limit_and_interrupted_body_keep_the_helper_answers', async () => {
-    // 65 536 bytes: read in full (and then judged on its fields, so the oversized `what` is a 400)...
-    const shell = JSON.stringify({ to_whom: 'Dani', what: '', due_at: 1 })
-    const fits = JSON.stringify({ to_whom: 'Dani', what: 'x'.repeat(65536 - Buffer.byteLength(shell)), due_at: 1 })
+    // 65 536 bytes: read in full (and then judged on its fields, so the oversized `what` is a 400).
+    // The deadline is a stable future one, so the answer isolates the `what` rule, not the grace.
+    const due = 1893456000
+    const shell = JSON.stringify({ to_whom: 'Dani', what: '', due_at: due })
+    const fits = JSON.stringify({ to_whom: 'Dani', what: 'x'.repeat(65536 - Buffer.byteLength(shell)), due_at: due })
     expect(Buffer.byteLength(fits)).toBe(65536)
     const atLimit = await call('POST', '/api/promises', MAIN, fits)
     expect(atLimit.status).toBe(400)
@@ -485,7 +515,7 @@ describe('POST /api/promises', () => {
     const over = await call('POST', '/api/promises', MAIN, fits.replace('"what":"x', '"what":"xx'))
     expect(over.status).toBe(413)
     expect(over.json).toEqual({ error: 'Request body too large (max 65536 bytes)', code: 'body-too-large' })
-    const huge = await call('POST', '/api/promises', MAIN, { to_whom: 'Dani', what: 'x'.repeat(70000), due_at: 1 })
+    const huge = await call('POST', '/api/promises', MAIN, { to_whom: 'Dani', what: 'x'.repeat(70000), due_at: due })
     expect(huge.status).toBe(413)
     expect(rowCount()).toBe(0)
 
