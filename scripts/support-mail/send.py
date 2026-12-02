@@ -23,8 +23,18 @@ store/verified-recipients.json. Checked (without consuming) before the vault
 or SMTP is touched, and once more, consuming, after the SMTP login.
 """
 import sys, os, ssl, smtplib, argparse, imaplib, time, hashlib, mimetypes, stat
+from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import getaddresses, formatdate, make_msgid
+
+# TARGYTORES1202: the default policy (max_line_length=78) folds a long,
+# non-ASCII Subject into TWO encoded words, and the space at the fold is LOST on
+# the way back: "nélküli küldés" arrives as "nélküliküldés". Nothing reports it
+# -- the send succeeds, the id comes back, and only the recipient sees it.
+# Measured 2026-12-02 on a letter that had already reached a client. A wide line
+# limit keeps the header in one encoded word; the SMTP policy is what smtplib
+# wants anyway (CRLF).
+HEADER_POLICY = policy.SMTP.clone(max_line_length=1000)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
 
@@ -289,7 +299,7 @@ def main():
         a.cc = None
     body = a.body if a.body is not None else sys.stdin.read()
 
-    msg = EmailMessage()
+    msg = EmailMessage(policy=HEADER_POLICY)
     msg["From"] = f"{lib.FROM_NAME} <{lib.FROM_ADDRESS}>"
     msg["To"] = a.to
     if a.cc:
@@ -359,6 +369,15 @@ def main():
     # FQDN EHLO name is REQUIRED: some SMTP providers reject EHLO with a private/bare
     # IP ([192.168.x.x]) -> "421 4.4.2 timeout exceeded". local_hostname forces a
     # proper FQDN; derive it from the mailbox domain.
+    # TARGYTORES1202: prove the Subject survives serialization before the letter
+    # leaves. A refusal is the right answer here: this sender writes to clients,
+    # a human is driving it, and a mangled subject is cheaper to fix now than to
+    # explain afterwards.
+    back_subject = str(message_from_bytes(msg.as_bytes(), policy=policy.default).get("Subject"))
+    if back_subject != a.subject:
+        print(f"KULDES MEGTAGADVA: a targy nem eli tul a kodolast. "
+              f"kuldott={a.subject!r} vissza={back_subject!r}", file=sys.stderr)
+        sys.exit(3)
     ehlo_host = lib.EMAIL.split("@")[-1] if "@" in lib.EMAIL else "localhost"
     pw = lib.password()
     with smtplib.SMTP_SSL(lib.SMTP_HOST, lib.SMTP_PORT,
