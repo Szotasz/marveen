@@ -125,6 +125,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T3 preserves the full-access output without a home', () => {
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(ws)}]`, 'trust_level = "trusted"', '', '[mcp_servers]', '',
@@ -133,6 +134,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', `projects.${ws}.trust_level="trusted"`,
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]
     for (const renderOpts of [undefined, { profile: 'full-access' as const }]) {
       expect(renderCodexConfig(ws, {}, renderOpts)).toBe(config)
