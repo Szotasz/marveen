@@ -17,7 +17,10 @@
 //   null when none of these is known, and the card list then shows the entry
 //   above the cards instead of guessing a plan.
 import { logger } from '../logger.js'
-import { MAIN_AGENT_ID } from '../config.js'
+import { join } from 'node:path'
+import { readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs'
+import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
+import { transcriptDirsFor } from './channel-intake-monitor.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { listAgentNames, readAgentRemoteHost } from './agent-config.js'
 import { agentRunState, agentSessionName, capturePane } from './agent-process.js'
@@ -43,8 +46,16 @@ export function planForAgent(agent: string, state: ClaudePlansState, fleetAgent:
   return null
 }
 
+/** A limit the agent's own transcript recorded, with the record's time (Revizor P3). */
+export interface TranscriptLimit {
+  banner: ModelLimitBanner
+  atMs: number
+}
+
 export interface PaneReading {
   agent: string
+  /** Sub-agent limits from the agent's session transcript (harness task notifications), newest last. */
+  events?: TranscriptLimit[]
   /** null: the pane could not be read this round (agent down, tmux error). */
   banner: ModelLimitBanner | null | undefined
   planId: string | null
@@ -70,6 +81,28 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
   const expiredLines = { ...prev.expiredLines }
   const byKey = new Map(prev.entries.map((e) => [e.agent + '\u0000' + e.model, { ...e }]))
   for (const r of readings) {
+    // Transcript events first: a harness task notification is the agent's own, and its time is the record's,
+    // so the reset is read relative to when it happened, not when the sweep saw it (Revizor P3).
+    for (const ev of r.events ?? []) {
+      const b = ev.banner
+      if (expiredLines[r.agent] === b.line + '@' + ev.atMs) continue
+      const key = r.agent + '\u0000' + b.model
+      const cur = byKey.get(key)
+      if (cur && cur.firstSeenAt === ev.atMs && cur.line === b.line) {
+        cur.lastSeenAt = nowMs
+        continue
+      }
+      if (cur && cur.firstSeenAt > ev.atMs) continue // an older event than the one already kept
+      const resetsAt = resetsAtFrom(b.resetsText, ev.atMs, localZone)
+      if (resetsAt !== null && resetsAt <= nowMs) {
+        expiredLines[r.agent] = b.line + '@' + ev.atMs
+        continue
+      }
+      byKey.set(key, {
+        agent: r.agent, model: b.model, line: b.line, resetsText: b.resetsText, resetsAt,
+        firstSeenAt: ev.atMs, lastSeenAt: nowMs, planId: r.planId,
+      })
+    }
     if (r.banner === undefined) continue // not read: keep what we had
     const b = r.banner
     if (!b) {
@@ -106,6 +139,57 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
   return { entries, expiredLines, checkedAt: nowMs }
 }
 
+export const TRANSCRIPT_LOOKBACK_MS = 20 * 60_000
+const TRANSCRIPT_TAIL_BYTES = 512 * 1024
+
+/**
+ * Sub-agent limits in transcript lines (JSONL). Only records the harness marked as a task notification
+ * (origin.kind === 'task-notification') count: a peer message or a quote cannot set that field. The
+ * notification summary is parsed with the same line-anchored reader as the pane.
+ */
+export function limitsFromTranscriptLines(lines: string[], sinceMs: number): TranscriptLimit[] {
+  const out: TranscriptLimit[] = []
+  for (const line of lines) {
+    if (!line.includes('task-notification') || !line.includes('Agent terminated early')) continue
+    let rec: { type?: string; timestamp?: string; origin?: { kind?: string }; message?: { content?: unknown } }
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec.type !== 'user' || rec.origin?.kind !== 'task-notification') continue
+    const at = Date.parse(rec.timestamp ?? '')
+    if (!Number.isFinite(at) || at < sinceMs) continue
+    const c = rec.message?.content
+    const text = typeof c === 'string' ? c
+      : Array.isArray(c) ? c.map((x) => (x && typeof x === 'object' && 'text' in x ? String((x as { text: unknown }).text) : '')).join('\n') : ''
+    const sm = /<summary>([\s\S]*?)<\/summary>/.exec(text)
+    const banner = findModelLimitBanner(sm ? sm[1] : text)
+    if (banner && banner.source === 'subagent') out.push({ banner, atMs: at })
+  }
+  return out
+}
+
+function transcriptLimits(agent: string, nowMs: number): TranscriptLimit[] {
+  const since = nowMs - TRANSCRIPT_LOOKBACK_MS
+  const out: TranscriptLimit[] = []
+  for (const dir of transcriptDirsFor(agent, PROJECT_ROOT)) {
+    let files: string[] = []
+    try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl')) } catch { continue }
+    for (const f of files) {
+      const path = join(dir, f)
+      try {
+        const st = statSync(path)
+        if (st.mtimeMs < since) continue
+        const start = Math.max(0, st.size - TRANSCRIPT_TAIL_BYTES)
+        const fd = openSync(path, 'r')
+        try {
+          const buf = Buffer.alloc(st.size - start)
+          readSync(fd, buf, 0, buf.length, start)
+          out.push(...limitsFromTranscriptLines(buf.toString('utf-8').split('\n'), since))
+        } finally { closeSync(fd) }
+      } catch { /* unreadable file: skip */ }
+    }
+  }
+  return out.sort((a, b) => a.atMs - b.atMs)
+}
+
 function readAll(): PaneReading[] {
   let state: ClaudePlansState
   try { state = readClaudePlansState() } catch { state = { activePlanByAgent: {}, plans: {} } }
@@ -128,7 +212,9 @@ function readAll(): PaneReading[] {
       logger.debug({ err, agent }, 'model-limit-watch: pane read failed')
       banner = undefined
     }
-    out.push({ agent, banner, planId: planForAgent(agent, state, fleet), model })
+    let events: TranscriptLimit[] = []
+    try { events = transcriptLimits(agent, Date.now()) } catch (err) { logger.debug({ err, agent }, 'model-limit-watch: transcript read failed') }
+    out.push({ agent, banner, planId: planForAgent(agent, state, fleet), model, events })
   }
   return out
 }

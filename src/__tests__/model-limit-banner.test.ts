@@ -3,9 +3,10 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../web/agent-process.js', () => ({ agentRunState: () => 'running', agentSessionName: (n: string) => 'agent-' + n, capturePane: () => null }))
 vi.mock('../web/claude-plan-fleet-wiring.js', () => ({ usesFleetToken: () => true }))
 vi.mock('../web/model-fallback-runner.js', () => ({ readModelFor: () => 'claude-fable-5-2' }))
+vi.mock('../web/channel-intake-monitor.js', () => ({ transcriptDirsFor: () => [] }))
 
 import { findModelLimitBanner, parseModelLimitLine, resetsAtFrom } from '../model-limit-banner.js'
-import { sweepModelLimits, planForAgent, bannerFitsModel, liveModelLimits, EMPTY_MODEL_LIMITS, UNKNOWN_RESET_KEEP_MS } from '../web/model-limit-watch.js'
+import { sweepModelLimits, planForAgent, bannerFitsModel, limitsFromTranscriptLines, liveModelLimits, EMPTY_MODEL_LIMITS, UNKNOWN_RESET_KEEP_MS } from '../web/model-limit-watch.js'
 
 const ZONE = 'Europe/Budapest'
 // 2026-12-02 16:50 local
@@ -188,6 +189,54 @@ describe('sub-agent limit (Revizor P1)', () => {
   })
   it('a plan-wide wording in a notification is not a model', () => {
     expect(findModelLimitBanner('Agent terminated early due to an API error: You have hit your session limit · resets 6am')).toBeNull()
+  })
+})
+
+// Revizor P3 (measured 17:53): the real notification leaves the 15-line pane region within seconds, so the
+// agent's own transcript is the durable source. The record shape (origin.kind) measured on a live transcript.
+const REAL_SUMMARY = 'Agent "Fable limit shape probe 2" failed: Agent terminated early due to an API error: ' + W +
+  ' · resets 10pm (Europe/Budapest) (error type rate_limit, HTTP 429, request id req_x, model sent to the API: claude-fable-5-2)'
+const rec = (o: Record<string, unknown>) => JSON.stringify({
+  type: 'user', timestamp: '2026-12-02T15:58:00.000Z', origin: { kind: 'task-notification', producer: 'session-task' },
+  message: { role: 'user', content: '<task-notification>\n<task-id>t1</task-id>\n<status>failed</status>\n<summary>' + REAL_SUMMARY + '</summary>\n</task-notification>' },
+  ...o,
+})
+
+describe('transcript source (Revizor P3)', () => {
+  const since = new Date(2026, 11, 2, 16, 40).getTime()
+  it('a harness task notification with the limit is an event at its own time', () => {
+    const ev = limitsFromTranscriptLines([rec({})], since)
+    expect(ev).toHaveLength(1)
+    expect(ev[0].banner).toMatchObject({ model: 'Fable', source: 'subagent', modelId: 'claude-fable-5-2' })
+    expect(ev[0].atMs).toBe(Date.parse('2026-12-02T15:58:00.000Z'))
+  })
+  it('the same text without the harness origin (a peer message, a quote) is not an event', () => {
+    expect(limitsFromTranscriptLines([rec({ origin: undefined })], since)).toHaveLength(0)
+    expect(limitsFromTranscriptLines([rec({ origin: { kind: 'peer' } })], since)).toHaveLength(0)
+    expect(limitsFromTranscriptLines([rec({ type: 'assistant' })], since)).toHaveLength(0)
+  })
+  it('an event older than the lookback, or junk lines, are skipped', () => {
+    expect(limitsFromTranscriptLines([rec({ timestamp: '2026-12-02T10:00:00.000Z' })], since)).toHaveLength(0)
+    expect(limitsFromTranscriptLines(['not json task-notification Agent terminated early', ''], since)).toHaveLength(0)
+  })
+  it('the sweep keeps the event with the reset read from its own time, also when the pane no longer shows it', () => {
+    const ev = limitsFromTranscriptLines([rec({})], since)
+    const later = new Date(2026, 11, 2, 17, 30).getTime()
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later, ZONE)
+    expect(f.entries).toHaveLength(1)
+    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', firstSeenAt: ev[0].atMs, resetsAt: new Date(2026, 11, 2, 22, 0).getTime() })
+    const again = sweepModelLimits(f, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later + 120_000, ZONE)
+    expect(again.entries).toHaveLength(1)
+  })
+  it('an event first read after its reset makes no entry (no "10pm" turned into tomorrow)', () => {
+    const ev = [{ banner: findModelLimitBanner(REAL_SUMMARY)!, atMs: new Date(2026, 11, 2, 21, 50).getTime() }]
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: null, planId: null, events: ev }], new Date(2026, 11, 2, 22, 5).getTime(), ZONE)
+    expect(f.entries).toHaveLength(0)
+  })
+  it('the measured real pane block (4 lines, word-wrapped, two-space indent) is read', () => {
+    const block = '⏺ Agent "Fable limit shape probe 2" failed: Agent terminated early due to an API\n  error: ' + W +
+      ' · resets 10pm (Europe/Budapest) (error\n  type rate_limit, HTTP 429, request id req_<id>, model sent\n  to the API: claude-fable-5-2)\n'
+    expect(findModelLimitBanner(block)).toMatchObject({ model: 'Fable', source: 'subagent', resetsText: '10pm (Europe/Budapest)', modelId: 'claude-fable-5-2' })
   })
 })
 
