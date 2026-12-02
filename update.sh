@@ -65,14 +65,19 @@ rebase_json() {
 # is still the one of the commit the update started from (the build marker says so), the tree goes back to that commit
 # and the auto-stash (taken by the previous update.sh) is put back: the install stays on the version that worked, tree
 # and dist together. Once the NEW version is built (a failure between the build and the finalizer), the tree stays on
-# it with its dist, as without the hop: a tree reset alone would pair the old sources with the new dist. The failure
+# it with its dist (a tree reset alone would pair the old sources with the new dist), and the marker is dropped so
+# the next update restarts onto it. The failure
 # paths that already reset to OLD_VERSION_FULL (it IS that commit after a hop) and popped the stash leave nothing to do.
 updater_hop_failed_restore() {
   local head built stashed="${STASHED_AUTO:-$UPDATE_HOP_STASHED}"
   head="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
   built="$(cat "$INSTALL_DIR/dist/.built-commit" 2>/dev/null || true)"
   if [ -n "$built" ] && [ "$built" != "$UPDATE_HOPPED_FROM" ] && [ "$built" = "$head" ]; then
-    RESULT_MSG="${RESULT_MSG:+$RESULT_MSG }A frissites a letoltott update.sh-ban, az uj verzio leforditasa utan allt meg; a fa es a dist az uj verzion maradt (${head:0:8}), a szolgaltatasok nem indultak ujra."
+    # The services still run the previous version. Without the marker the next update takes the stale-dist branch:
+    # it rebuilds and restarts through the finalizer, instead of reporting "already up to date" over a restart that
+    # never happened.
+    rm -f "$INSTALL_DIR/dist/.built-commit" 2>/dev/null || true
+    RESULT_MSG="${RESULT_MSG:+$RESULT_MSG }A frissites a letoltott update.sh-ban, az uj verzio leforditasa utan allt meg; a fa es a dist az uj verzion maradt (${head:0:8}), a szolgaltatasok nem indultak ujra. A kovetkezo frissites ujraforditja es ujrainditja."
   else
     if [ "$head" != "$UPDATE_HOPPED_FROM" ]; then git -C "$INSTALL_DIR" reset -q --hard "$UPDATE_HOPPED_FROM" 2>/dev/null || true; fi
     RESULT_MSG="${RESULT_MSG:+$RESULT_MSG }A frissites a letoltott update.sh-ban allt meg; a fa visszaallt a kiindulo verziora (${UPDATE_HOPPED_FROM:0:8})."
