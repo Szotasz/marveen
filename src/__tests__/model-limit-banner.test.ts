@@ -163,6 +163,21 @@ describe('sub-agent limit (Revizor P1)', () => {
     const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'marveen', banner: quoted, planId: 'max', model: 'claude-opus-5-5' }], NOW, ZONE)
     expect(f.entries).toHaveLength(0)
   })
+  it('P2: the notification without the Agent "x" failed: prefix, opening its line, counts (Revizor round-3 shape)', () => {
+    const bare = NOTE.slice(NOTE.indexOf('Agent terminated'))
+    expect(findModelLimitBanner('x\n' + bare + '\n> ')).toMatchObject({ model: 'Fable', source: 'subagent' })
+    expect(findModelLimitBanner('x\n' + (bare.match(/.{1,60}/g) as string[]).join('\n') + '\n> ')?.resetsText).toBe('10pm (Europe/Budapest)')
+    expect(findModelLimitBanner('- A1: „' + bare + '” -> null\n')).toBeNull()
+  })
+  it('P2/A2: wrapped every 60 characters with indented continuation lines (Revizor round-3 probe)', () => {
+    const bare = NOTE.slice(NOTE.indexOf('Agent terminated'))
+    const wrapped = (bare.match(/.{1,60}/g) as string[]).map((l, i) => (i ? '     ' : '  ') + l).join('\n')
+    expect(findModelLimitBanner('x\n' + wrapped + '\n> ')).toMatchObject({ model: 'Fable', source: 'subagent', resetsText: '10pm (Europe/Budapest)', modelId: 'claude-fable-5-2' })
+    const dated = bare.replace('10pm (Europe/Budapest)', 'Dec 3, 6am (Europe/Budapest)')
+    const w2 = (dated.match(/.{1,37}/g) as string[]).map((l, i) => (i ? '     ' : '  ') + l).join('\n')
+    const b2 = findModelLimitBanner('x\n' + w2 + '\n> ')
+    expect(b2?.resetsText).toBe('Dec 3, 6am (Europe/Budapest)')
+  })
   it('P2: a model id that does not fit the named model is refused', () => {
     expect(findModelLimitBanner(NOTE.replace('claude-fable-5-2', 'claude-opus-5-5'))).toBeNull()
   })

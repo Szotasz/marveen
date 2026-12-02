@@ -52,8 +52,10 @@ const ERROR_TRAILER_RX = /[ \t]*\(error type [^)]*\)[ \t]*$/
 
 // A sub-agent's limit in the parent session: the notification prefix, then the same wording. Searched in the
 // live region joined into one line, because a long notification wraps over several pane lines.
+// Spaces are \s* so that a notification wrapped mid-word or between words reads the same once its lines are
+// joined without separators (Revizor P2/A2: 60-character wraps with indented continuation lines).
 const SUBAGENT_LIMIT_RX =
-  /Agent terminated early due to an API error:\s*[Yy]ou(?:['’]ve| have) hit your ([A-Z][A-Za-z0-9.]*(?: [0-9][A-Za-z0-9.]*)?) limit(?:\s*[·∙•]\s*resets?\s+((?:[A-Za-z]{3}[a-z]*\.? \d{1,2},? )?\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s*\([A-Za-z_]+\/[A-Za-z_]+\))?))?(?:\s*\(error type ([^)]*)\))?/gi
+  /Agent\s*terminated\s*early\s*due\s*to\s*an\s*API\s*error:\s*[Yy]ou(?:['’]ve|\s*have)\s*hit\s*your\s*([A-Z][A-Za-z0-9.]*?(?:\s[0-9][A-Za-z0-9.]*)?)\s*limit(?:\s*[·∙•]\s*resets?\s*((?:[A-Za-z]{3}[a-z]*\.?\s*\d{1,2},?\s*)?\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s*\([A-Za-z_]+\/[A-Za-z_]+\))?))?(?:\s*\(error\s*type\s*([^)]*)\))?/gi
 
 export function parseModelLimitLine(line: string): ModelLimitBanner | null {
   line = line.replace(ERROR_TRAILER_RX, '')
@@ -68,8 +70,11 @@ export function parseModelLimitLine(line: string): ModelLimitBanner | null {
   }
 }
 
-// The notification line as Claude Code opens it: optional pane glyphs, then `Agent "<name>" failed:`.
-const NOTIFICATION_START_RX = /^[\s⎿●⏺>]*Agent "[^"\n]{1,80}" failed:\s*/
+// The notification line as it opens: optional pane glyphs, an optional `Agent "<name>" failed:`, then the API
+// error itself at the start of the line. Both shapes are accepted because the real pane shape is not measured
+// (the Revizor's two probes used one each); either way the text must OPEN the line (Revizor P2).
+const NOTIFICATION_LINE_RX = /^[\s⎿●⏺>]*(?=Agent )/
+const NOTIFICATION_START_RX = /^(?:Agent\s*"[^"\n]{1,80}"\s*failed:\s*)?(?=Agent\s*terminated\s*early\s*due\s*to\s*an\s*API\s*error:)/
 const NOTIFICATION_MAX_LINES = 5
 
 /**
@@ -86,9 +91,12 @@ export function findSubagentLimit(text: string, anchored = false): ModelLimitBan
     if (anchored) break
   }
   if (!last || NOT_A_MODEL.has(last[1].toLowerCase())) return null
-  const idm = last[3] ? /model sent to the API:\s*([A-Za-z0-9.\-\[\]]+)/.exec(last[3]) : null
+  const idm = last[3] ? /model\s*sent\s*to\s*the\s*API:\s*([A-Za-z0-9.\-\[\]]+)/.exec(last[3]) : null
   if (idm && !idm[1].toLowerCase().includes(last[1].split(' ')[0].toLowerCase())) return null
-  const resets = last[2] ? last[2].trim() || null : null
+  // A joined wrap can drop the spaces of the reset tail; put back the ones resetsAtFrom() reads.
+  const resets = last[2]
+    ? last[2].trim().replace(/\s*\(/, ' (').replace(/,\s*/, ', ').replace(/^([A-Za-z]{3}[a-z]*\.?)\s*(\d)/, '$1 $2') || null
+    : null
   return {
     model: last[1],
     resetsText: resets,
@@ -110,11 +118,12 @@ export function findModelLimitBanner(pane: string | null): ModelLimitBanner | nu
   // inter-agent message, a grep line or a finding must not count). From such a line on, the next few lines are
   // joined, because a long notification wraps (a wrap breaks inside words too, so no space is added).
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!NOTIFICATION_START_RX.test(lines[i])) continue
-    const chunk = lines.slice(i, i + NOTIFICATION_MAX_LINES)
-      .map((l, k) => (k === 0 ? l.replace(NOTIFICATION_START_RX, '') : l.replace(/^\s+/, ' ')))
+    if (!NOTIFICATION_LINE_RX.test(lines[i])) continue
+    const joined = lines.slice(i, i + NOTIFICATION_MAX_LINES)
+      .map((l, k) => (k === 0 ? l.replace(NOTIFICATION_LINE_RX, '') : l.replace(/^\s+/, '')))
       .join('').replace(/[ \t]+/g, ' ')
-    const hit = findSubagentLimit(chunk, true)
+    if (!NOTIFICATION_START_RX.test(joined)) continue
+    const hit = findSubagentLimit(joined.replace(NOTIFICATION_START_RX, ''), true)
     if (hit) return hit
   }
   return null
