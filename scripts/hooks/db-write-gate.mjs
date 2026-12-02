@@ -1719,29 +1719,33 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if (rest.length && wrapperRunsItsArgs(segs, j, rest, names)) return true
     if (rest.length && assigns.some((a) => names.some((t) => wordNamesFile(a.value, t)))) return true
     if (subsName && substAsCode(rest, name)) return true
-    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)", <<<$(<f), cat <<< ... | sh),
-    // when it reaches a program that runs its stdin as code. This used to need no rule: the shared parser could not
-    // read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<` as one operator
-    // (self-pace-gate, 7d03a5e26) the command is readable, so the rule has to be here.
-    if (subsName && s.own.includes('<<<') && hereStringReachesRunner(segs, j)) return true
+    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)"). This used to need no rule: the
+    // shared parser could not read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<`
+    // as one operator (self-pace-gate, 7d03a5e26) the gate decides it here, and fail-closed: denied unless every
+    // program the text reaches is a known data-only reader.
+    if (subsName && s.own.includes('<<<') && !hereStringOnlyReachesReaders(segs, j)) return true
   }
   return false
 }
 
-// A program that runs the text on its stdin (or the lines it reads) as code: a shell, an interpreter, source / . of
-// /dev/stdin, or an argument-runner. Any word of the segment counts, so env, sudo or nice before it count too; the
-// segments a pipe takes the stdin on to count as well (cat <<< "$x" | sh). A reader such as wc or grep does not.
-const STDIN_RUNNER_WORDS = new Set(['source', '.', 'xargs', 'parallel', 'eval'])
-function hereStringReachesRunner(segs, j) {
+// Programs that only read the text on their stdin as data and cannot run it or write a file named in it. A list of
+// runners cannot be complete (any interpreter, scheduler, remote shell or tool with a shell escape reads stdin), so the
+// here-string rule asks the opposite question. Kept short on purpose: an entry here is a promise about every option.
+const STDIN_DATA_READERS = new Set(['wc', 'grep', 'head', 'tail', 'cut', 'tr', 'cat', 'jq'])
+// True when the here-string's segment and every segment a pipe takes its stdin on to start with one of those readers,
+// with no wrapper, compound keyword, group or process substitution in the span. Anything else is false (deny).
+function hereStringOnlyReachesReaders(segs, j) {
   for (let m = j; m < segs.length; m++) {
     if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
-    const words = wordsOf(segs[m].own) ?? []
-    if (words.some((w) => {
-      const b = String(w.value ?? '').split('/').pop()
-      return CODE_RUNNER_RX.test(b) || RESHELL_NAMES.has(b) || STDIN_RUNNER_WORDS.has(b)
-    })) return true
+    const own = segs[m].own ?? ''
+    if (/[<>]\(/.test(own)) return false
+    const words = wordsOf(own)
+    if (!words || !words.length) return false
+    const { rest, wrapped } = unwrapRun(words)
+    if (wrapped || !rest.length) return false
+    if (!STDIN_DATA_READERS.has(String(segCommand(rest)).split('/').pop())) return false
   }
-  return false
+  return true
 }
 
 // GATEPATHNORM1118: the run checks compare names as the command spells them. The same file spelled another way (a
