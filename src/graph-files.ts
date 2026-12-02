@@ -396,10 +396,10 @@ export function validatedDownloadUrl(location: string | null): string {
  */
 export function pdfHttpError(status: number): Error {
   let hint = ''
-  if (status === 403) hint = ' (jogosultsag: ellenorizd az app engedelyeket es a site grantot)'
-  else if (status === 404) hint = ' (nincs ilyen elem)'
-  else if (status === 406 || status === 415) hint = ' (a kért PDF-konverzio nem tamogatott)'
-  else if (status === 400) hint = ' (a konverzio elutasitva, a forrasformatum nem tamogatott)'
+  if (status === 403) hint = ' (permission denied; check app permissions and resource grants)'
+  else if (status === 404) hint = ' (item not found)'
+  else if (status === 406 || status === 415) hint = ' (PDF conversion unsupported)'
+  else if (status === 400) hint = ' (conversion request rejected or unsupported source format)'
   return new Error(`${PREFIX}: downloadPdf failed (HTTP ${status}${hint})`)
 }
 
@@ -432,7 +432,7 @@ function refuseCredentialDestination(finalPath: string): void {
   const shared = statSync(CREDS_PATH, { throwIfNoEntry: false })
   const dest = statSync(finalPath, { throwIfNoEntry: false })
   if (shared && dest && shared.dev === dest.dev && shared.ino === dest.ino) {
-    throw new Error(`${PREFIX}: a cel fajl a kozos hitelesitesti fajl (azonos inode), nem irom felul: ${finalPath}`)
+    throw new Error(`${PREFIX}: destination aliases the shared credential file; refusing overwrite: ${finalPath}`)
   }
 }
 
@@ -444,7 +444,7 @@ export async function savePdfDownload(downloadDir: string, sourcePath: string, b
   try {
     const existing = await lstat(finalPath)
     if (!existing.isFile()) {
-      throw new Error(`${PREFIX}: a cel nem sima fajl, nem irom felul: ${finalPath}`)
+      throw new Error(`${PREFIX}: destination is not a regular file: ${finalPath}`)
     }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
@@ -478,8 +478,8 @@ export async function savePdfDownload(downloadDir: string, sourcePath: string, b
   return finalPath
 }
 
-export const PDF_TIMEOUT_MESSAGE = `${PREFIX}: a PDF letoltes szallitasa vagy torzse elidőzott (timeout/abort)`
-export const PDF_TRANSPORT_MESSAGE = `${PREFIX}: a PDF letoltes szallitasa vagy torzse elbukott`
+export const PDF_TIMEOUT_MESSAGE = `${PREFIX}: PDF download request or body timed out (timeout/abort)`
+export const PDF_TRANSPORT_MESSAGE = `${PREFIX}: PDF download request or body failed`
 
 /**
  * Turn a transport/body failure into a FIXED PDF error. Fetch, arrayBuffer
@@ -624,7 +624,7 @@ export async function downloadPdf(
     if (res.status === 200) {
       const bytes = body as Buffer
       if (bytes.subarray(0, 1024).indexOf('%PDF-') === -1) {
-        throw new Error(`${PREFIX}: a valasz nem PDF`)
+        throw new Error(`${PREFIX}: response is not PDF`)
       }
       return bytes
     }

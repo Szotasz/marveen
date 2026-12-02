@@ -219,7 +219,7 @@ describe('downloadPdf: addressing and the shared credential path', () => {
 
   it('rejects a response whose first 1024 bytes have no %PDF- header', async () => {
     queue(tokenResponse(), new Response('<html>not a pdf</html>'))
-    await expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/nem PDF/)
+    await expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/not PDF/)
     expect(calls).toHaveLength(2)
   })
 
@@ -648,7 +648,7 @@ describe('savePdfDownload (atomic local output)', () => {
 
   it('refuses a directory destination', async () => {
     mkdirSync(join(outDir, 'riport.pdf'))
-    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/sima fajl/)
+    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/regular file/)
   })
 
   it('refuses a symlink destination', async () => {
@@ -659,7 +659,7 @@ describe('savePdfDownload (atomic local output)', () => {
       const sentinel = join(otherDir, 'sentinel.txt')
       writeFileSync(sentinel, 'plain sentinel, not a credential')
       symlinkSync(sentinel, join(outDir, 'riport.pdf'))
-      await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/sima fajl/)
+      await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/regular file/)
       expect(readFileSync(sentinel, 'utf-8')).toBe('plain sentinel, not a credential')
       expect(lstatSync(join(outDir, 'riport.pdf')).isSymbolicLink()).toBe(true)
       expect(readdirSync(otherDir)).toEqual(['sentinel.txt'])
@@ -671,7 +671,7 @@ describe('savePdfDownload (atomic local output)', () => {
 
   it('refuses a hard link to the shared credential file (same inode)', async () => {
     linkSync(credsFile, join(outDir, 'riport.pdf'))
-    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/hitelesitesti/)
+    await expect(m.savePdfDownload(outDir, 'riport.docx', PDF)).rejects.toThrowError(/credential/)
     expect(readFileSync(credsFile, 'utf-8')).toContain(SECRET)
     expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
   })
@@ -719,7 +719,7 @@ describe('savePdfDownload (atomic local output)', () => {
       expect(basename(freshClient.CREDS_PATH)).toBe('creds.pdf')
       // The credential file as the destination itself: refused by the guard,
       // before anything is written, with the bytes untouched.
-      await expect(fresh.savePdfDownload(dirname(credsPdf), 'creds.pdf', PDF)).rejects.toThrowError(/hitelesitesti/)
+      await expect(fresh.savePdfDownload(dirname(credsPdf), 'creds.pdf', PDF)).rejects.toThrowError(/credential/)
       expect(readFileSync(credsPdf)).toEqual(CREDS_PDF_BYTES)
       expect(readdirSync(dirname(credsPdf)).filter((n) => n.includes('.tmp'))).toEqual([])
       // A different source name in the same directory writes normally and lands
