@@ -1,4 +1,5 @@
 import { tmuxStderr } from './tmux-stderr.js'
+import { protectTrailingSemicolon } from './tmux-keys.js'
 import { ownerQuestionHolds } from './open-question.js'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,6 +11,8 @@ import { listAgentNames } from './agent-config.js'
 import { resolveAgentConfigDirForRead } from './claude-plans.js'
 import { agentSessionName, capturePane } from './agent-process.js'
 import { sendSystemDirective } from './system-directive.js'
+import { wakeTextLang } from './restart-wake.js'
+import type { AgentTextLang } from './agent-text-lang.js'
 import { detectPaneState } from '../pane-state.js'
 import { detectsUsageLimit } from '../model-fallback.js'
 import { readContextTokensFromProjectDir, projectsDirFor, readLastConversationTsFromProjectDir, readLastTurnActivityMs } from './active-model.js'
@@ -34,6 +37,7 @@ import {
   type GateInputs,
 } from '../context-restart-gate.js'
 import { exactTmuxTarget } from '../tmux-target.js'
+import { frozenSkip } from './fleet-freeze.js'
 
 // Fleet context-restart gate: proactively send /clear to an agent session
 // before the context grows unwieldy, while holding the send lane and only
@@ -60,16 +64,66 @@ const INITIAL_DELAY_MS = 3 * 60_000   // 3 min
  * The nudge text. Deliberately short: the substance is already in the session
  * as SessionStart context, and re-stating it here would only compete with it.
  */
-export function gateWakePrompt(): string {
+export function gateWakePrompt(name: string, lang: AgentTextLang = wakeTextLang()): string {
+  // RESTARTWAKEI18N1125: in the install's agent-text language; the [CONTEXT-RESTART-GATE] prefix stays as it is.
+  if (lang === 'en') {
+    return (
+      '[CONTEXT-RESTART-GATE] You started with a fresh context, because the gate restarted you (/clear). ' +
+      'The restored blocks hold the end of the cleared thread (the last requests, your last answer, the path of the transcript) ' +
+      'and, if you had running work, the TASK-FOLYTATAS block with the steps already done and the next action. ' +
+      'Read them, check your kanban board and your hot memories, and CONTINUE from where it stopped. ' +
+      'Do not start over what is already done, and do not delegate again what you already handed over. ' +
+      'If you have a handoff (HANDOFF.md), an open item of its Next Steps is running work even without a card: ' +
+      'in this first turn, create a card for every item that has none (or write next to the item why it needs none). ' +
+      'If you had no running work and the handoff has no open item either, that is a complete state too: then do not invent a task for yourself. ' +
+      'Do NOT send a message about the fresh context to your channel. ' +
+      (name === MAIN_AGENT_ID
+        ? 'If the handoff was faulty (the restored block is missing or unreadable, or a request was lost), record it in the transcript; do not message the owner.'
+        : `Only if the handoff was faulty (the restored block is missing or unreadable, or a request was lost), report it in an inter-agent message to the main agent (${MAIN_AGENT_ID}), not to the owner.`)
+    )
+  }
   return (
     '[CONTEXT-RESTART-GATE] Friss kontextussal indultal, mert a kapu ujrainditott (/clear). ' +
     'A visszatoltott blokkokban ott a torolt szal vege (utolso keresek, utolso valaszod, az atirat utja) ' +
     'es -- ha volt futo munkad -- a TASK-FOLYTATAS a mar kesz lepesekkel es a kovetkezo akcioval. ' +
     'Olvasd be oket, ellenorizd a kanban tabladat es a hot memoriaidat, es FOLYTASD onnan ahol abbamaradt. ' +
     'Ne kezdd elolrol ami mar kesz, es ne delegald ujra amit mar atadtal. ' +
-    'Ha nem volt futo munkad, az is teljes erteku allapot -- olyankor ne talalj ki magadnak feladatot. ' +
-    'Rovid jelzest kuldj a sajat csatornadon, hogy friss kontextussal folytatod.'
+    // HANDOFFGATE1118 (as #2863 for the restart wake): an open HANDOFF item is running work even without a card.
+    'Ha van atadod (HANDOFF.md), annak Next Steps nyitott tetele futo munka akkor is, ha nincs kartyaja: ' +
+    'ebben az elso korben minden kartya nelkuli tetelre hozz letre kartyat (vagy ird a tetel melle, miert nem kell). ' +
+    'Ha nem volt futo munkad es az atadoban sincs nyitott tetel, az is teljes erteku allapot -- olyankor ne talalj ki magadnak feladatot. ' +
+    // Owner request 2026-10-21: no channel notice about the fresh context (several
+    // agents' channel is the owner's Telegram); only a faulty restart is reported,
+    // by a sub-agent to the main agent over the inter-agent queue.
+    'A friss kontextusrol a csatornadra NE kuldj uzenetet. ' +
+    (name === MAIN_AGENT_ID
+      ? 'Ha az atadas hibas volt (hianyzik vagy olvashatatlan a visszatoltott blokk, vagy elveszett egy keres), azt a transzkriptben rogzitsd, a gazdanak ne kuldj uzenetet.'
+      : `Csak ha az atadas hibas volt (hianyzik vagy olvashatatlan a visszatoltott blokk, vagy elveszett egy keres), azt jelezd inter-agent uzenetben a fo ugynoknek (${MAIN_AGENT_ID}), a gazdanak ne.`)
   )
+}
+
+/**
+ * The persistent-block alert to the main agent (RESTARTWAKEI18N1125: in the install's agent-text language, like the
+ * wake). The [CONTEXT-RESTART-GATE-RIASZTAS] prefix stays as it is in both languages: the readers match it.
+ */
+export function gateAlertText(
+  a: { name: string; blockedSinceMin: number | string; reason: string; workArgs: string[]; thresholdTokens: number; stuckLong: boolean },
+  lang: AgentTextLang = wakeTextLang(),
+): string {
+  const k = Math.round(a.thresholdTokens / 1000)
+  const children = a.workArgs.slice(0, 5).join('; ')
+  if (lang === 'en') {
+    const childInfo = children ? ` Blocking child processes: ${children}` : ''
+    const escalation = a.stuckLong
+      ? ` WARNING: the same reason has not changed for ${a.blockedSinceMin} minutes, so this condition will most likely NOT clear by itself. This is a finding, not a wait: either the blocking thing has to be closed, or the gate has to be prepared for it.`
+      : ''
+    return `[CONTEXT-RESTART-GATE-RIASZTAS] The gate of the "${a.name}" agent has been blocked for ${a.blockedSinceMin} minutes. Reason: ${a.reason}.${childInfo} It reached the ${k}k token threshold, but the gate does not open -- check that no work is stuck.${escalation} (Information, not a request for action.)`
+  }
+  const childInfo = children ? ` Blokkolo gyerekfolyamatok: ${children}` : ''
+  const escalation = a.stuckLong
+    ? ` FIGYELEM: ugyanez az ok ${a.blockedSinceMin} perce valtozatlan, tehat ez a feltetel magatol valoszinuleg NEM fog megszunni. Ez lelet, nem varakozas: vagy a blokkolo dolgot kell lezarni, vagy a kaput kell ra felkesziteni.`
+    : ''
+  return `[CONTEXT-RESTART-GATE-RIASZTAS] A(z) "${a.name}" agens kapuja ${a.blockedSinceMin} perce folyamatosan blokkolt. Ok: ${a.reason}.${childInfo} A(z) ${k}k tokenes kuszob ele ert, de a kapu nem enged -- ellenorizd hogy nincs-e elakadt munka.${escalation} (Tajekoztatas, nem muveletkeres.)`
 }
 
 // tmux path. The hardcoded `/usr/bin/tmux` fallback that used to live here does
@@ -613,7 +667,7 @@ async function deliverPendingWake(name: string, session: string, nowMs: number):
     // authenticate the "continue from the restored blocks" instruction. Same
     // outcome contract as sendPromptToSession; a deferred (busy) attempt
     // marks its anchor row failed and the retry creates a fresh one.
-    const outcome = await sendSystemDirective(name, session, gateWakePrompt(), null, {
+    const outcome = await sendSystemDirective(name, session, gateWakePrompt(name), null, {
       waitForIdle: true, onBusyTimeout: 'abort',
     })
     if (outcome === 'sent') {
@@ -719,7 +773,7 @@ export function diagnoseAgent(name: string, nowMs: number) {
  */
 export async function sendSlashCommand(session: string, command: string): Promise<void> {
   await withSessionSendLock(session, null, 'deliver', async () => {
-    execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(session), '-l', command], { timeout: 5000 })
+    execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(session), '-l', protectTrailingSemicolon(command)], { timeout: 5000 })
     execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(session), 'Enter'], { timeout: 5000 })
   })
 }
@@ -862,13 +916,7 @@ export async function checkAgent(name: string, nowMs: number): Promise<void> {
         try {
           // When the block reason is child processes, include their args so
           // bigme can identify the culprit at a glance (no post-hoc investigation).
-          let childInfo = ''
-          if (decision.reason.startsWith('live-child-processes')) {
-            const workArgs = getLiveWorkChildArgs(session, mcpPatterns)
-            if (workArgs.length > 0) {
-              childInfo = ` Blokkolo gyerekfolyamatok: ${workArgs.slice(0, 5).join('; ')}`
-            }
-          }
+          const workArgs = decision.reason.startsWith('live-child-processes') ? getLiveWorkChildArgs(session, mcpPatterns) : []
           // A BLOCK THAT CANNOT CLEAR IS A FINDING, NOT PATIENCE (GATEDEADLOCK922).
           // Three blocks on 2026-09-22 shared one shape: the condition waited on
           // had no path to becoming false. Two of the three causes are fixed at
@@ -879,9 +927,6 @@ export async function checkAgent(name: string, nowMs: number): Promise<void> {
           // WORDING instead of repeating the same sentence every two hours.
           const stuckLong = typeof blockedSinceMin === 'number'
             && blockedSinceMin >= NEVER_CLEARS_MIN
-          const escalation = stuckLong
-            ? ` FIGYELEM: ugyanez az ok ${blockedSinceMin} perce valtozatlan, tehat ez a feltetel magatol valoszinuleg NEM fog megszunni. Ez lelet, nem varakozas: vagy a blokkolo dolgot kell lezarni, vagy a kaput kell ra felkesziteni.`
-            : ''
           // SENDER AND PREFIX BOTH MATTER HERE (GATESENDER922).
           //
           // This used to be createAgentMessage(name, ...), i.e. the supervisory
@@ -906,7 +951,7 @@ export async function checkAgent(name: string, nowMs: number): Promise<void> {
           createAgentMessage(
             'system',
             MAIN_AGENT_ID,
-            `[CONTEXT-RESTART-GATE-RIASZTAS] A(z) "${name}" agens kapuja ${blockedSinceMin} perce folyamatosan blokkolt. Ok: ${decision.reason}.${childInfo} A(z) ${Math.round(cfg.thresholdTokens / 1000)}k tokenes kuszob ele ert, de a kapu nem enged -- ellenorizd hogy nincs-e elakadt munka.${escalation} (Tajekoztatas, nem muveletkeres.)`,
+            gateAlertText({ name, blockedSinceMin, reason: decision.reason, workArgs, thresholdTokens: cfg.thresholdTokens, stuckLong }),
             GATE_ALERT_ORIGIN_NOTE,
           )
           logger.warn({ agent: name, reason: decision.reason, blockedSinceMin },
@@ -964,6 +1009,11 @@ function scheduleSweep(name: string, delayMs: number): void {
     if (!currentRoster().includes(name)) {
       sweepTimers.delete(name)
       logger.info({ agent: name }, 'context-restart-gate: agent gone from roster, sweep retired')
+      return
+    }
+    // KILLSWITCH1022: a frozen fleet is not restarted; keep the timer alive.
+    if (frozenSkip('context-restart-gate')) {
+      scheduleSweep(name, DISABLED_RECHECK_MS)
       return
     }
     if (name === MAIN_AGENT_ID) await runMainSweepHook()

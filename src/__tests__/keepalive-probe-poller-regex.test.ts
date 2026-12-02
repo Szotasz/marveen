@@ -46,8 +46,15 @@ describe('the probe matches the CONFIGURED provider, not a hardcoded telegram', 
   it('filters candidate pollers by the resolved provider dir', () => {
     const pollerScan = src.split('\n').find((l) => l.includes('ps -axo pid,command'))
     expect(pollerScan, 'poller scan line not found').toBeDefined()
-    expect(pollerScan).toContain('"/${CHANNEL_PROVIDER}/"')
+    expect(pollerScan).toContain('"/${PROBE_PLUGIN_SEG}/"')
     expect(pollerScan).not.toContain("'/telegram/'")
+  })
+
+  it('maps the slack provider to the slack-channel plugin dir, not /slack/', () => {
+    // The slack provider's plugin cache dir is slack-channel: filtering on /slack/
+    // never matched, so the probe read a healthy Slack plugin as dead and the main
+    // session was keepalive-respawned 6 times on 2026-10-23, each losing the conversation.
+    expect(src).toMatch(/^\s*slack\) PROBE_PLUGIN_SEG="slack-channel" ;;$/m)
   })
 })
 

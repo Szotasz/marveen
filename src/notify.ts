@@ -1,7 +1,11 @@
-import { CHANNEL_PROVIDER, CHANNEL_TOKEN, CHANNEL_CHAT_ID, ALERT_CHAT_ID } from './config.js'
-import { normalizeChatId, resolveAlertOwnerChat } from './owner-chat.js'
+import { CHANNEL_PROVIDER, CHANNEL_TOKEN, CHANNEL_CHAT_ID, ALERT_CHAT_ID, STORE_DIR } from './config.js'
+import { normalizeChatId, resolveAlertDeliveryChat } from './owner-chat.js'
 import { getProvider } from './channel-provider.js'
 import { logger } from './logger.js'
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { mainGromzoPrimaryReady } from './web/main-gromzo-launch.js'
+import { MAIN_AGENT_ID } from './config.js'
 import { markIfTestRun } from './test-run-marker.js'
 import type { sendSlackNotification as SendSlack } from './slack-notify.js'
 
@@ -36,18 +40,20 @@ export async function slackTargetFor(kind: 'owner' | 'alert', setting?: SettingF
 export async function deliverWithSlack(
   kind: 'owner' | 'alert',
   text: string,
-  telegram: () => Promise<void>,
+  telegram: () => Promise<boolean | void>,
   send?: typeof SendSlack,
-): Promise<void> {
+): Promise<boolean> {
+  // Resolves true when the message reached a channel (Slack, or the Telegram
+  // callback when it did not report a failure), false when it was lost.
   const setting = await loadSetting()
   const noFallback = setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
   const target = await slackTargetFor(kind, setting)
   if (!target) {
     if (noFallback) {
       logger.error({ kind }, 'Ertesites ELVESZETT: nincs Slack-cel, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
-      return
+      return false
     }
-    return telegram()
+    return (await telegram()) !== false
   }
   let sendFn: typeof SendSlack
   try {
@@ -58,18 +64,69 @@ export async function deliverWithSlack(
     // unless the owner switched the Telegram fallback off.
     if (noFallback) {
       logger.error({ err: msg }, 'Ertesites ELVESZETT: a Slack modul nem toltheto be, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
-      return
+      return false
     }
     logger.warn({ err: msg }, 'Slack modul nem toltheto be; Telegram tartalek')
-    return telegram()
+    return (await telegram()) !== false
   }
   const r = await sendFn(target, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID') })
   if (!r.ok && noFallback) {
     logger.error({ target, error: r.error }, 'Ertesites ELVESZETT: a Slack-kuldes bukott, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
-    return
+    return false
   }
   if (!r.ok) logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
-  if (!r.ok || setting('NOTIFY_TELEGRAM') !== '0') await telegram()
+  if (!r.ok || setting('NOTIFY_TELEGRAM') !== '0') {
+    const tg = (await telegram()) !== false
+    return r.ok ? true : tg
+  }
+  return true
+}
+
+/**
+ * APPROVALSLACK1030: an approval request on an install whose owner moved to Slack (a NOTIFY_SLACK_TARGET is set,
+ * SLACKATALLAS1006) goes straight to the owner's Slack DM, and the result is REPORTED, never a Telegram fallback: the
+ * owner asked for Slack only, and a miss is the caller's in-band fallback. attempted=false: Slack is not the owner's
+ * channel on this install, the caller keeps its provider path. Exported for tests.
+ */
+export async function sendOwnerSlackDm(
+  text: string,
+  send?: typeof SendSlack,
+  opts: {
+    verdict?: (channel: string, owner: string | null) => Promise<'ok' | 'foreign' | 'unknown'>
+    drift?: (current: string) => Promise<boolean>
+  } = {},
+): Promise<{ attempted: boolean; sent: boolean; error?: string }> {
+  const setting = await loadSetting()
+  const target = await slackTargetFor('owner', setting)
+  if (!target) return { attempted: false, sent: false }
+  let sn: typeof import('./slack-notify.js')
+  try {
+    sn = await import('./slack-notify.js')
+  } catch {
+    return { attempted: true, sent: false, error: 'slack_module_unavailable' }
+  }
+  const sendFn = send ?? sn.sendSlackNotification
+  // Dani 66036: a change made AROUND the settings route (a script writing the overrides, an .env edit) is caught here,
+  // before the next owner DM: the OLD target is told first, then the new one is recorded.
+  await (opts.drift ?? noticeTargetDrift)(target)
+  // APPROVALSLACK1030 (Samu 66026): the bot has no im:write, so conversations.open (the 'dm' path) fails with
+  // missing_scope (measured, Marveen 66022) and this DM never arrived. A raw D id in NOTIFY_SLACK_TARGET (the one
+  // scripts/notify.sh already writes to) is posted to directly; first the confidentiality check (Dani 66016 (b)).
+  const direct = /^D[A-Z0-9]{6,}$/.test(target) ? target : null
+  const ownerUserId = setting('SLACK_OWNER_USER_ID')
+  if (direct) {
+    const owner = sn.resolveOwnerUserId(ownerUserId, (() => {
+      try { const f = `${sn.mainSlackStateDir()}/access.json`; return existsSync(f) ? readFileSync(f, 'utf-8') : null } catch { return null }
+    })())
+    const verdict = await (opts.verdict ?? sn.ownerDmVerdict)(direct, owner)
+    if (verdict === 'foreign') {
+      logger.error({ channel: direct }, 'owner Slack DM NOT sent: someone other than the owner writes in that channel (NOTIFY_SLACK_TARGET)')
+      return { attempted: true, sent: false, error: 'dm_channel_foreign' }
+    }
+  }
+  // raw: the request's text is the requesting agent's, shown as written (Dani 55614 F1).
+  const r = await sendFn(direct ?? 'dm', markIfTestRun(text), { ownerUserId, raw: true })
+  return r.ok ? { attempted: true, sent: true } : { attempted: true, sent: false, error: r.error }
 }
 
 /** What a channel send did, for callers that must react to a miss. */
@@ -88,15 +145,27 @@ export interface ChannelSendResult {
  * the result has to describe the one send it made.
  */
 export async function sendOwnerMessage(text: string): Promise<ChannelSendResult> {
-  const owner = resolveAlertOwnerChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER)
+  const owner = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER)
   if (!CHANNEL_TOKEN || !owner.chatId) {
     const reason = !CHANNEL_TOKEN ? 'nincs token' : `nincs tulajdonos-chat (${owner.reason})`
     logger.warn(`Channel ertesites kihagyva: ${reason}`)
     if (CHANNEL_TOKEN) signalOwnerChatMissing(text, owner.reason ?? 'ismeretlen ok')
     return { sent: false, reason: !CHANNEL_TOKEN ? 'no-token' : 'no-owner-chat' }
   }
-  return sendToChat(owner.chatId, text)
+  return sendToChat(owner.chatId, text, 'owner')
 }
+
+// Card 68cb6715: what a caller may say about an alert, for its delivery log
+// line (see logAlertDelivery). Never the text, never a chat id.
+export interface AlertMeta {
+  /** The agent the alert is about, when there is one. */
+  agent?: string | null
+  /** Which case raised it, e.g. 'permission-prompt'. */
+  kind: string
+}
+
+type AlertRecipient = 'owner' | 'alert-chat'
+type AlertOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'relayed' | 'queued'
 
 // True when operational alerts go to a chat other than the owner's. Callers
 // must then leave owner/partner conversation content (e.g. a preview of a
@@ -106,14 +175,18 @@ export function alertIsRedirected(): boolean {
 }
 
 // Operational alert (watchdogs, restarts, stuck sessions). Goes to
-// ALERT_CHAT_ID when it is set, otherwise to the owner chat.
-export async function notifyChannel(text: string): Promise<void> {
+// ALERT_CHAT_ID when it is set, otherwise to the owner chat. Resolves true when
+// the message was handed to a channel (Slack or the channel provider: every
+// chunk), false when the send was skipped (no token/chat) or failed on every
+// route. Never throws; fire-and-forget callers may ignore the result, a caller
+// that records "alert sent" (dedupe, retry) should record it only on true.
+export async function notifyChannel(text: string, meta?: AlertMeta): Promise<boolean> {
   return deliverWithSlack('alert', text, () => {
     const alertChat = normalizeChatId(ALERT_CHAT_ID)
-    // sendToChat reports now, this caller does not care: drop the result so the
-    // callback keeps its Promise<void> shape (slack-notify wiring contract).
-    if (alertChat) return sendToChat(alertChat, text).then(() => {})
-    return telegramOwner(text)
+    // sendToChat reports a ChannelSendResult; deliverWithSlack takes the
+    // callback's boolean (false = lost), so map it to `sent`.
+    if (alertChat) return sendToChat(alertChat, text, 'alert', { meta, recipient: 'alert-chat' }).then((r) => r.sent)
+    return telegramOwner(text, meta)
   })
 }
 
@@ -127,6 +200,114 @@ type OwnerChatMissingSink = (text: string) => void
 let ownerChatMissingSink: OwnerChatMissingSink | null = null
 let lastOwnerChatMissingSignalAt = 0
 const OWNER_CHAT_MISSING_SIGNAL_MS = 60 * 60 * 1000
+
+// GROMZONOPROVIDER1108: the owner relay of a gromzo install, registered by the dashboard at start (web.ts), like the
+// owner-chat-missing sink above. Every alert goes through; dedup of repeated alerts is the callers' (as for a chat).
+let ownerRelaySink: OwnerChatMissingSink | null = null
+// The agent-text language of the install (AGENT_TEXT_LANG, else DASHBOARD_LANG): a test seam; the dashboard sets it.
+let relayLang: () => 'hu' | 'en' = () => 'hu'
+export function setOwnerRelayLang(fn: () => 'hu' | 'en'): void {
+  relayLang = fn
+}
+
+export function setOwnerRelaySink(sink: OwnerChatMissingSink | null): void {
+  ownerRelaySink = sink
+}
+
+// GROMZONOPROVIDER1108 (Samu 73588): while the install is gromzo-pending the main agent has no Gromzo channel, so it
+// could not deliver a relayed alert. The alert is kept, durable, in the store (one JSON line each, 0600, the newest
+// GROMZO_PENDING_ALERTS_MAX), and flushGromzoPendingOwnerAlerts() hands them to the main agent once it is live (the
+// dashboard sweep calls it). Never dropped in silence.
+export const GROMZO_PENDING_ALERTS_FILE = 'gromzo-owner-alerts.pending.jsonl'
+const GROMZO_PENDING_ALERTS_MAX = 50
+// Dani 73601: "ready" (mxd's socket + the main agent enrolled) is not yet delivery. channels.sh notices it on its own
+// 60 s poll and restarts the unit, and only the NEW session loads the Gromzo plugin; a relay before that lands in the
+// old session, which has no Gromzo tool and is then replaced. So an alert goes out only while the dashboard sweep has
+// SEEN the Gromzo plugin alive in the main session (setGromzoMainLive); otherwise it is kept. A process that is not
+// the dashboard never sees the sweep, so it keeps its alerts too, and the dashboard flushes them.
+let gromzoMainLive = false
+export function setGromzoMainLive(live: boolean): void {
+  gromzoMainLive = live
+}
+const defaultPendingCheck = (): boolean => !gromzoMainLive || !mainGromzoPrimaryReady(MAIN_AGENT_ID)
+let pendingCheck: () => boolean = defaultPendingCheck
+/** Test seam for the pending check (the real one reads the sweep's liveness, mxd's socket and the token file); null
+ *  restores the real one. */
+export function setGromzoPendingCheck(fn: (() => boolean) | null): void {
+  pendingCheck = fn ?? defaultPendingCheck
+}
+
+function queueGromzoOwnerAlert(text: string): boolean {
+  try {
+    const p = join(STORE_DIR, GROMZO_PENDING_ALERTS_FILE)
+    appendFileSync(p, JSON.stringify({ at: new Date().toISOString(), text }) + '\n', { mode: 0o600 })
+    const lines = readFileSync(p, 'utf-8').split('\n').filter(Boolean)
+    if (lines.length > GROMZO_PENDING_ALERTS_MAX) writeFileSync(p, lines.slice(-GROMZO_PENDING_ALERTS_MAX).join('\n') + '\n', { mode: 0o600 })
+    return true
+  } catch (err) {
+    logger.warn({ err }, 'gromzo pending owner alert could not be kept')
+    return false
+  }
+}
+
+/** Hands every kept alert to the main agent (through the relay sink) once it is live, as ONE message (one main-agent
+ *  round, not one per alert); returns how many alerts it carried. A `.flushing` file left by a crash between the two
+ *  renames goes first and is never overwritten; a relay that fails keeps it for the next sweep (Dani 73601). */
+export function flushGromzoPendingOwnerAlerts(): number {
+  if (!ownerRelaySink || pendingCheck()) return 0
+  const p = join(STORE_DIR, GROMZO_PENDING_ALERTS_FILE)
+  const taken = `${p}.flushing`
+  if (!existsSync(taken)) {
+    if (!existsSync(p)) return 0
+    try { renameSync(p, taken) } catch { return 0 }
+  }
+  const texts: string[] = []
+  for (const line of readFileSync(taken, 'utf-8').split('\n').filter(Boolean)) {
+    try {
+      const { text } = JSON.parse(line) as { text: string }
+      if (typeof text === 'string') texts.push(text)
+    } catch { /* a broken line is skipped, the rest still goes */ }
+  }
+  if (texts.length > 0) {
+    const combined = texts.length === 1 ? texts[0] : texts.map((t, i) => `(${i + 1}/${texts.length}) ${t}`).join('\n')
+    if (!relayOwnerViaMainAgent(combined)) {
+      logger.warn({ kept: texts.length }, 'gromzo: the kept alerts could not be relayed; they stay for the next sweep')
+      return 0
+    }
+  }
+  try { renameSync(taken, `${taken}.done`) } catch { /* best-effort */ }
+  logger.info({ delivered: texts.length }, 'gromzo: the alerts kept while pending went to the main agent')
+  return texts.length
+}
+
+function relayOwnerViaMainAgent(text: string, meta?: AlertMeta): boolean {
+  let pending = false
+  try { pending = pendingCheck() } catch { pending = false }
+  if (pending) {
+    const kept = queueGromzoOwnerAlert(text)
+    logAlertDelivery(meta, 'owner', kept ? 'queued' : 'failed')
+    if (kept) logger.warn('Owner alert kept: the install is gromzo-pending (no Gromzo channel yet); it goes out when the main agent is live')
+    return kept
+  }
+  if (!ownerRelaySink) {
+    logAlertDelivery(meta, 'owner', 'skipped')
+    logger.warn('Channel ertesites kihagyva: gromzo telepites, es ebben a folyamatban nincs fo-ugynok tovabbito')
+    return false
+  }
+  try {
+    let lang: 'hu' | 'en' = 'hu'
+    try { lang = relayLang() } catch { /* the default */ }
+    ownerRelaySink(lang === 'en'
+      ? '[owner-alert] An alert for the owner. Send it to them over Gromzo (the owner DM), word for word, and do not answer it here: ' + text
+      : '[owner-alert] Riasztás a tulajdonosnak. Küldd el neki a Gromzón (a tulajdonosi DM-be), szó szerint, és ne válaszolj rá itt: ' + text)
+    logAlertDelivery(meta, 'owner', 'relayed')
+    return true
+  } catch (err) {
+    logger.warn({ err }, 'gromzo owner relay could not be queued')
+    logAlertDelivery(meta, 'owner', 'failed')
+    return false
+  }
+}
 
 export function setOwnerChatMissingSink(sink: OwnerChatMissingSink | null): void {
   ownerChatMissingSink = sink
@@ -151,12 +332,17 @@ function signalOwnerChatMissing(text: string, reason: string): void {
 
 // Owner-facing content (heartbeat digest, security events): always the owner
 // chat, never rerouted by ALERT_CHAT_ID.
-export async function notifyOwner(text: string): Promise<void> {
-  return deliverWithSlack('owner', text, () => telegramOwner(text))
+export async function notifyOwner(text: string, meta?: AlertMeta): Promise<boolean> {
+  return deliverWithSlack('owner', text, () => telegramOwner(text, meta))
 }
 
-async function telegramOwner(text: string): Promise<void> {
-  // CHATID0 -- resolveAlertOwnerChat, not a truthiness test on the raw .env
+async function telegramOwner(text: string, meta?: AlertMeta): Promise<boolean> {
+  // GROMZONOPROVIDER1108: a gromzo install has no bot token and no owner chat id: the owner lives in the Gromzo app,
+  // reached through the MAIN agent (its Gromzo channel has the owner DM). The alert goes to the main agent's inbox
+  // with a relay instruction; without a registered sink (a process that never opens the database) the log line is it.
+  if (CHANNEL_PROVIDER === 'gromzo') return relayOwnerViaMainAgent(text, meta)
+  // CHATID0 -- resolveAlertDeliveryChat (resolveAlertOwnerChat with the owner's OWNER_ALERT_CHAT_ID in front,
+  // ISSUE2556X), not a truthiness test on the raw .env
   // value. The installer writes ALLOWED_CHAT_ID=0 as its placeholder, and "0"
   // is neither empty nor falsy, so a plain truthiness/normalizeChatId-only
   // guard used to PASS on exactly the installs that had no owner chat: the
@@ -169,25 +355,49 @@ async function telegramOwner(text: string): Promise<void> {
   // a single paired DM entry counts as the owner, never a group or channel,
   // and with several entries the alert is not sent (a guess would reach a
   // stranger). The reason is logged, so a skipped alert is visible.
-  const owner = resolveAlertOwnerChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER)
+  const owner = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER)
+  // The skipped send gets its delivery line here, ahead of the branch below,
+  // which stays as it is (card 3ed09d25 extends that branch).
+  if (!CHANNEL_TOKEN || !owner.chatId) logAlertDelivery(meta, 'owner', 'skipped')
   if (!CHANNEL_TOKEN || !owner.chatId) {
     const reason = !CHANNEL_TOKEN ? 'nincs token' : `nincs tulajdonos-chat (${owner.reason})`
     logger.warn(`Channel ertesites kihagyva: ${reason}`)
     // No token means no channel on this install: the log line is enough. A token
     // with no owner chat is the 2026-09-16 shape, and that one must reach someone.
     if (CHANNEL_TOKEN) signalOwnerChatMissing(text, owner.reason ?? 'ismeretlen ok')
-    return
+    return false
   }
-  await sendToChat(owner.chatId, text)
+  return (await sendToChat(owner.chatId, text, 'owner', { meta, recipient: 'owner' })).sent
 }
 
 // PR1655 review, ask 2: this used to return void and swallow every provider
 // exception, so a caller could not tell a delivered notification from a dead
 // one. It reports now; every existing caller ignores the value, so nothing
 // else changes shape.
-async function sendToChat(chatId: string, text: string): Promise<ChannelSendResult> {
+// NOTIFYSENDLOG930 -- every send leaves one line in the channel log: the
+// outcome, the HTTP status of the answer and the id the Bot API gave the new
+// message. Before this, the catches below swallowed every outcome, so neither
+// a delivered nor a lost alert could be told from store/dashboard.log. The
+// line names the target by its role, never the raw chat id, and carries no
+// token and no text: a Bot API error description can quote the text it
+// rejected, so on failure only the status is kept.
+type SendTarget = 'owner' | 'alert'
+
+/** The HTTP status in a provider send error ("Telegram API 403: ...",
+ *  "Discord API 404: ...", "Slack API HTTP 500"), or null when the send never
+ *  got an HTTP answer (timeout, network) or the answer carried no code. */
+function sendErrorStatus(err: unknown): number | null {
+  const m = /(?:Telegram API|Discord API|Slack API HTTP) (\d{3})\b/.exec(err instanceof Error ? err.message : String(err))
+  return m ? Number(m[1]) : null
+}
+
+// `alert` is set by the alert paths only (notifyChannel, notifyOwner): they get
+// the delivery line. sendOwnerMessage leaves it out, since its caller logs the
+// result itself and an approval message is no alert to count.
+async function sendToChat(chatId: string, text: string, target: SendTarget, alert?: { meta?: AlertMeta; recipient: AlertRecipient }): Promise<ChannelSendResult> {
   if (!CHANNEL_TOKEN) {
     logger.warn('Channel ertesites kihagyva: nincs token')
+    if (alert) logAlertDelivery(alert.meta, alert.recipient, 'skipped')
     return { sent: false, reason: 'no-token' }
   }
 
@@ -203,34 +413,67 @@ async function sendToChat(chatId: string, text: string): Promise<ChannelSendResu
   const parseMode = CHANNEL_PROVIDER === 'telegram' ? 'HTML' : undefined
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]
+    const where = { provider: CHANNEL_PROVIDER, target, chunk: i + 1, chunks: chunks.length }
     try {
-      await provider.sendMessage(CHANNEL_TOKEN, chatId, chunk, parseMode)
+      const receipt = await provider.sendMessage(CHANNEL_TOKEN, chatId, chunk, parseMode)
       delivered++
+      logger.info({ ...where, status: receipt?.status ?? null, messageId: receipt?.messageId ?? null }, 'Channel ertesites elkuldve')
     } catch (err) {
       lastError = err
+      const firstStatus = sendErrorStatus(err)
       // #1878 (9): the fallback is THIS chunk without formatting. It used to be
       // outbound.slice(0, 4096), so a failure on chunk N sent the start of the
       // whole message again and chunk N was never delivered.
       try {
-        await provider.sendMessage(CHANNEL_TOKEN, chatId, parseMode === 'HTML' ? telegramHtmlToPlain(chunk) : chunk)
+        const receipt = await provider.sendMessage(CHANNEL_TOKEN, chatId, parseMode === 'HTML' ? telegramHtmlToPlain(chunk) : chunk)
         delivered++
+        logger.info(
+          { ...where, status: receipt?.status ?? null, messageId: receipt?.messageId ?? null, plainTextRetry: true, firstStatus },
+          'Channel ertesites elkuldve',
+        )
       } catch (err2) {
         lastError = err2
-        // Last resort failed too: say so (index only, never the text).
-        logger.warn({ err: err2 instanceof Error ? err2.message : String(err2), chunk: i + 1, of: chunks.length }, 'Channel ertesites: egy resz nem ment ki (formazva sem, sima szovegkent sem)')
+        // Last resort failed too: say so -- the role, the chunk index and the
+        // statuses only, never the text or the Bot API's error words.
+        logger.warn({ ...where, firstStatus, retryStatus: sendErrorStatus(err2) }, 'Channel ertesites SIKERTELEN')
       }
     }
   }
+  const failedChunks = chunks.length - delivered
+  const outcome: AlertOutcome = failedChunks === 0 ? 'sent' : delivered > 0 ? 'partial' : 'failed'
+  if (alert) logAlertDelivery(alert.meta, alert.recipient, outcome, chunks.length, failedChunks)
   if (delivered === 0) {
-    logger.warn({ err: lastError, provider: CHANNEL_PROVIDER }, 'channel send failed on every chunk')
+    // With one chunk the SIKERTELEN line above already says everything; the
+    // summary is for a multi-chunk send. Status only, like the chunk line.
+    if (chunks.length > 1) {
+      logger.warn({ provider: CHANNEL_PROVIDER, target, chunks: chunks.length, status: sendErrorStatus(lastError) }, 'channel send failed on every chunk')
+    }
     return { sent: false, reason: 'send-failed' }
   }
   if (delivered < chunks.length) {
-    logger.warn({ err: lastError, provider: CHANNEL_PROVIDER, delivered, chunks: chunks.length },
+    logger.warn({ provider: CHANNEL_PROVIDER, target, delivered, chunks: chunks.length, status: sendErrorStatus(lastError) },
       'channel send only partially delivered')
     return { sent: false, reason: 'partial' }
   }
   return { sent: true }
+}
+
+// Card 68cb6715: every alert send leaves one line -- sent, partly sent, failed
+// or skipped -- so "which alerts did the owner get last night" is measurable
+// afterwards (2026-09-26: about 30 evening alerts reported, none of them in the
+// log). Who and which case come from the caller's meta when it gives one; the
+// recipient is a role, never a chat id, and the text never enters the line.
+// It is a record, so it is info whatever the outcome: every outcome other than
+// 'sent' already has its own warn line on its path (skipped, failed, partial),
+// and a second warn for the same send would only double the noise.
+function logAlertDelivery(
+  meta: AlertMeta | undefined,
+  recipient: AlertRecipient,
+  outcome: AlertOutcome,
+  chunks = 0,
+  failedChunks = 0,
+): void {
+  logger.info({ agent: meta?.agent ?? null, kind: meta?.kind ?? null, recipient, outcome, chunks, failedChunks }, 'alert delivery')
 }
 
 // The plain-text form of a chunk formatForTelegram produced: its own tags
@@ -253,11 +496,194 @@ export const notifyTelegram = notifyChannel
 // recovery path must never depend on, or be noisy about, Telegram being wired.
 export async function notifySecurityEvent(text: string): Promise<void> {
   // Silent when NEITHER channel is configured; a Slack-only install still gets it.
-  const hasTelegram = !!CHANNEL_TOKEN && !!resolveAlertOwnerChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
+  const hasTelegram = !!CHANNEL_TOKEN && !!resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
   if (!hasTelegram && !(await slackTargetFor('owner'))) return
   try {
     await notifyOwner(text)
   } catch {
     /* never let a notification failure break the recovery action itself */
+  }
+}
+
+/**
+ * DASHUSERGATE1123: a message that carries a secret meant for the owner alone (the password reset code). Unlike
+ * notifyOwner it goes ONLY to a private one-to-one chat with the owner and has no other way out:
+ *   - Slack: the owner's DM only: NOTIFY_SLACK_TARGET when it is a DM channel id (D...), else the DM opened by the
+ *     owner's user id ('dm'); a channel target is never used;
+ *   - Telegram: only the resolved owner chat, and only a private one (a positive chat id; groups are negative);
+ *   - never the Gromzo relay (it hands the text to the main agent's inbox) and never the "undelivered" signal (it
+ *     quotes the text to an agent sink).
+ * The order follows the owner's choice: Slack first when NOTIFY_SLACK_TARGET is set, else Telegram; the other is the
+ * fallback, unless NOTIFY_TELEGRAM_FALLBACK=0 keeps Telegram out after Slack. Never throws, never logs the text.
+ */
+export async function sendOwnerPrivate(
+  text: string,
+  deps: {
+    send?: typeof SendSlack
+    telegram?: (chatId: string, text: string) => Promise<boolean>
+    verdict?: (channel: string, owner: string | null) => Promise<'ok' | 'foreign' | 'unknown'>
+    drift?: (current: string) => Promise<boolean>
+  } = {},
+): Promise<{ sent: true; via: 'slack' | 'telegram' } | { sent: false; reason: 'no_private_channel' | 'failed' }> {
+  let setting: SettingFn
+  try { setting = await loadSetting() } catch { return { sent: false, reason: 'failed' } }
+  const configured = (await slackTargetFor('owner', setting)).trim().replace(/^#/, '')
+  const slackFirst = !!configured
+  // A D... id is a one-to-one DM channel (the owner's notification DM on most installs): posted to directly. Opening
+  // the DM by user id instead needs conversations.open (im:write), which a bot may lack (measured on this host:
+  // missing_scope). Any other target (a channel name or C/G id) is never used: the DM by user id is.
+  const slackTarget = /^D[A-Z0-9]{6,}$/.test(configured) ? configured : 'dm'
+  const noTelegramAfterSlack = slackFirst && setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
+  const ownerChat = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
+  const telegramChat = CHANNEL_PROVIDER === 'telegram' && CHANNEL_TOKEN && ownerChat && /^[1-9]\d*$/.test(ownerChat) ? ownerChat : ''
+  let tried = false
+  const viaSlack = async (): Promise<boolean> => {
+    try {
+      const sn = await import('./slack-notify.js')
+      const send = deps.send ?? sn.sendSlackNotification
+      if (slackTarget !== 'dm') {
+        // The same two checks as the owner's approval DM (sendOwnerSlack): a target changed around the settings route
+        // is announced first, and a D... channel someone other than the owner writes in is never used for the code.
+        await (deps.drift ?? noticeTargetDrift)(slackTarget)
+        const owner = sn.resolveOwnerUserId(setting('SLACK_OWNER_USER_ID'), (() => {
+          try { const f = `${sn.mainSlackStateDir()}/access.json`; return existsSync(f) ? readFileSync(f, 'utf-8') : null } catch { return null }
+        })())
+        if ((await (deps.verdict ?? sn.ownerDmVerdict)(slackTarget, owner)) === 'foreign') {
+          tried = true
+          logger.error({ channel: slackTarget }, 'owner private message NOT sent: someone other than the owner writes in that Slack DM (NOTIFY_SLACK_TARGET)')
+          return false
+        }
+      }
+      const r = await send(slackTarget, markIfTestRun(text), { ownerUserId: setting('SLACK_OWNER_USER_ID'), raw: true })
+      if (r.ok) return true
+      // no_slack_token / unresolved_target: Slack is not set up for a DM here, which is not a failed try.
+      if (!/^(no_slack_token|unresolved_target)/.test(r.error ?? '')) tried = true
+      logger.warn({ error: r.error }, 'owner private message: Slack DM not sent')
+      return false
+    } catch (err) {
+      tried = true
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'owner private message: Slack DM threw')
+      return false
+    }
+  }
+  const viaTelegram = async (): Promise<boolean> => {
+    if (!telegramChat) return false
+    tried = true
+    try {
+      if (deps.telegram) return await deps.telegram(telegramChat, text)
+      return (await sendToChat(telegramChat, text, 'owner', { recipient: 'owner' })).sent
+    } catch {
+      return false
+    }
+  }
+  if (slackFirst) {
+    if (await viaSlack()) return { sent: true, via: 'slack' }
+    if (!noTelegramAfterSlack && (await viaTelegram())) return { sent: true, via: 'telegram' }
+  } else {
+    if (await viaTelegram()) return { sent: true, via: 'telegram' }
+    if (await viaSlack()) return { sent: true, via: 'slack' }
+  }
+  return { sent: false, reason: tried ? 'failed' : 'no_private_channel' }
+}
+
+/**
+ * APPROVALSLACK1030 (Samu 66026): NOTIFY_SLACK_TARGET names where the owner's approval requests go (a raw D id is
+ * posted to directly). When it changes, the OLD target is told, so a change made around the gate (a text brake) is
+ * still seen where the owner was reading. Never throws; logged either way. Exported for tests.
+ */
+export async function announceSlackTargetChange(oldTarget: string, newTarget: string, opts: { send?: typeof SendSlack; now?: Date; lang?: 'hu' | 'en' } = {}): Promise<{ sent: boolean; reason?: string }> {
+  const before = oldTarget.trim()
+  const after = newTarget.trim()
+  if (!before) return { sent: false, reason: 'no_old_target' }
+  if (before === after) return { sent: false, reason: 'unchanged' }
+  try {
+    // APPROVALTAGEN1108: in the install's approval-text language (the explicit AGENT_TEXT_LANG).
+    const { OWNER_TEXT, formatMoment } = await import('./web/approval-texts.js')
+    const lang = opts.lang ?? (await import('./web/agent-text-lang.js')).approvalTextLang()
+    const text = OWNER_TEXT[lang].targetChanged(before, after, formatMoment(opts.now ?? new Date(), lang))
+    const send = opts.send ?? (await import('./slack-notify.js')).sendSlackNotification
+    const r = await send(before, text, { raw: true })
+    if (r.ok) {
+      logger.warn({ before, after }, 'owner Slack target changed: the old target was told')
+      return { sent: true }
+    }
+    logger.warn({ before, after, error: r.error }, 'owner Slack target changed: telling the OLD target FAILED')
+    return { sent: false, reason: r.error ?? 'send_failed' }
+  } catch (err) {
+    logger.warn({ err }, 'owner Slack target changed: telling the old target threw')
+    return { sent: false, reason: 'error' }
+  }
+}
+
+/** The owner Slack target last announced (Dani 66036): a store file behind the db-write-gate. */
+export function announcedTargetPath(storeDir: string = STORE_DIR): string {
+  return `${storeDir}/.owner-slack-target`
+}
+
+/**
+ * Dani 66036: compares the owner Slack target in effect with the one last announced. On a difference the OLD target is
+ * told (announceSlackTargetChange) and the new one recorded, so a change that went around the settings route is seen
+ * at the next owner DM. The first sight (no record, no old value given) only records. Never throws.
+ */
+export async function noticeTargetDrift(
+  current: string,
+  opts: { fallbackOld?: string; read?: () => string | null; write?: (v: string) => void; announce?: (oldT: string, newT: string) => Promise<unknown> } = {},
+): Promise<boolean> {
+  const read = opts.read ?? (() => { try { const f = announcedTargetPath(); return existsSync(f) ? readFileSync(f, 'utf-8') : null } catch { return null } })
+  const write = opts.write ?? ((v: string) => { try { writeFileSync(announcedTargetPath(), v, { mode: 0o600 }) } catch (err) { logger.warn({ err }, 'owner Slack target record could not be written') } })
+  const announce = opts.announce ?? ((o: string, n: string) => announceSlackTargetChange(o, n))
+  try {
+    const stored = read()
+    const now = current.trim()
+    const old = (stored ?? opts.fallbackOld ?? '').trim()
+    if (stored === null && !opts.fallbackOld) { write(now); return false }
+    if (old === now) { if (stored === null || stored.trim() !== now) write(now); return false }
+    await announce(old, now)
+    write(now)
+    return true
+  } catch (err) {
+    logger.warn({ err }, 'owner Slack target drift check failed')
+    return false
+  }
+}
+
+/**
+ * APPROVALSLACK1030 (2), Dani 65925 / Samu 65935: the Slack id whose reaction approves changed. The OLD owner gets a DM
+ * about it, so a change made around the gate (a text brake, not an OS boundary) is still seen by the person it
+ * replaced. The effective ids resolve as the DM target does (the setting, else the single allowFrom entry). Never
+ * throws; the result is logged either way. Exported for tests (send and readAccess are injectable).
+ */
+export async function announceSlackOwnerChange(
+  oldSetting: string,
+  newSetting: string,
+  opts: { send?: typeof SendSlack; readAccess?: () => string | null; now?: Date; lang?: 'hu' | 'en' } = {},
+): Promise<{ sent: boolean; reason?: string }> {
+  try {
+    const sn = await import('./slack-notify.js')
+    const access = opts.readAccess ? opts.readAccess() : (() => {
+      try {
+        const f = `${sn.mainSlackStateDir()}/access.json`
+        return existsSync(f) ? readFileSync(f, 'utf-8') : null
+      } catch { return null }
+    })()
+    const before = sn.resolveOwnerUserId(oldSetting, access)
+    const after = sn.resolveOwnerUserId(newSetting, access)
+    if (!before) return { sent: false, reason: 'no_old_owner' }
+    if (before === after) return { sent: false, reason: 'unchanged' }
+    // APPROVALTAGEN1108: in the install's approval-text language (the explicit AGENT_TEXT_LANG).
+    const { OWNER_TEXT, formatMoment } = await import('./web/approval-texts.js')
+    const lang = opts.lang ?? (await import('./web/agent-text-lang.js')).approvalTextLang()
+    const text = OWNER_TEXT[lang].ownerChanged(before, after, formatMoment(opts.now ?? new Date(), lang))
+    const send = opts.send ?? sn.sendSlackNotification
+    const r = await send('dm', text, { ownerUserId: before, raw: true })
+    if (r.ok) {
+      logger.warn({ before, after }, 'approval Slack owner changed: the old owner was told')
+      return { sent: true }
+    }
+    logger.warn({ before, after, error: r.error }, 'approval Slack owner changed: telling the OLD owner FAILED')
+    return { sent: false, reason: r.error ?? 'send_failed' }
+  } catch (err) {
+    logger.warn({ err }, 'approval Slack owner changed: telling the old owner threw')
+    return { sent: false, reason: 'error' }
   }
 }

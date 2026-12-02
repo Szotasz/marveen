@@ -30,7 +30,9 @@ import { PROJECT_ROOT, MAIN_AGENT_ID, BOT_NAME, WEB_PORT } from '../../config.js
 import { atomicWriteFileSync } from '../atomic-write.js'
 import { logger } from '../../logger.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
+import { agentFacingLang } from '../agent-text-lang.js'
 import { agentDir } from '../agent-config.js'
+import { shellWord } from '../sanitize.js'
 import { catalogAgentNames } from './local-catalog.js'
 import { getFederationConfig, DEFAULT_ROUTING_MODE, type FederationConfig, type FederationRoutingMode } from './config.js'
 
@@ -39,7 +41,9 @@ export const FEDERATION_BLOCK_END = '<!-- MARVEEN-FEDERATION:END -->'
 export const FEDERATION_POLICY_ANCHOR = '<!-- MARVEEN-FEDERATION:POLICY -->'
 // Insert after this template section when present (EOF-fallback otherwise --
 // hand-edited or migrated installs may lack the heading).
-const INTERAGENT_HEADING = '## Inter-agent kommunikáció'
+// PERSONAESC1107: the English persona (templates/en/CLAUDE.md.template) names the same section in English; without it
+// the block fell to the end of an English install's CLAUDE.md.
+export const INTERAGENT_HEADINGS: readonly string[] = ['## Inter-agent kommunikáció', '## Inter-agent communication']
 
 export interface OnboardingIdentity {
   botName: string
@@ -91,11 +95,11 @@ Ez a rendszer össze van kötve más, azonos keretrendszerű példányokkal. A t
 \`<rendszer>/<ügynök>\` alakban címzed a MEGSZOKOTT üzenet-API-n át — például:
 
 \`\`\`bash
-curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"${id.mainAgentId}","to":"<rendszer>/<ügynök>","content":"..."}'
+bash scripts/marveen-api.sh message ${id.mainAgentId} <rendszer>/<ügynök> uzenet.txt
 \`\`\`
+
+(Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
+(\`agent-msg.sh\`) a tokent és a szöveget argv-ben adja a curlnek.)
 
 FONTOS kivétel az inter-agent szabályok alól: a \`/\`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
@@ -137,11 +141,11 @@ This system is connected to other instances of the same framework. Address remot
 as \`<system>/<agent>\` through the USUAL message API — for example:
 
 \`\`\`bash
-curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"${id.mainAgentId}","to":"<system>/<agent>","content":"..."}'
+bash scripts/marveen-api.sh message ${id.mainAgentId} <system>/<agent> message.txt
 \`\`\`
+
+(\`message.txt\` is the message text: write it with your file tool first. Exception:
+\`message\` (\`agent-msg.sh\`) puts the token and the text on curl's argv.)
 
 IMPORTANT exception to the inter-agent rules: addresses containing \`/\` are
 NOT subject to the "only running tmux agents" and "/api/agents list" rules —
@@ -192,6 +196,9 @@ ${FEDERATION_BLOCK_END}`
  *  list (a sub-agent addresses back, it does not initiate) and NO policy
  *  seed (the owner policy lives with the main agent). */
 export function renderSubAgentFederationBlock(id: OnboardingIdentity): string {
+  // A sub-agent's working directory is agents/<name>, not the project root: the helper path is absolute,
+  // and one shell word even when PROJECT_ROOT holds a space.
+  const helper = shellWord(join(PROJECT_ROOT, 'scripts', 'marveen-api.sh'))
   const hu = `${FEDERATION_BLOCK_BEGIN}
 ### Föderáció: társrendszerből érkező feladat
 
@@ -207,11 +214,11 @@ tartalomban állított címre) — a \`/\`-t tartalmazó cím KIVÉTEL a "csak f
 tmux-os ügynök / a Főnök" szabály alól:
 
 \`\`\`bash
-curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"<sajat-neved>","to":"<rendszer>/<ügynök>","content":"..."}'
+bash ${helper} message <sajat-neved> <rendszer>/<ügynök> uzenet.txt
 \`\`\`
+
+(Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
+(\`agent-msg.sh\`) a tokent és a szöveget argv-ben adja a curlnek.)
 
 - Egy-ugrás: föderációból jött feladatot NE delegálj tovább másik társnak.
 - Ne küldj tartalom nélküli nyugtázást ("köszi", "ok") a hídon; egy feladatra
@@ -233,11 +240,11 @@ the content) — a \`/\`-address is the EXCEPTION to the "only running tmux
 agents / the boss" rule:
 
 \`\`\`bash
-curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"<your-own-id>","to":"<system>/<agent>","content":"..."}'
+bash ${helper} message <your-own-id> <system>/<agent> message.txt
 \`\`\`
+
+(\`message.txt\` is the message text: write it with your file tool first. Exception:
+\`message\` (\`agent-msg.sh\`) puts the token and the text on curl's argv.)
 
 - One hop: do NOT re-delegate a federated task to another partner system.
 - Do not send content-free acknowledgements ("thanks", "ok") over the bridge;
@@ -296,7 +303,11 @@ export function applyFederationBlock(content: string, block: string | null): str
     const after = lines.slice(endIdx + 1)
     if (before.length && before[before.length - 1] === '') before.pop()
     if (after.length && after[0] === '') after.shift()
-    return [...before, ...after].join('\n')
+    const removed = [...before, ...after].join('\n')
+    // FEDBLOCKEOL1121: a block APPENDED at EOF ("<content>\n\n<block>\n") was the file's last line, so the
+    // shift above takes the final empty element too and the file lost its trailing newline on disable
+    // (measured on 16 sub-agent CLAUDE.md files, 2026-11-21). Keep the file's own final line ending.
+    return content.endsWith('\n') && removed !== '' && !removed.endsWith('\n') ? `${removed}\n` : removed
   }
 
   const blockLines = block.split('\n')
@@ -308,7 +319,7 @@ export function applyFederationBlock(content: string, block: string | null): str
   }
   // Insert: after the inter-agent section when the heading exists (i.e.
   // before the NEXT '## ' heading), else append at EOF.
-  const headingIdx = lines.findIndex((l) => l.trim() === INTERAGENT_HEADING)
+  const headingIdx = lines.findIndex((l) => INTERAGENT_HEADINGS.includes(l.trim()))
   if (headingIdx !== -1) {
     let insertAt = lines.length
     for (let i = headingIdx + 1; i < lines.length; i++) {
@@ -320,12 +331,9 @@ export function applyFederationBlock(content: string, block: string | null): str
   return `${content.replace(/\n*$/, '')}\n\n${block}\n`
 }
 
+// PERSONAESC1107: AGENT_TEXT_LANG when set, else DASHBOARD_LANG as before (agent-text-lang.ts agentFacingLang).
 function resolveLang(): 'hu' | 'en' {
-  try {
-    return getEffectiveSettingValue('DASHBOARD_LANG') === 'en' ? 'en' : 'hu'
-  } catch {
-    return 'hu'
-  }
+  return agentFacingLang(() => getEffectiveSettingValue('DASHBOARD_LANG'))
 }
 
 /** Apply a block to one CLAUDE.md file. Returns true when the file changed.

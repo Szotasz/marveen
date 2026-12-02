@@ -495,6 +495,9 @@ nav { display: flex; gap: 4px; }
 }
 .team-node-name { font-weight: 600; font-size: 14px; color: var(--text); margin-bottom: 2px; }
 .team-node-meta { font-size: 12px; color: var(--text-muted); }
+/* Owner-written tagline: it says what the agent does, so it reads stronger
+   than the muted role line it replaces, and wraps instead of widening the node. */
+.team-node-tagline { color: var(--text); text-align: center; overflow-wrap: anywhere; }
 .team-connector {
   width: 2px;
   height: 16px;
@@ -606,19 +609,21 @@ main {
   background: var(--bg-input);
   overflow: hidden;
 }
-/* Weekly row: 7 equal day segments over the fill (separators drawn in the
-   card colour, so they read as gaps), day names underneath, and a thin
-   "now" marker. The fill is USAGE, the marker is TIME: usage right of the
-   marker means the week is being spent faster than it passes. */
+/* Weekly row: one segment per calendar day (a partial first and last day
+   when the reset is not at midnight), separators drawn in the card colour
+   so they read as gaps, day names underneath (column widths set inline to
+   match), and a thin "now" marker. The fill is USAGE, the marker is TIME:
+   usage right of the marker means the week is being spent faster than it
+   passes. */
 .quota-bar-col { position: relative; min-width: 0; }
 .quota-bar-track.week { position: relative; }
-.quota-bar-track.week::after {
-  content: '';
+.quota-bar-sep {
   position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(to right,
-    transparent 0, transparent calc(100% / 7 - 2px),
-    var(--bg-card) calc(100% / 7 - 2px), var(--bg-card) calc(100% / 7));
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--bg-card);
   pointer-events: none;
 }
 .quota-bar-now {
@@ -641,7 +646,7 @@ main {
    marker on the track still mark the days. */
 .quota-bar-days {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, 1fr); /* overridden inline per window */
   margin-top: 3px;
   font-size: 10px;
   color: var(--text-muted);
@@ -719,6 +724,60 @@ main {
 @media (max-width: 1000px) {
   .overview-grid { grid-template-columns: 1fr; }
 }
+
+/* === Projects overview === */
+.projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+.project-card-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+  margin: 10px 0;
+}
+.project-card-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width var(--transition);
+}
+.project-card-desc {
+  font-size: 13px;
+  color: var(--text-muted);
+  min-height: 1.4em;
+  margin: 8px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.project-card-desc-edit {
+  width: 100%;
+  min-height: 56px;
+  font-size: 13px;
+  font-family: inherit;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  resize: vertical;
+  box-sizing: border-box;
+}
+.project-card-assignees {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.project-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
 .overview-card {
   padding: 20px;
   border: 1px solid var(--border);
@@ -733,6 +792,22 @@ main {
 }
 .overview-card-head h3 { font-size: 16px; font-weight: 600; }
 .overview-card-meta { font-size: 12px; color: var(--text-muted); }
+
+/* Overview token card: one row per agent, bar = share of the busiest agent. */
+.overview-token-card { margin-top: 14px; }
+.overview-token-more { text-decoration: none; }
+.overview-token-more:hover { color: var(--accent); }
+.overview-tokens { display: flex; flex-direction: column; gap: 10px; }
+.overview-token-row { display: grid; grid-template-columns: 120px 1fr auto; gap: 4px 12px; align-items: center; }
+.overview-token-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-token-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.overview-token-bar-fill { height: 100%; border-radius: 4px; background: var(--accent); }
+.overview-token-value { min-width: 64px; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.overview-token-sub { grid-column: 2 / 4; font-size: 11px; color: var(--text-muted); }
+.overview-token-total { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+@media (max-width: 600px) {
+  .overview-token-row { grid-template-columns: 90px 1fr auto; }
+}
 
 .overview-team-graph {
   padding: 12px 0;
@@ -806,6 +881,35 @@ main {
 .overview-activity-time { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
 
 /* === Kanban Board === */
+/* Board summary strip (card ed3c8caf, #569): same look as the ongoing strip. */
+.kanban-summary[hidden] { display: none; }
+.kanban-summary {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: var(--bg-input);
+  border-radius: var(--radius);
+  border-left: 3px solid #3b82f6;
+}
+.kanban-summary-head { display: flex; align-items: center; gap: 10px; cursor: pointer; flex-wrap: wrap; }
+.kanban-summary-totals { font-size: 13px; color: var(--text-muted); }
+.kanban-summary-body { display: grid; gap: 6px; margin-top: 8px; }
+.kanban-summary-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.kanban-summary-who { font-size: 13px; font-weight: 600; color: var(--text); min-width: 90px; }
+.kanban-summary-kind { font-size: 12px; color: var(--text-muted); margin-left: 4px; }
+.kanban-summary-kind-stuck { color: #d97706; }
+.kanban-summary-more { font-size: 12px; color: var(--text-muted); }
+.kanban-summary-chip {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-card);
+  border: 1px solid var(--border, transparent);
+  border-radius: 12px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kanban-summary-chip:hover { border-color: #3b82f6; }
 /* Ongoing tasks strip: one slim row above the board (see KANBAN_ONGOING_LABEL). */
 .kanban-ongoing[hidden] { display: none; }
 .kanban-ongoing {
@@ -1554,7 +1658,11 @@ main {
 }
 .card-detail-test-steps.is-testing h4 { color: var(--accent, #7c9cff); }
 
+/* Card 0f21864e (#568): tokens per card, same heading style as the labels. */
+.card-detail-tokens { margin-bottom: 20px; }
+.card-detail-tokens-body { font-size: 13px; color: var(--text); display: grid; gap: 2px; }
 .card-detail-labels { margin-bottom: 20px; }
+.card-detail-tokens h4,
 .card-detail-labels h4 {
   font-size: 12px;
   font-weight: 600;
@@ -1752,7 +1860,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agents-grid[data-card-mode="activity"] .agent-card { border-left-width: 4px; }
 .agents-grid[data-card-mode="activity"] .agent-card.act-working { border-left-color: #22c55e; }
 .agents-grid[data-card-mode="activity"] .agent-card.act-idle    { border-left-color: #9ca3af; }
+/* Main thread idle, sub-agents working: a different green (teal, dashed) so it
+   never reads as the main thread's own solid green. */
+.agents-grid[data-card-mode="activity"] .agent-card.act-subagents { border-left-color: #14b8a6; border-left-style: dashed; }
 .agents-grid[data-card-mode="activity"] .agent-card.act-error   { border-left-color: #ef4444; }
+.agents-grid[data-card-mode="activity"] .agent-card.act-dead    { border-left-color: #b91c1c; }
 .agents-grid[data-card-mode="activity"] .agent-card.act-unknown { border-left-color: #eab308; }
 .agents-grid[data-card-mode="activity"] .agent-card.act-stopped { border-left-color: #6b7280; opacity: 0.7; }
 /* A stopped agent has no session to open, so its card is not clickable -- same
@@ -1864,6 +1976,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agent-model-badge.opus { background: rgba(217,119,87,0.12); color: var(--accent); }
 .agent-model-badge.sonnet { background: var(--info-soft); color: var(--info); }
 .agent-model-badge.haiku { background: var(--success-soft); color: var(--success); }
+/* The agent's custom provider was deleted: it will not start until it gets another model. */
+.agent-model-badge.provider-missing { background: var(--danger-soft); color: var(--danger); }
 
 /* Context-window-used badge (Agents grid card). Tiers mirror context-guard's
    own default actPct/hardPct (90%/97%) -- see contextPctBadgeHtml in app.js. */
@@ -2696,6 +2810,23 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .hint { font-weight: 400; color: var(--text-muted); }
 
+/* Base look for a .input field outside a styled container: without it the field
+   was the browser's unstyled white box (the Vault add forms, the Background
+   tasks and Ideas filters, the idea detail selects). No width, so nothing moves;
+   the container rules (.form-group input, .notes-form .input, ...) are more
+   specific and keep their own look. */
+.input {
+  padding: 6px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--text);
+  outline: none;
+}
+.input:focus { border-color: var(--accent); }
+
 .form-group input,
 .form-group textarea,
 .form-group select {
@@ -2825,6 +2956,17 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 
 .detail-info h3 { font-size: 18px; font-weight: 600; }
+/* AGENTRENAME1125: the display name is edited in place, next to the name. */
+.detail-name-row { display: flex; align-items: center; gap: 6px; }
+.detail-name-row[hidden] { display: none; }
+.detail-rename-btn { background: none; border: none; padding: 4px; border-radius: 4px; color: var(--text-muted); cursor: pointer; line-height: 0; }
+.detail-rename-btn:hover { color: var(--text); background: var(--bg-input); }
+.detail-rename-btn[hidden] { display: none; }
+.detail-rename-form { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+.detail-rename-form[hidden] { display: none; }
+.detail-rename-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.detail-rename-fields .input { flex: 1 1 180px; min-width: 0; }
+.detail-rename-hint { color: var(--text-muted); font-size: 12px; }
 .detail-info p { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
 
 .detail-section { margin-bottom: 24px; }
@@ -2894,6 +3036,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   white-space: nowrap;
 }
 .toast.visible { transform: translateX(-50%) translateY(0); }
+/* The kind showToast() was given: an error red, a success green, a warning amber, the same in both themes. White
+   text keeps at least 4.5:1 on each (--danger 4.8:1; --success itself is only 3.7:1, so a darker shade of it). */
+.toast.toast-error { background: var(--danger); color: #fff; }
+.toast.toast-success { background: #5f7148; color: #fff; }
+.toast.toast-warn { background: #b45309; color: #fff; }
 
 /* === Tasks === */
 .tasks-empty {
@@ -2945,6 +3092,16 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .badge-paused {
   background: rgba(217, 119, 87, 0.12);
   color: var(--accent);
+}
+.badge-not-firing {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.schedule-not-firing {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }
 .badge-heartbeat {
   background: rgba(200, 80, 120, 0.12);
@@ -3528,6 +3685,15 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   font-size: 13px;
   color: var(--text-secondary);
   line-height: 1.5;
+}
+/* Card 3ddb2b1d (#572): the title line above the one-line snippet. */
+.mem-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
 }
 .mem-content-short {
   white-space: nowrap;
@@ -4493,6 +4659,23 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   color: var(--text-muted);
   font-family: inherit;
 }
+
+/* Adopted open-source inventory (connectors page) */
+.oss-inv-note { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; line-height: 1.45; }
+.oss-inv-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; font-size: 12px; }
+.oss-inv-meta { color: var(--text-muted); flex: 1 1 220px; min-width: 0; }
+.oss-inv-check { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); cursor: pointer; }
+.oss-inv-agent { margin-bottom: 12px; }
+.oss-inv-agent-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.oss-inv-agent-counts { font-weight: 400; font-size: 11px; color: var(--text-muted); }
+.oss-inv-item { flex-direction: column; align-items: stretch; gap: 2px; font-family: inherit; }
+.oss-inv-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.oss-inv-name { font-family: monospace; font-weight: 500; overflow-wrap: anywhere; color: var(--text); text-decoration: none; }
+a.oss-inv-name:hover { text-decoration: underline; }
+.oss-inv-type { font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); color: var(--text-muted); }
+.oss-inv-version { font-family: monospace; font-size: 12px; color: var(--text-muted); }
+.oss-inv-sub { font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.oss-inv-effect { font-size: 12px; overflow-wrap: anywhere; }
 .github-repo-actions {
   display: flex;
   gap: 4px;
@@ -4514,6 +4697,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   padding: 6px 10px;
   border-radius: var(--radius-sm);
   font-size: 13px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 .github-repo-status.loading { background: var(--bg-card); color: var(--accent); border: 1px solid var(--accent); }
 .github-repo-status.error { background: var(--bg-card); color: var(--danger); border: 1px solid var(--danger); }
@@ -4689,14 +4874,33 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   margin-left: 6px;
 }
 
+/* The inputs take a full row each and the buttons wrap under them, right
+   aligned: in one row an input's intrinsic width pushed Save/Cancel out past
+   the card's right edge. */
 .vault-card-edit-form {
-  padding: 10px 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
   align-items: center;
 }
-.vault-card-edit-form .input { flex: 1; }
+.vault-card-edit-form .input { flex: 1 1 100%; }
+/* .input has no base style, so these fields were the browser's white box. */
+.vault-card-edit-form .input,
+.connector-external-add .input {
+  min-width: 0;
+  padding: 6px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  color: var(--text);
+  outline: none;
+}
+.vault-card-edit-form .input:focus,
+.connector-external-add .input:focus { border-color: var(--accent); }
 
 /* === SSH Vault Section === */
 .ssh-section {
@@ -4705,6 +4909,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-top: 1px solid var(--border);
 }
 .ssh-key-store-section { margin-top: 28px; }
+.vault-secrets-header { margin-top: 28px; }
 
 /* Key assign select in card/table */
 .ssh-key-select {
@@ -4916,6 +5121,33 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   .ssh-section-header { flex-direction: column; }
 }
 
+/* Web logins (VAULTLOGIN1112) */
+/* A grid item is as wide as its widest no-wrap line by default; a long origin or username must not push the card past the screen. */
+.web-login-card { min-width: 0; }
+.web-login-card .ssh-card-head { align-items: center; }
+.web-login-card .ssh-card-name { overflow-wrap: anywhere; }
+.web-login-card .ssh-card-row span { min-width: 0; overflow-wrap: anywhere; }
+.web-login-card .ssh-card-meta, .web-login-card .ssh-card-meta span { font-family: inherit; }
+.web-login-last { color: var(--text-muted); font-size: 12px; }
+.web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.web-login-locked { flex-shrink: 0; }
+.web-login-advanced { margin: 0 0 16px; }
+.web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
+.web-login-agents-group { margin-bottom: 16px; }
+.web-login-agents { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 4px 0; }
+.web-login-agent { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.web-login-hint { font-size: 12px; color: var(--text-muted); margin: 4px 0 0; }
+.web-login-note {
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-size: 13px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.web-login-note[hidden] { display: none; }
+
 /* SSH keygen + info modal styles */
 .ssh-pubkey-label {
   display: flex;
@@ -5120,6 +5352,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .modal-close:hover { color: var(--text); }
 .modal-body { padding: 16px 20px; }
+/* The class's display:flex outranks the browser's [hidden] default; the keygen and scan modals hide their footer. */
+.modal-footer[hidden] { display: none; }
 .modal-desc { font-size: 13px; color: var(--text-muted); margin: 0 0 12px; }
 .modal-footer {
   display: flex;
@@ -5909,7 +6143,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 
 .skill-health-label.skill-health-ok   { background: var(--success-soft, rgba(34,197,94,.15)); color: var(--success); }
-.skill-health-label.skill-health-warn { background: rgba(245,158,11,.15); color: var(--warning, #f59e0b); }
+.skill-health-label.skill-health-warn { background: rgba(245,158,11,.15); color: var(--accent); }
 .skill-health-label.skill-health-err  { background: var(--danger-soft, rgba(239,68,68,.15)); color: var(--danger); }
 
 .skill-keyword-tag {
@@ -5968,6 +6202,13 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   margin-top: 10px;
 }
 
+/* The skill detail modal hides these by the hidden attribute (no keywords, no
+   agents, not editing); the display rules above would otherwise keep them on
+   screen, and the edit row's Cancel would look dead. */
+.skill-detail-keywords[hidden] { display: none; }
+.skill-detail-agents-coverage[hidden] { display: none; }
+.skill-detail-edit-actions[hidden] { display: none; }
+
 .skill-detail-rendered {
   white-space: normal;
   font-family: var(--font-sans, inherit);
@@ -5999,6 +6240,33 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .md-rendered pre code { background: none; padding: 0; }
 .md-rendered :not(pre) > code { border-radius: 3px; padding: 1px 5px; }
 
+/* MARVEENGAPS1020 (b): skills waiting for approval */
+.skills-pending {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--warning, #d4a52c);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+.skills-pending-title { font-size: 15px; margin: 0 0 6px; }
+.skills-pending-intro { font-size: 13px; color: var(--text-secondary); margin: 0 0 12px; line-height: 1.5; }
+.skills-pending-card { border-top: 1px solid var(--border); padding: 12px 0 4px; }
+.skills-pending-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.skills-pending-meta { font-size: 12px; color: var(--text-muted); }
+.skills-pending-sub { font-size: 12px; font-weight: 600; margin: 10px 0 4px; color: var(--text-secondary); }
+.skills-pending-findings { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.skills-pending-pattern { display: inline-block; min-width: 150px; font-weight: 600; color: var(--danger); margin-right: 6px; }
+.skills-pending-excerpt { display: block; color: var(--text-muted); white-space: pre-wrap; }
+.skills-pending-warn { font-size: 12px; color: var(--danger); margin-top: 6px; }
+.skills-pending-target { font-size: 13px; font-weight: 600; margin: 6px 0 2px; }
+.skills-pending-target.is-global { color: var(--danger); }
+.skills-pending-sub.is-flagged { color: var(--danger); }
+.skills-pending-file { font-size: 12px; margin: 2px 0; overflow-wrap: anywhere; }
+.skills-pending-file summary.is-flagged { color: var(--danger); }
+.skills-pending-file pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-code); padding: 10px; border-radius: 6px; font-size: 12px; }
+.skills-pending-sha { font-family: monospace; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.skills-pending-actions { display: flex; gap: 8px; margin: 10px 0 6px; flex-wrap: wrap; }
 .skills-stats {
   display: flex;
   gap: 12px;
@@ -6483,6 +6751,87 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 /* === Settings page === */
 .settings-group { margin-bottom: 28px; }
 .settings-group:last-child { margin-bottom: 0; }
+.confirm-dialog p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+.confirm-dialog-token {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.settings-reset-confirm-keys {
+  list-style: none;
+  margin: 0 0 20px;
+  padding: 4px 14px;
+  max-height: 40vh;
+  overflow-y: auto;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.settings-reset-confirm-keys li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.settings-reset-confirm-keys li:last-child { border-bottom: none; }
+.settings-reset-confirm-key {
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+}
+.settings-reset-confirm-change {
+  font-family: var(--font-mono, monospace);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.confirm-dialog-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.confirm-dialog-check input { margin-top: 2px; flex: none; }
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+  gap: 8px;
+}
+/* .btn-primary is a full-width block by default; here the confirm button must
+   not outweigh Cancel, which is the safe choice and holds the focus. */
+.confirm-dialog-actions .btn-primary,
+.confirm-dialog-actions .btn-danger,
+.confirm-dialog-actions .btn-secondary {
+  width: auto;
+  min-width: 120px;
+  /* Same box for both: .btn-primary alone carries a top margin, a larger
+     padding and font, which left the two buttons on different baselines. */
+  margin: 0;
+  padding: 10px 20px;
+  font-size: 14px;
+}
+.settings-group-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 10px;
+}
 .settings-group-title {
   font-size: 13px;
   font-weight: 600;
@@ -6657,6 +7006,23 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 6px;
+}
+
+/* "Log in to add a plan" (SETUPTOKENWIZ1022): link, code field, submit. */
+.claude-plans-login-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* display:flex would override the hidden attribute without this. */
+.claude-plans-login-step[hidden] {
+  display: none;
+}
+.claude-plans-login-step .form-row {
+  width: 100%;
+  align-items: center;
 }
 .claude-plans-form-actions {
   display: flex;
@@ -6927,7 +7293,9 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .activity-card.act-working { border-left-color: #22c55e; }
 .activity-card.act-idle    { border-left-color: #9ca3af; }
+.activity-card.act-subagents { border-left-color: #14b8a6; border-left-style: dashed; }
 .activity-card.act-error   { border-left-color: #ef4444; }
+.activity-card.act-dead    { border-left-color: #b91c1c; }
 .activity-card.act-unknown { border-left-color: #eab308; }
 .activity-card.act-stopped { border-left-color: #6b7280; opacity: 0.7; }
 .activity-card.act-clickable { cursor: pointer; transition: background 0.15s, box-shadow 0.15s; }
@@ -6953,7 +7321,9 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   animation: badge-breathe 2s ease-in-out infinite;
 }
 .activity-badge.act-idle    { background: rgba(156,163,175,0.18); color: #6b7280; }
+.activity-badge.act-subagents { background: rgba(20,184,166,0.15); color: #0d9488; }
 .activity-badge.act-error   { background: rgba(239,68,68,0.15); color: #dc2626; }
+.activity-badge.act-dead    { background: rgba(185,28,28,0.18); color: #b91c1c; font-weight: 600; }
 .activity-badge.act-unknown { background: rgba(234,179,8,0.18); color: #ca8a04; }
 .activity-badge.act-stopped { background: rgba(107,114,128,0.15); color: #6b7280; }
 
@@ -7128,6 +7498,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .bubble-out .bubble-id-chip { background: rgba(255,255,255,0.25); color: #fff; }
 .bubble-in .bubble-id-chip { background: var(--bg-hover); color: var(--text-muted); }
+/* Status/reply badges keep their theme colours on the neutral incoming bubble, but on the
+   accent-filled outgoing bubble those colours vanish (measured: green "reply" badge 1.14:1,
+   accent "failed" badge 1.0:1). A dark tint, not the id chip's white one: white on a
+   white-tinted accent is only 2.3:1, on a 20% black tint it is 4.6:1 (AA). */
+.bubble-out .badge { background: rgba(0,0,0,0.2); color: #fff; }
 .bubble-text { font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .bubble-out .bubble-text { color: #fff; }
 .bubble-time { font-size: 10px; opacity: 0.55; text-align: right; margin-top: 2px; }
@@ -7412,6 +7787,30 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   line-height: 1.4;
 }
 
+/* === Gromzo card (GROMZOOWNERQR1030; its owner QR moved to the Bridge, GROMZOBRIDGEWIZARD1107 D5a) === */
+.gromzo-card .gromzo-status { font-size: 13px; color: var(--text-muted); margin: 6px 0 12px; }
+.gromzo-card .mobile-login-warn { text-align: left; margin-top: 10px; }
+.gromzo-owner-info { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin: 4px 0 14px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg-card); }
+.gromzo-owner-info[hidden] { display: none; }
+.gromzo-owner-info-text { margin: 0; font-size: 13px; color: var(--text); }
+.gromzo-agents { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+.gromzo-agents-title { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
+.gromzo-agents-limit { font-size: 12px; color: var(--text-muted); margin: 4px 0 10px; }
+.gromzo-agent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.gromzo-agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-height: 44px; }
+.gromzo-agent-main { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gromzo-agent-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.gromzo-agent-state { font-size: 12px; color: var(--text-muted); }
+.gromzo-agent-state.is-on { color: var(--success); }
+.gromzo-agent-state.is-pending { color: var(--accent); }
+.gromzo-agent-state.is-error { color: var(--danger); }
+.gromzo-agent-state.is-warn { color: var(--accent); }
+.gromzo-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+.gromzo-agent-row .btn-compact { min-height: 36px; }
+/* GROMZONAMETAKEN1106: the agent's name on Gromzo, shown on a row after a name refusal. */
+.gromzo-agent-namefield { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; font-size: 12px; color: var(--text-muted); max-width: 360px; }
+.gromzo-agent-namefield input { width: 100%; }
+
 /* === Docs viewer: content toolbar (.md download) === */
 .docs-content-toolbar { display: flex; justify-content: flex-end; margin: 0 0 12px; }
 .docs-content-toolbar .btn-compact { font-size: 12px; }
@@ -7432,7 +7831,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .naplo-search { flex: 1; min-width: 160px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--text); font-size: 13px; }
 .naplo-summary { font-size: 13px; color: var(--text-muted); margin-bottom: 10px; }
 .naplo-empty { color: var(--text-muted); font-size: 14px; text-align: center; margin-top: 40px; }
-.naplo-empty.error { color: var(--danger, #ef4444); }
+.naplo-empty.error { color: var(--danger); }
 .naplo-timeline { display: flex; flex-direction: column; gap: 1px; }
 .naplo-entry { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border); font-size: 13px; }
 .naplo-entry-meta { display: flex; align-items: center; gap: 8px; }
@@ -7693,6 +8092,12 @@ body {
 .onboarding-modal .modal-close { position: absolute; top: 12px; right: 12px; }
 .onboarding-modal h2 { margin: 0 0 4px; }
 .onb-sub { color: var(--text-muted); font-size: 13px; margin: 0 0 16px; }
+/* DOCKERUX1118: the install language buttons on the wizard's first screen */
+.onb-lang { display: flex; gap: 6px; margin: -6px 0 14px; }
+.onb-lang[hidden] { display: none; }
+.onb-lang-btn { font-size: 12px; padding: 6px 12px; min-height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-muted); cursor: pointer; }
+.onb-lang-btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.onb-lang-btn:disabled { opacity: 0.6; cursor: wait; }
 .onboarding-steps { display: flex; gap: 8px; margin-bottom: 10px; }
 .onb-flow-note { font-size: 12px; color: var(--text-muted); background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0 0 14px; }
 .onboarding-step { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 6px 8px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); }
@@ -7793,6 +8198,16 @@ body {
 }
 .mv-auth-card button:hover { background: var(--accent-hover); }
 .mv-auth-card button:disabled { opacity: 0.6; cursor: default; }
+/* The overlay's second button (Cancel, or Later on the Bridge offer) reads as the shared secondary button, centered;
+   the rule above would otherwise paint it as a second primary. */
+.mv-auth-card button.btn-secondary {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 500;
+  justify-content: center;
+}
+.mv-auth-card button.btn-secondary:hover { background: var(--bg-input); border-color: var(--accent); color: var(--accent); }
 .mv-auth-err {
   color: var(--danger);
   font-size: 13px;
@@ -7891,6 +8306,34 @@ body {
 .auth-session-row code { color: var(--text); }
 .auth-session-ua { margin-left: auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-keys { margin-top: 18px; }
+/* DOCKERHTTPS1119: two-step sign-in (Settings, the wizard step, the login code step) */
+.auth-totp-status { font-size: 13px; margin: 0 0 8px; }
+.totp-setup { display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
+.totp-setup .auth-muted { margin: 0; }
+.totp-qr { width: 200px; height: 200px; background: #fff; border-radius: 10px; padding: 8px; box-sizing: border-box; }
+.totp-qr svg { width: 100%; height: 100%; display: block; }
+.totp-secret-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.totp-secret { font-family: var(--mono, monospace); font-size: 14px; letter-spacing: 0.04em; word-break: break-all; color: var(--text); }
+.totp-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.totp-codes-title { font-weight: 600; font-size: 14px; margin: 0; color: var(--text); }
+.totp-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; margin: 4px 0; padding-left: 22px; font-family: var(--mono, monospace); font-size: 13px; color: var(--text); }
+.totp-saved { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text); cursor: pointer; }
+.totp-code-step .totp-switch,
+.mv-auth-card button.totp-switch {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+  align-self: center;
+}
+.mv-auth-card button.totp-switch:hover { background: none; color: var(--accent-hover); }
+.onb-totp-login { max-width: none; }
+/* The display rules above would otherwise beat the hidden attribute the flows set. */
+.mv-auth-card[hidden], .auth-actions[hidden], .totp-actions[hidden], .totp-qr[hidden] { display: none; }
 .auth-device-name { color: var(--text); font-weight: 600; }
 .auth-device-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-row .auth-device-revoke { margin-left: auto; flex-shrink: 0; }
@@ -7982,6 +8425,34 @@ body {
   border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
 }
 
+/* Live agent state on an in_progress card. The colour is the AGENT's state, not
+   the card's: green working, yellow possibly stuck, red stopped/dead, grey idle. */
+.kanban-card-agent-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+}
+.kanban-agent-live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.kanban-agent-live-ok { color: #15803d; }
+.kanban-agent-live-warn { color: #b45309; }
+.kanban-agent-live-bad { color: #b91c1c; font-weight: 600; }
+.kanban-card[data-agent-live="bad"] { box-shadow: inset 3px 0 0 #dc2626; }
+/* Evidence on done: the closing agent said what it checked. Neutral colour on
+   purpose: the agent writes this itself, so the chip must not read as a check. */
+.kanban-card-evidence {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+}
 .kanban-card-wait {
   display: inline-flex;
   align-items: center;
@@ -8022,6 +8493,53 @@ body {
   color: var(--text, inherit);
 }
 .mem-search-label code { font-size: 11px; opacity: .85; }
+
+/* === Team notes ("Jegyzetek") === */
+.notes-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 16px; }
+.notes-form .input { min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--text); font-size: 14px; font-family: inherit; }
+.notes-form .input:focus { outline: none; border-color: var(--accent); }
+.notes-form-content { flex: 1 1 280px; }
+.notes-table-wrap { margin-bottom: 16px; }
+.notes-table td { vertical-align: top; }
+.notes-content { white-space: pre-wrap; word-break: break-word; }
+.notes-assignee { font-weight: 600; white-space: nowrap; }
+.notes-muted { color: var(--text-muted, #888); font-size: 0.9em; overflow-wrap: anywhere; }
+.notes-actions { text-align: right; white-space: nowrap; }
+.notes-empty { text-align: center; color: var(--text-muted, #888); padding: 16px; }
+.notes-row-overdue td { background: var(--danger-soft); }
+.notes-row-today td { background: var(--accent-soft); }
+.notes-due-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 0.8em; font-weight: 600; background: var(--danger); color: #fff; }
+.notes-row-today .notes-due-tag { background: var(--accent); }
+.notes-deleted > summary { cursor: pointer; color: var(--text-muted, #888); margin-bottom: 8px; }
+@media (max-width: 768px) {
+  .notes-table thead { display: none; }
+  .notes-table tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--border, #333); }
+  .notes-table td { display: block; border: none; padding: 2px 8px; }
+  .notes-table td[data-label]::before { content: attr(data-label) ": "; color: var(--text-muted, #888); font-size: 0.85em; }
+  .notes-actions { text-align: left; }
+  .notes-assignee { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* KILLSWITCH1022: the fleet's red button and its banner. */
+.fleet-freeze-btn {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.fleet-freeze-btn:hover:not(:disabled) { background: var(--danger); color: #fff; }
+.fleet-freeze-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.fleet-freeze-banner {
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+  font-weight: 600;
+}
 
 /* === Owner strip: "what is waiting on YOU" ===
    A single row, ordered by priority, of the cards the process is blocked on
@@ -8137,4 +8655,108 @@ body {
   flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.gromzo-card > summary.gromzo-summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--text-muted); user-select: none; }
+.gromzo-card[open] > summary.gromzo-summary { margin-bottom: 8px; color: var(--text); }
+
+/* Card ca046c9a (#570): hot memories with no write for N days. */
+.mem-stale-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid #dc3c3c;
+  background: rgba(220, 60, 60, 0.06);
+}
+.mem-stale-banner button { margin-left: auto; }
+/* display:flex above would beat the hidden attribute: an empty red strip on every other tab. */
+.mem-stale-banner[hidden] { display: none; }
+/* Card f9242cd3 (#571): the FELULIRJA chain. */
+.mem-chain { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.mem-chain-chip {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  background: transparent;
+  color: #6a9bcc;
+  border: 1px solid rgba(106, 155, 204, 0.5);
+}
+.mem-chain-chip.partial { border-style: dashed; }
+.mem-chain-chip.replaced { color: #b07a1e; border-color: rgba(176, 122, 30, 0.5); }
+.mem-ref-preview {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-left: 3px solid rgba(106, 155, 204, 0.6);
+  background: rgba(106, 155, 204, 0.06);
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mem-ref-preview-head { font-weight: 600; margin-bottom: 4px; opacity: .8; }
+.mem-use-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  color: var(--text-secondary, #888);
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+.mem-use-badge.none {
+  opacity: 0.6;
+  font-style: italic;
+}
+.mem-stale-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  color: #dc3c3c;
+  border: 1px solid rgba(220, 60, 60, 0.45);
+}
+
+/* MIOAGENTB4-1122: Agent catalog page */
+.ac-new-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.ac-muted { color: var(--text-muted); font-size: 13px; }
+.ac-error { color: var(--danger); font-size: 13px; }
+.ac-ok { color: var(--success); font-size: 13px; }
+.ac-warn { color: var(--text-secondary); background: var(--danger-soft); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; }
+.ac-msg { min-height: 1em; margin: 8px 0 0; }
+.ac-connected { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 16px; background: var(--success-soft); border-radius: var(--radius); font-size: 14px; }
+.ac-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; max-width: 560px; }
+.ac-panel h3 { margin: 0 0 6px; }
+.ac-panel .input { display: block; width: 100%; max-width: 320px; margin: 4px 0 10px; box-sizing: border-box; }
+.ac-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.ac-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ac-card-top { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.ac-avatar { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex: none; }
+.ac-avatar-initial { display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 20px; }
+.ac-card-head { min-width: 0; }
+.ac-title { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+.ac-meta { color: var(--text-muted); font-size: 12px; }
+.ac-desc { margin: 0; font-size: 14px; color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-line; }
+.ac-connectors, .ac-files { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.ac-changelog pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 13px; margin: 6px 0 0; }
+.ac-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ac-state { font-size: 13px; color: var(--text-secondary); }
+.ac-update { color: var(--accent); }
+.ac-locked { color: var(--text-muted); }
+.ac-name { display: block; margin-top: 10px; font-size: 13px; color: var(--text-secondary); }
+.ac-name + .ac-muted { margin: 0 0 6px; }
+.ac-check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 8px 0; }
+.ac-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.ac-steps { margin: 0 0 8px; padding-left: 22px; font-size: 14px; }
+.ac-step { margin: 4px 0; color: var(--text-muted); }
+.ac-step.ac-done { color: var(--success); }
+.ac-step.ac-done::after { content: " \2713"; }
+.ac-step.ac-failed { color: var(--danger); font-weight: 600; }
+.ac-step.ac-failed::after { content: " \2717"; }
+.ac-panel-slot:empty { display: none; }
+@media (max-width: 640px) {
+  .ac-list { grid-template-columns: 1fr; }
+  .ac-panel { max-width: none; }
 }

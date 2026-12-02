@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { initDatabase, getDb, getDashboardUser } from '../db.js'
-import { tryHandleAuth } from '../web/routes/auth.js'
+import { tryHandleAuth, dashboardLang } from '../web/routes/auth.js'
 import { requiresAuth, parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { resolveSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { _resetThrottleForTest } from '../web/login-throttle.js'
@@ -125,6 +125,20 @@ describe('GET /api/auth/status', () => {
     const { json } = await call('GET', '/api/auth/status', { auth: { kind: 'session', user: 'alice' } })
     expect(json()).toMatchObject({ authenticated: true, method: 'session', user: 'alice' })
   })
+
+  // HOSTINGERI18N1122: the sign-in page reads its language here, before any login (/api/settings is 401 then).
+  it('carries the dashboard language to an unauthenticated caller', async () => {
+    const { json } = await call('GET', '/api/auth/status', { auth: undefined })
+    expect(['hu', 'en']).toContain(json().lang)
+  })
+
+  it('dashboardLang: en only for en, hu for anything else or a failing read', () => {
+    expect(dashboardLang(() => 'en')).toBe('en')
+    expect(dashboardLang(() => 'hu')).toBe('hu')
+    expect(dashboardLang(() => 'de')).toBe('hu')
+    expect(dashboardLang(() => undefined)).toBe('hu')
+    expect(dashboardLang(() => { throw new Error('store unreadable') })).toBe('hu')
+  })
 })
 
 describe('POST /api/auth/login', () => {
@@ -147,6 +161,22 @@ describe('POST /api/auth/login', () => {
       body: { username: 'alice', password: GOOD_PW },
     })
     expect(cookieHeader(res)).toContain('Secure')
+  })
+
+  it('GROMZOAGENTPICK1101 (Dani 64392): a device key on the login buys nothing: wrong or missing password -> 401, no cookie, no session row', async () => {
+    await seedUser('alice')
+    const DEVICE: RouteContext['auth'] = { kind: 'device', device: 'Macbookom', deviceId: 3, scope: 'full' }
+    const count = () => (getDb().prepare('SELECT COUNT(*) AS n FROM auth_sessions').get() as { n: number }).n
+    for (const body of [{ username: 'alice', password: 'wrong-password-123' }, { username: 'alice' }, { username: 'alice', password: '' }, {}]) {
+      const r = await call('POST', '/api/auth/login', { auth: DEVICE, headers: { authorization: 'Bearer mvdk_x' }, body })
+      expect(r.res.statusCode, JSON.stringify(body)).toBe(401)
+      expect(cookieHeader(r.res), JSON.stringify(body)).toBe('')
+    }
+    expect(count()).toBe(0)
+    // the right password still works with the key on the request: the session comes from the password only
+    const ok = await call('POST', '/api/auth/login', { auth: DEVICE, body: { username: 'alice', password: GOOD_PW } })
+    expect(ok.res.statusCode).toBe(200)
+    expect(count()).toBe(1)
   })
 
   it('mints a fresh session id on every login (fixation defence)', async () => {
@@ -224,15 +254,50 @@ describe('POST /api/auth/password', () => {
     expect(login.res.statusCode).toBe(200)
   })
 
-  it('does NOT require current_password on the token break-glass path', async () => {
+  // PWCHANGETHROTTLE1114: a stolen session cookie must not buy unlimited guesses at the current password. The
+  // password change checks it under the SAME per-username throttle as the login, so the two count together.
+  const changePw = (current: string, next = 'brand-new-pass') =>
+    call('POST', '/api/auth/password', { auth: { kind: 'session', user: 'alice' }, body: { current_password: current, new_password: next } })
+
+  it('PWCHANGETHROTTLE1114: wrong current passwords trip the lock; then even the right one gets 429 and changes nothing', async () => {
     await seedUser('alice')
-    const ok = await call('POST', '/api/auth/password', {
+    for (let i = 0; i < 5; i++) expect((await changePw('wrong-' + i)).res.statusCode).toBe(401)
+    const locked = await changePw(GOOD_PW)
+    expect(locked.res.statusCode).toBe(429)
+    expect(locked.json().retry_after_s).toBeGreaterThan(0)
+    expect(locked.res.headers['Retry-After']).toBeTruthy()
+    // The password did not change: after the lock the old one still logs in.
+    _resetThrottleForTest()
+    expect((await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })).res.statusCode).toBe(200)
+  })
+
+  it('PWCHANGETHROTTLE1114: the login and the password change share one counter, both ways', async () => {
+    await seedUser('alice')
+    for (let i = 0; i < 5; i++) await changePw('wrong-' + i)
+    expect((await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })).res.statusCode).toBe(429)
+    _resetThrottleForTest()
+    for (let i = 0; i < 5; i++) await call('POST', '/api/auth/login', { body: { username: 'alice', password: 'wrong-' + i } })
+    expect((await changePw(GOOD_PW)).res.statusCode).toBe(429)
+  })
+
+  it('PWCHANGETHROTTLE1114: a right current password clears the counter', async () => {
+    await seedUser('alice')
+    for (let i = 0; i < 4; i++) await changePw('wrong-' + i)
+    expect((await changePw(GOOD_PW, 'second-new-pass')).res.statusCode).toBe(200)
+    for (let i = 0; i < 4; i++) expect((await changePw('wrong-again-' + i)).res.statusCode).toBe(401)
+    expect((await changePw('second-new-pass', 'third-new-pass')).res.statusCode).toBe(200)
+  })
+
+  it('the token cannot reset a password: 403, and the old password still works (recovery is the CLI)', async () => {
+    await seedUser('alice')
+    const r = await call('POST', '/api/auth/password', {
       auth: TOKEN_AUTH,
       body: { username: 'alice', new_password: 'token-reset-pass' },
     })
-    expect(ok.res.statusCode).toBe(200)
-    const login = await call('POST', '/api/auth/login', { body: { username: 'alice', password: 'token-reset-pass' } })
-    expect(login.res.statusCode).toBe(200)
+    expect(r.res.statusCode).toBe(403)
+    expect(r.json().code).toBe('cli_recovery_only')
+    expect((await call('POST', '/api/auth/login', { body: { username: 'alice', password: 'token-reset-pass' } })).res.statusCode).toBe(401)
+    expect((await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })).res.statusCode).toBe(200)
   })
 
   it('revokes OTHER sessions on password change but keeps the caller', async () => {
@@ -253,8 +318,8 @@ describe('POST /api/auth/password', () => {
   it('enforces the password policy on the new password', async () => {
     await seedUser('alice')
     const short = await call('POST', '/api/auth/password', {
-      auth: TOKEN_AUTH,
-      body: { username: 'alice', new_password: 'short' },
+      auth: { kind: 'session', user: 'alice' },
+      body: { current_password: GOOD_PW, new_password: 'short' },
     })
     expect(short.res.statusCode).toBe(400)
   })
@@ -270,7 +335,8 @@ describe('users CRUD', () => {
 
   it('rejects a duplicate username with 409', async () => {
     await seedUser('alice')
-    const dup = await call('POST', '/api/auth/users', { auth: TOKEN_AUTH, body: { username: 'alice', password: GOOD_PW } })
+    // a second user is added by the owner's session once a login exists (DEVKEYMINT1022)
+    const dup = await call('POST', '/api/auth/users', { auth: { kind: 'session', user: 'alice' }, body: { username: 'alice', password: GOOD_PW } })
     expect(dup.res.statusCode).toBe(409)
   })
 
@@ -281,7 +347,8 @@ describe('users CRUD', () => {
 
   it('lists users without password hashes', async () => {
     await seedUser('alice')
-    const { json } = await call('GET', '/api/auth/users', { auth: TOKEN_AUTH })
+    // DEVKEYFOLLOW1022: once a login exists the list takes the owner's session.
+    const { json } = await call('GET', '/api/auth/users', { auth: { kind: 'session', user: 'alice' } })
     const users = json().users as Record<string, unknown>[]
     expect(users.length).toBe(1)
     expect(users[0]).not.toHaveProperty('password_hash')
@@ -292,7 +359,11 @@ describe('users CRUD', () => {
     await seedUser('alice')
     const login = await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })
     const token = cookieToken(login.res)
-    const del = await call('DELETE', '/api/auth/users/alice', { auth: TOKEN_AUTH })
+    // the token no longer removes a user once a login exists (DEVKEYMINT1022)
+    const byToken = await call('DELETE', '/api/auth/users/alice', { auth: TOKEN_AUTH })
+    expect(byToken.res.statusCode).toBe(403)
+    expect(getDashboardUser('alice')).toBeDefined()
+    const del = await call('DELETE', '/api/auth/users/alice', { auth: { kind: 'session', user: 'alice' } })
     expect(del.res.statusCode).toBe(200)
     expect(getDashboardUser('alice')).toBeUndefined()
     expect(resolveSession(token)).toBeNull()
@@ -340,9 +411,12 @@ describe('credential-kind allowlists (default-deny for future kinds)', () => {
     })
   }
 
-  it('keeps the token break-glass reset working (allowlist did not over-tighten)', async () => {
+  it('the session path still changes a password (the allowlist did not over-tighten)', async () => {
     await seedUser('alice')
-    const reset = await call('POST', '/api/auth/password', { auth: TOKEN_AUTH, body: { username: 'alice', new_password: 'legit-reset-pw' } })
-    expect(reset.res.statusCode).toBe(200)
+    const r = await call('POST', '/api/auth/password', {
+      auth: { kind: 'session', user: 'alice' },
+      body: { current_password: GOOD_PW, new_password: 'legit-new-pw' },
+    })
+    expect(r.res.statusCode).toBe(200)
   })
 })

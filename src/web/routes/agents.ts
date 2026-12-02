@@ -1,35 +1,44 @@
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync, renameSync } from 'node:fs'
+import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
+import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
+import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
+import { isSingleLineEnvValue } from '../../env.js'
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
-import { execSync } from 'node:child_process'
+import type { ServerResponse } from 'node:http'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { logger } from '../../logger.js'
 import { beginRestart, endRestart } from '../restart-lock.js'
-import { restartOptsFromBody } from '../restart-wake.js'
+import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS } from '../../model-profiles.js'
 import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
-import { createAgentMessage, listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, markMessageFailed, countNewerMessagesFromSameSender,
-  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards } from '../../db.js'
+import { listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, recordSignedDelivery, markMessageFailed, countNewerMessagesFromSameSender,
+  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, requeueDeliveredOpenForAgent } from '../../db.js'
 import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
 import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
-import { atomicWriteFileSync } from '../atomic-write.js'
-import { snapshotPersonaFile, writePersonaFileIfUnchanged } from '../persona-write-guard.js'
+import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
+import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
+
 import { measureClaudeCliVersion } from '../claude-cli-version.js'
-import { launchableInstallDefault } from '../default-model-guard.js'
-import { claudeSupportForCli, isModelUnsupportedByCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
+import { hasLaunchTrace, hasPackageManifestFile, startsWithPackageShell } from '../agent-package/marker.js'
+import { OWNER_DISPLAY_NAME_MAX_INPUT, ownerDisplayName, packageDescription, packageSummaryField } from '../agent-package/install.js'
+import { readUpdatingTrace } from '../agent-package/update.js'
+
+import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
-import { listCustomProviders } from '../custom-providers.js'
+import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import {
   agentDir,
   agentConfigRoot,
   readFileOr,
   extractDescriptionFromClaudeMd,
   findAvatarForAgent,
-  resolveModelId,
   readAgentModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
@@ -37,6 +46,8 @@ import {
   writeAgentModel,
   readAgentDisplayName,
   writeAgentDisplayName,
+  readAgentTagline,
+  writeAgentTagline,
   readAgentSecurityProfile,
   writeAgentSecurityProfile,
   listAgentNames,
@@ -51,8 +62,13 @@ import {
   writeAgentClaudePlan,
   readAgentMemoryIsolation,
   writeAgentMemoryIsolation,
+  readAgentCodeMode,
+  writeAgentCodeMode,
+  writeAgentSkillOverrides,
+  skillOverridesError,
   readAgentClaudeConfigDir,
   readAgentRemoteConfig,
+  readAgentRunAsUser,
   readAgentRemoteHost,
   writeAgentRemoteConfig,
   readAgentVoiceConfig,
@@ -63,7 +79,7 @@ import {
   type AuthMode,
   readJsonObjectForWrite,
 } from '../agent-config.js'
-import { readClaudePlans, resolveAgentConfigDir } from '../claude-plans.js'
+import { readClaudePlans } from '../claude-plans.js'
 import {
   readAgentTeam,
   writeAgentTeam,
@@ -92,21 +108,26 @@ import {
 } from '../channel-invites.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
 import { channelsRestartCommand, isMainChannelsAgent, MAIN_CHANNELS_SESSION, withoutMainAgent } from '../main-agent.js'
+import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import {
   getProvider,
   channelStateDir,
   readChannelToken,
+  readChannelEnv,
+  teamsSecretExpiry,
+  TEAMS_SECRET_EXPIRY_KEY,
   checkTelegramTokenBusy,
   generateSlackAppManifest,
   getSlackAppSetupInstructions,
   type ChannelProviderType,
 } from '../../channel-provider.js'
 import {
-  writeAgentSettingsFromProfile,
   scaffoldAgentDir,
-  generateClaudeMd,
-  generateSoulMd,
+  writeAgentSettingsFromProfile,
+  ensureFleetRosterSection,
+  inheritedMcpConfigForNewAgent,
 } from '../agent-scaffold.js'
+
 import {
   isAgentRunning,
   agentRunState,
@@ -118,19 +139,37 @@ import {
   agentSessionName,
   sendPromptToSession,
   capturePane,
+  withTmuxBatch,
+  prefetchPaneCaptures,
+  paneCurrentCommand,
   delay,
   resolveAgentProvider,
   sharedEnvAuthKeysCopiedTo,
+  resolveMainAgentConfigDir,
+  resolveMainAgentRotatedConfigDir,
+  resolveMainAgentRotatedTokenSecretId,
+  explicitConfigDirLacksOwnLogin,
+  FLEET_OAUTH_TOKEN_PATH,
+  readSubAgentAuthAdvice,
 } from '../agent-process.js'
+import { checkMainAuthSwitch, MAIN_AUTH_SWITCH_FIELDS } from '../main-auth-switch.js'
+import {
+  applyMainRouter, clearMainRouter, EXPERIMENTAL_CONTEXT_CAP, HOSTINGER_ROUTER_DEFAULT_MODEL, HOSTINGER_ROUTER_MODELS,
+  routerActive, routerAvailable, routerContextTokens, routerKeyStored, routerModel, routerModelList, routerModelSelectable,
+} from '../hostinger-router.js'
+import { readMainAuthLaunched } from '../main-auth.js'
+import { hostApiKey } from '../auth-key-mode.js'
+import { liveProbeAuth } from '../claude-credentials-guard.js'
 import { addDesiredAgent, getDesiredAgents, removeDesiredAgent } from '../agent-desired-state.js'
 import { RemoteStatusCache } from '../remote-status-cache.js'
 import type { AgentRunState } from '../ssh-tmux.js'
 import { readActiveModelFromProjectDir, readContextTokensFromProjectDir } from '../active-model.js'
-import { detectPaneState, detectPermissionMode } from '../../pane-state.js'
-import { checkAgentPutFields, checkConfigPutFields, AGENT_PUT_WRITABLE_FIELDS } from '../agent-put-fields.js'
+import { detectPermissionMode, detectBackgroundAgents } from '../../pane-state.js'
+import { activityState, type ActivityState } from '../pane-liveness.js'
+import { checkAgentPutFields, checkConfigPutFields, AGENT_PUT_WRITABLE_FIELDS, agentPutOwnerFields } from '../agent-put-fields.js'
 import { detectReauthNeeded } from '../reauth-detect.js'
 import { readAutoRestartConfig, writeAutoRestartConfig } from '../auto-restart-store.js'
-import { readContextGuardConfig, writeContextGuardConfig, seedContextGuardForNewAgent } from '../context-guard-store.js'
+import { readContextGuardConfig, mergeContextGuardConfig, previewContextGuardMerge, seedContextGuardForNewAgent } from '../context-guard-store.js'
 import { getContextGuardStatus } from '../context-guard-runner.js'
 import type { AutoRestartConfig } from '../../auto-restart.js'
 import type { ContextGuardConfig } from '../../context-guard.js'
@@ -138,7 +177,7 @@ import type { ContextGuardConfig } from '../../context-guard.js'
 // the interface is added to its default too, so the accepted-key set cannot
 // drift away from what normalize*Config() actually reads.
 import { DEFAULT_AUTO_RESTART, LEGACY_AUTO_RESTART_FIELDS } from '../../auto-restart.js'
-import { DEFAULT_CONTEXT_GUARD } from '../../context-guard.js'
+import { DEFAULT_CONTEXT_GUARD, contextGuardTokenRefusals } from '../../context-guard.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import { attemptChannelMcpReconnect } from '../channel-mcp-reconnect.js'
 import { getChannelHealth } from '../channel-health-monitor.js'
@@ -147,11 +186,15 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { sanitizeAgentName, safeJoin } from '../sanitize.js'
+import { safeJoin } from '../sanitize.js'
+import { AGENT_NAME_RE } from '../../config-registry.js'
+import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
-import { readBody, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { readBody, readBodyOrRefuse, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { serializeSkillsDir } from '../skills-dir-queue.js'
 import {
   exportAgentBundle,
+  PackageAgentExportError,
   importAgentBundle,
   exportAllAgentsBundle,
   importAllAgentsBundle,
@@ -165,14 +208,58 @@ import {
   contextAvgPerCallMap,
   kanbanLoadMap,
   KANBAN_LOAD_SQL,
+  deliveredRunsPerDayMap,
+  DELIVERED_RUNS_SQL,
+  DELIVERED_RUNS_WINDOW_DAYS,
   type KanbanLoadRow,
+  type DeliveredRunsRow,
 } from '../model-suggest-signals.js'
 import { getTokenSummary } from '../token-usage.js'
-import { listScheduledTasks } from '../scheduled-tasks-io.js'
 import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js'
 import { configDirFor } from '../main-transcript-root.js'
-import { kindAllowed, FORBIDDEN_KIND } from './auth.js'
+import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
+
+const execFileAsync = promisify(execFile)
+
+// The refusal text says what the opt-in removes, so whoever asks for it with the token learns why it is the owner's.
+export const CODEX_FULL_ACCESS_OWNER_ONLY = "codexSandbox 'full-access' needs the dashboard login (an owner session). " +
+  'It removes the Codex sandbox (the agent can write anywhere the dashboard user can, and has the network), never asks for approval, ' +
+  "and passes every inherited MCP server through. Leave codexSandbox out to get the default 'relay' profile."
+
+// The Slack smoke test runs for up to 60 s: run it off the event loop, and as an
+// argv, so the agent name is a plain argument, never part of a shell command
+// line. stdin is closed at once, as execSync did.
+async function runSlackSmokeTestNow(scriptPath: string, name: string): Promise<{ ok: boolean; output: string }> {
+  try {
+    const pending = execFileAsync('bash', [scriptPath, name], {
+      timeout: 60000,
+      encoding: 'utf-8',
+      env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
+    })
+    pending.child.stdin?.end()
+    const { stdout, stderr } = await pending
+    // execSync let the script's stderr through to the dashboard's own; keep that
+    // for a passing run (a failing run already returns it in `output`).
+    if (stderr) process.stderr.write(stderr)
+    return { ok: true, output: stdout }
+  } catch (err: unknown) {
+    const execErr = err as { stdout?: string; stderr?: string }
+    return { ok: false, output: (execErr.stdout || '') + (execErr.stderr || '') }
+  }
+}
+
+// One smoke test at a time, as while the call was synchronous: the script
+// passes on ANY new gate.inbound.deliver entry that lands in the agent's
+// audit.jsonl after it started, so a run overlapping another could pass on
+// the other run's delivery.
+let slackSmokeQueue: Promise<unknown> = Promise.resolve()
+
+export function runSlackSmokeTest(scriptPath: string, name: string): Promise<{ ok: boolean; output: string }> {
+  const run = slackSmokeQueue.then(() => runSlackSmokeTestNow(scriptPath, name))
+  slackSmokeQueue = run.catch(() => {})
+  return run
+}
 
 // Which credential kinds may read a transcript. NAMED principals only: a
 // logged-in human, or a key enrolled to that human's own device. Deliberately
@@ -184,66 +271,7 @@ const TRANSCRIPT_CALLER_KINDS = ['session', 'device'] as const
 
 const VALID_PROVIDERS = new Set<ChannelProviderType>(['telegram', 'slack', 'discord', 'googlechat', 'teams'])
 
-// Dropped into the agent dir when personality generation failed and the agent was
-// kept on a template instead of being deleted. Its presence means "this agent
-// works, but its CLAUDE.md/SOUL.md are placeholders".
-//
-// It does NOT mean the agent is waiting for anything. NOTHING reads this file:
-// there is no regeneration job, no queue, no retry. It is a marker for an
-// operator (and for whoever builds regeneration later), and the way out today is
-// editing, via PUT /api/agents/:name. Do not reword this into a promise -- three
-// separate copies of "awaiting regeneration" had to be removed once already.
-export const PERSONALITY_PENDING_SENTINEL = '.personality-pending'
-
-// Minimal placeholders used when generateClaudeMd/generateSoulMd fail. Hungarian
-// with accents, because that is what they stand in for: the generators produce
-// Hungarian agent personalities (see agent-scaffold.ts, whose SOUL prompt states
-// "Write ALL Hungarian text with proper accents"). Deliberately NOT an imitation
-// of a generated personality -- the first line says it is a template, so a
-// stand-in never silently becomes the agent's identity.
-//
-// Two things this text must keep. It says "ugynok", not "agens": this lands in
-// the wizard's editor directly under the notice banner and under a modal titled
-// "Uj ugynok letrehozasa", and two words for one thing on one screen reads as
-// carelessness. And it does NOT promise regeneration -- an earlier wording said
-// "Ujrageneralasig ez marad ervenyben", but nothing reads
-// PERSONALITY_PENDING_SENTINEL, so there is no regeneration to wait for. It
-// points at editing, which is what actually exists.
-function fallbackClaudeMd(name: string, description: string, model: string): string {
-  return `# ${name}
-
-> **FIGYELEM: ez egy SABLON.** Az ügynök személyiségének generálása nem sikerült a
-> létrehozáskor, ezért ez a fájl helyőrző. Az ügynök használható, de a saját
-> CLAUDE.md-je még nem készült el. Írd át itt, vagy az ügynök beállításainál.
-
-## Szerepkör
-
-${description}
-
-## Alapelvek
-
-- Végrehajtás. Ne magyarázd el, mit fogsz csinálni, csak csináld.
-- Tömör válaszok, lényegre törően.
-- Ha nem tudsz valamit, mondd meg egyszerűen.
-- Kód, kommentek, technikai dokumentáció angolul; a felhasználóval magyarul.
-
-## Modell
-
-${model}
-`
-}
-
-function fallbackSoulMd(name: string, description: string): string {
-  return `# ${name} - SOUL
-
-> **FIGYELEM: ez egy SABLON.** A generálás nem sikerült, ez helyőrző szöveg.
-
-${description}
-
-Alapértelmezett hangnem: tömör, pontos, túlzás nélkül. A részletes személyiséget
-itt írhatod meg.
-`
-}
+export { PERSONALITY_PENDING_SENTINEL } from '../agent-create.js'
 
 // Short-TTL caches so the synchronous, frequently-polled status endpoints
 // (`/api/agents` on load, `/api/agents/activity` every 3s) don't issue a fresh
@@ -251,6 +279,11 @@ itt írhatod meg.
 // local agents fetch fresh (sub-ms tmux). See remote-status-cache.ts.
 const remoteRunStateCache = new RemoteStatusCache<AgentRunState>(5000)
 const remotePaneCache = new RemoteStatusCache<string | null>(3000)
+
+// One computed /api/agents/activity answer shared by every open dashboard tab.
+const ACTIVITY_CACHE_TTL_MS = 2000
+let activityCache: { at: number; entries: unknown[] } | null = null
+export function resetAgentsActivityCacheForTests(): void { activityCache = null }
 
 // Resolve an agent's run state, cached for remote agents to avoid blocking on
 // ssh. `isRemote` is passed by the caller (it already read the remote config).
@@ -390,6 +423,68 @@ function resolveAccessPath(name: string, provider: ChannelProviderType): string 
   return join(dir, 'access.json')
 }
 
+// ACCESSREADFAIL1030: the read half of every dashboard write to a channel
+// access.json (pairing approve, allowlist remove, Slack channel-request
+// approve). A MISSING file is a fresh start ({}), as before. A file that
+// EXISTS but cannot be read (EACCES/EPERM/...) or is not a JSON object is
+// refused: the route answers 500, writes nothing and renames nothing.
+// readFileOr's '{}' fallback used to turn an unreadable file into an empty
+// allowlist that the route then wrote back, wiping allowFrom, policy and
+// groups. readJsonObjectForWrite logs the path and the error, never the
+// file's contents. Returns null once the error response has been sent.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function readChannelAccessForWrite(res: ServerResponse, accessPath: string): Record<string, any> | null {
+  try {
+    return readJsonObjectForWrite(accessPath)
+  } catch (err) {
+    json(res, {
+      error: 'access.json exists but cannot be read or is not valid JSON; nothing was changed',
+      detail: err instanceof Error ? err.message : String(err),
+    }, 500)
+    return null
+  }
+}
+
+// OWNERGATE2-1104: whether a channel has NO approved sender yet, i.e. its next pairing approve is the first one (the
+// owner's own pairing on a fresh install). True only when access.json is missing or has an empty allowFrom and no
+// groups, AND its approved/ dir (one marker per approved sender, written by the approve route) is missing or empty.
+// An access.json that exists but cannot be read counts as HAVING a sender (fail closed: the strict gate applies).
+function channelHasNoApprovedSender(chDir: string): boolean {
+  let access: Record<string, unknown>
+  try {
+    access = readJsonObjectForWrite(join(chDir, 'access.json'))
+  } catch {
+    return false
+  }
+  if (Array.isArray(access.allowFrom) && access.allowFrom.length > 0) return false
+  if (access.allowFrom !== undefined && !Array.isArray(access.allowFrom)) return false
+  if (access.groups && typeof access.groups === 'object' && Object.keys(access.groups as object).length > 0) return false
+  const approvedDir = join(chDir, 'approved')
+  try {
+    if (readdirSync(approvedDir).length > 0) return false
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return false
+  }
+  return true
+}
+
+// OWNERGATE4-1104 (review, Samu 69637): whether a channel is still unconfigured, i.e. its next setup is the first
+// one (onboarding step 2 on a fresh install). True only when the channel dir's .env holds no setting (missing, or
+// only blank and # comment lines) AND the channel has no approved sender (channelHasNoApprovedSender). Any KEY=value
+// line counts as configured, not only the provider's token key: setup writes nothing else there, and a narrower
+// reading could only reopen the path. Fail closed: a .env that exists but cannot be read, and an access.json that
+// cannot be read or is not a JSON object, count as configured, so the strict gate applies.
+function channelIsUnconfigured(chDir: string): boolean {
+  let env = ''
+  try {
+    env = readFileSync(join(chDir, '.env'), 'utf-8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return false
+  }
+  if (env.split('\n').some((line) => { const t = line.trim(); return t.length > 0 && !t.startsWith('#') })) return false
+  return channelHasNoApprovedSender(chDir)
+}
+
 function extractBotId(token: string): string | null {
   const colon = token.indexOf(':')
   if (colon < 1) return null
@@ -433,6 +528,8 @@ function findBotTokenDuplicate(
 export interface AgentSummary {
   name: string
   displayName: string
+  /** Short owner-written role line shown in the team graph; '' when unset. */
+  tagline: string
   description: string
   /** The concrete model id this agent resolves to. Unchanged meaning: for a
    *  config that names a `model`, this is exactly what it always was. */
@@ -441,6 +538,10 @@ export interface AgentSummary {
    *  reports the existing resolution, it does not change it. */
   modelProfile: string | null
   modelSource: 'explicit_model' | 'model_profile' | 'default'
+  /** MIOAGENTINSTALL1114 (plan 4.2): the installed agent package, from its readable record; null for any other agent. */
+  package: { slug: string; version: string } | null
+  /** Plan 8.4 (D11): the trace of an interrupted package update, or null. */
+  interruptedUpdate: { from: string; to: string; startedAt: string } | null
   modelProfileError: string | null
   activeModel: string | null
   runningSince: number | null
@@ -448,7 +549,13 @@ export interface AgentSummary {
   securityProfile: string
   /** Named Claude subscription plan id (see claude-plans.ts), or null when the
    *  agent uses the raw claudeConfigDir / default resolution. */
+  engine: AgentEngine
+  codexConfigDir: string | null
   claudePlan: string | null
+  /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
+   *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
+   *  never the token), or null when the agent is not on a token plan. */
+  planTokenLaunch: PlanTokenLaunchStatus | null
   team: TeamConfig
   hasTelegram: boolean
   telegramBotUsername?: string
@@ -456,6 +563,8 @@ export interface AgentSummary {
   hasSlack: boolean
   hasGooglechat: boolean
   hasTeams: boolean
+  /** The agent's own channel provider from agent-config.json, null when unset. */
+  channelProvider: string | null
   status: 'configured' | 'draft'
   running: boolean
   /** Tri-state: 'running' | 'stopped' | 'unreachable' (remote ssh failure). */
@@ -463,6 +572,11 @@ export interface AgentSummary {
   /** Remote ssh destination + workdir, or null for a local agent. */
   remoteHost: string | null
   remoteWorkdir: string | null
+  /** The OS user the agent runs as (agent-config.json runAsUser, validated by
+   *  readAgentRunAsUser -- the same value the spawn uses), null when not
+   *  configured. Not a secret: tools acting for the agent read it here instead
+   *  of parsing agent-config.json themselves (#2358). */
+  runAsUser: string | null
   session?: string
   hasAvatar: boolean
   /** Character nickname from store/team-nicknames.json; undefined when unset. */
@@ -482,10 +596,17 @@ export interface AgentSummary {
    *  copies into this agent's isolated config dir -- drives the dashboard
    *  warning. Empty when there is nothing to warn about. */
   sharedEnvAuthKeys: string[]
+  /** The custom provider id the agent is set to when that provider no longer exists (the agent will not start),
+   *  else null -- drives the warning on the agent card. */
+  missingCustomProvider: string | null
+  /** A model saved as the picker value ("custom:<id>") with no customProvider beside it: no model a provider knows,
+   *  and the provider is on no record (the new-agent wizard saved it so before it sent the two apart), else null. */
+  brokenCustomModel: string | null
 }
 
 interface AgentDetail extends AgentSummary {
   memoryIsolation: boolean
+  codeMode: boolean
   customProvider: string | null
   claudeMd: string
   soulMd: string
@@ -525,7 +646,12 @@ interface AgentDetail extends AgentSummary {
 // launcher's logic is how the two paths drift.
 export function resolveTranscriptLocation(name: string): { workingDir: string; configDir: string | undefined } {
   if (!isMainChannelsAgent(name)) {
-    return { workingDir: agentDir(name), configDir: resolveAgentConfigDir(name).configDir ?? undefined }
+    // configDirFor, not resolveAgentConfigDir: the latter only knows an explicit
+    // claudeConfigDir field and answers null for an auto-provisioned
+    // agents/<name>/.claude-config, so the listing read the host default root and
+    // showed contextTokens null while the guard (configDirFor) saw the live
+    // transcript (measured 2026-10-26 on a sub-agent of the owner's install).
+    return { workingDir: agentDir(name), configDir: configDirFor(name) }
   }
   const isolated = join(PROJECT_ROOT, '.channels-config')
   return {
@@ -584,7 +710,13 @@ function getAgentSummary(name: string): AgentSummary {
   return {
     name,
     displayName: readAgentDisplayName(name),
-    description: extractDescriptionFromClaudeMd(claudeMd),
+    tagline: readAgentTagline(name),
+    // MIOAGENTINSTALL1114 (plan 4.2, M13): a package agent's CLAUDE.md starts with the import lines, so its
+    // description comes from the package record (an unreadable record keeps the old path).
+    description: packageDescription(dir) ?? extractDescriptionFromClaudeMd(claudeMd),
+    package: packageSummaryField(dir),
+    // MIOAGENTB4-1122 (plan 8.4, D11): an interrupted package update shows, instead of looking like an available one.
+    interruptedUpdate: readUpdatingTrace(name),
     model: modelResolution.model,
     modelProfile: typeof agentModelConfig.modelProfile === 'string' ? agentModelConfig.modelProfile : null,
     modelSource: modelResolution.source,
@@ -593,7 +725,9 @@ function getAgentSummary(name: string): AgentSummary {
     runningSince,
     authMode: readAgentAuthMode(name),
     securityProfile: readAgentSecurityProfile(name),
+    ...readAgentEngineConfigSafe(name),
     claudePlan: readAgentClaudePlan(name),
+    planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
     hasTelegram: tg.hasTelegram,
     telegramBotUsername: tg.botUsername,
@@ -601,11 +735,13 @@ function getAgentSummary(name: string): AgentSummary {
     hasSlack: sc.hasSlack,
     hasGooglechat: gc.hasGooglechat,
     hasTeams: tc.hasTeams,
+    channelProvider: readAgentChannelProvider(name),
     status: hasClaudeMd && hasSoulMd ? 'configured' : 'draft',
     running,
     runState,
     remoteHost: remote.host,
     remoteWorkdir: remote.workdir,
+    runAsUser: readAgentRunAsUser(name),
     session,
     hasAvatar: findAvatarForAgent(name) !== null,
     nickname: nicknameFor(name),
@@ -619,6 +755,8 @@ function getAgentSummary(name: string): AgentSummary {
     needsReauth: reauth.needsReauth,
     reauthReason: reauth.reason,
     sharedEnvAuthKeys: sharedEnvAuthKeysCopiedTo(name),
+    missingCustomProvider: (() => { const id = readAgentCustomProvider(name); return id && !loadCustomProvider(id) ? id : null })(),
+    brokenCustomModel: typeof agentModelConfig.model === 'string' && agentModelConfig.model.startsWith('custom:') && !readAgentCustomProvider(name) ? agentModelConfig.model : null,
   }
 }
 
@@ -646,6 +784,7 @@ function getAgentDetail(name: string): AgentDetail {
   return {
     ...summary,
     memoryIsolation: readAgentMemoryIsolation(name),
+    codeMode: readAgentCodeMode(name),
     customProvider: readAgentCustomProvider(name),
     claudeMd,
     soulMd,
@@ -654,11 +793,24 @@ function getAgentDetail(name: string): AgentDetail {
     hasAvatar: findAvatarForAgent(name) !== null,
     nickname: nicknameFor(name),
     hasApiKey: getSecret(`agent-${name}-api-key`) !== null,
+    // MAINAUTHSWITCH1107: what the main pane's last launch ran on (configured, effective, conflict); no value in it
+    ...(isMainChannelsAgent(name) ? { mainAuthLaunched: readMainAuthLaunched() } : {}),
+    // HOSTINGERROUTER1122: the router choice, for the main agent card (offered only on a Hostinger install); no key value
+    ...(isMainChannelsAgent(name) ? {
+      router: {
+        available: routerAvailable(PROJECT_ROOT),
+        active: routerActive(name),
+        model: routerModel(name),
+        models: [...HOSTINGER_ROUTER_MODELS],
+        defaultModel: HOSTINGER_ROUTER_DEFAULT_MODEL,
+        keyStored: routerKeyStored(),
+      },
+    } : {}),
   }
 }
 
 export function listAgentSummaries(): AgentSummary[] {
-  return listAgentNames().map(getAgentSummary)
+  return withTmuxBatch(() => listAgentNames().map(getAgentSummary))
 }
 
 // Max inter-agent messages a single main-agent inbox drain returns. The rest
@@ -669,32 +821,312 @@ const INBOX_DRAIN_CAP = 10
 // Pane -> coarse activity label. Shared by /api/agents/activity and
 // /api/agents/status so the two surfaces can never drift into disagreeing
 // about whether the same agent is working.
-function paneActivityLabel(running: boolean, pane: string | null): string {
-  if (!running) return 'stopped'
-  if (pane === null) return 'unknown'
-  const s = detectPaneState(pane)
-  if (s === 'busy' || s === 'typing') return 'working'
-  if (s === 'idle') return 'idle'
-  return s // 'unknown' | 'error'
+//
+// A session that still exists is not an agent that still answers: when the CLI
+// exits, tmux leaves a bare shell in the pane and the old label read that as a
+// perfectly healthy 'idle'. The decision itself lives in activityState, which
+// pairs the pane text with the pane's foreground command so that corpse is
+// named 'dead'.
+//
+// paneCommand is read for LOCAL sessions only. A remote agent would need a
+// second ssh round-trip per poll; omitting it keeps the previous behaviour
+// (paneCommand null => never 'dead') rather than paying that on every tick.
+function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null): ActivityState {
+  return activityState({ running, pane, paneCommand })
 }
 
-/**
- * PICKERCLIKAPU923: refuse a Claude model the INSTALLED CLI is measured not to
- * launch. Returns the 422 body, or null when the write may proceed. Fail-OPEN:
- * an unmeasured version refuses nothing. The probe is fresh (cache bypassed)
- * so an operator who just upgraded the CLI is not blocked by a stale reading.
- */
-export async function refuseIfCliCannotLaunch(model: string): Promise<Record<string, unknown> | null> {
-  const cli = await measureClaudeCliVersion({ fresh: true })
-  if (!isModelUnsupportedByCli(model, cli.version)) return null
-  const req = CLAUDE_MODEL_MIN_CLI[model.replace(/\[[^\]]*\]$/, '')]
-  return {
-    error: 'model not launchable by the installed Claude Code CLI',
-    model,
-    installedCli: cli.version,
-    minCli: req?.minCli ?? null,
-    message: `A telepített Claude Code ${cli.version} nem futtatja a(z) ${model} modellt (legalább ${req?.minCli ?? '?'} kell; mérve: ${req?.measured ?? 'n/a'}). Frissítsd a CLI-t, vagy válassz olyan modellt, amit ez a verzió ismer.`,
+// PICKERCLIKAPU923: the CLI launch gate of the model writers. It lives in agent-create.ts since the create
+// checks moved there (they call it); re-exported so its importers keep this address.
+export { refuseIfCliCannotLaunch }
+
+
+/** AGENTCREATEPR2B-1119: the team block write of PUT /api/agents/:name/team, callable without a request (the route keeps
+ *  the owner gate; the agent-create consumer calls it after the owner's approval). Every field is optional and falls
+ *  back to the current value; unknown names and the agent itself are dropped with warnings; a reportsTo that would make
+ *  a reporting cycle keeps the current one (cycleRejected). The tagline is written only when given. */
+export function applyAgentTeam(name: string, data: any): { ok: true; team: TeamConfig; tagline: string; warnings: ReturnType<typeof sanitizeTeamConfig>['warnings']; cycleRejected: boolean } {
+  const current = readAgentTeam(name)
+  const proposed: TeamConfig = {
+    role: data.role === 'leader' ? 'leader' : (data.role === 'member' ? 'member' : current.role),
+    reportsTo: typeof data.reportsTo === 'string'
+      ? (data.reportsTo.trim() || null)
+      : (data.reportsTo === null ? null : current.reportsTo),
+    delegatesTo: Array.isArray(data.delegatesTo)
+      ? data.delegatesTo.filter((x: unknown) => typeof x === 'string')
+      : current.delegatesTo,
+    autoDelegation: typeof data.autoDelegation === 'boolean' ? data.autoDelegation : current.autoDelegation,
+    trustFrom: Array.isArray(data.trustFrom)
+      ? data.trustFrom.filter((x: unknown) => typeof x === 'string')
+      : (current.trustFrom ?? []),
   }
+  // Reject a reportsTo that would create a reporting cycle (e.g. dragging a
+  // manager under its own report in the Team graph). Keep the current parent
+  // and flag it so the UI can explain why the drop was ignored.
+  let cycleRejected = false
+  if (
+    proposed.reportsTo &&
+    proposed.reportsTo !== current.reportsTo &&
+    reportsToCreatesCycle(name, proposed.reportsTo, readAgentTeam, MAIN_AGENT_ID)
+  ) {
+    proposed.reportsTo = current.reportsTo
+    cycleRejected = true
+  }
+  const { team: next, warnings } = sanitizeTeamConfig(name, proposed)
+  writeAgentTeam(name, next)
+  // The tagline lives beside the team block (a top-level config key, like
+  // displayName); only touched when the request carries it.
+  if (typeof data.tagline === 'string') writeAgentTagline(name, data.tagline)
+  return { ok: true, team: next, tagline: readAgentTagline(name), warnings, cycleRejected }
+}
+
+/** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
+ *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
+ *  returned body; the caller decides who sees it. */
+export async function issueAgentChannelInvite(name: string, provider: ChannelProviderType): Promise<{ status: number; body: Record<string, unknown> }> {
+  let botName: string | undefined
+  if (provider === 'telegram') {
+    botName = name === MAIN_AGENT_ID
+      ? readMarveenTelegramConfig().botUsername
+      : readAgentTelegramConfig(name).botUsername
+    if (!botName) {
+      const stateDir = name === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
+      const token = readChannelToken(provider, join(stateDir, '.env'))
+      if (token) {
+        const r = await getProvider(provider).validateToken(token)
+        if (r.ok) botName = r.botName
+      }
+    }
+  }
+  const accessPath = resolveAccessPath(name, provider)
+  try {
+    return { status: 200, body: createInvite(accessPath, botName, provider) as unknown as Record<string, unknown> }
+  } catch (err) {
+    logger.error({ err }, 'Failed to create invite')
+    // The detail names a refused unreadable/invalid access.json or
+    // invites.json (ACCESSREADFAIL1030) -- path only, never contents.
+    return { status: 500, body: { error: 'Failed to create invite', detail: err instanceof Error ? err.message : String(err) } }
+  }
+}
+
+// AGENTCREATEPR2-1119: the channel setup after its owner gate, lifted out of the route unchanged so that the approved
+// agent_create consumer sets a channel up through the SAME code (agent-channel-setup-characterization.test.ts pins it).
+export async function setupAgentChannel(name: string, provider: ChannelProviderType, data: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const isMain = name === MAIN_AGENT_ID
+
+  // Google Chat is creds-based (service-account key + Pub/Sub), not a bot
+  // token. Handle it on its own path: write the channel .env + identity
+  // access.json, enable the plugin, and restart.
+  if (provider === 'googlechat') {
+    const { saKeyPath, projectId, subscription, owner, allowDomain } =
+      data as { saKeyPath?: string; projectId?: string; subscription?: string; owner?: string; allowDomain?: string }
+    if (!saKeyPath?.trim() || !projectId?.trim() || !subscription?.trim() || !owner?.trim()) {
+      return { status: 400, body: { error: 'Google Chat: saKeyPath, projectId, subscription és owner kötelező' } }
+    }
+    // Each goes into the channel .env as one KEY=value line (ENVTEAMSNAME1028).
+    if (![saKeyPath, projectId, subscription].every((v) => isSingleLineEnvValue(v.trim()))) {
+      return { status: 400, body: { error: 'Google Chat: a mezők nem tartalmazhatnak sortörést' } }
+    }
+    const gcDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
+    mkdirSync(gcDir, { recursive: true })
+    const gcEnv =
+      `GOOGLE_APPLICATION_CREDENTIALS=${saKeyPath.trim()}\n` +
+      `GOOGLECHAT_PROJECT_ID=${projectId.trim()}\n` +
+      `GOOGLECHAT_SUBSCRIPTION=${subscription.trim()}\n`
+    atomicWriteFileSync(join(gcDir, '.env'), gcEnv, { mode: 0o600 })
+    atomicWriteFileSync(join(gcDir, 'access.json'), JSON.stringify({
+      policy: allowDomain?.trim() ? 'domain' : 'allowlist',
+      owner: owner.trim(),
+      allowFrom: [],
+      allowDomains: allowDomain?.trim() ? [allowDomain.trim()] : [],
+      roles: {},
+      spaces: {},
+      flatReplies: true,
+    }, null, 2))
+    let gcRestarted = false
+    let gcWasRunning = false
+    let gcRestartError: string | undefined
+    if (isMain) {
+      const gcOutcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+      gcRestarted = gcOutcome.restarted
+      gcRestartError = gcOutcome.restartError
+      if (gcRestartError) logger.error({ error: gcRestartError }, 'Channel save (googlechat): channels restart FAILED')
+      gcWasRunning = true
+    } else {
+      writeAgentChannelProvider(name, provider)
+      setAgentEnabledPlugins(name, provider)
+      gcWasRunning = isAgentRunning(name)
+      // This is a stop -> (2s) -> start unit, so it holds the shared restart
+      // slot like every other one: a context-guard rescue landing in the 2s
+      // gap would start with ITS options (fresh:true) while this path
+      // reported restarted:true. When a managed restart is already in
+      // flight, skip loudly -- the config was written BEFORE the stop, so
+      // the in-flight restart's own start picks it up (PR1014KONFIG821).
+      if (gcWasRunning && !beginRestart(name)) {
+        logger.info({ name }, 'Channel-config restart skipped -- a managed restart is already in flight; it will start with the new config')
+      } else if (gcWasRunning) {
+        try {
+          const stopRes = await stopAgentProcess(name)
+          if (stopRes.ok) {
+            await delay(2000)
+            // 'Agent is already running' here means the 60s reconcile sweep
+            // raced us in the stop..start gap and started the agent with the
+            // NEW config (written above, before the stop) -- the end state is
+            // exactly what a restart promises, only the starter differs
+            // (PR1014KONFIG821).
+            const gcStartRes = await startAgentProcess(name)
+            gcRestarted = gcStartRes.ok || gcStartRes.error === 'Agent is already running'
+          }
+        } finally {
+          endRestart(name)
+        }
+      }
+    }
+    return { status: 200, body: { ok: true, botName: 'Google Chat', restarted: gcRestarted, wasRunning: gcWasRunning, ...(gcRestartError ? { restartError: gcRestartError, restartCommand: channelsRestartCommand() } : {}) } }
+  }
+
+  const { botToken, appToken, channelId, extra, allowFrom } = data as { botToken: string; appToken?: string; channelId?: string; extra?: unknown; allowFrom?: unknown }
+  if (!botToken?.trim()) { return { status: 400, body: { error: 'botToken is required' } } }
+  // Each token goes into the channel .env as one KEY=value line (ENVTEAMSNAME1028); refused before any network check.
+  if (![botToken, appToken ?? '', channelId ?? ''].every((v) => typeof v === 'string' && isSingleLineEnvValue(v.trim()))) {
+    return { status: 400, body: { error: 'A token nem tartalmazhat sortörést' } }
+  }
+
+  // AGENTEXTRACH1006: `extra: true` connects this provider NEXT TO the
+  // agent's primary channel instead of replacing it. The primary's
+  // channelProvider and enabledPlugins stay untouched; the provider is
+  // appended to agent-config extraChannels and the launcher co-listens.
+  const asExtra = extra === true
+  if (asExtra) {
+    if (isMain) { return { status: 400, body: { error: 'The main agent co-listens through CHANNEL_PLUGINS_EXTRA in .env, not through extraChannels' } } }
+    if (resolveAgentProvider(name) === provider) { return { status: 400, body: { error: `${provider} is already this agent's primary channel` } } }
+  }
+  // Optional explicit allowlist (AGENTEXTRACH1006): a non-empty list of user
+  // ids writes dmPolicy 'allowlist' instead of 'pairing', so an operator
+  // wiring a known owner does not have to pair by hand. Anything that is not
+  // a plain id is refused rather than written into an access policy.
+  let accessAllowFrom: string[] | null = null
+  if (allowFrom !== undefined) {
+    if (!Array.isArray(allowFrom) || allowFrom.length === 0 || !allowFrom.every(v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v))) {
+      return { status: 400, body: { error: 'allowFrom must be a non-empty array of user ids' } }
+    }
+    accessAllowFrom = [...new Set(allowFrom as string[])]
+  }
+
+  // Discord-specific channelId guard: the dashboard ships the channel where
+  // the bot will post by default; without it the plugin spins up but cannot
+  // resolve a default channel, and on the main Marveen agent the missing
+  // value would still trigger hardRestartMarveenChannels and bounce the
+  // live session for no useful reason. Reject before any state write.
+  if (provider === 'discord') {
+    const cidCheck = validateDiscordChannelId(channelId)
+    if (!cidCheck.ok) { return { status: 400, body: { error: cidCheck.error } } }
+  }
+
+  const channelProvider = getProvider(provider)
+  const validation = await channelProvider.validateToken(botToken.trim())
+  if (!validation.ok) { return { status: 400, body: { error: validation.error || 'Invalid token' } } }
+
+  const dupeOwner = findBotTokenDuplicate(provider, botToken.trim(), name)
+  if (dupeOwner) {
+    return { status: 409, body: { error: `This bot token is already used by agent "${dupeOwner}". Each agent needs its own bot token to avoid getUpdates conflicts.` } }
+  }
+
+  // MCPTOKEN807: a token reused from a PREVIOUS install (webhook bound, or a
+  // poller still running elsewhere) passes getMe and the local dupe check,
+  // then kills the plugin at runtime with an opaque -32000. Probe at save
+  // time and answer with the remedy. Skipped when re-saving the token this
+  // agent already runs with -- its OWN live poller would read as busy.
+  // INSTTGPOLLWARN1119: whether another install polls this bot cannot be checked from here; a new Telegram token's
+  // save says so (pollerNote), and is not blocked by it.
+  let pollerNote = false
+  if (provider === 'telegram') {
+    const preEnvPath = join(isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name)), '.env')
+    const currentToken = readChannelToken(provider, preEnvPath)
+    if (botToken.trim() !== currentToken) {
+      const busyCheck = await checkTelegramTokenBusy(botToken.trim())
+      if (busyCheck.busy) { return { status: 409, body: { error: busyCheck.error } } }
+      pollerNote = true
+    }
+  }
+
+  if (provider === 'slack' && !isManagedSettingsReady()) {
+    const displayName = readAgentDisplayName(name) || name
+    return { status: 409, body: {
+      error: 'managed-settings-missing',
+      sudoCommand: getManagedSettingsSudoCommand(),
+      slackAppManifest: generateSlackAppManifest(displayName),
+      slackAppInstructions: getSlackAppSetupInstructions(),
+    } }
+  }
+
+  // Main agent's channel state lives under ~/.claude/channels/<provider>,
+  // sub-agents under agents/<name>/.claude/channels/<provider>.
+  const stateDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
+  mkdirSync(stateDir, { recursive: true })
+  const tokenKey = provider === 'slack' ? 'SLACK_BOT_TOKEN'
+    : provider === 'discord' ? 'DISCORD_BOT_TOKEN'
+    : 'TELEGRAM_BOT_TOKEN'
+  let envContent = `${tokenKey}=${botToken.trim()}\n`
+  if (provider === 'slack' && appToken?.trim()) {
+    envContent += `SLACK_APP_TOKEN=${appToken.trim()}\n`
+  }
+  if (provider === 'discord' && channelId?.trim()) {
+    envContent += `DISCORD_CHANNEL_ID=${channelId.trim()}\n`
+  }
+  atomicWriteFileSync(join(stateDir, '.env'), envContent, { mode: 0o600 })
+  atomicWriteFileSync(join(stateDir, 'access.json'), JSON.stringify({
+    dmPolicy: accessAllowFrom ? 'allowlist' : 'pairing',
+    allowFrom: accessAllowFrom ?? [],
+    groups: {},
+    pending: {},
+  }, null, 2))
+
+  // Main agent doesn't have an agent-config.json or enabled-plugins entry
+  // (the channels session reuses the system claude install), so skip the
+  // sub-agent-specific bookkeeping. Restart goes through the dedicated
+  // marveen-channels helper instead of the agent process lifecycle.
+  let restarted = false
+  let wasRunning = false
+  let restartError: string | undefined
+  if (isMain) {
+    const outcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+    restarted = outcome.restarted
+    restartError = outcome.restartError
+    if (restartError) logger.error({ error: restartError }, 'Channel save: channels restart FAILED')
+    wasRunning = true
+  } else {
+    if (asExtra) {
+      writeAgentExtraChannels(name, [...readAgentExtraChannels(name), provider])
+    } else {
+      writeAgentChannelProvider(name, provider)
+      setAgentEnabledPlugins(name, provider)
+    }
+    if (provider === 'telegram') sendWelcomeMessage(name, botToken.trim()).catch(() => {})
+    wasRunning = isAgentRunning(name)
+    // Same restart-slot discipline as the GC branch above: this too is a
+    // stop -> (2s) -> start unit; skip loudly when a managed restart is in
+    // flight (the pre-stop config write means that restart's start already
+    // yields the new provider config).
+    if (wasRunning && !beginRestart(name)) {
+      logger.info({ name }, 'Channel-config restart skipped -- a managed restart is already in flight; it will start with the new config')
+    } else if (wasRunning) {
+      try {
+        const stopRes = await stopAgentProcess(name)
+        if (stopRes.ok) {
+          await delay(2000)
+          const startRes = await startAgentProcess(name)
+          // Same reconcile-race as the GC branch above: an 'already running'
+          // start after our own stop means the agent IS up with the new
+          // provider config (PR1014KONFIG821).
+          restarted = startRes.ok || startRes.error === 'Agent is already running'
+        }
+      } finally {
+        endRestart(name)
+      }
+    }
+  }
+
+  return { status: 200, body: { ok: true, botName: validation.botName, restarted, wasRunning, ...(restartError ? { restartError, restartCommand: channelsRestartCommand() } : {}), ...(asExtra ? { extra: true } : {}), ...(pollerNote ? { pollerNote: true } : {}) } }
 }
 
 export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promise<boolean> {
@@ -730,7 +1162,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       cli: { version: cli.version, measuredAt: cli.measuredAt, error: cli.error, source: cli.source },
       claudeSupport,
       claude: [
-        { id: 'claude-fable-5-1', label: 'Fable 5.1 (legújabb Fable)', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-1'].minCli },
+        { id: 'claude-fable-5-2', label: 'Fable 5.2 (legújabb Fable)', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-2'].minCli },
+        { id: 'claude-fable-5-1', label: 'Fable 5.1', minCli: CLAUDE_MODEL_MIN_CLI['claude-fable-5-1'].minCli },
         // Opus 5.5: ONLY the 1M variant (owner decision 2026-09-23). The gate table is keyed on the
         // base id, so the [1m] variant inherits the 2.1.280 minimum -- pinned in picker-cli-gate.test.ts.
         { id: 'claude-opus-5-5[1m]', label: 'Opus 5.5 (1M kontextus, legújabb Opus)', minCli: CLAUDE_MODEL_MIN_CLI['claude-opus-5-5'].minCli },
@@ -741,7 +1174,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         { id: 'claude-fable-5', label: 'Fable 5' },
         { id: 'claude-opus-4-8[1m]', label: 'Opus 4.8 (1M kontextus)' },
         { id: 'claude-haiku-5-5', label: 'Haiku 5.5 (legújabb Haiku, leggyorsabb)', minCli: CLAUDE_MODEL_MIN_CLI['claude-haiku-5-5'].minCli },
-        { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' },
+        { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
       ],
       deepseek: hasDeepseek
         ? [
@@ -776,6 +1209,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       openrouterConfigured: hasOpenRouter,
       // Custom Anthropic-compatible providers defined in store/custom-providers.json.
       customProviders: listCustomProviders(),
+      // HOSTINGERSUBAGENTAUTH1122: the create form's warning and router preselection.
+      subAgentAuth: readSubAgentAuthAdvice(),
     })
     return true
   }
@@ -792,6 +1227,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
   if (path === '/api/openrouter/manual' && method === 'POST') {
+    // OWNERGATE3-1104: rewrites the curated manual OpenRouter model list, which every agent's model dropdown offers
+    // (and so which paid models the fleet can be switched to); owner-only, before the body is read.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing the curated OpenRouter model list needs the dashboard login (an owner session).')
+      return true
+    }
     if (getSecret('openrouter-fleet-key') === null) {
       json(res, { error: 'OpenRouter not configured' }, 403)
       return true
@@ -851,38 +1292,63 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const modeOf = (running: boolean, pane: string | null): string | null =>
       running && pane !== null ? detectPermissionMode(pane) : null
 
-    const entries: Array<{ name: string; isMain: boolean; running: boolean; state: string; mode: string | null; tail: string[] }> = []
+    // Background (sub-)agents listed under the footer. `state` stays the main
+    // thread's own state; the dashboard shows "sub-agents working" only when the
+    // main thread is idle and this says some are running. null = no block in the
+    // recognised shape, so nothing is claimed.
+    const bgAgentsOf = (running: boolean, pane: string | null): { total: number; running: number; queued: number } | null =>
+      running && pane !== null ? detectBackgroundAgents(pane) : null
 
-    // Main agent runs in the --channels session, not agent-<name>.
-    {
-      const mainPane = capturePane(MAIN_CHANNELS_SESSION)
-      const running = mainPane !== null
-      entries.push({
-        name: MAIN_AGENT_ID,
-        isMain: true,
-        running,
-        state: paneActivityLabel(running, mainPane),
-        mode: modeOf(running, mainPane),
-        tail: tailOf(mainPane),
+    const now = Date.now()
+    if (activityCache && now - activityCache.at >= 0 && now - activityCache.at < ACTIVITY_CACHE_TTL_MS) {
+      jsonMaybeGzip(req, res, activityCache.entries)
+      return true
+    }
+
+    const entries: Array<{ name: string; isMain: boolean; running: boolean; state: string; mode: string | null; bgAgents: { total: number; running: number; queued: number } | null; tail: string[] }> = []
+
+    withTmuxBatch(() => {
+      const agents = withoutMainAgent(listAgentNames()).map(name => {
+        const host = readAgentRemoteHost(name)
+        return { name, host, runState: agentRunStateCached(name, host != null) }
       })
-    }
-
-    for (const name of withoutMainAgent(listAgentNames())) {
-      // Remote agents: resolve run state + pane through the short-TTL caches so
-      // this 3s-polled endpoint never blocks the event loop on an ssh timeout.
-      const host = readAgentRemoteHost(name)
-      const runState = agentRunStateCached(name, host != null)
-      const running = runState === 'running'
-      let pane: string | null = null
-      if (running) {
-        pane = host
-          ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
-          : capturePane(agentSessionName(name))
+      prefetchPaneCaptures([MAIN_CHANNELS_SESSION, ...agents
+        .filter(({ host, runState }) => host == null && runState === 'running')
+        .map(({ name }) => agentSessionName(name))])
+      // Main agent runs in the --channels session, not agent-<name>.
+      {
+        const mainPane = capturePane(MAIN_CHANNELS_SESSION)
+        const running = mainPane !== null
+        const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
+        entries.push({
+          name: MAIN_AGENT_ID,
+          isMain: true,
+          running,
+          state: paneActivityLabel(running, mainPane, mainPaneCommand),
+          mode: modeOf(running, mainPane),
+          bgAgents: bgAgentsOf(running, mainPane),
+          tail: tailOf(mainPane),
+        })
       }
-      const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane)
-      entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), tail: tailOf(pane) })
-    }
 
+      for (const { name, host, runState } of agents) {
+        // Remote agents: resolve run state + pane through the short-TTL caches so
+        // this 3s-polled endpoint never blocks the event loop on an ssh timeout.
+        const running = runState === 'running'
+        let pane: string | null = null
+        if (running) {
+          pane = host
+            ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
+            : capturePane(agentSessionName(name))
+        }
+        const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
+        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+        entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), bgAgents: bgAgentsOf(running, pane), tail: tailOf(pane) })
+      }
+    })
+
+    // Stamped after the compute: under load one compute can take most of the TTL itself.
+    activityCache = { at: Date.now(), entries }
     jsonMaybeGzip(req, res, entries)
     return true
   }
@@ -906,15 +1372,15 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const tools = getAgentToolActivity(AGENT_STATUS_THRESHOLDS.TOOL_DATA_WINDOW_SEC, workStart)
 
-    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string): AgentStatusSignals => {
-      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane)
+    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string, paneCommand: string | null = null): AgentStatusSignals => {
+      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
       const tool = tools[name]
       const msg = messages[name]
       return {
         agent: name,
         isMain,
         running,
-        paneState: paneLabel as AgentStatusSignals['paneState'],
+        paneState: paneLabel,
         // Passed through uninterpreted -- no state is derived from it. See the
         // permissionMode note in agent-status.ts for why.
         permissionMode: running && pane !== null ? detectPermissionMode(pane) : null,
@@ -930,23 +1396,32 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
 
     const rows: AgentStatusRow[] = []
-    {
-      const mainPane = capturePane(MAIN_CHANNELS_SESSION)
-      const running = mainPane !== null
-      rows.push(deriveAgentStatus(signalsFor(MAIN_AGENT_ID, true, running, mainPane, running ? 'running' : 'stopped')))
-    }
-    for (const name of withoutMainAgent(listAgentNames())) {
-      const host = readAgentRemoteHost(name)
-      const runState = agentRunStateCached(name, host != null)
-      const running = runState === 'running'
-      let pane: string | null = null
-      if (running) {
-        pane = host
-          ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
-          : capturePane(agentSessionName(name))
+    withTmuxBatch(() => {
+      const agents = withoutMainAgent(listAgentNames()).map(name => {
+        const host = readAgentRemoteHost(name)
+        return { name, host, runState: agentRunStateCached(name, host != null) }
+      })
+      prefetchPaneCaptures([MAIN_CHANNELS_SESSION, ...agents
+        .filter(({ host, runState }) => host == null && runState === 'running')
+        .map(({ name }) => agentSessionName(name))])
+      {
+        const mainPane = capturePane(MAIN_CHANNELS_SESSION)
+        const running = mainPane !== null
+        const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
+        rows.push(deriveAgentStatus(signalsFor(MAIN_AGENT_ID, true, running, mainPane, running ? 'running' : 'stopped', mainPaneCommand)))
       }
-      rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState)))
-    }
+      for (const { name, host, runState } of agents) {
+        const running = runState === 'running'
+        let pane: string | null = null
+        if (running) {
+          pane = host
+            ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
+            : capturePane(agentSessionName(name))
+        }
+        const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
+        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand)))
+      }
+    })
 
     jsonMaybeGzip(req, res, rows)
     return true
@@ -991,34 +1466,33 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const kanbanRows = db.prepare(KANBAN_LOAD_SQL).all() as KanbanLoadRow[]
     const kanbanMap = kanbanLoadMap(kanbanRows)
 
-    // Scheduled-task frequency: total estimated runs/day per agent (cron-derived)
-    function cronFreqPerDay(cron: string): number {
-      const parts = cron.trim().split(/\s+/)
-      if (parts.length < 5) return 1
-      const [min, hour] = parts
-      if (min.startsWith('*/')) {
-        const n = parseInt(min.slice(2), 10)
-        if (!isNaN(n) && n > 0) return Math.round((60 / n) * 24)
+    // Scheduled-round frequency: rounds that ACTUALLY REACHED THE MODEL, per
+    // day, averaged over a window. The cron sum this replaces counted intent,
+    // and a precheck-style task that skips without invoking the model inflated
+    // it by more than an order of magnitude -- see DELIVERED_RUNS_SQL for the
+    // measurement. The classifier reads this as "how busy is the agent", so an
+    // inflated value argues for a smaller model on the strength of free rounds.
+    const deliveredSince = Date.now() - DELIVERED_RUNS_WINDOW_DAYS * 24 * 60 * 60 * 1000
+    const schedFreqMap = (() => {
+      try {
+        const rows = db.prepare(DELIVERED_RUNS_SQL).all(deliveredSince) as DeliveredRunsRow[]
+        return deliveredRunsPerDayMap(rows)
+      } catch {
+        // task_runs may be empty or mid-migration; no signal beats a wrong one
+        return new Map<string, number>()
       }
-      if (hour === '*') return 24
-      if (hour.startsWith('*/')) {
-        const n = parseInt(hour.slice(2), 10)
-        if (!isNaN(n) && n > 0) return Math.round(24 / n)
-      }
-      return 1
-    }
-    const schedFreqMap = new Map<string, number>()
-    try {
-      for (const task of listScheduledTasks()) {
-        if (!task.enabled) continue
-        const freq = cronFreqPerDay(task.schedule)
-        schedFreqMap.set(task.agent, (schedFreqMap.get(task.agent) ?? 0) + freq)
-      }
-    } catch { /* scheduled-tasks dir may not exist yet */ }
+    })()
 
-    // MCP server count: read agents/<name>/.mcp.json
+    // MCP server count: read the agent's own .mcp.json. agentConfigRoot, not
+    // agentDir: the MAIN agent runs in PROJECT_ROOT, not agents/<name>, so the
+    // bare agentDir read returned a structural 0 for it (measured 2026-10-05:
+    // panel said "0 MCP szerver -- minimalis integracio" while three servers
+    // were loaded and two declared in the project .mcp.json). Same blind spot
+    // GATECTX910 fixed for contextTokens a few lines below; this field was
+    // simply left out of that fix. 0 MCP servers is a Haiku signal, so the
+    // false zero argued for a downgrade.
     function mcpServerCount(agentName: string): number {
-      const mcpPath = join(agentDir(agentName), '.mcp.json')
+      const mcpPath = join(agentConfigRoot(agentName), '.mcp.json')
       if (!existsSync(mcpPath)) return 0
       try {
         const cfg = JSON.parse(readFileSync(mcpPath, 'utf-8')) as { mcpServers?: Record<string, unknown> }
@@ -1060,202 +1534,35 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   }
 
   if (path === '/api/agents' && method === 'POST') {
-    const body = await readBody(req)
-    const data = JSON.parse(body.toString())
-    const { description, model: rawModel, profile: rawProfile } = data as { name: string; description: string; model?: string; profile?: string }
-    const rawName = typeof data.name === 'string' ? data.name.trim() : ''
-    const name = sanitizeAgentName(rawName)
-    // DEFAULTCLIGUARD927: no model in the request = the install default,
-    // guarded (fresh probe, like the gate below) so a create on a CLI that
-    // cannot run the shipped default gets the previous tier, not a 422 for a
-    // model the caller never picked.
-    const model = resolveModelId(rawModel || await launchableInstallDefault('agent-create', { fresh: true }))
-    const profileId = (rawProfile || 'default').trim() || 'default'
-
-    if (!name) { json(res, { error: 'Name is required' }, 400); return true }
-    // SECSZIVEK1007: the model id is checked BEFORE anything is created;
-    // writeAgentModel used to be the first check, after scaffoldAgentDir, and a
-    // malformed id left a half-created agent dir behind.
-    if (!isValidModelId(model)) { json(res, { error: new InvalidModelIdError(model).message }, 400); return true }
-    // PICKERCLIKAPU923: the API is a writer too, not only the picker. A fresh
-    // probe, so a CLI upgraded a minute ago is not refused on a stale cache.
-    const cliGate = await refuseIfCliCannotLaunch(model)
-    if (cliGate) { json(res, cliGate, 422); return true }
-    if (!description) { json(res, { error: 'Description is required' }, 400); return true }
-    // The main agent lives in PROJECT_ROOT, not under agents/, so the existsSync
-    // below never sees it: without this, a sub-agent named like the main one
-    // is created and shares its id in messages, kanban and memories.
-    if (name === MAIN_AGENT_ID) { json(res, { error: 'Name is reserved for the main agent' }, 409); return true }
-    if (existsSync(agentDir(name))) { json(res, { error: 'Agent already exists' }, 409); return true }
-
-    scaffoldAgentDir(name)
-    writeAgentModel(name, model)
-    writeAgentSecurityProfile(name, profileId)
-    writeAgentSettingsFromProfile(name, loadProfileTemplate(profileId))
-    // A new agent comes up with the context guard ARMED (fleet policy, 2026-09-08).
-    // Written as an explicit store row rather than by moving
-    // DEFAULT_CONTEXT_GUARD: the default is also what hidden technical workers
-    // and never-configured existing agents fall back to, and both are
-    // deliberately proactive-tier-off. Placed here, before personality
-    // generation, so the LLM step -- the one that can fail and fall back to a
-    // template -- cannot leave an agent unguarded.
-    seedContextGuardForNewAgent(name)
-    if (rawName && rawName !== name) writeAgentDisplayName(name, rawName)
-
-    logger.info({ name, description }, 'Generating agent CLAUDE.md and SOUL.md...')
-    // Set when the personality fell back to a template. The response is deferred
-    // to after the notification block so that BOTH outcomes announce the agent:
-    // a template-personality agent exists and is usable, so the fleet has to hear
-    // about it for the same reason a fully generated one does.
-    let personalityPendingDetail: string | null = null
-    // PERSONANOCLOBBER923: the agent dir is visible from scaffoldAgentDir() on,
-    // and generation below can take many minutes. Snapshot the personality files
-    // NOW, and let both completion paths write only while each file is still
-    // exactly this -- an operator who wrote it in the meantime wins. See
-    // persona-write-guard.ts for the measured incident.
-    const personaFiles = (['CLAUDE.md', 'SOUL.md'] as const).map(file => {
-      const path = join(agentDir(name), file)
-      return { file, path, baseline: snapshotPersonaFile(path) }
-    })
-    const [claudeMdFile, soulMdFile] = personaFiles
-    // Files a completion path left alone because they changed under it.
-    const personaSkipped: Array<{ file: string; sidecarPath: string | null }> = []
-    // Files the success path already wrote, so a throw after the first write
-    // does not have the fallback report our own generated file as "changed".
-    const personaWrittenByUs = new Set<string>()
-    try {
-      const [claudeMd, soulMd] = await Promise.all([
-        generateClaudeMd(name, description, model),
-        generateSoulMd(name, description),
-      ])
-      for (const [f, content] of [[claudeMdFile, claudeMd], [soulMdFile, soulMd]] as const) {
-        const r = writePersonaFileIfUnchanged(f.path, f.baseline, content, { saveSidecarOnSkip: true })
-        if (r.written) personaWrittenByUs.add(f.file)
-        else personaSkipped.push({ file: f.file, sidecarPath: r.sidecarPath })
-      }
-      if (personaSkipped.length > 0) {
-        logger.warn({ name, skipped: personaSkipped }, 'Agent created; generated personality NOT written over files changed during generation (saved as *.generated.md)')
-      } else {
-        logger.info({ name }, 'Agent created successfully')
-      }
-    } catch (err) {
-      // NO DESTRUCTIVE ROLLBACK. This used to be
-      //   rmSync(agentDir(name), { recursive: true, force: true })
-      // which deleted the WHOLE agent directory when personality generation
-      // failed. Reported by a user whose agent card showed on the dashboard
-      // while the terminal answered "Agent not found" and restarting could not
-      // help, because there was nothing left to start.
-      //
-      // Deleting was disproportionate. By this point scaffoldAgentDir() has
-      // already produced a COMPLETE, valid agent -- .claude/{skills,hooks,
-      // agents}, the channel state dir, memory/MEMORY.md, .mcp.json, the
-      // quarantine-reader sub-agent -- and the model, security profile,
-      // settings and display name are all written. The only thing missing is
-      // the two PERSONALITY files, produced by the single most failure-prone
-      // step: an LLM call that can time out, hit missing auth, a CLI error or a
-      // network fault. Throwing away everything that succeeded because the
-      // least essential part failed turns a slow generation into silent data
-      // loss.
-      //
-      // So fall back to a minimal template and keep the agent usable. The
-      // sentinel marks that the personality is a placeholder, and the response
-      // says so and points at editing -- not at a regeneration that does not
-      // exist.
-      const detail = err instanceof Error ? err.message : 'Unknown error'
-      logger.error({ err, name }, 'Agent personality generation failed -- falling back to template, agent kept')
-      // PERSONANOCLOBBER923: the template goes only where the file is still
-      // untouched. A failed generation must NEVER replace content somebody
-      // wrote while it ran -- that is exactly the measured incident. No sidecar
-      // here: a placeholder has nothing worth keeping.
-      let templateWritten = false
-      try {
-        for (const [f, content] of [
-          [claudeMdFile, fallbackClaudeMd(name, description, model)],
-          [soulMdFile, fallbackSoulMd(name, description)],
-        ] as const) {
-          if (personaWrittenByUs.has(f.file)) continue
-          const r = writePersonaFileIfUnchanged(f.path, f.baseline, content, { saveSidecarOnSkip: false })
-          if (r.written) templateWritten = true
-          else personaSkipped.push({ file: f.file, sidecarPath: null })
-        }
-        // The sentinel says "this agent's personality is a placeholder", so it
-        // is written only when a placeholder actually landed.
-        if (templateWritten) {
-          atomicWriteFileSync(join(agentDir(name), PERSONALITY_PENDING_SENTINEL), `${new Date().toISOString()}\n${detail}\n`)
-        }
-      } catch (fallbackErr) {
-        // Even the template write failed (disk full, permissions). Still do NOT
-        // delete: a half-built agent an operator can inspect beats a vanished
-        // one they cannot.
-        logger.error({ err: fallbackErr, name }, 'Fallback template write failed; agent left in place for inspection')
-      }
-      if (personaSkipped.length > 0) {
-        logger.warn({ name, skipped: personaSkipped }, 'Personality generation failed; fallback template NOT written over files changed during generation')
-      }
-      if (templateWritten) personalityPendingDetail = detail
-    }
-
-    // A skip is never silent: besides the log line, the main agent hears which
-    // files were left alone, because the HTTP caller may be long gone by the
-    // time a slow generation finishes.
-    if (personaSkipped.length > 0) {
-      try {
-        const list = personaSkipped
-          .map(s => s.sidecarPath ? `${s.file} (a generált változat: ${s.sidecarPath})` : s.file)
-          .join(', ')
-        createAgentMessage('system', MAIN_AGENT_ID, `Az új ügynök (${name}) személyiség-generálása NEM írta felül ezeket a fájlokat, mert a generálás közben valaki módosította őket: ${list}. A kézi tartalom maradt érvényben.`)
-      } catch (err) {
-        logger.warn({ err, name }, 'Personality write skipped, and the main-agent notice about it failed')
-      }
-    }
-
-    // Notifications are deliberately OUTSIDE the try above. They used to sit
-    // inside it, after the "Agent created successfully" log, so a failure here
-    // (DB busy, a dead target session) ran the catch and deleted a fully
-    // created agent. A greeting that does not go out must never cost the agent.
-    //
-    // This also runs on the template-fallback path, deliberately, and with the
-    // SAME text. The agent exists and works either way, so a silent creation
-    // would be a second silent outcome in the same handler. That the personality
-    // is a placeholder is the response's job to say, not the greeting's: the
-    // other agents are being told who joined, not how well it went.
-    try {
-      const runningAgents = listAgentNames().filter(a => a !== name && isAgentRunning(a))
-      for (const target of [MAIN_AGENT_ID, ...runningAgents]) {
-        createAgentMessage('system', target, `Uj csapattag erkezett: ${name}. Leirasa: ${description}. Udv neki ha legkozelebb beszeltek!`)
-      }
-    } catch (err) {
-      logger.warn({ err, name }, 'Agent created, but the team notification failed')
-    }
-
-    const skippedField = personaSkipped.length > 0
-      ? { personalitySkipped: personaSkipped.map(s => ({ file: s.file, generatedPath: s.sidecarPath })) }
-      : {}
-
-    if (personalityPendingDetail !== null) {
-      // The warning says what actually happens next. An earlier wording promised
-      // "It is queued for regeneration", and there is no queue: the sentinel is
-      // written by this handler and read by nothing (grep PERSONALITY_PENDING_SENTINEL).
-      // What DOES exist is PUT /api/agents/:name with claudeMd/soulMd, so that is
-      // what the message points at. The sentinel stays as a marker for whenever a
-      // regeneration path gets built; it just must not be described as one today.
-      json(res, { ok: true, name, personalityPending: true, warning: 'Agent created with a template personality because generation failed. Edit CLAUDE.md and SOUL.md to replace it.', detail: personalityPendingDetail, ...skippedField }, 200)
+    // OWNERGATE2-1104: creates a whole agent (its dir, settings.json from a security profile, CLAUDE.md) and
+    // announces it to the fleet. Gated before the CLI probe and the scaffold; the first-run setup keeps the token
+    // (OWNERGATE4-1104, FIRST_RUN_PATHS 'agent-create').
+    if (!mayActAsOwnerOrFirstRun(ctx.auth, req, 'agent-create')) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Creating an agent needs the dashboard login (an owner session).' }, 403)
       return true
     }
-
-    if (personaSkipped.length > 0) {
-      json(res, { ok: true, name, ...skippedField })
+    const data = JSON.parse((await readBody(req)).toString())
+    let engineConfig
+    try { engineConfig = validateAgentEngine(data) }
+    catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
+    // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
+    if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
       return true
     }
-
-    json(res, { ok: true, name })
+    // The engine travels as its own argument, so only this owner route can create a codex agent: the approved
+    // agent_create path (agent-create-approval.ts) passes none and always creates a claude agent.
+    const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })
+    json(res, result.body, result.status)
     return true
   }
 
   const avatarUploadMatch = path.match(/^\/api\/agents\/([^/]+)\/avatar$/)
   if (avatarUploadMatch && method === 'POST') {
     const name = decodeURIComponent(avatarUploadMatch[1])
-    if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // A name agentDir()'s safeJoin would throw on (traversal) is a plain 404, not a 500 + error log.
+    if (!AGENT_NAME_RE.test(name) || !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
 
     const body = await readBody(req)
     const contentType = req.headers['content-type'] || ''
@@ -1293,7 +1600,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   if (avatarUploadMatch && method === 'GET') {
     const name = decodeURIComponent(avatarUploadMatch[1])
-    const avatarPath = findAvatarForAgent(name)
+    // Public route: a traversal name gets the plain 404 below, not a thrown 500 from agentDir().
+    const avatarPath = AGENT_NAME_RE.test(name) ? findAvatarForAgent(name) : null
     // 1h client cache: see /api/marveen/avatar for the staleness trade-off.
     if (avatarPath) { serveFile(req, res, avatarPath, { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
@@ -1329,17 +1637,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'SLACK_SMOKE_TEST_ALLOWED=true nincs beállítva az agent .env-jében' }, 403)
       return true
     }
-    try {
-      const output = execSync(`bash "${scriptPath}" "${name}"`, {
-        timeout: 60000,
-        encoding: 'utf-8',
-        env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
-      })
-      json(res, { ok: true, output })
-    } catch (err: unknown) {
-      const execErr = err as { stdout?: string; stderr?: string }
-      json(res, { ok: false, output: (execErr.stdout || '') + (execErr.stderr || '') }, 200)
-    }
+    json(res, await runSlackSmokeTest(scriptPath, name))
     return true
   }
 
@@ -1386,16 +1684,24 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const token = readChannelToken(provider, envPath) || (!isMain && provider === 'telegram' ? parseTelegramToken(name) : null)
     if (!token) { json(res, { error: `${provider} not configured for this agent` }, 404); return true }
     const channelProvider = getProvider(provider)
-    const result = await channelProvider.validateToken(token)
+    const channelEnv = readChannelEnv(envPath, [...channelProvider.envKeys, TEAMS_SECRET_EXPIRY_KEY])
+    const result = channelProvider.validateCredentials
+      ? await channelProvider.validateCredentials(channelEnv)
+      : await channelProvider.validateToken(token)
+    const secretExpiry = provider === 'teams' ? teamsSecretExpiry(channelEnv[TEAMS_SECRET_EXPIRY_KEY]) : undefined
+    if (secretExpiry?.state === 'invalid') {
+      logger.warn({ agent: name, value: secretExpiry.value }, 'Teams secret expiry date is not YYYY-MM-DD; ignored')
+    }
     if (result.ok) {
       json(res, {
         ok: true,
         botName: result.botName,
         ...(result.missingScopes ? { scopes: result.scopes, missingScopes: result.missingScopes } : {}),
+        ...(secretExpiry ? { secretExpiry } : {}),
       })
       return true
     }
-    json(res, { error: result.error }, 400)
+    json(res, { error: result.error, ...(secretExpiry ? { secretExpiry } : {}) }, 400)
     return true
   }
 
@@ -1403,218 +1709,29 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   const setupMatch = matchChannelRoute(path, '')
   if (setupMatch && method === 'POST') {
     const [name, provider] = setupMatch
+    if (readAgentEngineConfigSafe(name).engine === 'codex') {
+      json(res, { error: 'Codex agents cannot own channel bindings' }, 400); return true
+    }
     const isMain = name === MAIN_AGENT_ID
     // Marveen lives at PROJECT_ROOT, not under agents/marveen/ -- skip the
     // dir check for the main agent and route writes to ~/.claude/channels/.
     if (!isMain && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
-
-    const body = await readBody(req)
-
-    // Google Chat is creds-based (service-account key + Pub/Sub), not a bot
-    // token. Handle it on its own path: write the channel .env + identity
-    // access.json, enable the plugin, and restart.
-    if (provider === 'googlechat') {
-      const { saKeyPath, projectId, subscription, owner, allowDomain } =
-        JSON.parse(body.toString()) as { saKeyPath?: string; projectId?: string; subscription?: string; owner?: string; allowDomain?: string }
-      if (!saKeyPath?.trim() || !projectId?.trim() || !subscription?.trim() || !owner?.trim()) {
-        json(res, { error: 'Google Chat: saKeyPath, projectId, subscription és owner kötelező' }, 400); return true
-      }
-      const gcDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
-      mkdirSync(gcDir, { recursive: true })
-      const gcEnv =
-        `GOOGLE_APPLICATION_CREDENTIALS=${saKeyPath.trim()}\n` +
-        `GOOGLECHAT_PROJECT_ID=${projectId.trim()}\n` +
-        `GOOGLECHAT_SUBSCRIPTION=${subscription.trim()}\n`
-      atomicWriteFileSync(join(gcDir, '.env'), gcEnv, { mode: 0o600 })
-      atomicWriteFileSync(join(gcDir, 'access.json'), JSON.stringify({
-        policy: allowDomain?.trim() ? 'domain' : 'allowlist',
-        owner: owner.trim(),
-        allowFrom: [],
-        allowDomains: allowDomain?.trim() ? [allowDomain.trim()] : [],
-        roles: {},
-        spaces: {},
-        flatReplies: true,
-      }, null, 2))
-      let gcRestarted = false
-      let gcWasRunning = false
-      let gcRestartError: string | undefined
-      if (isMain) {
-        const gcOutcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
-        gcRestarted = gcOutcome.restarted
-        gcRestartError = gcOutcome.restartError
-        if (gcRestartError) logger.error({ error: gcRestartError }, 'Channel save (googlechat): channels restart FAILED')
-        gcWasRunning = true
-      } else {
-        writeAgentChannelProvider(name, provider)
-        setAgentEnabledPlugins(name, provider)
-        gcWasRunning = isAgentRunning(name)
-        // This is a stop -> (2s) -> start unit, so it holds the shared restart
-        // slot like every other one: a context-guard rescue landing in the 2s
-        // gap would start with ITS options (fresh:true) while this path
-        // reported restarted:true. When a managed restart is already in
-        // flight, skip loudly -- the config was written BEFORE the stop, so
-        // the in-flight restart's own start picks it up (PR1014KONFIG821).
-        if (gcWasRunning && !beginRestart(name)) {
-          logger.info({ name }, 'Channel-config restart skipped -- a managed restart is already in flight; it will start with the new config')
-        } else if (gcWasRunning) {
-          try {
-            const stopRes = await stopAgentProcess(name)
-            if (stopRes.ok) {
-              await delay(2000)
-              // 'Agent is already running' here means the 60s reconcile sweep
-              // raced us in the stop..start gap and started the agent with the
-              // NEW config (written above, before the stop) -- the end state is
-              // exactly what a restart promises, only the starter differs
-              // (PR1014KONFIG821).
-              const gcStartRes = await startAgentProcess(name)
-              gcRestarted = gcStartRes.ok || gcStartRes.error === 'Agent is already running'
-            }
-          } finally {
-            endRestart(name)
-          }
-        }
-      }
-      json(res, { ok: true, botName: 'Google Chat', restarted: gcRestarted, wasRunning: gcWasRunning, ...(gcRestartError ? { restartError: gcRestartError, restartCommand: channelsRestartCommand() } : {}) })
+    // OWNERGATE2-1104: writes the channel .env (bot token) and access.json (allowFrom, owner), i.e. who may talk to
+    // the agent; the main agent's channel too. The first-run setup keeps the token (customer install;
+    // OWNERGATE4-1104, FIRST_RUN_PATHS 'channel-setup').
+    // OWNERGATE4-1104 (review, Samu 69637): only while THIS agent's THIS channel is still unconfigured (no setting in
+    // its .env, no approved sender; the same dir the write below uses, the main agent's via channelStateDir(provider)).
+    // Once set up, a second setup is the owner gate: the bare shared token cannot overwrite the bot or the access list.
+    const setupChDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
+    const firstSetup = channelIsUnconfigured(setupChDir)
+    if (!(firstSetup ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'channel-setup') : mayActAsOwner(ctx.auth, req))) {
+      refuseOwner(res, 'Setting up an agent\'s channel needs the dashboard login (an owner session).')
       return true
     }
 
-    const { botToken, appToken, channelId, extra, allowFrom } = JSON.parse(body.toString()) as { botToken: string; appToken?: string; channelId?: string; extra?: unknown; allowFrom?: unknown }
-    if (!botToken?.trim()) { json(res, { error: 'botToken is required' }, 400); return true }
-
-    // AGENTEXTRACH1006: `extra: true` connects this provider NEXT TO the
-    // agent's primary channel instead of replacing it. The primary's
-    // channelProvider and enabledPlugins stay untouched; the provider is
-    // appended to agent-config extraChannels and the launcher co-listens.
-    const asExtra = extra === true
-    if (asExtra) {
-      if (isMain) { json(res, { error: 'The main agent co-listens through CHANNEL_PLUGINS_EXTRA in .env, not through extraChannels' }, 400); return true }
-      if (resolveAgentProvider(name) === provider) { json(res, { error: `${provider} is already this agent's primary channel` }, 400); return true }
-    }
-    // Optional explicit allowlist (AGENTEXTRACH1006): a non-empty list of user
-    // ids writes dmPolicy 'allowlist' instead of 'pairing', so an operator
-    // wiring a known owner does not have to pair by hand. Anything that is not
-    // a plain id is refused rather than written into an access policy.
-    let accessAllowFrom: string[] | null = null
-    if (allowFrom !== undefined) {
-      if (!Array.isArray(allowFrom) || allowFrom.length === 0 || !allowFrom.every(v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v))) {
-        json(res, { error: 'allowFrom must be a non-empty array of user ids' }, 400); return true
-      }
-      accessAllowFrom = [...new Set(allowFrom as string[])]
-    }
-
-    // Discord-specific channelId guard: the dashboard ships the channel where
-    // the bot will post by default; without it the plugin spins up but cannot
-    // resolve a default channel, and on the main Marveen agent the missing
-    // value would still trigger hardRestartMarveenChannels and bounce the
-    // live session for no useful reason. Reject before any state write.
-    if (provider === 'discord') {
-      const cidCheck = validateDiscordChannelId(channelId)
-      if (!cidCheck.ok) { json(res, { error: cidCheck.error }, 400); return true }
-    }
-
-    const channelProvider = getProvider(provider)
-    const validation = await channelProvider.validateToken(botToken.trim())
-    if (!validation.ok) { json(res, { error: validation.error || 'Invalid token' }, 400); return true }
-
-    const dupeOwner = findBotTokenDuplicate(provider, botToken.trim(), name)
-    if (dupeOwner) {
-      json(res, { error: `This bot token is already used by agent "${dupeOwner}". Each agent needs its own bot token to avoid getUpdates conflicts.` }, 409)
-      return true
-    }
-
-    // MCPTOKEN807: a token reused from a PREVIOUS install (webhook bound, or a
-    // poller still running elsewhere) passes getMe and the local dupe check,
-    // then kills the plugin at runtime with an opaque -32000. Probe at save
-    // time and answer with the remedy. Skipped when re-saving the token this
-    // agent already runs with -- its OWN live poller would read as busy.
-    if (provider === 'telegram') {
-      const preEnvPath = join(isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name)), '.env')
-      const currentToken = readChannelToken(provider, preEnvPath)
-      if (botToken.trim() !== currentToken) {
-        const busyCheck = await checkTelegramTokenBusy(botToken.trim())
-        if (busyCheck.busy) { json(res, { error: busyCheck.error }, 409); return true }
-      }
-    }
-
-    if (provider === 'slack' && !isManagedSettingsReady()) {
-      const displayName = readAgentDisplayName(name) || name
-      json(res, {
-        error: 'managed-settings-missing',
-        sudoCommand: getManagedSettingsSudoCommand(),
-        slackAppManifest: generateSlackAppManifest(displayName),
-        slackAppInstructions: getSlackAppSetupInstructions(),
-      }, 409)
-      return true
-    }
-
-    // Main agent's channel state lives under ~/.claude/channels/<provider>,
-    // sub-agents under agents/<name>/.claude/channels/<provider>.
-    const stateDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
-    mkdirSync(stateDir, { recursive: true })
-    const tokenKey = provider === 'slack' ? 'SLACK_BOT_TOKEN'
-      : provider === 'discord' ? 'DISCORD_BOT_TOKEN'
-      : 'TELEGRAM_BOT_TOKEN'
-    let envContent = `${tokenKey}=${botToken.trim()}\n`
-    if (provider === 'slack' && appToken?.trim()) {
-      envContent += `SLACK_APP_TOKEN=${appToken.trim()}\n`
-    }
-    if (provider === 'discord' && channelId?.trim()) {
-      envContent += `DISCORD_CHANNEL_ID=${channelId.trim()}\n`
-    }
-    atomicWriteFileSync(join(stateDir, '.env'), envContent, { mode: 0o600 })
-    atomicWriteFileSync(join(stateDir, 'access.json'), JSON.stringify({
-      dmPolicy: accessAllowFrom ? 'allowlist' : 'pairing',
-      allowFrom: accessAllowFrom ?? [],
-      groups: {},
-      pending: {},
-    }, null, 2))
-
-    // Main agent doesn't have an agent-config.json or enabled-plugins entry
-    // (the channels session reuses the system claude install), so skip the
-    // sub-agent-specific bookkeeping. Restart goes through the dedicated
-    // marveen-channels helper instead of the agent process lifecycle.
-    let restarted = false
-    let wasRunning = false
-    let restartError: string | undefined
-    if (isMain) {
-      const outcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
-      restarted = outcome.restarted
-      restartError = outcome.restartError
-      if (restartError) logger.error({ error: restartError }, 'Channel save: channels restart FAILED')
-      wasRunning = true
-    } else {
-      if (asExtra) {
-        writeAgentExtraChannels(name, [...readAgentExtraChannels(name), provider])
-      } else {
-        writeAgentChannelProvider(name, provider)
-        setAgentEnabledPlugins(name, provider)
-      }
-      if (provider === 'telegram') sendWelcomeMessage(name, botToken.trim()).catch(() => {})
-      wasRunning = isAgentRunning(name)
-      // Same restart-slot discipline as the GC branch above: this too is a
-      // stop -> (2s) -> start unit; skip loudly when a managed restart is in
-      // flight (the pre-stop config write means that restart's start already
-      // yields the new provider config).
-      if (wasRunning && !beginRestart(name)) {
-        logger.info({ name }, 'Channel-config restart skipped -- a managed restart is already in flight; it will start with the new config')
-      } else if (wasRunning) {
-        try {
-          const stopRes = await stopAgentProcess(name)
-          if (stopRes.ok) {
-            await delay(2000)
-            const startRes = await startAgentProcess(name)
-            // Same reconcile-race as the GC branch above: an 'already running'
-            // start after our own stop means the agent IS up with the new
-            // provider config (PR1014KONFIG821).
-            restarted = startRes.ok || startRes.error === 'Agent is already running'
-          }
-        } finally {
-          endRestart(name)
-        }
-      }
-    }
-
-    json(res, { ok: true, botName: validation.botName, restarted, wasRunning, ...(restartError ? { restartError, restartCommand: channelsRestartCommand() } : {}), ...(asExtra ? { extra: true } : {}) })
+    const data = JSON.parse((await readBody(req)).toString()) as Record<string, unknown>
+    const result = await setupAgentChannel(name, provider, data)
+    json(res, result.body, result.status)
     return true
   }
 
@@ -1622,6 +1739,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   if (setupMatch && method === 'DELETE') {
     const [name, provider] = setupMatch
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // OWNERGATE2-1104: deletes the channel .env and access.json and clears the agent's channel provider, cutting the
+    // owner off from the agent; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Removing an agent\'s channel needs the dashboard login (an owner session).')
+      return true
+    }
     const stateDir = channelStateDir(provider, agentDir(name))
     const envFile = join(stateDir, '.env')
     const accessFile = join(stateDir, 'access.json')
@@ -1668,6 +1791,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   if (secGetMatch && method === 'PUT') {
     const name = decodeURIComponent(secGetMatch[1])
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // APIAGENTWRITE1104: the profile rewrites the agent's settings.json (its permission mode and filesystem
+    // allow/deny), so it needs the owner, not the shared access token.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing an agent\'s security profile needs the dashboard login (an owner session).')
+      return true
+    }
     const body = await readBody(req)
     const data = JSON.parse(body.toString()) as { profile?: string }
     const requested = (data.profile || '').trim()
@@ -1745,13 +1874,23 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   // PUT /api/agents/:name/auto-restart -- set the per-agent auto-restart config.
   // Accepts the main orchestrator id too (auto-restart applies to it as well).
-  // The body is normalized server-side, so a partial/garbled VALUE is coerced
-  // to a safe config rather than rejected. An unknown KEY is a different story:
+  // The body is MERGED over the stored config -- an omitted key keeps its
+  // value, and a valid dailyTime or intervalHours sent alone clears the other
+  // half of the schedule (see writeAutoRestartConfig) -- and the result is
+  // normalized server-side, so a partial/garbled VALUE is coerced to a safe
+  // config rather than rejected. An unknown KEY is a different story:
   // normalization never looks at it, so it would vanish behind a 200 -- those
   // are rejected loudly (see checkConfigPutFields).
   const autoRestartMatch = path.match(/^\/api\/agents\/([^/]+)\/auto-restart$/)
   if (autoRestartMatch && method === 'PUT') {
     const name = decodeURIComponent(autoRestartMatch[1])
+    // OWNERGATE3-1104: writes store/auto-restart.json, which decides when the runner restarts this agent (the main
+    // agent included), and in 'fresh' mode drops its conversation; owner-only, before the body is read. No machine
+    // caller: the runner reads the store in-process, and no script or skill PUTs here.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing an agent\'s auto-restart schedule needs the dashboard login (an owner session).')
+      return true
+    }
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     const body = await readBody(req)
     let data: unknown
@@ -1772,8 +1911,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   // GET/PUT /api/agents/:name/context-guard -- per-agent context-guard config
   // (kanban #81). Default-off (opt-in): a GET for an agent with no store entry
-  // returns the disabled defaults. PUT normalizes server-side like auto-restart,
-  // and like auto-restart it rejects unknown keys instead of swallowing them.
+  // returns the disabled defaults. PUT MERGES the body over the stored config
+  // (an omitted key keeps its value -- see mergeContextGuardConfig), normalizes
+  // the result, and like auto-restart rejects unknown keys instead of
+  // swallowing them. Unlike auto-restart, it no longer replaces the whole row.
   const contextGuardMatch = path.match(/^\/api\/agents\/([^/]+)\/context-guard$/)
   if (contextGuardMatch && (method === 'GET' || method === 'PUT')) {
     const name = decodeURIComponent(contextGuardMatch[1])
@@ -1790,8 +1931,19 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: cgFields.message, rejected: cgFields.rejected, known: Object.keys(DEFAULT_CONTEXT_GUARD) }, 400)
       return true
     }
+    // OWNERGATE3-1104 (review, Samu 69602): a direction gate. The shared token may only STRENGTHEN a guard (the main
+    // agent arms other agents' guards with it, skill agent-cold-restart-guard-arming); any weakening (a switch off, a
+    // threshold or a wait raised, see contextGuardWeakenings) needs the owner, on any agent, before anything is written.
+    // Review (Dani 69657): strengthening is bounded too, see contextGuardTokenRefusals: with the token a switch may
+    // only turn on and any other field may only go back to its shipped default (and never weaken).
+    const { current: cgBefore, merged: cgAfter } = previewContextGuardMerge(name, data)
+    const tokenRefused = contextGuardTokenRefusals(cgBefore, cgAfter)
+    if (tokenRefused.length > 0 && !mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, `Changing ${tokenRefused.join(', ')} of an agent's context guard this way needs the dashboard login (an owner session); the access token can only turn the guard's switches on and restore the shipped defaults.`, { fields: tokenRefused })
+      return true
+    }
     setStoreWriteActor('dashboard')
-    const saved = writeContextGuardConfig(name, data)
+    const saved = mergeContextGuardConfig(name, data)
     json(res, { ok: true, contextGuard: saved })
     return true
   }
@@ -1811,9 +1963,18 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(remoteCfgMatch[1])
     if (name === MAIN_AGENT_ID) { json(res, { error: 'Main agent is always local' }, 400); return true }
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // APIAGENTWRITE1104: host and workdir decide on which machine, over ssh, the agent's session runs.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing where an agent runs (remote host, workdir) needs the dashboard login (an owner session).')
+      return true
+    }
     const body = await readBody(req)
     let data: { host?: string; workdir?: string }
     try { data = JSON.parse(body.toString() || '{}') } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+    if (String(data.host ?? '').trim() !== '' && readAgentEngineConfigSafe(name).engine === 'codex') {
+      json(res, { error: 'Codex pilot agents must run locally as the dashboard user' }, 400)
+      return true
+    }
     const result = writeAgentRemoteConfig(name, data.host ?? '', data.workdir ?? '')
     if (!result.ok) { json(res, { error: result.error }, 400); return true }
     // Config changed -> drop any cached status so the next poll reflects it.
@@ -1828,6 +1989,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       id: string
       label: string
       role: 'main' | 'leader' | 'member'
+      tagline?: string
       reportsTo: string | null
       delegatesTo: string[]
       running?: boolean
@@ -1847,6 +2009,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         id: agentName,
         label: readAgentDisplayName(agentName),
         role: team.role,
+        tagline: readAgentTagline(agentName),
         reportsTo: team.reportsTo,
         delegatesTo: team.delegatesTo,
         running: isAgentRunning(agentName),
@@ -1869,44 +2032,21 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   if (teamMatch && method === 'GET') {
     const name = decodeURIComponent(teamMatch[1])
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
-    json(res, readAgentTeam(name))
+    json(res, { ...readAgentTeam(name), tagline: readAgentTagline(name) })
     return true
   }
 
   if (teamMatch && method === 'PUT') {
     const name = decodeURIComponent(teamMatch[1])
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // OWNERGATE2-1104: writes the team block (trustFrom, reportsTo, delegatesTo), which decides whose messages the
+    // agent treats as a trusted peer; a sub-agent must not grant itself that trust.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing an agent\'s team and trust settings needs the dashboard login (an owner session).')
+      return true
+    }
     const body = await readBody(req)
-    const data = JSON.parse(body.toString())
-    const current = readAgentTeam(name)
-    const proposed: TeamConfig = {
-      role: data.role === 'leader' ? 'leader' : (data.role === 'member' ? 'member' : current.role),
-      reportsTo: typeof data.reportsTo === 'string'
-        ? (data.reportsTo.trim() || null)
-        : (data.reportsTo === null ? null : current.reportsTo),
-      delegatesTo: Array.isArray(data.delegatesTo)
-        ? data.delegatesTo.filter((x: unknown) => typeof x === 'string')
-        : current.delegatesTo,
-      autoDelegation: typeof data.autoDelegation === 'boolean' ? data.autoDelegation : current.autoDelegation,
-      trustFrom: Array.isArray(data.trustFrom)
-        ? data.trustFrom.filter((x: unknown) => typeof x === 'string')
-        : (current.trustFrom ?? []),
-    }
-    // Reject a reportsTo that would create a reporting cycle (e.g. dragging a
-    // manager under its own report in the Team graph). Keep the current parent
-    // and flag it so the UI can explain why the drop was ignored.
-    let cycleRejected = false
-    if (
-      proposed.reportsTo &&
-      proposed.reportsTo !== current.reportsTo &&
-      reportsToCreatesCycle(name, proposed.reportsTo, readAgentTeam, MAIN_AGENT_ID)
-    ) {
-      proposed.reportsTo = current.reportsTo
-      cycleRejected = true
-    }
-    const { team: next, warnings } = sanitizeTeamConfig(name, proposed)
-    writeAgentTeam(name, next)
-    json(res, { ok: true, team: next, warnings, cycleRejected })
+    json(res, applyAgentTeam(name, JSON.parse(body.toString())))
     return true
   }
 
@@ -1945,19 +2085,29 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'Agent not found' }, 404)
       return true
     }
+    const chDir = name === MAIN_AGENT_ID
+      ? channelStateDir(provider)
+      : channelStateDir(provider, agentDir(name))
+    // OWNERGATE2-1104: adds the pairing sender to access.json allowFrom, i.e. grants someone the right to message
+    // the agent; owner-only. The FIRST pairing of a channel (no approved sender yet: channelHasNoApprovedSender)
+    // keeps the first-run setup (OWNERGATE4-1104, FIRST_RUN_PATHS 'first-pairing'), so a fresh customer install can
+    // pair its owner before any dashboard login exists (onboarding step 3). Once the channel has an approved sender,
+    // every further approve is the owner gate: the bare shared token cannot add a second sender.
+    const firstPairing = channelHasNoApprovedSender(chDir)
+    if (!(firstPairing ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'first-pairing') : mayActAsOwner(ctx.auth, req))) {
+      refuseOwner(res, 'Approving a channel pairing needs the dashboard login (an owner session).')
+      return true
+    }
 
     const body = await readBody(req)
     const { code } = JSON.parse(body.toString()) as { code: string }
     if (!code?.trim()) { json(res, { error: 'Code is required' }, 400); return true }
 
-    const chDir = name === MAIN_AGENT_ID
-      ? channelStateDir(provider)
-      : channelStateDir(provider, agentDir(name))
     const accessPath = join(chDir, 'access.json')
-    const accessContent = readFileOr(accessPath, '{}')
+    const access = readChannelAccessForWrite(res, accessPath)
+    if (!access) return true
 
     try {
-      const access = JSON.parse(accessContent)
       const pending = access.pending || {}
       const entry = pending[code.trim()]
 
@@ -2020,28 +2170,14 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'Agent not found' }, 404)
       return true
     }
-    let botName: string | undefined
-    if (provider === 'telegram') {
-      botName = name === MAIN_AGENT_ID
-        ? readMarveenTelegramConfig().botUsername
-        : readAgentTelegramConfig(name).botUsername
-      if (!botName) {
-        const stateDir = name === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
-        const token = readChannelToken(provider, join(stateDir, '.env'))
-        if (token) {
-          const r = await getProvider(provider).validateToken(token)
-          if (r.ok) botName = r.botName
-        }
-      }
+    // OWNERGATE2-1104: writes a new invite into invites.json and returns its token; whoever redeems it is approved
+    // into allowFrom automatically, so minting one is granting access.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Creating a channel invite needs the dashboard login (an owner session).')
+      return true
     }
-    const accessPath = resolveAccessPath(name, provider)
-    try {
-      const result = createInvite(accessPath, botName, provider)
-      json(res, result)
-    } catch (err) {
-      logger.error({ err }, 'Failed to create invite')
-      json(res, { error: 'Failed to create invite' }, 500)
-    }
+    const r = await issueAgentChannelInvite(name, provider)
+    json(res, r.body, r.status)
     return true
   }
 
@@ -2050,6 +2186,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const [name, provider] = inviteCreateMatch
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) {
       json(res, { error: 'Agent not found' }, 404)
+      return true
+    }
+    // OWNERGATE2-1104: returns the live invite tokens (and prunes invites.json); a listed token auto-approves whoever
+    // redeems it, so reading them is as strong as minting one.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Listing channel invites needs the dashboard login (an owner session).')
       return true
     }
     const accessPath = resolveAccessPath(name, provider)
@@ -2084,6 +2226,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'Agent not found' }, 404)
       return true
     }
+    // OWNERGATE2-1104: rewrites invites.json; every channel-access write is owner-only (tech lead decision), the
+    // revoke included, so a sub-agent cannot cancel the owner's invites either.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Revoking a channel invite needs the dashboard login (an owner session).')
+      return true
+    }
     const accessPath = resolveAccessPath(name, provider)
     const ok = revokeInvite(accessPath, token)
     if (!ok) { json(res, { error: 'Invite not found' }, 404); return true }
@@ -2105,12 +2253,19 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'Agent not found' }, 404)
       return true
     }
+    // OWNERGATE2-1104: rewrites access.json (allowFrom or groups) and removes the approved/ marker; removing the
+    // owner's own entry cuts them off, so it is owner-only (new and legacy route alike).
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Removing an allowed user or group needs the dashboard login (an owner session).')
+      return true
+    }
     const chDir = name === MAIN_AGENT_ID
       ? channelStateDir(provider)
       : channelStateDir(provider, agentDir(name))
     const accessPath = join(chDir, 'access.json')
+    const access = readChannelAccessForWrite(res, accessPath)
+    if (!access) return true
     try {
-      const access = JSON.parse(readFileOr(accessPath, '{}'))
       if (kind === 'user') {
         access.allowFrom = (access.allowFrom || []).filter((s: string) => s !== id)
         // safeJoin blocks a traversal id (e.g. "..%2F..%2Ftmp%2Fvictim") from
@@ -2147,6 +2302,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(chReqApproveMatch[1])
     const reqId = Number(chReqApproveMatch[2])
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // OWNERGATE2-1104: adds the Slack channel to access.json (with allowFromAll everyone in it may talk to the
+    // agent) and marks the request approved; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Approving a channel request needs the dashboard login (an owner session).')
+      return true
+    }
 
     const body = await readBody(req)
     let opts: { requireMention?: boolean; allowFromAll?: boolean } = {}
@@ -2160,18 +2321,18 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (provider !== 'slack') { json(res, { error: 'Only Slack agents support channel requests' }, 400); return true }
 
     const accessPath = resolveAccessPath(name, provider)
+    // A missing file starts from the default policy, as before. An existing
+    // file that cannot be read or parsed is refused (ACCESSREADFAIL1030): it
+    // used to be renamed to .corrupt-* and replaced by a fresh one, which
+    // dropped the live allowFrom/groups -- for a read error too, not only for
+    // a corrupt file.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let access: any = { dmPolicy: 'allowlist', allowFrom: [], groups: {} }
+    if (existsSync(accessPath)) {
+      access = readChannelAccessForWrite(res, accessPath)
+      if (!access) return true
+    }
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let access: any = { dmPolicy: 'allowlist', allowFrom: [], groups: {} }
-      if (existsSync(accessPath)) {
-        try {
-          access = JSON.parse(readFileSync(accessPath, 'utf-8'))
-        } catch (parseErr) {
-          const backupPath = `${accessPath}.corrupt-${Math.floor(Date.now() / 1000)}`
-          try { renameSync(accessPath, backupPath) } catch { /* best effort */ }
-          logger.warn({ parseErr, accessPath, backupPath }, 'Corrupt access.json backed up, starting fresh')
-        }
-      }
       if (!access.channels) access.channels = {}
 
       const channelConfig: Record<string, unknown> = { requireMention: opts.requireMention !== false }
@@ -2196,6 +2357,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(chReqDenyMatch[1])
     const reqId = Number(chReqDenyMatch[2])
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    // OWNERGATE2-1104: resolves the Slack channel request in the DB (denied); every channel-access write is
+    // owner-only (tech lead decision), so a sub-agent cannot decide the owner's pending requests.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Denying a channel request needs the dashboard login (an owner session).')
+      return true
+    }
     if (updateChannelRequestStatus(reqId, 'denied')) {
       json(res, { ok: true })
     } else {
@@ -2209,6 +2376,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   const authInitMatch = path.match(/^\/api\/agents\/([^/]+)\/auth\/init$/)
   if (authInitMatch && method === 'POST') {
     const name = decodeURIComponent(authInitMatch[1])
+    // OWNERGATE3-1104: types /login into the agent's tmux pane and returns the login URL scraped from it, i.e. lets
+    // the caller bind the agent to a Claude account of their choosing; owner-only, before any lookup or tmux call.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Starting an agent\'s Claude login needs the dashboard login (an owner session).')
+      return true
+    }
     if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     if (!isAgentRunning(name)) { json(res, { error: 'Agent is not running' }, 400); return true }
     const session = agentSessionName(name)
@@ -2253,7 +2426,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // agents on Claude Code 2.1.193, where a `--continue` resume does not load
     // the --channels plugin MCP server (agent comes up deaf).
     let startFresh = false
-    try { startFresh = JSON.parse((await readBody(req)).toString() || '{}').fresh === true } catch {}
+    // A body that did not arrive in full is refused, not read as "no options".
+    const startBody = await readBodyOrRefuse(req, res)
+    if (!startBody) return true
+    try { startFresh = JSON.parse(startBody.toString() || '{}').fresh === true } catch {}
     const result = await startAgentProcess(name, { fresh: startFresh })
     // Record operator intent so the monitor keeps this agent up across shared
     // tmux-server restarts / reboots (see agent-desired-state.ts).
@@ -2304,7 +2480,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const claimed = claimPendingForAgent(name, INBOX_DRAIN_CAP)
     const blocks: string[] = []
     for (const msg of claimed) {
-      const cls = classifyAgentMessage(msg.from_agent, msg.to_agent)
+      const cls = classifyAgentMessage(msg)
       if (!cls) {
         // The claim already flipped the row to 'delivered'; a silent skip
         // here is invisible message loss (delivered in the DB, never shown
@@ -2322,11 +2498,48 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const freshness = {
         ageMs: Date.now() - msg.created_at * 1000,
         newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id),
+        redelivered: msg.redelivered_at != null,
       }
       const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, msg.origin_note, freshness)
       blocks.push(prefix + wrapped)
+      // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
+      // classification read the delivery log.
+      recordSignedDelivery(msg.id)
     }
     json(res, { count: blocks.length, text: blocks.join('\n\n') })
+    return true
+  }
+
+  // REPLAYNOENVELOPE1114: after scripts/watchdog.sh restarted a sub-agent's session, it asks HERE for the rows the
+  // old session was handed and did not close. The caller names the agent and nothing else: no row id, no
+  // filter, no content. The server chooses the rows (requeueDeliveredOpenForAgent: delivered, open, inside
+  // the window, never from `system`, each at most once) and puts them back to pending; the router's normal tick
+  // delivers them through the usual envelope, which says it is a redelivery. Nothing is delivered from here.
+  // Refused with 400: any query string, and any request body at all (not even `{}` or whitespace), so a selector can
+  // never ride in. The main agent is refused too: its delivery path is the inbox drain, and the watchdog's replay
+  // never ran for it. Auth is the global /api bearer gate (the watchdog uses the fleet token, as before).
+  const redeliverMatch = path.match(/^\/api\/agents\/([^/]+)\/redeliver-open$/)
+  if (redeliverMatch && method === 'POST') {
+    if (url.search !== '' || (req.url ?? '').includes('?')) {
+      json(res, { error: 'redeliver-open takes no query string: the server chooses the rows' }, 400)
+      return true
+    }
+    const redeliverBody = await readBodyOrRefuse(req, res)
+    if (!redeliverBody) return true
+    if (redeliverBody.length > 0) {
+      json(res, { error: 'redeliver-open takes no request body: the server chooses the rows' }, 400)
+      return true
+    }
+    let name: string
+    try { name = decodeURIComponent(redeliverMatch[1]) } catch { json(res, { error: 'Agent not found' }, 404); return true }
+    if (isMainChannelsAgent(name)) {
+      json(res, { error: 'redeliver-open is for sub-agents (the main agent drains its own inbox)' }, 400)
+      return true
+    }
+    if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
+    const ids = requeueDeliveredOpenForAgent(name)
+    logger.info({ agent: name, ids }, 'redeliver-open: delivered, open rows put back to pending for the router')
+    json(res, { ok: true, requeued: ids.length, ids })
     return true
   }
 
@@ -2339,8 +2552,22 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // `/remote-control` (needs a full-scope login token the agent lacks). Mirror
     // the precedent in the channels-config handler above. Sub-agents unchanged.
     if (isMainChannelsAgent(name)) {
+      // A kezi restart nem vagja el a futo turnt. Beragadt fo-agensnel csak explicit {"force": true} atlepi a kaput.
+      const mainRestartBody = await readBody(req)
+      const force = wantsForceRestart(mainRestartBody)
+      if (force) logger.warn({ route: '/api/agents/:name/restart' }, 'manual main restart forced past the pane gate')
+      if (!force) {
+        const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
+        if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
+      }
       const r = hardRestartMarveenChannels()
-      if (r.ok) { json(res, { ok: true }); return true }
+      if (r.ok) {
+        // MAINRESTARTWAKE1115: same wake as POST /api/marveen/restart -- the same restart must not
+        // wake or stay silent depending on which of the two URLs asked for it. See restart-wake.ts.
+        if (wantsMainRestartWake(mainRestartBody)) scheduleMainRestartWake(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION, join(PROJECT_ROOT, 'HANDOFF.md'))
+        json(res, { ok: true })
+        return true
+      }
       json(res, { error: r.error || 'Restart failed' }, 500)
       return true
     }
@@ -2372,8 +2599,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // RESTARTWAKE927: a --continue restart wakes the agent once it is up; a
     // caller that wakes the agent itself can send { "wake": false } (no caller
     // in this repository does today). See restart-wake.ts.
-    let restartBody = ''
-    try { restartBody = (await readBody(req)).toString() } catch {}
+    // A body that did not arrive in full is refused, not read as "no options".
+    const restartRaw = await readBodyOrRefuse(req, res)
+    if (!restartRaw) return true
+    const restartBody = restartRaw.toString()
     const result = await restartAgentProcess(name, restartOptsFromBody(restartBody))
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
@@ -2403,25 +2632,32 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // before the generic /api/agents/:name GET further down, or "export-all"
   // would be read as an agent name.
   if (path === '/api/agents/export-all' && method === 'GET') {
-    const names = listAgentNames().filter((n) => n !== MAIN_AGENT_ID)
-    if (names.length === 0) { json(res, { error: 'No agents to export' }, 404); return true }
     const includeSecrets = /[?&]secrets=(1|true)\b/.test(req.url || '')
     const work = mkdtempSync(join(tmpdir(), 'marveen-fleet-dl-'))
     const outPath = join(work, fleetBundleFilename())
     try {
-      exportAllAgentsBundle(outPath, names, {
-        includeSecrets,
-        exportedBy: MAIN_AGENT_ID,
-        exportedAt: new Date().toISOString(),
+      // The tar reads every agent's skills: it waits on the skills directory queue, like the fleet export.
+      const data = await serializeSkillsDir(() => {
+        // Listed on the queue: the bundle holds the agents the operations queued before it left.
+        const names = listAgentNames().filter((n) => n !== MAIN_AGENT_ID)
+        if (names.length === 0) return null
+        const m = exportAllAgentsBundle(outPath, names, {
+          includeSecrets,
+          exportedBy: MAIN_AGENT_ID,
+          exportedAt: new Date().toISOString(),
+        })
+        return { bytes: readFileSync(outPath), skipped: m?.skippedPackageAgents ?? [] }
       })
-      const data = readFileSync(outPath)
+      if (!data) { json(res, { error: 'No agents to export' }, 404); return true }
       res.writeHead(200, {
+        // MIOAGENTINSTALL1114 (plan 4.2): package agents are left out; the bundle manifest and this header name them.
+        ...(data.skipped.length > 0 ? { 'X-Skipped-Package-Agents': data.skipped.join(',') } : {}),
         'Content-Type': 'application/gzip',
         'Content-Disposition': `attachment; filename="${fleetBundleFilename()}"`,
-        'Content-Length': String(data.length),
+        'Content-Length': String(data.bytes.length),
         'Cache-Control': 'private, no-store',
       })
-      res.end(data)
+      res.end(data.bytes)
     } catch (err) {
       logger.error({ err }, 'Fleet export failed')
       json(res, { error: 'Export failed', detail: err instanceof Error ? err.message : String(err) }, 500)
@@ -2443,20 +2679,31 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const work = mkdtempSync(join(tmpdir(), 'marveen-agent-dl-'))
     const outPath = join(work, bundleFilename(name))
     try {
-      exportAgentBundle(name, outPath, {
-        includeSecrets,
-        exportedBy: MAIN_AGENT_ID,
-        exportedAt: new Date().toISOString(),
+      // The tar reads the agent's skills: it waits on the skills directory queue.
+      const data = await serializeSkillsDir(() => {
+        // Checked again on the queue: a delete queued before this export may have removed the agent.
+        if (!existsSync(agentDir(name))) return null
+        const m = exportAgentBundle(name, outPath, {
+          includeSecrets,
+          exportedBy: MAIN_AGENT_ID,
+          exportedAt: new Date().toISOString(),
+        })
+        return { bytes: readFileSync(outPath), fileMemory: m?.fileMemory ?? 'none' }
       })
-      const data = readFileSync(outPath)
+      if (!data) { json(res, { error: 'Agent not found' }, 404); return true }
       res.writeHead(200, {
+        // ISSUE3056 (#3086): one line on the agent's Claude Code file memory (included | shared | over_cap | none |
+        // not_requested), so the dashboard can say whether it travelled.
+        'X-Marveen-File-Memory': data.fileMemory,
         'Content-Type': 'application/gzip',
         'Content-Disposition': `attachment; filename="${bundleFilename(name)}"`,
-        'Content-Length': String(data.length),
+        'Content-Length': String(data.bytes.length),
         'Cache-Control': 'private, no-store',
       })
-      res.end(data)
+      res.end(data.bytes)
     } catch (err) {
+      // MIOAGENTINSTALL1114 (plan 4.2): a package agent is not exported; the answer says what to do instead.
+      if (err instanceof PackageAgentExportError) { json(res, { error: 'package_agent_not_exportable', message: err.message }, 409); return true }
       logger.error({ err, name }, 'Agent export failed')
       json(res, { error: 'Export failed', detail: err instanceof Error ? err.message : String(err) }, 500)
     } finally {
@@ -2466,6 +2713,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   }
 
   if (path === '/api/agents/import' && method === 'POST') {
+    // APIAGENTWRITE1104 / OWNERGATE2-1104: an import writes a whole agent directory (CLAUDE.md, .mcp.json,
+    // settings.json, skills): with overwrite it replaces an existing agent, without it it creates one, the same
+    // change POST /api/agents and PUT /api/agents/:name gate. Owner-only in every case, before the upload is read.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Importing an agent needs the dashboard login (an owner session).')
+      return true
+    }
     const body = await readBody(req)
     const contentType = req.headers['content-type'] || ''
     let bundle: Buffer | undefined
@@ -2485,11 +2739,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       overwrite = /[?&]overwrite=(1|true)\b/.test(url)
     }
     if (!bundle || bundle.length === 0) { json(res, { error: 'No bundle uploaded' }, 400); return true }
+    const upload: Buffer = bundle
     try {
       // One endpoint accepts either format: peek the manifest, then dispatch to
       // the single-agent or whole-fleet importer.
-      if (peekBundleKind(bundle) === 'fleet') {
-        const result = importAllAgentsBundle(bundle, { overwrite })
+      // The importers write agent directories, skills included: they wait on the skills directory queue.
+      if (peekBundleKind(upload) === 'fleet') {
+        const result = await serializeSkillsDir(() => importAllAgentsBundle(upload, { overwrite }))
         // An imported agent is a NEW agent on this machine: the bundle carries
         // the agent directory, never store/context-guard.json. Same rule as
         // creation (fleet policy, 2026-09-08) and idempotent, so re-importing over an
@@ -2513,7 +2769,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         return true
       }
 
-      const result = importAgentBundle(bundle, { overrideName: overrideName || undefined, overwrite })
+      const result = await serializeSkillsDir(() => importAgentBundle(upload, { overrideName: overrideName || undefined, overwrite }))
       seedContextGuardForNewAgent(result.name)
       logger.info({ name: result.name, overwritten: result.overwritten, secrets: result.manifest.includesSecrets }, 'Agent imported from bundle')
       json(res, {
@@ -2533,6 +2789,22 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
+  // HOSTINGERROUTER1122 (Marveen 83042, Samu 83048): the router's own model list for the main agent card, fetched
+  // server side with the stored key (never returned) and cached; the three measured Claude models when it cannot be.
+  // Owner only: every fetch counts against the key's daily limit.
+  if (path === '/api/hostinger-router/models' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res, 'The Hostinger AI Router model list needs the dashboard login (an owner session).'); return true }
+    if (!routerAvailable(PROJECT_ROOT)) { json(res, { error: 'The Hostinger AI Router is offered only on a Hostinger install.', code: 'router-unavailable' }, 409); return true }
+    const list = await routerModelList()
+    json(res, {
+      source: list.source,
+      defaultModel: HOSTINGER_ROUTER_DEFAULT_MODEL,
+      experimentalContextCap: EXPERIMENTAL_CONTEXT_CAP,
+      models: list.models.filter(routerModelSelectable).map((m) => ({ id: m.id, claude: m.claude, measured: m.measured, experimental: m.experimental, contextTokens: routerContextTokens(m) })),
+    })
+    return true
+  }
+
   const agentMatch = path.match(/^\/api\/agents\/([^/]+)$/)
   if (agentMatch && method === 'GET') {
     const name = decodeURIComponent(agentMatch[1])
@@ -2545,16 +2817,100 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(agentMatch[1])
     if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     if (isMainChannelsAgent(name)) {
-      json(res, { error: 'Main agent configuration is read-only through the dashboard API' }, 400)
+      // MAINAUTHSWITCH1107 (APIKULCSINDITAS1004 D): read-only except the authentication switch (authMode + apiKey),
+      // for the owner. main-auth-switch.ts decides; this does the I/O. The restart is the caller's next call (the
+      // existing /restart with its gate), so a busy pane is never cut by a save.
+      let mdata: unknown
+      try { mdata = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'Main agent PUT: invalid JSON body' }, 400); return true }
+      const onlySwitchFields = mdata !== null && typeof mdata === 'object' && !Array.isArray(mdata)
+        && Object.keys(mdata as Record<string, unknown>).every((k) => (MAIN_AUTH_SWITCH_FIELDS as readonly string[]).includes(k))
+      if (!onlySwitchFields) {
+        json(res, { error: 'Main agent configuration is read-only through the dashboard API, except authMode, apiKey and model' }, 400)
+        return true
+      }
+      if (!mayActAsOwner(ctx.auth, req)) {
+        refuseOwner(res, "Changing the main agent's authentication needs the dashboard login (an owner session): it decides which account its prompts are billed to.")
+        return true
+      }
+      let vaultKey: string | null
+      try { vaultKey = getSecret(`agent-${name}-api-key`) } catch {
+        json(res, { error: 'The vault cannot be read right now, so the stored key is unknown; nothing was changed', code: 'vault-unreadable' }, 503)
+        return true
+      }
+      // HOSTINGERROUTER1122: a router save checks the model against the router's own (cached) list
+      const routerList = (mdata as Record<string, unknown>).authMode === 'router' && routerAvailable(PROJECT_ROOT) ? await routerModelList() : null
+      const explicit = resolveMainAgentConfigDir()
+      const fleetTokenUsable = (() => { try { return statSync(FLEET_OAUTH_TOKEN_PATH).size > 0 } catch { return false } })()
+      const verdict = checkMainAuthSwitch(mdata, {
+        // the same rule as main-agent-isolated-config.mjs: an explicit dir with no login of its own runs isolated
+        explicitConfigDir: explicit !== null && !(explicitConfigDirLacksOwnLogin(explicit) && fleetTokenUsable),
+        rotatedConfigDir: explicit === null && resolveMainAgentRotatedConfigDir() !== null,
+        rotatedTokenPlan: explicit === null && resolveMainAgentRotatedTokenSecretId() !== null,
+        // HOSTINGERROUTER1122: the router is switched by this switch, so only ANOTHER custom provider conflicts.
+        customProvider: !!readAgentCustomProvider(name) && !routerActive(name),
+        keyAvailable: !!vaultKey || hostApiKey(join(PROJECT_ROOT, '.env')).trim() !== '',
+        routerAvailable: routerAvailable(PROJECT_ROOT),
+        routerKeyAvailable: routerKeyStored(),
+        routerModels: routerList ? routerList.models.filter(routerModelSelectable).map((m) => m.id) : [],
+      })
+      if (!verdict.ok) { json(res, { error: verdict.error, code: verdict.code }, verdict.status); return true }
+      // HOSTINGERROUTER1122: no live probe for the router key (every router call is billed in the owner's credits,
+      // about 20k tokens of Claude Code prompt per message); it is stored unverified, the next launch tells.
+      if (verdict.mode === 'router') {
+        try {
+          mkdirSync(agentDir(name), { recursive: true })
+          const chosen = verdict.model ?? HOSTINGER_ROUTER_DEFAULT_MODEL
+          const option = routerList?.models.find((m) => m.id === chosen)
+          applyMainRouter(name, verdict.newKey, chosen, option ? routerContextTokens(option) : null)
+          // authMode back to shared: an "api" left next to a custom provider is a launch conflict (main-auth.ts)
+          writeAgentAuthMode(name, 'shared')
+          deleteSecret(`agent-${name}-api-key`)
+        } catch (err) {
+          logger.error({ err: err instanceof Error ? err.message : String(err) }, 'main auth switch: could not save the router')
+          json(res, { error: 'Could not save the main agent authentication', code: 'write-failed' }, 500)
+          return true
+        }
+        logger.warn({ mode: 'router', model: verdict.model, newKey: !!verdict.newKey }, 'main auth switch: Hostinger AI Router saved by the owner; takes effect at the next main launch')
+        json(res, { ok: true, authMode: 'router', model: verdict.model, verified: null, restartRequired: true })
+        return true
+      }
+      // A new key is checked with one tiny live call before anything is stored (as the onboarding does): only a
+      // key the API REJECTS is refused; an inconclusive probe (no binary, network) stores it, marked unverified.
+      let probe: 'ok' | 'auth-rejected' | 'inconclusive' | null = null
+      if (verdict.newKey) {
+        probe = await liveProbeAuth({ ANTHROPIC_API_KEY: verdict.newKey })
+        if (probe === 'auth-rejected') {
+          json(res, { error: 'The API key was rejected by the API (a test call failed); nothing was changed', code: 'key-rejected' }, 400)
+          return true
+        }
+      }
+      try {
+        mkdirSync(agentDir(name), { recursive: true })
+        if (verdict.newKey) setSecret(`agent-${name}-api-key`, `API key for the main agent (${name})`, verdict.newKey)
+        // HOSTINGERROUTER1122: leaving the router for the subscription or an API key takes the router off the main agent.
+        clearMainRouter(name)
+        writeAgentAuthMode(name, verdict.mode)
+        // as for sub-agents (below): leaving api takes the key out of the vault
+        if (verdict.mode !== 'api') deleteSecret(`agent-${name}-api-key`)
+      } catch (err) {
+        logger.error({ err: err instanceof Error ? err.message : String(err) }, 'main auth switch: could not save')
+        json(res, { error: 'Could not save the main agent authentication', code: 'write-failed' }, 500)
+        return true
+      }
+      logger.warn({ mode: verdict.mode, newKey: !!verdict.newKey, probe }, 'main auth switch: saved by the owner; takes effect at the next main launch')
+      json(res, { ok: true, authMode: verdict.mode, verified: probe === null ? null : probe === 'ok', restartRequired: true })
       return true
     }
     const body = await readBody(req)
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
+      engine?: AgentEngine; codexConfigDir?: string
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
-      authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean
+      authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
+      skillOverrides?: Record<string, string> | null
       modelProfile?: string | null
       customProvider?: string | null
+      displayName?: unknown
     }
 
     // Unknown fields are rejected rather than silently dropped -- see
@@ -2563,6 +2919,71 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!fieldCheck.ok) {
       json(res, { error: fieldCheck.message, rejected: fieldCheck.rejected, writable: AGENT_PUT_WRITABLE_FIELDS }, 400)
       return true
+    }
+
+    // APIAGENTWRITE1104: the owner gate runs BEFORE the first write. The fields below are written one after the
+    // other, so a gate further down would leave the earlier ones on disk; here a refused body writes nothing, the
+    // token-writable model included.
+    const ownerFields = agentPutOwnerFields(data as Record<string, unknown>)
+    if (ownerFields.length > 0 && !mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, `Changing ${ownerFields.join(', ')} of an agent needs the dashboard login (an owner session); the shared access token can change only model and modelProfile.`, { fields: ownerFields })
+      return true
+    }
+    // As in the POST, and before the first write: an agent set to a provider that does not exist would not start.
+    // Clearing it (null or '') stays allowed, and a body without the field is not checked.
+    if (typeof data.customProvider === 'string' && data.customProvider.trim() && !loadCustomProvider(data.customProvider.trim())) {
+      json(res, { error: `Unknown custom provider: ${data.customProvider.trim()}` }, 400)
+      return true
+    }
+    // Checked before the first write too. null clears the field; the main agent keeps the shared listing.
+    if (data.skillOverrides !== undefined && data.skillOverrides !== null) {
+      const err = isMainChannelsAgent(name) ? 'skillOverrides is not applicable to the main agent' : skillOverridesError(data.skillOverrides)
+      if (err) { json(res, { error: err }, 400); return true }
+    }
+    // AGENTRENAME1125: the display name, cleaned the way the package install dialog cleans the owner's
+    // (ownerDisplayName): one line, no S11 code point, at most 60 code points, no manifest-rule break. Only what people
+    // read changes; the agent id, its folder and every route stay the slug. An empty name clears it (the title-cased id
+    // shows again). Checked here, before the first write.
+    let displayNameNext: string | undefined
+    if (data.displayName !== undefined) {
+      const raw = data.displayName
+      const cleaned = typeof raw === 'string' && Array.from(raw).length <= OWNER_DISPLAY_NAME_MAX_INPUT ? ownerDisplayName(raw) : null
+      if (cleaned === null) { json(res, { error: 'invalid_display_name' }, 400); return true }
+      displayNameNext = cleaned ?? ''
+    }
+
+    // MIOAGENTINSTALL1114 (plan 4.2, 7.5; Dani B1, B2): a package agent's CLAUDE.md must keep starting with the
+    // shell prefix, or its next start is refused (the guard's third condition, same test: the manifest file exists
+    // and is not empty). The check runs on the very bytes the save writes (UTF-8, no BOM added, no line-end change),
+    // and before the first write of this request.
+    const claudeMdBytes = typeof data.claudeMd === 'string' ? Buffer.from(data.claudeMd, 'utf8') : null
+    const packageAgent = name !== MAIN_AGENT_ID && hasPackageManifestFile(agentDir(name))
+    if (claudeMdBytes !== null && packageAgent && !startsWithPackageShell(claudeMdBytes)) {
+      json(res, {
+        error: 'package_shell_required',
+        message: 'This agent comes from a package: its CLAUDE.md must start with the two import lines (PACKAGE.md, an empty line, LOCAL.md), with nothing before them. Put them back at the very top, then save again.',
+      }, 409)
+      return true
+    }
+    const enginePath = join(configRoot, 'agent-config.json')
+    const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    let nextEngineConfig
+    try {
+      nextEngineConfig = validateAgentEngineConfig(name, { ...currentEngineConfig, ...data })
+    } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    if (data.engine !== undefined || data.codexConfigDir !== undefined) {
+      if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
+      if (nextEngineConfig.engine === 'codex') {
+        try {
+          const mcpJson = join(agentDir(name), '.mcp.json')
+          const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
+          const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
+            : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
+        } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+      }
+      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
+      if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     }
 
     if (data.memoryIsolation !== undefined) {
@@ -2575,8 +2996,50 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       writeAgentMemoryIsolation(name, data.memoryIsolation === true)
     }
+    // Takes effect at the agent's next start (provisionIsolatedConfigDir merges it into its settings.json).
+    if (data.skillOverrides !== undefined) writeAgentSkillOverrides(name, data.skillOverrides)
+    if (data.codeMode !== undefined) {
+      // CODEMODEFLAG1119: sub-agents only. The switch is read by startAgentProcess's launch command, and the main
+      // agent never starts through it (its lifecycle is service-managed: channels.sh and the channel-monitor respawn).
+      if (isMainChannelsAgent(name)) {
+        json(res, { error: 'codeMode is not applicable to the main agent' }, 400)
+        return true
+      }
+      // Q2 (Samu 81017): the owner's switch IS the acceptance of Code Mode's two confirmation windows. The keys go
+      // into the agent's own isolated .claude.json while the switch is on and come out again when it goes off; no
+      // file yet (never launched) is fine, the launch stamps it. An unreadable file refuses the switch, unchanged.
+      // CODEMODEFOLLOW1119: off removes the watchdog marker first, or a watchdog relaunch before the next start would
+      // turn Code Mode on in a config dir whose caveat keys just came out. On leaves it to the next start.
+      if (data.codeMode !== true) {
+        try {
+          syncCodeModeMarker(name, false)
+        } catch (err) {
+          logger.warn({ err, name }, 'codeMode: the watchdog marker could not be removed')
+          json(res, { error: 'codeMode: the watchdog marker could not be removed' }, 500)
+          return true
+        }
+      }
+      try {
+        setCodeModeCaveats(join(agentIsolatedConfigDir(name), '.claude.json'), data.codeMode === true, { groupShared: readAgentRunAsUser(name) != null })
+      } catch (err) {
+        logger.warn({ err, name }, 'codeMode: the isolated .claude.json could not be updated')
+        json(res, { error: 'codeMode: the agent\'s isolated .claude.json could not be updated' }, 500)
+        return true
+      }
+      writeAgentCodeMode(name, data.codeMode === true)
+    }
     if (data.claudeMd !== undefined) {
-      atomicWriteFileSync(join(configRoot, 'CLAUDE.md'), data.claudeMd)
+      atomicWriteFileSync(join(configRoot, 'CLAUDE.md'), claudeMdBytes ?? data.claudeMd)
+      // MIOAGENTINSTALL1114 (plan 7.2, Dani A3): a saved shell without the fleet-roster block would look like an
+      // unfinished install; the roster writer puts the block back at once. The text is the owner's, so the save is
+      // not refused when that fails: it is logged loudly instead.
+      if (packageAgent) {
+        ensureFleetRosterSection(name)
+        if (!hasLaunchTrace(readFileOr(join(configRoot, 'CLAUDE.md'), ''))) {
+          logger.error({ name }, 'package agent CLAUDE.md saved, but the fleet-roster block could not be written back')
+        }
+      }
+      if (nextEngineConfig.engine === 'codex') syncCodexInstructions(configRoot)
       // A stale dashboard-editor buffer can carry a pre-federation snapshot
       // (or a block from a since-disabled state): reconcile the managed
       // federation section right after the write, not just at boot -- the
@@ -2584,7 +3047,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (name === MAIN_AGENT_ID) ensureFederationClaudeMdSection()
     }
     if (data.soulMd !== undefined) atomicWriteFileSync(join(agentDir(name), 'SOUL.md'), data.soulMd)
-    if (data.mcpJson !== undefined) atomicWriteFileSync(join(agentDir(name), '.mcp.json'), data.mcpJson)
+    if (data.mcpJson !== undefined) writeMcpJsonFile(join(agentDir(name), '.mcp.json'), data.mcpJson)
     if (data.model !== undefined) {
       // PICKERCLIKAPU923: same gate as the picker and the POST, fresh probe.
       const cliGate = await refuseIfCliCannotLaunch(String(data.model))
@@ -2631,6 +3094,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (data.customProvider !== undefined) {
       writeAgentCustomProvider(name, data.customProvider || null)
     }
+    if (displayNameNext !== undefined) writeAgentDisplayName(name, displayNameNext)
     if (data.authMode !== undefined) {
       writeAgentAuthMode(name, data.authMode)
       if (data.authMode === 'api' && typeof data.apiKey === 'string' && data.apiKey.trim()) {
@@ -2660,14 +3124,25 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       writeAgentClaudePlan(name, planId)
     }
-    json(res, { ok: true })
+    // The name as stored (cleaned), so the dashboard shows what was saved, not what was typed.
+    json(res, displayNameNext !== undefined ? { ok: true, displayName: readAgentDisplayName(name) } : { ok: true })
     return true
   }
 
   if (agentMatch && method === 'DELETE') {
     const name = decodeURIComponent(agentMatch[1])
+    // A directory named after the main agent is not a sub-agent: deleting it
+    // here would remove whatever it holds and strip the main agent from every
+    // team's reportsTo/delegatesTo (MAINGHOST1024).
+    if (isMainChannelsAgent(name)) { json(res, { error: 'The main agent cannot be deleted' }, 400); return true }
     const dir = agentDir(name)
     if (!existsSync(dir)) { json(res, { error: 'Agent not found' }, 404); return true }
+    // OWNERGATE2-1104: stops the agent and removes its whole directory, irreversibly; owner-only, before the desired
+    // run-state, the stop or the removal is touched.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Deleting an agent needs the dashboard login (an owner session).')
+      return true
+    }
     // Clear the desired run-state FIRST, before anything yields. Deleting an
     // agent is at least as strong a statement of intent as stopping one, so it
     // must clear the state the same way /stop does: without this the name
@@ -2695,7 +3170,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // stopAgentProcess() reads config from the dir (remote host, channel
     // provider) for its orphan reap, so it must run while the dir still exists.
     if (isAgentRunning(name)) await stopAgentProcess(name)
-    rmSync(dir, { recursive: true, force: true })
+    // An assign may be copying a skill into this directory: the removal waits on the skills directory queue.
+    await serializeSkillsDir(async () => {
+      // Started again while the removal waited (by hand: the reconciler no longer wants it): stop it first,
+      // for the same reason as above.
+      if (isAgentRunning(name)) await stopAgentProcess(name)
+      rmSync(dir, { recursive: true, force: true })
+    })
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true
@@ -2711,18 +3192,28 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   }
 
   // PUT /api/agents/:name/voice-config
-  // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean }
+  // Body: { responseMode?: 'text'|'voice'|'auto', voiceModel?: string, transcribeInbound?: boolean,
+  //         pitchSemitones?: number (-6..+6), speed?: number (0.8..1.25) }
   if (voiceConfigMatch && method === 'PUT') {
     const name = decodeURIComponent(voiceConfigMatch[1])
+    // OWNERGATE3-1104: writes the agent's voice config (reply as text or voice, which voice model, whether inbound
+    // voice is transcribed), i.e. how the agent talks to the owner's channel; owner-only, before the body is read.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Changing an agent\'s voice settings needs the dashboard login (an owner session).')
+      return true
+    }
     if (name !== MAIN_AGENT_ID && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
     const body = await readBody(req)
-    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown }
+    let data: { responseMode?: string; voiceModel?: string; transcribeInbound?: unknown; pitchSemitones?: unknown; speed?: unknown }
     try { data = JSON.parse(body.toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     try {
       writeAgentVoiceConfig(name, {
         responseMode: data.responseMode as 'text' | 'voice' | 'auto' | undefined,
         voiceModel: data.voiceModel,
         transcribeInbound: data.transcribeInbound as boolean | undefined,
+        // Type and range are validated in writeAgentVoiceConfig (a string "2" is refused, not coerced).
+        pitchSemitones: data.pitchSemitones as number | undefined,
+        speed: data.speed as number | undefined,
       })
     } catch (err: unknown) {
       json(res, { error: err instanceof Error ? err.message : 'invalid config' }, 400)

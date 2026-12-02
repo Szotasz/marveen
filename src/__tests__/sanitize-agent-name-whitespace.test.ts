@@ -48,12 +48,30 @@ describe('POST /api/agents refuses the main agent id', () => {
   // awaits real CLI calls and writes the live agents dir. The main agent is in
   // PROJECT_ROOT, so existsSync(agentDir(name)) never sees it -- the reserved
   // check has to exist and run before scaffolding.
+  // Since MIOAGENTINSTALL1114 PR-I0 the refusals live in checkAgentCreatable and the scaffold call in writeAgentBase
+  // (both agent-create.ts); the route runs the first, answers a refusal, and only then calls the second.
   const src = readFileSync(join(import.meta.dirname, '..', 'web/routes/agents.ts'), 'utf8')
+  const create = readFileSync(join(import.meta.dirname, '..', 'web/agent-create.ts'), 'utf8')
+  const checks = create.slice(create.indexOf('export async function checkAgentCreatable('), create.indexOf('export interface AgentBase'))
+  // AGENTCREATEPR2-1119: the route's body is createAgentFromSpec (agent-create.ts); the route calls it; since #2652 it passes the validated engine config as the second argument.
+  const routeRunsChecksBeforeWrites = () => {
+    expect(src).toContain('const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })')
+    const post = create.indexOf('export async function createAgentFromSpec(')
+    const callCheck = create.indexOf('await checkAgentCreatable(name, model, customProvider,', post)
+    const callWrite = create.indexOf('writeAgentBase(name, {', post)
+    expect(post).toBeGreaterThan(-1)
+    expect(callCheck).toBeGreaterThan(post)
+    expect(callWrite).toBeGreaterThan(callCheck)
+    expect(create.slice(callCheck, callWrite)).toContain('if (refusal) return { status: refusal.status, body: refusal.body }')
+    expect(checks).not.toContain('scaffoldAgentDir(')
+  }
   it('checks name === MAIN_AGENT_ID before scaffoldAgentDir', () => {
-    const guard = src.indexOf("if (name === MAIN_AGENT_ID) { json(res, { error: 'Name is reserved for the main agent' }, 409)")
-    const scaffold = src.indexOf('scaffoldAgentDir(name)')
-    expect(guard).toBeGreaterThan(-1)
-    expect(scaffold).toBeGreaterThan(guard)
-    expect(src.lastIndexOf("path === '/api/agents' && method === 'POST'", guard)).toBeGreaterThan(-1)
+    expect(checks).toContain("if (name === MAIN_AGENT_ID) return { status: 409, body: { error: 'Name is reserved for the main agent' } }")
+    routeRunsChecksBeforeWrites()
+  })
+
+  it('refuses a reserved id (FLEETRESERVEDNAME1021, VOICECHANNELID1022) with 409 before scaffoldAgentDir', () => {
+    expect(checks).toContain("if (RESERVED_AGENT_IDS.includes(name)) return { status: 409, body: { error: 'Name is reserved by the system' } }")
+    routeRunsChecksBeforeWrites()
   })
 })

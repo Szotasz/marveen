@@ -1,12 +1,16 @@
-import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { PROJECT_ROOT, MAIN_AGENT_ID, DEFAULT_AGENT_MODEL } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { parseExtraChannels } from './agent-extra-channels.js'
-import type { ChannelProviderType } from '../channel-provider.js'
+import { readEnvFile } from '../env.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
+import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
+import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { logger } from '../logger.js'
 import { safeJoin } from './sanitize.js'
+import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
 import { isValidModelId, InvalidModelIdError } from '../model-id.js'
 import {
   resolveAgentModelFromConfig,
@@ -16,6 +20,12 @@ import {
   type ModelResolution,
 } from '../model-profiles.js'
 import { expandAndValidateConfigDir, hasParentTraversal } from '../config-dir-path.js'
+import { readSenderRoleGates, senderRoleGatesPath, storedGateConfig, UNREADABLE_GATES_POLICY } from './sender-role-gate-store.js'
+import {
+  isValidPitchSemitones, isValidSpeed,
+  VOICE_PITCH_DEFAULT, VOICE_PITCH_MIN, VOICE_PITCH_MAX,
+  VOICE_SPEED_DEFAULT, VOICE_SPEED_MIN, VOICE_SPEED_MAX,
+} from './voice-style.js'
 
 export const AGENTS_BASE_DIR = join(PROJECT_ROOT, 'agents')
 
@@ -34,12 +44,14 @@ export const MODEL_ALIASES: Record<string, string> = {
   'sonnet5': 'claude-sonnet-5',
   'opus-5': 'claude-opus-5',
   'opus5': 'claude-opus-5',
-  'haiku': 'claude-haiku-4-5-20251001',
+  'haiku': 'claude-haiku-4-5',
   'haiku-5-5': 'claude-haiku-5-5',
   'haiku55': 'claude-haiku-5-5',
   'fable': 'claude-fable-5',
   'fable-5': 'claude-fable-5',
   'fable5': 'claude-fable-5',
+  'fable-5-2': 'claude-fable-5-2',
+  'fable52': 'claude-fable-5-2',
   'inherit': DEFAULT_MODEL,
 }
 
@@ -211,11 +223,37 @@ export function readAgentDisplayName(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
+/** An empty name removes the key, so readAgentDisplayName falls back to the title-cased id again (AGENTRENAME1125). */
 export function writeAgentDisplayName(name: string, displayName: string): void {
   const configPath = join(agentDir(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
-  config.displayName = displayName
+  if (displayName === '') delete config.displayName
+  else config.displayName = displayName
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
+// A short, owner-written role line ("P+R", "JIRA ügyintéző") shown under the
+// agent's name in the team graph. The CLAUDE.md description is a full sentence
+// and does not fit a graph node; the role label (leader/member) says where the
+// agent sits, not what it does.
+export const AGENT_TAGLINE_MAX = 60
+
+export function readAgentTagline(name: string): string {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    if (typeof config.tagline === 'string') return config.tagline.trim().slice(0, AGENT_TAGLINE_MAX)
+  } catch { /* fall through */ }
+  return ''
+}
+
+export function writeAgentTagline(name: string, tagline: string): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  const clean = tagline.trim().slice(0, AGENT_TAGLINE_MAX)
+  if (clean) config.tagline = clean
+  else delete config.tagline
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
@@ -422,6 +460,25 @@ export function readAgentExtraChannels(name: string): ChannelProviderType[] {
   }
 }
 
+// GROMZOAGENTS1028: whether the agent also listens on Gromzo (agent-config `gromzo: true`).
+export function readAgentGromzo(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    return wantsGromzo((JSON.parse(readFileOr(configPath, '{}')) as Record<string, unknown>).gromzo)
+  } catch {
+    return false
+  }
+}
+
+// GROMZOAGENTPICK1101: the dashboard's switch writes the same flag readAgentGromzo reads.
+export function writeAgentGromzo(name: string, on: boolean): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (on) config.gromzo = true
+  else delete config.gromzo
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 export function writeAgentExtraChannels(name: string, extras: readonly string[]): void {
   const configPath = join(agentDir(name), 'agent-config.json')
   const config = readJsonObjectForWrite(configPath)
@@ -472,6 +529,77 @@ export function writeAgentMemoryIsolation(name: string, enabled: boolean): void 
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
+// CODEMODEFLAG1119: opt-in per-agent Claude Code "Code Mode" (default OFF). When true, the launcher exports
+// CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 for this sub-agent; otherwise the variable is unset at launch, so an
+// inherited value can never switch it on. Absent/false = off.
+export function readAgentCodeMode(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    return config.codeMode === true
+  } catch { /* fall through */ }
+  return false
+}
+
+// Persist the opt-in codeMode flag. `false` removes the key, as for memoryIsolation.
+export function writeAgentCodeMode(name: string, enabled: boolean): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (enabled) config.codeMode = true
+  else delete config.codeMode
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
+// Per-agent Claude Code skillOverrides (skill name -> listing mode). Merged by skill name over the shared
+// ~/.claude/settings.json skillOverrides when the isolated config dir is provisioned, the agent's value winning.
+// "on" is the default (an absent name), so only the three narrowing values are accepted.
+export const SKILL_OVERRIDE_VALUES = ['name-only', 'user-invocable-only', 'off'] as const
+
+/** null when valid, else the reason. An empty object is valid (it clears the field). */
+export function skillOverridesError(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'skillOverrides must be an object of skill name -> mode'
+  for (const [k, v] of Object.entries(value)) {
+    if (!k.trim()) return 'skillOverrides: empty skill name'
+    if (!(SKILL_OVERRIDE_VALUES as readonly unknown[]).includes(v)) return `skillOverrides.${k}: must be one of ${SKILL_OVERRIDE_VALUES.join(', ')}`
+  }
+  return null
+}
+
+export function readAgentSkillOverrides(name: string): Record<string, string> | null {
+  try {
+    const value = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).skillOverrides
+    if (skillOverridesError(value) === null && Object.keys(value).length) return value as Record<string, string>
+  } catch { /* fall through */ }
+  return null
+}
+
+// An empty object or null removes the key.
+export function writeAgentSkillOverrides(name: string, overrides: Record<string, string> | null): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (overrides && Object.keys(overrides).length) config.skillOverrides = overrides
+  else delete config.skillOverrides
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
+// CODEMODEFLAG1119 (Q1): the mode the agent was last LAUNCHED in, recorded by startAgentProcess. A Code Mode session
+// resumed without Code Mode refuses to start, and a session started without it resumes without it even with the
+// variable set; so when the switch differs from this record the next start is fresh. Missing = launched without.
+export function readAgentCodeModeLaunched(name: string): boolean {
+  try {
+    return JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).codeModeLaunched === true
+  } catch { return false }
+}
+
+// `false` removes the key, so an agent that never ran in Code Mode keeps its agent-config.json as it was.
+export function writeAgentCodeModeLaunched(name: string, launched: boolean): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (launched) config.codeModeLaunched = true
+  else delete config.codeModeLaunched
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 // Opt-in per-agent agent-state-observer mod (default OFF, MODSTERMEK1005).
 // When true the launcher loads plugins/agent-state-observer for this agent's
 // session (see state-observer.ts for the version gate and what it writes).
@@ -482,6 +610,63 @@ export function readAgentStateObserver(name: string): boolean {
     return config.stateObserver === true
   } catch { /* fall through */ }
   return false
+}
+
+// ---- per-agent sender-role gate (hook wiring) --------------------------------
+//
+// The gate itself is scripts/hooks/sender-role-gate.py, a PreToolUse hook that
+// denies the configured risky tools whenever the current turn carries a chat
+// envelope from a sender who is not an owner. These decide whether
+// the launcher WIRES that hook for the agent: the key must be present and not
+// be the explicit "off" shape (riskyTools missing or empty, and no allowTools). A malformed
+// value (string, null, array, non-array riskyTools) deliberately returns
+// TRUE -- the hook gets wired and fails closed on its side -- while an
+// unparseable file returns false, matching how the rest of the launcher
+// already treats a broken agent-config.json.
+
+// PURE: takes the parsed agent-config.json value, no I/O.
+export function senderRoleGateEnabled(config: unknown): boolean {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return false
+  const cfg = config as Record<string, unknown>
+  if (!Object.hasOwn(cfg, 'senderRoleGate')) return false
+  const gate = cfg.senderRoleGate
+  if (!gate || typeof gate !== 'object' || Array.isArray(gate)) return true
+  // allowTools present (any value) is a decision for the gate: wired, and the hook judges its shape.
+  if (Object.hasOwn(gate, 'allowTools')) return true
+  const risky = (gate as Record<string, unknown>).riskyTools
+  if (risky === undefined) return false
+  if (Array.isArray(risky) && risky.length === 0) return false
+  return true
+}
+
+// The hook's --policy argument: base64url (no padding) of the senderRoleGate value, or null when the gate
+// is off. The launcher copies the table into the generated settings.json at the agent's start, so an edit
+// the agent makes to its own agent-config.json during the session does not change the running gate.
+// base64url keeps the argument inside the hook-argument charset ([A-Za-z0-9_-]).
+export function senderRoleGatePolicyArg(config: unknown): string | null {
+  if (!senderRoleGateEnabled(config)) return null
+  const value = (config as Record<string, unknown>).senderRoleGate
+  return Buffer.from(JSON.stringify(value), 'utf-8').toString('base64url')
+}
+
+/**
+ * The gate's --policy for an agent, from the store only (GROMZOGATECONF1030 (c), Samu 59516): the agent's own
+ * agent-config.json is no source any more (the agent can write it). An unreadable store fails closed: the gate is
+ * wired with a policy the hook reads as malformed (every tool denied in a non-owner's turn).
+ */
+export function readAgentSenderRoleGatePolicy(name: string, gatesPath: string = senderRoleGatesPath()): string | null {
+  const store = readSenderRoleGates(gatesPath)
+  return store.ok ? senderRoleGatePolicyArg(storedGateConfig(store, name)) : UNREADABLE_GATES_POLICY
+}
+
+/** Whether the agent's own agent-config.json still carries a senderRoleGate, which is ignored now (the launcher logs it). */
+export function agentConfigCarriesSenderRoleGate(name: string): boolean {
+  try {
+    const cfg: unknown = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))
+    return !!cfg && typeof cfg === 'object' && !Array.isArray(cfg) && Object.hasOwn(cfg, 'senderRoleGate')
+  } catch {
+    return false
+  }
 }
 
 // Opt-in per-agent worksource channel (default OFF). When true the router hands
@@ -504,6 +689,39 @@ export function readAgentWorksourceChannel(name: string): boolean {
     return config.worksourceChannel === true
   } catch { /* fall through */ }
   return false
+}
+
+// Opt-in PULL delivery: the agent runs on its OWN machine and fetches its
+// messages over the HTTP API with a scoped token, so this install never sees a
+// tmux session for it. That is not a worksource agent: worksource writes items
+// into a local queue DIRECTORY and proves itself with a live pane, neither of
+// which exists here. The distinction matters because every tmux-shaped gate in
+// the router ("session absent", "session busy", "session stuck") is a statement
+// about a KEYBOARD this install does not own, and the abandon gate is the
+// destructive one: it flips the row to `failed`, which REMOVES it from the
+// `status=pending` inbox the agent polls. Measured 2026-09-20 on this install:
+// messages 293, 294, 300, 307 and 308 to a remote pull agent were all failed
+// this way after the 60-minute window, and the recipient could not see them at
+// all -- the owner had to nudge him over a chat channel each time. For a pull
+// agent the row simply stays pending until HE closes it.
+export function readAgentPullDelivery(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    return config.pullDelivery === true
+  } catch { /* fall through */ }
+  return false
+}
+
+// Persist the opt-in pullDelivery flag. `false` removes the key so the config
+// file stays minimal and the default-OFF semantics remain explicit.
+export function writeAgentPullDelivery(name: string, enabled: boolean): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  let config: Record<string, unknown> = {}
+  config = readJsonObjectForWrite(configPath)
+  if (enabled) config.pullDelivery = true
+  else delete config.pullDelivery
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
 // Persist the opt-in worksourceChannel flag. `false` removes the key so the
@@ -574,6 +792,15 @@ export function writeAgentClaudePlan(name: string, planId: string): void {
 // jelenjen a dashboardon").
 export const HIDDEN_AGENT_SENTINEL = '.hidden-from-dashboard'
 
+// ROSTERALIAS1026: statSync() FOLLOWS symlinks, so agents/alias -> agents/alpha
+// put ONE directory on the roster under TWO names -- the dashboard list,
+// supervision, the boot hook-seeding loop and the fleet export all saw a
+// phantom agent 'alias' that was really 'alpha'. A symlink whose target is
+// inside agents/ itself is an alias, not an agent, and is dropped; a link to a
+// directory OUTSIDE agents/ (an agent moved to another disk and linked back)
+// stays allowed.
+const warnedRosterAliases = new Set<string>()
+
 /**
  * EVERY agent directory, hidden technical workers included.
  *
@@ -593,8 +820,40 @@ export const HIDDEN_AGENT_SENTINEL = '.hidden-from-dashboard'
  */
 export function listAllAgentNames(): string[] {
   if (!existsSync(AGENTS_BASE_DIR)) return []
+  // The main agent has no agents/<id> directory: it runs in the channels
+  // session. A directory of that name (old drafts left in agents/marveen) is
+  // not a sub-agent, and listing it gave the team graph a second, stopped
+  // 'marveen' node that replaced the main one (MAINGHOST1024).
+  let baseReal: string
+  try { baseReal = realpathSync(AGENTS_BASE_DIR) } catch { baseReal = resolve(AGENTS_BASE_DIR) }
   return readdirSync(AGENTS_BASE_DIR).filter((f) => {
-    try { return statSync(join(AGENTS_BASE_DIR, f)).isDirectory() } catch { return false }
+    if (f === MAIN_AGENT_ID) return false
+    // MIOAGENTINSTALL1114 (plan 4.2, 7.2): a folder under a VALID package install marker is an unfinished install,
+    // not an agent. This one choke point keeps it out of the roster, delivery, export and the scheduler. A marker
+    // that does not count is logged and ignored: the agent stays listed.
+    if (isHiddenByInstallMarker(f)) return false
+    const path = join(AGENTS_BASE_DIR, f)
+    try {
+      const st = lstatSync(path)
+      // Real directory, not through a link: listed exactly as before.
+      if (!st.isSymbolicLink()) return st.isDirectory()
+      const target = realpathSync(path)
+      // A symlink into agents/ itself (another roster directory, or something
+      // inside one) is the same agent under a second name, not a new agent.
+      if (target === baseReal || target.startsWith(baseReal + sep)) {
+        // This runs on every timer tick of many passes: warn once per entry.
+        if (!warnedRosterAliases.has(f)) {
+          warnedRosterAliases.add(f)
+          logger.warn({ entry: f, target }, 'agents/ entry is a symlink into agents/ itself -- not listed as an agent (ROSTERALIAS1026)')
+        }
+        return false
+      }
+      // Target outside agents/ (e.g. an agent directory moved to another disk
+      // and linked back): keep only if it really is a directory.
+      return statSync(path).isDirectory()
+    } catch {
+      return false
+    }
   })
 }
 
@@ -618,6 +877,11 @@ export interface AgentVoiceConfig {
   // Undefined = follow the install-wide VOICE_TRANSCRIBE_INBOUND default (off
   // unless configured). Irrelevant for 'voice'/'auto', which always transcribe.
   transcribeInbound?: boolean
+  // Pitch shift in semitones (-6..+6) and tempo factor (0.8..1.25) applied to
+  // the Piper output at the ogg/opus conversion. Reads always fill them in
+  // (defaults 0 and 1.0); only non-default values are stored on disk.
+  pitchSemitones?: number
+  speed?: number
 }
 
 // Canonical set of bundled voice model identifiers (basename without .onnx).
@@ -632,6 +896,8 @@ const VALID_RESPONSE_MODES = new Set<VoiceResponseMode>(['text', 'voice', 'auto'
 export const DEFAULT_VOICE_CONFIG: AgentVoiceConfig = {
   responseMode: 'text',
   voiceModel: 'hu_HU-imre-medium',
+  pitchSemitones: VOICE_PITCH_DEFAULT,
+  speed: VOICE_SPEED_DEFAULT,
 }
 
 export function readAgentVoiceConfig(name: string): AgentVoiceConfig {
@@ -649,6 +915,9 @@ export function readAgentVoiceConfig(name: string): AgentVoiceConfig {
       // Only a real boolean counts; anything else (a string "true", a number)
       // is treated as unset rather than guessed at.
       ...(typeof vc.transcribeInbound === 'boolean' ? { transcribeInbound: vc.transcribeInbound } : {}),
+      // Out-of-range or non-numeric values fall back to neutral (no styling).
+      pitchSemitones: isValidPitchSemitones(vc.pitchSemitones) ? vc.pitchSemitones : VOICE_PITCH_DEFAULT,
+      speed: isValidSpeed(vc.speed) ? vc.speed : VOICE_SPEED_DEFAULT,
     }
   } catch {
     return { ...DEFAULT_VOICE_CONFIG }
@@ -665,15 +934,26 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
   if (patch.transcribeInbound !== undefined && typeof patch.transcribeInbound !== 'boolean') {
     throw new Error(`Invalid transcribeInbound: ${String(patch.transcribeInbound)}`)
   }
+  if (patch.pitchSemitones !== undefined && !isValidPitchSemitones(patch.pitchSemitones)) {
+    throw new Error(`Invalid pitchSemitones: ${String(patch.pitchSemitones)} (expected a number ${VOICE_PITCH_MIN}..${VOICE_PITCH_MAX})`)
+  }
+  if (patch.speed !== undefined && !isValidSpeed(patch.speed)) {
+    throw new Error(`Invalid speed: ${String(patch.speed)} (expected a number ${VOICE_SPEED_MIN}..${VOICE_SPEED_MAX})`)
+  }
   const configPath = join(agentConfigRoot(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
   config = readJsonObjectForWrite(configPath)
   const current = readAgentVoiceConfig(name)
   const transcribeInbound = patch.transcribeInbound ?? current.transcribeInbound
+  const pitchSemitones = patch.pitchSemitones ?? current.pitchSemitones ?? VOICE_PITCH_DEFAULT
+  const speed = patch.speed ?? current.speed ?? VOICE_SPEED_DEFAULT
   config.voice = {
     responseMode: patch.responseMode ?? current.responseMode,
     voiceModel: patch.voiceModel ?? current.voiceModel,
     ...(transcribeInbound !== undefined ? { transcribeInbound } : {}),
+    // Neutral values are not persisted, so setting them back to the default clears them.
+    ...(pitchSemitones !== VOICE_PITCH_DEFAULT ? { pitchSemitones } : {}),
+    ...(speed !== VOICE_SPEED_DEFAULT ? { speed } : {}),
   }
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
@@ -688,6 +968,8 @@ export function writeAgentVoiceConfig(name: string, patch: Partial<AgentVoiceCon
 export function isKnownAgent(name: string): boolean {
   if (!name) return false
   if (name === MAIN_AGENT_ID) return true
+  // MIOAGENTINSTALL1114 (plan 4.2): an unfinished package install is not an agent (see listAllAgentNames).
+  if (isHiddenByInstallMarker(name)) return false
   try {
     const dir = agentDir(name)
     return existsSync(dir) && statSync(dir).isDirectory()
@@ -775,6 +1057,69 @@ export function readAgentToolDeny(name: string): string[] {
   }
 }
 
+// ---- per-agent sudo opt-out ------------------------------------------------
+//
+// The fleet deny floor (FLEET_BASELINE_DENY) denies sudo to every sub-agent,
+// and it is rebuilt on every spawn, so a sudo grant written straight into
+// settings.json is gone at the next respawn. An agent whose job IS host
+// administration needs a durable way out.
+//
+// The grant LOOSENS a deny, so its source must not be writable by the agent it
+// frees. That rules out two obvious homes:
+//   - agents/<name>/agent-config.json: inside the agent's own cwd, so its own
+//     Write/Edit tools reach it (toolDeny lives there safely only because it can
+//     only TIGHTEN). An "allowSudo" field there is deliberately not read.
+//   - a SETTINGS_REGISTRY key: POST /api/settings writes it with the fleet's one
+//     shared Bearer token, which every sub-agent holds.
+// So it is the install's .env, key SUDO_AGENTS, read directly and NOT in the
+// registry (the settings route answers an unknown key with 404). It lists agent
+// names, separated by commas or whitespace; an entry that is not a valid agent
+// name is ignored, and an absent or empty key grants nothing.
+//
+// What this does NOT claim: .env sits outside every sub-agent's cwd, but on a
+// single-user host a permissive agent's Bash can still write it. Closing that
+// takes a per-agent OS user, not a deny rule.
+const SUDO_AGENT_NAME_RE = /^[a-z0-9-]{1,50}$/
+
+export function parseSudoAgents(raw: unknown): string[] {
+  if (typeof raw !== 'string') return []
+  const out: string[] = []
+  for (const part of raw.split(/[\s,]+/)) {
+    if (SUDO_AGENT_NAME_RE.test(part) && !out.includes(part)) out.push(part)
+  }
+  return out
+}
+
+export function agentMaySudo(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    return parseSudoAgents(readEnvFile(['SUDO_AGENTS']).SUDO_AGENTS).includes(name)
+  } catch {
+    return false
+  }
+}
+
+// .env ROOT_CLAUDEMD_EXCLUDE_AGENTS: sub-agents that stop loading the install root's CLAUDE.md (the main agent's
+// persona, an ancestor of agents/<name>). Dropping it drops fleet rules too, so it comes from the same place and with
+// the same parsing as SUDO_AGENTS above, never from the agent's own agent-config.json. The main agent never qualifies.
+// A '*' entry means every sub-agent, including ones created later (it is not a valid agent name, so no clash).
+// The Settings page value (owner-only to add, see the registry's loosens) adds to the .env line. The .env line is read
+// raw on purpose: the registry key is overrides-only, but dropping the released .env path would break installs using it.
+// The registry marks the key envStillApplies, so the Settings page and the boot log do not call that line ignored.
+export function agentExcludesRootClaudeMd(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  try {
+    const raw = [
+      String(getEffectiveSettingValue('ROOT_CLAUDEMD_EXCLUDE_AGENTS')),
+      readEnvFile(['ROOT_CLAUDEMD_EXCLUDE_AGENTS']).ROOT_CLAUDEMD_EXCLUDE_AGENTS ?? '',
+    ].join(',')
+    if (typeof raw === 'string' && raw.split(/[\s,]+/).includes('*')) return true
+    return parseSudoAgents(raw).includes(name)
+  } catch {
+    return false
+  }
+}
+
 export function writeAgentCapabilities(name: string, capabilities: string[]): void {
   const configPath = join(agentDir(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
@@ -795,6 +1140,19 @@ export function readAgentCustomProvider(name: string): string | null {
   return null
 }
 
+/**
+ * HOSTINGERROUTER1122: the context window Claude Code is told for the custom provider's model
+ * (CLAUDE_CODE_MAX_CONTEXT_TOKENS), set only for a model Claude Code does not know. A positive integer, or null.
+ */
+export function readAgentCustomProviderContextTokens(name: string): number | null {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const value = JSON.parse(readFileOr(configPath, '{}')).customProviderContextTokens
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  } catch { /* fall through */ }
+  return null
+}
+
 export function writeAgentCustomProvider(name: string, id: string | null): void {
   const configPath = join(agentDir(name), 'agent-config.json')
   let config: Record<string, unknown> = {}
@@ -802,4 +1160,67 @@ export function writeAgentCustomProvider(name: string, id: string | null): void 
   if (id && id.trim()) config.customProvider = id.trim()
   else delete config.customProvider
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
+export function validateAgentEngineConfig(name: string, config: Record<string, unknown>): AgentEngineConfig {
+  const resolved = validateAgentEngine(config)
+  if (resolved.engine === 'codex') {
+    const providers: ChannelProviderType[] = ['telegram', 'slack', 'discord', 'googlechat', 'teams', 'gromzo']
+    const hasChannel = name === MAIN_AGENT_ID || providers.some(provider =>
+      readChannelToken(provider, join(channelStateDir(provider, agentDir(name)), '.env')) !== null)
+    const validated = validateAgentEngine(config, hasChannel)
+    // The Codex CLI does not expand @ imports in AGENTS.md, so the package layer would silently not load.
+    const dir = agentDir(name)
+    let hasPackageShell = false
+    try { hasPackageShell = startsWithPackageShell(readFileSync(join(dir, 'CLAUDE.md'))) } catch { /* Unreadable means no shell. */ }
+    if (hasPackageManifestFile(dir) || hasPackageShell) {
+      throw new Error('Codex agents cannot be package agents: the Codex CLI does not expand the PACKAGE.md and LOCAL.md import lines of CLAUDE.md')
+    }
+    return validated
+  }
+  return resolved
+}
+
+export function readAgentEngineConfig(name: string): AgentEngineConfig {
+  let config: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(readFileOr(join(agentConfigRoot(name), 'agent-config.json'), '{}'))
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as Record<string, unknown>
+  } catch { /* Malformed JSON has the same defaults as an absent config. */ }
+  const engine = resolveAgentEngine(config.engine)
+  // Same resolve path as the engine itself, so an invalid codexSandbox is a
+  // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
+  // silently launching a relay agent as full-access. The message names the
+  // agent: the demotion's log line is the only diagnostic a bad value leaves.
+  let codexSandbox: CodexSandboxProfile
+  try {
+    codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+  } catch (err) {
+    throw new Error(`agent ${name}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  return {
+    engine,
+    codexConfigDir: resolveCodexConfigDir(config.codexConfigDir),
+    // Same resolve path as the engine itself, so an invalid codexIdentity is a
+    // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
+    // silently launching an overrides agent as a seat agent.
+    codexIdentity: resolveCodexIdentity(config.codexIdentity, engine),
+    codexSandbox,
+  }
+}
+
+const invalidEngineWarnings = new Set<string>()
+
+export function readAgentEngineConfigSafe(name: string): AgentEngineConfig {
+  try {
+    return readAgentEngineConfig(name)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    const key = JSON.stringify([name, message])
+    if (!invalidEngineWarnings.has(key)) {
+      invalidEngineWarnings.add(key)
+      logger.warn({ name, err: message }, 'agent-config.json engine is invalid; supervising the agent as claude')
+    }
+    return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+  }
 }

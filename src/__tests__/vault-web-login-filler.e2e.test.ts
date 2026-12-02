@@ -1,0 +1,394 @@
+// VAULTLOGIN1112: the filler against a REAL Chrome and local test pages (two loopback origins). What is pinned:
+//   - success: the site gets the password once, the tab is closed, the session cookie stays in the profile;
+//   - origin gate: a login page that redirects to another origin, and a password field only inside a foreign-origin
+//     iframe, are refused without typing anything (the other origin receives no POST at all);
+//   - 2FA / captcha: the outcome is 2fa, the tab stays open for the owner, and every password field in it is EMPTY;
+//   - a wrong password: the outcome is wrong, the field is emptied, the tab is closed;
+//   - a two-step login (username, then password); a page with no form;
+//   - submitted (VAULTUNKNOWNLOCK1129): true once the password was submitted, also when the result is unknown (a page
+//     that answers the submit with the bare form again); false for every exit before it (a load error included);
+//   - leak search: the password is not in the result, and not in any file of the browser profile after the browser
+//     has closed.
+// Skipped (visibly) where no Chrome or Chromium is installed.
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer as netServer } from 'node:net'
+import { chromium, type Browser } from 'playwright-core'
+import { chromeExecutable, agentBrowserArgs, writePasswordManagerOff } from '../web/agent-browser.js'
+import { fillWebLogin, isSubmitRequest, playwrightDebugOn, SUBMIT_GRACE_MS } from '../web/vault-web-login-filler.js'
+
+const CHROME = chromeExecutable()
+const SECRET = 'pw-' + Math.random().toString(36).slice(2) + '-Zq9'
+const USER = 'probe-user'
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = netServer()
+    s.once('error', reject)
+    s.listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)) })
+  })
+}
+
+const html = (title: string, body: string): string => `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`
+const form = (action: string, extra = ''): string =>
+  `<form action="${action}" method="post"><label>User <input name="u" autocomplete="username"></label><label>Password <input type="password" name="p"></label><button>Sign in</button></form>${extra}`
+
+const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
+/** Milliseconds from the submit event to the moment the page saw its password field empty (reported by the page). */
+const clearedAfter: number[] = []
+let A = '', B = ''
+
+function siteA(): Server {
+  return createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    res.setHeader('content-type', 'text/html')
+    if (url.pathname === '/report') { clearedAfter.push(Number(url.searchParams.get('ms'))); res.end('ok'); return }
+    if (req.method === 'POST' && url.pathname === '/api/xhr-login') {
+      let body = ''
+      req.on('data', (d) => (body += d))
+      req.on('end', () => { posts.push({ site: 'A', path: url.pathname, body }); setTimeout(() => { res.writeHead(401); res.end('{}') }, 1500) })
+      return
+    }
+    if (req.method === 'POST') {
+      let body = ''
+      req.on('data', (d) => (body += d))
+      req.on('end', () => {
+        posts.push({ site: 'A', path: url.pathname, body })
+        const f = new URLSearchParams(body)
+        if (url.pathname === '/login') {
+          if (f.get('p') === SECRET && f.get('u') === USER) { res.writeHead(303, { location: '/app', 'set-cookie': 'sid=ok; Path=/; HttpOnly' }); res.end(); return }
+          res.end(html('Login', '<p role="alert">Wrong password</p>' + form('/login')))
+          return
+        }
+        if (url.pathname === '/login-2fa') { res.end(html('Verify', '<p>Enter the verification code</p><input autocomplete="one-time-code" name="otp">')); return }
+        if (url.pathname === '/login-captcha') { res.end(html('Login', form('/login-captcha', `<iframe src="${B}/recaptcha/frame"></iframe>`))); return }
+        // Answers the submit with the bare form again: no error, no second factor, the field still there.
+        // The username step of a two-step login that never shows a password field.
+        if (url.pathname === '/two-step-nopw') { res.end(html('Next', '<h1>Check your inbox</h1>')); return }
+        if (url.pathname === '/login-silent') { res.end(html('Login', form('/login-silent'))); return }
+        if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
+        res.end(html('?', 'unknown'))
+      })
+      return
+    }
+    if (url.pathname === '/login') { res.end(html('Login', form('/login'))); return }
+    if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
+    if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
+    if (url.pathname === '/redirect-user') { res.writeHead(302, { location: `${B}/user-only` }); res.end(); return }
+    if (url.pathname === '/redirect') { res.writeHead(302, { location: `${B}/login` }); res.end(); return }
+    if (url.pathname === '/framed') { res.end(html('Framed', `<h1>Shop</h1><iframe src="${B}/login" width="600" height="300"></iframe>`)); return }
+    if (url.pathname === '/two-step') { res.end(html('User', '<form action="/two-step-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    // A script-driven form: the submit is intercepted, the page does not navigate, and the field KEEPS its value,
+    // then a captcha frame appears. Only the filler's own clearing can empty it.
+    if (url.pathname === '/spa-captcha') {
+      res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p"><button>Sign in</button></form><div id="cap"></div>
+<script>document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); document.getElementById('cap').innerHTML = '<iframe src="${B}/recaptcha/frame"></iframe>' })</script>`))
+      return
+    }
+    // Script-driven logins that do NOT navigate (Samu #3071 M1): the page reports how long after its submit event the
+    // password field became empty. One sends the value with a slow XHR, one sends nothing (client validation).
+    if (url.pathname === '/xhr-login') { res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Sign in</button></form><script>var f=document.getElementById('f'),p=document.getElementById('p');f.addEventListener('submit',function(e){e.preventDefault();var t0=performance.now();var iv=setInterval(function(){if(p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);fetch('/api/xhr-login',{method:'POST',body:JSON.stringify({u:f.u.value,p:p.value})}).then(function(){var a=document.createElement('p');a.setAttribute('role','alert');a.textContent='Wrong password';document.body.appendChild(a)})})</script>`)); return }
+    if (url.pathname === '/noreq-login') { res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Sign in</button></form><script>var f=document.getElementById('f'),p=document.getElementById('p');f.addEventListener('submit',function(e){e.preventDefault();var t0=performance.now();var iv=setInterval(function(){if(p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);})</script>`)); return }
+    // An image request leaves first, the login XHR 150 ms later (Dani #3071): the field must not be emptied by the image.
+    if (url.pathname === '/late-xhr-login') { res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Sign in</button></form><script>var f=document.getElementById('f'),p=document.getElementById('p');f.addEventListener('submit',function(e){e.preventDefault();new Image().src='/pixel.gif?'+Date.now();setTimeout(function(){fetch('/api/xhr-login',{method:'POST',body:JSON.stringify({u:f.u.value,p:p.value})})},150)})</script>`)); return }
+    if (url.pathname === '/two-step-noform') { res.end(html('User', '<form action="/two-step-nopw" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    if (url.pathname === '/silent') { res.end(html('Login', form('/login-silent'))); return }
+    // A page that navigates to ANOTHER origin as soon as the password field gets input (N3): the Enter must not land
+    // on the other origin's form, and nothing may be POSTed there.
+    if (url.pathname === '/toctou') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login'"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the password field sits in a same-origin frame that removes itself as soon as the field gets input.
+    // VAULTFILLLOCK1130: an input handler that holds the page's thread for 8 s (the fill cannot finish in time), and one
+    // that starts a navigation to the other origin and holds the thread until it has committed.
+    if (url.pathname === '/fill-hang') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="var t=Date.now();while(Date.now()-t<8000){}"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/toctou-busy') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><button>Sign in</button></form>`)); return }
+    // VAULTFILLLOCK1130: the same navigation on the USERNAME's input: the gate before the password fill catches it.
+    if (url.pathname === '/user-leaves') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input type="password" name="p"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
+    if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
+    if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
+    res.end(html('Home', '<h1>Home</h1>'))
+  })
+}
+function siteB(): Server {
+  return createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    res.setHeader('content-type', 'text/html')
+    if (req.method === 'POST') {
+      let body = ''
+      req.on('data', (d) => (body += d))
+      req.on('end', () => { posts.push({ site: 'B', path: url.pathname, body }); res.end(html('B', 'ok')) })
+      return
+    }
+    if (url.pathname === '/login') { res.end(html('Other origin', form('/login'))); return }
+    if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    res.end(html('B', '<p>recaptcha</p>'))
+  })
+}
+
+let servers: Server[] = []
+let chrome: ChildProcess | null = null
+let profile = ''
+let cdp = ''
+let observer: Browser | null = null
+
+async function openPages(): Promise<Array<{ url: string; passwordValues: string[] }>> {
+  const out: Array<{ url: string; passwordValues: string[] }> = []
+  for (const ctx of observer!.contexts()) {
+    for (const p of ctx.pages()) {
+      const vals: string[] = []
+      for (const f of p.frames()) {
+        vals.push(...await f.locator('input[type="password"]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => []))
+      }
+      out.push({ url: p.url(), passwordValues: vals })
+    }
+  }
+  return out
+}
+
+const run = (path: string, extra: Partial<Parameters<typeof fillWebLogin>[0]> = {}) =>
+  fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${A}${path}`, username: USER, password: SECRET, timeoutMs: 30_000, ...extra })
+
+describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
+  beforeAll(async () => {
+    const [pa, pb, pc] = [await freePort(), await freePort(), await freePort()]
+    A = `http://127.0.0.1:${pa}`
+    B = `http://localhost:${pb}`
+    servers = [siteA().listen(pa, '127.0.0.1'), siteB().listen(pb, '127.0.0.1')]
+    profile = mkdtempSync(join(tmpdir(), 'vl-filler-profile-'))
+    writePasswordManagerOff(profile)
+    // The product's own launch arguments, headless here and without the sandbox (CI runners).
+    const args = agentBrowserArgs(profile, pc, {}, 'darwin').filter((a) => a !== 'about:blank')
+    chrome = spawn(CHROME!, [...args, '--headless=new', '--no-sandbox', 'about:blank'], { stdio: 'ignore' })
+    cdp = `http://127.0.0.1:${pc}`
+    for (let i = 0; i < 80; i++) {
+      try { if ((await fetch(`${cdp}/json/version`)).ok) break } catch { /* not yet */ }
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    observer = await chromium.connectOverCDP(cdp)
+  }, 60_000)
+
+  afterAll(async () => {
+    await observer?.close().catch(() => undefined)
+    chrome?.kill('SIGTERM')
+    await new Promise((r) => setTimeout(r, 1500))
+    // Leak search over the closed profile: no file holds the password.
+    const hits: string[] = []
+    const walk = (d: string): void => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n)
+        let st
+        try { st = statSync(p) } catch { continue }
+        if (st.isDirectory()) walk(p)
+        else if (st.size < 20 * 1024 * 1024) { try { if (readFileSync(p).includes(SECRET)) hits.push(p) } catch { /* locked */ } }
+      }
+    }
+    try { walk(profile) } finally { rmSync(profile, { recursive: true, force: true }) }
+    for (const s of servers) s.close()
+    expect(hits).toEqual([])
+  }, 30_000)
+
+  it('success: one POST with the password, the tab closed, the session cookie in the profile', async () => {
+    posts.length = 0
+    const r = await run('/login')
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(JSON.stringify(r)).not.toContain(SECRET)
+    expect(posts.filter((p) => p.body.includes(SECRET))).toHaveLength(1)
+    expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
+    const cookies = await observer!.contexts()[0]!.cookies(A)
+    expect(cookies.map((c) => c.name)).toContain('sid')
+  }, 60_000)
+
+  it('origin gate: a redirect to another origin is refused, nothing typed, no POST anywhere', async () => {
+    posts.length = 0
+    expect(await run('/redirect')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('origin gate: a redirect to another origin that asks for the username first: not even the username is typed', async () => {
+    posts.length = 0
+    expect(await run('/redirect-user')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('origin gate: a password field only in a foreign-origin iframe is refused, nothing typed', async () => {
+    posts.length = 0
+    expect(await run('/framed')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+  }, 60_000)
+
+  it('2FA: the outcome is 2fa and the tab stays open for the owner', async () => {
+    const r = await run('/login-2fa-page')
+    expect(r).toEqual({ outcome: '2fa', submitted: true })
+    expect((await openPages()).some((p) => p.url === `${A}/login-2fa`)).toBe(true)
+  }, 60_000)
+
+  it('captcha on the login page: 2fa, the tab stays open, and its password field is EMPTY', async () => {
+    const r = await run('/captcha')
+    expect(r).toEqual({ outcome: '2fa', submitted: true })
+    const open = (await openPages()).filter((p) => p.url === `${A}/login-captcha`)
+    expect(open.length).toBeGreaterThan(0)
+    for (const p of open) {
+      expect(p.passwordValues.length).toBeGreaterThan(0)
+      expect(p.passwordValues.every((v) => v === '')).toBe(true)
+    }
+  }, 60_000)
+
+  it('a script-driven form that keeps the value, then shows a captcha: 2fa, the tab stays open, the field is EMPTY', async () => {
+    expect(await run('/spa-captcha')).toEqual({ outcome: '2fa', submitted: true })
+    const open = (await openPages()).filter((p) => p.url === `${A}/spa-captcha`)
+    expect(open.length).toBeGreaterThan(0)
+    for (const p of open) {
+      expect(p.passwordValues.length).toBeGreaterThan(0)
+      expect(p.passwordValues.every((v) => v === '')).toBe(true)
+    }
+  }, 60_000)
+
+  it('a submit that does not navigate (XHR): the value reaches the site, and the field is empty within the grace', async () => {
+    posts.length = 0; clearedAfter.length = 0
+    await run('/xhr-login')
+    expect(posts.filter((p) => p.path === '/api/xhr-login' && p.body.includes(SECRET))).toHaveLength(1)
+    expect(clearedAfter).toHaveLength(1)
+    expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 150)
+  }, 60_000)
+
+  it('an image request before the login XHR does not empty the field early: the password still reaches the site', async () => {
+    posts.length = 0
+    await run('/late-xhr-login')
+    expect(posts.filter((p) => p.path === '/api/xhr-login' && p.body.includes(SECRET))).toHaveLength(1)
+  }, 60_000)
+
+  it('a submit that sends nothing (client validation): the field is empty within the grace, not after the settle', async () => {
+    clearedAfter.length = 0
+    await run('/noreq-login')
+    expect(clearedAfter).toHaveLength(1)
+    expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 150)
+  }, 60_000)
+
+  it('a wrong password: the outcome is wrong, the tab is closed, nothing left in a field', async () => {
+    posts.length = 0
+    const r = await run('/login', { password: 'not-the-password' })
+    expect(r).toEqual({ outcome: 'wrong', submitted: true })
+    expect(posts).toHaveLength(1)
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+    expect((await openPages()).filter((p) => p.url === `${A}/login`)).toEqual([])
+  }, 60_000)
+
+  it('a two-step login: the username first, then the password', async () => {
+    posts.length = 0
+    expect(await run('/two-step')).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.map((p) => p.path)).toEqual(['/two-step-user', '/login'])
+  }, 60_000)
+
+  it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {
+    posts.length = 0
+    expect(await run('/two-step-noform')).toEqual({ outcome: 'no-form', submitted: false })
+    expect(posts.map((p) => p.path)).toEqual(['/two-step-nopw'])
+    expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
+  }, 60_000)
+
+  it('a page that leaves for another origin on input: refused, no POST anywhere, no success (N3)', async () => {
+    posts.length = 0
+    const r = await run('/toctou')
+    expect(['origin-mismatch', 'unknown']).toContain(r.outcome)
+    expect(posts.filter((p) => p.site === 'B')).toEqual([])
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  // VAULTFILLLOCK1130 (Dani 87245): the password was already in a page that left its origin on input, so the result
+  // reports it as submitted and the caller locks the entry instead of a cool-down after which it would type it again.
+  // The page starts the navigation to another origin on input and holds its thread until it has committed, so the
+  // origin check right after the fill sees the other origin. The password was already in the page: reported as
+  // submitted, and the caller locks.
+  it('a page that leaves for another origin on input: origin-mismatch after the fill, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/toctou-busy')).toEqual({ outcome: 'origin-mismatch', submitted: true })
+    expect(posts.filter((p) => p.site === 'B')).toEqual([])
+  }, 60_000)
+
+  // The page leaves on the username's input: the gate before the password fill refuses, nothing secret was typed, so
+  // it is not reported as submitted (a cool-down for the caller, not a lock).
+  it('a page that leaves for another origin on the username input: origin-mismatch before the fill, not submitted', async () => {
+    posts.length = 0
+    expect(await run('/user-leaves')).toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  // The fill does not finish (the page's input handler holds the thread past the deadline): the error after the
+  // password went in is reported as submitted, through the catch.
+  it('a fill that does not finish: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/fill-hang', { timeoutMs: 4000 })).toEqual({ outcome: 'unknown', submitted: true })
+  }, 60_000)
+
+  it('a frame that goes away while the password is filled in: unknown, reported as submitted', async () => {
+    posts.length = 0
+    expect(await run('/detach')).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+  }, 60_000)
+
+  it('a page with no login form: no-form, nothing typed', async () => {
+    posts.length = 0
+    expect(await run('/noform')).toEqual({ outcome: 'no-form', submitted: false })
+    expect(posts).toEqual([])
+  }, 60_000)
+
+  it('no browser on the endpoint: browser-unavailable', async () => {
+    const dead = await freePort()
+    expect(await fillWebLogin({ cdpEndpoint: `http://127.0.0.1:${dead}`, origin: A, loginUrl: `${A}/login`, username: USER, password: SECRET, timeoutMs: 5000 }))
+      .toEqual({ outcome: 'browser-unavailable', submitted: false })
+  }, 30_000)
+
+  it('the site answers the submit with the bare form again: unknown, and submitted is true (the caller locks)', async () => {
+    posts.length = 0
+    expect(await run('/silent')).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts.filter((p) => p.path === '/login-silent' && p.body.includes(SECRET))).toHaveLength(1)
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+  }, 60_000)
+
+  it('the login page does not load (an error before anything is typed): unknown, and submitted is false', async () => {
+    posts.length = 0
+    const dead = await freePort()
+    expect(await run('/login', { origin: `http://127.0.0.1:${dead}`, loginUrl: `http://127.0.0.1:${dead}/login`, timeoutMs: 10_000 }))
+      .toEqual({ outcome: 'unknown', submitted: false })
+    expect(posts).toEqual([])
+  }, 30_000)
+})
+
+describe('the filler refuses to run under Playwright\'s debug log', () => {
+  it.each(['*', 'pw*', 'pw:api', 'pw:protocol', 'x,pw:*', 'pw:*', 'app:*, pw:channel', '*,-pw:*', 'express:*'])('DEBUG=%s: browser-unavailable, no connection attempted', async (dbg) => {
+    const saved = process.env.DEBUG
+    process.env.DEBUG = dbg
+    let connected = 0
+    try {
+      const r = await fillWebLogin(
+        { cdpEndpoint: 'http://127.0.0.1:1', origin: 'https://a.example', loginUrl: 'https://a.example/', username: 'u', password: SECRET },
+        async () => { connected++; throw new Error('no') },
+      )
+      expect(r).toEqual({ outcome: 'browser-unavailable', submitted: false })
+      expect(connected).toBe(0)
+    } finally {
+      if (saved === undefined) delete process.env.DEBUG
+      else process.env.DEBUG = saved
+    }
+  })
+})
+
+describe('the debug and submit-request rules (pure)', () => {
+  it('only an unset or empty DEBUG lets the filler run', () => {
+    for (const d of [undefined, '', '  ']) expect(playwrightDebugOn(d), String(d)).toBe(false)
+    for (const d of ['*', 'pw*', '-pw:*', 'express:*']) expect(playwrightDebugOn(d), d).toBe(true)
+  })
+  it('a submit request is a page load or a non-GET XHR/fetch; never an image, a favicon or a beacon', () => {
+    expect(isSubmitRequest('document', 'GET')).toBe(true)
+    expect(isSubmitRequest('document', 'POST')).toBe(true)
+    expect(isSubmitRequest('xhr', 'POST')).toBe(true)
+    expect(isSubmitRequest('fetch', 'PUT')).toBe(true)
+    for (const [t, m] of [['image', 'GET'], ['ping', 'POST'], ['fetch', 'GET'], ['other', 'GET'], ['stylesheet', 'GET']]) expect(isSubmitRequest(t!, m!), `${t} ${m}`).toBe(false)
+  })
+})

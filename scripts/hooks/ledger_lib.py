@@ -12,7 +12,9 @@ derived from the running session's cwd so each session only ever sees its OWN
 chat. Pure stdlib (sqlite3) -- no node startup, no jq.
 """
 import os
+import re
 import sqlite3
+import calendar
 import time
 
 # Canonical schema. MUST stay identical to the db.ts initDatabase() migration
@@ -50,6 +52,16 @@ _MIGRATION_COLUMNS = (
     # reply tool name is derivable without a per-provider table. NULL for every
     # row written before this column existed -- consumers must fall back.
     ("source", "TEXT"),
+    # LEDGERROLELABEL1104 (b): who sent an inbound row and in what role. The replay
+    # used to hand every inbound row back as the owner's words; it now labels by
+    # sender_role ('owner' | 'paired'). sender_id is the envelope's own sender
+    # attribute (user_id; aad_object_id for Teams; NULL for Gromzo, which carries
+    # none), sender_name its display name (cleaned). NULL in all three for every
+    # row written before these columns existed -- consumers must treat that as
+    # "sender unknown", never as the owner.
+    ("sender_id", "TEXT"),
+    ("sender_name", "TEXT"),
+    ("sender_role", "TEXT"),
 )
 
 RECENT_LIMIT = 20
@@ -58,10 +70,10 @@ RECENT_LIMIT = 20
 def db_path():
     # Hooks live in <install>/scripts/hooks/; the ledger is <install>/store/.
     # Resolve from THIS file's location so it is correct regardless of the
-    # session's cwd. Test override: LEDGER_DB_PATH.
-    override = os.environ.get("LEDGER_DB_PATH")
-    if override:
-        return override
+    # session's cwd. No environment override (ENVRELAXGATE1104): the replay
+    # puts these rows into the agent's context with their sender roles, so the
+    # agent's own environment must not choose the DB. A test runs the hooks from
+    # a tmp install (<tmp>/scripts linked to the repo's; abspath keeps <tmp>).
     here = os.path.dirname(os.path.abspath(__file__))
     install = os.path.dirname(os.path.dirname(here))
     return os.path.join(install, "store", "claudeclaw.db")
@@ -277,7 +289,8 @@ def connect():
 
 def log_inbound(agent_id, chat_id, message_id, text, ts,
                 attachment_kind=None, attachment_file_id=None,
-                reply_to_message_id=None, source=None):
+                reply_to_message_id=None, source=None,
+                sender_id=None, sender_name=None, sender_role=None):
     """Record an inbound user message. Idempotent on (agent_id, chat_id, in, message_id).
 
     attachment_kind/file_id: set for voice / video_note messages that arrived
@@ -298,10 +311,13 @@ def log_inbound(agent_id, chat_id, message_id, text, ts,
         con.execute(
             "INSERT OR IGNORE INTO conversation_log"
             " (agent_id, chat_id, direction, message_id, text, ts, created_at,"
-            "  attachment_kind, attachment_file_id, reply_to_message_id, source)"
-            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  attachment_kind, attachment_file_id, reply_to_message_id, source,"
+            "  sender_id, sender_name, sender_role)"
+            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(agent_id), str(chat_id), str(message_id), text, ts, int(time.time()),
-             attachment_kind, attachment_file_id, reply_to_message_id, source),
+             attachment_kind, attachment_file_id, reply_to_message_id, source,
+             sender_id, clean_sender_name(sender_name),
+             sender_role if sender_role in SENDER_ROLES else None),
         )
         con.commit()
     finally:
@@ -338,16 +354,102 @@ def log_outbound(agent_id, chat_id, text, message_id=None):
 
 def recent(agent_id, limit=RECENT_LIMIT):
     """The last `limit` turns for this agent, oldest-first.
-    Rows: (direction, chat_id, text, ts, attachment_kind, attachment_file_id)."""
+    Rows: (direction, chat_id, text, ts, attachment_kind, attachment_file_id,
+    sender_role, sender_name). The two sender fields are LAST so a caller that
+    prefix-slices [:6] keeps working (HOOKARITAS821)."""
     con = connect()
     try:
         rows = con.execute(
-            "SELECT direction, chat_id, text, ts, attachment_kind, attachment_file_id"
+            "SELECT direction, chat_id, text, ts, attachment_kind, attachment_file_id,"
+            " sender_role, sender_name"
             " FROM conversation_log"
             " WHERE agent_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
             (str(agent_id), int(limit)),
         ).fetchall()
         return list(reversed(rows))
+    finally:
+        con.close()
+
+
+# How much earlier than its ledger write an inbound may count as having
+# arrived. It covers the processing lag between a message arriving and the model
+# logging it (59 s in the 2026-09-11 case), and nothing more.
+MAX_PROCESSING_LAG = 15 * 60
+
+
+def _arrival_epoch(ts, logged_at):
+    """Unix epoch of an inbound's channel timestamp ("2026-09-11T08:40:21.000Z",
+    always UTC), clamped into [logged_at - MAX_PROCESSING_LAG, logged_at].
+    Falls back to the ledger write time when ts is missing or does not parse.
+
+    Both bounds matter. A ts skewed into the FUTURE is cut at logged_at (a
+    message cannot arrive after it was logged), which is the old behaviour. A ts
+    skewed into the PAST would otherwise widen the answered-window by the whole
+    skew: an outbound sent a month before the inbound was logged would count as
+    answering it. The lower bound limits that widening to the processing lag."""
+    logged_at = int(logged_at)
+    try:
+        base = str(ts).strip().rstrip("Z").split(".")[0]
+        parsed = calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return logged_at
+    return max(min(parsed, logged_at), logged_at - MAX_PROCESSING_LAG)
+
+
+# --- the sender's role (LEDGERROLELABEL1104 b) ------------------------------
+#
+# 'owner': the install's owner, decided by the capture (ledger-capture.py
+# _prompt_role). 'paired': let in by the channel's DM allowlist but not proven
+# the owner. NULL: a row from before the column, sender unknown -- never read as
+# the owner.
+SENDER_ROLES = ("owner", "paired")
+_NAME_RX = re.compile(r"[^\w .,'()_-]", re.UNICODE)
+
+
+def clean_sender_name(raw):
+    """A display name as the replay may show it: letters, digits, space and
+    . , ' ( ) _ - only, at most 64 characters; None when nothing is left. The
+    name comes from the envelope's `user` attribute, i.e. from the sender."""
+    if not isinstance(raw, str):
+        return None
+    c = re.sub(r"\s+", " ", _NAME_RX.sub("", raw)).strip()[:64]
+    return c or None
+
+
+def escape_untrusted(text):
+    """Text that cannot close a tag or a quote: & < > " become entities."""
+    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def sender_label(role, name, owner):
+    """Who a replayed inbound line is from, as the fresh session reads it."""
+    if role == "owner":
+        return owner
+    if role == "paired":
+        return "%s (nem a tulaj)" % (clean_sender_name(name) or "ismeretlen")
+    return "korábbi sor, a feladó ismeretlen"
+
+
+def untrusted_block(text, nonce):
+    """A non-owner's text as data: a per-call nonce and every tag/quote
+    character escaped, so the text can neither close the block nor fake a line."""
+    return '<untrusted source="ledger" nonce="%s">%s</untrusted>' % (nonce, escape_untrusted(text))
+
+
+def inbound_sender(agent_id, chat_id, message_id):
+    """(sender_role, sender_name) of one inbound row, or (None, None). A
+    separate lookup on purpose, like source_for(): the open-question tuple is
+    not widened (HOOKARITAS821)."""
+    con = connect()
+    try:
+        row = con.execute(
+            "SELECT sender_role, sender_name FROM conversation_log"
+            " WHERE agent_id=? AND chat_id=? AND direction='in' AND message_id=?"
+            " ORDER BY id DESC LIMIT 1",
+            (str(agent_id), str(chat_id), str(message_id)),
+        ).fetchone()
+        return (row[0], row[1]) if row else (None, None)
     finally:
         con.close()
 
@@ -393,11 +495,22 @@ def open_question_with_age(agent_id):
         if not row:
             return None
         chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+        # An inbound row is written when the model PROCESSES the message, not when
+        # it arrives, so a reply sent in between lands in the ledger BEFORE the
+        # message it answered. Measured 2026-09-11: "hahó" arrived 08:40:21Z, the
+        # reply went out 08:41:19Z, the inbound row was written 08:41:20Z -- and
+        # the reply guard blocked on a message that had already been answered.
+        # So a reply also counts when it was SENT after the inbound ARRIVED (ts).
+        # Trade-off: a new question landing while an unrelated reply is being
+        # written reads as answered; the model still has it in context, and a
+        # missed nudge is cheaper than a duplicate message to the owner.
+        arrived = _arrival_epoch(ts, created_at)
         later_out = con.execute(
             "SELECT 1 FROM conversation_log"
             " WHERE agent_id=? AND direction='out'"
-            "   AND (created_at > ? OR (created_at = ? AND id > ?)) LIMIT 1",
-            (str(agent_id), created_at, created_at, rid),
+            "   AND (created_at > ? OR (created_at = ? AND id > ?) OR created_at > ?)"
+            " LIMIT 1",
+            (str(agent_id), created_at, created_at, rid, arrived),
         ).fetchone()
         if later_out:
             return None  # the last inbound has already been answered

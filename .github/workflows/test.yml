@@ -18,6 +18,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # CIFFMPEG1111: a stuck step used to burn the 6-hour default. A normal run takes about 25 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,14 +30,32 @@ jobs:
       # the suite exercises native bindings, and an install that skips their
       # build would fail the ABI probe instead of measuring the code.
       - run: npm ci
+      # INSTALLDIRTYTREE1103: a non-canonical package-lock.json is rewritten by any
+      # fresh `npm install` on a customer machine, which leaves the install tree
+      # dirty and sends every later update down the stash path (marveen2, 11-03).
+      - run: bash scripts/check-lockfile-canonical.sh
       # #1565 item 4: the channel-image-resize tests build a REAL >500KB JPEG
       # with ffmpeg (a Buffer.alloc fixture let the hook claim a resize it never
       # did). ffmpeg is an installer dependency (install-linux.sh), so the
       # runner must have it too -- a missing binary is a real failure there,
       # not a reason to skip. ubuntu-latest does not ship it (measured: run
       # 36302092314, spawnSync ffmpeg ENOENT).
+      # CIFFMPEG1111: on 2026-11-11 the ubuntu-26.04 runners could not resolve the Ubuntu archive hosts
+      # ("Temporary failure resolving 'security.ubuntu.com'", 372 times, 20 s each), so apt-get update and
+      # install hung for about an hour per run (run 43037450476) while github.com resolved fine. The binary
+      # therefore comes from a fixed GitHub release with a pinned sha256 (ffmpeg-static release b6.1.1, asset
+      # ffmpeg-linux-x64.gz; the binary reports "ffmpeg version 7.0.2-static"), not from apt. A changed or missing
+      # asset fails the step loudly; there is no unchecked fallback. It goes to /usr/bin/ffmpeg, where apt put it:
+      # scripts/yt-ingest/yt-ingest.sh and its test call /usr/bin/ffmpeg by that path inside bwrap.
       - name: Install ffmpeg for the resize hook's tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          url=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/ffmpeg.gz" "$url"
+          echo "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa  $RUNNER_TEMP/ffmpeg.gz" | sha256sum -c -
+          gunzip -c "$RUNNER_TEMP/ffmpeg.gz" | sudo install -m 755 /dev/stdin /usr/bin/ffmpeg
+          ffmpeg -hide_banner -version | sed -n 1p
       # The suite resolves the `claude` binary at module load (resolveFromPath
       # throws when it is absent) -- without this stub 17 suites fail at
       # COLLECTION, before a single test runs (measured on the first ubuntu
@@ -55,35 +75,149 @@ jobs:
       # regression guard that only runs manually rots exactly like a one-shot
       # seed. Runs natively here (ubuntu = the Linux branch it asserts).
       - run: bash scripts/__tests__/stop-start-system-unit.test.sh
+      # MIOAGENTINSTALL1114 (plan 10.3, Dani C5): the watchdog's half-scaffold and package start guard. Here it
+      # measures the Linux shell tools (head -c, cmp, tr under LC_ALL=C) on the shared case list.
+      - run: bash scripts/__tests__/watchdog-scaffold-guard.test.sh
+      # CIUPDFIN1121: the update finalizer (update.sh, the customer update path) is pinned by these two shell
+      # suites, which only ran by hand. The detach cases that need setsid and python3 (5 and up) are Linux-only, so
+      # this runner is the place where they actually execute.
+      - run: bash scripts/__tests__/update-finalize-stages.test.sh
+      # A SKIP here would mean the Linux-only cases did not run, which is exactly what this step exists to prevent.
+      - run: |
+          set -o pipefail
+          bash scripts/__tests__/update-finalize-detach.test.sh | tee /tmp/update-finalize-detach.out
+          if grep -q '^SKIP' /tmp/update-finalize-detach.out; then echo "update-finalize-detach skipped cases on Linux" >&2; exit 1; fi
       # TASKEGRESSDRIFT913: the egress-drift scan is a gate instrument; a guard that
       # only runs by hand rots (the #1316 class), so its tests run here too.
       - run: python3 scripts/__tests__/egress-drift-scan.test.py
+      # marveen #2482: the destructive gate's wrapper handling (and its whole regression set)
+      # ran only by hand; a gate test that is not in CI rots.
+      - run: python3 scripts/__tests__/destructive-gate.test.py
+      # INSTALLDIRTYTREE1103: the install-drift repair restores files on customer
+      # machines (update.sh, the dashboard, the Bridge repair step), so its
+      # restore/leave rules run here, including a real conflicted stash pop.
+      - run: python3 scripts/__tests__/install-drift-repair.test.py
+      # MANAGEDSETTINGSWRITE1103: the one writer of the machine-wide
+      # managed-settings.json runs as root on customer machines; its refusals
+      # (invalid JSON, symlinked file, planted tmp symlink, writable dir) run here.
+      - run: python3 scripts/__tests__/managed-settings-write.test.py
       # DASHAUDITZAJ915: the dash audit's classifier is a gate instrument too --
       # same rot argument as the line above.
       - run: python3 scripts/__tests__/dash-audit-scan.test.py
       # A turn that died on an API error while a channel message waited must leave
       # a trace (StopFailure hook); hermetic, isolated ledger DB.
       - run: python3 scripts/__tests__/ledger-turn-failure.test.py
+      # PELENKAGCHAT1113: a Google Chat reply must land in the thread of the
+      # question (the guard blocks one that would open a new thread); hermetic,
+      # the state dir is a tmp directory.
+      - run: python3 scripts/__tests__/googlechat-thread-guard.test.py
       # ORSICTX912: the sentinel preCheck's SKIP is "no model turn" -- an
       # error path that said SKIP would silence the community sentinel for
       # good, so its fail-direction cases are gate instruments (hermetic:
       # stubbed vault/supabase, throwaway dirs).
       - run: python3 scripts/__tests__/mio-orszem-precheck.test.py
+      # BONIKAPUHOOK1102: the billingo-hatralek-orszem issuing gate decides which
+      # billing_errors rows may get an irreversible NAV document; its self-test
+      # only ran by hand while it lived in the scheduled-task store. Hermetic:
+      # temp dir, no network, no database.
+      - run: python3 scripts/__tests__/kiallitasi-kapu.test.py
       # MEMLINKAUDIT915: the audit's own footer calls UNRESOLVED the repair
       # queue, so an over-report sends someone to rewrite working links. The
       # over-report GROWS with every consolidation round, which is why this
       # runs here and not by hand. Hermetic: throwaway fixture dir.
       - run: python3 scripts/__tests__/memory-link-audit.test.py
+      # ISSUE3181SENDPY (#3181): the support mailbox's audit-copy folder and the
+      # Date / Message-ID headers. Hermetic: SMTP, IMAP, the vault and the
+      # approval check are replaced in-process; nothing leaves the runner.
+      - run: python3 scripts/__tests__/support-mail-sent-folder.test.py
+      # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
+      # double hyphen, accents, homoglyphs, names) decides what may go out to a
+      # customer, yet none of its tests ran here, so a green CI said nothing about
+      # it. Every outgoing-copy-gate*.test.py runs, a new one included without
+      # touching this file; the first failure stops the step, and an empty glob
+      # fails too (the literal pattern is not a file). Hermetic: each test drives
+      # the hook as a subprocess with its own rules file or temp dir.
+      - name: Outgoing copy gate tests
+        run: |
+          set -e
+          for t in scripts/__tests__/outgoing-copy-gate*.test.py; do
+            echo "== $t"
+            python3 "$t"
+          done
+      # COPYGATEDRAFTFP1104: the approval gate's own tests (the script-file judge, the level, MS365) ran nowhere in CI,
+      # the same rot as above. Same form: every email-approval-gate*.test.py, an empty glob fails.
+      - name: Email approval gate tests
+        run: |
+          set -e
+          for t in scripts/__tests__/email-approval-gate*.test.py; do
+            echo "== $t"
+            python3 "$t"
+          done
+      # HOOKDRIFT926: the hook sidecar validator (drift / reorder / missing
+      # script / forbidden key) and the gate lock list of hook_switches.py,
+      # then the validator itself on the repo's own settings.
+      - run: python3 scripts/__tests__/hook-metadata.test.py
+      - run: python3 scripts/hook-metadata.py
+      # The host resource heartbeat's exit code IS its alert (1 = resource
+      # warning, 2 = nothing measured): a crash or a bad threshold that exits 1
+      # would page someone for nothing. Hermetic: fake /proc files and disk.
+      - run: python3 scripts/__tests__/host-resource-heartbeat.test.py
+      # The open-source inventory generator: what it lists, counts or withholds
+      # (credentials in remotes, absolute paths, own clones) is only asserted
+      # here. Hermetic: throwaway fixture trees, no network.
+      - run: python3 scripts/__tests__/opensource-inventory.test.py
       # MORNTIMERPARK914: the #1313 contract tests shipped without CI wiring,
       # so "CI green" said nothing about them -- the exact rot the comment
       # above warns about. All three are hermetic (stubs on PATH / CLAUDE_BIN,
       # throwaway dirs); the stamp-gate test never reaches the claude stub
       # above because the briefing script takes its binary from CLAUDE_BIN.
       - run: bash scripts/__tests__/keepalive-probe-install.test.sh
+      # The PATH of the periodic helper plists carries the dir tmux was found in.
+      # Both hermetic: throwaway HOME, uname/launchctl stubs, nothing is loaded.
+      - run: bash scripts/__tests__/helper-plist-path.test.sh
+      - run: bash scripts/__tests__/helper-path-edge.test.sh
+      - run: bash scripts/__tests__/guard-path.test.sh
       - run: bash scripts/__tests__/morning-stamp-gate.test.sh
+      - run: bash scripts/__tests__/morning-briefing-api-key-only.test.sh
       - run: bash scripts/__tests__/morning-timer-park.test.sh
       - run: bash scripts/__tests__/userbot-arming-gate.test.sh
       - run: bash scripts/__tests__/supabase-q-token-hiding.test.sh
+      # NATIVEAUTOUPD1642 (#1642): the channels.sh install/update block on native
+      # hosts -- never npm, and the guarded daily `claude update` with rollback.
+      # The older native-guard suite had no CI wiring either. Both hermetic: the
+      # block runs against a throwaway HOME with npm and claude stubbed on PATH.
+      - run: bash scripts/__tests__/channels-native-install-no-npm.test.sh
+      - run: bash scripts/__tests__/channels-native-autoupdate.test.sh
+      # PANEFOOTEROUTSIDE1114: the stuck-modal guard and the live-progress mirror
+      # carry ports of the footer anchor; their own suites had no CI wiring. Both
+      # hermetic (piped pane text, a tmux stub for the state-dir case, no store
+      # writes). The parity test in the vitest run compares the ports to the
+      # TypeScript rule.
+      - run: bash scripts/__tests__/stuck-modal-guard.test.sh
+      - run: python3 -I scripts/__tests__/telegram-live-progress.test.py
+      # INSTSTDERRTMP1104: the installers' stderr copy leaves with the process, the
+      # raw error tail is masked, and the token URL is printed only to a terminal.
+      # Hermetic: throwaway TMPDIR, the blocks are cut from the real scripts.
+      - run: bash scripts/__tests__/install-stderr-tmp.test.sh
+      # LINUXINSTPREREQ1104: install-linux.sh never goes on with a Node.js older than v20 (the
+      # distro fallback and the post-check). Hermetic: the real block with stubbed node/apt/curl/sudo.
+      - run: bash scripts/__tests__/install-linux-node-recheck.test.sh
+      # LINUXINSTPREREQ1104 PR2: the non-admin pre-check and --admin-prereq (the real block,
+      # stubbed id/sudo/python3). The container pair (install-linux-admin-prereq.container.sh)
+      # needs docker and the network, so it is run by hand, not here.
+      - run: bash scripts/__tests__/install-linux-admin-prereq.test.sh
+      # #2637: the same suite under umask 002 (a common default), so a fixture whose modes follow the umask cannot
+      # pass here only because the runner's umask is 022.
+      - run: bash -c 'umask 002 && bash scripts/__tests__/install-linux-admin-prereq.test.sh'
+      # FLEETIMPORTFOLLOW1021: migrate-main-agent-id.sh reads .env as data and
+      # never sources it. Hermetic: throwaway install dirs, uname/tmux stubs on
+      # PATH, every case answers "n" before anything is migrated.
+      - run: bash scripts/__tests__/migrate-agent-id-env-literal.test.sh
+      # Same reasoning for the taskstate stub writer: its load-bearing contract
+      # is the EXIT CODE (a non-zero UserPromptSubmit hook blocks every prompt),
+      # and that is only asserted by this shell suite. The live-API case inside
+      # it stays opt-in, so this run touches nothing outside its fixtures.
+      - run: bash scripts/__tests__/taskstate-stub.test.sh
       # REPLAYTOOL924: the reply-tool naming in the ledger hooks had tests that
       # only ran by hand, so a green PR said nothing about them. All three are
       # hermetic (LEDGER_DB_PATH on a throwaway DB, temp dirs).
@@ -99,3 +233,79 @@ jobs:
       # a throwaway install root, stand-in python and node gates, a local stub for
       # the alert POST.
       - run: python3 scripts/__tests__/hook-load-watch.test.py
+      # The uptime monitor is the alert path that works while the dashboard is down, so its
+      # exit-code contract and its real send path are gate instruments too. Hermetic: a local
+      # HTTP server for the targets and as the Bot API stub (TELEGRAM_API_BASE), throwaway
+      # install trees, HOME on a temp dir, proxies cleared.
+      - run: python3 scripts/__tests__/uptime-monitor.test.py
+      # #2202: the second-reviewer hook decides whether a high-risk call goes through, so its
+      # contract is a gate instrument. Hermetic: a local HTTP stand-in for the review route.
+      - run: python3 scripts/__tests__/second-reviewer-gate.test.py
+      # The read-only Meta Graph helper: GET-only by construction, token never printed, shared
+      # rate-limit pause. Hermetic: a fake opener, temp token and pause files, a faked clock.
+      - run: python3 scripts/__tests__/graph-read.test.py
+      # The one-consent Google helper writes refresh tokens into other programs' files: its
+      # 0600 / never-print / write-nothing-on-a-short-grant contract is a gate instrument.
+      # Hermetic: temp HOME, a local fake token endpoint, any other URL fails the test.
+      - run: python3 scripts/__tests__/google-consent.test.py
+      # The heavy-job gate decides whether a heavy job may start, so its fail-closed exit
+      # codes (73/74/75/77) are gate instruments. Hermetic: fake /proc/meminfo, temp lock,
+      # queue and log, stand-in systemd-run/systemctl on PATH; the LIVE scope section prints
+      # SKIP where the runner has no systemd user manager or its MemoryMax is not in effect.
+      - run: python3 scripts/__tests__/heavy-job-gate.test.py
+      # The RAM emergency brake decides what gets killed when memory runs out
+      # anyway; its never-kill cases are gate instruments. Hermetic: a fake
+      # /proc tree, fake meminfo and cgroup fs, a recording killer and a fake
+      # send helper.
+      - run: python3 scripts/__tests__/ram-emergency-brake.test.py
+
+  # EMAILGATEPY39-1104: the hooks run under the PATH's python3, which is 3.9 on a Mac without Homebrew python
+  # (/usr/bin/python3 from the command line tools). A 3.10-only form in a hook dependency broke the approval and
+  # credential gates there (fail-closed: every send, and with the credential gate every Bash call, was denied), and
+  # nothing here ran a 3.9 interpreter. This job runs the hook scripts' syntax check and the gate tests on 3.9.
+  hooks-python39:
+    # Pinned: setup-python has no 3.9 build for the newest ubuntu-latest image (measured: "The version '3.9' with
+    # architecture 'x64' was not found for Ubuntu 26.04"); 22.04 has one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: Hook scripts compile under Python 3.9
+        run: |
+          set -e
+          python3 --version
+          python3 -m py_compile scripts/hooks/*.py scripts/lib/*.py scripts/hook-load-watch.py
+      - name: Gate tests under Python 3.9
+        run: |
+          set -e
+          for t in scripts/__tests__/credential-gate.test.py scripts/__tests__/hook-load-watch.test.py \
+                   scripts/__tests__/mail-api-send-cases.test.py \
+                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py; do
+            echo "== $t"
+            python3 "$t"
+          done
+
+  # SUPPORTKULCS1109: the support routine ships as ONE self-contained file
+  # (scripts/support-standby.mjs) and states its lowest node in one place
+  # (SUPPORT_ROUTINE_MIN_NODE_MAJOR, 20: the installer accepts 20 and newer, so
+  # machines we installed run it). The main job runs on .nvmrc only, so without
+  # this job "20" would be a number nobody measured. NO `npm ci` on purpose: the
+  # rescue path meets this file on a machine whose node_modules may be broken,
+  # and the check uses nothing but node itself. It gets no secret and touches
+  # no other job.
+  support-standby-node20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: The support routine's self-contained file on node 20
+        run: |
+          set -e
+          node --version | grep -q '^v20\.'
+          node --test tests/support-standby/standalone-check.mjs

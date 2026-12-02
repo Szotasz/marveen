@@ -21,7 +21,8 @@ WEB_PORT="${WEB_PORT:-3420}"
 MAIN_AGENT_ID="${MAIN_AGENT_ID:-marveen}"
 # Active channel provider (telegram default) -- the progress-watchdog section
 # below compares the live hook/timer plumbing against it.
-CHANNEL_PROVIDER="$(grep -E '^CHANNEL_PROVIDER=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d ' "')"
+# CHANPIDPROVIDER1123: the same stripping as verify-channels-health.sh, so a quoted or CRLF value names the same provider.
+CHANNEL_PROVIDER="$(grep -E '^CHANNEL_PROVIDER=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'\r ')"
 CHANNEL_PROVIDER="${CHANNEL_PROVIDER:-telegram}"
 
 echo -e "\n${BOLD}Marveen Doctor${RESET}: $(date '+%Y-%m-%d %H:%M:%S')\n"
@@ -80,7 +81,7 @@ else
 fi
 
 # --- Channel health ---
-echo -e "\n${BOLD}Telegram bridge${RESET}"
+echo -e "\n${BOLD}Channel bridge ($CHANNEL_PROVIDER)${RESET}"
 bash scripts/verify-channels-health.sh 2>&1 | grep -E '^\s+\(|HEALTHY|UNHEALTHY' | while read line; do
   case "$line" in
     *OK*) echo -e "  ${GREEN}✓${RESET} $line" ;;
@@ -153,6 +154,18 @@ for prov in telegram slack; do
   fi
 done
 
+# --- Unit PATH (BREWPREFIXREST1107) ---
+# Report only: a warn here never fails the run. See scripts/lib/unit-path-check.sh.
+echo -e "\n${BOLD}Unit PATH${RESET}"
+. "$INSTALL_DIR/scripts/lib/unit-path-check.sh"
+unit_path_check "$(uname -s)" "$SERVICE_ID_DOC" | while IFS='|' read -r level msg; do
+  case "$level" in
+    ok)   ok "$msg" ;;
+    warn) warn "$msg" ;;
+    *)    echo "  - $msg" ;;
+  esac
+done
+
 # --- Channel keepalive ---
 echo -e "\n${BOLD}Keepalive${RESET}"
 KA_FILE="store/.channel-keepalive"
@@ -188,16 +201,41 @@ fi
 
 # --- .env keys ---
 echo -e "\n${BOLD}.env keys${RESET}"
-for key in MAIN_AGENT_ID BOT_NAME TELEGRAM_BOT_TOKEN ALLOWED_CHAT_ID; do
+# CHANPIDPROVIDER1123: the Telegram keys only on a Telegram install. Another token provider keeps its token in the
+# channel state dir, so it is checked the way channels.sh decides "configured" (scripts/main-channel-configured.sh).
+_env_keys="MAIN_AGENT_ID BOT_NAME"
+[ "$CHANNEL_PROVIDER" = "telegram" ] && _env_keys="$_env_keys TELEGRAM_BOT_TOKEN ALLOWED_CHAT_ID"
+for key in $_env_keys; do
   val=$(grep -E "^${key}=" .env 2>/dev/null | head -1 | cut -d= -f2-)
   if [ -n "$val" ]; then ok "$key: present"; else fail "$key: MISSING"; fi
 done
+unset _env_keys
+if [ "$CHANNEL_PROVIDER" != "telegram" ] && . "$INSTALL_DIR/scripts/main-channel-configured.sh" 2>/dev/null \
+   && _tok_key="$(main_channel_token_key "$CHANNEL_PROVIDER")"; then
+  if main_channel_unconfigured "$CHANNEL_PROVIDER" "$INSTALL_DIR" "${HOME:-}"; then
+    fail "$_tok_key: MISSING (.claude/channels/$CHANNEL_PROVIDER/.env)"
+  else
+    ok "$_tok_key: present (channel .env)"
+  fi
+  unset _tok_key
+fi
+# OWNERAUTHGUESS1106 (Samu 71849): with several paired DMs and no explicit owner id the chat commands do not run
+# (nobody is guessed as the owner). Report only; the line comes from the same resolver the dashboard uses
+# (dist/owner-identity.js) and names no id.
+_owner_notice="$(node -e 'import(process.argv[1]).then((m) => { const n = m.ownerUnsetNotice(m.resolveOwnerIdentity()); if (n) process.stdout.write(n) }).catch(() => {})' "$INSTALL_DIR/dist/owner-identity.js" 2>/dev/null)"
+[ -n "$_owner_notice" ] && warn "$_owner_notice"
 # Auth: mirrors claudeAuthPresent() in src/web/routes/onboarding.ts -- there are
 # five legs, and only the first two live in .env. Checking .env alone reported a
 # perfectly authenticated macOS install (Keychain leg) as broken.
 # The Keychain probe is presence-only (no `-w`), so the secret never leaves it.
 API_KEY=$(grep -E "^ANTHROPIC_API_KEY=" .env 2>/dev/null | head -1 | cut -d= -f2-)
 OAUTH=$(grep -E "^CLAUDE_CODE_OAUTH_TOKEN=" .env 2>/dev/null | head -1 | cut -d= -f2-)
+# APIKEYSCOPE1107 (Samu 72223): where an API key in .env goes now, in the install's language. The value is never shown.
+if [ -n "$API_KEY" ] && . "$INSTALL_DIR/scripts/lib/auth-key-mode.sh" 2>/dev/null; then
+  _akm_line="$(auth_key_mode_notice "$(auth_key_mode "$INSTALL_DIR")" "$(cat "$INSTALL_DIR/.lang" 2>/dev/null || echo hu)")"
+  [ -n "$_akm_line" ] && warn "${_akm_line#Marveen: }"
+  unset _akm_line
+fi
 if [ -n "$API_KEY" ]; then
   ok "Claude auth: present (.env API key)"
 elif [ -n "$OAUTH" ]; then
@@ -259,7 +297,9 @@ fi
 # --- Dashboard API ---
 echo -e "\n${BOLD}Dashboard${RESET}"
 if [ -f "store/.dashboard-token" ]; then
-  HTTP=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $(cat store/.dashboard-token)" "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
+  # VOICETOKENLEAK1101 round 3: the header comes from a process substitution (printf is a builtin: no child's argv,
+  # nothing on disk), never as -H "Authorization: Bearer <token>" on curl's argv, which ps shows to the same user.
+  HTTP=$(curl -s -o /dev/null -w "%{http_code}" -H @<(printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)") "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
   if [ "$HTTP" = "200" ]; then
     ok "Dashboard API: responding (HTTP 200)"
   else
@@ -311,6 +351,35 @@ if [ -f "store/channels-failures.log" ]; then
   fi
 else
   ok "No failure log"
+fi
+
+# --- Gromzo token protection (MXDAGENTSOCKID1106) ---
+# Report only: a warn here never fails the run. See scripts/lib/gromzo-protection-check.sh.
+. "$INSTALL_DIR/scripts/lib/gromzo-protection-check.sh"
+GZ_CTL_SOCK="$(gromzo_mxdctl_and_sock "$INSTALL_DIR/.env")"
+if [ -n "$GZ_CTL_SOCK" ]; then
+  echo -e "\n${BOLD}Gromzo${RESET}"
+  "${GZ_CTL_SOCK%%|*}" "${GZ_CTL_SOCK#*|}" status 2>/dev/null | gromzo_protection_lines | while IFS='|' read -r level msg; do
+    case "$level" in
+      ok)   ok "$msg" ;;
+      warn) warn "$msg" ;;
+      *)    echo "  - $msg" ;;
+    esac
+  done
+fi
+
+# --- Spotlight (macOS) ---
+# Report only (SPOTLIGHT1022): a warn here never fails the run. See scripts/lib/spotlight-check.sh.
+if [ "$(uname -s)" = "Darwin" ]; then
+  echo -e "\n${BOLD}Spotlight (macOS)${RESET}"
+  . "$INSTALL_DIR/scripts/lib/spotlight-check.sh"
+  spotlight_check | while IFS='|' read -r level msg; do
+    case "$level" in
+      ok)   ok "$msg" ;;
+      warn) warn "$msg" ;;
+      *)    echo "  - $msg" ;;
+    esac
+  done
 fi
 
 # --- Summary ---

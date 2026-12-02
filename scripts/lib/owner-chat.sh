@@ -35,6 +35,8 @@ _owner_chat_normalize() {
   if [ -z "$v" ] || [ "$v" = "0" ]; then
     return 1
   fi
+  # BOTTOKEN1124: the installer's .env.example placeholders ("your_telegram_chat_id") are not a chat either.
+  case "$v" in [Yy][Oo][Uu][Rr]_*) return 1 ;; esac
   printf '%s' "$v"
 }
 
@@ -103,6 +105,7 @@ _owner_chat_from_access() {
     function norm(v) {
       const s = String(v).trim().replace(/^["\x27]|["\x27]$/g, "")
       if (!s || s === "0") return null
+      if (/^your_/i.test(s)) return null  // BOTTOKEN1124: same rule as _owner_chat_normalize / normalizeChatId
       return s
     }
     const ids = new Set()
@@ -123,6 +126,42 @@ _owner_chat_from_access() {
   ' "$path"
 }
 
+# _owner_chat_from_teams_allowlist ALLOWLIST_JSON_PATH -- TEAMSAPPROVECARD1118:
+# the Teams plugin writes no access.json; its paired users are in
+# allowlist.json, {"version":1,"entries":[{"aad_object_id":...}]}. stdout: the
+# one paired user (lowercased); exit 1 with a reason on stderr otherwise.
+# Port of owner-chat.ts soleTeamsOwner/teamsAllowlistIds.
+_owner_chat_from_teams_allowlist() {
+  local path="$1"
+  if [ ! -f "$path" ]; then
+    echo "no owner chat: .env placeholder/empty and no readable Teams allowlist.json" >&2
+    return 1
+  fi
+  node -e '
+    const fs = require("fs")
+    let raw
+    try { raw = JSON.parse(fs.readFileSync(process.argv[1], "utf-8")) } catch {
+      process.stderr.write("no owner chat: .env placeholder/empty and no readable Teams allowlist.json\n"); process.exit(1)
+    }
+    const ids = []
+    if (raw && typeof raw === "object" && raw.version === 1 && Array.isArray(raw.entries)) {
+      for (const e of raw.entries) {
+        const id = e && typeof e === "object" ? e.aad_object_id : undefined
+        if (typeof id !== "string") continue
+        const n = id.trim().toLowerCase()
+        if (n && !ids.includes(n)) ids.push(n)
+      }
+    }
+    if (ids.length === 1) { process.stdout.write(ids[0]); process.exit(0) }
+    if (ids.length === 0) {
+      process.stderr.write("no owner chat: .env placeholder/empty and the Teams allowlist.json has no paired user\n")
+    } else {
+      process.stderr.write("no owner chat: .env placeholder/empty and the Teams allowlist.json has " + ids.length + " paired users, refusing to guess\n")
+    }
+    process.exit(1)
+  ' "$path"
+}
+
 # resolve_owner_chat_id ENV_FILE [PROVIDER] -- see file header.
 resolve_owner_chat_id() {
   local env_file="$1" provider="${2:-telegram}" key raw normalized state_dir access_id
@@ -137,9 +176,72 @@ resolve_owner_chat_id() {
     return 0
   fi
   state_dir="$(_owner_chat_state_dir "$env_file" "$provider")"
+  if [ "$provider" = "teams" ]; then
+    if access_id="$(_owner_chat_from_teams_allowlist "$state_dir/allowlist.json")"; then
+      printf '%s\n' "$access_id"
+      return 0
+    fi
+    return 1
+  fi
   if access_id="$(_owner_chat_from_access "$state_dir/access.json")"; then
     printf '%s\n' "$access_id"
     return 0
   fi
+  return 1
+}
+
+
+# ---------------------------------------------------------------- OWNER_ALERT_CHAT_ID (ISSUE2556X, marveen#2556)
+# The owner's alert chat from the dashboard's settings page: an overrides-only registry key, read from
+# <install>/store/config-overrides.json only (a .env line never counts). A DELIVERY target for the ALERT senders:
+# resolve_owner_chat_id above is unchanged. It applies only when PROVIDER is the install's CHANNEL_PROVIDER. The
+# patterns are src/alert-chat-format.ts's.
+
+# owner_alert_chat_override ENV_FILE [PROVIDER] -- stdout: the chat id. Exit 1 when unset, unreadable or another
+# provider; exit 2 with a reason on stderr when it is set but not a chat id of PROVIDER (never silently).
+owner_alert_chat_override() {
+  local env_file="$1" provider="${2:-telegram}" install_dir inst
+  [ -f "$env_file" ] || return 1
+  install_dir="$(cd "$(dirname "$env_file")" && pwd)"
+  inst="$(grep -E '^CHANNEL_PROVIDER=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2-)"
+  inst="$(_owner_chat_normalize "$inst" 2>/dev/null)" || inst=""
+  case "$inst" in telegram|slack|discord|googlechat|teams) ;; *) inst="telegram" ;; esac
+  [ "$provider" = "$inst" ] || return 1
+  [ -f "$install_dir/store/config-overrides.json" ] || return 1
+  node -e '
+    const fs = require("fs")
+    const FORMATS = {
+      telegram: /^[1-9][0-9]{0,19}$/,
+      slack: /^[DU][A-Z0-9]{6,}$/,
+      discord: /^[1-9][0-9]{14,24}$/,
+      googlechat: /^spaces\/[A-Za-z0-9_-]+$/,
+      teams: /^[A-Za-z0-9:@._-]{3,}$/,
+    }
+    let data
+    try { data = JSON.parse(fs.readFileSync(process.argv[1], "utf-8")) } catch { process.exit(1) }
+    const raw = data && typeof data === "object" ? data.OWNER_ALERT_CHAT_ID : undefined
+    if (typeof raw !== "string" && typeof raw !== "number") process.exit(1)
+    const v = String(raw).trim()
+    if (!v || v === "0") process.exit(1)
+    if (FORMATS[process.argv[2]].test(v)) { process.stdout.write(v); process.exit(0) }
+    process.stderr.write("owner-chat: OWNER_ALERT_CHAT_ID is set but is not a " + process.argv[2] + " chat id -- NOT used\n")
+    process.exit(2)
+  ' "$install_dir/store/config-overrides.json" "$provider"
+}
+
+# resolve_alert_chat_id ENV_FILE [PROVIDER] -- resolve_owner_chat_id with the owner's OWNER_ALERT_CHAT_ID in front:
+# for an ALERT sender only. Same stdout / stderr contract as resolve_owner_chat_id.
+resolve_alert_chat_id() {
+  local id rc=0
+  id="$(owner_alert_chat_override "$@")" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$id" ]; then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  if id="$(resolve_owner_chat_id "$@")"; then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  [ "$rc" -eq 2 ] && echo "no owner chat: OWNER_ALERT_CHAT_ID is set but invalid for ${2:-telegram}" >&2
   return 1
 }

@@ -11,7 +11,7 @@
   <!-- QR generator for the mobile-login button (renders a scannable QR of the
        ?token= bootstrap URL on the already-authenticated desktop -- the token
        never travels through chat). MIT, dependency-free, same CDN as xterm. -->
-  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js" integrity="sha384-e9EFD6BGC90bkW9aDV5xbbBfzwN7G8YImHao2lfLVKV/hPB0E0go+H3I64h7oHtA" crossorigin="anonymous"></script>
   <script src="/lang/hu.js"></script>
   <script src="/lang/en.js"></script>
   <link rel="icon" href="/api/marveen/avatar">
@@ -39,14 +39,21 @@
   <!-- First-run onboarding wizard (shown by app.js when /api/onboarding/status needs setup) -->
   <div class="modal-overlay onboarding-overlay" id="onboardingOverlay" hidden>
     <div class="modal onboarding-modal">
-      <button class="modal-close" id="onboardingClose" title="Bezárás" aria-label="Bezárás">&times;</button>
+      <button class="modal-close" id="onboardingClose" title="Bezárás" aria-label="Bezárás" data-i18n-title="common.close" data-i18n-aria-label="common.close">&times;</button>
       <h2 data-i18n="onboarding.title">Marveen beállítása</h2>
       <p class="onb-sub" data-i18n="onboarding.subtitle">Fejezd be a beállítást innen, a dashboardból -- SSH nélkül.</p>
+      <!-- DOCKERUX1118 (owner 33327): the install's language, on the wizard's first screen, in the container only. Each
+           label in its own language, so it is never translated. -->
+      <div class="onb-lang" id="onbLang" role="group" aria-label="Nyelv / Language" hidden>
+        <button type="button" class="onb-lang-btn" data-lang="hu" lang="hu">Magyar</button>
+        <button type="button" class="onb-lang-btn" data-lang="en" lang="en">English</button>
+      </div>
       <div class="onboarding-steps" id="onboardingSteps">
-        <div class="onboarding-step" data-ostep="1"><span class="onb-num">1</span> <span data-i18n="onboarding.identity.tab">Név</span></div>
-        <div class="onboarding-step" data-ostep="2"><span class="onb-num">2</span> <span data-i18n="onboarding.step1.tab">Claude auth</span></div>
-        <div class="onboarding-step" data-ostep="3"><span class="onb-num">3</span> <span data-i18n="onboarding.step2.tab">Telegram bot</span></div>
-        <div class="onboarding-step" data-ostep="4"><span class="onb-num">4</span> <span data-i18n="onboarding.step3.tab">Párosítás</span></div>
+        <div class="onboarding-step" data-ostep="1"><span class="onb-num">1</span> <span data-i18n="onboarding.login.tab">Belépés</span></div>
+        <div class="onboarding-step" data-ostep="2"><span class="onb-num">2</span> <span data-i18n="onboarding.identity.tab">Név</span></div>
+        <div class="onboarding-step" data-ostep="3"><span class="onb-num">3</span> <span data-i18n="onboarding.step1.tab">Claude auth</span></div>
+        <div class="onboarding-step" data-ostep="4"><span class="onb-num">4</span> <span data-i18n="onboarding.step2.tab">Telegram bot</span></div>
+        <div class="onboarding-step" data-ostep="5"><span class="onb-num">5</span> <span data-i18n="onboarding.step3.tab">Párosítás</span></div>
       </div>
       <p class="onb-flow-note" id="onbFlowNote"></p>
       <div id="onboardingBody" class="onboarding-body"></div>
@@ -54,7 +61,7 @@
   </div>
 
   <div class="mobile-topbar">
-    <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menü" aria-expanded="false">
+    <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menü" data-i18n-aria-label="nav.menu" aria-expanded="false">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
     </button>
     <span class="mobile-topbar-title" id="mobileTopbarTitle">Marveen</span>
@@ -77,6 +84,14 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg>
         <span class="sb-label">Kanban</span>
       </a>
+      <a href="#" class="sb-link" data-page="notes">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <span class="sb-label">Jegyzetek</span>
+      </a>
+      <a href="#" class="sb-link" data-page="projects">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span class="sb-label" data-i18n="nav.projects">Projektek</span>
+      </a>
       <a href="#" class="sb-link" data-page="approvals">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span class="sb-label">Jóváhagyások</span>
@@ -91,6 +106,11 @@
           <a href="#" class="sb-link" data-page="agents">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span class="sb-label">Ügynökök</span>
+          </a>
+          <a href="#" class="sb-link" data-page="agentCatalog" id="sbAgentCatalog" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <span class="sb-label" data-i18n="nav.agentCatalog">Ügynök-katalógus</span>
+            <span class="sb-badge ac-new-badge" data-i18n="nav.new_badge">ÚJ</span>
           </a>
           <!-- The separate Activity page was folded into the Agents page as a
                card-content mode (Adatlap / Aktivitás), so it no longer has its
@@ -139,7 +159,7 @@
                SAME tab; the Bridge denies new windows. Shown only when configured. -->
           <a href="/video-review" class="sb-link" id="sbVideoReview" hidden>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="17 9 22 6 22 18 17 15"/></svg>
-            <span class="sb-label">Videó-visszajelzés</span>
+            <span class="sb-label" data-i18n="nav.video_review">Videó-visszajelzés</span>
           </a>
         </div>
       </div>
@@ -194,6 +214,10 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>
             <span class="sb-label">MCP</span>
           </a>
+          <a href="#" class="sb-link" data-page="clitools">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span class="sb-label">CLI</span>
+          </a>
           <a href="#" class="sb-link" data-page="federation">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8"/><path d="M12 9v-3"/><path d="M12 15v3"/></svg>
             <span class="sb-label">Föderáció</span>
@@ -206,6 +230,9 @@
       </div>
     </nav>
     <div class="sidebar-docs">
+      <!-- KILLSWITCH1022: the fleet's red button. Anyone signed in may pull it;
+           lifting it takes the owner's login (the banner below). -->
+      <button type="button" class="fleet-freeze-btn" id="fleetFreezeBtn" data-i18n="fleet_freeze.button">Piros gomb: flotta megállítása</button>
       <a href="#" class="sb-link" data-page="docs">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span class="sb-label">Dokumentáció</span>
@@ -213,10 +240,10 @@
     </div>
     <div class="sidebar-footer">
       <button class="theme-toggle" id="langToggle" title="Language / Nyelv">HU</button>
-      <button class="theme-toggle" id="mobileLoginBtn" title="Mobil belépés (QR)">
+      <button class="theme-toggle" id="mobileLoginBtn" title="Mobil belépés (QR)" data-i18n-title="topbar.mobile_login">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><line x1="14" y1="14" x2="14" y2="14.01"/><line x1="21" y1="14" x2="21" y2="21"/><line x1="14" y1="21" x2="17" y2="21"/></svg>
       </button>
-      <button class="theme-toggle" id="themeToggle" title="Témaváltás">
+      <button class="theme-toggle" id="themeToggle" title="Témaváltás" data-i18n-title="topbar.theme_toggle">
         <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
         </svg>
@@ -237,10 +264,44 @@
          receiving unreleased code until switched back. Dev machines are on
          develop on purpose, so the dismissal persists per browser+branch.
          Populated by updateBranchDriftUI() from /api/updates. -->
+    <!-- KILLSWITCH1022: shown while the fleet is frozen; not dismissible. -->
+    <div id="fleetFreezeBanner" class="auth-setup-banner fleet-freeze-banner" role="alert" hidden>
+      <span id="fleetFreezeBannerText"></span>
+      <span class="auth-setup-banner-actions">
+        <button class="btn-primary btn-compact" id="fleetUnfreezeBtn" data-i18n="fleet_freeze.unfreeze">Feloldás</button>
+      </span>
+    </div>
+
+    <div id="updateConflictBanner" class="auth-setup-banner branch-drift-banner" role="alert" hidden>
+      <span id="updateConflictBannerText"></span>
+      <span class="auth-setup-banner-actions">
+        <button class="auth-setup-banner-close" id="updateConflictDismiss" aria-label="Dismiss">&times;</button>
+      </span>
+    </div>
+
     <div id="branchDriftBanner" class="auth-setup-banner branch-drift-banner" hidden>
       <span id="branchDriftBannerText"></span>
       <span class="auth-setup-banner-actions">
         <button class="auth-setup-banner-close" id="branchDriftDismiss" aria-label="Dismiss">&times;</button>
+      </span>
+    </div>
+
+    <!-- CHANNELUNCONF1110: the main agent's channel provider has no token, so the session runs without its channel.
+         Not dismissible: it is the install's real state until a token is set. Populated by
+         updateMainChannelUnconfBanner() from /api/marveen. -->
+    <div id="mainChannelUnconfBanner" class="auth-setup-banner branch-drift-banner" role="status" hidden>
+      <span id="mainChannelUnconfBannerText"></span>
+      <span class="auth-setup-banner-actions">
+        <button class="btn-primary btn-compact" id="mainChannelUnconfSetup" data-i18n="main_channel.unconfigured.action">Csatorna beállítása</button>
+      </span>
+    </div>
+
+    <div id="setupResumeBanner" class="auth-setup-banner" hidden>
+      <span data-i18n="onboarding.resume.text">The setup is not finished yet.</span>
+      <span id="setupResumeMsg" role="status" hidden></span>
+      <span class="auth-setup-banner-actions">
+        <button class="btn-secondary btn-compact" id="setupResumeGoBtn" data-i18n="onboarding.resume.action">Open the setup wizard</button>
+        <button class="auth-setup-banner-close" id="setupResumeDismiss" aria-label="Dismiss">&times;</button>
       </span>
     </div>
 
@@ -298,6 +359,13 @@
           </div>
           <div class="overview-activity" id="overviewActivity"></div>
         </div>
+      </div>
+      <div class="overview-card overview-token-card">
+        <div class="overview-card-head">
+          <h3 data-i18n="overview.card.tokens">Token-fogyasztás</h3>
+          <a href="#" class="overview-card-meta overview-token-more" id="overviewTokensMore" data-i18n="overview.tokens.more">elmúlt 24 óra · részletek</a>
+        </div>
+        <div class="overview-tokens" id="overviewTokens"></div>
       </div>
     </div>
 
@@ -357,6 +425,17 @@
         </label>
       </div>
 
+      <!-- Card ed3c8caf (#569): per-agent summary: closed in the last 24 hours,
+           stuck now, and what waits on the owner. Collapsed by default; the open
+           state is remembered per browser. Hidden while there is nothing. -->
+      <details class="kanban-summary" id="kanbanSummary" hidden>
+        <summary class="kanban-summary-head">
+          <span class="kanban-ongoing-title" data-i18n="kanban.summary.title">Összefoglaló</span>
+          <span class="kanban-summary-totals" id="kanbanSummaryTotals"></span>
+        </summary>
+        <div class="kanban-summary-body" id="kanbanSummaryBody"></div>
+      </details>
+
       <!-- Ongoing tasks ("Folyamatos" label): a slim strip above the board,
            not a column. Hidden when there are none. -->
       <div class="kanban-ongoing" id="kanbanOngoing" hidden>
@@ -370,7 +449,7 @@
           <div class="kanban-col-header">
             <span class="kanban-col-title">Tervezett</span>
             <span class="kanban-col-count" id="countPlanned">0</span>
-            <button class="kanban-add-btn" data-status="planned" title="Új kártya">+</button>
+            <button class="kanban-add-btn" data-status="planned" title="Új kártya" data-i18n-title="kanban.btn.new_card">+</button>
           </div>
           <div class="kanban-col-body" data-status="planned"></div>
         </div>
@@ -378,7 +457,7 @@
           <div class="kanban-col-header">
             <span class="kanban-col-title">Folyamatban</span>
             <span class="kanban-col-count" id="countInProgress">0</span>
-            <button class="kanban-add-btn" data-status="in_progress" title="Új kártya">+</button>
+            <button class="kanban-add-btn" data-status="in_progress" title="Új kártya" data-i18n-title="kanban.btn.new_card">+</button>
           </div>
           <div class="kanban-col-body" data-status="in_progress"></div>
         </div>
@@ -386,7 +465,7 @@
           <div class="kanban-col-header">
             <span class="kanban-col-title">Várakozik</span>
             <span class="kanban-col-count" id="countWaiting">0</span>
-            <button class="kanban-add-btn" data-status="waiting" title="Új kártya">+</button>
+            <button class="kanban-add-btn" data-status="waiting" title="Új kártya" data-i18n-title="kanban.btn.new_card">+</button>
           </div>
           <div class="kanban-col-body" data-status="waiting"></div>
         </div>
@@ -394,7 +473,7 @@
           <div class="kanban-col-header">
             <span class="kanban-col-title">Tesztelés</span>
             <span class="kanban-col-count" id="countTesting">0</span>
-            <button class="kanban-add-btn" data-status="testing" title="Új kártya">+</button>
+            <button class="kanban-add-btn" data-status="testing" title="Új kártya" data-i18n-title="kanban.btn.new_card">+</button>
           </div>
           <div class="kanban-col-body" data-status="testing"></div>
         </div>
@@ -409,6 +488,58 @@
       <div class="kanban-board kanban-swimlane-board" id="kanbanSwimlaneBoard" hidden></div>
       <!-- Gantt / timeline view container -->
       <div id="kanbanGanttView" style="display:none;"></div>
+    </div>
+
+    <!-- === Team Notes Page === -->
+    <div class="page" id="notesPage" hidden>
+      <div class="page-header">
+        <div class="page-header-row">
+          <div>
+            <h1 data-i18n="notes.page_title">Jegyzetek</h1>
+            <p class="subtitle" data-i18n="notes.page_subtitle">A csapat apró teendői, a kanbanon kívül. Reggel és este mindenki átnézi, a kész vagy elavult sort törli.</p>
+          </div>
+        </div>
+      </div>
+
+      <form class="notes-form" id="notesForm" autocomplete="off">
+        <select class="input" id="notesAssignee" aria-label="Kinek" data-i18n-aria-label="notes.col.assignee"></select>
+        <input class="input notes-form-content" type="text" id="notesContent" maxlength="2000" placeholder="Mit kell megnézni / megcsinálni?" data-i18n-placeholder="notes.form.content_ph">
+        <input class="input" type="date" id="notesDue" aria-label="Határidő" data-i18n-aria-label="notes.col.due">
+        <button class="btn-primary btn-compact" type="submit" id="notesAddBtn" data-i18n="notes.form.add">Hozzáadás</button>
+      </form>
+
+      <div class="ssh-table-wrap notes-table-wrap">
+        <table class="ssh-table notes-table">
+          <thead>
+            <tr>
+              <th data-i18n="notes.col.assignee">Kinek</th>
+              <th data-i18n="notes.col.content">Mit</th>
+              <th data-i18n="notes.col.created">Felírva</th>
+              <th data-i18n="notes.col.due">Határidő</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="notesTbody"></tbody>
+        </table>
+      </div>
+
+      <details class="notes-deleted" id="notesDeleted">
+        <summary data-i18n="notes.deleted.title">Az elmúlt 7 napban törölve</summary>
+        <div class="ssh-table-wrap notes-table-wrap">
+          <table class="ssh-table notes-table">
+            <thead>
+              <tr>
+                <th data-i18n="notes.col.assignee">Kinek</th>
+                <th data-i18n="notes.col.content">Mit</th>
+                <th data-i18n="notes.deleted.col_when">Törölve</th>
+                <th data-i18n="notes.deleted.col_by">Ki törölte</th>
+                <th data-i18n="notes.deleted.col_reason">Miért</th>
+              </tr>
+            </thead>
+            <tbody id="notesDeletedTbody"></tbody>
+          </table>
+        </div>
+      </details>
     </div>
 
     <!-- === Archived Cards Page === -->
@@ -447,7 +578,7 @@
             <!-- Three views, one row. "Kártyák" and "Aktivitás" are the SAME
                  grid with different card bodies; only "Org chart" is a
                  different layout. See _setAgentsView() in app.js. -->
-            <div class="view-toggle" id="agentsViewToggle" role="group" aria-label="Nézet váltás">
+            <div class="view-toggle" id="agentsViewToggle" role="group" aria-label="Nézet váltás" data-i18n-aria-label="agents.view_toggle">
               <button class="btn-secondary btn-compact view-toggle-btn active" id="agentsViewGrid" data-view="grid" title="Kártyák" data-i18n="agents.view.cards" data-i18n-title="agents.view.cards">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
                 Kártyák
@@ -462,8 +593,8 @@
               </button>
             </div>
             <span class="header-divider" aria-hidden="true"></span>
-            <button class="btn-secondary btn-compact" id="exportAllAgentsBtn">Összes exportálása</button>
-            <button class="btn-secondary btn-compact" id="importAgentBtn">Ügynök importálása</button>
+            <button class="btn-secondary btn-compact" id="exportAllAgentsBtn" data-i18n="agents.page.export_all_btn">Összes exportálása</button>
+            <button class="btn-secondary btn-compact" id="importAgentBtn" data-i18n="agents.page.import_btn">Ügynök importálása</button>
             <input type="file" id="importAgentFile" accept=".gz,.tgz,application/gzip" hidden>
             <button class="btn-secondary btn-compact" id="analyzeAllModelsBtn" data-i18n="agents.page.analyze_btn">Modell elemzés</button>
           </div>
@@ -505,18 +636,18 @@
             <p class="subtitle" data-i18n="tasks.page_subtitle">Időzített feladatok kezelése</p>
           </div>
           <div class="schedule-view-toggle">
-            <button class="view-btn active" data-view="list" title="Lista nézet">
+            <button class="view-btn active" data-view="list" title="Lista nézet" data-i18n-title="tasks.view.list">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
                 <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
               </svg>
             </button>
-            <button class="view-btn" data-view="timeline" title="Napi idővonal">
+            <button class="view-btn" data-view="timeline" title="Napi idővonal" data-i18n-title="tasks.view.timeline">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
               </svg>
             </button>
-            <button class="view-btn" data-view="week" title="Heti nézet">
+            <button class="view-btn" data-view="week" title="Heti nézet" data-i18n-title="tasks.view.week">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
               </svg>
@@ -584,13 +715,14 @@
             </button>
           </div>
         </div>
-        <div class="info-box" id="skillsInfoBox">
+        <div class="info-box" id="skillsInfoBox" data-i18n="skills.info_box">
           Minden itt listázott skill automatikusan elérhető minden sub-agent számára, mert ugyanabban a HOME-ban futnak, mint a fő session.
           A Claude CLI beépített slash-parancsai (init, review, security-review, loop, schedule, stb.) mindig elérhetők,
           de itt nem szerepelnek, mert a `claude` binárisban élnek és nem fájlrendszeri források.
           Új skillt a jobb felső "Új skill" gombbal tudsz létrehozni vagy importálni.
         </div>
       </div>
+      <div class="skills-pending" id="skillsPending" hidden></div>
       <div class="skills-stats" id="skillsStats"></div>
       <div class="skills-toolbar">
         <div class="skills-search-wrap">
@@ -677,6 +809,7 @@
       <!-- Memory list (for hot/warm/cold/shared) -->
       <div class="mem-tier-view" id="memTierView">
         <div class="mem-search-label" id="memSearchLabel" hidden></div>
+        <div class="mem-stale-banner" id="memStaleBanner" hidden></div>
         <div class="mem-list" id="memList"></div>
         <div class="mem-empty" id="memEmpty" hidden>
           <p data-i18n="memories.empty">Nincs emlék ebben a kategóriában</p>
@@ -762,6 +895,19 @@
       <div id="bgTasksList"></div>
     </div>
 
+    <!-- === Agent Catalog Page (MIOAGENTB4-1122) === -->
+    <div class="page" id="agentCatalogPage" hidden>
+      <div class="page-header">
+        <div class="page-header-row">
+          <div>
+            <h1 data-i18n="agentCatalog.page_title">Ügynök-katalógus</h1>
+            <p class="subtitle" data-i18n="agentCatalog.page_subtitle">Kész ügynökök a marveen.io-ról, ellenőrizve telepítve.</p>
+          </div>
+        </div>
+      </div>
+      <div id="agentCatalogRoot"></div>
+    </div>
+
     <!-- === Connectors Page === -->
     <div class="page" id="connectorsPage" hidden>
       <div class="page-header">
@@ -771,7 +917,7 @@
             <p class="subtitle" data-i18n="connectors.page_subtitle">MCP szerverek kezelése</p>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn-secondary btn-compact" id="connectorRefreshBtn" title="Claude MCP lista frissítése" data-i18n="connectors.btn.refresh">
+            <button class="btn-secondary btn-compact" id="connectorRefreshBtn" title="Claude MCP lista frissítése" data-i18n-title="connectors.btn.refresh_title" data-i18n="connectors.btn.refresh">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
               </svg>
@@ -813,17 +959,17 @@
           <!-- install flow: states swapped by JS -->
           <div class="cxhu-banner-action" id="cxhuAction">
             <div class="cxhu-state" id="cxhuStateLoading">
-              <span class="cxhu-spinner" aria-label="Betöltés..."></span>
+              <span class="cxhu-spinner" aria-label="Betöltés..." data-i18n-aria-label="common.loading"></span>
             </div>
             <div class="cxhu-state" id="cxhuStateDone" hidden>
               <span class="cxhu-done-badge">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                connectors.hu CLI telepítve
+                <span data-i18n="connectors.cxhu.cli_installed">connectors.hu CLI telepítve</span>
               </span>
             </div>
             <div class="cxhu-state" id="cxhuStateInstall" hidden>
               <button class="cxhu-banner-cta" id="cxhuInstallBtn" data-i18n="connectors.cxhu.install">Telepítés</button>
-              <a class="cxhu-link-sm" href="https://connectors.hu" target="_blank" rel="noopener noreferrer">Mi ez?</a>
+              <a class="cxhu-link-sm" href="https://connectors.hu" target="_blank" rel="noopener noreferrer" data-i18n="connectors.cxhu.what_is_it">Mi ez?</a>
             </div>
             <div class="cxhu-state" id="cxhuStateInstalling" hidden>
               <span class="cxhu-spinner"></span>
@@ -832,7 +978,7 @@
             <div class="cxhu-state cxhu-state--token" id="cxhuStateToken" hidden>
               <span class="cxhu-done-badge">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                CLI telepítve
+                <span data-i18n="connectors.cxhu.cli_installed_short">CLI telepítve</span>
               </span>
               <input class="cxhu-token-input" id="cxhuTokenInput" type="password" placeholder="connectors.hu token (dashboardról)" data-i18n-placeholder="connectors.cxhu.token_ph" autocomplete="off" spellcheck="false">
               <button class="cxhu-banner-cta" id="cxhuConfigureBtn" data-i18n="connectors.cxhu.save_sync">Mentés és szinkron</button>
@@ -846,7 +992,7 @@
               <button class="cxhu-banner-cta cxhu-retry-btn" id="cxhuRetryBtn" data-i18n="connectors.cxhu.retry">Újra</button>
             </div>
           </div>
-          <button class="cxhu-banner-close" id="cxhuBannerClose" aria-label="Bezárás" title="Bezárás">
+          <button class="cxhu-banner-close" id="cxhuBannerClose" aria-label="Bezárás" title="Bezárás" data-i18n-aria-label="common.close" data-i18n-title="common.close">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <line x1="2" y1="2" x2="12" y2="12"/><line x1="12" y1="2" x2="2" y2="12"/>
             </svg>
@@ -871,29 +1017,50 @@
         <div class="connector-external-paths">
           <div class="connector-external-header" id="githubReposToggle">
             <span class="connector-scope-toggle">▶</span>
-            GitHub repok <span class="connector-scope-count" id="githubRepoCount">0</span>
+            <span data-i18n="connectors.github_repos">GitHub-repók</span> <span class="connector-scope-count" id="githubRepoCount">0</span>
           </div>
           <div class="connector-external-body" id="githubReposBody" hidden>
             <div id="githubRepoList"></div>
             <div class="connector-external-add">
               <input type="text" id="githubRepoInput" class="input" placeholder="https://github.com/user/repo">
-              <button class="btn-secondary btn-compact" id="githubRepoAddBtn">Telepites</button>
+              <button class="btn-secondary btn-compact" id="githubRepoAddBtn" data-i18n="connectors.catalog.install_btn">Telepítés</button>
             </div>
             <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-top:6px"><input type="checkbox" id="githubRepoRunScripts"> <span data-i18n="connectors.run_scripts_label">npm install scriptek futtatása (a repó kódja lefut ezen a gépen)</span></label>
             <div id="githubRepoStatus" class="github-repo-status" hidden></div>
           </div>
         </div>
 
+        <!-- Adopted open-source inventory: code the scan finds in the agents' own
+             folders. The GitHub repos count above counts dashboard-installed
+             repos, so on its own it can read 0 while the agents use more. -->
+        <div class="connector-external-paths" id="ossInventorySection">
+          <div class="connector-external-header" id="ossInventoryToggle">
+            <span class="connector-scope-toggle">▶</span>
+            <span data-i18n="oss.title">Átvett nyílt forrású projektek</span> <span class="connector-scope-count" id="ossInventoryCount">…</span>
+          </div>
+          <div class="connector-external-body" id="ossInventoryBody" hidden>
+            <div class="oss-inv-note" data-i18n="oss.note">A bejárás által az ágensek saját mappáiban talált kód: skill-forrás, git-klón, MCP, npm, pip. A fenti „GitHub-repók” szám a dashboardon át telepített repókat számolja, ezeket nem.</div>
+            <div class="oss-inv-toolbar">
+              <span class="oss-inv-meta" id="ossInventoryMeta"></span>
+              <label class="oss-inv-check"><input type="checkbox" id="ossInventoryTransitive"> <span data-i18n="oss.show_transitive">Közvetett függőségek is (pip és npm)</span></label>
+              <button class="btn-secondary btn-compact" id="ossInventoryRefresh" data-i18n="common.refresh">Frissítés</button>
+            </div>
+            <div class="github-repo-status error" id="ossInventoryError" hidden></div>
+            <div class="oss-inv-sub" id="ossInventoryOwnClones" hidden></div>
+            <div id="ossInventoryList"></div>
+          </div>
+        </div>
+
         <div class="connector-external-paths">
           <div class="connector-external-header" id="vaultToggle">
             <span class="connector-scope-toggle">▶</span>
-            Vault (titkositott kulcsok) <span class="connector-scope-count" id="vaultCount">0</span>
+            <span data-i18n="connectors.vault_section">Vault (API-kulcsok és tokenek)</span> <span class="connector-scope-count" id="vaultCount">0</span>
           </div>
           <div class="connector-external-body" id="vaultBody" hidden>
             <div id="vaultList"></div>
             <div class="connector-external-add">
-              <input type="text" id="vaultIdInput" class="input" placeholder="Kulcs nev (pl. OPENAI_API_KEY)" style="flex:1">
-              <input type="password" id="vaultValueInput" class="input" placeholder="Ertek" style="flex:1">
+              <input type="text" id="vaultIdInput" class="input" placeholder="Kulcs neve (pl. OPENAI_API_KEY)" data-i18n-placeholder="connectors.vault_id_ph" style="flex:1">
+              <input type="password" id="vaultValueInput" class="input" placeholder="Érték" data-i18n-placeholder="connectors.vault_value_ph" style="flex:1">
               <button class="btn-secondary btn-compact" id="vaultAddBtn" data-i18n="vault.btn.save">Mentés</button>
             </div>
           </div>
@@ -902,13 +1069,13 @@
         <div class="connector-external-paths" id="externalPathsSection">
           <div class="connector-external-header" id="externalPathsToggle">
             <span class="connector-scope-toggle">▶</span>
-            Utvonalak <span class="connector-scope-count" id="externalPathCount">0</span>
+            <span data-i18n="connectors.external_paths">Útvonalak</span> <span class="connector-scope-count" id="externalPathCount">0</span>
           </div>
           <div class="connector-external-body" id="externalPathsBody" hidden>
             <div id="externalPathList"></div>
             <div class="connector-external-add">
               <input type="text" id="externalPathInput" class="input" placeholder="/Users/...">
-              <button class="btn-secondary btn-compact" id="externalPathAddBtn">Hozzaad</button>
+              <button class="btn-secondary btn-compact" id="externalPathAddBtn" data-i18n="common.btn.add">Hozzáadás</button>
             </div>
           </div>
         </div>
@@ -922,7 +1089,7 @@
             <button class="modal-close" id="envVarModalClose">&times;</button>
           </div>
           <div class="modal-body">
-            <p class="modal-desc" data-i18n="connectors.env_modal.desc">Ez az MCP szerver az alabbi env változókat igenyeli. Az ertekek titkositva a Vault-ba kerulnek.</p>
+            <p class="modal-desc" data-i18n="connectors.env_modal.desc">Ez az MCP szerver az alábbi env változókat igényli. Az értékek titkosítva a Vault-ba kerülnek.</p>
             <div id="envVarFields"></div>
           </div>
           <div class="modal-footer">
@@ -935,18 +1102,18 @@
       <div class="modal-overlay" id="openrouterModal" hidden>
         <div class="modal-content" style="max-width:660px">
           <div class="modal-header">
-            <h3>🔀 OpenRouter kézi modellek</h3>
+            <h3 data-i18n="openrouter.modal.title">🔀 OpenRouter kézi modellek</h3>
             <button class="modal-close" id="openrouterModalClose">&times;</button>
           </div>
           <div class="modal-body">
-            <p class="modal-desc">Pipáld be azokat a modelleket, amelyek megjelenjenek a legördülő "OpenRouter - kézi" csoportjában (minden ágensnél választható lesz). A pipa levétele lekerül a listáról. A hozzárendelést utána ágensenként a legördülőben végzed.</p>
-            <input type="text" id="openrouterModalSearch" placeholder="Keresés: név, provider, id..." style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);margin-bottom:8px">
+            <p class="modal-desc" data-i18n="openrouter.modal.desc">Pipáld be azokat a modelleket, amelyek megjelenjenek a legördülő "OpenRouter - kézi" csoportjában (minden ágensnél választható lesz). A pipa levétele lekerül a listáról. A hozzárendelést utána ágensenként a legördülőben végzed.</p>
+            <input type="text" id="openrouterModalSearch" placeholder="Keresés: név, provider, id..." data-i18n-placeholder="openrouter.modal.search_ph" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);margin-bottom:8px">
             <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-bottom:8px"><input type="checkbox" id="openrouterModalFreeOnly"> Csak ingyenes (:free)</label>
             <div id="openrouterModalCount" style="font-size:11px;color:var(--text-muted);margin-bottom:4px"></div>
             <div id="openrouterModalList" style="max-height:340px;overflow-y:auto;border:1px solid var(--border);border-radius:6px"></div>
           </div>
           <div class="modal-footer">
-            <button class="btn-secondary" id="openrouterModalCancel">Kész</button>
+            <button class="btn-secondary" id="openrouterModalCancel" data-i18n="openrouter.modal.done">Kész</button>
           </div>
         </div>
       </div>
@@ -966,6 +1133,32 @@
         <div class="catalog-grid" id="catalogGrid"></div>
       </div>
     </div>
+    <!-- === CLI tools page: read-only view of scripts/cli-inventory.py's output,
+         laid out like the connectors (MCP) page === -->
+    <div class="page" id="clitoolsPage" hidden>
+      <div class="page-header">
+        <div class="page-header-row">
+          <div>
+            <h1>CLI-eszközök</h1>
+            <p class="subtitle" data-i18n="clitools.page_subtitle">A flotta által futtatható parancssori eszközök</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="oss-inv-meta" id="cliToolMeta"></span>
+            <button class="btn-secondary btn-compact" id="cliToolRefreshBtn" data-i18n="clitools.btn.refresh">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+              Frissítés
+            </button>
+          </div>
+        </div>
+        <div class="info-box" data-i18n="clitools.note">A lista a CLI_INVENTORY_DIRS beállításban megadott mappák Printing Press CLI-jeit mutatja; a beállítás alapból üres, ilyenkor a nyilvántartás ki van kapcsolva. A leltár minden ott talált *-pp-cli fájlt elindít egy leíró hívással (agent-context vagy --help), időkorláttal és tisztított környezettel, ezért csak megbízható mappát adj meg. A futást csak a gazda dashboard-belépése indítja.</div>
+      </div>
+      <div class="github-repo-status error" id="cliToolError" hidden></div>
+      <div class="connector-stats" id="cliToolStats"></div>
+      <div class="connector-grid" id="cliToolGrid"></div>
+    </div>
+
     <!-- === Migration Page === -->
     <div class="page" id="migratePage" hidden>
       <div class="page-header">
@@ -1034,7 +1227,7 @@
             <p class="fleet-card-desc" data-i18n="fleet.export.desc">A teljes flotta egy JSON-ban. Jelszó megadásával a vault-titkok is (titkosítva).</p>
             <div class="form-group" style="margin-bottom:12px">
               <label for="fleetExportPassword" data-i18n="fleet.vault_password_label">Vault jelszó (opcionális)</label>
-              <input type="password" id="fleetExportPassword" data-i18n-ph="fleet.vault_password_ph" placeholder="Ha üresen hagyod, titkok nélkül exportál">
+              <input type="password" id="fleetExportPassword" data-i18n-placeholder="fleet.vault_password_ph" placeholder="Ha üresen hagyod, titkok nélkül exportál">
             </div>
             <button class="btn-primary btn-compact" id="fleetExportBtn">
               <span class="btn-text" data-i18n="fleet.export.btn">Letöltés (JSON)</span>
@@ -1052,7 +1245,7 @@
             </div>
             <div class="form-group" style="margin-bottom:12px">
               <label for="fleetImportPassword" data-i18n="fleet.vault_password_label">Vault jelszó (opcionális)</label>
-              <input type="password" id="fleetImportPassword" data-i18n-ph="fleet.import_vault_password_ph" placeholder="Ha üresen hagyod, titkok nélkül importál">
+              <input type="password" id="fleetImportPassword" data-i18n-placeholder="fleet.import_vault_password_ph" placeholder="Ha üresen hagyod, titkok nélkül importál">
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button class="btn-secondary btn-compact" id="fleetDryRunBtn">
@@ -1164,6 +1357,20 @@
       </div>
     </div>
 
+<!-- === Projects Page === -->
+    <div class="page" id="projectsPage" hidden>
+      <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+        <h2 style="margin:0" data-i18n="projects.title">Projektek</h2>
+        <span style="font-size:12px;color:var(--text-muted)" data-i18n="projects.subtitle">Ember-nyelvű áttekintés a Kanban-táblán élő projektekről</span>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:16px;">
+        <button class="view-btn active" id="projectsFilterDone" style="width:auto;padding:0 12px;" data-i18n="projects.filter.done">Elkészült</button>
+        <button class="view-btn active" id="projectsFilterInProgress" style="width:auto;padding:0 12px;" data-i18n="projects.filter.in_progress">Folyamatban</button>
+      </div>
+      <div id="projectsEmpty" class="schedule-empty" hidden data-i18n="projects.empty">Egyetlen kanban-kártyához sincs még projekt hozzárendelve.</div>
+      <div class="projects-grid" id="projectsGrid"></div>
+    </div>
+
 <!-- === Approvals Page === -->
     <div class="page" id="approvalsPage" hidden>
       <div class="page-header">
@@ -1172,7 +1379,7 @@
             <h1 data-i18n="approvals.page_title">Jóváhagyások</h1>
             <p class="subtitle" data-i18n="approvals.page_subtitle">Ágens-kérések jóváhagyása, előzmények és státusz</p>
           </div>
-          <button class="btn-secondary btn-compact" id="refreshApprovalsBtn">
+          <button class="btn-secondary btn-compact" id="refreshApprovalsBtn" data-i18n="common.btn.refresh">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
             </svg>
@@ -1186,14 +1393,14 @@
 
       <div class="approvals-toolbar" id="approvalsToolbar">
         <select class="input-sm" id="approvalsFilterStatus">
-          <option value="">Összes státusz</option>
-          <option value="pending">Várakozó</option>
-          <option value="approved">Jóváhagyott</option>
-          <option value="rejected">Elutasított</option>
-          <option value="timeout">Lejárt</option>
+          <option value="" data-i18n="approvals.filter.all_status">Összes státusz</option>
+          <option value="pending" data-i18n="approvals.status.pending">Várakozó</option>
+          <option value="approved" data-i18n="approvals.status.approved">Jóváhagyott</option>
+          <option value="rejected" data-i18n="approvals.status.rejected">Elutasított</option>
+          <option value="timeout" data-i18n="approvals.status.timeout">Lejárt</option>
         </select>
-        <input class="input-sm" type="text" id="approvalsFilterAgent" placeholder="Ágens szűrő..." style="min-width:120px">
-        <input class="input-sm" type="text" id="approvalsFilterCategory" placeholder="Kategória szűrő..." style="min-width:140px">
+        <input class="input-sm" type="text" id="approvalsFilterAgent" placeholder="Ágens szűrő..." data-i18n-placeholder="approvals.filter.agent_ph" style="min-width:120px">
+        <input class="input-sm" type="text" id="approvalsFilterCategory" placeholder="Kategória szűrő..." data-i18n-placeholder="approvals.filter.category_ph" style="min-width:140px">
       </div>
 
       <div class="ssh-table-wrap" style="margin-top:12px">
@@ -1245,6 +1452,33 @@
 
       <nav class="tab-nav" id="settingsTabNav" style="margin-bottom:0"></nav>
       <div id="settingsTabPanels"></div>
+
+      <!-- GROMZOOWNERQR1030: the Gromzo card, collapsed at the bottom of Settings. GROMZOBRIDGEWIZARD1107 D5a: the
+           phone hookup is the Marveen Bridge's (its "Gromzo bekötése" wizard, the owner QR inside it); the card's
+           own owner QR is gone (dash.sock never hands out the owner's codes since marveen-mxd #89, so its button
+           always ended on consent_required). The card shows the link status and the agents. setupGromzoCard() in app.js. -->
+      <details class="card gromzo-card" id="gromzoCard" style="margin-top:16px">
+        <summary class="gromzo-summary" data-i18n="gromzo.card.title">Gromzo (mobilapp)</summary>
+        <p class="modal-desc" data-i18n="gromzo.card.desc">A telefonodat a Marveen Bridge-ben kötöd be: Menü (⋮), Gromzo bekötése. Ott kéred egy új telefon kódját is. Itt a kapcsolat állapotát látod, és azt, melyik ügynököd érhető el a Gromzo appban.</p>
+        <p class="gromzo-status" id="gromzoStatus"></p>
+        <!-- GROMZOORGWARN1129: the organization's claude.ai managed settings leave the Gromzo channel off (setupGromzoCard). -->
+        <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoOrgWarn" role="alert" hidden></p>
+        <div class="gromzo-owner-info" id="gromzoOwnerInfo" role="status" hidden>
+          <p class="gromzo-owner-info-text" data-i18n="gromzo.owner_login.info">Az ügynökök kapcsolásához és a telefon hozzáadásához be kell lépned a dashboard-jelszavaddal: a tulajdonost csak a jelszó azonosítja, a Bridge vagy a hozzáférési kulcs nem. A belépés ebben az ablakban megmarad, amíg ki nem jelentkezel, vagy le nem jár.</p>
+          <button class="btn-primary btn-compact" id="gromzoLoginBtn" data-i18n="gromzo.btn.login">Belépés jelszóval</button>
+        </div>
+        <div class="gromzo-owner-logout">
+          <button class="btn-secondary btn-compact" id="gromzoLogoutBtn" hidden data-i18n="gromzo.btn.logout">Tulajdonosi kijelentkezés</button>
+        </div>
+        <div class="gromzo-agents" id="gromzoAgents">
+          <h4 class="gromzo-agents-title" data-i18n="gromzo.agents.title">Ügynökök a Gromzóban</h4>
+          <p class="modal-desc" data-i18n="gromzo.agents.desc">Itt választod ki, melyik ügynököd érhető el a Gromzo appban. Bekapcsolás előtt a telefonodon, a Gromzo appban kell jóváhagynod.</p>
+          <p class="gromzo-agents-limit" data-i18n="gromzo.agents.limit">Óránként legfeljebb 3 változtatás. Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.</p>
+          <p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoAgentsRatchet" role="alert" hidden></p>
+          <ul class="gromzo-agent-list" id="gromzoAgentList"></ul>
+          <p class="mobile-login-warn" id="gromzoAgentsError" hidden></p>
+        </div>
+      </details>
       <!-- Sticky save bar -- shown only when there are unsaved changes -->
       <div id="settingsSaveBar" style="display:none;position:sticky;bottom:0;background:var(--bg-card);border-top:1px solid var(--border);padding:12px 24px;display:none;align-items:center;justify-content:space-between;gap:12px;z-index:10">
         <span id="settingsDirtyCount" style="font-size:13px;color:var(--text-muted)"></span>
@@ -1421,70 +1655,80 @@
         <div class="page-header-row">
           <div>
             <h1>Vault</h1>
-            <p class="subtitle">Titkositott kulcsok es API tokenek</p>
+            <p class="subtitle">Titkosított API-kulcsok, tokenek és SSH-kulcsok</p>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn-secondary btn-compact" id="vaultBindBtn" title="Vault kulcs hozzarendelese MCP szerverhez">
+            <button class="btn-secondary btn-compact" id="vaultBindBtn" title="API-kulcs hozzárendelése egy MCP szerverhez" data-i18n="vault.btn.bind" data-i18n-title="vault.btn.bind_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              Hozzarendeles
+              Hozzárendelés
             </button>
-            <button class="btn-secondary btn-compact" id="vaultScanBtn" title="MCP konfigok atvizsgalasa erzekeny kulcsokert">
+            <button class="btn-secondary btn-compact" id="vaultScanBtn" title="Érzékeny értékek keresése az MCP konfigurációkban" data-i18n="vault.btn.scan" data-i18n-title="vault.btn.scan_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              Scan &amp; Import
+              Keresés és import
             </button>
-            <button class="btn-secondary btn-compact" id="vaultSyncBtn" title="Vault ertekek szinkronizalasa a .mcp.json fajlokba">
+            <button class="btn-secondary btn-compact" id="vaultSyncBtn" title="A Vault értékeinek kiírása a .mcp.json fájlokba" data-i18n="vault.btn.sync" data-i18n-title="vault.btn.sync_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               Szinkron
             </button>
-            <button class="btn-primary btn-compact" id="vaultPageNewBtn" data-i18n="vault.new_key_btn">
+            <button class="btn-primary btn-compact" id="vaultPageNewBtn" title="Új API-kulcs vagy token felvétele a Vaultba" data-i18n="vault.new_key_btn" data-i18n-title="vault.new_key_btn_title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                 <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
               </svg>
-              Új kulcs
+              Új API-kulcs
             </button>
           </div>
         </div>
-        <div class="info-box">
-          <strong>AES-256-GCM</strong> titkositas &middot; A kulcsok kizarolag a helyi gepen tarolodnak, soha nem hagyjak el a rendszert. MCP szerverek telepitesekor a szukseges API kulcsokat itt tarolhatod biztonsagosan.
+        <div class="info-box" data-i18n-html="vault.info_html">
+          <strong>AES-256-GCM</strong> titkosítás &middot; A kulcsok csak a helyi gépen tárolódnak, és soha nem hagyják el a rendszert. MCP szerverek telepítésekor a szükséges API-kulcsokat itt tárolhatod biztonságosan.
         </div>
       </div>
 
       <div class="vault-stats" id="vaultStats">
         <div class="stat-card">
           <div class="stat-value" id="vaultStatTotal">0</div>
-          <div class="stat-label" data-i18n="vault.stat.total">Tarolt kulcs</div>
+          <div class="stat-label" data-i18n="vault.stat.total">API-kulcs</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">AES-256</div>
-          <div class="stat-label" data-i18n="vault.stat.encryption">Titkositas</div>
+          <div class="stat-label" data-i18n="vault.stat.encryption">Titkosítás</div>
         </div>
         <div class="stat-card">
           <div class="stat-value" id="vaultStatBindings">0</div>
-          <div class="stat-label" data-i18n="vault.stat.bindings">Kotes</div>
+          <div class="stat-label" data-i18n="vault.stat.bindings">Kötés</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">Helyi</div>
-          <div class="stat-label" data-i18n="vault.stat.storage">Tarolas</div>
+          <div class="stat-value" data-i18n="vault.stat.storage_value">Helyi</div>
+          <div class="stat-label" data-i18n="vault.stat.storage">Tárolás</div>
+        </div>
+      </div>
+
+      <div class="ssh-section-header vault-secrets-header">
+        <div>
+          <h2 class="ssh-section-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span data-i18n="vault.section.title">API-kulcsok és tokenek</span>
+          </h2>
+          <p class="ssh-section-sub" data-i18n="vault.section.sub">Titkos értékek, amelyeket az MCP szerverek környezeti változóként kapnak meg</p>
         </div>
       </div>
 
       <!-- Add new secret panel (hidden by default, toggled by button) -->
       <div class="vault-add-panel" id="vaultAddPanel" hidden>
         <div class="vault-add-panel-header">
-          <h3 data-i18n="vault.panel.title">Uj kulcs hozzaadasa</h3>
+          <h3 data-i18n="vault.panel.title">Új API-kulcs hozzáadása</h3>
           <button class="modal-close" id="vaultAddPanelClose">&times;</button>
         </div>
         <div class="vault-add-fields">
           <div class="vault-field-group">
             <label class="vault-field-label" data-i18n="vault.field.name_label">Kulcs neve</label>
-            <input type="text" id="vaultPageIdInput" class="input" placeholder="pl. OPENAI_API_KEY">
+            <input type="text" id="vaultPageIdInput" class="input" placeholder="pl. OPENAI_API_KEY" data-i18n-placeholder="vault.field.name_ph">
           </div>
           <div class="vault-field-group">
-            <label class="vault-field-label" data-i18n="vault.field.desc_label">Leiras (opcionalis)</label>
-            <input type="text" id="vaultPageLabelInput" class="input" placeholder="pl. OpenAI production key">
+            <label class="vault-field-label" data-i18n="vault.field.desc_label">Leírás (opcionális)</label>
+            <input type="text" id="vaultPageLabelInput" class="input" maxlength="200" placeholder="pl. OpenAI éles kulcs" data-i18n-placeholder="vault.field.desc_ph">
           </div>
           <div class="vault-field-group">
-            <label class="vault-field-label" data-i18n="vault.field.value_label">Ertek</label>
+            <label class="vault-field-label" data-i18n="vault.field.value_label">Érték</label>
             <input type="password" id="vaultPageValueInput" class="input" placeholder="sk-...">
           </div>
         </div>
@@ -1500,7 +1744,7 @@
         <svg class="vault-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
-        <input type="text" id="vaultSearchInput" class="vault-search" placeholder="Kereses a kulcsok kozott..." data-i18n-placeholder="vault.search_placeholder">
+        <input type="text" id="vaultSearchInput" class="vault-search" placeholder="Keresés az API-kulcsok között..." data-i18n-placeholder="vault.search_placeholder">
       </div>
 
       <div class="vault-grid" id="vaultPageList"></div>
@@ -1508,24 +1752,97 @@
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/>
         </svg>
-        <p data-i18n="vault.empty_msg">Meg nincs tarolt kulcs</p>
-        <p class="vault-empty-hint" data-i18n="vault.empty_hint">Adj hozza egyet az "Uj kulcs" gombbal</p>
+        <p data-i18n="vault.empty_msg">Még nincs tárolt API-kulcs</p>
+        <p class="vault-empty-hint" data-i18n="vault.empty_hint">Adj hozzá egyet az „Új API-kulcs” gombbal</p>
+      </div>
+
+      <!-- === Web logins section (VAULTLOGIN1112) === -->
+      <div class="ssh-section web-login-section" id="webLoginSection">
+        <div class="ssh-section-header">
+          <div>
+            <h2 class="ssh-section-title">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span data-i18n="vault.weblogin.title">Webes belépések</span>
+            </h2>
+            <p class="ssh-section-sub" data-i18n="vault.weblogin.sub">Weboldalak belépési adatai, amelyekkel egy ügynök a saját böngészőjében beléphet</p>
+          </div>
+          <div class="ssh-section-actions">
+            <button class="btn-primary btn-compact" id="webLoginNewBtn" title="Új webes belépés felvétele" data-i18n-title="vault.weblogin.new_btn_title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span data-i18n="vault.weblogin.new_btn">Új belépés</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="vault-add-panel" id="webLoginPanel" hidden>
+          <div class="vault-add-panel-header">
+            <h3 id="webLoginPanelTitle" data-i18n="vault.weblogin.form.add_title">Webes belépés hozzáadása</h3>
+            <button class="modal-close" id="webLoginPanelClose">&times;</button>
+          </div>
+          <div class="vault-add-fields web-login-fields">
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="webLoginOriginInput" data-i18n="vault.weblogin.form.origin">Oldal címe (origó)</label>
+              <input type="url" id="webLoginOriginInput" class="input" placeholder="https://www.pelda.hu" data-i18n-placeholder="vault.weblogin.form.origin_ph" autocomplete="off">
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="webLoginUserInput" data-i18n="vault.weblogin.form.username">Felhasználónév</label>
+              <input type="text" id="webLoginUserInput" class="input" autocomplete="off">
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="webLoginPassInput" data-i18n="vault.weblogin.form.password">Jelszó</label>
+              <input type="password" id="webLoginPassInput" class="input" autocomplete="new-password">
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="webLoginUrlInput" data-i18n="vault.weblogin.form.login_url">Belépő oldal (opcionális)</label>
+              <input type="url" id="webLoginUrlInput" class="input" placeholder="https://www.pelda.hu/belepes" data-i18n-placeholder="vault.weblogin.form.login_url_ph" autocomplete="off">
+            </div>
+          </div>
+          <details class="web-login-advanced">
+            <summary data-i18n="vault.weblogin.form.advanced">Haladó beállítások</summary>
+            <div class="vault-add-fields web-login-fields">
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginUserSelInput" data-i18n="vault.weblogin.form.user_selector">Felhasználónév-mező (CSS-szelektor)</label>
+                <input type="text" id="webLoginUserSelInput" class="input" placeholder="#email" autocomplete="off">
+              </div>
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginPassSelInput" data-i18n="vault.weblogin.form.pass_selector">Jelszómező (CSS-szelektor)</label>
+                <input type="text" id="webLoginPassSelInput" class="input" placeholder="#password" autocomplete="off">
+              </div>
+            </div>
+          </details>
+          <div class="vault-field-group web-login-agents-group">
+            <span class="vault-field-label" data-i18n="vault.weblogin.form.agents">Ügynökök, akik használhatják</span>
+            <div class="web-login-agents" id="webLoginAgents"></div>
+            <p class="web-login-hint" data-i18n="vault.weblogin.form.agents_hint">Ha egy ügynök sincs bejelölve, a belépést senki nem használhatja.</p>
+          </div>
+          <div class="vault-add-actions">
+            <button class="btn-primary" id="webLoginSaveBtn" data-i18n="vault.weblogin.form.save">Belépés mentése</button>
+          </div>
+        </div>
+
+        <div class="web-login-note" id="webLoginRestartNote" hidden></div>
+        <div class="ssh-cards" id="webLoginCards"></div>
+        <div id="webLoginEmpty" class="vault-empty" hidden>
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <p data-i18n="vault.weblogin.empty">Még nincs webes belépés</p>
+          <p class="vault-empty-hint" data-i18n="vault.weblogin.empty_hint">Adj hozzá egyet az „Új belépés” gombbal</p>
+        </div>
       </div>
 
       <!-- === SSH Key Store section === -->
       <div class="ssh-section ssh-key-store-section">
         <div class="ssh-section-header">
           <div>
-            <h2 class="ssh-section-title">
+            <h2 class="ssh-section-title" data-i18n="vault.ssh.keys.title">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-              Kulcstároló
+              SSH-kulcstároló
             </h2>
-            <p class="ssh-section-sub">Generált ed25519 kulcspárok – ezeket rendelheted a szerverekhez</p>
+            <p class="ssh-section-sub" data-i18n="vault.ssh.keys.sub">Generált ed25519 kulcspárok, ezeket rendelheted a szerverekhez</p>
           </div>
           <div class="ssh-section-actions">
-            <button class="btn-primary btn-compact" id="sshKeyNewBtn">
+            <button class="btn-primary btn-compact" id="sshKeyNewBtn" title="Új ed25519 SSH-kulcspár generálása az SSH-kulcstárolóba" data-i18n="vault.ssh.keys.new_btn" data-i18n-title="vault.ssh.keys.new_btn_title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              Új kulcs generálása
+              Új kulcs
             </button>
           </div>
         </div>
@@ -1533,11 +1850,11 @@
           <table class="ssh-table">
             <thead>
               <tr>
-                <th>Cimke</th>
-                <th>Felhasználónév</th>
-                <th>Típus</th>
-                <th>Ujjlenyomat</th>
-                <th>Létrehozva</th>
+                <th data-i18n="vault.ssh.col_label">Címke</th>
+                <th data-i18n="vault.ssh.col_username">Felhasználónév</th>
+                <th data-i18n="common.type">Típus</th>
+                <th data-i18n="vault.ssh.col_fingerprint">Ujjlenyomat</th>
+                <th data-i18n="common.created_at">Létrehozva</th>
                 <th></th>
               </tr>
             </thead>
@@ -1546,8 +1863,8 @@
         </div>
         <div id="sshKeysEmpty" class="vault-empty">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <p>Még nincs kulcs</p>
-          <p class="vault-empty-hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
+          <p data-i18n="vault.ssh.keys.empty">Még nincs SSH-kulcs</p>
+          <p class="vault-empty-hint" data-i18n="vault.ssh.keys.empty_hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
         </div>
       </div>
 
@@ -1555,25 +1872,25 @@
       <div class="ssh-section">
         <div class="ssh-section-header">
           <div>
-            <h2 class="ssh-section-title">
+            <h2 class="ssh-section-title" data-i18n="vault.ssh.servers.title">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-              SSH Szerverek
+              SSH-szerverek
             </h2>
-            <p class="ssh-section-sub">Szerver hozzáférések és SSH kulcs állapotok</p>
+            <p class="ssh-section-sub" data-i18n="vault.ssh.servers.sub">Szerver-hozzáférések és az SSH-kulcsok állapota</p>
           </div>
           <div class="ssh-section-actions">
             <div class="schedule-view-toggle">
-              <button class="view-btn" id="sshViewCards" title="Kártya nézet">
+              <button class="view-btn" id="sshViewCards" title="Kártyanézet" data-i18n-title="vault.ssh.view_cards">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
               </button>
-              <button class="view-btn active" id="sshViewTable" title="Táblázat nézet">
+              <button class="view-btn active" id="sshViewTable" title="Táblázatnézet" data-i18n-title="vault.ssh.view_table">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
               </button>
-              <button class="view-btn" id="sshInfoGlobalBtn" title="Telepítési útmutató (meglévő szerver)">
+              <button class="view-btn" id="sshInfoGlobalBtn" title="Telepítési útmutató (meglévő szerver)" data-i18n-title="vault.ssh.install_title_existing">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
               </button>
             </div>
-            <button class="btn-primary btn-compact" id="sshNewBtn">
+            <button class="btn-primary btn-compact" id="sshNewBtn" title="Új SSH-szerver felvétele" data-i18n="vault.ssh.servers.new_btn" data-i18n-title="vault.ssh.servers.new_btn_title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               Új szerver
             </button>
@@ -1583,46 +1900,46 @@
         <!-- Add server panel -->
         <div class="vault-add-panel" id="sshAddPanel" hidden>
           <div class="vault-add-panel-header">
-            <h3 id="sshAddPanelTitle">Szerver hozzáadása</h3>
+            <h3 id="sshAddPanelTitle" data-i18n="vault.ssh.form.add_title">Szerver hozzáadása</h3>
             <button class="modal-close" id="sshAddPanelClose">&times;</button>
           </div>
           <div class="vault-add-fields" style="grid-template-columns:1fr 1fr 1fr">
             <div class="vault-field-group">
-              <label class="vault-field-label">Név</label>
-              <input type="text" id="sshNameInput" class="input" placeholder="pl. web-prod-01">
+              <label class="vault-field-label" data-i18n="common.name">Név</label>
+              <input type="text" id="sshNameInput" class="input" placeholder="pl. web-prod-01" data-i18n-placeholder="vault.ssh.form.name_ph">
             </div>
             <div class="vault-field-group">
-              <label class="vault-field-label">IP / Hostnév</label>
+              <label class="vault-field-label" data-i18n="vault.ssh.col_host">IP / hostnév</label>
               <input type="text" id="sshHostInput" class="input" placeholder="192.168.1.10">
             </div>
             <div class="vault-field-group">
-              <label class="vault-field-label">Felhasználónév</label>
+              <label class="vault-field-label" data-i18n="vault.ssh.col_username">Felhasználónév</label>
               <input type="text" id="sshUserInput" class="input" placeholder="root">
             </div>
             <div class="vault-field-group">
-              <label class="vault-field-label">Port</label>
+              <label class="vault-field-label" data-i18n="vault.ssh.col_port">Port</label>
               <input type="number" id="sshPortInput" class="input" placeholder="22" value="22">
             </div>
             <div class="vault-field-group">
-              <label class="vault-field-label">SSH kulcs</label>
+              <label class="vault-field-label" data-i18n="vault.ssh.form.key_label">SSH-kulcs</label>
               <div class="ssh-key-select-wrap">
                 <select id="sshKeySelectInput" class="input ssh-key-select">
-                  <option value="">-- Nincs kulcs --</option>
+                  <option value="" data-i18n="vault.ssh.no_key">Nincs kulcs</option>
                 </select>
-                <button type="button" class="btn-secondary btn-compact" id="sshKeyNewFromFormBtn" title="Új kulcs generálása">
+                <button type="button" class="btn-secondary btn-compact" id="sshKeyNewFromFormBtn" title="Új ed25519 SSH-kulcspár generálása. A kulcs az SSH-kulcstárolóba kerül, és ennél a szervernél rögtön ki is lesz választva." data-i18n="vault.ssh.form.new_key" data-i18n-title="vault.ssh.form.new_key_title">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   Új kulcs
                 </button>
-                <button type="button" class="ssh-info-btn" id="sshKeyInstallFromFormBtn" title="Telepítési útmutató (ehhez az új szerverhez)">i</button>
+                <button type="button" class="ssh-info-btn" id="sshKeyInstallFromFormBtn" title="Telepítési útmutató (ehhez az új szerverhez)" data-i18n-title="vault.ssh.install_title_new">i</button>
               </div>
             </div>
             <div class="vault-field-group">
               <label class="vault-field-label" data-i18n="vault.field.desc_label">Leírás (opcionális)</label>
-              <input type="text" id="sshDescInput" class="input" placeholder="pl. Produkciós webszerver">
+              <input type="text" id="sshDescInput" class="input" placeholder="pl. Éles webszerver" data-i18n-placeholder="vault.ssh.form.desc_ph">
             </div>
           </div>
           <div class="vault-add-actions">
-            <button class="btn-primary" id="sshAddBtn">
+            <button class="btn-primary" id="sshAddBtn" data-i18n="vault.ssh.form.save">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/></svg>
               Szerver mentése
             </button>
@@ -1638,12 +1955,12 @@
             <table class="ssh-table">
               <thead>
                 <tr>
-                  <th>Név</th>
-                  <th>IP / Hostnév</th>
-                  <th>Felhasználó</th>
-                  <th>Port</th>
-                  <th>Hozzárendelt kulcs</th>
-                  <th>Leírás</th>
+                  <th data-i18n="common.name">Név</th>
+                  <th data-i18n="vault.ssh.col_host">IP / hostnév</th>
+                  <th data-i18n="vault.ssh.col_user">Felhasználó</th>
+                  <th data-i18n="vault.ssh.col_port">Port</th>
+                  <th data-i18n="vault.ssh.col_assigned_key">Hozzárendelt kulcs</th>
+                  <th data-i18n="common.description">Leírás</th>
                   <th></th>
                 </tr>
               </thead>
@@ -1654,8 +1971,8 @@
 
         <div id="sshEmpty" class="vault-empty" hidden>
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-          <p>Még nincs szerver</p>
-          <p class="vault-empty-hint">Add hozzá az "Új szerver" gombbal</p>
+          <p data-i18n="vault.ssh.servers.empty">Még nincs szerver</p>
+          <p class="vault-empty-hint" data-i18n="vault.ssh.servers.empty_hint">Adj hozzá egyet az „Új szerver” gombbal</p>
         </div>
       </div>
 
@@ -1663,42 +1980,43 @@
       <div class="modal-overlay" id="sshKeygenOverlay">
         <div class="modal" style="max-width:520px">
           <div class="modal-header">
-            <h2>SSH kulcs generálása</h2>
+            <h2 data-i18n="vault.ssh.keygen.title">SSH-kulcs generálása</h2>
             <button class="modal-close" id="sshKeygenClose">&times;</button>
           </div>
           <div class="modal-body">
-            <p class="vault-scan-desc">Új ed25519 kulcspár generálása. A privát kulcs titkosítva tárolódik a Vault-ban, soha nem hagyja el a szervert.</p>
+            <p class="vault-scan-desc" data-i18n="vault.ssh.keygen.desc">Új ed25519 kulcspár generálása. A privát kulcs titkosítva tárolódik a Vaultban, és soha nem hagyja el a szervert.</p>
             <div id="sshKeygenForm">
               <div class="form-group">
-                <label for="sshKeygenLabelInput">Cimke</label>
-                <input type="text" id="sshKeygenLabelInput" class="input" placeholder="pl. bishop-ro jumphost">
+                <label for="sshKeygenLabelInput" data-i18n="vault.ssh.col_label">Címke</label>
+                <input type="text" id="sshKeygenLabelInput" class="input" placeholder="pl. bishop-ro jumphost" data-i18n-placeholder="vault.ssh.keygen.label_ph">
               </div>
               <div class="form-group">
-                <label for="sshKeygenUserInput">Felhasználónév (ssh komment)</label>
-                <input type="text" id="sshKeygenUserInput" class="input" placeholder="pl. bishop-ro">
+                <label for="sshKeygenUserInput" data-i18n="vault.ssh.keygen.user_label">Felhasználónév (SSH-komment)</label>
+                <input type="text" id="sshKeygenUserInput" class="input" placeholder="pl. bishop-ro" data-i18n-placeholder="vault.ssh.keygen.user_ph">
               </div>
             </div>
             <div id="sshKeygenSpinner" hidden style="text-align:center;padding:20px 0">
               <svg class="spin" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-              <p style="margin-top:8px;font-size:13px;color:var(--text-muted)">Generálás folyamatban...</p>
+              <p style="margin-top:8px;font-size:13px;color:var(--text-muted)" data-i18n="vault.ssh.keygen.generating">Generálás folyamatban...</p>
             </div>
             <div id="sshKeygenResult" hidden>
               <div class="ssh-pubkey-label">
-                <span>Publikus kulcs</span>
-                <button class="btn-secondary btn-compact" id="sshKeygenCopyBtn">
+                <span data-i18n="vault.ssh.pubkey">Publikus kulcs</span>
+                <button class="btn-secondary btn-compact" id="sshKeygenCopyBtn" data-i18n="common.copy">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   Másolás
                 </button>
               </div>
               <textarea id="sshKeygenPubkeyBox" class="ssh-pubkey-box" readonly rows="3"></textarea>
-              <p class="ssh-pubkey-hint">A kulcs mentve a Kulcstárolóba. Rendeld hozzá egy szerverhez, majd telepítsd az (i) gomb segítségével.</p>
+              <p class="ssh-pubkey-hint" data-i18n="vault.ssh.keygen.saved_hint">A kulcs bekerült az SSH-kulcstárolóba. Rendeld hozzá egy szerverhez, majd telepítsd az (i) gomb segítségével.</p>
             </div>
           </div>
           <div class="modal-footer" id="sshKeygenFooter">
-            <button class="btn-primary" id="sshKeygenSubmitBtn">
+            <button class="btn-primary" id="sshKeygenSubmitBtn" data-i18n="vault.ssh.keygen.submit">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               Generálás
             </button>
+            <button class="btn-primary" id="sshKeygenDoneBtn" hidden data-i18n="common.btn.close">Bezárás</button>
           </div>
         </div>
       </div>
@@ -1707,13 +2025,13 @@
       <div class="modal-overlay" id="sshInfoOverlay">
         <div class="modal" style="max-width:580px">
           <div class="modal-header">
-            <h2>Kulcs telepítése – <span id="sshInfoServerName"></span></h2>
+            <h2 data-i18n="vault.ssh.install.title">Kulcs telepítése: <span id="sshInfoServerName"></span></h2>
             <button class="modal-close" id="sshInfoClose">&times;</button>
           </div>
           <div class="modal-body">
             <!-- Part 0: Server selector -->
             <div class="ssh-info-server-section">
-              <div class="ssh-info-key-section-label">
+              <div class="ssh-info-key-section-label" data-i18n="vault.ssh.install.server">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
                 Szerver
               </div>
@@ -1722,61 +2040,61 @@
 
             <!-- Part 1: Key selector -->
             <div class="ssh-info-key-section">
-              <div class="ssh-info-key-section-label">
+              <div class="ssh-info-key-section-label" data-i18n="vault.ssh.install.key">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
                 Kulcs kiválasztása
               </div>
-              <p class="ssh-section-sub" style="margin:0 0 8px">Válaszd ki, melyik Kulcstárolóban lévő kulcsot rendeled ehhez a szerverhez. A változás azonnal mentésre kerül.</p>
+              <p class="ssh-section-sub" style="margin:0 0 8px" data-i18n="vault.ssh.install.key_hint">Válaszd ki, melyik kulcsot az SSH-kulcstárolóból rendeled ehhez a szerverhez. A változás azonnal mentődik.</p>
               <select id="sshInfoKeySelect" class="input ssh-key-select"></select>
             </div>
 
             <!-- Part 2: Install commands -->
             <div id="sshInfoInstallSection">
-              <p class="vault-scan-desc" style="margin-bottom:12px">Futtasd az alábbi parancsokat a célszerveren (<strong id="sshInfoUser"></strong> felhasználóval) a kiválasztott kulcs telepítéséhez:</p>
+              <p class="vault-scan-desc" style="margin-bottom:12px"><span data-i18n="vault.ssh.install.run_before">Futtasd az alábbi parancsokat a célszerveren (</span><strong id="sshInfoUser"></strong><span data-i18n="vault.ssh.install.run_after"> felhasználóval) a kiválasztott kulcs telepítéséhez:</span></p>
               <div class="ssh-install-step" id="sshInfoStep0">
-                <div class="ssh-install-step-label">1. Felhasználó létrehozása (ha még nincs, root-tal futtatva)</div>
+                <div class="ssh-install-step-label" data-i18n="vault.ssh.install.step1">1. Felhasználó létrehozása (ha még nincs, rootként futtatva)</div>
                 <div class="ssh-code-wrap">
                   <code class="ssh-code" id="sshInfoCmd0"></code>
-                  <button class="ssh-code-copy" data-target="sshInfoCmd0" title="Másolás">
+                  <button class="ssh-code-copy" data-target="sshInfoCmd0" title="Másolás" data-i18n-title="common.copy">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
                 </div>
               </div>
               <div class="ssh-install-step">
-                <div class="ssh-install-step-label">2. SSH könyvtár létrehozása (ha még nincs)</div>
+                <div class="ssh-install-step-label" data-i18n="vault.ssh.install.step2">2. Az SSH-könyvtár létrehozása (ha még nincs)</div>
                 <div class="ssh-code-wrap">
                   <code class="ssh-code" id="sshInfoCmd1">mkdir -p ~/.ssh &amp;&amp; chmod 700 ~/.ssh</code>
-                  <button class="ssh-code-copy" data-target="sshInfoCmd1" title="Másolás">
+                  <button class="ssh-code-copy" data-target="sshInfoCmd1" title="Másolás" data-i18n-title="common.copy">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
                 </div>
               </div>
               <div class="ssh-install-step">
-                <div class="ssh-install-step-label">3. Publikus kulcs hozzáfűzése</div>
+                <div class="ssh-install-step-label" data-i18n="vault.ssh.install.step3">3. A publikus kulcs hozzáfűzése</div>
                 <div class="ssh-code-wrap">
                   <code class="ssh-code" id="sshInfoCmd2"></code>
-                  <button class="ssh-code-copy" data-target="sshInfoCmd2" title="Másolás">
+                  <button class="ssh-code-copy" data-target="sshInfoCmd2" title="Másolás" data-i18n-title="common.copy">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
                 </div>
               </div>
               <div class="ssh-install-step">
-                <div class="ssh-install-step-label">4. Jogosultság beállítása</div>
+                <div class="ssh-install-step-label" data-i18n="vault.ssh.install.step4">4. A jogosultság beállítása</div>
                 <div class="ssh-code-wrap">
                   <code class="ssh-code" id="sshInfoCmd3">chmod 600 ~/.ssh/authorized_keys</code>
-                  <button class="ssh-code-copy" data-target="sshInfoCmd3" title="Másolás">
+                  <button class="ssh-code-copy" data-target="sshInfoCmd3" title="Másolás" data-i18n-title="common.copy">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
                 </div>
               </div>
               <div class="info-box" style="margin-top:16px">
-                <strong>Publikus kulcs:</strong>
+                <strong data-i18n="vault.ssh.install.pubkey">Publikus kulcs:</strong>
                 <div id="sshInfoPubkey" style="font-family:monospace;font-size:11px;word-break:break-all;margin-top:4px;color:var(--text-muted)"></div>
               </div>
             </div>
 
-            <div id="sshInfoNoKey" hidden style="text-align:center;padding:16px 0;color:var(--text-muted);font-size:13px">
-              Nincs kulcs kiválasztva. Válassz egyet fentebb, vagy generálj újat a Kulcstárolóban.
+            <div id="sshInfoNoKey" hidden style="text-align:center;padding:16px 0;color:var(--text-muted);font-size:13px" data-i18n="vault.ssh.install.no_key">
+              Nincs kulcs kiválasztva. Válassz egyet fentebb, vagy generálj újat az SSH-kulcstárolóban.
             </div>
           </div>
         </div>
@@ -1786,26 +2104,26 @@
       <div class="modal-overlay" id="vaultBindOverlay">
         <div class="modal" style="max-width:500px">
           <div class="modal-header">
-            <h2>Kulcs hozzarendelese</h2>
+            <h2 data-i18n="vault.bind.title">API-kulcs hozzárendelése</h2>
             <button class="modal-close" id="vaultBindClose">&times;</button>
           </div>
           <div class="modal-body">
             <div class="form-group">
-              <label for="vaultBindSecret">Vault kulcs</label>
+              <label for="vaultBindSecret" data-i18n="vault.bind.secret_label">API-kulcs</label>
               <select id="vaultBindSecret" class="input"></select>
             </div>
             <div class="form-group">
-              <label for="vaultBindServer">MCP szerver</label>
+              <label for="vaultBindServer" data-i18n="vault.bind.server_label">MCP szerver</label>
               <select id="vaultBindServer" class="input"></select>
             </div>
             <div class="form-group">
-              <label for="vaultBindEnvVar" data-i18n="vault.field.env_var">Kornyezeti változó neve</label>
-              <input type="text" id="vaultBindEnvVar" class="input" placeholder="pl. API_KEY">
+              <label for="vaultBindEnvVar" data-i18n="vault.field.env_var">Környezeti változó neve</label>
+              <input type="text" id="vaultBindEnvVar" class="input" placeholder="pl. API_KEY" data-i18n-placeholder="vault.bind.env_ph">
             </div>
             <div id="vaultBindStatus" hidden class="vault-bind-status"></div>
           </div>
           <div class="modal-footer">
-            <button class="btn-primary" id="vaultBindSaveBtn">Hozzarendeles</button>
+            <button class="btn-primary" id="vaultBindSaveBtn" data-i18n="vault.btn.bind">Hozzárendelés</button>
           </div>
         </div>
       </div>
@@ -1814,16 +2132,16 @@
       <div class="modal-overlay" id="vaultScanOverlay">
         <div class="modal" style="max-width:700px">
           <div class="modal-header">
-            <h2>MCP titkok keresese</h2>
+            <h2 data-i18n="vault.scan.title">Titkok keresése az MCP konfigurációkban</h2>
             <button class="modal-close" id="vaultScanClose">&times;</button>
           </div>
           <div class="modal-body">
-            <p class="vault-scan-desc">A rendszer atvizsgalja az osszes .mcp.json fajlt es megkeresi az erzekeny konfiguracios ertekeket (API kulcsok, tokenek, jelszo-szeru ertekek).</p>
+            <p class="vault-scan-desc" data-i18n="vault.scan.desc">A rendszer átvizsgálja az összes .mcp.json fájlt, és megkeresi az érzékeny konfigurációs értékeket (API-kulcsok, tokenek, jelszószerű értékek).</p>
             <div id="vaultScanResults"></div>
-            <div id="vaultScanEmpty" hidden style="text-align:center;color:var(--text-muted);padding:24px">Nem talaltam erzekeny erteket a konfiguraciokban.</div>
+            <div id="vaultScanEmpty" hidden style="text-align:center;color:var(--text-muted);padding:24px" data-i18n="vault.scan.empty">Nem találtam érzékeny értéket a konfigurációkban.</div>
           </div>
           <div class="modal-footer" id="vaultScanFooter" hidden>
-            <button class="btn-primary" id="vaultScanImportBtn">Kivalasztottak importalasa</button>
+            <button class="btn-primary" id="vaultScanImportBtn" data-i18n="vault.scan.import_btn">Kiválasztottak importálása</button>
           </div>
         </div>
       </div>
@@ -1999,9 +2317,9 @@
           <button class="naplo-tab" data-source="store" data-i18n="naplo.source.store">Store-fájlok</button>
         </div>
         <div class="naplo-filters">
-          <input type="date" id="naplo-from" class="naplo-date" title="Ettől">
+          <input type="date" id="naplo-from" class="naplo-date" title="Ettől" data-i18n-title="common.date_from">
           <span class="naplo-date-sep">-</span>
-          <input type="date" id="naplo-to" class="naplo-date" title="Eddig">
+          <input type="date" id="naplo-to" class="naplo-date" title="Eddig" data-i18n-title="common.date_to">
           <input type="text" id="naplo-q" class="naplo-search" placeholder="Keresés..." data-i18n-placeholder="naplo.search_placeholder">
           <span id="naplo-agent-wrap" style="display:none"><input type="text" id="naplo-agent" class="naplo-search" data-i18n-placeholder="naplo.agent_placeholder" placeholder="Ágens (pl. jarvis)" style="width:130px"></span>
           <button class="btn-primary btn-compact" id="naplo-search-btn" data-i18n="naplo.btn.search">Keresés</button>
@@ -2021,7 +2339,7 @@
             <h1 data-i18n="federation.page_title">Föderáció</h1>
             <p class="subtitle" data-i18n="federation.page_subtitle">Társrendszerek összekötése: távoli ügynökök címzése rendszer/ügynök alakban</p>
           </div>
-          <button class="btn-primary btn-compact" id="federationApplyBtn" data-i18n="federation.btn.apply"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Beállítások életbe léptetése</button>
+          <button class="btn-primary btn-compact" id="federationApplyBtn" data-i18n="federation.btn.apply"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Beállítások alkalmazása</button>
         </div>
       </div>
       <div id="federationStats" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px"></div>
@@ -2060,6 +2378,11 @@
             <div class="form-group">
               <label data-i18n="federation.modal.abandon_label">Türelmi ablak percben (üresen: 60)</label>
               <input type="number" class="input" id="fedPeerAbandonWindow" min="5" max="10080" placeholder="60">
+            </div>
+            <div class="form-group">
+              <label for="fedPeerAllowedAgents" data-i18n="federation.modal.allowed_label">Engedett ügynökei (üresen: mind)</label>
+              <input type="text" class="input" id="fedPeerAllowedAgents" autocomplete="off" placeholder="marveen" data-i18n-placeholder="federation.modal.allowed_placeholder">
+              <p style="font-size:12px;color:var(--text-muted);margin:4px 0 0" data-i18n="federation.modal.allowed_hint">A társ mely ügynökeit látod és címezheted, és kiktől fogadsz üzenetet. Vesszővel vagy szóközzel elválasztva. Üresen a társ minden ügynöke látszik. Ez címzési szabály, nem ügynökönkénti hitelesítés: a társ tokenje a rendszert azonosítja.</p>
             </div>
           </div>
           <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
@@ -2109,12 +2432,18 @@
         </div>
         <div class="form-row">
           <div class="form-group form-half">
+            <label for="cardStart" data-i18n="kanban.modal.start_label">Kezdés <span class="hint" data-i18n="common.optional_hint">(opcionális)</span></label>
+            <input type="date" id="cardStart">
+          </div>
+          <div class="form-group form-half">
             <label for="cardDue" data-i18n="kanban.modal.due_label">Határidő <span class="hint" data-i18n="common.optional_hint">(opcionális)</span></label>
             <input type="date" id="cardDue">
           </div>
+        </div>
+        <div class="form-row">
           <div class="form-group form-half">
             <label for="cardProject" data-i18n="common.project">Projekt <span class="hint" data-i18n="common.optional_hint">(opcionális)</span></label>
-            <input type="text" id="cardProject" list="projectSuggestions" placeholder="pl. Dream Engine" autocomplete="off">
+            <input type="text" id="cardProject" list="projectSuggestions" placeholder="pl. Dream Engine" data-i18n-placeholder="kanban.modal.project_ph" autocomplete="off">
             <datalist id="projectSuggestions"></datalist>
           </div>
         </div>
@@ -2139,7 +2468,7 @@
         <div class="card-detail-meta" id="cardDetailMeta"></div>
         <div class="meta-item" id="parentMetaItem" style="display:none">
           <span class="meta-label" data-i18n="kanban.modal.parent_label">Szülő</span>
-          <select id="parentSelect" style="flex:1; width:100%; padding:5px 8px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px" title="Szülő feladat módosítása"></select>
+          <select id="parentSelect" style="flex:1; width:100%; padding:5px 8px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px" title="Szülő feladat módosítása" data-i18n-title="kanban.parent_select_title"></select>
         </div>
         <div class="card-detail-desc" id="cardDetailDesc"></div>
         <!-- Card 8fe51afd: the testing steps are a block of their own, not a
@@ -2148,6 +2477,12 @@
         <div class="card-detail-test-steps" id="cardDetailTestSteps" hidden>
           <h4 data-i18n="kanban.test_steps.title">Tesztelési lépések</h4>
           <pre class="card-detail-test-steps-body" id="cardDetailTestStepsBody"></pre>
+        </div>
+        <!-- Card ee8638e0 (#566): what the closing agent said it checked.
+             Hidden while the card has no evidence. -->
+        <div class="card-detail-test-steps card-detail-evidence" id="cardDetailEvidence" hidden>
+          <h4 data-i18n="kanban.evidence.title">Indoklás</h4>
+          <pre class="card-detail-test-steps-body" id="cardDetailEvidenceBody"></pre>
         </div>
         <div class="card-detail-labels">
           <h4 data-i18n="kanban.modal.labels_title">Címkék</h4>
@@ -2163,6 +2498,12 @@
             <div class="label-color-swatches" id="cardLabelNewColors"></div>
             <button class="btn-primary btn-compact" id="cardLabelNewSaveBtn" data-i18n="common.btn.save">Mentés</button>
           </div>
+        </div>
+        <!-- Card 0f21864e (#568): the assignee's tokens while the card was
+             in_progress. Hidden until there is a window to show. -->
+        <div class="card-detail-tokens" id="cardDetailTokens" hidden>
+          <h4 data-i18n="kanban.tokens.title">Token</h4>
+          <div class="card-detail-tokens-body" id="cardDetailTokensBody"></div>
         </div>
         <div class="card-detail-blockers">
           <h4 data-i18n="kanban.modal.blockers_title">Blokkolja</h4>
@@ -2188,18 +2529,18 @@
             </div>
             <div class="form-row" style="gap:8px; align-items:center">
               <label for="commentAuthor" style="font-size:0.85em; color:var(--text-muted)" data-i18n="kanban.modal.comment_author_label">Komment szerzője:</label>
-              <select id="commentAuthor" class="comment-author-select" title="A komment szerzője. A kártya felelőse fent, a Felelős mezőre kattintva állítható."></select>
+              <select id="commentAuthor" class="comment-author-select" title="A komment szerzője. A kártya felelőse fent, a Felelős mezőre kattintva állítható." data-i18n-title="kanban.comment_author_title"></select>
               <button class="btn-primary btn-compact" id="addCommentBtn" data-i18n="common.btn.send">Küldés</button>
             </div>
           </div>
         </div>
 
         <div id="cardChildrenSection" style="display:none; margin-top:12px">
-          <h4 data-i18n="kanban.modal.subtasks_title">Subtask-ok</h4>
+          <h4 data-i18n="kanban.modal.subtasks_title">Részfeladatok</h4>
           <div id="cardChildrenList" class="comments-list"></div>
           <div id="cardAddSubtaskSection" style="display:none; margin-top:8px">
             <div class="form-row" style="gap:8px; align-items:center">
-              <input type="text" id="newSubtaskTitle" placeholder="Új alfeladat neve..." data-i18n-placeholder="kanban.detail.subtask_placeholder" style="flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px">
+              <input type="text" id="newSubtaskTitle" placeholder="Új részfeladat neve..." data-i18n-placeholder="kanban.detail.subtask_placeholder" style="flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px">
               <button class="btn-primary btn-compact" id="addSubtaskBtn" data-i18n="common.btn.add">Hozzáadás</button>
             </div>
           </div>
@@ -2254,7 +2595,7 @@
           <textarea id="breakdownSuccessCriteria" class="input" rows="2" placeholder="Mikor tekinthető sikeresnek a feladat?" data-i18n-placeholder="kanban.breakdown.success_placeholder" style="width:100%;resize:vertical;font-size:13px"></textarea>
         </div>
         <div class="detail-actions" style="gap:8px; margin-top:16px">
-          <button class="btn-primary" id="breakdownAcceptBtn" data-i18n="kanban.breakdown.accept_btn">Subtask-ok létrehozása</button>
+          <button class="btn-primary" id="breakdownAcceptBtn" data-i18n="kanban.breakdown.accept_btn">Részfeladatok létrehozása</button>
           <button class="btn-secondary" id="breakdownRejectBtn" data-i18n="common.btn.cancel">Mégse</button>
         </div>
       </div>
@@ -2280,7 +2621,7 @@
           <div class="avatar-gallery" id="avatarGallery">
             <label class="form-label-sm" data-i18n="agents.wizard.choose_avatar">Válassz avatart</label>
             <div class="avatar-grid" id="avatarGrid"></div>
-            <div class="avatar-upload-divider"><span>vagy</span></div>
+            <div class="avatar-upload-divider"><span data-i18n="agents.wizard.avatar_or">vagy</span></div>
             <div class="avatar-upload-zone" id="createAvatarUploadZone">
               <input type="file" id="createAvatarFileInput" accept=".png,.jpg,.jpeg,.webp" hidden>
               <div class="avatar-upload-content" id="createAvatarUploadContent">
@@ -2289,7 +2630,7 @@
               </div>
               <div class="avatar-upload-preview" id="createAvatarUploadPreview" hidden>
                 <img id="createAvatarPreviewImg" alt="">
-                <button class="avatar-preview-clear" id="createAvatarPreviewClear" title="Torles">&times;</button>
+                <button class="avatar-preview-clear" id="createAvatarPreviewClear" title="Törlés" data-i18n-title="common.btn.delete">&times;</button>
               </div>
             </div>
           </div>
@@ -2306,7 +2647,8 @@
             <select id="agentModel">
               <option value="inherit" data-i18n="agents.model.inherit">Öröklött (alapértelmezett)</option>
               <optgroup label="☁️ Claude (felhő)">
-                <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1 (legújabb Fable)</option>
+                <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
+                <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
                 <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
@@ -2315,7 +2657,7 @@
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
-                <option value="claude-haiku-4-5-20251001" data-i18n="agents.model.haiku45">Haiku 4.5</option>
+                <option value="claude-haiku-4-5" data-i18n="agents.model.haiku45">Haiku 4.5</option>
               </optgroup>
               <optgroup label="🌊 DeepSeek (alternatív)" id="agentModelDeepseekGroup">
               </optgroup>
@@ -2327,13 +2669,14 @@
               </optgroup>
               <optgroup label="🏠 Ollama (lokális)" id="agentModelOllamaGroup" style="display:none">
               </optgroup>
-              <optgroup label="🔧 Egyéni provider" id="agentModelCustomProviderGroup" style="display:none">
+              <optgroup label="🔧 Egyéni szolgáltató" id="agentModelCustomProviderGroup" style="display:none">
               </optgroup>
             </select>
             <p class="model-cli-hint" id="agentModelCliHint" style="display:none;font-size:12px;color:var(--muted,#888);margin:4px 0 0"></p>
+            <p id="agentModelAuthWarn" role="status" style="display:none;font-size:12px;color:var(--warning,#b26a00);margin:4px 0 0"></p>
             <div id="agentModelCustomModelRow" style="display:none;margin-top:6px">
-              <input type="text" id="agentModelCustomModelId" class="input" placeholder="Model ID (pl. claude-3-opus-20240229)" style="width:100%">
-              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">Anthropic Messages API (/v1/messages) kompatibilis végpont szükséges. Tiszta OpenAI végponthoz proxy kell.</small>
+              <input type="text" id="agentModelCustomModelId" class="input" placeholder="Model ID (pl. claude-sonnet-4-6)" data-i18n-placeholder="agents.model.custom_model_id_ph" style="width:100%">
+              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.custom_provider.endpoint_hint">Anthropic Messages API (/v1/messages) kompatibilis végpont szükséges. Tiszta OpenAI végponthoz proxy kell.</small>
             </div>
           </div>
           <div class="form-group">
@@ -2409,21 +2752,36 @@
           <div class="detail-top">
             <div class="detail-avatar-wrap">
               <div class="detail-avatar" id="agentDetailAvatar"></div>
-              <button class="avatar-change-btn" id="avatarChangeBtn" title="Avatar változtatás">
+              <button class="avatar-change-btn" id="avatarChangeBtn" title="Avatar változtatás" data-i18n-title="agents.avatar_change">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
                 </svg>
               </button>
             </div>
             <div class="detail-info">
-              <h3 id="agentDetailName"></h3>
+              <div class="detail-name-row" id="agentDetailNameRow">
+                <h3 id="agentDetailName"></h3>
+                <button type="button" class="detail-rename-btn" id="agentRenameBtn" hidden title="Megjelenített név módosítása" data-i18n-title="agents.rename.btn_title">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4 12.5-12.5z"/>
+                  </svg>
+                </button>
+              </div>
+              <form class="detail-rename-form" id="agentRenameForm" hidden>
+                <div class="detail-rename-fields">
+                  <input type="text" class="input" id="agentRenameInput" maxlength="200" autocomplete="off">
+                  <button type="submit" class="btn-primary btn-compact" id="agentRenameSave" data-i18n="common.btn.save">Mentés</button>
+                  <button type="button" class="btn-secondary btn-compact" id="agentRenameCancel" data-i18n="common.btn.cancel">Mégse</button>
+                </div>
+                <small class="detail-rename-hint" id="agentRenameHint"></small>
+              </form>
               <p id="agentDetailDesc"></p>
             </div>
           </div>
           <div class="detail-avatar-gallery" id="detailAvatarGallery" hidden>
             <label class="form-label-sm" data-i18n="agents.detail.select_avatar">Válassz új avatart</label>
             <div class="avatar-grid" id="detailAvatarGrid"></div>
-            <div class="avatar-upload-divider"><span>vagy</span></div>
+            <div class="avatar-upload-divider"><span data-i18n="agents.wizard.avatar_or">vagy</span></div>
             <div class="avatar-upload-zone" id="avatarUploadZone">
               <input type="file" id="avatarFileInput" accept=".png,.jpg,.jpeg,.webp" hidden>
               <div class="avatar-upload-content" id="avatarUploadContent">
@@ -2432,7 +2790,7 @@
               </div>
               <div class="avatar-upload-preview" id="avatarUploadPreview" hidden>
                 <img id="avatarPreviewImg" alt="">
-                <button class="avatar-preview-clear" id="avatarPreviewClear" title="Torles">&times;</button>
+                <button class="avatar-preview-clear" id="avatarPreviewClear" title="Törlés" data-i18n-title="common.btn.delete">&times;</button>
               </div>
             </div>
           </div>
@@ -2479,18 +2837,19 @@
           <div class="form-group" id="marveenReadonlyNote" hidden>
             <div style="padding:12px 14px;background:var(--bg-input);border-radius:var(--radius);border-left:3px solid var(--accent);font-size:13px;line-height:1.5;color:var(--text-muted)">
               <strong style="color:var(--text)" data-i18n="agents.detail.main_readonly">Főagent konfiguráció -- csak olvasható</strong><br>
-              A főagent identitás-fájljai biztonsági okból dashboardról nem szerkeszthetők
+              <span data-i18n-html="agents.detail.main_readonly_body_html">A főagent identitás-fájljai biztonsági okból dashboardról nem szerkeszthetők
               (token szivárgás esetén távoli identitás-átírás kockázata).
               Szerkesztéshez nyisd meg fájlrendszerből a projekt gyökerében:
               <code>CLAUDE.md</code>, <code>SOUL.md</code>, <code>.mcp.json</code> --
-              vagy szólj az agent-nek Telegramon, hogy módosítsa.
+              vagy szólj az agent-nek Telegramon, hogy módosítsa.</span>
             </div>
           </div>
           <div class="form-group">
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
-                <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1 (legújabb Fable)</option>
+                <option value="claude-fable-5-2" data-i18n="agents.model.fable52">Fable 5.2 (legújabb Fable)</option>
+                <option value="claude-fable-5-1" data-i18n="agents.model.fable51">Fable 5.1</option>
                 <option value="claude-fable-5" data-i18n="agents.model.fable5">Fable 5</option>
                 <option value="claude-opus-5-5[1m]" data-i18n="agents.model.opus55_1m">Opus 5.5 (1M kontextus, legújabb Opus)</option>
                 <option value="claude-opus-5" data-i18n="agents.model.opus5">Opus 5</option>
@@ -2499,7 +2858,7 @@
                 <option value="claude-sonnet-5" data-i18n="agents.model.sonnet5">Sonnet 5 (Opus-közeli)</option>
                 <option value="claude-sonnet-4-6" data-i18n="agents.model.sonnet46">Sonnet 4.6 (gyors és okos)</option>
                 <option value="claude-haiku-5-5" data-i18n="agents.model.haiku55">Haiku 5.5 (legújabb Haiku, leggyorsabb)</option>
-                <option value="claude-haiku-4-5-20251001" data-i18n="agents.model.haiku45">Haiku 4.5</option>
+                <option value="claude-haiku-4-5" data-i18n="agents.model.haiku45">Haiku 4.5</option>
               </optgroup>
               <optgroup label="🌊 DeepSeek (alternatív)" id="deepseekModelGroup">
               </optgroup>
@@ -2511,17 +2870,18 @@
               </optgroup>
               <optgroup label="🏠 Ollama (lokális)" id="ollamaModelGroup">
               </optgroup>
-              <optgroup label="🔧 Egyéni provider" id="editAgentModelCustomProviderGroup" style="display:none">
+              <optgroup label="🔧 Egyéni szolgáltató" id="editAgentModelCustomProviderGroup" style="display:none">
               </optgroup>
             </select>
             <p class="model-cli-hint" id="editAgentModelCliHint" style="display:none;font-size:12px;color:var(--muted,#888);margin:4px 0 0"></p>
+            <p id="editAgentModelProviderMissing" hidden style="font-size:12px;color:var(--danger);margin:4px 0 0" data-i18n="agents.model.provider_missing">Ez a szolgáltató már nem létezik, ezért az ügynök nem indul el. Válassz másik modellt.</p>
             <div id="editAgentModelCustomModelRow" style="display:none;margin-top:6px">
-              <input type="text" id="editAgentModelCustomModelId" class="input" placeholder="Model ID (pl. claude-3-opus-20240229)" style="width:100%">
-              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">Anthropic Messages API (/v1/messages) kompatibilis végpont szükséges. Tiszta OpenAI végponthoz proxy kell.</small>
+              <input type="text" id="editAgentModelCustomModelId" class="input" placeholder="Model ID (pl. claude-sonnet-4-6)" data-i18n-placeholder="agents.model.custom_model_id_ph" style="width:100%">
+              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.custom_provider.endpoint_hint">Anthropic Messages API (/v1/messages) kompatibilis végpont szükséges. Tiszta OpenAI végponthoz proxy kell.</small>
             </div>
             <button class="btn-secondary btn-compact agent-save-section" id="saveModelBtn" data-i18n="common.btn.save">Mentés</button>
             <button class="btn-secondary btn-compact" id="modelSuggestBtn" style="margin-left:6px" data-i18n="agents.settings.model_suggest_btn">Javaslat</button>
-            <button class="btn-secondary btn-compact" id="openrouterBrowseBtn" style="margin-left:6px;display:none" title="Kézi OpenRouter modellek listájának szerkesztése (pipával)">🔀 OpenRouter kézi lista</button>
+            <button class="btn-secondary btn-compact" id="openrouterBrowseBtn" style="margin-left:6px;display:none" title="Kézi OpenRouter modellek listájának szerkesztése (pipával)" data-i18n-title="openrouter.browse_title" data-i18n="openrouter.browse_btn">🔀 OpenRouter kézi lista</button>
             <small id="deepseekHint" style="display:none;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.4">
               <span data-i18n="agents.deepseek_hint_pre">DeepSeek-V4-Pro nincs konfigurálva.</span> <a href="#" id="deepseekConfigLink" data-i18n="agents.deepseek_link">API kulcs hozzáadása</a> <span data-i18n="agents.deepseek_hint_post">a Vault oldalon.</span>
             </small>
@@ -2529,7 +2889,7 @@
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
-            <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)">
+            <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.auto_restart_desc">
               A hosszú sessionök lelassulnak: a teljes kontextust minden válasznál újra fel kell dolgozni,
               ezért a nagyobb kontextus lassabb és drágább, és hamarabb eléri a limitet. Érdemes időnként
               újraindítani, hogy a session friss és lendületes maradjon. Alapértelmezetten az éjszakai
@@ -2562,7 +2922,7 @@
                 <input type="number" id="arIntervalHours" min="1" max="168" value="12" style="width:80px">
               </div>
             </div>
-            <small style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px;line-height:1.5">
+            <small style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px;line-height:1.5" data-i18n="agents.settings.auto_restart_main_note">
               A fő channels-session mindig friss indul (a Folytatás mód rá nem vonatkozik).
               Soha nem szakít meg futó munkát: csak üresjáratban (idle) indít újra, különben a következő körre halaszt.
             </small>
@@ -2570,7 +2930,7 @@
           </div>
           <div class="form-group" id="contextGuardGroup">
             <label data-i18n="agents.settings.ctx_guard_label">Kontextus-limit alapú újraindítás</label>
-            <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)">
+            <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.ctx_guard_desc">
               Token-limit alapú guard: ha az ágens kontextusa eléri a beállított küszöböt, HANDOFF.md-t ír,
               majd friss kontextussal folytatja. A 100%-os telítettséget mindig figyeli (saturation net) és
               automatikusan újraindítja az ágensbe ragadt pane-t.
@@ -2586,7 +2946,7 @@
               <div class="form-row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
                 <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0">
                   <label for="cgLimitTokens" style="font-size:12px;color:var(--text-muted)" data-i18n="agents.settings.ctx_guard_limit_tokens">Token-limit</label>
-                  <input type="number" id="cgLimitTokens" min="10000" step="10000" placeholder="modell alapértelmezése" style="width:100%">
+                  <input type="number" id="cgLimitTokens" min="10000" step="10000" placeholder="modell alapértelmezése" data-i18n-placeholder="agents.settings.ctx_guard_limit_ph" style="width:100%">
                 </div>
                 <div class="form-group" style="margin-bottom:0">
                   <label for="cgActPct" style="font-size:12px;color:var(--text-muted)" data-i18n="agents.settings.ctx_guard_act_pct">Handoff küszöb (%)</label>
@@ -2654,6 +3014,61 @@
             <small style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px;line-height:1.5" data-i18n="agents.settings.memory_isolation_desc">
               Bekapcsolva az ágens a saját, kezdetben üres fájl-memóriájával indul, és nem látja a közös MEMORY.md-t. A megosztott SQLite-emlékek és a CLAUDE.md továbbra is elérnek hozzá. Több-felhasználós telepítésen ajánlott; egy-felhasználós telepítésen hagyd kikapcsolva. A következő újraindításkor lép életbe.
             </small>
+          </div>
+          <!-- CODEMODEFLAG1119: per sub-agent Code Mode switch (hidden on the main agent card) -->
+          <div class="form-group" id="codeModeGroup">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
+              <input type="checkbox" id="codeModeToggle">
+              <span data-i18n="agents.settings.code_mode_toggle">Code Mode (kísérleti)</span>
+            </label>
+            <small style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px;line-height:1.5" data-i18n="agents.settings.code_mode_desc">
+              Kísérleti. Code Mode-ban Claude JavaScript-kódot ír és futtat, amely meghívja az eszközeit, ahelyett hogy egyenként hívná őket. Ez korai kísérlet: eltérhet a megszokott Claude Code működésétől, és bármelyik kiadásban megváltozhat vagy megszűnhet. Code Mode-ban a Remote Control, a Claude in Chrome és a számítógép-vezérlés (computer use) ki van kapcsolva. A Code Mode-ban indított session csak bekapcsolt Code Mode-dal folytatható, ezért minden váltás után a következő indítás friss session (a korábbi kontextus nem folytatódik). A session ugyanabban a jogosultsági módban indul, mint Code Mode nélkül, ez lehet auto mód is. Auto módban a biztonsági ellenőrzés minden JavaScript-részletet egyszer olvas el, a futtatás előtt, és nem ellenőrzi egyenként a kód által indított eszközhívásokat, így nem látja azokat az értékeket, amelyeket a kód futás közben számol ki. A bekapcsolással elfogadod ezeket a Code Mode-figyelmeztetéseket ennél az ügynöknél. A következő indításkor lép életbe.
+            </small>
+          </div>
+          <!-- MAINAUTHSWITCH1107: the main agent's own authentication switch (only on the main agent card) -->
+          <div class="form-group" id="mainAuthGroup" hidden>
+            <label data-i18n="agents.main_auth.label">Hitelesítés</label>
+            <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px" role="radiogroup">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
+                <input type="radio" name="mainAuthMode" value="shared" checked>
+                <span data-i18n="agents.main_auth.shared">Előfizetés (alapértelmezett)</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
+                <input type="radio" name="mainAuthMode" value="api">
+                <span data-i18n="agents.main_auth.api">API-kulcs</span>
+              </label>
+              <!-- HOSTINGERROUTER1122: shown only on a Hostinger install (the main agent detail's router.available) -->
+              <div id="mainAuthRouterOption" hidden>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
+                  <input type="radio" name="mainAuthMode" value="router">
+                  <span data-i18n="agents.main_auth.router">Hostinger AI Router</span>
+                </label>
+              </div>
+            </div>
+            <div id="mainAuthRouterSection" hidden style="margin-top:10px">
+              <input class="input" type="password" id="mainAuthRouterKey" autocomplete="off" spellcheck="false" style="width:100%;max-width:100%;box-sizing:border-box" data-i18n-placeholder="agents.main_auth.router_key_placeholder" placeholder="Router-kulcs, sk-hstgr-... (üresen hagyva a tárolt marad)">
+              <small id="mainAuthRouterKeyStatus" style="display:block;margin-top:6px;font-size:12px"></small>
+              <label for="mainAuthRouterModel" style="display:block;margin-top:8px;font-weight:normal" data-i18n="agents.main_auth.router_model">Modell</label>
+              <select class="input" id="mainAuthRouterModel" style="width:100%;max-width:100%;box-sizing:border-box"></select>
+              <small id="mainAuthRouterListNote" style="display:block;margin-top:6px;font-size:12px;color:var(--text-muted)"></small>
+              <div style="margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--warning);font-size:12px;line-height:1.5" data-i18n="onboarding.router.notice">A Hostinger AI Router API-alapú: minden üzenet a Hostinger-kreditedből fizetődik, és a Claude Code üzenetenként kb. 20 000 token alapköltséggel jár. Csak a fő ügynök fut rajta; a további ügynökökhöz Claude-előfizetés vagy külön beállítás kell. Később a fő ügynök kártyáján visszaváltható.</div>
+            </div>
+            <div id="mainAuthApiSection" hidden style="margin-top:10px">
+              <input class="input" type="password" id="mainAuthApiKey" autocomplete="off" spellcheck="false" style="width:100%;max-width:100%;box-sizing:border-box" data-i18n-placeholder="agents.main_auth.key_placeholder" placeholder="API-kulcs (üresen hagyva a tárolt marad)">
+              <small id="mainAuthKeyStatus" style="display:block;margin-top:6px;font-size:12px"></small>
+              <div id="mainAuthWarning" style="margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--warning);font-size:12px;line-height:1.5">
+                <strong data-i18n="agents.main_auth.warn_title">Mielőtt mented:</strong>
+                <ul style="margin:6px 0 0 18px;padding:0">
+                  <li data-i18n="agents.main_auth.warn_billing">A fő ügynök minden hívása (az ütemezett feladatok és a háttér-ellenőrzések is) a kulcs Anthropic Console-fiókjára számláz, tokenenként, nem az előfizetésre. Érdemes költségkeretet állítani a Console-ban.</li>
+                  <li data-i18n="agents.main_auth.warn_connectors">API-kulccsal a claude.ai-ban beállított connectorok nem töltődnek be a fő ügynöknél.</li>
+                  <li data-i18n="agents.main_auth.warn_shared">Ha a fő ügynök a közös Claude-beállításokat használja (ez az alapeset), a kulcs jóváhagyása oda kerül: ha a saját terminálodban is be van állítva ugyanez a kulcs (ANTHROPIC_API_KEY), az ott indított claude is kérdés nélkül ezt használja. Linuxon a régebbi telepítések minden új shellbe betöltik a .env kulcsát, tehát ott a saját terminálod is ezt a kulcsot kapja.</li>
+                  <li data-i18n="agents.main_auth.warn_restart">Mentés után a fő ügynök újraindul.</li>
+                </ul>
+              </div>
+            </div>
+            <small id="mainAuthRunning" style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px;line-height:1.5"></small>
+            <div id="mainAuthError" hidden style="margin-top:8px;color:var(--danger);font-size:12px"></div>
+            <button class="btn-secondary btn-compact agent-save-section" id="mainAuthApplyBtn" style="margin-top:10px" data-i18n="agents.main_auth.apply">Mentés és újraindítás</button>
           </div>
           <div class="form-group" id="authModeGroup">
             <label data-i18n="agents.settings.auth_mode_label">Hitelesítési mód</label>
@@ -2730,22 +3145,22 @@
             <button class="btn-secondary btn-compact agent-save-section" id="saveAuthModeBtn" style="margin-top:12px" data-i18n="common.btn.save">Mentés</button>
           </div>
           <div class="form-group">
-            <label>Válaszmód (hang/szöveg)</label>
+            <label data-i18n="agents.voice.response_mode">Válaszmód (hang/szöveg)</label>
             <!-- shown when toolkit is NOT installed -->
             <div id="voiceNotInstalledBanner" hidden>
-              <p style="margin:8px 0;font-size:13px;color:var(--text-muted);line-height:1.5">A hang funkciók használatához először telepíteni kell a hang-toolkitet, ami a Whisper (beszédfelismerés) és a Piper (beszédszintézis) könyvtárakat tartalmazza.</p>
+              <p style="margin:8px 0;font-size:13px;color:var(--text-muted);line-height:1.5" data-i18n="agents.voice.install_desc">A hang funkciók használatához először telepíteni kell a hang-toolkitet, ami a Whisper (beszédfelismerés) és a Piper (beszédszintézis) könyvtárakat tartalmazza.</p>
               <div id="voiceInstallSudoHint" hidden style="margin:8px 0;padding:8px;background:var(--bg-secondary,#1e1e2e);border-radius:6px;font-size:12px;line-height:1.6"></div>
-              <div id="voiceInstallProgress" hidden style="margin:8px 0;font-size:13px;color:var(--text-muted)"><span class="spinner" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-right:6px"></span>Telepítés folyamatban, ez eltarthat pár percig...</div>
-              <button class="btn-secondary btn-compact" id="voiceInstallBtn" style="margin-top:4px">Telepítés</button>
+              <div id="voiceInstallProgress" hidden style="margin:8px 0;font-size:13px;color:var(--text-muted)" data-i18n="agents.voice.installing"><span class="spinner" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-right:6px"></span>Telepítés folyamatban, ez eltarthat pár percig...</div>
+              <button class="btn-secondary btn-compact" id="voiceInstallBtn" style="margin-top:4px" data-i18n="connectors.catalog.install_btn">Telepítés</button>
             </div>
             <!-- shown when toolkit IS installed -->
             <div id="voiceInstalledControls" hidden>
               <div style="display:flex;gap:8px;margin-bottom:10px">
                 <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-                  <input type="radio" name="voiceResponseMode" value="text"> Szöveg
+                  <input type="radio" name="voiceResponseMode" value="text"> <span data-i18n="agents.voice.mode_text">Szöveg</span>
                 </label>
                 <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-                  <input type="radio" name="voiceResponseMode" value="voice"> Hang
+                  <input type="radio" name="voiceResponseMode" value="voice"> <span data-i18n="agents.voice.mode_voice">Hang</span>
                 </label>
                 <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
                   <input type="radio" name="voiceResponseMode" value="auto"> Auto
@@ -2753,10 +3168,10 @@
               </div>
               <label for="editAgentVoiceModel" style="font-size:12px;color:var(--text-muted)">Hangmodell</label>
               <select id="editAgentVoiceModel" style="margin-top:4px"></select>
-              <button class="btn-secondary btn-compact agent-save-section" id="saveVoiceConfigBtn" style="margin-top:10px">Mentés</button>
+              <button class="btn-secondary btn-compact agent-save-section" id="saveVoiceConfigBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
             </div>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="securityProfileGroup">
             <label for="editAgentProfile" data-i18n="agents.wizard.profile_label">Biztonsági profil</label>
             <select id="editAgentProfile"></select>
             <small id="editAgentProfileDesc" style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.4"></small>
@@ -2767,6 +3182,33 @@
             <select id="editAgentPlan"></select>
             <small id="editAgentPlanDesc" style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.4"></small>
             <button class="btn-secondary btn-compact agent-save-section" id="savePlanBtn" data-i18n="common.btn.save">Mentés</button>
+            <!-- HOSTINGERRETEST1125: log in to a new Claude subscription right here (the same setup-token relay as
+                 Settings > Claude subscriptions), then the new plan is assigned to this agent. -->
+            <div id="agentPlanLoginBox" style="margin-top:12px;padding:12px 14px;background:var(--bg-input);border-radius:var(--radius-sm)">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+                <small style="flex:1 1 220px;min-width:0;color:var(--text-muted);font-size:12px;line-height:1.4" data-i18n="agents.plan_login.desc">Új Claude-előfizetés belépéssel: kapsz egy linket és egy kódot, a kész előfizetés ehhez az ügynökhöz kerül.</small>
+                <button class="btn-primary btn-compact" id="agentPlanLoginBtn" style="flex-shrink:0" data-i18n="agents.plan_login.start">Belépés Claude-előfizetéssel</button>
+              </div>
+              <div id="agentPlanLoginStep" hidden style="margin-top:10px">
+                <a id="agentPlanLoginLink" href="#" target="_blank" rel="noopener noreferrer" style="font-size:13px;color:var(--accent)" data-i18n="agents.plan_login.open_link">A belépési oldal megnyitása</a>
+                <div style="display:flex;gap:8px;margin-top:6px">
+                  <input class="input" type="text" id="agentPlanLoginUrl" readonly style="flex:1;min-width:0;font-size:12px">
+                  <button class="btn-secondary btn-compact" id="agentPlanLoginCopyBtn" style="flex-shrink:0" data-i18n="agents.plan_login.copy">Másolás</button>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+                  <input class="input" type="text" id="agentPlanLoginCode" autocomplete="off" spellcheck="false" style="flex:1 1 180px;min-width:0" data-i18n-placeholder="agents.plan_login.code" placeholder="A belépés után kapott kód">
+                  <button class="btn-primary btn-compact" id="agentPlanLoginCodeBtn" style="flex-shrink:0" data-i18n="agents.plan_login.submit">Kód beküldése</button>
+                  <button class="btn-secondary btn-compact" id="agentPlanLoginCancelBtn" style="flex-shrink:0" data-i18n="common.btn.cancel">Mégse</button>
+                </div>
+              </div>
+              <small id="agentPlanLoginStatus" hidden style="display:block;margin-top:8px;color:var(--text-muted);font-size:12px"></small>
+              <div id="agentPlanLoginError" hidden style="margin-top:8px;color:var(--danger);font-size:12px"></div>
+            </div>
+          </div>
+          <!-- HOSTINGERRETEST1125: an agent on a custom provider (e.g. the Hostinger AI Router) needs no Claude login. -->
+          <div class="form-group" id="agentProviderAuthNote" hidden>
+            <label data-i18n="agents.settings.auth_mode_label">Hitelesítési mód</label>
+            <small id="agentProviderAuthNoteText" style="display:block;color:var(--text-muted);font-size:12px;line-height:1.5"></small>
           </div>
           <div class="form-group">
             <label for="editClaudeMd">CLAUDE.md</label>
@@ -2814,7 +3256,7 @@
               <button class="btn btn-secondary" id="chSlackManifestBtn" data-i18n="channel.btn.slack_manifest" style="font-size:13px;padding:6px 14px">
                 Slack App létrehozása (manifest)
               </button>
-              <span id="chSlackManifestHint" style="font-size:12px;color:var(--text-muted);margin-left:8px">
+              <span id="chSlackManifestHint" style="font-size:12px;color:var(--text-muted);margin-left:8px" data-i18n="channel.slack_manifest_hint">
                 Még nincs Slack App-od? Kattints ide!
               </span>
             </div>
@@ -2829,7 +3271,7 @@
             </div>
             <button class="btn-primary" id="chConnectBtn">
               <span class="btn-text" data-i18n="channel.connect_btn">Összekapcsolás</span>
-              <span class="btn-loading" hidden><span class="spinner"></span> Csatlakozas...</span>
+              <span class="btn-loading" hidden><span class="spinner"></span> <span data-i18n="channel.connecting">Csatlakozás...</span></span>
             </button>
           </div>
           <div id="chConnected" hidden>
@@ -2862,7 +3304,7 @@
             </div>
             <div class="tg-invite-section" id="chInviteSection">
               <h4 data-i18n="agents.channel.invite_title">Meghívó link (egy kattintásos hozzáadás)</h4>
-              <p class="tg-pairing-info" data-i18n="agents.channel.tg_invite_desc">Generálj egy egyedi linket. Aki rákattint, automatikusan elindítja a botot, és Te a UI-n láthatóan azonnal jóváhagyhatod. Egy link csak egyszer használható.</p>
+              <p class="tg-pairing-info" id="chInviteDesc" data-i18n="agents.channel.tg_invite_desc">Generálj egy egyedi linket. Aki rákattint, automatikusan elindítja a botot, és Te a UI-n láthatóan azonnal jóváhagyhatod. Egy link csak egyszer használható.</p>
               <div class="tg-invite-list" id="chInviteList">
                 <div class="tg-allowed-empty" data-i18n="agents.channel.tg_no_links">Nincs aktív meghívó link.</div>
               </div>
@@ -2898,7 +3340,7 @@
               <div class="form-row" style="gap:8px; align-items:flex-end; margin-top: 12px;">
                 <div class="form-group" style="flex:1; margin-bottom:0">
                   <label for="chPairCode" data-i18n="agents.channel.pair_code_label">Párosítási kód</label>
-                  <input type="text" id="chPairCode" placeholder="pl. a1b2c3">
+                  <input type="text" id="chPairCode" placeholder="pl. a1b2c3" data-i18n-placeholder="channels.pair.code_ph">
                 </div>
                 <button class="btn-primary btn-compact" id="chApproveBtn" style="margin-top:0" data-i18n="common.btn.approve">Jóváhagyás</button>
               </div>
@@ -2917,8 +3359,8 @@
             </div>
             <div class="tg-connected-actions">
               <button class="btn-secondary" id="chTestBtn" data-i18n="channel.test_btn">Kapcsolat tesztelése</button>
-              <button class="btn-secondary" id="chReconnectBtn" hidden>Channel-MCP reconnect</button>
-              <button class="btn-secondary" id="chSmokeTestBtn" hidden>Slack csatorna smoke-test</button>
+              <button class="btn-secondary" id="chReconnectBtn" hidden data-i18n="channel.reconnect_btn">Channel-MCP újracsatlakoztatása</button>
+              <button class="btn-secondary" id="chSmokeTestBtn" hidden data-i18n="channel.smoke_test_btn">Slack-csatorna smoke-test</button>
               <button class="btn-danger" id="chDisconnectBtn" data-i18n="channel.disconnect_btn">Leválasztás</button>
             </div>
           </div>
@@ -2943,6 +3385,11 @@
 
         <!-- Tab: Team -->
         <div class="tab-panel" id="tabTeam" hidden>
+          <div class="form-group">
+            <label for="editTeamTagline" data-i18n="agents.team.tagline_label">Mivel foglalkozik</label>
+            <input type="text" id="editTeamTagline" maxlength="60" data-i18n-placeholder="agents.team.tagline_placeholder" placeholder="pl. P+R, JIRA ügyintéző">
+            <small style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px" data-i18n="agents.team.tagline_hint">A csapatfán a név alatt jelenik meg. Üresen hagyva a szerep (vezető/beosztott) látszik.</small>
+          </div>
           <div class="form-group">
             <label for="editTeamRole" data-i18n="agents.team.role_label">Szerep</label>
             <select id="editTeamRole">
@@ -2976,7 +3423,7 @@
 
         <!-- Bottom actions -->
         <div class="detail-actions agent-detail-bottom" id="agentDetailActions">
-          <button class="btn-secondary" id="exportAgentBtn">Exportálás</button>
+          <button class="btn-secondary" id="exportAgentBtn" data-i18n="agents.export.confirm_ok">Exportálás</button>
           <button class="btn-danger" id="deleteAgentBtn" data-i18n="common.btn.delete">Törlés</button>
         </div>
       </div>
@@ -2999,7 +3446,7 @@
         <div class="skill-tab-panel" id="skillTabCreate">
           <div class="form-group">
             <label for="skillName" data-i18n="skills.modal.title_label">Skill neve</label>
-            <input type="text" id="skillName" placeholder="pl. piackutato, riport-keszito">
+            <input type="text" id="skillName" placeholder="pl. piackutato, riport-keszito" data-i18n-placeholder="skills.form.name_ph">
           </div>
           <div class="form-group">
             <label for="skillDescription" data-i18n="skills.modal.desc_label">Írd le szabadon, mit csináljon ez a skill</label>
@@ -3057,7 +3504,7 @@
         <div class="form-row">
           <div class="form-group form-half">
             <label for="scheduleName" data-i18n="common.name">Név</label>
-            <input type="text" id="scheduleName" placeholder="pl. reggeli-napindito">
+            <input type="text" id="scheduleName" placeholder="pl. reggeli-napindito" data-i18n-placeholder="schedules.form.name_ph">
           </div>
           <div class="form-group form-half">
             <label for="scheduleAgent" data-i18n="common.agent">Ügynök</label>
@@ -3084,7 +3531,7 @@
           </div>
         </div>
         <div class="form-group">
-          <label for="scheduleDesc" data-i18n="common.description">Leírás <span class="hint">(rövid)</span></label>
+          <label for="scheduleDesc" data-i18n="common.description">Leírás <span class="hint" data-i18n="common.hint_short">(rövid)</span></label>
           <input type="text" id="scheduleDesc" placeholder="Mit csinál ez a feladat" data-i18n-placeholder="schedules.modal.desc_ph">
         </div>
         <div class="form-group">
@@ -3122,7 +3569,7 @@
           </div>
         </div>
         <div class="form-group" id="customScheduleGroup" hidden>
-          <label for="scheduleCustomCron" data-i18n="tasks.modal.cron_label">Cron kifejezés <span class="hint">(perc óra nap hónap hétnap)</span></label>
+          <label for="scheduleCustomCron" data-i18n="tasks.modal.cron_label">Cron kifejezés <span class="hint" data-i18n="tasks.modal.cron_hint">(perc óra nap hónap hétnap)</span></label>
           <input type="text" id="scheduleCustomCron" placeholder="0 12 * * *">
         </div>
         <div class="form-group">
@@ -3134,6 +3581,10 @@
             <input type="checkbox" id="scheduleForceSend"> <span data-i18n="tasks.modal.force_send">Mindig küldje (a foglaltság ellenére is)</span>
           </label>
           <input type="text" id="scheduleTargetSession" placeholder="Cél tmux session (opcionális, felülírja az alapértelmezettet)" data-i18n-placeholder="schedules.modal.target_ph" style="margin-top:8px">
+          <div id="schedulePreCheckGroup" hidden>
+            <input type="text" id="schedulePreCheck" placeholder="Előszűrő szkript útja, preCheck (opcionális; csak a gazda belépésével menthető)" data-i18n-placeholder="schedules.modal.precheck_ph" style="margin-top:8px">
+            <input type="number" id="schedulePreCheckTimeout" min="1" max="60" placeholder="Előszűrő időkorlátja mp-ben, preCheckTimeoutSeconds (1-60, alap 10)" data-i18n-placeholder="schedules.modal.precheck_timeout_ph" style="margin-top:8px">
+          </div>
         </div>
         <input type="hidden" id="scheduleEditName">
         <button class="btn-primary" id="saveScheduleBtn">
@@ -3173,7 +3624,7 @@
         </div>
         <div class="form-group">
           <label for="memKeywords">Kulcsszavak <span class="hint">(vesszoval elvalasztva, keresest segiti)</span></label>
-          <input type="text" id="memKeywords" placeholder="pl. marketing, kampany, ROI">
+          <input type="text" id="memKeywords" placeholder="pl. marketing, kampany, ROI" data-i18n-placeholder="memories.form.keywords_ph">
         </div>
         <input type="hidden" id="memEditId">
         <button class="btn-primary" id="saveMemBtn" data-i18n="common.btn.save">Mentés</button>
@@ -3189,7 +3640,7 @@
         <button class="modal-close" id="memImportClose">&times;</button>
       </div>
       <div class="modal-body">
-        <p style="color:var(--text-secondary);font-size:13px;margin-bottom:16px">
+        <p style="color:var(--text-secondary);font-size:13px;margin-bottom:16px" data-i18n="migrate.modal.desc">
           Korábbi AI asszisztens rendszer átmigrálása. Töltsd fel a workspace fájljait (.md, .txt, .json) -- az AI automatikusan felismeri és besorolja a memóriákat, személyiséget és beállításokat.
         </p>
         <div class="form-group">
@@ -3231,8 +3682,8 @@
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label for="connectorName" data-i18n="connectors.field.name">Név <span style="font-weight:400;color:var(--text-muted);font-size:12px">(betűk, számok, kötőjel, aláhúzás — szóköz nem!)</span></label>
-          <input type="text" id="connectorName" placeholder="pl. google-drive">
+          <label for="connectorName" data-i18n="connectors.field.name">Név <span style="font-weight:400;color:var(--text-muted);font-size:12px" data-i18n="connectors.field.name_hint">(betűk, számok, kötőjel, aláhúzás; szóköz nem!)</span></label>
+          <input type="text" id="connectorName" placeholder="pl. google-drive" data-i18n-placeholder="connectors.field.name_ph">
         </div>
         <div class="form-row">
           <div class="form-group form-half">
@@ -3363,6 +3814,31 @@
       <div class="modal-body">
         <p id="builtinDetailDesc" style="color:var(--text-muted);font-size:13px;margin-bottom:12px"></p>
         <div id="builtinDetailBody"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: CLI tool detail (read-only, like the built-in detail modal) -->
+  <div class="modal-overlay" id="cliToolDetailOverlay">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="cliToolDetailTitle" data-i18n="clitools.modal.title">CLI részletek</h2>
+        <button class="modal-close" id="cliToolDetailClose">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="connector-detail-info" id="cliToolDetailInfo"></div>
+        <div class="form-group" style="margin-top:20px">
+          <label data-i18n="clitools.field.skills">Skillek, amelyek hivatkoznak rá</label>
+          <div class="connector-agent-list" id="cliToolDetailSkills"></div>
+        </div>
+        <div class="form-group" style="margin-top:20px">
+          <label data-i18n="clitools.field.reference">Parancs-referencia</label>
+          <div class="connector-detail-info" id="cliToolDetailCommands"></div>
+        </div>
+        <div class="form-group" style="margin-top:20px" id="cliToolDetailReadmeGroup" hidden>
+          <label data-i18n="clitools.field.readme">README (részlet)</label>
+          <pre id="cliToolDetailReadme" style="white-space:pre-wrap;font-family:monospace;font-size:12px;margin:0;max-height:240px;overflow:auto"></pre>
+        </div>
       </div>
     </div>
   </div>

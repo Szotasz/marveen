@@ -6,14 +6,15 @@
 # gets the message and two agents can wait on each other forever. The /api/messages router itself is
 # fine (HTTP 200 + a message id); the bug is that the SENDER never checks the result. This helper checks
 # the HTTP status AND the returned message id, and RETRIES on failure. A message counts as sent only
-# when an id came back.
+# when an id came back and the server did not mark it held.
 #
-# Usage:  bash scripts/agent-msg.sh [--priority high|normal] <from> <to> "<content>"
+# Usage:  bash scripts/agent-msg.sh [--unblocks] [--priority high|normal] <from> <to> "<content>"
 #   content: plain text (quotes / newlines OK) -- the body is built with json.dumps (no quoting pitfalls).
 #   large / multi-line content may come from STDIN when the 3rd arg is "-":
 #     echo "<long text>" | bash scripts/agent-msg.sh <from> <to> -
 # Output: success -> "OK id=<n> queue=<depth> (~<n> min)"; failure -> "FAIL <reason>"
 #         + a line in store/agent-msg-failures.log, exit 1.
+#         held by pair budget -> "HELD id=<n> ...", exit 5, no retry.
 #   The queue fields come from the POST response: a message is accepted instantly
 #   but only DELIVERED into an idle gap in the recipient's pane, which on a busy
 #   agent was measured at 80+ minutes. "queue=" is the recipient's pending count
@@ -21,6 +22,8 @@
 #   messages and is OMITTED when there is no history (unknown is not "instant").
 #   Both are absent against a server that does not return them, so the line is
 #   then exactly "OK id=<n>" as before.
+#   A stopped target: "OK id=<n> ... (queued: target not running,
+#   delivered when it starts)" -- the row is PENDING, do NOT re-send.
 #   At MARVEEN_QUEUE_WARN_AT (default 3) or more waiting, a stderr notice says so
 #   at the moment the sender decides whether to send the next one.
 #   --priority (card ad771121): "high" puts the row ahead of the recipient's normal rows; absent means
@@ -29,6 +32,15 @@
 #     and a stderr NOTICE says DOWNGRADED. The switch goes BEFORE <from>; an empty value, or the switch
 #     anywhere else (after the sender, the recipient or the content), also fails here, before anything
 #     is sent.
+#   --unblocks (UNBLOCKS925): the MAIN agent's one named case for reaching a BUSY pane: the message
+#     releases a blocker of the recipient's current work (an approval, a credential, a decision it is
+#     waiting on). The server stores affects_current_work = 'unblocks'; the router then types a SHORT
+#     notice (not the full text) without waiting for an idle pane. Any sender other than the main agent
+#     gets a 400 from the server. It is never inferred from the text. The switch goes FIRST, before
+#     --priority and <from>; anywhere else it fails here, before anything is sent.
+#     The server requires the same key as urgent delivery: a FULL device key listed in
+#     MESSAGE_URGENT_DEVICE_IDS. Point MARVEEN_TOKEN_FILE at that key's file; the shared dashboard
+#     token gets a 403 and nothing is stored.
 #
 # LOG FORMAT, store/agent-msg-failures.log (tab-separated, one line per failure):
 #   <YYYY-MM-DD HH:MM:SS>  FAIL  from=<a>  to=<b>  url=<endpoint>  http=<code>  resp=<first 200 bytes>
@@ -63,6 +75,8 @@ TOKEN_FILE="${MARVEEN_TOKEN_FILE:-$BASE/store/.dashboard-token}"
 URL="${API_BASE}/api/messages"
 LOG="$BASE/store/agent-msg-failures.log"
 
+UNBLOCKS=0
+if [ "${1:-}" = "--unblocks" ]; then UNBLOCKS=1; shift; fi
 PRIORITY=""; PRIORITY_GIVEN=0
 case "${1:-}" in
   --priority) PRIORITY_GIVEN=1; PRIORITY="${2:-}"; if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;;
@@ -77,12 +91,23 @@ fi
 for arg in "$@"; do
   case "$arg" in
     --priority|--priority=*) echo "FAIL: --priority goes before <from>: agent-msg.sh [--priority high|normal] <from> <to> <content>; nothing was sent"; exit 1 ;;
+    --unblocks) echo "FAIL: --unblocks goes first, before <from>: agent-msg.sh [--unblocks] [--priority high|normal] <from> <to> <content>; nothing was sent"; exit 1 ;;
   esac
 done
 FROM="${1:?from required}"; TO="${2:?to required}"; C="${3:?content required (or - for STDIN)}"
 [ "$C" = "-" ] && C="$(cat)"
 [ -r "$TOKEN_FILE" ] || { echo "FAIL: no token file at $TOKEN_FILE"; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
+# An exported TOKEN in the caller's environment keeps its export attribute through the assignment above (Dani
+# 65583, measured): drop it, so no child process (curl among them) gets the dashboard token in its environment.
+export -n TOKEN
+[ -n "$TOKEN" ] || { echo "FAIL: the token file at $TOKEN_FILE is empty; nothing was sent"; exit 1; }
+# VOICETOKENLEAK1101 round 3 (#2080 review "Token on argv: what remains", Samu 65565, Dani 65569): the token never
+# goes on curl's argv, which ps shows to every process of the same user, and never on disk: curl reads the
+# Authorization header from a process substitution (-H @<(printf ...); printf is a shell builtin, so it starts no
+# process and is in no argv; measured on /usr/bin/curl 8.7.1, -H @file exists since curl 7.55.0). The JSON body (the
+# message text) goes on stdin (--data-binary @-), so it is off the argv too; the /dev/fd channel does not clash with
+# it. TOKEN is a plain shell variable, never exported, so no child process sees it in its environment.
 
 # --- Homoglyph gate, BEFORE the payload is built (MSGGATE924) --------------
 # On the RAW text, not on the JSON: json.dumps escapes a Cyrillic letter into
@@ -134,54 +159,74 @@ else
   echo "WARN: homoglyph checker not found at $HG -- sending UNCHECKED." >&2
 fi
 
-BODY="$(FROM="$FROM" TO="$TO" C="$C" P="$PRIORITY" python3 -c 'import json,os
+BODY="$(FROM="$FROM" TO="$TO" C="$C" P="$PRIORITY" U="$UNBLOCKS" python3 -c 'import json,os
 d={"from":os.environ["FROM"],"to":os.environ["TO"],"content":os.environ["C"]}
 if os.environ.get("P"): d["priority"]=os.environ["P"]
+if os.environ.get("U")=="1": d["affects_current_work"]="unblocks"
 print(json.dumps(d))')"
 
 attempt=0; max=3; CODE=""; ID=""
 while [ "$attempt" -lt "$max" ]; do
   attempt=$((attempt+1))
-  RESP="$(curl -s -X POST "$URL" -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN" -d "$BODY" -w $'\n%{http_code}' 2>/dev/null || true)"
+  RESP="$(printf '%s' "$BODY" | curl -s -X POST "$URL" -H "Content-Type: application/json" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") --data-binary @- -w $'\n%{http_code}' 2>/dev/null || true)"
   CODE="$(printf '%s' "$RESP" | tail -n1)"
   JSON="$(printf '%s' "$RESP" | sed '$d')"
   # An id ALONE is not delivery. The router answers 200 WITH an id even when the
   # recipient is not running, and says so in a separate `warning` field
-  # (src/web/routes/messages.ts) whose text spells out that such a message is
-  # LOST rather than queued. This helper read only the id, so it printed
-  # "OK id=..." for a message that never arrived -- the exact failure the header
-  # above says it exists to prevent, one field further in. The exit code stays 0
-  # on purpose: the row really was accepted, so this is not a send failure. It
-  # just must not be silent.
+  # (src/web/routes/messages.ts). For a stopped LOCAL target (`queued: true`)
+  # the row is PENDING and is delivered when the target starts, inside the
+  # router's abandon window; only after that window does it fail.
+  # This helper read only the id, so it printed "OK id=..." with nothing about
+  # the recipient not running -- the failure the header above says it exists to
+  # prevent, one field further in. The exit code stays 0 on purpose: the row
+  # really was accepted, so this is not a send failure. It just must not be
+  # silent, and a queued row must not be re-sent (a duplicate).
   #
   # The queue state rides in the same parse. "-" stands for an empty field so
   # `read` cannot shift the warning text into it. The delay is rounded UP to at
   # least one minute: a 20-second median printed as "~0 min" would read as
   # "instant", the same lie a NULL flattened to 0 would tell.
-  read -r ID DEPTH MINS WARN <<EOF
+  read -r ID DEPTH MINS QUEUED HELD WARN <<EOF
 $(printf '%s' "$JSON" | python3 -c 'import sys,json,math
 try:
   d=json.load(sys.stdin)
   if not isinstance(d,dict): d={}
 except Exception:
   d={}
-q=d.get("queue") if isinstance(d.get("queue"),dict) else {}
+held=d.get("held") is True
+q={} if held else (d.get("queue") if isinstance(d.get("queue"),dict) else {})
 depth=q.get("queueDepth")
 delay=q.get("estimatedDelaySec")
 depth="-" if not isinstance(depth,int) or isinstance(depth,bool) else str(depth)
 mins="-" if not isinstance(delay,(int,float)) or isinstance(delay,bool) else str(max(1,math.ceil(delay/60)))
-w=" ".join(str(d.get("warning","")).split())
-print((d.get("id","") or "-"), depth, mins, w)' 2>/dev/null)
+w=" ".join(str((d.get("reason","") or "") if held else d.get("warning","")).split())
+qd="Q" if d.get("queued") is True else "-"
+print((d.get("id","") or "-"), depth, mins, qd, "H" if held else "-", w)' 2>/dev/null)
 EOF
   [ "$ID" = "-" ] && ID=""
   [ "${DEPTH:-}" = "-" ] && DEPTH=""
   [ "${MINS:-}" = "-" ] && MINS=""
   if { [ "$CODE" = "200" ] || [ "$CODE" = "201" ]; } && [ -n "$ID" ]; then
+    # A held row is persisted as failed and will never be delivered. This is a
+    # terminal answer, not a transport error: retrying creates another held row.
+    if [ "${HELD:-}" = "H" ]; then
+      echo "HELD id=$ID${WARN:+ reason=$WARN} (not queued for delivery; do not automatically retry)"
+      exit 5
+    fi
     # "OK id=<n>" stays the prefix: callers and docs grep for it.
     LINE="OK id=$ID"
     [ -n "${DEPTH:-}" ] && LINE="$LINE queue=$DEPTH"
     [ -n "${MINS:-}" ] && LINE="$LINE (~${MINS} min)"
-    if [ -n "${WARN:-}" ]; then
+    if [ "${QUEUED:-}" = "Q" ]; then
+      # The target is stopped, the row is PENDING and is delivered
+      # when the target starts (within the router's abandon window). Not a send
+      # failure, and NOT a reason to re-send: a re-send only duplicates it.
+      # The stdout keeps the "OK id=" prefix on purpose: callers (and the fleet
+      # docs) treat exactly that prefix as "accepted", and a new verb would read
+      # as a failure and trigger the very re-send this branch exists to stop.
+      echo "QUEUED id=$ID  NOTE: $WARN" >&2
+      echo "$LINE (queued: target not running, delivered when it starts)"
+    elif [ -n "${WARN:-}" ]; then
       echo "$LINE  WARNING: $WARN" >&2
       echo "$LINE (warning)"
     else

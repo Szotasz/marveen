@@ -10,7 +10,7 @@ function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
 
 // === i18n runtime ===
 // Priority: localStorage['marveen.lang'] > DASHBOARD_LANG (server default, read
-// from /api/settings on init) > 'hu' (hardcoded fallback).
+// from the public /api/auth/status on init, so the sign-in page has it too) > 'hu' (hardcoded fallback).
 // Rick's spec (kanban card 209696a9): t(key,params), window._i18n={hu,en},
 // window._lang; {name} interpolation; EN-fallback then key; dev-mode warning.
 ;(() => {
@@ -38,6 +38,8 @@ function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
 
   function applyLang(lang) {
     window._lang = VALID.has(lang) ? lang : 'hu'
+    // DOCKERUX1118 (Geri 33345): the page's own language follows the shown one (it stayed "hu" on an English page).
+    document.documentElement.lang = window._lang
   }
 
   // Initialise from localStorage; server default fetched async below.
@@ -50,17 +52,18 @@ function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
   // server default was silently dead code. Microtasks run after the whole
   // classic script has evaluated, when window.fetch is the wrapped version.
   queueMicrotask(() => {
-    fetch('/api/settings')
+    // HOSTINGERI18N1122: /api/auth/status is public, /api/settings is not, so before a login the server default used to
+    // be out of reach and the sign-in page stayed in the 'hu' fallback even on an install set to en.
+    fetch('/api/auth/status')
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (!data || localStorage.getItem(LS_KEY)) return
-        const entry = (data.settings || []).find(s => s.key === 'DASHBOARD_LANG')
-        if (!entry || !VALID.has(entry.value) || entry.value === window._lang) return
+        if (!VALID.has(data.lang) || data.lang === window._lang) return
         // Apply WITHOUT persisting (localStorage must keep overriding the
         // server default), and re-run the render dance: the initial
         // DOMContentLoaded render almost always beats this response, so a
         // plain applyLang would leave the page painted in the old language.
-        applyLang(entry.value)
+        applyLang(data.lang)
         if (typeof renderNav === 'function') renderNav()
         if (typeof renderStaticI18n === 'function') renderStaticI18n()
         const activeLink = document.querySelector('.sb-link.active[data-page]')
@@ -72,6 +75,7 @@ function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
   window.setLang = function setLang(lang) {
     if (!VALID.has(lang)) return
     window._lang = lang
+    document.documentElement.lang = lang
     localStorage.setItem(LS_KEY, lang)
     renderNav()
     // Static elements (kanban column titles, hints, empty states) are otherwise
@@ -139,6 +143,9 @@ function mainAgentId() {
       }
     }
     const res = await originalFetch(input, init)
+    // An owner action refused for want of the owner's session: offer the password login (Samu 65968). Not awaited:
+    // the caller gets its answer as before.
+    if (res.status === 403) void maybeOfferOnOwnerRefusal(res, isSameOriginApi)
     if (res.status === 401 && isSameOriginApi) {
       // Token missing, wrong, or revoked. Wipe and prompt once per page load.
       // Keep a URL-provided session token so a transient 401 does not lock out
@@ -166,6 +173,10 @@ function mainAgentId() {
       showLoginOverlay()
       return
     }
+    if (status && status.setup_code) {
+      showSetupCodeOverlay()
+      return
+    }
     // An installed (home-screen) PWA has its own localStorage, separate from
     // Safari's, and the manifest start_url has no ?token=, so the very first
     // standalone launch is token-less and 401s. There is no address bar to paste
@@ -176,17 +187,104 @@ function mainAgentId() {
     if (isStandalone) {
       showStandaloneTokenPrompt(TOKEN_KEY)
     } else {
-      alert(
-        'Dashboard authentication failed. Check the server log for the access URL ' +
-        '(look for "Dashboard access URL" with ?token=...), then reopen it in your browser.'
-      )
+      showAuthFailedNotice()
     }
+  }
+
+  // No password login and no PWA: the only way in is the startup URL with ?token=. A closable notice in the page's
+  // language instead of the hard-coded English alert().
+  function showAuthFailedNotice() {
+    if (document.getElementById('mv-auth-failed-overlay')) return
+    const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
+    const overlay = document.createElement('div')
+    overlay.id = 'mv-auth-failed-overlay'
+    overlay.setAttribute('role', 'alertdialog')
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1917;color:#faf9f5;' +
+      'display:flex;align-items:center;justify-content:center;padding:24px;' +
+      'font-family:system-ui,-apple-system,sans-serif'
+    const box = document.createElement('div')
+    box.style.cssText = 'max-width:420px;width:100%;display:flex;flex-direction:column;gap:14px'
+    const title = document.createElement('h2')
+    title.style.cssText = 'margin:0;font-size:18px;text-align:center'
+    title.textContent = tr('auth.failed.title', 'The dashboard did not accept the access')
+    const desc = document.createElement('p')
+    desc.style.cssText = 'margin:0;font-size:14px;opacity:0.8;line-height:1.5;text-align:center'
+    desc.textContent = tr('auth.failed.desc', 'The access token stored in this browser is missing, wrong or revoked. Find the "Dashboard access URL" line in the server log and open its link, with the ?token= part, again.')
+    const close = document.createElement('button')
+    close.style.cssText = 'padding:12px;border:0;border-radius:8px;background:#3a3936;color:#faf9f5;font-size:15px;font-weight:600'
+    close.textContent = tr('auth.failed.close', 'Close')
+    close.addEventListener('click', () => overlay.remove())
+    box.append(title, desc, close)
+    overlay.appendChild(box)
+    document.body.appendChild(overlay)
+    setTimeout(() => close.focus(), 50)
+  }
+
+  // DOCKERHTTPS1119: the public (HTTPS) address before the first login: no token reaches it, so the page asks for the
+  // one-time setup code from the container log. Redeemed in the body (never the URL); the server answers with a short
+  // setup-session cookie that lets the wizard create the dashboard password, then the page reloads into the wizard.
+  function showSetupCodeOverlay() {
+    if (document.getElementById('mv-setup-code-overlay')) return
+    const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
+    const overlay = document.createElement('div')
+    overlay.id = 'mv-setup-code-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1917;color:#faf9f5;' +
+      'display:flex;align-items:center;justify-content:center;padding:24px;' +
+      'font-family:system-ui,-apple-system,sans-serif'
+    const form = document.createElement('form')
+    form.style.cssText = 'max-width:420px;width:100%;display:flex;flex-direction:column;gap:14px'
+    const title = document.createElement('h2')
+    title.style.cssText = 'margin:0;font-size:18px;text-align:center'
+    title.textContent = tr('auth.setup_code.title', 'Enter the setup code')
+    const desc = document.createElement('p')
+    desc.style.cssText = 'margin:0;font-size:14px;opacity:0.8;line-height:1.5;text-align:center'
+    desc.textContent = tr('auth.setup_code.desc', 'Find the "Marveen setup code" line in the server log (on Hostinger: Docker Manager, View logs) and type the code here. It works once; a restart of the container gives a new one.')
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.autocomplete = 'one-time-code'
+    input.spellcheck = false
+    input.setAttribute('aria-label', tr('auth.setup_code.title', 'Enter the setup code'))
+    input.style.cssText = 'padding:12px;border-radius:8px;border:1px solid #3a3936;background:#262522;color:#faf9f5;font-size:15px;font-family:ui-monospace,monospace'
+    const msg = document.createElement('div')
+    msg.setAttribute('role', 'alert')
+    msg.style.cssText = 'min-height:18px;font-size:13px;color:#f0a58f;text-align:center'
+    const submit = document.createElement('button')
+    submit.type = 'submit'
+    submit.style.cssText = 'padding:12px;border:0;border-radius:8px;background:#d97757;color:#1a1917;font-size:15px;font-weight:600'
+    submit.textContent = tr('auth.setup_code.submit', 'Continue')
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      const code = (input.value || '').trim()
+      if (!code) return
+      submit.disabled = true
+      msg.textContent = ''
+      try {
+        const r = await originalFetch('/api/auth/setup-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+        if (r.ok) { location.reload(); return }
+        if (r.status === 409) { location.reload(); return }
+        msg.textContent = r.status === 429 ? tr('auth.setup_code.throttled', 'Too many attempts. Wait a minute and try again.') : tr('auth.setup_code.wrong', 'This code is wrong, used or expired. Check the log, or restart the container for a new one.')
+      } catch {
+        msg.textContent = tr('auth.login.err_network', 'Network error')
+      }
+      submit.disabled = false
+    })
+    form.append(title, desc, input, msg, submit)
+    overlay.appendChild(form)
+    document.body.appendChild(overlay)
+    setTimeout(() => input.focus(), 50)
   }
 
   // Full-screen username+password login overlay. Posts to /api/auth/login; on
   // success the browser has the mv_session cookie and we reload authenticated.
-  function showLoginOverlay() {
+  // opts.cancellable: opened on purpose from a page that already works (the Bridge, whose
+  // device key authenticates every call: a Gromzo owner action needs the password login on
+  // top of it, GROMZOAGENTPICK1101), so it gets a Cancel button.
+  function showLoginOverlay(opts) {
     if (document.getElementById('mv-login-overlay')) return
+    // DASHUSERGATE1123: the reset window is open (a reset link, or its button): the sign-in waits until it is done.
+    if (document.getElementById('mv-reset-overlay')) return
     const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
     const overlay = document.createElement('div')
     overlay.id = 'mv-login-overlay'
@@ -201,11 +299,63 @@ function mainAgentId() {
         '<div class="mv-auth-err" id="mv-login-err"></div>' +
       '</form>'
     document.body.appendChild(overlay)
+    if (opts && opts.later) {
+      // BRIDGEPWLOGIN1101: the offer on opening the Bridge says what the login is for.
+      const desc = overlay.querySelector('.mv-auth-desc')
+      if (desc) desc.textContent = tr('auth.login.bridge_desc', 'Sign in with your dashboard password to approve, decide and change settings from here.')
+    }
+    if (opts && opts.cancellable) {
+      const cancel = document.createElement('button')
+      cancel.type = 'button'
+      cancel.id = 'mv-login-cancel'
+      cancel.className = 'btn-secondary btn-compact'
+      cancel.textContent = opts.later ? tr('auth.login.later', 'Later') : tr('auth.login.cancel', 'Cancel')
+      cancel.addEventListener('click', () => {
+        // "Later" quiets the offer for this run of the window (sessionStorage), not for good.
+        if (opts.later) { try { sessionStorage.setItem(LOGIN_LATER_KEY, '1') } catch { /* storage blocked */ } }
+        overlay.remove()
+      })
+      overlay.querySelector('#mv-login-form').appendChild(cancel)
+    }
+    // DASHUSERGATE1123: a forgotten password: the one-time code from the owner's private chat.
+    const resetBtn = document.createElement('button')
+    resetBtn.type = 'button'
+    resetBtn.id = 'mv-login-reset'
+    resetBtn.className = 'btn-secondary btn-compact'
+    resetBtn.textContent = tr('auth.reset.open', 'I have a reset code')
+    resetBtn.addEventListener('click', () => {
+      const username = (overlay.querySelector('#mv-login-user').value || '').trim()
+      overlay.remove()
+      showResetCodeOverlay({ username, fromLogin: true, loginOpts: opts })
+    })
+    overlay.querySelector('#mv-login-form').appendChild(resetBtn)
     const form = overlay.querySelector('#mv-login-form')
     const userEl = overlay.querySelector('#mv-login-user')
     const passEl = overlay.querySelector('#mv-login-pass')
     const errEl = overlay.querySelector('#mv-login-err')
     const submitEl = overlay.querySelector('#mv-login-submit')
+    // DOCKERHTTPS1119: the password was right and the second factor is on: the code step replaces the form; the
+    // pending token lives only in that step's closure. Expired: back to the password form with the reason.
+    const showCodeStep = (pending) => {
+      form.hidden = true
+      const cancelEl = overlay.querySelector('#mv-login-cancel')
+      const step = buildTotpCodeStep({
+        pending,
+        idPrefix: 'mv-totp',
+        title: tr('auth.login.title', 'Sign in'),
+        formClass: 'mv-auth-card',
+        descClass: 'mv-auth-desc',
+        errClass: 'mv-auth-err',
+        cancel: cancelEl ? { label: cancelEl.textContent, onClick: () => cancelEl.click() } : null,
+        onExpired: (msg) => {
+          step.remove()
+          form.hidden = false
+          errEl.textContent = msg
+          setTimeout(() => passEl.focus(), 50)
+        },
+      })
+      overlay.appendChild(step)
+    }
     form.addEventListener('submit', async (e) => {
       e.preventDefault()
       errEl.textContent = ''
@@ -220,10 +370,17 @@ function mainAgentId() {
           body: JSON.stringify({ username, password }),
         })
         if (r.ok) { window.location.reload(); return }
+        let data = null
+        try { data = await r.json() } catch { /* not JSON */ }
+        // DOCKERHTTPS1119: keyed on the contract's code, never on the English error text.
+        const o = totpOutcome(r.status, data)
+        if (o.kind === 'totp_required') { passEl.value = ''; showCodeStep(o.pending); return }
         if (r.status === 429) {
-          let retry = 0
-          try { retry = (await r.json()).retry_after_s || 0 } catch { /* ignore */ }
+          const retry = (data && data.retry_after_s) || 0
           errEl.textContent = tr('auth.login.err_throttled', 'Too many attempts. Try again later.') + (retry ? ' (' + retry + 's)' : '')
+        } else if (o.kind === 'unavailable') {
+          // No password-only fallback: the server refuses it, the text says what must be repaired.
+          errEl.textContent = totpOutcomeText(o)
         } else {
           errEl.textContent = tr('auth.login.err_invalid', 'Invalid credentials.')
         }
@@ -235,6 +392,210 @@ function mainAgentId() {
     })
     setTimeout(() => userEl.focus(), 50)
   }
+
+  // DASHUSERGATE1123: a forgotten password, reset with the one-time code the owner got in a private chat. Opened from
+  // the sign-in window's "I have a reset code" button, from the Dashboard login card (the Bridge's way in: its device
+  // key opens the page without the sign-in window), or from a #jelszo-visszaallitas=<code>&u=<user> link. Posts to the
+  // public /api/auth/password-reset/complete on the unwrapped fetch, so its 401s never wipe a stored key or token.
+  // The prefill goes in through .value, never into the HTML.
+  function showResetCodeOverlay(opts) {
+    if (document.getElementById('mv-reset-overlay')) return
+    const o = opts || {}
+    const tr = (k, fallback) => (typeof window.t === 'function' ? window.t(k) : fallback) || fallback
+    const loginOverlay = document.getElementById('mv-login-overlay')
+    if (loginOverlay) loginOverlay.remove()
+    const overlay = document.createElement('div')
+    overlay.id = 'mv-reset-overlay'
+    overlay.className = 'mv-auth-overlay'
+    overlay.innerHTML =
+      '<form class="mv-auth-card" id="mv-reset-form">' +
+        '<h2>' + tr('auth.reset.title', 'Set a new password') + '</h2>' +
+        '<p class="mv-auth-desc">' + tr('auth.reset.desc', 'Enter your username, the reset code from your private message, and your new password twice.') + '</p>' +
+        '<input id="mv-reset-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="' + tr('auth.login.username', 'Username') + '">' +
+        '<input id="mv-reset-code" type="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="' + tr('auth.reset.code', 'Reset code') + '">' +
+        '<input id="mv-reset-pass" type="password" autocomplete="new-password" placeholder="' + tr('auth.reset.new_password', 'New password') + '">' +
+        '<input id="mv-reset-pass2" type="password" autocomplete="new-password" placeholder="' + tr('auth.reset.repeat_password', 'New password again') + '">' +
+        '<input id="mv-reset-totp" type="text" inputmode="numeric" autocomplete="one-time-code" hidden placeholder="' + tr('auth.reset.totp', 'Two-step code (6 digits, or a backup code)') + '">' +
+        '<button type="submit" id="mv-reset-submit">' + tr('auth.reset.submit', 'Set the new password') + '</button>' +
+        '<button type="button" id="mv-reset-cancel" class="btn-secondary btn-compact">' + tr('auth.login.cancel', 'Cancel') + '</button>' +
+        '<div class="mv-auth-err" id="mv-reset-err" role="alert"></div>' +
+      '</form>'
+    document.body.appendChild(overlay)
+    const form = overlay.querySelector('#mv-reset-form')
+    const userEl = overlay.querySelector('#mv-reset-user')
+    const codeEl = overlay.querySelector('#mv-reset-code')
+    const passEl = overlay.querySelector('#mv-reset-pass')
+    const pass2El = overlay.querySelector('#mv-reset-pass2')
+    const totpEl = overlay.querySelector('#mv-reset-totp')
+    const errEl = overlay.querySelector('#mv-reset-err')
+    const submitEl = overlay.querySelector('#mv-reset-submit')
+    if (o.username) userEl.value = String(o.username)
+    if (o.code) codeEl.value = String(o.code)
+    // Back where it was opened from: the sign-in window, a reload for a link (the page's own sign-in flow then runs),
+    // or nothing for the Dashboard login card (the page already works there).
+    const backToLogin = () => {
+      overlay.remove()
+      if (o.fromLogin) showLoginOverlay(o.loginOpts)
+      else if (o.reloadOnClose) window.location.reload()
+    }
+    overlay.querySelector('#mv-reset-cancel').addEventListener('click', backToLogin)
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      errEl.textContent = ''
+      const username = (userEl.value || '').trim()
+      const code = (codeEl.value || '').trim()
+      const p1 = passEl.value || ''
+      if (!username || !code || !p1) { errEl.textContent = tr('auth.reset.err_empty', 'Fill in every field.'); return }
+      if (p1 !== (pass2El.value || '')) { errEl.textContent = tr('auth.reset.err_mismatch', 'The two passwords differ.'); return }
+      const body = { username, code, new_password: p1 }
+      if (!totpEl.hidden && totpEl.value) body.totp_code = totpEl.value.trim()
+      submitEl.disabled = true
+      try {
+        const r = await originalFetch('/api/auth/password-reset/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        let data = null
+        try { data = await r.json() } catch { /* not JSON */ }
+        const c = data && typeof data.code === 'string' ? data.code : ''
+        if (r.ok) {
+          form.innerHTML = ''
+          const title = document.createElement('h2')
+          title.textContent = tr('auth.reset.title', 'Set a new password')
+          form.appendChild(title)
+          const done = document.createElement('p')
+          done.className = 'mv-auth-desc'
+          done.textContent = tr('auth.reset.done', 'Done: your new password works, and every earlier sign-in was logged out. Sign in with the new password.')
+          const go = document.createElement('button')
+          go.type = 'button'
+          go.textContent = tr('auth.reset.to_login', 'Sign in')
+          go.addEventListener('click', () => {
+            overlay.remove()
+            if (o.fromLogin) showLoginOverlay(o.loginOpts)
+            else if (o.reloadOnClose) window.location.reload()
+            else showLoginOverlay({ cancellable: true })
+          })
+          form.append(done, go)
+          return
+        }
+        if (c === 'totp_required') {
+          totpEl.hidden = false
+          errEl.textContent = tr('auth.reset.totp_needed', 'Two-step sign-in is on: enter the code from your phone too.')
+          setTimeout(() => totpEl.focus(), 50)
+        } else if (c === 'totp_invalid') {
+          errEl.textContent = tr('auth.reset.err_totp', 'Wrong two-step code.')
+        } else if (c === 'reset_code_locked') {
+          errEl.textContent = tr('auth.reset.err_locked', 'Too many wrong attempts: this code no longer works. Ask Marveen for a new one.')
+        } else if (r.status === 429) {
+          const retry = (data && data.retry_after_s) || 0
+          errEl.textContent = tr('auth.login.err_throttled', 'Too many attempts. Try again later.') + (retry ? ' (' + retry + 's)' : '')
+        } else if (r.status === 400 && data && data.error) {
+          errEl.textContent = String(data.error)
+        } else if (r.status === 503 && data && data.error) {
+          errEl.textContent = String(data.error)
+        } else {
+          errEl.textContent = tr('auth.reset.err_invalid', 'Wrong or expired code.')
+        }
+      } catch {
+        errEl.textContent = tr('auth.login.err_network', 'Network error.')
+      } finally {
+        submitEl.disabled = false
+      }
+    })
+    setTimeout(() => (userEl.value ? (codeEl.value ? passEl : codeEl) : userEl).focus(), 50)
+  }
+
+  window.mvShowResetCode = (opts) => showResetCodeOverlay(opts)
+
+  // DASHUSERGATE1123: the link form of the code, #jelszo-visszaallitas=<code>&u=<user>. Read once and dropped from the
+  // address bar (and so from the history entry) before anything else runs on the page.
+  ;(function openResetFromHash() {
+    const m = /^#jelszo-visszaallitas=([^&]*)(?:&u=([^&]*))?$/.exec(window.location.hash || '')
+    if (!m) return
+    try { history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* ignore */ }
+    let code = ''
+    let username = ''
+    try { code = decodeURIComponent(m[1] || ''); username = decodeURIComponent(m[2] || '') } catch { /* malformed: open empty */ }
+    const open = () => showResetCodeOverlay({ code, username, reloadOnClose: true })
+    if (document.body) open()
+    else document.addEventListener('DOMContentLoaded', open, { once: true })
+  })()
+
+  window.mvShowLogin = (opts) => showLoginOverlay(opts)
+
+  // ONBOARDOWNERPW1107: the onboarding wizard's own sign-in (its first step). On the unwrapped fetch, like the overlay
+  // above: through the wrapper a wrong password's 401 would wipe the stored token or Bridge key and open the full-screen
+  // login. Returns only the outcome; the caller clears its password fields.
+  window.mvPasswordLogin = async (username, password) => {
+    try {
+      const r = await originalFetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+      let data = null
+      if (!r.ok) { try { data = await r.json() } catch { /* not JSON */ } }
+      const retryAfter = (r.status === 429 && data && data.retry_after_s) || 0
+      // DOCKERHTTPS1119: a right password with the second factor on comes back as totp_required and its pending token.
+      const o = totpOutcome(r.status, data)
+      return {
+        ok: r.ok, status: r.status, retryAfter,
+        totpRequired: o.kind === 'totp_required', pending: o.kind === 'totp_required' ? o.pending : '',
+        code: data && typeof data.code === 'string' ? data.code : '',
+      }
+    } catch {
+      return { ok: false, status: 0, retryAfter: 0, totpRequired: false, pending: '', code: '' }
+    }
+  }
+
+  // DOCKERHTTPS1119: the two-step sign-in endpoints, on the unwrapped fetch like the login above: their 401s (a wrong
+  // code or password) must not wipe the stored token or open the full-screen login. The owner session rides on the
+  // mv_session cookie. Returns { status, body }; status 0 on a network error.
+  window.mvTotpCall = async (method, path, body) => {
+    try {
+      const init = { method, cache: 'no-store', credentials: 'same-origin' }
+      if (body !== undefined) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(body) }
+      const r = await originalFetch(path, init)
+      let data = null
+      try { data = await r.json() } catch { /* not JSON */ }
+      return { status: r.status, body: data }
+    } catch {
+      return { status: 0, body: null }
+    }
+  }
+
+  // BRIDGEPWLOGIN1101 (Samu 64763, plan A; the moment: Samu 65968): the Bridge opens the dashboard with its device key,
+  // which never makes the owner. Most Bridge use needs no owner session, so nothing is offered on load: the offer comes
+  // when an owner action is first refused (403 owner_session_required, maybeOfferOnOwnerRefusal in the fetch wrapper),
+  // once per page, and only when a password login exists and no owner session rides on this window. "Later" quiets it
+  // for this run. The key stays: the overlay's login adds the cookie beside it, and the owner gates take the pair. Only
+  // a full key gets owner_session in the status at all, so an operator key is never offered this. The refusal's own
+  // toast still shows, the fallback when the overlay does not open.
+  const LOGIN_LATER_KEY = 'mv-login-later'
+  const ownerOffer = { seen: false }
+  function maybeOfferOnOwnerRefusal(res, isApi) {
+    if (ownerOffer.seen || !isApi || !res || res.status !== 403) return Promise.resolve()
+    return res.clone().json().then((b) => {
+      if (ownerOffer.seen || !b || b.code !== 'owner_session_required') return
+      ownerOffer.seen = true
+      return offerOwnerLoginOnce()
+    }).catch(() => { /* not JSON, or the offer failed: the caller's toast stands */ })
+  }
+  async function offerOwnerLoginOnce() {
+    try { if (sessionStorage.getItem(LOGIN_LATER_KEY) === '1') return } catch { /* storage blocked: offer it */ }
+    // ONBOARDOWNERPW1107: while the onboarding wizard is open, its first step is the sign-in; no second form over it.
+    if (typeof document !== 'undefined' && document.getElementById('onboardingOverlay')?.classList.contains('active')) return
+    if (!sessionToken) return
+    let s = null
+    try {
+      const r = await originalFetch('/api/auth/status', { headers: { Authorization: 'Bearer ' + sessionToken }, cache: 'no-store' })
+      if (r.ok) s = await r.json()
+    } catch { return }
+    if (!s || s.method !== 'device' || !s.login_available || s.owner_session !== false) return
+    showLoginOverlay({ cancellable: true, later: true })
+  }
+  window.mvOfferOwnerLogin = offerOwnerLoginOnce
 
   // Full-screen, one-time token paste for installed PWAs (see the 401 handler).
   // The user pastes the access token (the value after ?token= in the server's
@@ -361,23 +722,27 @@ function switchPage(pageId) {
   // Kanban needs full-width layout (overrides main's max-width: 1200px)
   document.querySelector('main').classList.toggle('kanban-active', pageId === 'kanban')
   // Agents page tints each Terminal button green while that agent is working;
-  // same 3s poll + source as Activity. Stop it when we leave the page.
-  if (pageId !== 'agents') stopAgentsBusyPoll()
+  // same 3s poll + source as Activity. The overview's team graph uses the same
+  // poll for its green "working" border. Stop it when we leave both pages.
+  if (pageId !== 'agents' && pageId !== 'overview') stopAgentsBusyPoll()
   // Kanban auto-refresh: start on enter, stop on leave.
   if (pageId !== 'kanban') stopKanbanRefresh()
-  if (pageId === 'overview') loadOverview()
+  if (pageId === 'overview') { loadOverview(); startAgentsBusyPoll() }
+  if (pageId === 'projects') loadProjects()
   if (pageId === 'kanban') { if (typeof _initGanttViewSwitcher === 'function') _initGanttViewSwitcher(); loadKanban(); startKanbanRefresh() }
   if (pageId === 'tasks') loadSchedules()
   if (pageId === 'agents') { loadAgents().then(() => _setAgentsView(_agentsActiveView || 'grid')); startAgentsBusyPoll() }
   if (pageId === 'memories') { loadMemAgents(); loadMemStats(); loadMemories() }
   if (pageId === 'skills') loadGlobalSkills()
   if (pageId === 'connectors') loadConnectors()
+  if (pageId === 'clitools') loadCliTools()
   if (pageId === 'migrate') loadMigrateAgents()
   if (pageId === 'docs') loadDocs()
   if (pageId === 'research') loadResearch()
   if (pageId === 'status') loadStatus()
   if (pageId === 'recall') loadRecallPage()
   if (pageId === 'bgTasks') loadBgTasksPage()
+  if (pageId === 'agentCatalog') loadAgentCatalogPage()
   if (pageId === 'vault') loadVaultPage()
   if (pageId === 'approvals') loadApprovalsPage()
   if (pageId === 'settings') loadSettings()
@@ -387,6 +752,7 @@ function switchPage(pageId) {
   if (pageId === 'tokenUsage') loadTokenUsage()
   if (pageId === 'costs') loadCosts()
   if (pageId === 'ideas') loadIdeasPage()
+  if (pageId === 'notes') loadNotesPage()
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
   if (pageId === 'federation') loadFederationPage()
@@ -430,11 +796,11 @@ const SIDEBAR_GROUPS_LS_KEY = 'marveen.sidebarGroups'
 const SIDEBAR_GROUPS = [
   // 'activity' is gone: the live per-agent status is now the Agents page's
   // "Aktivitás" card mode, so it has no page, no nav entry and no URL.
-  { key: 'team',        labelKey: 'nav.group.team',        pages: ['agents', 'messages', 'tasks', 'bgTasks'] },
+  { key: 'team',        labelKey: 'nav.group.team',        pages: ['agents', 'agentCatalog', 'messages', 'tasks', 'bgTasks'] },
   { key: 'knowledge',   labelKey: 'nav.group.knowledge',   pages: ['memories', 'skills', 'research', 'ideas'] },
   { key: 'stats',       labelKey: 'nav.group.stats',       pages: ['costs', 'tokenUsage'] },
   { key: 'system',      labelKey: 'nav.group.system',      pages: ['status', 'naplo', 'updates', 'settings', 'vault'] },
-  { key: 'connections', labelKey: 'nav.group.connections', pages: ['connectors', 'federation', 'migrate'] },
+  { key: 'connections', labelKey: 'nav.group.connections', pages: ['connectors', 'clitools', 'federation', 'migrate'] },
 ]
 const sidebarGroupEls = document.querySelectorAll('.sb-group[data-group]')
 // data-page -> group key, derived from the map (not the DOM) so the map wins.
@@ -443,14 +809,14 @@ SIDEBAR_GROUPS.forEach((def) => def.pages.forEach((p) => { PAGE_SIDEBAR_GROUP[p]
 // Re-parent the 23 static links to match the map. Moving an existing DOM node
 // does not invalidate the navLinks refs captured by querySelectorAll at boot.
 SIDEBAR_GROUPS.forEach((def) => {
-  const group = document.querySelector(`.sb-group[data-group="${def.key}"]`)
+  const group = document.querySelector(`.sb-group[data-group="${CSS.escape(String(def.key))}"]`)
   if (!group) return
   const label = group.querySelector('.sb-group-label')
   if (label) label.dataset.i18n = def.labelKey
   const items = group.querySelector('.sb-group-items')
   if (!items) return
   def.pages.forEach((p) => {
-    const link = document.querySelector(`.sb-link[data-page="${p}"]`)
+    const link = document.querySelector(`.sb-link[data-page="${CSS.escape(String(p))}"]`)
     if (link) items.appendChild(link)
   })
 })
@@ -506,12 +872,12 @@ const NAV_I18N = {
   overview: 'nav.overview', kanban: 'nav.kanban', archived: 'nav.archived',
   agents: 'nav.agents', activity: 'nav.activity', team: 'nav.team',
   messages: 'nav.messages', tasks: 'nav.tasks', memories: 'nav.memories',
-  recall: 'nav.recall', naplo: 'nav.recall', bgTasks: 'nav.bgTasks',
-  skills: 'nav.skills', connectors: 'nav.connectors', migrate: 'nav.migrate',
+  recall: 'nav.recall', naplo: 'nav.recall', bgTasks: 'nav.bgTasks', agentCatalog: 'nav.agentCatalog',
+  skills: 'nav.skills', connectors: 'nav.connectors', clitools: 'nav.clitools', migrate: 'nav.migrate',
   approvals: 'nav.approvals',
   docs: 'nav.docs', research: 'nav.research', status: 'nav.status',
   settings: 'nav.settings', vault: 'nav.vault', tokenUsage: 'nav.tokenUsage',
-  ideas: 'nav.ideas', federation: 'nav.federation', updates: 'nav.updates', costs: 'nav.costs',
+  ideas: 'nav.ideas', notes: 'nav.notes', federation: 'nav.federation', updates: 'nav.updates', costs: 'nav.costs',
 }
 
 function renderNav() {
@@ -540,6 +906,7 @@ const PAGE_HEADER_I18N = {
   memoriesPage:   { title: 'memories.page_title',    sub: 'memories.page_subtitle' },
   recallPage:     { title: 'recall.page_title',      sub: 'recall.page_subtitle' },
   bgTasksPage:    { title: 'bgTasks.page_title',     sub: 'bgTasks.page_subtitle' },
+  agentCatalogPage: { title: 'agentCatalog.page_title', sub: 'agentCatalog.page_subtitle' },
   connectorsPage: { title: 'connectors.page_title',  sub: 'connectors.page_subtitle' },
   migratePage:    { title: 'migrate.page_title',     sub: 'migrate.page_subtitle' },
   docsPage:       { title: 'docs.page_title',        sub: 'docs.page_subtitle' },
@@ -554,6 +921,7 @@ const PAGE_HEADER_I18N = {
   updatesPage:    { title: 'updates.page_title',     sub: null },
   naploPage:      { title: 'naplo.page_title',       sub: 'naplo.page_subtitle' },
   costsPage:      { title: 'costs.page_title',       sub: 'costs.page_subtitle' },
+  clitoolsPage:   { title: 'clitools.page_title',    sub: 'clitools.page_subtitle' },
   federationPage: { title: 'federation.page_title',  sub: 'federation.page_subtitle' },
   approvalsPage:  { title: 'approvals.page_title',   sub: 'approvals.page_subtitle' },
 }
@@ -659,7 +1027,7 @@ function renderStaticI18n() {
   })
   // Elements whose translation contains inline markup (strong/code/a): set innerHTML.
   document.querySelectorAll('[data-i18n-html]').forEach(el => {
-    el.innerHTML = t(el.dataset.i18nHtml)
+    el.innerHTML = tHtml(el.dataset.i18nHtml)
   })
   // #updatesSubtitle opts out of the [data-i18n] sweep (renderUpdatesVersion owns
   // it). Re-apply from the cached status so a language switch re-localizes its
@@ -667,6 +1035,12 @@ function renderStaticI18n() {
   // if loadUpdates' refetch is slow or fails.
   if (typeof renderUpdatesVersion === 'function') renderUpdatesVersion(window._updatesStatus)
   if (typeof applyOnboardingProviderTab === 'function') applyOnboardingProviderTab()
+  // DOCKERI18N1119: the "no channel configured" banner's text is drawn from /api/marveen with the language of that
+  // moment; on a fresh install that answer can come before DASHBOARD_LANG (Geri, v1.50.1: Hungarian on an en install).
+  if (typeof updateMainChannelUnconfBanner === 'function' && mainChannelUnconfLast) updateMainChannelUnconfBanner(mainChannelUnconfLast)
+  // HOSTINGERI18NFU2: the model picker's CLI hint and "not launchable" suffix are drawn when /api/models/available
+  // answers, which can be before the language is applied; the sweep above also resets the gated options' text.
+  if (typeof applyClaudeCliGate === 'function' && lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
 }
 
 // Initial render on page load.
@@ -688,11 +1062,29 @@ if (document.readyState !== 'loading') {
 // "Aktivitás" card mode (see renderAgentCardActivity). This table is the shared
 // vocabulary: the same states, labels, colours and tooltips as before.
 const ACTIVITY_STATE_META = {
-  working: { label: () => t('activity.state.working'), cls: 'act-working', tip: 'Élő állapot (a tmux pane tartalmából, 3 másodpercenként): éppen dolgozik / gondolkodik.' },
-  idle: { label: () => t('activity.state.idle'), cls: 'act-idle', tip: 'Élő állapot (3 másodpercenként): fut, de épp nem csinál semmit.' },
-  unknown: { label: () => t('activity.state.unknown'), cls: 'act-unknown', tip: 'Élő állapot: nem sikerült megállapítani a session pane tartalmából.' },
-  error: { label: () => t('activity.state.error'), cls: 'act-error', tip: 'Élő állapot: hiba látszik az ágens session paneljén.' },
-  stopped: { label: () => t('activity.state.stopped'), cls: 'act-stopped', tip: 'Élő állapot: az ágens session nem fut.' },
+  working: { label: () => t('activity.state.working'), cls: 'act-working', tip: () => t('activity.tip.working') },
+  idle: { label: () => t('activity.state.idle'), cls: 'act-idle', tip: () => t('activity.tip.idle') },
+  dead: { label: () => t('activity.state.dead'), cls: 'act-dead', tip: () => t('activity.tip.dead') },
+  // Main thread idle, background (sub-)agents running. Display-only: the API's
+  // `state` stays 'idle' and this is picked by activityDisplayState.
+  subagents: {
+    label: (entry) => entry.bgAgents.queued > 0
+      ? t('activity.state.subagents_queued', { n: entry.bgAgents.running, q: entry.bgAgents.queued })
+      : t('activity.state.subagents', { n: entry.bgAgents.running }),
+    cls: 'act-subagents',
+    tip: () => t('activity.tip.subagents'),
+  },
+  unknown: { label: () => t('activity.state.unknown'), cls: 'act-unknown', tip: () => t('activity.tip.unknown') },
+  error: { label: () => t('activity.state.error'), cls: 'act-error', tip: () => t('activity.tip.error') },
+  stopped: { label: () => t('activity.state.stopped'), cls: 'act-stopped', tip: () => t('activity.tip.stopped') },
+}
+
+// The state an entry is SHOWN in. The main thread working always wins; only an
+// idle main thread with running background agents reads as 'subagents'. An
+// entry without a recognised agent block (bgAgents null) keeps its own state.
+function activityDisplayState(entry) {
+  if (entry && entry.state === 'idle' && entry.bgAgents && entry.bgAgents.running > 0) return 'subagents'
+  return entry ? entry.state : 'unknown'
 }
 
 // === Kanban auto-refresh ===
@@ -732,8 +1124,8 @@ const AUTONOMOUS_MODES = ['bypass permissions', 'accept edits', 'auto mode']
 // markup the Activity page used, minus the name row -- the card already carries
 // the avatar, name and description above it.
 function agentActivityBodyHtml(entry) {
-  const metaRaw = ACTIVITY_STATE_META[entry.state] || ACTIVITY_STATE_META.unknown
-  const label = typeof metaRaw.label === 'function' ? metaRaw.label() : metaRaw.label
+  const metaRaw = ACTIVITY_STATE_META[activityDisplayState(entry)] || ACTIVITY_STATE_META.unknown
+  const label = typeof metaRaw.label === 'function' ? metaRaw.label(entry) : metaRaw.label
   const tail = (entry.tail || []).map((l) => escapeHtml(l)).join('\n')
   const modeChip = entry.mode && !AUTONOMOUS_MODES.includes(entry.mode)
     ? '<span class="act-mode-badge" title="' + escapeHtml(t('activity.tooltip.mode', { mode: entry.mode })) + '">' + escapeHtml(entry.mode) + '</span>'
@@ -743,7 +1135,7 @@ function agentActivityBodyHtml(entry) {
     : ''
   return (
     '<div class="agent-act-head">' +
-      '<span class="activity-badge ' + metaRaw.cls + '" title="' + escapeHtml(metaRaw.tip || '') + '">' + (entry.state === 'working' ? '<span class="act-orb" aria-hidden="true"></span>' : '') + escapeHtml(label) + '</span>' +
+      '<span class="activity-badge ' + metaRaw.cls + '" title="' + escapeHtml(typeof metaRaw.tip === 'function' ? metaRaw.tip() : (metaRaw.tip || '')) + '">' + (entry.state === 'working' ? '<span class="act-orb" aria-hidden="true"></span>' : '') + escapeHtml(label) + '</span>' +
       '<span class="agent-act-head-right">' + modeChip + termIcon + '</span>' +
     '</div>' +
     (tail
@@ -813,8 +1205,8 @@ let breakdownIdeaId = null
 const columns = document.querySelectorAll('.kanban-col-body')
 
 // Modal wiring
-document.getElementById('cardModalClose').addEventListener('click', () => closeModal(cardModalOverlay))
-document.getElementById('cardDetailClose').addEventListener('click', () => closeModal(cardDetailOverlay))
+document.getElementById('cardModalClose').addEventListener('click', () => requestOverlayClose(cardModalOverlay))
+document.getElementById('cardDetailClose').addEventListener('click', () => requestOverlayClose(cardDetailOverlay))
 attachOverlayCloseGuard(cardModalOverlay)
 attachOverlayCloseGuard(cardDetailOverlay)
 
@@ -867,6 +1259,11 @@ async function loadKanban() {
         if (sortSel) sortSel.value = storedSort
       }
     }
+    // Best effort and in parallel: the board must still load when the status
+    // endpoint is slow or fails; it just shows no live markers then.
+    const agentStatusP = fetch('/api/agents/status')
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => [])
     const [cardsRes, assigneesRes, projectsRes, labelsRes] = await Promise.all([
       fetch('/api/kanban'),
       fetch('/api/kanban/assignees'),
@@ -877,12 +1274,112 @@ async function loadKanban() {
     kanbanAssignees = await assigneesRes.json()
     kanbanProjects = await projectsRes.json()
     kanbanAllLabels = await labelsRes.json()
+    setKanbanAgentStatus(await agentStatusP)
     populateProjectFilter()
     populateProjectSuggestions()
     setupAssigneeFilter()
     renderKanban()
+    renderKanbanSummary()
   } catch (err) {
     console.error('Kanban betöltés hiba:', err)
+  }
+}
+
+// Card ed3c8caf (#569): the per-agent board summary strip. Best-effort: a
+// failed fetch leaves the strip hidden, the board itself is unaffected.
+async function renderKanbanSummary() {
+  const box = document.getElementById('kanbanSummary')
+  const body = document.getElementById('kanbanSummaryBody')
+  const totals = document.getElementById('kanbanSummaryTotals')
+  if (!box || !body || !totals) return
+  let data
+  try {
+    const r = await fetch('/api/kanban/summary?hours=24')
+    if (!r.ok) return
+    data = await r.json()
+  } catch { return }
+  const agents = Array.isArray(data?.agents) ? data.agents : []
+  const ownerWaiting = data?.owner_waiting || { count: 0, cards: [] }
+  const closed = agents.reduce((n, a) => n + a.closed.length, 0)
+  const stuck = agents.reduce((n, a) => n + a.stuck.length, 0)
+  box.hidden = closed + stuck + ownerWaiting.count === 0
+  totals.textContent = t('kanban.summary.totals', { closed, stuck, owner: ownerWaiting.count })
+  body.innerHTML = ''
+
+  const cardChip = (ref, extra) => {
+    const chip = document.createElement('button')
+    chip.type = 'button'
+    chip.className = 'kanban-summary-chip'
+    chip.textContent = (ref.seq ? '#' + ref.seq : '') + (extra ? ' ' + extra : '')
+    chip.title = ref.title || ''
+    chip.addEventListener('click', () => {
+      const target = kanbanCards.find((c) => c.id === ref.id)
+      if (target) showCardDetail(target)
+      else showToast(t('kanban.toast.blocker_not_on_board'), 'warn')
+    })
+    return chip
+  }
+  const line = (label, chips) => {
+    const row = document.createElement('div')
+    row.className = 'kanban-summary-row'
+    const who = document.createElement('span')
+    who.className = 'kanban-summary-who'
+    who.textContent = label
+    row.appendChild(who)
+    for (const c of chips) row.appendChild(c)
+    body.appendChild(row)
+  }
+  const moreMarker = (n) => {
+    const more = document.createElement('span')
+    more.className = 'kanban-summary-more'
+    more.textContent = t('kanban.summary.more', { n })
+    return more
+  }
+  // Per-agent chip cap per kind: a long stuck list (hundreds of chips) would
+  // make the strip several screens tall on a phone. The totals line still
+  // counts everything; the rest is one "+N" marker, like the owner list.
+  const AGENT_CHIP_CAP = 12
+  if (ownerWaiting.count > 0) {
+    const chips = ownerWaiting.cards.map((c) => cardChip(c))
+    if (ownerWaiting.count > ownerWaiting.cards.length) chips.push(moreMarker(ownerWaiting.count - ownerWaiting.cards.length))
+    line(t('kanban.summary.owner'), chips)
+  }
+  for (const a of agents) {
+    const chips = []
+    if (a.closed.length) {
+      const lab = document.createElement('span')
+      lab.className = 'kanban-summary-kind'
+      lab.textContent = t('kanban.summary.closed')
+      chips.push(lab)
+      for (const c of a.closed.slice(0, AGENT_CHIP_CAP)) {
+        const chip = cardChip(c, c.evidence ? '✓' : '')
+        const tip = [c.title]
+        // The row is the assignee; who moved it to done goes in the tooltip.
+        if (c.closed_by && c.closed_by !== a.agent) tip.push(t('kanban.summary.closed_by', { actor: c.closed_by }))
+        if (c.evidence) tip.push(`${t('kanban.summary.evidence')}: ${c.evidence}`)
+        chip.title = tip.join('\n')
+        chips.push(chip)
+      }
+      if (a.closed.length > AGENT_CHIP_CAP) chips.push(moreMarker(a.closed.length - AGENT_CHIP_CAP))
+    }
+    if (a.stuck.length) {
+      const lab = document.createElement('span')
+      lab.className = 'kanban-summary-kind kanban-summary-kind-stuck'
+      lab.textContent = t('kanban.summary.stuck')
+      chips.push(lab)
+      for (const c of a.stuck.slice(0, AGENT_CHIP_CAP)) chips.push(cardChip(c, t('kanban.summary.idle_days', { n: c.idle_days })))
+      if (a.stuck.length > AGENT_CHIP_CAP) chips.push(moreMarker(a.stuck.length - AGENT_CHIP_CAP))
+    }
+    line(a.agent, chips)
+  }
+  try {
+    box.open = localStorage.getItem('marveen.kanbanSummaryOpen') === '1'
+  } catch { /* storage blocked: stays collapsed */ }
+  if (!box.dataset.wired) {
+    box.dataset.wired = '1'
+    box.addEventListener('toggle', () => {
+      try { localStorage.setItem('marveen.kanbanSummaryOpen', box.open ? '1' : '0') } catch { /* ignore */ }
+    })
   }
 }
 
@@ -981,6 +1478,25 @@ function ownerAssigneeName() {
   return owner ? owner.name : null
 }
 
+// One key for comparing assignee names, because the two sides are written
+// differently: the owner entry carries a display name ("Balázs") while the cards
+// carry the id the agents write ("balazs"). Lowercasing alone leaves the accent,
+// so "balázs" !== "balazs" and the owner quick-filter matched nothing -- measured
+// on a board where 160 of 246 live cards were on that owner. Decomposing to NFD
+// and dropping the combining marks makes the two comparable without touching the
+// stored data, which is what the cards and the API still see.
+// Spaces, underscores and hyphens fold to one hyphen as well: the owner's
+// display name ("Kovács Éva") and the slug an agent writes ("kovacs-eva")
+// are the same person, and the board listed them as two.
+function assigneeKey(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
+}
+
 // Reflect the active state of the owner quick-toggle button (hidden when there
 // is no owner-type assignee).
 function syncOwnerFilterBtn() {
@@ -989,7 +1505,7 @@ function syncOwnerFilterBtn() {
   const owner = ownerAssigneeName()
   if (!owner) { btn.style.display = 'none'; return }
   btn.style.display = ''
-  const on = !!kanbanAssigneeFilter && kanbanAssigneeFilter.toLowerCase() === owner.toLowerCase()
+  const on = !!kanbanAssigneeFilter && assigneeKey(kanbanAssigneeFilter) === assigneeKey(owner)
   btn.style.background = on ? 'var(--accent)' : 'var(--bg)'
   btn.style.color = on ? '#081a2d' : 'var(--fg)'
   btn.setAttribute('aria-pressed', on ? 'true' : 'false')
@@ -1028,7 +1544,7 @@ function setupAssigneeFilter() {
     ownerBtn.addEventListener('click', () => {
       const owner = ownerAssigneeName()
       if (!owner) return
-      const on = kanbanAssigneeFilter.toLowerCase() === owner.toLowerCase()
+      const on = assigneeKey(kanbanAssigneeFilter) === assigneeKey(owner)
       kanbanAssigneeFilter = on ? '' : owner
       // Keep the dropdown in sync (only selectable if the owner is a known assignee).
       sel.value = kanbanAssignees.some((a) => a.name === kanbanAssigneeFilter) ? kanbanAssigneeFilter : ''
@@ -1106,9 +1622,20 @@ function kanbanCardSorter() {
 function kanbanCardMatchesBaseFilters(card) {
   if (!kanbanCardMatchesSearch(card)) return false
   if (kanbanProjectFilter && (card.project || '') !== kanbanProjectFilter) return false
-  const assigneeFilter = kanbanAssigneeFilter.toLowerCase()
-  if (assigneeFilter && String(card.assignee || '').trim().toLowerCase() !== assigneeFilter) return false
+  const assigneeFilter = assigneeKey(kanbanAssigneeFilter)
+  if (assigneeFilter && !kanbanAssigneeFilterKeys(assigneeFilter).has(assigneeKey(card.assignee))) return false
   return true
+}
+
+// The keys a selected assignee matches: its own name plus the aliases the
+// /api/kanban/assignees entry carries (a colleague from store/board-access.json
+// is written on cards under several names, e.g. "Tóth Anna" and
+// "szabo-toth-anna").
+function kanbanAssigneeFilterKeys(assigneeFilter) {
+  const keys = new Set([assigneeFilter])
+  const entry = kanbanAssignees.find((a) => a.name === kanbanAssigneeFilter)
+  for (const alias of (entry && Array.isArray(entry.aliases) ? entry.aliases : [])) keys.add(assigneeKey(alias))
+  return keys
 }
 
 // The label-filter dimension itself: a card matches when no label filter is
@@ -1154,7 +1681,7 @@ function renderKanbanQuickFilters() {
     const chip = document.createElement('span')
     chip.className = 'kanban-quick-filter-chip' + (active ? ' active' : '')
     chip.dataset.labelId = label.id
-    chip.style.setProperty('--chip-color', label.color)
+    chip.style.setProperty('--chip-color', safeCssColor(label.color, '#64748b'))
     chip.innerHTML = `#${escapeHtml(label.name)} <span class="kanban-quick-filter-count">${count}</span>${active ? '<span class="kanban-quick-filter-clear">&times;</span>' : ''}`
     chip.addEventListener('click', () => toggleKanbanLabelFilter(label.id))
     row.appendChild(chip)
@@ -1466,7 +1993,7 @@ function renderKanban() {
     swimlaneBoard.hidden = true
     flatBoard.hidden = false
     for (const [status, cards] of Object.entries(grouped)) {
-      const col = document.querySelector(`#kanbanBoard .kanban-col-body[data-status="${status}"]`)
+      const col = document.querySelector(`#kanbanBoard .kanban-col-body[data-status="${CSS.escape(String(status))}"]`)
       col.innerHTML = ''
       cards.sort(kanbanCardSorter())
 
@@ -1480,7 +2007,7 @@ function renderKanban() {
     // Hide/show flat-board columns based on visibility set
     const allColsHidden = KANBAN_STATUS_DEFS.every(d => kanbanHiddenColumns.has(d.status))
     for (const def of KANBAN_STATUS_DEFS) {
-      const colEl = flatBoard.querySelector(`.kanban-col[data-status="${def.status}"]`)
+      const colEl = flatBoard.querySelector(`.kanban-col[data-status="${CSS.escape(String(def.status))}"]`)
       if (colEl) colEl.hidden = kanbanHiddenColumns.has(def.status)
     }
     // "All columns hidden" hint
@@ -1653,7 +2180,7 @@ function renderSwimlaneBoard(grouped, embeddedSubtaskIds) {
     const lane = document.createElement('div')
     lane.className = 'kanban-swimlane' + (collapsed ? ' collapsed' : '')
     lane.dataset.group = key
-    if (separatorColor) lane.style.borderBottomColor = separatorColor
+    if (separatorColor) lane.style.borderBottomColor = safeCssColor(separatorColor)
 
     const header = document.createElement('div')
     header.className = 'kanban-swimlane-header'
@@ -1747,8 +2274,8 @@ function updateWipBadges(grouped) {
       state = 'ok'; color = cfg.okColor
     }
     el.dataset.wip = state
-    el.style.color = color
-    el.style.borderColor = color
+    el.style.color = safeCssColor(color)
+    el.style.borderColor = safeCssColor(color)
   }
 }
 
@@ -1772,6 +2299,66 @@ function updateSubtaskBadges(embeddedSubtaskIds) {
   }
 }
 
+// Live agent state on the card (one human, many agents). An in_progress card
+// says an agent CLAIMED the work; it does not say the agent is still on it --
+// a stopped or stuck agent's card looks exactly like a moving one. The state is
+// already derived per agent by /api/agents/status (src/web/agent-status.ts), so
+// the board borrows that instead of guessing anything from the card itself.
+// The state belongs to the AGENT, not to the card: an agent holding two cards
+// in progress shows the same marker on both. 'unknown' renders nothing --
+// saying nothing beats asserting a state nobody measured.
+let kanbanAgentStatus = new Map()
+
+const KANBAN_AGENT_LIVE_LEVEL = {
+  working: 'ok',
+  idle: 'idle',
+  stalled: 'warn',
+  dead: 'bad',
+  stopped: 'bad',
+  unreachable: 'bad',
+}
+
+function setKanbanAgentStatus(rows) {
+  kanbanAgentStatus = new Map()
+  if (!Array.isArray(rows)) return
+  for (const r of rows) {
+    if (r && typeof r.agent === 'string') kanbanAgentStatus.set(r.agent.trim().toLowerCase(), r)
+  }
+}
+
+// An agent with several cards in progress is busy on at most one of them. When
+// the status names a DIFFERENT card as the agent's current work, 'working' and
+// 'stalled' would be false on this one, so it says where the agent is instead,
+// in grey. Stopped/dead/unreachable are true for every card the agent holds.
+function kanbanAgentLiveLevel(card) {
+  if (card.status !== 'in_progress' || !card.assignee) return null
+  const row = kanbanAgentStatus.get(String(card.assignee).trim().toLowerCase())
+  if (!row) return null
+  const level = KANBAN_AGENT_LIVE_LEVEL[row.state]
+  if (!level) return null
+  const otherCardId = row.work && row.work.kind === 'card' && row.work.cardId && row.work.cardId !== card.id
+    ? row.work.cardId
+    : null
+  if (otherCardId && (row.state === 'working' || row.state === 'stalled')) {
+    return { level: 'idle', row, elsewhere: kanbanCards.find((c) => c.id === otherCardId) || null }
+  }
+  return { level, row, elsewhere: null }
+}
+
+function kanbanAgentLiveBadge(card) {
+  const live = kanbanAgentLiveLevel(card)
+  if (!live) return ''
+  const { level, row, elsewhere } = live
+  const label = elsewhere
+    ? t('kanban.agent_live.elsewhere', { seq: elsewhere.seq != null ? '#' + elsewhere.seq : '' })
+    : t('kanban.agent_live.' + row.state)
+  let tip = t('kanban.agent_live.tooltip', { state: label })
+  if (typeof row.lastSignalAgeSec === 'number') {
+    tip += ' · ' + t('kanban.agent_live.last_signal', { age: formatDurationShort(row.lastSignalAgeSec) })
+  }
+  return `<span class="kanban-card-agent-live kanban-agent-live-${escapeAttr(level)}" data-agent-state="${escapeAttr(row.state)}" title="${escapeAttr(tip)}"><span class="kanban-agent-live-dot"></span>${escapeHtml(label)}</span>`
+}
+
 function createCardEl(card, embeddedChildren = []) {
   const el = document.createElement('div')
   el.className = 'kanban-card'
@@ -1782,6 +2369,8 @@ function createCardEl(card, embeddedChildren = []) {
   // a move that looks like it failed. So the card is simply not draggable
   // there; the touch path reads the same flag.
   el.draggable = kanbanSortBy === 'manual'
+  const agentLive = kanbanAgentLiveLevel(card)
+  if (agentLive) el.dataset.agentLive = agentLive.level
 
   // Assignee chip. Match the card's assignee against the known list
   // case-insensitively (a card stored as "gorcsevivan" must still match the
@@ -1827,7 +2416,7 @@ function createCardEl(card, embeddedChildren = []) {
     const shown = card.labels.slice(0, 3)
     const overflow = card.labels.length - shown.length
     const pills = shown.map((l) =>
-      `<span class="kanban-card-label-pill" data-label-id="${escapeHtml(l.id)}" style="--label-color:${escapeHtml(l.color)}" title="${t('kanban.label.filter_tooltip', { name: escapeHtml(l.name) })}">#${escapeHtml(l.name)}</span>`
+      `<span class="kanban-card-label-pill" data-label-id="${escapeHtml(l.id)}" style="--label-color:${escapeHtml(safeCssColor(l.color, '#64748b'))}" title="${t('kanban.label.filter_tooltip', { name: escapeHtml(l.name) })}">#${escapeHtml(l.name)}</span>`
     ).join('')
     const overflowHtml = overflow > 0
       ? `<span class="kanban-card-label-pill kanban-card-label-overflow" title="${t('kanban.label.overflow_tooltip', { n: overflow })}">+${overflow}</span>`
@@ -1850,7 +2439,7 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
   const waitReason = card.status === 'waiting' ? kanbanWaitReason(card) : null
   const waitHtml = card.status === 'waiting' && waitReason?.source !== 'blockers'
-    ? `<span class="kanban-card-wait ${waitReason ? `kind-${waitReason.kind}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
+    ? `<span class="kanban-card-wait ${waitReason ? `kind-${escapeHtml(waitReason.kind)}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
     : ''
 
   // Card aging: left stripe + top-right badge based on hours since last update.
@@ -1878,9 +2467,9 @@ function createCardEl(card, embeddedChildren = []) {
       const days = Math.floor(hoursOld / 24)
       const ageLabel = days >= 1 ? `${days}d` : `${Math.floor(hoursOld)}h`
       const exact = new Date(agingBasis * 1000).toLocaleString('hu-HU')
-      agingBadgeHtml = `<span class="kanban-card-aging-badge kanban-card-aging-${agingLevel}" style="color:${agingColor}" title="${t('kanban.aging.tooltip', { exact })}">⏳ ${ageLabel}</span>`
+      agingBadgeHtml = `<span class="kanban-card-aging-badge kanban-card-aging-${agingLevel}" style="color:${escapeHtml(safeCssColor(agingColor))}" title="${t('kanban.aging.tooltip', { exact })}">⏳ ${ageLabel}</span>`
       el.dataset.aging = agingLevel
-      el.style.setProperty('--card-aging-color', agingColor)
+      el.style.setProperty('--card-aging-color', safeCssColor(agingColor))
     }
   }
 
@@ -1899,10 +2488,17 @@ function createCardEl(card, embeddedChildren = []) {
     embeddedHtml = `<div class="kanban-embedded-subtasks">${items}</div>`
   }
 
+  // Evidence on done: what the closing agent said it checked. Shown only on
+  // done cards that carry it; the full text is in the tooltip and the detail.
+  const evidence = card.status === 'done' && typeof card.done_evidence === 'string' ? card.done_evidence.trim() : ''
+  const evidenceHtml = evidence
+    ? `<span class="kanban-card-evidence" title="${escapeAttr(t('kanban.evidence.tooltip', { text: evidence }))}">${escapeHtml(t('kanban.evidence.badge'))}</span>`
+    : ''
+
   el.innerHTML = `
     ${projectHtml}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
-    <div class="kanban-card-footer">${assigneeHtml}${dueHtml}${waitHtml}${blockedHtml}</div>
+    <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${dueHtml}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
@@ -2004,7 +2600,7 @@ function wireKanbanColumnDnD(col) {
       if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
       loadKanban()
     } catch {
-      showToast(t('kanban.toast.move_error'))
+      showToast(t('kanban.toast.move_error'), 'error')
     }
   })
 }
@@ -2017,7 +2613,7 @@ function kanbanAskWaitReason(card) {
         <div class="modal-header"><h3 id="kanbanWaitTitle">${t('kanban.wait.question')}</h3></div>
         <div class="modal-body">
           <div class="kanban-wait-kinds">
-            ${['owner', 'external', 'card', 'date'].map((kind, i) => `<label><input type="radio" name="wait-kind" value="${kind}" ${i === 0 ? 'checked' : ''}> ${t(`kanban.wait.${kind}`)}</label>`).join('')}
+            ${['owner', 'external', 'card', 'date'].map((kind, i) => `<label><input type="radio" name="wait-kind" value="${escapeHtml(kind)}" ${i === 0 ? 'checked' : ''}> ${escapeHtml(t(`kanban.wait.${kind}`))}</label>`).join('')}
           </div>
           <label class="kanban-wait-field wait-external">${t('kanban.wait.who')}<input type="text" maxlength="200"></label>
           <label class="kanban-wait-field wait-card">${t('kanban.wait.which_card')}<input type="text" autocomplete="off"><small></small></label>
@@ -2229,7 +2825,7 @@ async function kanbanTouchEnd(e) {
   if (chip) {
     // Dropped on the status bar: no position information, so append.
     newStatus = chip.dataset.status
-    sortOrder = document.querySelectorAll(`.kanban-col-body[data-status="${newStatus}"] .kanban-card`).length
+    sortOrder = document.querySelectorAll(`.kanban-col-body[data-status="${CSS.escape(String(newStatus))}"] .kanban-card`).length
   } else if (col) {
     newStatus = col.dataset.status
     const after = getDragAfterElement(col, p.clientY)
@@ -2246,7 +2842,7 @@ async function kanbanTouchEnd(e) {
     if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
     loadKanban()
   } catch {
-    showToast(t('kanban.toast.move_error'))
+    showToast(t('kanban.toast.move_error'), 'error')
   }
 }
 
@@ -2294,6 +2890,13 @@ function getDragAfterElement(col, y) {
   return closest
 }
 
+// The card version the edit form was FILLED from (PUT /api/kanban/:id refuses a
+// stale one with 409). The form is the one write path that does not round-trip the
+// card object -- it rebuilds the body from its fields -- so without this it would be
+// the one UI write that can still replace someone else's description. null = a new
+// card, or a card from a server without versions: the PUT then goes unchecked.
+let cardEditBaseVersion = null
+
 // === New card modal ===
 function openNewCardModal(status) {
   document.getElementById('cardModalTitle').textContent = t('kanban.modal.title_new')
@@ -2303,7 +2906,9 @@ function openNewCardModal(status) {
   document.getElementById('cardPriority').value = 'normal'
   document.getElementById('cardProject').value = ''
   document.getElementById('cardDue').value = ''
+  document.getElementById('cardStart').value = ''
   document.getElementById('cardEditId').value = ''
+  cardEditBaseVersion = null
   document.getElementById('cardEditStatus').value = status || 'planned'
   populateAssigneeSelect('cardAssignee')
   populateProjectSuggestions()
@@ -2313,7 +2918,7 @@ function openNewCardModal(status) {
 
 function populateAssigneeSelect(selectId, selected) {
   const sel = document.getElementById(selectId)
-  sel.innerHTML = '<option value="">-- Nincs --</option>'
+  sel.innerHTML = `<option value="">${escapeHtml(t('kanban.meta.none'))}</option>`
   for (const a of kanbanAssignees) {
     const opt = document.createElement('option')
     opt.value = a.name
@@ -2338,19 +2943,32 @@ document.getElementById('saveCardBtn').addEventListener('click', async () => {
     due_date: document.getElementById('cardDue').value
       ? Math.floor(new Date(document.getElementById('cardDue').value).getTime() / 1000)
       : null,
+    start_date: document.getElementById('cardStart').value
+      ? Math.floor(new Date(document.getElementById('cardStart').value).getTime() / 1000)
+      : null,
   }
 
   const editId = document.getElementById('cardEditId').value
 
   try {
     if (editId) {
+      if (cardEditBaseVersion !== null) data.expected_version = cardEditBaseVersion
       const res = await fetch(`/api/kanban/${encodeURIComponent(editId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       })
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || res.status) }
-      showToast(t('kanban.toast.card_updated'))
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}))
+        if (res.status === 409 && e.conflict === 'stale_version') {
+          // The modal STAYS OPEN: the typed text is the only copy of it, and closing
+          // would destroy it to report that something else was nearly destroyed.
+          showToast(t('kanban.toast.stale_version_form'), { kind: 'warn', duration: 8000 })
+          return
+        }
+        throw new Error(e.error || res.status)
+      }
+      showToast(t('kanban.toast.card_updated'), 'success')
     } else {
       data.status = document.getElementById('cardEditStatus').value
       const res = await fetch('/api/kanban', {
@@ -2359,12 +2977,12 @@ document.getElementById('saveCardBtn').addEventListener('click', async () => {
         body: JSON.stringify(data),
       })
       if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || res.status) }
-      showToast(t('kanban.toast.card_created'))
+      showToast(t('kanban.toast.card_created'), 'success')
     }
     closeModal(cardModalOverlay)
     loadKanban()
   } catch (err) {
-    showToast(t('kanban.toast.save_error_msg', { msg: err.message }))
+    showToast(t('kanban.toast.save_error_msg', { msg: err.message }), 'error')
   }
 })
 
@@ -2391,20 +3009,21 @@ async function renderCardLabelsSection(card) {
   for (const label of attached) {
     const pill = document.createElement('span')
     pill.className = 'label-pill'
-    pill.style.setProperty('--label-color', label.color)
+    pill.style.setProperty('--label-color', safeCssColor(label.color, '#64748b'))
     pill.innerHTML = `#${escapeHtml(label.name)} <button class="label-pill-remove" title="${t('kanban.label.remove_btn')}" aria-label="${t('kanban.label.remove_btn')}">&times;</button>`
     pill.querySelector('.label-pill-remove').addEventListener('click', async () => {
       try {
         await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels/${encodeURIComponent(label.id)}`, { method: 'DELETE' })
         renderCardLabelsSection(card)
         loadKanban()
-      } catch { showToast(t('kanban.toast.label_remove_error')) }
+      } catch { showToast(t('kanban.toast.label_remove_error'), 'error') }
     })
     listEl.appendChild(pill)
   }
 
   const attachedIds = new Set(attached.map((l) => l.id))
-  addSelect.innerHTML = `<option value="">-- ${t('kanban.label.add_placeholder')} --</option>`
+  // The key already carries its dashes (index.html shows it as is), so none are added here.
+  addSelect.innerHTML = `<option value="">${escapeHtml(t('kanban.label.add_placeholder'))}</option>`
   for (const label of kanbanAllLabels) {
     if (attachedIds.has(label.id)) continue
     const opt = document.createElement('option')
@@ -2422,7 +3041,7 @@ async function renderCardLabelsSection(card) {
       })
       renderCardLabelsSection(card)
       loadKanban()
-    } catch { showToast(t('kanban.toast.label_add_error')) }
+    } catch { showToast(t('kanban.toast.label_add_error'), 'error') }
   }
 
   newForm.style.display = 'none'
@@ -2437,7 +3056,7 @@ async function renderCardLabelsSection(card) {
   palette.forEach((color, i) => {
     const sw = document.createElement('span')
     sw.className = 'label-color-swatch' + (i === 0 ? ' selected' : '')
-    sw.style.background = color
+    sw.style.backgroundColor = safeCssColor(color)
     sw.addEventListener('click', () => {
       selectedColor = color
       newColorsEl.querySelectorAll('.label-color-swatch').forEach((s) => s.classList.remove('selected'))
@@ -2454,7 +3073,7 @@ async function renderCardLabelsSection(card) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, color: selectedColor }),
       })
-      if (!r.ok) { showToast(t('kanban.toast.label_create_error')); return }
+      if (!r.ok) { showToast(t('kanban.toast.label_create_error'), 'error'); return }
       const newLabel = await r.json()
       kanbanAllLabels.push(newLabel)
       await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`, {
@@ -2464,7 +3083,7 @@ async function renderCardLabelsSection(card) {
       newForm.style.display = 'none'
       renderCardLabelsSection(card)
       loadKanban()
-    } catch { showToast(t('kanban.toast.label_create_error')) }
+    } catch { showToast(t('kanban.toast.label_create_error'), 'error') }
   }
 }
 
@@ -2472,6 +3091,58 @@ async function renderCardLabelsSection(card) {
 // Renders both directions from one GET: what this card waits on, and what waits
 // on it. The reverse list is read-only on purpose -- a block is removed from the
 // card that carries it, so there is exactly one place to clear each link.
+// Card 0f21864e (#568): the assignee's token use while this card was
+// in_progress. The number is an upper bound when the agent had other cards
+// in_progress at the same time, and the text says so instead of splitting it.
+function formatTokenCount(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M'
+  if (n >= 1e3) return Math.round(n / 1e3) + 'k'
+  return String(n)
+}
+
+async function renderCardTokensSection(card) {
+  const box = document.getElementById('cardDetailTokens')
+  const body = document.getElementById('cardDetailTokensBody')
+  if (!box || !body) return
+  box.hidden = true
+  body.textContent = ''
+  let data
+  try {
+    const r = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/tokens`)
+    if (!r.ok) return
+    data = await r.json()
+  } catch { return }
+  if (!data || !data.agent || !Array.isArray(data.windows) || data.windows.length === 0) return
+  const lines = []
+  if (data.totalCalls === 0) {
+    lines.push(t('kanban.tokens.none'))
+  } else {
+    // Cache reads dominate the raw sum (96-98% on 4 live cards), so the
+    // headline names the three kinds instead of one big number.
+    lines.push(t('kanban.tokens.total', {
+      output: formatTokenCount(data.outputTokens),
+      fresh: formatTokenCount(data.freshInputTokens),
+      cached: formatTokenCount(data.cacheReadTokens),
+      calls: data.totalCalls,
+    }))
+    for (const m of data.perModel) {
+      lines.push(`${m.model || '?'}: ${t('kanban.tokens.model_line', { output: formatTokenCount(m.outputTokens), calls: m.calls })}`)
+    }
+  }
+  if (data.overlappingCards > 0) lines.push(t('kanban.tokens.overlap', { n: data.overlappingCards }))
+  const lastTo = data.windows[data.windows.length - 1].to
+  if (data.dataUntil && data.dataUntil < lastTo) {
+    lines.push(t('kanban.tokens.data_until', { time: new Date(data.dataUntil * 1000).toLocaleString() }))
+  }
+  for (const line of lines) {
+    const div = document.createElement('div')
+    div.textContent = line
+    body.appendChild(div)
+  }
+  box.title = t('kanban.tokens.tooltip', { agent: data.agent })
+  box.hidden = false
+}
+
 async function renderCardBlockersSection(card) {
   const listEl = document.getElementById('cardBlockerList')
   const addSelect = document.getElementById('cardBlockerAdd')
@@ -2504,7 +3175,7 @@ async function renderCardBlockersSection(card) {
     link.addEventListener('click', () => {
       const target = kanbanCards.find((c) => c.id === ref.id)
       if (target) showCardDetail(target)
-      else showToast(t('kanban.toast.blocker_not_on_board'))
+      else showToast(t('kanban.toast.blocker_not_on_board'), 'warn')
     })
     row.appendChild(link)
     const state = document.createElement('span')
@@ -2523,7 +3194,7 @@ async function renderCardBlockersSection(card) {
           await fetch(`/api/kanban/${encodeURIComponent(card.id)}/blockers/${encodeURIComponent(ref.id)}`, { method: 'DELETE' })
           renderCardBlockersSection(card)
           loadKanban()
-        } catch { showToast(t('kanban.toast.blocker_remove_error')) }
+        } catch { showToast(t('kanban.toast.blocker_remove_error'), 'error') }
       })
       row.appendChild(rm)
     }
@@ -2570,13 +3241,13 @@ async function renderCardBlockersSection(card) {
         // The server's message names the actual reason (cycle, missing card);
         // surfacing it beats a generic failure the operator has to guess at.
         const err = await r.json().catch(() => ({}))
-        showToast(err.error || t('kanban.toast.blocker_add_error'))
+        showToast(err.error || t('kanban.toast.blocker_add_error'), 'error')
         addSelect.value = ''
         return
       }
       renderCardBlockersSection(card)
       loadKanban()
-    } catch { showToast(t('kanban.toast.blocker_add_error')) }
+    } catch { showToast(t('kanban.toast.blocker_add_error'), 'error') }
   }
 }
 
@@ -2610,7 +3281,7 @@ async function showCardDetail(card) {
   const assignee = rawDetailAssignee
     ? kanbanAssignees.find((a) => a.name.toLowerCase() === rawDetailAssignee.toLowerCase())
     : null
-  const assigneeDisplay = assignee ? (assignee.displayName || assignee.name) : (rawDetailAssignee || '-- nincs --')
+  const assigneeDisplay = assignee ? (assignee.displayName || assignee.name) : (rawDetailAssignee || t('kanban.meta.none'))
   const priorityLabels = { low: t('kanban.priority.low'), normal: t('kanban.priority.normal'), high: t('kanban.priority.high'), urgent: t('kanban.priority.urgent') }
   const statusLabels = { planned: t('kanban.status.planned'), in_progress: t('kanban.status.in_progress'), testing: t('kanban.status.testing'), waiting: t('kanban.status.waiting'), done: t('kanban.status.done') }
 
@@ -2623,7 +3294,7 @@ async function showCardDetail(card) {
     </div>
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.status')}</span>
-      <span class="meta-value meta-value-editable" id="metaStatusValue" data-card-id="${card.id}" title="${t('kanban.meta.edit_tooltip')}">${statusLabels[card.status] || card.status}</span>
+      <span class="meta-value meta-value-editable" id="metaStatusValue" data-card-id="${escapeHtml(card.id)}" title="${t('kanban.meta.edit_tooltip')}">${escapeHtml(statusLabels[card.status] || card.status)}</span>
     </div>
     ${card.status === 'waiting' ? `<div class="meta-item kanban-wait-detail">
       <span class="meta-label">${t('kanban.wait.reason')}</span>
@@ -2632,7 +3303,7 @@ async function showCardDetail(card) {
     </div>` : ''}
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.assignee')}</span>
-      <span class="meta-value meta-value-editable" id="metaAssigneeValue" data-card-id="${card.id}" title="${t('kanban.meta.edit_tooltip')}">${escapeHtml(assigneeDisplay)}</span>
+      <span class="meta-value meta-value-editable" id="metaAssigneeValue" data-card-id="${escapeHtml(card.id)}" title="${t('kanban.meta.edit_tooltip')}">${escapeHtml(assigneeDisplay)}</span>
     </div>
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.priority')}</span>
@@ -2641,6 +3312,10 @@ async function showCardDetail(card) {
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.project')}</span>
       <span class="meta-value">${card.project ? escapeHtml(card.project) : t('kanban.meta.none')}</span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">${t('kanban.meta.start')}</span>
+      <span class="meta-value">${card.start_date ? new Date(card.start_date * 1000).toLocaleDateString(_lang === 'en' ? 'en-US' : 'hu-HU') : t('kanban.meta.none')}</span>
     </div>
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.deadline')}</span>
@@ -2666,7 +3341,7 @@ async function showCardDetail(card) {
       card.wait_until = wait.until || null
       await loadKanban()
       showCardDetail(kanbanCards.find((candidate) => candidate.id === card.id) || card)
-    } catch { showToast(t('kanban.toast.move_error')) }
+    } catch { showToast(t('kanban.toast.move_error'), 'error') }
   })
   const waitClear = meta.querySelector('.wait-clear')
   if (waitClear) waitClear.addEventListener('click', async () => {
@@ -2676,7 +3351,7 @@ async function showCardDetail(card) {
       card.wait_kind = card.wait_note = card.wait_until = null
       await loadKanban()
       showCardDetail(kanbanCards.find((candidate) => candidate.id === card.id) || card)
-    } catch { showToast(t('kanban.toast.move_error')) }
+    } catch { showToast(t('kanban.toast.move_error'), 'error') }
   })
 
   // Inline edit for status on detail view. HTML5 drag & drop is the only way to
@@ -2710,11 +3385,11 @@ async function showCardDetail(card) {
         if (!(await kanbanMoveRequest(card, newVal, 0))) { restore(current); return }
         card.status = newVal
         restore(newVal)
-        showToast(t('kanban.toast.status_updated'))
+        showToast(t('kanban.toast.status_updated'), 'success')
         loadKanban && loadKanban()
       } catch {
         restore(current)
-        showToast(t('kanban.toast.move_error'))
+        showToast(t('kanban.toast.move_error'), 'error')
       }
     }
     sel.addEventListener('change', save)
@@ -2730,7 +3405,7 @@ async function showCardDetail(card) {
     const current = card.assignee || ''
     const sel = document.createElement('select')
     sel.style.cssText = 'padding:2px 6px; border-radius:4px; border:1px solid var(--border); background:var(--bg-card); color:var(--text); font-size:inherit'
-    sel.innerHTML = '<option value="">-- Nincs --</option>'
+    sel.innerHTML = `<option value="">${escapeHtml(t('kanban.meta.none'))}</option>`
     for (const a of kanbanAssignees) {
       const opt = document.createElement('option')
       opt.value = a.name
@@ -2744,7 +3419,7 @@ async function showCardDetail(card) {
     const save = async () => {
       const newVal = sel.value || null
       if (newVal === current || (newVal === null && !current)) {
-        assigneeValueEl.textContent = current ? current : '-- nincs --'
+        assigneeValueEl.textContent = current ? current : t('kanban.meta.none')
         return
       }
       try {
@@ -2753,20 +3428,35 @@ async function showCardDetail(card) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...card, assignee: newVal }),
         })
+        // `{...card}` carries the version this object was loaded at, so a card that
+        // changed meanwhile is refused instead of having its description reverted.
+        if (r.status === 409) {
+          const e = await r.json().catch(() => ({}))
+          if (e.conflict === 'stale_version') {
+            assigneeValueEl.textContent = current ? current : t('kanban.meta.none')
+            showToast(t('kanban.toast.stale_version'), { kind: 'warn', duration: 6000 })
+            loadKanban && loadKanban()
+            return
+          }
+        }
         if (!r.ok) throw new Error('PUT failed')
+        // The next whole-card write from this same view must carry the NEW version,
+        // or it would be refused as stale against our own write.
+        const saved = await r.json().catch(() => ({}))
+        if (Number.isInteger(saved.version)) card.version = saved.version
         card.assignee = newVal
-        assigneeValueEl.textContent = newVal ? newVal : '-- nincs --'
-        showToast(t('kanban.toast.assignee_updated'))
+        assigneeValueEl.textContent = newVal ? newVal : t('kanban.meta.none')
+        showToast(t('kanban.toast.assignee_updated'), 'success')
         loadKanban && loadKanban()
       } catch {
-        assigneeValueEl.textContent = current ? current : '-- nincs --'
-        showToast(t('kanban.toast.save_error'))
+        assigneeValueEl.textContent = current ? current : t('kanban.meta.none')
+        showToast(t('kanban.toast.save_error'), 'error')
       }
     }
     sel.addEventListener('change', save)
     sel.addEventListener('blur', () => {
       if (assigneeValueEl.querySelector('select')) {
-        assigneeValueEl.textContent = card.assignee ? card.assignee : '-- nincs --'
+        assigneeValueEl.textContent = card.assignee ? card.assignee : t('kanban.meta.none')
       }
     })
   })
@@ -2783,9 +3473,16 @@ async function showCardDetail(card) {
   testStepsBody.textContent = steps
   testStepsBox.hidden = !steps
   testStepsBox.classList.toggle('is-testing', !!steps && card.status === 'testing')
+  const evidenceBox = document.getElementById('cardDetailEvidence')
+  if (evidenceBox) {
+    const ev = typeof card.done_evidence === 'string' ? card.done_evidence.trim() : ''
+    document.getElementById('cardDetailEvidenceBody').textContent = ev
+    evidenceBox.hidden = !ev
+  }
 
   renderCardLabelsSection(card)
   renderCardBlockersSection(card)
+  renderCardTokensSection(card)
 
   // #115: Parent meta row — dropdown replaces the old read-only display; shown only when editable
   const parentMetaItem = document.getElementById('parentMetaItem')
@@ -2814,8 +3511,14 @@ async function showCardDetail(card) {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...card, parent_id: newParentId }),
       })
-      if (r.ok) { card.parent_id = newParentId; showToast(label); loadKanban(); showCardDetail(card) }
-      else showToast(t('kanban.toast.save_error'))
+      if (r.ok) {
+        const saved = await r.json().catch(() => ({}))
+        if (Number.isInteger(saved.version)) card.version = saved.version
+        card.parent_id = newParentId; showToast(label, 'success'); loadKanban(); showCardDetail(card)
+      } else if (r.status === 409 && (await r.json().catch(() => ({}))).conflict === 'stale_version') {
+        showToast(t('kanban.toast.stale_version'), { kind: 'warn', duration: 6000 })
+        loadKanban()
+      } else showToast(t('kanban.toast.save_error'), 'error')
     }
     parentMetaItem.style.display = ''
   } else {
@@ -2843,7 +3546,7 @@ async function showCardDetail(card) {
   // Author select for new comment. Default to the bot assignee resolved by
   // type (never a hard-coded display name -- BOT_NAME differs per deployment),
   // falling back to the first assignee. The old literal 'Marveen' never matched
-  // on non-Marveen installs, so the select stayed on "-- Nincs --" and the
+  // on non-Marveen installs, so the select stayed on "-- nincs --" and the
   // comment submit silently no-opped (addCommentBtn returns when !author).
   // (Resolution of the #254/#241 overlap: keep #241's type-resolved default
   // over #254's hard-coded "Gábor" -- same deployment-agnostic reasoning.)
@@ -2856,7 +3559,7 @@ async function showCardDetail(card) {
     const content = document.getElementById('commentContent').value.trim()
     const author = document.getElementById('commentAuthor').value
     if (!content) { document.getElementById('commentContent').focus(); return }
-    if (!author) { showToast(t('kanban.toast.comment_no_author')); return }
+    if (!author) { showToast(t('kanban.toast.comment_no_author'), 'warn'); return }
     try {
       const res = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/comments`, {
         method: 'POST',
@@ -2868,13 +3571,13 @@ async function showCardDetail(card) {
       if (!res.ok) {
         let msg = `HTTP ${res.status}`
         try { msg = (await res.json()).error || msg } catch {}
-        showToast(t('kanban.toast.comment_failed', { msg }))
+        showToast(t('kanban.toast.comment_failed', { msg }), 'error')
         return
       }
       document.getElementById('commentContent').value = ''
       showCardDetail(card) // refresh
     } catch {
-      showToast(t('kanban.toast.comment_error'))
+      showToast(t('kanban.toast.comment_error'), 'error')
     }
   }
 
@@ -2890,7 +3593,13 @@ async function showCardDetail(card) {
     document.getElementById('cardDue').value = card.due_date
       ? new Date(card.due_date * 1000).toISOString().split('T')[0]
       : ''
+    document.getElementById('cardStart').value = card.start_date
+      ? new Date(card.start_date * 1000).toISOString().split('T')[0]
+      : ''
     document.getElementById('cardEditId').value = card.id
+    // Taken at FILL time, not at save time: it has to describe the text the user
+    // is about to edit on top of, or the check certifies nothing.
+    cardEditBaseVersion = Number.isInteger(card.version) ? card.version : null
     document.getElementById('cardEditStatus').value = card.status
     populateAssigneeSelect('cardAssignee', card.assignee)
     populateProjectSuggestions()
@@ -2902,23 +3611,29 @@ async function showCardDetail(card) {
     try {
       await fetch(`/api/kanban/${encodeURIComponent(card.id)}/archive`, { method: 'POST' })
       closeModal(cardDetailOverlay)
-      showToast(t('kanban.toast.card_archived'))
+      showToast(t('kanban.toast.card_archived'), 'success')
       loadKanban()
     } catch {
-      showToast(t('kanban.toast.archive_error'))
+      showToast(t('kanban.toast.archive_error'), 'error')
     }
   }
 
   // Delete
   document.getElementById('cardDeleteBtn').onclick = async () => {
-    if (!confirm(t('kanban.confirm.delete'))) return
+    const confirmed = await confirmDialog({
+      title: t('kanban.confirm.delete_title'),
+      message: t('kanban.confirm.delete'),
+      okLabel: t('kanban.confirm.delete_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
     try {
       await fetch(`/api/kanban/${encodeURIComponent(card.id)}`, { method: 'DELETE' })
       closeModal(cardDetailOverlay)
-      showToast(t('kanban.toast.card_deleted'))
+      showToast(t('kanban.toast.card_deleted'), 'success')
       loadKanban()
     } catch {
-      showToast(t('common.error_delete'))
+      showToast(t('common.error_delete'), 'error')
     }
   }
 
@@ -2944,11 +3659,11 @@ async function showCardDetail(card) {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ title, parent_id: card.id, status: card.status, priority: card.priority, project: card.project || null, assignee: null }),
           })
-          if (!r.ok) { showToast(t('kanban.toast.subtask_error')); return }
-          showToast(t('kanban.toast.subtask_created'))
+          if (!r.ok) { showToast(t('kanban.toast.subtask_error'), 'error'); return }
+          showToast(t('kanban.toast.subtask_created'), 'success')
           loadKanban()
           showCardDetail(card)
-        } catch { showToast(t('kanban.toast.subtask_error')) }
+        } catch { showToast(t('kanban.toast.subtask_error'), 'error') }
       }
     } else {
       addSubtaskSection.style.display = 'none'
@@ -2966,8 +3681,8 @@ async function showCardDetail(card) {
         div.style.cssText = 'cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:8px'
         const info = document.createElement('div')
         info.style.flex = '1'
-        info.innerHTML = `<div><strong>${escapeHtml(ch.title)}</strong> <span style="color:var(--text-muted)">[${statusLabelsShort[ch.status] || ch.status}]</span></div>
-          <div style="font-size:0.85em;color:var(--text-muted)">${ch.assignee ? escapeHtml(ch.assignee) : ''}${ch.description ? ' -- ' + escapeHtml(ch.description).slice(0, 80) : ''}</div>`
+        info.innerHTML = `<div><strong>${escapeHtml(ch.title)}</strong> <span style="color:var(--text-muted)">[${escapeHtml(statusLabelsShort[ch.status] || ch.status)}]</span></div>
+          <div style="font-size:0.85em;color:var(--text-muted)">${ch.assignee ? escapeHtml(ch.assignee) : ''}${ch.description ? ' -- ' + escSnippet(ch.description, 80) : ''}</div>`
         info.onclick = () => { closeModal(cardDetailOverlay); showCardDetail(ch) }
         div.appendChild(info)
         if (canDeleteChild) {
@@ -2977,14 +3692,20 @@ async function showCardDetail(card) {
           delBtn.textContent = t('kanban.modal.delete_btn')
           delBtn.onclick = async (e) => {
             e.stopPropagation()
-            if (!confirm(t('kanban.confirm.delete_subtask', { title: ch.title }))) return
+            const confirmed = await confirmDialog({
+              title: t('kanban.confirm.delete_subtask_title'),
+              message: t('kanban.confirm.delete_subtask', { title: ch.title }),
+              okLabel: t('kanban.confirm.delete_subtask_ok'),
+              danger: true,
+            })
+            if (!confirmed) return
             try {
               const r = await fetch(`/api/kanban/${encodeURIComponent(ch.id)}`, { method: 'DELETE' })
-              if (!r.ok) { showToast(t('common.error_delete')); return }
-              showToast(t('kanban.toast.subtask_deleted'))
+              if (!r.ok) { showToast(t('common.error_delete'), 'error'); return }
+              showToast(t('kanban.toast.subtask_deleted'), 'success')
               loadKanban()
               showCardDetail(card)
-            } catch { showToast(t('common.error_delete')) }
+            } catch { showToast(t('common.error_delete'), 'error') }
           }
           div.appendChild(delBtn)
         }
@@ -3001,12 +3722,15 @@ async function showCardDetail(card) {
   // Breakdown button
   document.getElementById('cardBreakdownBtn').onclick = async () => {
     const btn = document.getElementById('cardBreakdownBtn')
+    // The label is "⚡ <span data-i18n>…</span>"; put its own nodes back afterwards, so it keeps its
+    // icon and follows a language switch (it used to be overwritten with a hardcoded "Breakdown").
+    const label = [...btn.childNodes]
     btn.disabled = true
     btn.textContent = t('kanban.breakdown.generating')
     try {
       const res = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/breakdown`, { method: 'POST' })
       const data = await res.json()
-      if (!res.ok) { showToast(data.error || 'Hiba'); btn.disabled = false; btn.textContent = 'Breakdown'; return }
+      if (!res.ok) { showToast(data.error || t('kanban.breakdown.failed'), 'error'); return }
       breakdownMode = 'kanban'
       breakdownCardId = card.id
       breakdownSubtasks = data.subtasks
@@ -3014,10 +3738,10 @@ async function showCardDetail(card) {
       const dodSec = document.getElementById('breakdownDoDSection')
       if (dodSec) dodSec.style.display = 'none'
     } catch (err) {
-      showToast('Breakdown hiba')
+      showToast(t('kanban.breakdown.failed'), 'error')
     } finally {
       btn.disabled = false
-      btn.textContent = 'Breakdown'
+      btn.replaceChildren(...label)
     }
   }
 
@@ -3025,25 +3749,25 @@ async function showCardDetail(card) {
 }
 
 async function triggerBreakdown(card) {
-  const btn = document.querySelector(`.kanban-card[data-id="${card.id}"] .card-breakdown-btn`)
+  const btn = document.querySelector(`.kanban-card[data-id="${CSS.escape(String(card.id))}"] .card-breakdown-btn`)
   if (btn) { btn.disabled = true; btn.textContent = '...' }
   try {
     const res = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/breakdown`, { method: 'POST' })
     const data = await res.json()
-    if (!res.ok) { showToast(data.error || 'Breakdown hiba'); return }
+    if (!res.ok) { showToast(data.error || t('kanban.breakdown.failed'), 'error'); return }
     breakdownMode = 'kanban'
     breakdownCardId = card.id
     breakdownSubtasks = data.subtasks
     showBreakdownModal(data.subtasks, card)
   } catch {
-    showToast('Breakdown hiba')
+    showToast(t('kanban.breakdown.failed'), 'error')
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '⚡' }
   }
 }
 
 function showBreakdownModal(subtasks, parentCard) {
-  document.getElementById('breakdownProvider').textContent = t('kanban.breakdown.parent_label', { title: escapeHtml(parentCard.title) })
+  document.getElementById('breakdownProvider').textContent = t('kanban.breakdown.parent_label', { title: parentCard.title })
   const list = document.getElementById('breakdownList')
   list.innerHTML = ''
 
@@ -3063,15 +3787,15 @@ function showBreakdownModal(subtasks, parentCard) {
         <input type="text" class="breakdown-title-input" value="${escapeHtml(st.title)}"
           style="flex:1; padding:5px 8px; border-radius:6px; border:1px solid var(--border); background:var(--bg-card); color:var(--text); font-size:0.9em">
         <label style="font-size:0.8em; white-space:nowrap">
-          <input type="checkbox" class="breakdown-check" data-idx="${i}" checked> Bele
+          <input type="checkbox" class="breakdown-check" data-idx="${i}" checked> ${escapeHtml(t('kanban.breakdown.include'))}
         </label>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
         <select class="breakdown-assignee-select" style="padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:var(--bg-card); color:var(--text); font-size:0.85em">
-          <option value="">-- nincs --</option>
+          <option value="">${escapeHtml(t('kanban.unassigned'))}</option>
           ${assigneeOptions}
         </select>
-        <span class="priority-badge priority-${st.priority}">${priorityLabels[st.priority] || st.priority}</span>
+        <span class="priority-badge priority-${escapeHtml(st.priority)}">${escapeHtml(priorityLabels[st.priority] || st.priority)}</span>
       </div>
     `
     // Set assignee select value after insert
@@ -3095,7 +3819,7 @@ document.getElementById('breakdownAcceptBtn').addEventListener('click', async ()
     const description = breakdownSubtasks[idx]?.description || ''
     accepted.push({ title, assignee, priority, description })
   })
-  if (accepted.length === 0) { showToast(t('kanban.breakdown.select_one')); return }
+  if (accepted.length === 0) { showToast(t('kanban.breakdown.select_one'), 'warn'); return }
   try {
     if (breakdownMode === 'idea') {
       const successCriteria = document.getElementById('breakdownSuccessCriteria')?.value.trim() || undefined
@@ -3105,9 +3829,9 @@ document.getElementById('breakdownAcceptBtn').addEventListener('click', async ()
         body: JSON.stringify({ subtasks: accepted, success_criteria: successCriteria }),
       })
       const data = await res.json()
-      if (!res.ok) { showToast(data.error || 'Hiba'); return }
+      if (!res.ok) { showToast(data.error || t('common.error_save'), 'error'); return }
       closeModal(breakdownOverlay)
-      showToast(t('kanban.breakdown.promoted', { count: data.child_count }))
+      showToast(t('kanban.breakdown.promoted', { count: data.child_count }), 'success')
       loadIdeasPage()
       return
     }
@@ -3117,13 +3841,13 @@ document.getElementById('breakdownAcceptBtn').addEventListener('click', async ()
       body: JSON.stringify({ subtasks: accepted }),
     })
     const data = await res.json()
-    if (!res.ok) { showToast(data.error || 'Hiba'); return }
+    if (!res.ok) { showToast(data.error || t('common.error_save'), 'error'); return }
     closeModal(breakdownOverlay)
     closeModal(cardDetailOverlay)
-    showToast(t('kanban.breakdown.created_count', { count: data.created.length }))
+    showToast(t('kanban.breakdown.created_count', { count: data.created.length }), 'success')
     loadKanban()
   } catch {
-    showToast(t('common.error_save'))
+    showToast(t('common.error_save'), 'error')
   }
 })
 
@@ -3161,6 +3885,8 @@ let agents = []
 // the underlying measurement reads each agent's transcript from disk, so it is
 // only worth paying for when the Agents page is actually being (re)drawn.
 let contextGuardPct = {}
+// CTXUNKNOWNMODEL1122: agents whose pct is measured against an ASSUMED window (unknown model, no limitTokens pinned).
+let contextGuardAssumed = {}
 let currentAgent = null
 // API-safe agent id for the currently open detail modal. Sub-agents key off
 // their name; the main agent's detail object carries name:'marveen' for legacy
@@ -3173,6 +3899,9 @@ let wizardStep = 1
 let generatedClaudeMd = ''
 let generatedSoulMd = ''
 let wizardCreatedName = ''
+// True once step 3's texts came from the created agent's detail. When that GET failed, the boxes start empty and an
+// empty claudeMd/soulMd in the Create PUT would overwrite the generated files (#2845).
+let wizardTextsLoaded = false
 // Set from the POST /api/agents response when the backend fell back to a template
 // because personality generation failed. It answers 200 in that case (the agent
 // EXISTS and works), so `res.ok` alone cannot tell the operator anything -- without
@@ -3183,6 +3912,9 @@ let wizardPersonalityPending = null
 function openModal(overlay) {
   overlay.classList.add('active')
   document.body.style.overflow = 'hidden'
+  // What the fields held when the modal opened (an edit modal is filled before this), so closing it
+  // asks only about real changes, not about text it was opened with.
+  overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
@@ -3194,52 +3926,112 @@ function closeModal(overlay) {
   if (overlay && overlay.id === 'skillModalOverlay') skillModalScope = null
 }
 
-// True if any visible text/textarea field inside the overlay has typed
-// content. Used to gate backdrop-click close so a stray click can't
-// silently discard unsaved input (data loss reported 2026-08-19: a full
-// card description was lost by clicking outside the "Új kártya" modal).
+// True if any visible text/textarea field inside the overlay has content that was not there when the
+// modal opened. Used to gate the close so a stray click can't silently discard unsaved input (data loss
+// reported 2026-08-19: a full card description was lost by clicking outside the "Új kártya" modal).
+// An edit modal (a card, a memory, a schedule) opens filled; it used to ask "unsaved text" on every
+// close, also when nothing had been changed.
 function overlayHasUnsavedInput(overlay) {
-  const fields = overlay.querySelectorAll(
-    'input[type="text"]:not([list]), input[type="date"], input[type="email"], input[type="url"], textarea',
-  )
-  for (const f of fields) {
-    if (f.offsetParent !== null && f.value && f.value.trim()) return true
+  const opened = overlay._openValues
+  for (const f of unsavedInputFields(overlay)) {
+    if (f.offsetParent === null || f.readOnly || f.disabled || !f.value || !f.value.trim()) continue
+    if (opened && opened.get(f) === f.value) continue
+    return true
   }
   return false
 }
 
-// Backdrop click closes the modal only if it has no unsaved input; if it
-// does, a confirm() gates the close so the click has to be deliberate.
-function attachOverlayCloseGuard(overlay) {
-  overlay.addEventListener('click', (e) => {
-    if (e.target !== overlay) return
-    if (overlayHasUnsavedInput(overlay) && !confirm('Van be nem mentett szöveg -- biztosan bezárod mentés nélkül?')) return
-    closeModal(overlay)
+// The text fields whose content a close could lose.
+function unsavedInputFields(overlay) {
+  return [...overlay.querySelectorAll(
+    'input[type="text"]:not([list]), input[type="date"], input[type="email"], input[type="url"], textarea',
+  )]
+}
+
+// A save that keeps its modal open (the agent's settings): the saved text is what the field now holds
+// "as opened", so closing afterwards does not ask about changes that are already saved.
+function markFieldSaved(el) {
+  const overlay = el && el.closest ? el.closest('.modal-overlay') : null
+  if (overlay && overlay._openValues) overlay._openValues.set(el, el.value)
+}
+
+// The default question before a guarded modal closes: none for an empty form; with typed input, a
+// confirm dialog, so the close has to be deliberate. The dialog opens on top of this modal; its own
+// backdrop click and Escape are a "no".
+async function confirmUnsavedInputClose(overlay) {
+  if (!overlayHasUnsavedInput(overlay)) return true
+  return confirmDialog({
+    title: t('common.confirm.unsaved_title'),
+    message: t('common.confirm.unsaved'),
+    okLabel: t('common.confirm.unsaved_ok'),
+    danger: true,
   })
 }
 
-// Wizard open
-addBtn.addEventListener('click', () => {
+// Every way of closing a guarded modal goes through here: the backdrop click, its own close button,
+// and Escape. Before, only the backdrop asked, so the close button or Escape still dropped the input.
+async function requestOverlayClose(overlay) {
+  const check = overlay._closeCheck
+  if (check && !(await check())) return
+  closeModal(overlay)
+}
+
+// Registers the modal's question (by default the unsaved-input one; a modal that knows better, like
+// the skill editor, passes its own) and wires the backdrop click. The question is kept on the element
+// itself: the first modals are guarded near the top of this file, long before a module-level Map
+// declared here would be initialized.
+function attachOverlayCloseGuard(overlay, check = () => confirmUnsavedInputClose(overlay)) {
+  overlay._closeCheck = check
+  overlay.addEventListener('click', async (e) => {
+    if (e.target !== overlay) return
+    await requestOverlayClose(overlay)
+  })
+}
+
+// OWNERGATE2-1104: creating an agent (POST /api/agents, then the PUT of its CLAUDE.md/SOUL.md) needs the owner. The
+// public status says whether this window can act as the owner: no login set up yet (the token is the owner then), a
+// browser login, or the owner's session cookie beside the token or the Bridge key. An unknown answer opens the
+// wizard anyway; the server's own gate still decides.
+async function canActAsOwnerNow() {
+  try {
+    const r = await fetch('/api/auth/status', { cache: 'no-store' })
+    if (!r.ok) return true
+    const s = await r.json()
+    return Boolean(s && (s.setup_required || s.method === 'session' || s.owner_session === true))
+  } catch {
+    return true
+  }
+}
+
+// Wizard open: without the owner, the login comes first, so no create starts that the server would refuse halfway.
+addBtn.addEventListener('click', async () => {
+  if (!(await canActAsOwnerNow())) {
+    showToast(t('common.owner_session_required'), 'warn')
+    if (typeof window.mvShowLogin === 'function') window.mvShowLogin({ cancellable: true })
+    return
+  }
   resetWizard()
   openModal(agentWizardOverlay)
   setTimeout(() => agentName.focus(), 200)
 })
 
 // Close buttons
-document.getElementById('wizardClose').addEventListener('click', () => closeModal(agentWizardOverlay))
-document.getElementById('agentDetailClose').addEventListener('click', () => closeModal(agentDetailOverlay))
-document.getElementById('skillModalClose').addEventListener('click', () => closeModal(skillModalOverlay))
+document.getElementById('wizardClose').addEventListener('click', () => requestOverlayClose(agentWizardOverlay))
+document.getElementById('agentDetailClose').addEventListener('click', () => requestOverlayClose(agentDetailOverlay))
+document.getElementById('skillModalClose').addEventListener('click', () => requestOverlayClose(skillModalOverlay))
 
 // Click-outside-to-close
 attachOverlayCloseGuard(agentWizardOverlay)
 attachOverlayCloseGuard(agentDetailOverlay)
 attachOverlayCloseGuard(skillModalOverlay)
 
-// Close all modals on Escape
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    document.querySelectorAll('.modal-overlay.active').forEach((o) => closeModal(o))
-  }
+// Close all modals on Escape. A confirmDialog on top answers its own Escape as a "no", so the modal
+// under it stays open (closing it too would drop the input the dialog was protecting). A guarded
+// modal asks first, as its backdrop and close button do.
+document.addEventListener('keydown', async (e) => {
+  if (e.key !== 'Escape') return
+  if (document.querySelector('.confirm-dialog')) return
+  for (const o of document.querySelectorAll('.modal-overlay.active')) await requestOverlayClose(o)
 })
 
 // === Avatar Gallery ===
@@ -3274,6 +4066,15 @@ async function loadProfiles() {
   return cachedProfiles || []
 }
 
+// HOSTINGERI18NFU2: a shipped profile template is Hungarian only (templates/profiles/*.json). Its label and description
+// get a lang key when one exists and the server's text is still the shipped one (the hu.js value): an edited template
+// is shown as written. The key rides on data-i18n, so a later language switch redraws it.
+function profileTextKey(p, field) {
+  const key = `agents.profile.${p.id}.${field}`
+  const shipped = window._i18n?.hu?.[key]
+  return shipped !== undefined && shipped === (field === 'label' ? p.label : p.description) ? key : null
+}
+
 function populateProfileSelect(selectEl, descEl, selected) {
   loadProfiles().then((profiles) => {
     selectEl.innerHTML = ''
@@ -3281,7 +4082,9 @@ function populateProfileSelect(selectEl, descEl, selected) {
       const opt = document.createElement('option')
       opt.value = p.id
       const tag = p.permissionMode === 'strict' ? ` (${t('agents.strict_mode')})` : ''
-      opt.textContent = `${p.label}${tag}`
+      const labelKey = profileTextKey(p, 'label')
+      if (labelKey && !tag) opt.dataset.i18n = labelKey
+      opt.textContent = `${labelKey ? t(labelKey) : p.label}${tag}`
       if (p.id === selected) opt.selected = true
       selectEl.appendChild(opt)
     }
@@ -3298,12 +4101,15 @@ function populateProfileSelect(selectEl, descEl, selected) {
       selectEl.prepend(opt)
     }
     const updateDesc = () => {
+      delete descEl.dataset.i18n
       if (missing && selectEl.value === missing) {
         descEl.textContent = t('agents.profile_missing_desc', { id: missing })
         return
       }
       const p = profiles.find(x => x.id === selectEl.value)
-      descEl.textContent = p ? p.description : ''
+      const descKey = p ? profileTextKey(p, 'description') : null
+      if (descKey) descEl.dataset.i18n = descKey
+      descEl.textContent = descKey ? t(descKey) : (p ? p.description : '')
     }
     selectEl.onchange = updateDesc
     updateDesc()
@@ -3386,6 +4192,8 @@ function resetWizard() {
   agentName.value = ''
   agentDesc.value = ''
   agentModel.value = 'inherit'
+  document.getElementById('agentModelCustomModelId').value = ''
+  updateCustomModelIdRow(agentModel)
   loadAvailableModels()
   loadOllamaModels()
   selectedAvatar = null
@@ -3395,6 +4203,7 @@ function resetWizard() {
   generatedClaudeMd = ''
   generatedSoulMd = ''
   wizardCreatedName = ''
+  wizardTextsLoaded = false
   wizardPersonalityPending = null
   renderWizardPendingBanner()
   document.getElementById('wizardClaudeMd').value = ''
@@ -3420,12 +4229,30 @@ function updateWizardUI() {
   document.getElementById('wizardStep3').hidden = wizardStep !== 3
 }
 
+// The model ID field shows with a custom provider, as in the agent editor.
+agentModel.addEventListener('change', () => updateCustomModelIdRow(agentModel))
+
 // Step 1 -> Step 2 (generate)
 document.getElementById('wizardNextBtn').addEventListener('click', async () => {
+  // The agent already exists (Back from step 3): Next returns to its review and never POSTs again, so a second Next
+  // cannot answer 409 or, after a rename, create a second agent (#2845). The step 1 fields are not applied again,
+  // and the toast says so.
+  if (wizardCreatedName) {
+    showToast(t('agents.wizard.already_created', { name: wizardCreatedName }))
+    wizardStep = 3
+    updateWizardUI()
+    return
+  }
   const name = agentName.value.trim()
   const desc = agentDesc.value.trim()
+  // A custom provider goes in its own field with the model id typed beside it, as the agent editor saves it.
+  const modelVal = agentModel.value
+  const customProvider = modelVal.startsWith('custom:') ? modelVal.slice('custom:'.length) : null
+  const customModelInput = document.getElementById('agentModelCustomModelId')
+  const customModelId = customProvider ? customModelInput.value.trim() : ''
   if (!name) { agentName.focus(); return }
   if (!desc) { agentDesc.focus(); return }
+  if (customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
 
   wizardStep = 2
   updateWizardUI()
@@ -3441,14 +4268,15 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       body: JSON.stringify({
         name,
         description: desc,
-        model: agentModel.value,
+        model: customProvider ? customModelId : modelVal,
+        customProvider,
         profile: document.getElementById('agentProfile').value,
       }),
     })
 
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Ismeretlen hiba')
+      throw new Error(err.error || t('common.unknown'))
     }
 
     const result = await res.json()
@@ -3471,6 +4299,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       const detail = await detailRes.json()
       generatedClaudeMd = detail.claudeMd || detail.content || ''
       generatedSoulMd = detail.soulMd || ''
+      wizardTextsLoaded = true
     }
 
     statusEl.textContent = t('kanban.breakdown.running')
@@ -3501,8 +4330,17 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       updateWizardUI()
     }, 600)
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
-    wizardStep = 1
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
+    // Back to step 1 only when the create POST itself failed. Once the agent exists, a later error (detail fetch,
+    // avatar) goes on to its review: step 1 would only offer to create it again (#2845).
+    if (wizardCreatedName) {
+      wizardStep = 3
+      document.getElementById('wizardClaudeMd').value = generatedClaudeMd
+      document.getElementById('wizardSoulMd').value = generatedSoulMd
+      renderWizardPendingBanner()
+    } else {
+      wizardStep = 1
+    }
     updateWizardUI()
   }
 })
@@ -3527,20 +4365,24 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
   createBtn.querySelector('.btn-loading').hidden = false
 
   try {
-    // Update with edited content
+    // Update with edited content. A text that never loaded and is still empty is left out: the server keeps the
+    // generated file for an omitted field, while an empty string would overwrite it (#2845).
+    const edits = {}
+    if (wizardTextsLoaded || claudeMd) edits.claudeMd = claudeMd
+    if (wizardTextsLoaded || soulMd) edits.soulMd = soulMd
     const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ claudeMd, soulMd }),
+      body: JSON.stringify(edits),
     })
 
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Ismeretlen hiba')
+      throw new Error(err.error || t('common.unknown'))
     }
 
     closeModal(agentWizardOverlay)
-    showToast('Ugynok letrehozva. Kosd be a csatornat a parosatashoz.')
+    showToast(t('agents.wizard.created'), 'success')
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.
@@ -3549,7 +4391,7 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
       switchAgentTab('channel')
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     createBtn.disabled = false
     createBtn.querySelector('.btn-text').hidden = false
@@ -3558,10 +4400,77 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 })
 
 // === Toast ===
+// The second argument is the duration in ms, a kind, or both: showToast(msg, 8000), showToast(msg, 'error'),
+// showToast(msg, { kind: 'error', duration: 8000 }). The kind colours the toast (.toast-error / .toast-success /
+// .toast-warn in style.css); without one, or with an unknown one, it stays the neutral toast. Anything but a
+// finite duration means the default (a type word where the duration went once made the delay NaN, and the toast was
+// gone at once).
 function showToast(msg, duration = 3000) {
+  const TOAST_KINDS = ['error', 'success', 'warn']
+  let kind = ''
+  if (typeof duration === 'string') { kind = duration; duration = 3000 }
+  else if (duration && typeof duration === 'object') { kind = duration.kind; duration = duration.duration }
+  if (typeof duration !== 'number' || !Number.isFinite(duration)) duration = 3000
   toast.textContent = msg
+  for (const k of TOAST_KINDS) toast.classList.toggle('toast-' + k, k === kind)
   toast.classList.add('visible')
-  setTimeout(() => toast.classList.remove('visible'), duration)
+  setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
+}
+
+// A long message (a refusal with its reason and the steps to fix it) needs more
+// than the default 3 s to be read: about 60 ms per character, at most 15 s. Never
+// shorter than the duration the caller asked for.
+function toastDuration(msg, duration) {
+  return Math.max(duration, Math.min(15000, String(msg ?? '').length * 60))
+}
+
+// The server's answer decides what an action toast says (#2424-#2427): a refused
+// request is never shown as done. readActionReply() keeps the status and the JSON
+// body (an empty object when there is none). refusalReason() is the text for a
+// refusal: the owner-session refusal in the page language (the server's English
+// text is written for API callers), otherwise the server's own reason, otherwise
+// the HTTP status.
+async function readActionReply(res) {
+  const body = await res.json().catch(() => null)
+  return { ok: res.ok, status: res.status, body: body && typeof body === 'object' ? body : {} }
+}
+
+// OWNERGATE2-1104: a strict owner gate refused and no dashboard login exists yet (setup_required: true). Signing in
+// cannot help then, so the text says to CREATE the login first, and the create-login form is opened for it.
+function ownerSessionText(body) {
+  if (!body || body.code !== 'owner_session_required') return ''
+  if (body.setup_required === true) {
+    openCreateLoginSettings()
+    return t('common.owner_login_setup_required')
+  }
+  return t('common.owner_session_required')
+}
+
+// OWNERGATE2-1104: opens the create-login form (renderCreateLoginForm), which lives only in the Dashboard login card on
+// Settings, the Security tab: the same way the setup banner's button gets there. Open modals close through their own
+// guard first (unsaved input asks; a modal kept open keeps the user where they are). The onboarding overlay is only
+// hidden for this page load, never dismissed, so it comes back on the next load once the login exists.
+let createLoginOpening = false
+async function openCreateLoginSettings() {
+  if (createLoginOpening) return
+  createLoginOpening = true
+  try {
+    for (const ov of document.querySelectorAll('.modal-overlay.active')) {
+      if (ov.id === 'onboardingOverlay') { ov.classList.remove('active'); ov.hidden = true; document.body.style.overflow = ''; continue }
+      await requestOverlayClose(ov)
+      if (ov.classList.contains('active')) return
+    }
+    try { localStorage.setItem(SETTINGS_ACTIVE_TAB_KEY, 'security') } catch { /* storage blocked */ }
+    if (typeof switchPage === 'function') switchPage('settings')
+    const link = document.querySelector('.sb-link[data-page="settings"]')
+    if (link) { document.querySelectorAll('.sb-link').forEach((l) => l.classList.remove('active')); link.classList.add('active') }
+  } finally {
+    createLoginOpening = false
+  }
+}
+
+function refusalReason(res, body) {
+  return ownerSessionText(body) || (body && typeof body.error === 'string' && body.error) || ('HTTP ' + res.status)
 }
 
 // === Agents API ===
@@ -3582,13 +4491,16 @@ async function loadAgents() {
     agents = await agentsRes.json()
     if (fedStatus && Array.isArray(fedStatus.peers)) federatedPeerStatus = fedStatus.peers
     contextGuardPct = {}
+    contextGuardAssumed = {}
     if (ctxGuard && Array.isArray(ctxGuard.agents)) {
       for (const g of ctxGuard.agents) {
         if (typeof g.pct === 'number' && isFinite(g.pct)) contextGuardPct[g.agent] = g.pct
+        if (g.assumedWindow === true) contextGuardAssumed[g.agent] = true
       }
     }
     if (marveenRes.ok) {
       window._marveen = await marveenRes.json()
+      updateMainChannelUnconfBanner(window._marveen)
       // A backend CHANNEL_PROVIDER-éhez igazitsuk a kliens-default-ot,
       // hogy ne 'telegram' jelenjen meg amikor a backend discord-on van.
       if (window._marveen?.channelProvider) {
@@ -3627,7 +4539,10 @@ function contextPctBadgeHtml(agentName) {
   // Mirrors context-guard's own default tiers (actPct 0.90, hardPct 0.97):
   // green under act, amber from act to hard, red at/over hard.
   const tier = pct >= 0.97 ? 'danger' : pct >= 0.90 ? 'warning' : 'ok'
-  return `<span class="agent-ctx-badge ${tier}" title="${escapeHtml(t('agents.context_tip', { pct: pctRound }))}">${pctRound}%</span>`
+  // An assumed window (unknown model) is marked with ~ and says so in the tooltip.
+  const assumed = contextGuardAssumed[agentName] === true
+  const tip = t('agents.context_tip', { pct: pctRound }) + (assumed ? ' ' + t('agents.context_assumed_tip') : '')
+  return `<span class="agent-ctx-badge ${tier}" title="${escapeHtml(tip)}">${assumed ? '~' : ''}${pctRound}%</span>`
 }
 
 // Populate the auto-restart controls + context display from an agent payload.
@@ -3805,7 +4720,7 @@ document.getElementById('saveContextGuardBtn').addEventListener('click', async (
   const actPct = Number(cgActPct.value) / 100
   const hardPct = Number(cgHardPct.value) / 100
   if (hardPct < actPct) {
-    showToast(t('agents.settings.ctx_guard_pct_hint'))
+    showToast(t('agents.settings.ctx_guard_pct_hint'), 'warn')
     return
   }
 
@@ -3825,8 +4740,8 @@ document.getElementById('saveContextGuardBtn').addEventListener('click', async (
       body: JSON.stringify(cfg),
     })
     if (!res.ok) throw new Error()
-    showToast(t('agents.toast.ctx_guard_saved'))
-  } catch { showToast(t('common.error_save')) }
+    showToast(t('agents.toast.ctx_guard_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 // Populate the idle-flush controls from an agent payload. Same source as
@@ -3897,8 +4812,13 @@ async function openMarveenDetail() {
   avatar.innerHTML = `<img src="/api/marveen/avatar${avatarBust()}" alt="${escapeHtml(displayName)}">`
   document.getElementById('agentDetailName').textContent = displayName
   document.getElementById('agentDetailDesc').textContent = m.description || ''
+  // The main agent's name is BOT_NAME in .env (the onboarding sets it), not an agent-config displayName.
+  resetAgentRename(false)
   document.getElementById('agentDetailModel').textContent = m.model || '-'
-  document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot connected"></span>${t('agents.channel.connected')}</span>`
+  // CHANNELUNCONF1110: it said "connected" unconditionally, also on an install whose channel has no token.
+  document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured
+    ? `<span class="tg-status"><span class="tg-dot"></span>${t('agents.channel.not_configured')}</span>`
+    : `<span class="tg-status"><span class="tg-dot connected"></span>${t('agents.channel.connected')}</span>`
   // Populate the Skills tab for the main agent too: the endpoint returns the
   // global ~/.claude/skills under its real id (agentId), which every agent
   // inherits. Previously this was hard-set to '-' and loadSkills was never
@@ -3955,6 +4875,8 @@ async function openMarveenDetail() {
     }
   } catch {}
   applyMarveenReadonlyMode(true)
+  // The main agent's voice reply section stayed blank: only the sub-agent detail loaded it (#2848).
+  loadVoiceConfig(mainAgentId())
 
   // Telegram tab -- without this the tab stays in the default "not connected"
   // view even though the bot is running and receiving messages.
@@ -4016,10 +4938,37 @@ function applyMarveenReadonlyMode(readOnly) {
     const btn = document.getElementById(id)
     if (btn) { btn.hidden = false; btn.disabled = readOnly }
   }
+  // HOSTINGERRETEST1125: a sub-agent on a custom provider (the Hostinger AI Router on a router install) runs on that
+  // provider's key, so the Claude login choices (auth mode, Claude subscription) do not apply and are not offered:
+  // a router-only install is never pushed toward a Claude login. A note says why.
+  const agent = typeof currentAgent === 'undefined' ? null : currentAgent
+  const onProvider = !readOnly && !!(agent && agent.role !== 'main' && agent.customProvider)
+  const providerNote = document.getElementById('agentProviderAuthNote')
+  if (providerNote) providerNote.hidden = !onProvider
+  const providerNoteText = document.getElementById('agentProviderAuthNoteText')
+  if (onProvider && providerNoteText) providerNoteText.textContent = t('agents.plan_login.provider_note', { provider: agent.customProvider })
   const authModeGroup = document.getElementById('authModeGroup')
-  if (authModeGroup) authModeGroup.hidden = readOnly
+  if (authModeGroup) authModeGroup.hidden = readOnly || onProvider
   const memoryIsolationGroup = document.getElementById('memoryIsolationGroup')
   if (memoryIsolationGroup) memoryIsolationGroup.hidden = readOnly
+  // CODEMODEFLAG1119: sub-agents only (the main agent does not start through the launcher that reads it)
+  const codeModeGroup = document.getElementById('codeModeGroup')
+  if (codeModeGroup) codeModeGroup.hidden = readOnly
+  // #2727: the security profile and the Claude plan are per SUB-agent settings. openMarveenDetail never fills
+  // their selects, so for the main agent they showed whatever the last opened sub-agent left there (or an empty
+  // select on a fresh load), above a Save button that returns early for role 'main'. Hidden here, the one hook
+  // both open paths run; openAgentDetail used to hide the plan group itself, which the main agent never reached.
+  for (const id of ['securityProfileGroup', 'claudePlanGroup']) {
+    const group = document.getElementById(id)
+    if (group) group.hidden = readOnly || (id === 'claudePlanGroup' && onProvider)
+  }
+
+  // MAINAUTHSWITCH1107: the main agent's own authentication switch, on the main agent card only
+  const mainAuthGroup = document.getElementById('mainAuthGroup')
+  if (mainAuthGroup) {
+    mainAuthGroup.hidden = !readOnly
+    if (readOnly) loadMainAuthPanel()
+  }
   const note = document.getElementById('marveenReadonlyNote')
   if (note) note.hidden = !readOnly
 }
@@ -4074,7 +5023,7 @@ function attachTmuxCopyButtons(card, agent) {
       btn.classList.add('copied')
       btn.innerHTML = '<span class="tmux-copy-ico">✓</span>' + t('agents.tmux_copied')
       setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('copied') }, 1400)
-    }).catch(() => showToast(t('agents.tmux_copy_failed')))
+    }).catch(() => showToast(t('agents.tmux_copy_failed'), 'error'))
   })
   row.appendChild(btn)
   card.appendChild(row)
@@ -4143,7 +5092,7 @@ function renderAgents() {
     const card = document.createElement('div')
     card.className = 'agent-card'
     card.dataset.name = agent.name
-    const initial = label.charAt(0).toUpperCase()
+    const initial = escapeHtml(label.charAt(0).toUpperCase())
     const gradientClass = getAvatarGradient(agent.name)
     const avatarHtml = (agent.hasImage || agent.hasAvatar)
       ? `<img src="/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}" alt="${escapeHtml(label)}">`
@@ -4151,7 +5100,7 @@ function renderAgents() {
 
     const modelClass = agent.model && agent.model !== 'inherit' ? agent.model : ''
     const modelLabel = agent.model || 'inherit'
-    const chConnected = agentIsConnected(agent)
+    const chConnected = agentOwnChannelConnected(agent)
     const chDotClass = chConnected ? 'connected' : 'disconnected'
     const chLabel = chConnected ? t('agents.status.online') : t('agents.status.offline')
     const isRunning = agent.running || false
@@ -4167,7 +5116,11 @@ function renderAgents() {
         </div>
       </div>
       <div class="agent-card-footer">
-        <span class="agent-model-badge ${escapeHtml(modelClass)}">${escapeHtml(modelLabel)}</span>
+        ${agent.missingCustomProvider || agent.brokenCustomModel
+          ? `<span class="agent-model-badge provider-missing" title="${escapeHtml(agent.missingCustomProvider
+              ? t('agents.model.provider_missing_card', { id: agent.missingCustomProvider })
+              : t('agents.model.custom_model_broken', { model: agent.brokenCustomModel }))}">⚠ ${escapeHtml(modelLabel)}</span>`
+          : `<span class="agent-model-badge ${escapeHtml(modelClass)}">${escapeHtml(modelLabel)}</span>`}
         ${contextPctBadgeHtml(agent.name)}
         <span class="process-indicator" title="${escapeHtml(processTip(isRunning))}"><span class="process-dot ${runDotClass}"></span>${runLabel}</span>
         <span class="tg-status" title="${escapeHtml(channelTip(chConnected))}"><span class="tg-dot ${chDotClass}"></span>${chLabel}</span>
@@ -4242,6 +5195,21 @@ function startAgentsBusyPoll() {
 function stopAgentsBusyPoll() {
   if (agentsBusyTimer) { clearInterval(agentsBusyTimer); agentsBusyTimer = null }
 }
+// The poll only serves the Overview and Agents pages, and a hidden tab needs
+// neither: stop it while the tab is hidden, and when the tab is shown again on
+// one of those pages, restart it (startAgentsBusyPoll refreshes at once).
+// Same rule as the kanban auto-refresh.
+function agentsBusyPollPageOpen() {
+  return ['overviewPage', 'agentsPage'].some((id) => {
+    const page = document.getElementById(id)
+    return !!page && !page.hidden
+  })
+}
+function onAgentsBusyPollVisibility() {
+  if (document.hidden) stopAgentsBusyPoll()
+  else if (agentsBusyPollPageOpen()) startAgentsBusyPoll()
+}
+document.addEventListener('visibilitychange', onAgentsBusyPollVisibility)
 async function refreshAgentTerminalBusy() {
   let entries
   try {
@@ -4267,7 +5235,7 @@ async function refreshAgentTerminalBusy() {
       // card waiting for the next poll.
       const body = card.querySelector('.agent-card-activity')
       if (body) body.innerHTML = entry ? agentActivityBodyHtml(entry) : ''
-      const stateCls = entry ? (ACTIVITY_STATE_META[entry.state] || ACTIVITY_STATE_META.unknown).cls : 'act-unknown'
+      const stateCls = entry ? (ACTIVITY_STATE_META[activityDisplayState(entry)] || ACTIVITY_STATE_META.unknown).cls : 'act-unknown'
       for (const meta of Object.values(ACTIVITY_STATE_META)) card.classList.remove(meta.cls)
       card.classList.add(stateCls)
       card.classList.toggle('agent-card-act-clickable', !!entry && !!entry.running)
@@ -4275,11 +5243,12 @@ async function refreshAgentTerminalBusy() {
   }
   // Org-chart view: same signal, painted as the node's border. Toggled in place
   // rather than re-rendering, so an in-progress drag survives the tick.
-  // Scoped to #teamGraph on purpose -- the overview's mini graph is a snapshot
-  // and has no poll keeping it honest.
-  const treeGraph = document.getElementById('teamGraph')
-  if (treeGraph) {
-    treeGraph.querySelectorAll('.team-node[data-agent-id]').forEach((el) => {
+  // The overview's mini graph is kept live by the same poll while the overview
+  // page is open (switchPage starts it there too).
+  for (const graphId of ['teamGraph', 'overviewTeamGrid']) {
+    const graph = document.getElementById(graphId)
+    if (!graph) continue
+    graph.querySelectorAll('.team-node[data-agent-id]').forEach((el) => {
       el.classList.toggle('team-node-active', _workingAgentIds.has(el.dataset.agentId))
     })
   }
@@ -4321,7 +5290,7 @@ function renderFederatedAgentCards(agentsGrid, addBtn) {
       <div class="agent-card-top">
         <div class="agent-avatar ${gradientClass}">${escapeHtml(fa.displayName.charAt(0).toUpperCase())}</div>
         <div class="agent-card-info">
-          <div class="agent-name">${escapeHtml(fa.displayName)} <span class="federated-badge">${t('federation.badge', { peer: fa.peer })}</span></div>
+          <div class="agent-name">${escapeHtml(fa.displayName)} <span class="federated-badge">${t('federation.badge', { peer: escapeHtml(fa.peer) })}</span></div>
           <div class="agent-desc">${escapeHtml(fa.qualified)}</div>
         </div>
       </div>
@@ -4357,7 +5326,7 @@ async function openAgentDetail(agentName) {
     if (!res.ok) throw new Error('Not found')
     currentAgent = await res.json()
   } catch (err) {
-    showToast(t('agents.toast.load_failed'))
+    showToast(t('agents.toast.load_failed'), 'error')
     return
   }
 
@@ -4367,7 +5336,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailTitle').textContent = detailLabel
 
   // Overview tab
-  const initial = detailLabel.charAt(0).toUpperCase()
+  const initial = escapeHtml(detailLabel.charAt(0).toUpperCase())
   const gradientClass = getAvatarGradient(currentAgent.name)
   const avatar = document.getElementById('agentDetailAvatar')
   avatar.className = 'detail-avatar ' + gradientClass
@@ -4376,10 +5345,11 @@ async function openAgentDetail(agentName) {
     : initial
   document.getElementById('agentDetailName').textContent = detailLabel
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
+  resetAgentRename(true)
   document.getElementById('agentDetailModel').textContent = currentAgent.activeModel || currentAgent.model || 'inherit'
   document.getElementById('agentDetailModelRestarting').hidden = true
 
-  const chConnected = agentIsConnected(currentAgent)
+  const chConnected = agentOwnChannelConnected(currentAgent)
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
@@ -4406,7 +5376,8 @@ async function openAgentDetail(agentName) {
       }
       sel.value = cpVal
       const modelInput = document.getElementById('editAgentModelCustomModelId')
-      if (modelInput) modelInput.value = mv
+      // A model saved as the picker value ("custom:<id>") is no model id: leave the field empty, so a save asks for one.
+      if (modelInput) modelInput.value = mv.startsWith('custom:') ? '' : mv
     } else {
       if (!Array.from(sel.options).some(o => o.value === mv)) {
         const opt = document.createElement('option')
@@ -4423,16 +5394,14 @@ async function openAgentDetail(agentName) {
     // onto a disabled option still reads back, but the order must not matter).
     if (lastAvailableModelsData) applyClaudeCliGate(lastAvailableModelsData)
     updateCustomModelIdRow(sel)
+    markMissingCustomProvider(sel, customProviderId, customProviderId ? null : (mv.startsWith('custom:') ? mv : null))
   })
   populateProfileSelect(
     document.getElementById('editAgentProfile'),
     document.getElementById('editAgentProfileDesc'),
     currentAgent.securityProfile || 'default',
   )
-  // The main agent's Claude login is managed via channels.sh, not the per-agent
-  // config path, so plan selection does not apply to it. Hide the whole group.
-  const planGroup = document.getElementById('claudePlanGroup')
-  if (planGroup) planGroup.hidden = currentAgent.role === 'main'
+  // (the main agent has no plan to pick here: applyMarveenReadonlyMode hides the group for it)
   populatePlanSelect(
     document.getElementById('editAgentPlan'),
     document.getElementById('editAgentPlanDesc'),
@@ -4442,6 +5411,8 @@ async function openAgentDetail(agentName) {
   updateAuthModeUI(currentAgent.authMode || 'shared', currentAgent.hasApiKey || false)
   const memIsoToggle = document.getElementById('memoryIsolationToggle')
   if (memIsoToggle) memIsoToggle.checked = currentAgent.memoryIsolation === true
+  const codeModeToggle = document.getElementById('codeModeToggle')
+  if (codeModeToggle) codeModeToggle.checked = currentAgent.codeMode === true
   loadVoiceConfig(currentAgent.name)
   document.getElementById('editClaudeMd').value = currentAgent.claudeMd || currentAgent.content || ''
   document.getElementById('editSoulMd').value = currentAgent.soulMd || ''
@@ -4466,19 +5437,32 @@ async function openAgentDetail(agentName) {
 
   // Restore editable Settings (Marveen detail flips this to read-only).
   applyMarveenReadonlyMode(false)
+  // HOSTINGERRETEST1125: a subscription login started on another agent's page is not shown on this one.
+  setAgentPlanLoginState({})
 
   // Delete button (restore visibility for normal agents)
   document.getElementById('deleteAgentBtn').style.display = ''
   document.getElementById('deleteAgentBtn').onclick = async () => {
-    if (!confirm(t('agents.confirm.delete', { name: currentAgent.name }))) return
+    const confirmed = await confirmDialog({
+      title: t('agents.confirm.delete_title'),
+      message: t('agents.confirm.delete', { name: currentAgent.name }),
+      okLabel: t('agents.confirm.delete_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
+    let reply
     try {
-      await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, { method: 'DELETE' })
-      closeModal(agentDetailOverlay)
-      showToast(t('agents.toast.deleted'))
-      loadAgents()
+      reply = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, { method: 'DELETE' }))
     } catch (err) {
-      showToast(t('common.error_delete'))
+      showToast(t('common.error_delete'), 'error')
+      return
     }
+    // A refused delete (an owner session required, an unknown agent) keeps the window open and says why.
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(reply, reply.body) }), 'error'); return }
+    closeModal(agentDetailOverlay)
+    showToast(t('agents.toast.deleted'), 'success')
+    loadAgents()
+    refreshVisibleTeamGraphs()
   }
 
   // Export button: download a portable .tar.gz bundle of this agent. Offers to
@@ -4489,18 +5473,21 @@ async function openAgentDetail(agentName) {
   // Authorization header and the API would 401 it.
   document.getElementById('exportAgentBtn').onclick = async () => {
     if (!currentAgent) return
-    const withSecrets = confirm(
-      'Belevegyük a titkokat (channel bot token, párosítási állapot)?\n\n' +
-      'OK = igen, csak saját gépek közötti átvitelhez.\n' +
-      'Mégse = nem, biztonságosan megosztható (csak identitás + viselkedés).'
-    )
+    const choice = await askAgentExport({
+      title: t('agents.export.confirm_title'),
+      message: t('agents.export.confirm', { name: currentAgent.name }),
+      okLabel: t('agents.export.confirm_ok'),
+      secretsLabel: t('agents.export.with_secrets'),
+    })
+    if (!choice) return
+    const withSecrets = choice.withSecrets
     const name = currentAgent.name
     const url = `/api/agents/${encodeURIComponent(name)}/export${withSecrets ? '?secrets=1' : ''}`
     try {
       const res = await fetch(url)
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        showToast(data.error || 'Hiba az exportálás során')
+        showToast(data.error || t('agents.export.error'), 'error')
         return
       }
       const blob = await res.blob()
@@ -4512,9 +5499,9 @@ async function openAgentDetail(agentName) {
       a.click()
       a.remove()
       URL.revokeObjectURL(objectUrl)
-      showToast(`Ügynök exportálva${withSecrets ? ' (titkokkal)' : ''}`)
+      showToast(t(withSecrets ? 'agents.export.done_secrets' : 'agents.export.done'), 'success')
     } catch {
-      showToast('Hiba az exportálás során')
+      showToast(t('agents.export.error'), 'error')
     }
   }
 
@@ -4544,19 +5531,89 @@ function populateDetailAvatarGrid() {
           body: JSON.stringify({ galleryAvatar: avatar }),
         })
         if (!res.ok) throw new Error()
-        showToast(t('agents.toast.avatar_updated'))
+        showToast(t('agents.toast.avatar_updated'), 'success')
         bumpAvatarEpoch()
         // Update the detail avatar display
         document.getElementById('agentDetailAvatar').innerHTML = `<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}" alt="">`
         document.getElementById('detailAvatarGallery').hidden = true
         loadAgents()
       } catch {
-        showToast(t('agents.toast.avatar_error'))
+        showToast(t('agents.toast.avatar_error'), 'error')
       }
     })
     grid.appendChild(item)
   }
 }
+
+// AGENTRENAME1125: a sub-agent's display name is edited in place, next to its name. Only what people read changes
+// (agent-config displayName); the agent id, its folder and every route stay the slug, and the hint says so. The PUT
+// needs the owner session; the server cleans the text and answers with the name it stored.
+function resetAgentRename(editable) {
+  document.getElementById('agentRenameForm').hidden = true
+  document.getElementById('agentDetailNameRow').hidden = false
+  document.getElementById('agentRenameBtn').hidden = !editable
+}
+
+document.getElementById('agentRenameBtn').addEventListener('click', () => {
+  if (!currentAgent || currentAgent.name === mainAgentId()) return
+  const input = document.getElementById('agentRenameInput')
+  input.value = currentAgent.displayName || currentAgent.name
+  input.placeholder = currentAgent.name
+  // The fallback readAgentDisplayName gives when the key is missing, so the hint names what an empty save brings back.
+  const defaultName = currentAgent.name.charAt(0).toUpperCase() + currentAgent.name.slice(1)
+  document.getElementById('agentRenameHint').textContent = t('agents.rename.hint', { id: currentAgent.name, default: defaultName })
+  document.getElementById('agentDetailNameRow').hidden = true
+  document.getElementById('agentRenameForm').hidden = false
+  input.focus()
+  input.select()
+})
+
+document.getElementById('agentRenameCancel').addEventListener('click', () => resetAgentRename(true))
+
+document.getElementById('agentRenameForm').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (!currentAgent || currentAgent.name === mainAgentId()) return
+  const name = currentAgent.name
+  const input = document.getElementById('agentRenameInput')
+  const value = input.value.trim()
+  if (value === (currentAgent.displayName || name)) { resetAgentRename(true); return }
+  const saveBtn = document.getElementById('agentRenameSave')
+  saveBtn.disabled = true
+  let reply
+  try {
+    reply = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: value }),
+    }))
+  } catch {
+    reply = null
+  } finally {
+    saveBtn.disabled = false
+  }
+  if (!reply) { showToast(t('common.error_save'), 'error'); return }
+  if (!reply.ok) {
+    const msg = reply.body.error === 'invalid_display_name' ? t('agents.rename.invalid') : refusalReason(reply, reply.body)
+    showToast(t('common.not_done', { msg }), 'error')
+    input.focus()
+    return
+  }
+  // The window may have moved on to another agent while the request ran: then only the lists are redrawn.
+  const label = (typeof reply.body.displayName === 'string' && reply.body.displayName) || name
+  if (currentAgent && currentAgent.name === name) {
+    currentAgent.displayName = label
+    document.getElementById('agentDetailTitle').textContent = label
+    document.getElementById('agentDetailName').textContent = label
+    const avatar = document.getElementById('agentDetailAvatar')
+    const img = avatar.querySelector('img')
+    if (img) img.alt = label
+    else avatar.textContent = label.charAt(0).toUpperCase()
+    resetAgentRename(true)
+  }
+  showToast(t('agents.rename.saved', { name: label }), 'success')
+  loadAgents()
+  refreshVisibleTeamGraphs()
+})
 
 document.getElementById('avatarChangeBtn').addEventListener('click', () => {
   const gallery = document.getElementById('detailAvatarGallery')
@@ -4579,14 +5636,14 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
             body: JSON.stringify({ galleryAvatar: avatar }),
           })
           if (!res.ok) throw new Error()
-          showToast(t('agents.toast.avatar_updated'))
+          showToast(t('agents.toast.avatar_updated'), 'success')
           bumpAvatarEpoch()
           const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
           document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
           gallery.hidden = true
           loadAgents()
         } catch {
-          showToast(t('agents.toast.avatar_error'))
+          showToast(t('agents.toast.avatar_error'), 'error')
         }
       })
       grid.appendChild(item)
@@ -4632,11 +5689,11 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
 
   async function handleAvatarFile(file) {
     if (!file.type.match(/^image\/(png|jpe?g|webp)$/)) {
-      showToast(t('agents.toast.avatar_format'))
+      showToast(t('agents.toast.avatar_format'), 'warn')
       return
     }
     if (file.size > MAX_SIZE) {
-      showToast(t('agents.toast.avatar_size'))
+      showToast(t('agents.toast.avatar_size'), 'warn')
       return
     }
     previewImg.src = URL.createObjectURL(file)
@@ -4654,7 +5711,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
     try {
       const res = await fetch(endpoint, { method: 'POST', body: form })
       if (!res.ok) throw new Error()
-      showToast(t('agents.toast.avatar_uploaded'))
+      showToast(t('agents.toast.avatar_uploaded'), 'success')
       bumpAvatarEpoch()
       const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
       document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
@@ -4662,7 +5719,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
       resetAvatarUpload()
       loadAgents()
     } catch {
-      showToast(t('common.error_save'))
+      showToast(t('common.error_save'), 'error')
       resetAvatarUpload()
     }
   }
@@ -4714,11 +5771,11 @@ function resetCreateAvatarUpload() {
 
   function handleCreateAvatarFile(file) {
     if (!file.type.match(/^image\/(png|jpe?g|webp)$/)) {
-      showToast(t('agents.toast.avatar_format'))
+      showToast(t('agents.toast.avatar_format'), 'warn')
       return
     }
     if (file.size > MAX_SIZE) {
-      showToast(t('agents.toast.avatar_size'))
+      showToast(t('agents.toast.avatar_size'), 'warn')
       return
     }
     // Custom upload and gallery pick are mutually exclusive.
@@ -4752,19 +5809,178 @@ function updateProcessControl(agent) {
   }
 }
 
+// RESTARTFORCEUI1018: the server refuses a manual main restart while the pane is busy or unreadable (409
+// restart-blocked, manual-restart-gate.ts), so a click never cuts a running turn by accident. A stuck main
+// agent can read busy for good, so the refusal is not the end: a second confirm sends an explicit force.
+// MAINAUTHSWITCH1107 (APIKULCSINDITAS1004 D): the main agent's authentication switch. Reads the main agent's detail
+// (authMode, hasApiKey, mainAuthLaunched = what the last launch ran on), saves through the owner-gated PUT, then
+// restarts through the same gated path as the restart button.
+function mainAuthSelected() {
+  return document.querySelector('input[name="mainAuthMode"]:checked')?.value || 'shared'
+}
+function renderMainAuthSections() {
+  const api = mainAuthSelected() === 'api'
+  document.getElementById('mainAuthApiSection').hidden = !api
+  // HOSTINGERROUTER1122: the router section, only with its radio (itself shown only on a Hostinger install)
+  const rs = document.getElementById('mainAuthRouterSection')
+  if (rs) rs.hidden = mainAuthSelected() !== 'router'
+}
+function mainAuthRunningText(d) {
+  const l = d && d.mainAuthLaunched
+  if (!l || !l.effective) return t('agents.main_auth.running_unknown')
+  const base = t('agents.main_auth.running_' + l.effective)
+  if (l.configured === 'api' && l.effective !== 'api' && l.conflict) {
+    const reason = t('agents.main_auth.reason_' + String(l.conflict).replace(/-/g, '_'))
+    return t('agents.main_auth.not_honoured').replace('{reason}', reason) + ' ' + base
+  }
+  return base
+}
+// HOSTINGERROUTER1122: the router model select. Experimental (non-Claude) models carry their context cap; a model
+// the main agent already runs on stays selectable even when the list no longer has it.
+function fillMainRouterModels(models, selected, note) {
+  const sel = document.getElementById('mainAuthRouterModel')
+  sel.innerHTML = ''
+  const list = models.slice()
+  if (selected && !list.some((m) => m.id === selected)) list.unshift({ id: selected, experimental: false })
+  for (const m of list) {
+    const o = document.createElement('option')
+    o.value = m.id
+    o.textContent = m.experimental && m.contextTokens
+      ? `${m.id} (${t('agents.main_auth.router_experimental', { cap: Math.round(m.contextTokens / 1000) })})`
+      : m.id
+    o.selected = m.id === selected
+    sel.appendChild(o)
+  }
+  const n = document.getElementById('mainAuthRouterListNote')
+  if (n) n.textContent = note || ''
+}
+async function loadMainRouterModels(selected) {
+  try {
+    const res = await fetch('/api/hostinger-router/models')
+    if (!res.ok) return
+    const d = await res.json()
+    fillMainRouterModels(d.models || [], selected, d.source === 'fallback' ? t('agents.main_auth.router_fallback') : t('agents.main_auth.router_more_claude'))
+  } catch { /* keeps the measured three */ }
+}
+async function loadMainAuthPanel() {
+  const group = document.getElementById('mainAuthGroup')
+  if (!group) return
+  document.getElementById('mainAuthError').hidden = true
+  document.getElementById('mainAuthApiKey').value = ''
+  let d = null
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(mainAgentId())}`)
+    if (res.ok) d = await res.json()
+  } catch { /* shown as unknown */ }
+  const router = (d && d.router) || { available: false }
+  const mode = router.active ? 'router' : d && d.authMode === 'api' ? 'api' : 'shared'
+  for (const r of document.querySelectorAll('input[name="mainAuthMode"]')) r.checked = r.value === mode
+  // HOSTINGERROUTER1122: the router option only on a Hostinger install (or when the main agent already runs on it)
+  document.getElementById('mainAuthRouterOption').hidden = !(router.available || router.active)
+  document.getElementById('mainAuthRouterKey').value = ''
+  const rStatus = document.getElementById('mainAuthRouterKeyStatus')
+  rStatus.textContent = router.keyStored ? t('agents.main_auth.router_key_stored') : t('agents.main_auth.router_key_missing')
+  rStatus.style.color = router.keyStored ? 'var(--success)' : 'var(--warning)'
+  fillMainRouterModels((router.models || []).map((id) => ({ id, experimental: false })), router.model || router.defaultModel, null)
+  // HOSTINGERROUTER1122 (Marveen 83042): the router's own list, fetched by the server with the stored key
+  if (router.available || router.active) loadMainRouterModels(router.model || router.defaultModel)
+  const status = document.getElementById('mainAuthKeyStatus')
+  status.textContent = d && d.hasApiKey ? t('agents.main_auth.key_stored') : t('agents.main_auth.key_missing')
+  status.style.color = d && d.hasApiKey ? 'var(--success)' : 'var(--warning)'
+  document.getElementById('mainAuthRunning').textContent = mainAuthRunningText(d)
+  renderMainAuthSections()
+}
+document.querySelectorAll('input[name="mainAuthMode"]').forEach((r) => r.addEventListener('change', renderMainAuthSections))
+
+document.getElementById('mainAuthApplyBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('mainAuthApplyBtn')
+  const errorDiv = document.getElementById('mainAuthError')
+  errorDiv.hidden = true
+  const mode = mainAuthSelected()
+  const payload = { authMode: mode }
+  const key = document.getElementById('mainAuthApiKey').value.trim()
+  if (mode === 'api' && key) payload.apiKey = key
+  if (mode === 'router') {
+    const rKey = document.getElementById('mainAuthRouterKey').value.trim()
+    if (rKey) payload.apiKey = rKey
+    payload.model = document.getElementById('mainAuthRouterModel').value
+  }
+  btn.disabled = true
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(mainAgentId())}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const reply = await readActionReply(res)
+    if (!reply.ok) {
+      errorDiv.textContent = refusalReason(res, reply.body)
+      errorDiv.hidden = false
+      return
+    }
+    document.getElementById('mainAuthApiKey').value = ''
+    document.getElementById('mainAuthRouterKey').value = ''
+    if (reply.body.verified === false) showToast(t('agents.main_auth.unverified'), 'warn')
+    const restarted = await restartMainAgentGated()
+    showToast(t(restarted ? 'agents.main_auth.saved_restarting' : 'agents.main_auth.saved_not_restarted'), restarted ? 'success' : 'warn')
+    setTimeout(() => { loadMainAuthPanel() }, 20000)
+    loadMainAuthPanel()
+  } catch (err) {
+    errorDiv.textContent = err && err.message ? err.message : String(err)
+    errorDiv.hidden = false
+  } finally {
+    btn.disabled = false
+  }
+})
+
+
+
+function postMarveenRestart(force) {
+  return force
+    ? fetch('/api/marveen/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) })
+    : fetch('/api/marveen/restart', { method: 'POST' })
+}
+
+// The main agent's gated restart: a busy or unreadable pane asks before forcing (the restart button and the
+// MAINAUTHSWITCH1107 switch share it). Resolves true when restarted, false when the owner declined the force;
+// throws on a failed restart.
+async function restartMainAgentGated() {
+  let res = await postMarveenRestart(false)
+  if (res.status === 409) {
+    const blocked = await res.clone().json().catch(() => ({}))
+    if (blocked.error === 'restart-blocked') {
+      const key = blocked.reason === 'busy' ? 'agents.confirm.force_restart_busy' : 'agents.confirm.force_restart_unreadable'
+      const forced = await confirmDialog({
+        title: t('agents.confirm.hard_restart_title'),
+        message: t(key),
+        okLabel: t('agents.confirm.force_restart_ok'),
+        danger: true,
+      })
+      if (!forced) { showToast(t('agents.toast.restart_not_forced')); return false }
+      res = await postMarveenRestart(true)
+    }
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || t('agents.toast.restart_failed'))
+  }
+  return true
+}
+
 document.getElementById('marveenRestartBtn').addEventListener('click', async () => {
-  if (!confirm(t('agents.confirm.hard_restart'))) return
+  const confirmed = await confirmDialog({
+    title: t('agents.confirm.hard_restart_title'),
+    message: t('agents.confirm.hard_restart'),
+    okLabel: t('agents.confirm.hard_restart_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   const btn = document.getElementById('marveenRestartBtn')
   btn.disabled = true
   try {
-    const res = await fetch('/api/marveen/restart', { method: 'POST' })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || t('agents.toast.restart_failed'))
-    }
-    showToast(t('agents.toast.marveen_restarted'))
+    if (await restartMainAgentGated()) showToast(t('agents.toast.marveen_restarted'), 'success')
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
   }
@@ -4783,7 +5999,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
       const err = await res.json()
       throw new Error(err.error || t('agents.toast.start_failed'))
     }
-    showToast(t('agents.toast.started'))
+    showToast(t('agents.toast.started'), 'success')
     // Refresh
     const detailRes = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`)
     if (detailRes.ok) {
@@ -4792,7 +6008,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
     }
     loadAgents()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -4802,7 +6018,13 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
 
 document.getElementById('agentStopBtn').addEventListener('click', async () => {
   if (!currentAgent) return
-  if (!confirm(t('agents.confirm.stop'))) return
+  const confirmed = await confirmDialog({
+    title: t('agents.confirm.stop_title'),
+    message: t('agents.confirm.stop'),
+    okLabel: t('agents.confirm.stop_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
 
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/stop`, { method: 'POST' })
@@ -4810,7 +6032,7 @@ document.getElementById('agentStopBtn').addEventListener('click', async () => {
       const err = await res.json()
       throw new Error(err.error || t('agents.toast.stop_failed'))
     }
-    showToast(t('agents.toast.stopped'))
+    showToast(t('agents.toast.stopped'), 'success')
     const detailRes = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`)
     if (detailRes.ok) {
       currentAgent = await detailRes.json()
@@ -4818,7 +6040,7 @@ document.getElementById('agentStopBtn').addEventListener('click', async () => {
     }
     loadAgents()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   }
 })
 
@@ -4838,6 +6060,8 @@ let currentChannelProvider = 'telegram'
     const res = await fetch('/api/marveen')
     if (!res.ok) return
     const data = await res.json()
+    // CHANNELUNCONF1110: the "no channel configured" banner, from the same payload, on every page load.
+    updateMainChannelUnconfBanner(data)
     if (!data.channelProvider || data.channelProvider === currentChannelProvider) return
     currentChannelProvider = data.channelProvider
     const sel = document.getElementById('chProviderSelect')
@@ -4921,7 +6145,9 @@ async function loadOllamaModels() {
 //                 silently rewrite it (#751 lesson).
 //   unmeasured -> nothing is filtered (a customer who can pick no model is
 //                 worse off than today) and a visible hint says so.
-let lastAvailableModelsData = null
+// HOSTINGERI18NFU2: renderStaticI18n re-applies the gate from this cache, so the hint and the "not launchable"
+// suffix follow a language applied after the models answer. `var`: renderStaticI18n is defined earlier in the file.
+var lastAvailableModelsData = null
 function applyClaudeCliGate(data) {
   if (data) lastAvailableModelsData = data
   const support = data && data.claudeSupport ? data.claudeSupport : null
@@ -4929,6 +6155,9 @@ function applyClaudeCliGate(data) {
   const selects = [document.getElementById('agentModel'), document.getElementById('editAgentModel')]
   const hints = [document.getElementById('agentModelCliHint'), document.getElementById('editAgentModelCliHint')]
   const base = (id) => String(id || '').replace(/\[[^\]]*\]$/, '')
+  // An option with a lang key is labelled in the current language; the cached text (cliLabel) is the language of
+  // the first gating, which can be the 'hu' fallback before /api/auth/status answers.
+  const label = (opt) => (opt.dataset.i18n ? t(opt.dataset.i18n) : (opt.dataset.cliLabel || opt.textContent))
   const unsupported = new Map()
   if (support && support.measured && Array.isArray(support.unsupported)) {
     for (const u of support.unsupported) unsupported.set(u.id, u.minCli)
@@ -4939,7 +6168,7 @@ function applyClaudeCliGate(data) {
     if (!support || !support.measured) {
       // Unmeasured: restore any earlier gating, show the hint, filter nothing.
       Array.from(sel.options).forEach((opt) => {
-        if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = opt.dataset.cliLabel || opt.textContent; delete opt.dataset.cliGated }
+        if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = label(opt); delete opt.dataset.cliGated }
       })
       if (hint) { hint.textContent = t('agents.model.cliUnmeasured').replace('{err}', (cli && cli.error) || '?'); hint.style.display = '' }
       return
@@ -4949,14 +6178,28 @@ function applyClaudeCliGate(data) {
     Array.from(sel.options).forEach((opt) => {
       if (!String(opt.value).startsWith('claude-')) return
       const minCli = unsupported.get(base(opt.value))
-      if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = opt.dataset.cliLabel || opt.textContent; delete opt.dataset.cliGated }
+      if (opt.dataset.cliGated === '1') { opt.disabled = false; opt.textContent = label(opt); delete opt.dataset.cliGated }
       if (!minCli) return
       if (!opt.dataset.cliLabel) opt.dataset.cliLabel = opt.textContent
       opt.dataset.cliGated = '1'
-      opt.textContent = opt.dataset.cliLabel + ' (' + t('agents.model.cliUnsupported').replace('{v}', support.installedVersion).replace('{min}', minCli) + ')'
+      opt.textContent = label(opt) + ' (' + t('agents.model.cliUnsupported').replace('{v}', support.installedVersion).replace('{min}', minCli) + ')'
       opt.disabled = opt.value !== current
     })
   })
+}
+
+// HOSTINGERI18NFU2: the DeepSeek and MiniMax labels of /api/models/available are the server's Hungarian text. The
+// shown language is the VIEWER's (localStorage, then DASHBOARD_LANG, with a live toggle), so a known id gets a lang
+// key here, on data-i18n so a later switch redraws it; an id without a key keeps the server's label.
+const SERVER_MODEL_LABEL_KEYS = {
+  'deepseek-v4-pro': 'agents.model.deepseek_v4_pro',
+  'deepseek-v4-flash': 'agents.model.deepseek_v4_flash',
+  'minimax-m3': 'agents.model.minimax_m3',
+}
+function setServerModelLabel(opt, m) {
+  const key = SERVER_MODEL_LABEL_KEYS[m.id]
+  if (key) opt.dataset.i18n = key
+  opt.textContent = key ? t(key) : m.label
 }
 
 async function loadAvailableModels() {
@@ -4980,7 +6223,7 @@ async function loadAvailableModels() {
       for (const m of deepseekModels) {
         const opt = document.createElement('option')
         opt.value = m.id
-        opt.textContent = m.label
+        setServerModelLabel(opt, m)
         group.appendChild(opt)
       }
     }
@@ -5002,7 +6245,7 @@ async function loadAvailableModels() {
       for (const m of minimaxModels) {
         const opt = document.createElement('option')
         opt.value = m.id
-        opt.textContent = m.label
+        setServerModelLabel(opt, m)
         group.appendChild(opt)
       }
     }
@@ -5064,6 +6307,7 @@ async function loadAvailableModels() {
     for (const gid of cpGroupIds) {
       const g = document.getElementById(gid)
       if (!g) continue
+      g.label = '🔧 ' + t('providers.optgroup')
       g.innerHTML = ''
       if (customProviders.length === 0) { g.style.display = 'none'; continue }
       g.style.display = ''
@@ -5075,8 +6319,496 @@ async function loadAvailableModels() {
       }
     }
     updateCustomModelIdRow(document.getElementById('editAgentModel'))
+    applySubAgentAuthAdvice(data.subAgentAuth)
     updateCustomModelIdRow(document.getElementById('agentModel'))
   } catch { /* dashboard not available */ }
+}
+
+// A provider deleted since the agent got it stays selected, so the agent's real setting shows, but the option and a
+// line under the picker say it is gone: the agent does not start until it gets another model.
+async function markMissingCustomProvider(sel, providerId, brokenModel = null) {
+  const warn = document.getElementById('editAgentModelProviderMissing')
+  if (!warn) return
+  warn.textContent = t('agents.model.provider_missing')
+  warn.hidden = true
+  // A model saved as the picker value with no provider beside it: say so, whatever the provider list holds.
+  // No option is marked: the provider may exist, and picking it again (with a model id) is the fix, so any change hides it.
+  if (brokenModel) {
+    warn.textContent = t('agents.model.custom_model_broken', { model: brokenModel })
+    warn.hidden = false
+    return
+  }
+  if (!providerId) return
+  const agent = currentAgent
+  let ids = null
+  try {
+    const r = await fetch('/api/custom-providers')
+    if (r.ok) ids = ((await r.json()).providers || []).map(p => p.id)
+  } catch { /* unknown: say nothing rather than a false alarm */ }
+  if (!ids || ids.includes(providerId) || currentAgent !== agent) return
+  const opt = Array.from(sel.options).find(o => o.value === `custom:${providerId}`)
+  if (opt) { opt.textContent = '🔧 ' + t('agents.model.provider_deleted', { id: providerId }); opt.dataset.deleted = '1' }
+  warn.hidden = sel.selectedOptions[0]?.dataset.deleted !== '1'
+}
+
+// HOSTINGERSUBAGENTAUTH1122: on a router install without a Claude login, the create form says so, and when the main
+// agent runs on the router it preselects the router. Only while the form is still on its default ('inherit'), so a
+// choice the user made is never overwritten. Off a router install the advice is all false and nothing changes.
+function applySubAgentAuthAdvice(advice) {
+  const warn = document.getElementById('agentModelAuthWarn')
+  const sel = document.getElementById('agentModel')
+  if (!warn || !sel) return
+  if (!advice || !advice.claudeAuthMissing) { warn.style.display = 'none'; warn.textContent = ''; delete warn.dataset.i18n; return }
+  const routerValue = `custom:${advice.routerProviderId}`
+  const routerOption = [...sel.options].some((o) => o.value === routerValue)
+  if (advice.routerSuggested && routerOption && sel.value === 'inherit') {
+    sel.value = routerValue
+    const idInput = document.getElementById('agentModelCustomModelId')
+    if (idInput && !idInput.value.trim()) idInput.value = advice.routerModel
+    updateCustomModelIdRow(sel)
+  }
+  // HOSTINGERI18NFU1125: the key rides on data-i18n, so renderStaticI18n's sweep redraws the text when the language is
+  // applied later. The models answer can arrive before /api/auth/status, while the page is still on the 'hu' fallback.
+  warn.dataset.i18n = advice.routerSuggested && routerOption ? 'agents.model.no_claude_auth_router' : 'agents.model.no_claude_auth'
+  warn.textContent = t(warn.dataset.i18n)
+  warn.style.display = ''
+}
+
+// ===================== MIOAGENTB4-1122: Agent catalog (agent packages from marveen.io) =====================
+// The page over the agent-package routes (src/web/routes/agent-packages.ts): link this machine with a one-time
+// code, list the catalog, install, start. Every catalog field is the publishing side's data, so it reaches the DOM
+// as text only (textContent), never as HTML or markdown (plan 6.5, T4; Samu, extra 2).
+
+// Error code -> lang key (agentCatalog.err.<key>), from the route and remote.ts tables. An unknown code keeps the
+// server's own text (the CLI gate answers with a sentence of its own).
+const AGENT_PKG_ERR_KEYS = {
+  bad_request: 'bad_request', invalid_code: 'invalid_code', token_limit: 'token_limit', redeem_failed: 'redeem_failed',
+  credential_store_failed: 'credential_store_failed', credential_delete_failed: 'credential_delete_failed',
+  not_connected: 'not_connected', credential_rejected: 'credential_rejected', not_entitled: 'not_entitled',
+  package_not_found: 'package_not_found', rate_limited: 'rate_limited', temporarily_unavailable: 'temporarily_unavailable',
+  download_failed: 'download_failed', unknown_kid: 'unknown_kid', incompatible: 'incompatible',
+  package_rejected: 'package_rejected', invalid_slug: 'invalid_slug', name_reserved: 'name_reserved',
+  name_taken: 'name_taken', stale_install: 'stale_install', already_installed: 'already_installed',
+  unsupported_layout: 'unsupported_layout', own_version_unknown: 'own_version_unknown', install_failed: 'install_failed',
+  invalid_display_name: 'invalid_display_name',
+  // PR-I4: the update's check and apply (plan 6.2, 6.3).
+  agent_not_found: 'agent_not_found',
+  not_a_package: 'not_a_package',
+  manifest_unreadable: 'manifest_unreadable',
+  version_conflict: 'version_conflict',
+  downgrade_refused: 'downgrade_refused',
+  plan_changed: 'plan_changed',
+  decision_required: 'decision_required',
+  path_blocked: 'path_blocked',
+  update_in_progress: 'update_in_progress',
+  update_failed: 'update_failed',
+}
+function agentPkgErrorText(d) {
+  const owner = ownerSessionText(d)
+  if (owner) return owner
+  const key = d && AGENT_PKG_ERR_KEYS[d.error]
+  return key ? t(`agentCatalog.err.${key}`) : ((d && typeof d.error === 'string' && d.error) || t('agentCatalog.err.generic'))
+}
+
+// The install step an install error belongs to: 1 download, 2 signature and files, 3 security scan, 4 creating the
+// agent. A package_rejected names its verifier step (verify.ts: 5 is the content scan, the others are the document,
+// the signature and the file set).
+const AGENT_PKG_ERR_STEP = {
+  not_connected: 1, credential_rejected: 1, not_entitled: 1, package_not_found: 1, rate_limited: 1,
+  temporarily_unavailable: 1, download_failed: 1, unknown_kid: 2, incompatible: 2,
+  // A refused name is a local refusal before any download: the first step carries it, nothing is marked done.
+  invalid_display_name: 1,
+}
+function agentPkgErrorStep(d) {
+  if (d && d.error === 'package_rejected') return d.step === 5 ? 3 : 2
+  return (d && AGENT_PKG_ERR_STEP[d.error]) || 4
+}
+
+// The package picture: https only, and only from the publishing side's origin (Samu, extra 1); anything else gets the
+// initial placeholder.
+function agentPkgAvatarUrl(raw, origin) {
+  if (typeof raw !== 'string' || typeof origin !== 'string' || origin === '') return null
+  let u
+  try { u = new URL(raw) } catch { return null }
+  if (u.protocol !== 'https:' || u.origin !== origin) return null
+  return u.href
+}
+
+function agentPkgVersionParts(v) {
+  const m = typeof v === 'string' ? /^(\d+)\.(\d+)\.(\d+)$/.exec(v) : null
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+/** -1, 0, 1, or null when either is not x.y.z. */
+function agentPkgVersionCmp(a, b) {
+  const x = agentPkgVersionParts(a)
+  const y = agentPkgVersionParts(b)
+  if (!x || !y) return null
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1
+  return 0
+}
+
+/**
+ * The card state (plan 3.3). `view` is {catalog, knownKids, marveenVersion}; `installed` maps slug -> {name,
+ * version, running}. Order: installed first (the agent is here whatever the account says now), then the account,
+ * then what this build can take.
+ */
+function agentPkgCardState(pkg, view, installed) {
+  const cat = view.catalog || {}
+  const have = installed[pkg.slug]
+  if (have) {
+    const newer = agentPkgVersionCmp(pkg.version, have.version) === 1
+    return { kind: newer ? 'update' : 'installed', installed: have }
+  }
+  if (cat.access === 'none') return { kind: 'locked_free' }
+  if (cat.access === 'trial' && typeof cat.trial_pick === 'string' && cat.trial_pick !== pkg.slug) {
+    return { kind: 'locked_trial', pick: cat.trial_pick }
+  }
+  if (cat.access !== 'full' && cat.access !== 'trial') return { kind: 'locked_free' }
+  if (agentPkgVersionCmp(view.marveenVersion, pkg.min_marveen_version) === -1) return { kind: 'locked_old' }
+  if (typeof pkg.kid !== 'string' || !(view.knownKids || []).includes(pkg.kid)) return { kind: 'locked_old' }
+  return { kind: 'install', trialPick: cat.access === 'trial' && cat.trial_pick == null }
+}
+
+/** The files a package puts on the machine, from the catalog's files[] when given (D3/A), else from skills[] (D3/B). */
+function agentPkgFileRows(pkg) {
+  const rows = [['PACKAGE.md', t('agentCatalog.file.package')], ['SOUL.md', t('agentCatalog.file.soul')]]
+  if (Array.isArray(pkg.files) && pkg.files.every((f) => typeof f === 'string')) {
+    const perSkill = new Map()
+    for (const f of pkg.files) {
+      const m = /^skills\/([^/]+)\//.exec(f)
+      if (m) perSkill.set(m[1], (perSkill.get(m[1]) || 0) + 1)
+    }
+    for (const [name, n] of perSkill) rows.push([`skills/${name}/`, t('agentCatalog.file.count', { n })])
+    if (typeof pkg.avatar_url === 'string') rows.push(['avatar', t('agentCatalog.file.avatar')])
+    return rows
+  }
+  for (const name of (Array.isArray(pkg.skills) ? pkg.skills : [])) {
+    if (typeof name === 'string') rows.push([`skills/${name}/`, t('agentCatalog.file.skill')])
+  }
+  return rows
+}
+
+// ---- DOM helpers: text only ----
+function acEl(tag, cls, text) {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined && text !== null) e.textContent = String(text)
+  return e
+}
+function acBtn(cls, text, onClick) {
+  const b = acEl('button', cls, text)
+  b.type = 'button'
+  b.addEventListener('click', onClick)
+  return b
+}
+
+const agentCatalogState = { busy: false }
+
+// MIOAGENTB4-1122 (Marveen 84855): the menu item stays hidden until the server says the publishing origin is set.
+// Failure-proof like VIDEOREVIEW1002: an error, a refusal or an older backend leaves it hidden.
+async function revealAgentCatalogNav(fetchImpl, link) {
+  if (!link) return
+  try {
+    const r = await fetchImpl('/api/agent-packages/credential')
+    const cred = r.ok ? await r.json() : null
+    link.hidden = !(cred && cred.configured === true)
+  } catch {
+    link.hidden = true
+  }
+}
+
+async function loadAgentCatalogPage() {
+  const root = document.getElementById('agentCatalogRoot')
+  if (!root) return
+  root.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+  let cred
+  try {
+    const r = await readActionReply(await fetch('/api/agent-packages/credential'))
+    if (!r.ok) { root.replaceChildren(acEl('p', 'ac-error', agentPkgErrorText(r.body))); return }
+    cred = r.body
+  } catch {
+    root.replaceChildren(acEl('p', 'ac-error', t('agentCatalog.err.generic')))
+    return
+  }
+  // MIOAGENTB4-1122 (Marveen 84855): no publishing origin yet, so no connect box (a deep link lands here).
+  if (cred.configured !== true) { root.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.not_available'))); return }
+  if (!cred.connected) { root.replaceChildren(agentCatalogConnectForm()); return }
+  const head = acEl('div', 'ac-connected')
+  head.append(acEl('span', null, t('agentCatalog.connected_as', { label: cred.label })))
+  head.append(acBtn('btn-secondary btn-compact', t('agentCatalog.disconnect'), agentCatalogDisconnect))
+  const list = acEl('div', 'ac-list')
+  root.replaceChildren(head, list)
+  list.append(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+  let view
+  let agents
+  try {
+    const [c, a] = await Promise.all([fetch('/api/agent-packages/catalog').then(readActionReply), fetch('/api/agents').then(readActionReply)])
+    if (!c.ok) { list.replaceChildren(acEl('p', 'ac-error', agentPkgErrorText(c.body))); return }
+    view = c.body
+    agents = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
+  } catch {
+    list.replaceChildren(acEl('p', 'ac-error', t('agentCatalog.err.generic')))
+    return
+  }
+  const installed = {}
+  for (const ag of agents) {
+    if (ag && ag.package && typeof ag.package.slug === 'string') {
+      installed[ag.package.slug] = { name: ag.name, version: ag.package.version, running: !!ag.running }
+    }
+  }
+  const pkgs = Array.isArray(view.catalog && view.catalog.packages) ? view.catalog.packages : []
+  list.replaceChildren()
+  if (pkgs.length === 0) { list.append(acEl('p', 'ac-muted', t('agentCatalog.empty'))); return }
+  for (const pkg of pkgs) {
+    if (pkg && typeof pkg.slug === 'string') list.append(agentCatalogCard(pkg, view, installed))
+  }
+}
+
+function agentCatalogConnectForm() {
+  const box = acEl('div', 'ac-panel')
+  box.append(acEl('h3', null, t('agentCatalog.connect.title')))
+  box.append(acEl('p', 'ac-muted', t('agentCatalog.connect.desc')))
+  const label = acEl('label', 'form-label-sm', t('agentCatalog.connect.code_label'))
+  const input = acEl('input', 'input ac-code')
+  input.id = 'agentCatalogCode'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  input.placeholder = 'XXXX-XXXXXXXX'
+  label.htmlFor = input.id
+  const msg = acEl('p', 'ac-msg')
+  const go = acBtn('btn-primary', t('agentCatalog.connect.btn'), async () => {
+    const code = input.value.trim()
+    if (!code) { msg.className = 'ac-msg ac-error'; msg.textContent = t('agentCatalog.connect.empty'); return }
+    go.disabled = true
+    try {
+      const r = await readActionReply(await fetch('/api/agent-packages/credential', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+      }))
+      if (!r.ok) { msg.className = 'ac-msg ac-error'; msg.textContent = agentPkgErrorText(r.body); return }
+      showToast(t('agentCatalog.connect.done'), 'success')
+      loadAgentCatalogPage()
+    } catch {
+      msg.className = 'ac-msg ac-error'
+      msg.textContent = t('agentCatalog.err.generic')
+    } finally {
+      go.disabled = false
+    }
+  })
+  box.append(label, input, go, msg, acEl('p', 'ac-muted', t('agentCatalog.connect.expiry')))
+  return box
+}
+
+async function agentCatalogDisconnect() {
+  if (!confirm(t('agentCatalog.disconnect_confirm'))) return
+  try {
+    const r = await readActionReply(await fetch('/api/agent-packages/credential', { method: 'DELETE' }))
+    if (!r.ok) { showToast(agentPkgErrorText(r.body), 'error'); return }
+  } catch {
+    showToast(t('agentCatalog.err.generic'), 'error')
+    return
+  }
+  loadAgentCatalogPage()
+}
+
+function agentCatalogInitial(pkg) {
+  return acEl('div', 'ac-avatar ac-avatar-initial', (String(pkg.title || pkg.slug).trim()[0] || '?').toUpperCase())
+}
+
+function agentCatalogCard(pkg, view, installed) {
+  const state = agentPkgCardState(pkg, view, installed)
+  const card = acEl('div', 'ac-card')
+  card.dataset.slug = pkg.slug
+  card.dataset.state = state.kind
+  const top = acEl('div', 'ac-card-top')
+  const src = agentPkgAvatarUrl(pkg.avatar_url, view.origin)
+  if (src) {
+    const img = acEl('img', 'ac-avatar')
+    img.alt = ''
+    img.referrerPolicy = 'no-referrer'
+    // A signed picture URL expires (Samu 83364): a picture that does not load falls back to the initial.
+    img.addEventListener('error', () => img.replaceWith(agentCatalogInitial(pkg)), { once: true })
+    img.src = src
+    top.append(img)
+  } else {
+    top.append(agentCatalogInitial(pkg))
+  }
+  const head = acEl('div', 'ac-card-head')
+  head.append(acEl('div', 'ac-title', pkg.title || pkg.slug))
+  const skillCount = Array.isArray(pkg.skills) ? pkg.skills.length : 0
+  head.append(acEl('div', 'ac-meta', t('agentCatalog.meta', { version: pkg.version || '?', n: skillCount })))
+  top.append(head)
+  card.append(top)
+  if (pkg.description) card.append(acEl('p', 'ac-desc', pkg.description))
+  if (Array.isArray(pkg.connectors) && pkg.connectors.length) {
+    const ul = acEl('ul', 'ac-connectors')
+    for (const c of pkg.connectors) {
+      if (!c || typeof c.name !== 'string') continue
+      const lvl = c.level === 'required' ? t('agentCatalog.connector.required') : t('agentCatalog.connector.recommended')
+      ul.append(acEl('li', null, `${c.name}: ${lvl}`))
+    }
+    card.append(ul)
+  }
+  if (typeof pkg.changelog === 'string' && pkg.changelog) {
+    const det = acEl('details', 'ac-changelog')
+    det.append(acEl('summary', null, t('agentCatalog.changelog')), acEl('pre', null, pkg.changelog))
+    card.append(det)
+  }
+  const foot = acEl('div', 'ac-foot')
+  card.append(foot)
+  const panel = acEl('div', 'ac-panel-slot')
+  card.append(panel)
+  if (state.kind === 'installed' || state.kind === 'update') {
+    const run = state.installed.running ? t('agentCatalog.running') : t('agentCatalog.stopped')
+    foot.append(acEl('span', 'ac-state', t('agentCatalog.installed', { version: state.installed.version, run })))
+    if (state.kind === 'update') foot.append(acEl('span', 'ac-state ac-update', t('agentCatalog.update_available', { version: pkg.version })))
+  } else if (state.kind === 'locked_free') {
+    foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_free')))
+  } else if (state.kind === 'locked_trial') {
+    foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_trial', { pick: state.pick })))
+  } else if (state.kind === 'locked_old') {
+    foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_old')))
+  } else {
+    foot.append(acBtn('btn-primary', t('agentCatalog.install'), () => agentCatalogConfirm(pkg, state, panel)))
+  }
+  return card
+}
+
+function agentCatalogConfirm(pkg, state, panel) {
+  const box = acEl('div', 'ac-panel')
+  box.append(acEl('p', null, t('agentCatalog.confirm.files')))
+  const ul = acEl('ul', 'ac-files')
+  for (const [path, what] of agentPkgFileRows(pkg)) ul.append(acEl('li', null, `${path} · ${what}`))
+  box.append(ul)
+  // MIOAGENTB4-1122 (Samu 83718): the name the dashboard shows for the agent. Empty keeps the package's own name;
+  // the agent's id and folder stay the package's slug whatever is typed here.
+  const nameLab = acEl('label', 'ac-name')
+  nameLab.append(acEl('span', null, t('agentCatalog.confirm.name')))
+  const nameInput = acEl('input')
+  nameInput.type = 'text'
+  nameInput.maxLength = 60
+  nameInput.autocomplete = 'off'
+  nameInput.className = 'input ac-name-input'
+  nameLab.append(nameInput)
+  box.append(nameLab, acEl('p', 'ac-muted', t('agentCatalog.confirm.name_hint')))
+  const go = acBtn('btn-primary', t('agentCatalog.install'), () => agentCatalogInstall(pkg, panel, go, nameInput.value))
+  if (state.trialPick) {
+    box.append(acEl('p', 'ac-warn', t('agentCatalog.confirm.trial')))
+    const lab = acEl('label', 'ac-check')
+    const cb = acEl('input')
+    cb.type = 'checkbox'
+    cb.className = 'ac-trial-ack'
+    go.disabled = true
+    cb.addEventListener('change', () => { go.disabled = !cb.checked || agentCatalogState.busy })
+    lab.append(cb, acEl('span', null, t('agentCatalog.confirm.trial_ack')))
+    box.append(lab)
+  }
+  const row = acEl('div', 'ac-actions')
+  row.append(acBtn('btn-secondary', t('agentCatalog.cancel'), () => panel.replaceChildren()), go)
+  box.append(row)
+  panel.replaceChildren(box)
+}
+
+const AGENT_PKG_STEPS = ['download', 'verify', 'scan', 'create', 'start']
+
+/** Is `slug` installed now? The re-measure after a request whose answer was lost (Samu, extra 3). */
+async function agentCatalogInstalledName(slug) {
+  try {
+    const a = await readActionReply(await fetch('/api/agents'))
+    const list = Array.isArray(a.body) ? a.body : (Array.isArray(a.body.agents) ? a.body.agents : [])
+    const hit = list.find((ag) => ag && ag.package && ag.package.slug === slug)
+    return hit ? hit.name : null
+  } catch {
+    return null
+  }
+}
+
+async function agentCatalogInstall(pkg, panel, btn, displayName = '') {
+  if (agentCatalogState.busy) return
+  agentCatalogState.busy = true
+  btn.disabled = true
+  const box = acEl('div', 'ac-panel')
+  const ol = acEl('ol', 'ac-steps')
+  const items = AGENT_PKG_STEPS.map((s) => {
+    const li = acEl('li', 'ac-step', t(`agentCatalog.step.${s}`))
+    li.dataset.step = s
+    ol.append(li)
+    return li
+  })
+  const status = acEl('p', 'ac-muted', t('agentCatalog.step.running'))
+  box.append(ol, status, acEl('p', 'ac-muted', t('agentCatalog.step.all_or_nothing')))
+  panel.replaceChildren(box)
+  const mark = (i, cls) => { items[i].classList.add(cls) }
+  let name = null
+  try {
+    let r = null
+    try {
+      r = await readActionReply(await fetch('/api/agents/install-package', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(displayName.trim() ? { slug: pkg.slug, display_name: displayName } : { slug: pkg.slug }),
+      }))
+    } catch {
+      // The answer was lost (a proxy or the network cut it): the install may have finished. Measure, do not guess.
+      name = await agentCatalogInstalledName(pkg.slug)
+      if (name === null) { status.className = 'ac-error'; status.textContent = t('agentCatalog.err.lost'); return }
+    }
+    if (r && !r.ok) {
+      const step = agentPkgErrorStep(r.body) - 1
+      for (let i = 0; i < step; i++) mark(i, 'ac-done')
+      mark(step, 'ac-failed')
+      status.className = 'ac-error'
+      status.textContent = agentPkgErrorText(r.body)
+      return
+    }
+    if (r) name = r.body.name
+    for (let i = 0; i < 4; i++) mark(i, 'ac-done')
+    // Installed: the card's Install button goes (a failed install keeps it, to try again).
+    panel.closest('.ac-card')?.querySelector('.ac-foot')?.replaceChildren(acEl('span', 'ac-state', t('agentCatalog.installed_now')))
+    if (r && r.body.skillReport && r.body.skillReport.findings && Object.keys(r.body.skillReport.findings).length) {
+      box.append(acEl('p', 'ac-warn', t('agentCatalog.skill_findings')))
+    }
+    await agentCatalogStart(name, items[4], status, box)
+  } finally {
+    agentCatalogState.busy = false
+  }
+}
+
+/** Step 5 (Samu D4): start the new agent. A failed start is not a failed install: the agent exists. */
+async function agentCatalogStart(name, item, status, box) {
+  item.classList.remove('ac-failed')
+  status.className = 'ac-muted'
+  status.textContent = t('agentCatalog.step.starting')
+  let r
+  try {
+    r = await readActionReply(await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' }))
+  } catch {
+    r = { ok: false, body: {} }
+  }
+  if (r.ok) {
+    item.classList.add('ac-done')
+    status.className = 'ac-ok'
+    status.textContent = t('agentCatalog.done', { name })
+    return
+  }
+  item.classList.add('ac-failed')
+  status.className = 'ac-error'
+  status.textContent = t('agentCatalog.start_failed', { reason: ownerSessionText(r.body) || r.body.error || r.body.message || t('agentCatalog.err.generic') })
+  const again = acBtn('btn-secondary btn-compact', t('agentCatalog.start_btn'), async () => {
+    again.remove()
+    await agentCatalogStart(name, item, status, box)
+  })
+  box.append(again)
+}
+
+// HOSTINGERWIZERRI18N1122: the Claude step's errors come from the server in one fixed language (the Claude branch
+// Hungarian, the router branch English). The wizard shows them in the UI language, by the response's reason, per
+// branch (bad-key and write-failed occur in both). An unknown reason keeps the server's own text.
+const ONB_AUTH_ERR_KEYS = {
+  claude: { missing: 'missing', 'bad-token': 'bad_token', 'bad-key': 'bad_key', 'verify-failed': 'verify_failed', 'write-failed': 'write_failed' },
+  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed' },
+}
+function onbAuthErrorText(d, router) {
+  const key = ONB_AUTH_ERR_KEYS[router ? 'router' : 'claude'][d && d.reason]
+  return key ? t(`onboarding.auth_err.${key}`) : ((d && d.error) || t('onboarding.error'))
 }
 
 function updateCustomModelIdRow(selectEl) {
@@ -5102,13 +6834,13 @@ async function openOpenrouterModal() {
   // The modal markup lives inside the (hidden) connectors page; reparent it to
   // <body> so it renders full-viewport regardless of which tab is active.
   if (modal.parentElement !== document.body) document.body.appendChild(modal)
-  if (agentEl) agentEl.textContent = (currentAgent && (currentAgent.displayName || currentAgent.name)) || 'ágens'
+  if (agentEl) agentEl.textContent = (currentAgent && (currentAgent.displayName || currentAgent.name)) || t('openrouter.modal.agent_fallback')
   // Two competing .modal-overlay CSS rules: one hides via [hidden], the other
   // via opacity/visibility (toggled by .active). Set both so the modal shows
   // regardless of which rule wins the cascade.
   modal.hidden = false
   modal.classList.add('active')
-  listEl.innerHTML = '<div style="padding:14px;color:var(--text-muted);font-size:13px">Modellek betöltése…</div>'
+  listEl.innerHTML = '<div style="padding:14px;color:var(--text-muted);font-size:13px">' + escapeHtml(t('openrouter.modal.loading')) + '</div>'
   if (searchEl) searchEl.value = ''
   if (freeEl) freeEl.checked = false
   try {
@@ -5129,7 +6861,7 @@ async function openOpenrouterModal() {
     }
     renderOpenrouterList()
   } catch {
-    listEl.innerHTML = '<div style="padding:14px;color:var(--danger,#dc2626);font-size:13px">Nem sikerült betölteni az OpenRouter modelleket.</div>'
+    listEl.innerHTML = '<div style="padding:14px;color:var(--danger,#dc2626);font-size:13px">' + escapeHtml(t('openrouter.modal.load_error')) + '</div>'
   }
 }
 
@@ -5150,7 +6882,7 @@ function renderOpenrouterList() {
     if (ca !== cb) return ca ? -1 : 1
     return a.id.localeCompare(b.id)
   })
-  if (countEl) countEl.textContent = `${rows.length} modell · ${openrouterCurated.size} kézi listán`
+  if (countEl) countEl.textContent = t('openrouter.modal.count', { n: rows.length, m: openrouterCurated.size })
   listEl.innerHTML = ''
   for (const m of rows.slice(0, 400)) {
     const checked = openrouterCurated.has(m.id)
@@ -5175,7 +6907,7 @@ function renderOpenrouterList() {
     row.addEventListener('mouseleave', () => { row.style.background = '' })
     listEl.appendChild(row)
   }
-  if (rows.length === 0) listEl.innerHTML = '<div style="padding:14px;color:var(--text-muted);font-size:13px">Nincs találat.</div>'
+  if (rows.length === 0) listEl.innerHTML = '<div style="padding:14px;color:var(--text-muted);font-size:13px">' + escapeHtml(t('common.no_results')) + '</div>'
 }
 
 // Tick/untick a model into the curated manual list. Persists server-side, then
@@ -5186,7 +6918,7 @@ async function toggleCuratedModel(id, name, checked) {
   const countEl = document.getElementById('openrouterModalCount')
   if (countEl) {
     const total = countEl.textContent.split('·')[0].trim()
-    countEl.textContent = `${total} · ${openrouterCurated.size} kézi listán`
+    countEl.textContent = t('openrouter.modal.count_short', { total, m: openrouterCurated.size })
   }
   try {
     const res = await fetch('/api/openrouter/manual', {
@@ -5194,8 +6926,13 @@ async function toggleCuratedModel(id, name, checked) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, name, checked }),
     })
-    if (!res.ok) throw new Error('save failed')
-    const data = await res.json()
+    // OWNERGATE3-1104: the server may refuse (403 owner_session_required); say why before the rollback below.
+    const reply = await readActionReply(res)
+    if (!reply.ok) {
+      showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error')
+      throw new Error('save failed')
+    }
+    const data = reply.body
     openrouterCurated = new Set((Array.isArray(data.models) ? data.models : []).map(m => m.id))
     // Repopulate the dropdown "kézi" optgroups without disturbing selections.
     loadAvailableModels()
@@ -5241,7 +6978,7 @@ function startModelRestartPolling(name, expectedModel, triggeredAt) {
       stopModelRestartPolling()
       badge.hidden = true
       if (currentAgent) updateProcessControl(currentAgent)
-      showToast(t('agents.toast.restart_state_error'))
+      showToast(t('agents.toast.restart_state_error'), 'error')
       return
     }
     try {
@@ -5272,14 +7009,16 @@ function startModelRestartPolling(name, expectedModel, triggeredAt) {
         const liveMatched = data.activeModel === expectedModel
         showToast(liveMatched
           ? t('agents.model.toast_active', { model: displayModel })
-          : t('agents.model.toast_restarted', { model: displayModel }))
+          : t('agents.model.toast_restarted', { model: displayModel }), 'success')
       }
     } catch { /* network blip, keep polling */ }
   }, 2000)
 }
 
 document.getElementById('editAgentModel').addEventListener('change', () => {
-  updateCustomModelIdRow(document.getElementById('editAgentModel'))
+  const sel = document.getElementById('editAgentModel')
+  updateCustomModelIdRow(sel)
+  document.getElementById('editAgentModelProviderMissing').hidden = sel.selectedOptions[0]?.dataset.deleted !== '1'
 })
 
 document.getElementById('saveModelBtn').addEventListener('click', async () => {
@@ -5287,9 +7026,11 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
   const selectVal = document.getElementById('editAgentModel').value
   const isCustom = selectVal.startsWith('custom:')
   const customProviderId = isCustom ? selectVal.slice('custom:'.length) : null
-  const newModel = isCustom
-    ? (document.getElementById('editAgentModelCustomModelId').value.trim() || selectVal)
-    : selectVal
+  // The model id is required with a custom provider: the picker value ("custom:<id>") used to be saved as the model.
+  const customModelInput = document.getElementById('editAgentModelCustomModelId')
+  const customModelId = isCustom ? customModelInput.value.trim() : ''
+  if (isCustom && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const newModel = isCustom ? customModelId : selectVal
   const name = currentAgent.name
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
@@ -5299,6 +7040,7 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
     })
     if (!res.ok) throw new Error()
     currentAgent.model = newModel
+    markFieldSaved(customModelInput)
     const triggeredAt = Math.floor(Date.now() / 1000)
     document.getElementById('agentDetailModelRestarting').hidden = false
     document.getElementById('processLabel').textContent = t('agents.process_label')
@@ -5311,11 +7053,12 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
       if (currentAgent) updateProcessControl(currentAgent)
       // RESTARTSTOPPED1005: a deliberately stopped agent is not restarted; the
       // model is saved and applies at its next start -- not a failure.
-      showToast(t(restartRes.status === 409 ? 'agents.toast.model_saved_stopped' : 'agents.restart_failed'))
+      if (restartRes.status === 409) showToast(t('agents.toast.model_saved_stopped'))
+      else showToast(t('agents.restart_failed'), 'error')
       return
     }
     startModelRestartPolling(name, newModel, triggeredAt)
-  } catch { showToast(t('common.error_save')) }
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('modelSuggestBtn').addEventListener('click', async () => {
@@ -5359,13 +7102,13 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
       html += '<ul style="margin:0 0 10px;padding-left:18px">'
       for (const r of changes) {
         const safeReason = r.reason.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-        html += `<li style="margin-bottom:6px"><strong>${r.agent}</strong>: ${r.currentModel} &rarr; ${r.suggestedModel}`
+        html += `<li style="margin-bottom:6px"><strong>${escapeHtml(r.agent)}</strong>: ${escapeHtml(r.currentModel)} &rarr; ${escapeHtml(r.suggestedModel)}`
         html += ` <details style="display:inline-block;vertical-align:top;margin-left:4px"><summary style="cursor:pointer;font-size:11px;color:var(--text-muted)">${t('agents.model.details')}</summary>`
         html += `<pre style="white-space:pre-wrap;font-size:11px;margin:4px 0 0;background:var(--surface);padding:6px 8px;border-radius:4px;color:var(--text-muted)">${safeReason}</pre></details></li>`
       }
       html += '</ul>'
       if (ok.length > 0) {
-        html += `<p style="color:var(--text-muted);margin:0;font-size:12px">${t('agents.model.ok_agents', { list: ok.map(r => r.agent).join(', ') })}</p>`
+        html += `<p style="color:var(--text-muted);margin:0;font-size:12px">${t('agents.model.ok_agents', { list: escapeHtml(ok.map(r => r.agent).join(', ')) })}</p>`
       }
       html += `<button class="btn-secondary btn-compact" id="createModelChangeCardsBtn" style="margin-top:10px">${t('agents.model.create_cards_btn')}</button>`
     }
@@ -5374,13 +7117,19 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
     const createBtn = document.getElementById('createModelChangeCardsBtn')
     if (createBtn) {
       createBtn.addEventListener('click', async () => {
-        if (!confirm(t('agents.model.cards_confirm', { n: changes.length }))) return
+        const confirmed = await confirmDialog({
+          title: t('agents.model.cards_confirm_title'),
+          message: t('agents.model.cards_confirm', { n: changes.length }),
+          okLabel: t('agents.model.cards_confirm_ok'),
+        })
+        if (!confirmed) return
         createBtn.disabled = true
         createBtn.textContent = t('agents.model.creating_cards')
         let created = 0
         for (const r of changes) {
           try {
-            await fetch('/api/kanban', {
+            // A refused card (4xx/5xx) is not created: fetch only throws on a network error.
+            const res = await fetch('/api/kanban', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -5391,31 +7140,57 @@ document.getElementById('analyzeAllModelsBtn').addEventListener('click', async (
                 status: 'planned',
               }),
             })
-            created++
+            if (res.ok) created++
           } catch { /* skip failed card */ }
         }
-        showToast(t('agents.model.cards_created', { n: created }))
-        createBtn.textContent = t('agents.model.cards_created', { n: created })
+        if (created === 0) {
+          // Nothing was created: say so in red and let the owner try again.
+          showToast(t('agents.model.cards_failed'), 'error')
+          createBtn.disabled = false
+          createBtn.textContent = t('agents.model.create_cards_btn')
+          return
+        }
+        const all = created === changes.length
+        const msg = all ? t('agents.model.cards_created', { n: created }) : t('agents.model.cards_partial', { n: created, total: changes.length })
+        showToast(msg, all ? 'success' : 'warn')
+        createBtn.textContent = msg
       })
     }
   } catch { panel.innerHTML = '<p style="color:var(--error);font-size:13px">' + t('agents.model.error') + '</p>' }
 })
 
+// The export question: export or not, and whether the channel secrets go too. The box starts unticked,
+// and Cancel exports nothing (the native confirm() made Cancel the export without secrets).
+async function askAgentExport({ title, message, okLabel, secretsLabel }) {
+  const label = document.createElement('label')
+  label.className = 'confirm-dialog-check'
+  const box = document.createElement('input')
+  box.type = 'checkbox'
+  const text = document.createElement('span')
+  text.textContent = secretsLabel
+  label.append(box, text)
+  const ok = await confirmDialog({ title, message, okLabel, content: label })
+  return ok ? { withSecrets: box.checked } : null
+}
+
 // === Export ALL agents (whole fleet) into one .tar.gz bundle ===
 const exportAllAgentsBtn = document.getElementById('exportAllAgentsBtn')
 if (exportAllAgentsBtn) {
   exportAllAgentsBtn.addEventListener('click', async () => {
-    const withSecrets = confirm(
-      'Belevegyük a titkokat (channel bot tokenek, párosítási állapot) MINDEN ügynöknél?\n\n' +
-      'OK = igen, csak saját gépek közötti átvitelhez.\n' +
-      'Mégse = nem, biztonságosan megosztható (csak identitás + viselkedés).'
-    )
+    const choice = await askAgentExport({
+      title: t('agents.export_all.confirm_title'),
+      message: t('agents.export_all.confirm'),
+      okLabel: t('agents.export.confirm_ok'),
+      secretsLabel: t('agents.export_all.with_secrets'),
+    })
+    if (!choice) return
+    const withSecrets = choice.withSecrets
     const url = `/api/agents/export-all${withSecrets ? '?secrets=1' : ''}`
     try {
       const res = await fetch(url)
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        showToast(data.error || 'Hiba az exportálás során')
+        showToast(data.error || t('agents.export.error'), 'error')
         return
       }
       const blob = await res.blob()
@@ -5427,9 +7202,9 @@ if (exportAllAgentsBtn) {
       a.click()
       a.remove()
       URL.revokeObjectURL(objectUrl)
-      showToast(`Flotta exportálva${withSecrets ? ' (titkokkal)' : ''}`)
+      showToast(t(withSecrets ? 'agents.export_all.done_secrets' : 'agents.export_all.done'), 'success')
     } catch {
-      showToast('Hiba az exportálás során')
+      showToast(t('agents.export.error'), 'error')
     }
   })
 }
@@ -5456,27 +7231,53 @@ if (importAgentBtn && importAgentFile) {
     try {
       let { res, data } = await upload(false)
       if (res.status === 409) {
-        const prompt = data.kind === 'fleet'
-          ? 'Néhány ügynök már létezik ezen a gépen. Felülírjuk az ütközőket?'
-          : `Már létezik "${data.name || ''}" nevű ügynök. Felülírjuk?`
-        if (confirm(prompt)) {
-          ;({ res, data } = await upload(true))
+        // Overwriting deletes the existing agent's folder and puts the bundle's content in its place.
+        let message
+        if (data.kind === 'fleet') {
+          const existing = (data.skipped || []).filter((s) => s.reason === 'already exists').map((s) => s.name)
+          const done = (data.imported || []).length
+          message = t('agents.import.fleet_overwrite_confirm', { list: existing.join(', ') }) + '\n\n' +
+            t('agents.import.fleet_overwrite_effect') +
+            (done ? '\n\n' + t('agents.import.fleet_already_imported', { n: done }) : '')
         } else {
+          // The single-agent 409 carries the name in its error only (importAgentBundle).
+          const m = /^Agent "([^"]+)" already exists/.exec(data.error || '')
+          message = (m ? t('agents.import.overwrite_confirm', { name: m[1] }) : t('agents.import.overwrite_confirm_no_name')) +
+            '\n\n' + t('agents.import.overwrite_effect')
+        }
+        const confirmed = await confirmDialog({
+          title: t('agents.import.overwrite_confirm_title'),
+          message,
+          okLabel: t('agents.import.overwrite_confirm_ok'),
+          danger: true,
+        })
+        if (!confirmed) {
+          // A fleet bundle's new agents are already in: show them, and say the existing ones were left alone.
+          if (data.kind === 'fleet' && (data.imported || []).length) {
+            showToast(t('agents.import.fleet_kept', { n: data.imported.length }))
+            loadAgents()
+          }
           return
         }
+        ;({ res, data } = await upload(true))
       }
-      if (!res.ok) { showToast(data.error || 'Hiba az importálás során'); return }
-      const note = data.includedSecrets ? ' (titkokkal)' : ''
+      if (!res.ok) { showToast(data.error || t('agents.import.error'), 'error'); return }
+      const parts = []
       if (data.kind === 'fleet') {
-        const n = (data.imported || []).length
         const skipped = (data.skipped || []).length
-        showToast(`Flotta importálva: ${n} ügynök${note}${skipped ? ` (${skipped} kihagyva)` : ''}`)
+        parts.push(t('agents.import.fleet_done', { n: (data.imported || []).length }))
+        if (data.includedSecrets) parts.push(t('agents.import.note_secrets'))
+        if (skipped) parts.push(t('agents.import.note_skipped', { n: skipped }))
       } else {
-        showToast(`Ügynök importálva: ${data.name}${note}${data.overwritten ? ' (felülírva)' : ''}`)
+        parts.push(t('agents.import.done', { name: data.name }))
+        if (data.includedSecrets) parts.push(t('agents.import.note_secrets'))
+        if (data.overwritten) parts.push(t('agents.import.note_overwritten'))
       }
+      // a fleet import that skipped some agents is only partly done
+      showToast(parts.join(' '), data.kind === 'fleet' && (data.skipped || []).length ? 'warn' : 'success')
       loadAgents()
     } catch {
-      showToast('Hiba az importálás során')
+      showToast(t('agents.import.error'), 'error')
     } finally {
       importAgentFile.value = ''
     }
@@ -5502,11 +7303,12 @@ document.getElementById('saveAutoRestartBtn').addEventListener('click', async ()
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cfg),
     })
-    if (!res.ok) throw new Error()
-    const body = await res.json()
-    if (currentAgent) currentAgent.autoRestart = body.autoRestart
-    showToast(t('agents.toast.auto_restart_saved'))
-  } catch { showToast(t('common.error_save')) }
+    // OWNERGATE3-1104: the server may refuse (403 owner_session_required); show why instead of a generic error.
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+    if (currentAgent) currentAgent.autoRestart = reply.body.autoRestart
+    showToast(t('agents.toast.auto_restart_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('saveIdleFlushBtn').addEventListener('click', async () => {
@@ -5514,19 +7316,21 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
   // Like auto-restart, this applies to the main session too, so role === 'main'
   // is NOT skipped. The context-guard store is keyed by the same id.
   const id = currentAgent.autoRestartId || currentAgent.name
-  // Send the WHOLE config, not just the three idle fields. The endpoint
-  // normalizes the body into a complete config, so a fragment would silently
-  // reset actPct/hardPct/saturationRestart/enabled to their defaults -- saving
-  // an idle-flush preference would disarm the wedge tiers on an agent that had
-  // them on. Re-read rather than trusting the cached detail: not every path
-  // that opens this pane populates contextGuard, and an empty object here is
-  // indistinguishable from a genuinely default config.
+  // Send the WHOLE config, not just the three idle fields. The endpoint used
+  // to REPLACE the stored row with the normalized body, so a fragment reset
+  // actPct/hardPct/saturationRestart/enabled to their defaults -- saving an
+  // idle-flush preference disarmed the wedge tiers on an agent that had them
+  // on. It merges now (mergeContextGuardConfig); the full body stays because
+  // it is correct under both behaviours. Re-read rather than trusting the
+  // cached detail: not every path that opens this pane populates
+  // contextGuard, and an empty object here is indistinguishable from a
+  // genuinely default config.
   let current = {}
   try {
     const cur = await fetch(`/api/agents/${encodeURIComponent(id)}/context-guard`)
     if (!cur.ok) throw new Error()
     current = (await cur.json()).contextGuard || {}
-  } catch { showToast(t('common.error_save')); return }
+  } catch { showToast(t('common.error_save'), 'error'); return }
   const cfg = Object.assign({}, current, {
     idleFlushEnabled: document.getElementById('ifEnabled').checked,
     idleFlushTokens: Math.round(Number(document.getElementById('ifTokens').value) * 1000),
@@ -5541,15 +7345,20 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     if (!res.ok) throw new Error()
     const body = await res.json()
     if (currentAgent) currentAgent.contextGuard = body.contextGuard
-    showToast(t('agents.toast.idle_flush_saved'))
-  } catch { showToast(t('common.error_save')) }
+    showToast(t('agents.toast.idle_flush_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 // ---- voice config UI -------------------------------------------------------
 
+// Only the latest call may write the voice fields: opening one agent and then
+// another quickly must not let the first agent's late answer fill the second's form.
+let _voiceConfigSeq = 0
+
 async function loadVoiceConfig(agentName) {
   const voiceModelSel = document.getElementById('editAgentVoiceModel')
   if (!voiceModelSel) return
+  const seq = ++_voiceConfigSeq
   const banner = document.getElementById('voiceNotInstalledBanner')
   const controls = document.getElementById('voiceInstalledControls')
   try {
@@ -5557,6 +7366,7 @@ async function loadVoiceConfig(agentName) {
     const statusR = await fetch('/api/voice/status')
     if (!statusR.ok) return
     const status = await statusR.json()
+    if (seq !== _voiceConfigSeq) return
 
     if (!status.installed) {
       if (banner) banner.hidden = false
@@ -5569,10 +7379,11 @@ async function loadVoiceConfig(agentName) {
     const r = await fetch(`/api/agents/${encodeURIComponent(agentName)}/voice-config`)
     if (!r.ok) return
     const cfg = await r.json()
+    if (seq !== _voiceConfigSeq) return
     voiceModelSel.innerHTML = (cfg.availableVoices || []).map(v =>
-      `<option value="${v}"${v === cfg.voiceModel ? ' selected' : ''}>${v}</option>`
+      `<option value="${escapeHtml(v)}"${v === cfg.voiceModel ? ' selected' : ''}>${escapeHtml(v)}</option>`
     ).join('')
-    const modeInput = document.querySelector(`input[name="voiceResponseMode"][value="${cfg.responseMode || 'text'}"]`)
+    const modeInput = document.querySelector(`input[name="voiceResponseMode"][value="${CSS.escape(String(cfg.responseMode || 'text'))}"]`)
     if (modeInput) modeInput.checked = true
   } catch { /* silent */ }
 }
@@ -5586,7 +7397,7 @@ document.getElementById('voiceInstallBtn').addEventListener('click', async () =>
 
   if (sudoHint) sudoHint.hidden = true
   btn.disabled = true
-  btn.textContent = 'Indítás...'
+  btn.textContent = t('agents.auth.btn_starting')
 
   try {
     const r = await fetch('/api/voice/install', { method: 'POST' })
@@ -5597,10 +7408,10 @@ document.getElementById('voiceInstallBtn').addEventListener('click', async () =>
       // Show sudo command -- user must run it then click again
       if (sudoHint) {
         sudoHint.hidden = false
-        sudoHint.innerHTML = 'A rendszercsomagok telepítéséhez futtasd terminálon:<br><code style="display:block;margin-top:4px;word-break:break-all">' + escapeHtml(data.sudoCommand) + '</code><br>Ezután kattints újra a Telepítés gombra.'
+        sudoHint.innerHTML = escapeHtml(t('agents.voice.sudo_hint_before')) + '<br><code style="display:block;margin-top:4px;word-break:break-all">' + escapeHtml(data.sudoCommand) + '</code><br>' + escapeHtml(t('agents.voice.sudo_hint_after'))
       }
       btn.disabled = false
-      btn.textContent = 'Telepítés'
+      btn.textContent = t('connectors.catalog.install_btn')
       return
     }
 
@@ -5613,7 +7424,7 @@ document.getElementById('voiceInstallBtn').addEventListener('click', async () =>
     // Max 4 minutes (80 × 3s); on timeout show a hint and re-enable the button
     // so the user can retry (the only failure signal from a fire-and-forget spawn).
     if (progress) progress.hidden = false
-    btn.textContent = 'Telepítés...'
+    btn.textContent = t('common.installing')
     clearInterval(_voiceInstallPollTimer)
     let _voiceInstallPollCount = 0
     const VOICE_INSTALL_MAX_POLLS = 80 // 80 × 3s = 4 min
@@ -5636,16 +7447,16 @@ document.getElementById('voiceInstallBtn').addEventListener('click', async () =>
         if (progress) progress.hidden = true
         if (sudoHint) {
           sudoHint.hidden = false
-          sudoHint.textContent = 'A telepítés tovább tart vagy elakadt. Ellenőrizd a dashboard logjait, majd próbáld újra.'
+          sudoHint.textContent = t('agents.voice.install_stuck')
         }
         btn.disabled = false
-        btn.textContent = 'Újrapróbálás'
+        btn.textContent = t('agents.voice.retry')
       }
     }, 3000)
   } catch {
     btn.disabled = false
-    btn.textContent = 'Telepítés'
-    showToast('Hiba a telepítés során')
+    btn.textContent = t('connectors.catalog.install_btn')
+    showToast(t('agents.voice.install_error'), 'error')
   }
 })
 
@@ -5660,9 +7471,11 @@ document.getElementById('saveVoiceConfigBtn').addEventListener('click', async ()
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ responseMode: modeEl.value, voiceModel: modelEl.value }),
     })
-    if (!r.ok) throw new Error()
-    showToast('Hangbeállítás mentve')
-  } catch { showToast('Hiba a mentés során') }
+    // OWNERGATE3-1104: the server may refuse (403 owner_session_required); show why instead of a generic error.
+    const reply = await readActionReply(r)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error'); return }
+    showToast(t('agents.voice.saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('saveProfileBtn').addEventListener('click', async () => {
@@ -5676,9 +7489,9 @@ document.getElementById('saveProfileBtn').addEventListener('click', async () => 
     })
     if (!res.ok) throw new Error()
     const body = await res.json()
-    showToast(body.requiresRestart ? t('agents.toast.profile_saved_restart') : t('agents.toast.profile_saved'))
+    showToast(body.requiresRestart ? t('agents.toast.profile_saved_restart') : t('agents.toast.profile_saved'), body.requiresRestart ? 'warn' : 'success')
     loadAgents()
-  } catch { showToast(t('agents.toast.profile_error')) }
+  } catch { showToast(t('agents.toast.profile_error'), 'error') }
 })
 
 document.getElementById('savePlanBtn').addEventListener('click', async () => {
@@ -5694,9 +7507,137 @@ document.getElementById('savePlanBtn').addEventListener('click', async () => {
     })
     if (!res.ok) throw new Error()
     currentAgent.claudePlan = claudePlan || null
-    showToast(t('agents.toast.plan_saved'))
+    showToast(t('agents.toast.plan_saved'), 'success')
     loadAgents()
-  } catch { showToast(t('agents.toast.plan_error')) }
+  } catch { showToast(t('agents.toast.plan_error'), 'error') }
+})
+
+// === Log in to a Claude subscription for this agent (HOSTINGERRETEST1125) ===
+// The same setup-token relay as Settings > Claude subscriptions (/api/claude-plans/login/*): a link to open, the code
+// from the login page back here, the token checked with a test call. The new plan is then assigned to this agent, with
+// authMode 'shared' (a plan token runs only there: plan-token-launch.ts). The agent's own /login in its terminal
+// (own_team) is a different, advanced path that the dashboard cannot finish.
+
+/** A plan id for this agent's login: the agent name plus a time stamp, within the plan id charset. */
+function agentPlanLoginId(agentName, now = Date.now()) {
+  const base = String(agentName || 'agent').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'agent'
+  return `${base}-${now.toString(36)}`
+}
+
+let agentPlanLoginFor = null // the agent the running login belongs to
+
+function setAgentPlanLoginState({ step = false, status = null, error = null } = {}) {
+  document.getElementById('agentPlanLoginStep').hidden = !step
+  const st = document.getElementById('agentPlanLoginStatus')
+  st.textContent = status || ''
+  st.hidden = !status
+  const er = document.getElementById('agentPlanLoginError')
+  er.textContent = error || ''
+  er.hidden = !error
+}
+
+document.getElementById('agentPlanLoginBtn').addEventListener('click', async () => {
+  if (!currentAgent || currentAgent.role === 'main') return
+  const agent = currentAgent
+  const btn = document.getElementById('agentPlanLoginBtn')
+  btn.disabled = true
+  setAgentPlanLoginState({ status: t('settings.claude_plans.login.starting') })
+  try {
+    const res = await fetch('/api/claude-plans/login/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: agentPlanLoginId(agent.name),
+        label: `${agent.displayName || agent.name} (${agent.name})`,
+        planType: 'personal',
+        channelsAllowed: false,
+      }),
+    })
+    let data = null
+    try { data = await res.json() } catch { /* non-JSON error body */ }
+    if (!res.ok || !data || typeof data.url !== 'string') {
+      setAgentPlanLoginState({ error: claudePlanLoginErrorText(data) })
+      return
+    }
+    agentPlanLoginFor = agent.name
+    const link = document.getElementById('agentPlanLoginLink')
+    link.href = safeHref(data.url) || '#'
+    document.getElementById('agentPlanLoginUrl').value = data.url
+    document.getElementById('agentPlanLoginCode').value = ''
+    setAgentPlanLoginState({ step: true, status: t('settings.claude_plans.login.waiting_code') })
+    link.focus()
+  } catch {
+    setAgentPlanLoginState({ error: t('settings.claude_plans.form.error_generic') })
+  } finally {
+    btn.disabled = false
+  }
+})
+
+document.getElementById('agentPlanLoginCopyBtn').addEventListener('click', async () => {
+  const field = document.getElementById('agentPlanLoginUrl')
+  if (!field.value) return
+  try {
+    await navigator.clipboard.writeText(field.value)
+    showToast(t('settings.claude_plans.login.copied'), 'success')
+  } catch {
+    field.focus()
+    field.select()
+  }
+})
+
+document.getElementById('agentPlanLoginCodeBtn').addEventListener('click', async () => {
+  const code = document.getElementById('agentPlanLoginCode').value.trim()
+  const agentName = agentPlanLoginFor
+  if (!code || !agentName) return
+  const btn = document.getElementById('agentPlanLoginCodeBtn')
+  btn.disabled = true
+  setAgentPlanLoginState({ step: true, status: t('settings.claude_plans.login.checking') })
+  try {
+    const res = await fetch('/api/claude-plans/login/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    })
+    let data = null
+    try { data = await res.json() } catch { /* non-JSON error body */ }
+    if (res.status !== 201 || !data || !data.id) {
+      // A mistyped code leaves the login waiting; anything else has ended it.
+      const waiting = data && data.code === 'bad-code'
+      setAgentPlanLoginState({ step: waiting, status: waiting ? t('settings.claude_plans.login.waiting_code') : null, error: claudePlanLoginErrorText(data) })
+      if (!waiting) agentPlanLoginFor = null
+      return
+    }
+    agentPlanLoginFor = null
+    // The plan exists now; assign it to the agent (a plan token runs with authMode 'shared' only).
+    const put = await fetch(`/api/agents/${encodeURIComponent(agentName)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authMode: 'shared', claudePlan: data.id }),
+    })
+    if (!put.ok) {
+      setAgentPlanLoginState({ error: t('agents.plan_login.assign_failed', { label: data.label || data.id }) })
+      return
+    }
+    setAgentPlanLoginState({})
+    showToast(t('agents.plan_login.done', { label: data.label || data.id }), data.verified ? 'success' : 'warn')
+    if (currentAgent && currentAgent.name === agentName) {
+      currentAgent.claudePlan = data.id
+      currentAgent.authMode = 'shared'
+      populatePlanSelect(document.getElementById('editAgentPlan'), document.getElementById('editAgentPlanDesc'), data.id)
+      updateAuthModeUI('shared', currentAgent.hasApiKey || false)
+    }
+    loadAgents()
+  } catch {
+    setAgentPlanLoginState({ error: t('settings.claude_plans.form.error_generic') })
+  } finally {
+    btn.disabled = false
+  }
+})
+
+document.getElementById('agentPlanLoginCancelBtn').addEventListener('click', async () => {
+  agentPlanLoginFor = null
+  setAgentPlanLoginState({})
+  try { await fetch('/api/claude-plans/login/cancel', { method: 'POST' }) } catch { /* the server ends it on its own timeout */ }
 })
 
 // === Auth Mode ===
@@ -5760,7 +7701,7 @@ document.getElementById('authSharedApplyBtn').addEventListener('click', async ()
         return
       }
     }
-    showToast(t('agents.toast.host_oauth_restart'))
+    showToast(t('agents.toast.host_oauth_restart'), 'success')
     loadAgents()
     const detailRes = await fetch(base)
     if (detailRes.ok) {
@@ -5795,10 +7736,15 @@ document.getElementById('authFlowInitBtn').addEventListener('click', async () =>
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     })
-    const data = await res.json()
-    if (data.ok && data.authUrl) {
+    // OWNERGATE3-1104: a refusal (403 owner_session_required) is shown in the page language (refusalReason).
+    const reply = await readActionReply(res)
+    const data = reply.body
+    if (!reply.ok) {
+      errorDiv.textContent = refusalReason(res, data)
+      errorDiv.hidden = false
+    } else if (data.ok && data.authUrl) {
       const urlEl = document.getElementById('authFlowUrl')
-      urlEl.href = data.authUrl
+      urlEl.href = safeHref(data.authUrl) || '#'
       urlEl.textContent = data.authUrl
       resultDiv.hidden = false
     } else {
@@ -5817,7 +7763,7 @@ document.getElementById('authFlowInitBtn').addEventListener('click', async () =>
 
 document.getElementById('authFlowCopyBtn').addEventListener('click', () => {
   const url = document.getElementById('authFlowUrl').textContent
-  navigator.clipboard.writeText(url).then(() => showToast('URL masolva'))
+  navigator.clipboard.writeText(url).then(() => showToast(t('common.toast.copied'), 'success'))
 })
 
 document.getElementById('memoryIsolationToggle').addEventListener('change', async (e) => {
@@ -5831,10 +7777,28 @@ document.getElementById('memoryIsolationToggle').addEventListener('change', asyn
     })
     if (!res.ok) throw new Error()
     currentAgent.memoryIsolation = enabled
-    showToast(t(enabled ? 'agents.toast.memory_isolation_on' : 'agents.toast.memory_isolation_off'))
+    showToast(t(enabled ? 'agents.toast.memory_isolation_on' : 'agents.toast.memory_isolation_off'), 'success')
   } catch {
     e.target.checked = !enabled
-    showToast(t('common.error_save'))
+    showToast(t('common.error_save'), 'error')
+  }
+})
+
+document.getElementById('codeModeToggle').addEventListener('change', async (e) => {
+  if (!currentAgent || currentAgent.role === 'main') return
+  const enabled = e.target.checked
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codeMode: enabled }),
+    })
+    if (!res.ok) throw new Error()
+    currentAgent.codeMode = enabled
+    showToast(t(enabled ? 'agents.toast.code_mode_on' : 'agents.toast.code_mode_off'), 'success')
+  } catch {
+    e.target.checked = !enabled
+    showToast(t('common.error_save'), 'error')
   }
 })
 
@@ -5853,7 +7817,7 @@ document.getElementById('saveAuthModeBtn').addEventListener('click', async () =>
       body: JSON.stringify(payload),
     })
     if (!res.ok) throw new Error()
-    showToast(t('agents.toast.auth_mode_saved'))
+    showToast(t('agents.toast.auth_mode_saved'), 'success')
     loadAgents()
     const detailRes = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`)
     if (detailRes.ok) {
@@ -5861,7 +7825,7 @@ document.getElementById('saveAuthModeBtn').addEventListener('click', async () =>
       currentAgent = updated
       updateAuthModeUI(updated.authMode || 'shared', updated.hasApiKey || false)
     }
-  } catch { showToast(t('common.error_save')) }
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('saveClaudeMdBtn').addEventListener('click', async () => {
@@ -5873,8 +7837,9 @@ document.getElementById('saveClaudeMdBtn').addEventListener('click', async () =>
       body: JSON.stringify({ claudeMd: document.getElementById('editClaudeMd').value }),
     })
     if (!res.ok) throw new Error()
-    showToast(t('agents.claude_md_saved'))
-  } catch { showToast(t('common.error_save')) }
+    markFieldSaved(document.getElementById('editClaudeMd'))
+    showToast(t('agents.claude_md_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('saveSoulMdBtn').addEventListener('click', async () => {
@@ -5886,8 +7851,9 @@ document.getElementById('saveSoulMdBtn').addEventListener('click', async () => {
       body: JSON.stringify({ soulMd: document.getElementById('editSoulMd').value }),
     })
     if (!res.ok) throw new Error()
-    showToast(t('agents.soul_md_saved'))
-  } catch { showToast(t('common.error_save')) }
+    markFieldSaved(document.getElementById('editSoulMd'))
+    showToast(t('agents.soul_md_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 document.getElementById('saveMcpJsonBtn').addEventListener('click', async () => {
@@ -5899,8 +7865,9 @@ document.getElementById('saveMcpJsonBtn').addEventListener('click', async () => 
       body: JSON.stringify({ mcpJson: document.getElementById('editMcpJson').value }),
     })
     if (!res.ok) throw new Error()
-    showToast('.mcp.json mentve')
-  } catch { showToast(t('common.error_save')) }
+    markFieldSaved(document.getElementById('editMcpJson'))
+    showToast(t('agents.mcp_json_saved'), 'success')
+  } catch { showToast(t('common.error_save'), 'error') }
 })
 
 // === Channel tab ===
@@ -5913,6 +7880,28 @@ function agentIsConnected(agent) {
   if (currentChannelProvider === 'slack') return !!agent.hasSlack
   if (currentChannelProvider === 'teams') return !!agent.hasTeams
   return !!agent.hasTelegram
+}
+
+// The agent card and the detail header ask about the agent's OWN channel
+// (agent-config.json channelProvider, carried on the /api/agents summary).
+// An unset or unknown value falls back to agentIsConnected(), i.e. to the
+// dashboard-wide provider. The Channel tab keeps agentIsConnected(): it
+// follows its own provider dropdown.
+const AGENT_CHANNEL_FLAG = {
+  telegram: 'hasTelegram',
+  discord: 'hasDiscord',
+  slack: 'hasSlack',
+  teams: 'hasTeams',
+  googlechat: 'hasGooglechat',
+}
+
+function agentOwnChannelConnected(agent) {
+  if (!agent) return false
+  const own = agent.channelProvider
+  if (typeof own === 'string' && Object.prototype.hasOwnProperty.call(AGENT_CHANNEL_FLAG, own)) {
+    return !!agent[AGENT_CHANNEL_FLAG[own]]
+  }
+  return agentIsConnected(agent)
 }
 
 function getProviderLabel() {
@@ -5953,7 +7942,7 @@ function updateProviderUI() {
 
   if (isTg) {
     if (title) title.textContent = t('channel.setup.tg_title')
-    if (steps) steps.innerHTML = t('channel.setup.tg_steps')
+    if (steps) steps.innerHTML = tHtml('channel.setup.tg_steps')
     if (label) label.textContent = 'Bot API Token'
     if (input) input.placeholder = '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11'
     if (slackGroup) slackGroup.hidden = true
@@ -5963,7 +7952,7 @@ function updateProviderUI() {
     if (pairingInfo) pairingInfo.textContent = t('channel.setup.tg_pairing')
   } else if (currentChannelProvider === 'discord') {
     if (title) title.textContent = t('channel.setup.discord_title')
-    if (steps) steps.innerHTML = t('channel.setup.discord_steps')
+    if (steps) steps.innerHTML = tHtml('channel.setup.discord_steps')
     if (label) label.textContent = 'Bot Token'
     if (input) input.placeholder = 'MTIzNDU2Nzg5MDEyMzQ1Njc4OQ...'
     if (slackGroup) slackGroup.hidden = true
@@ -5973,7 +7962,7 @@ function updateProviderUI() {
     if (pairingInfo) pairingInfo.textContent = t('channel.setup.discord_pairing')
   } else if (currentChannelProvider === 'teams') {
     if (title) title.textContent = t('channel.setup.teams_title')
-    if (steps) steps.innerHTML = t('channel.setup.teams_steps')
+    if (steps) steps.innerHTML = tHtml('channel.setup.teams_steps')
     if (slackGroup) slackGroup.hidden = true
     if (manifestBtnGroup) manifestBtnGroup.hidden = true
     if (smokeTestBtn) smokeTestBtn.hidden = true
@@ -5983,7 +7972,7 @@ function updateProviderUI() {
     if (pairingInfo) pairingInfo.textContent = t('channel.setup.teams_pairing')
   } else {
     if (title) title.textContent = t('channel.setup.slack_title')
-    if (steps) steps.innerHTML = t('channel.setup.slack_steps')
+    if (steps) steps.innerHTML = tHtml('channel.setup.slack_steps')
     if (label) label.textContent = 'Bot Token (xoxb-...)'
     if (input) input.placeholder = 'xoxb-...'
     if (slackGroup) slackGroup.hidden = false
@@ -5993,6 +7982,12 @@ function updateProviderUI() {
     if (pairingInfo) pairingInfo.textContent = t('channel.setup.slack_pairing')
   }
   if (howto) howto.innerHTML = buildHowtoHtml()
+  // SLACKINVCOPY1121: a Slack invite approves nobody by itself (SLACKINVBIND1120), the owner approves the pairing code.
+  const inviteDesc = document.getElementById('chInviteDesc')
+  if (inviteDesc) {
+    inviteDesc.dataset.i18n = currentChannelProvider === 'slack' ? 'agents.channel.slack_invite_desc' : 'agents.channel.tg_invite_desc'
+    inviteDesc.textContent = t(inviteDesc.dataset.i18n)
+  }
   if (reconnectBtn) {
     reconnectBtn.hidden = !(currentAgent && currentAgent.running && agentIsConnected(currentAgent))
   }
@@ -6091,18 +8086,21 @@ document.getElementById('chConnectBtn').addEventListener('click', async () => {
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || 'Kapcsolodasi hiba')
+      throw new Error(err.error || t('channel.toast.connect_error'))
     }
     const result = await res.json()
     // #1878 (6): on the main agent the save restarts the channels session; a failed
     // restart must not read as "connected".
-    if (result.restartError) showToast(t('agents.channel.saved_restart_failed', { provider: getProviderLabel(), cmd: result.restartCommand || '' }), 12000)
-    else showToast(`${getProviderLabel()} sikeresen csatlakoztatva!`)
+    if (result.restartError) showToast(t('agents.channel.saved_restart_failed', { provider: getProviderLabel(), cmd: result.restartCommand || '' }), { kind: 'warn', duration: 12000 })
+    // INSTTGPOLLWARN1119: another install polling the same bot cannot be checked; said with "connected", not blocked.
+    else showToast(t('channel.toast.connected', { provider: getProviderLabel() }) + (result.pollerNote ? ' ' + t('channel.telegram.poller_unverifiable') : ''), result.pollerNote ? { kind: 'warn', duration: 10000 } : 'success')
     // Refresh detail
+    // CHANNELUNCONF1110: the main agent's detail draws from /api/marveen; fetch it first so the status and the banner follow.
+    if (currentAgent.name === mainAgentId()) await refreshMainChannelUnconfBanner()
     await openAgentDetail(currentAgent.name)
     loadAgents()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -6121,16 +8119,26 @@ document.getElementById('chTestBtn').addEventListener('click', async () => {
     // after a restart). Say so instead of "all right".
     const missing = Array.isArray(data.missingScopes) ? data.missingScopes : []
     if (missing.length > 0) {
-      // showToast's 2nd argument is the DURATION (ms). Long enough to read
-      // a sentence that names scopes and what to do.
+      // A warning, with a DURATION (ms) long enough to read a sentence that
+      // names scopes and what to do.
       const msg = t('channel.toast.missing_scopes', { scopes: missing.join(', ') })
         + (missing.includes('im:read') ? ' ' + t('channel.toast.missing_scopes_imread') : '')
-      showToast(msg, 12000)
+      showToast(msg, { kind: 'warn', duration: 12000 })
     } else {
-      showToast('Kapcsolat rendben!')
+      const exp = data.secretExpiry
+      const suffix = !exp ? ''
+        : exp.state === 'missing' ? ' ' + t('channel.toast.teams_secret_expiry_missing')
+        : exp.state === 'invalid' ? ' ' + t('channel.toast.teams_secret_expiry_invalid')
+        : exp.state === 'ok' ? ' ' + t('channel.toast.teams_secret_expiry_ok', { date: exp.date, days: exp.daysLeft })
+        : exp.state === 'soon' ? ' ' + t('channel.toast.teams_secret_expiry_soon', { date: exp.date, days: exp.daysLeft })
+        : exp.state === 'expired' ? ' ' + t('channel.toast.teams_secret_expiry_expired', { date: exp.date })
+        : ''
+      // the connection works; a secret that is missing, unreadable or near its end still needs the owner
+      const secretNeedsCare = ['missing', 'invalid', 'soon', 'expired'].includes(exp?.state)
+      showToast(t('channel.toast.test_ok') + suffix, secretNeedsCare ? { kind: 'warn', duration: 8000 } : { kind: 'success', duration: suffix ? 8000 : 3000 })
     }
   } catch {
-    showToast(t('channel.toast.smoke_failed'))
+    showToast(t('channel.toast.smoke_failed'), 'error')
   }
 })
 
@@ -6144,13 +8152,13 @@ document.getElementById('chReconnectBtn').addEventListener('click', async () => 
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/channel/reconnect`, { method: 'POST' })
     const data = await res.json()
     if (data.ok) {
-      showToast('Channel-MCP reconnect sikeres')
+      showToast(t('channel.toast.reconnect_ok'), 'success')
       document.getElementById('chDisconnectedNotice').hidden = true
     } else {
-      showToast(data.message || 'Reconnect sikertelen', 8000)
+      showToast(data.message || t('channel.toast.reconnect_failed'), { kind: 'error', duration: 8000 })
     }
   } catch {
-    showToast('Reconnect hiba', 8000)
+    showToast(t('channel.toast.reconnect_error'), { kind: 'error', duration: 8000 })
   } finally {
     btn.disabled = false
     btn.textContent = origText
@@ -6164,15 +8172,15 @@ document.getElementById('chSmokeTestBtn').addEventListener('click', async () => 
   btn.disabled = true
   btn.textContent = t('agents.btn.running')
   try {
-    const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent)}/channels/slack/smoke-test`, { method: 'POST' })
+    const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/channels/slack/smoke-test`, { method: 'POST' })
     const data = await res.json()
     if (!res.ok) {
-      showToast(data.error || 'Smoke-test sikertelen', 8000)
+      showToast(data.error || t('channel.smoke_test.failed'), { kind: 'error', duration: 8000 })
       return
     }
     showSmokeTestResult(data.output || 'OK')
   } catch {
-    showToast('Smoke-test hiba', 8000)
+    showToast(t('channel.smoke_test.error'), { kind: 'error', duration: 8000 })
   } finally {
     btn.disabled = false
     btn.textContent = origText
@@ -6239,11 +8247,11 @@ async function approvePairing(code) {
       const err = await res.json()
       throw new Error(err.error || t('channel.toast.approve_error'))
     }
-    showToast(t('channel.toast.pairing_approved'))
+    showToast(t('channel.toast.pairing_approved'), 'success')
     refreshPendingPairings()
     refreshAllowedList()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   }
 }
 
@@ -6295,17 +8303,23 @@ async function refreshAllowedList() {
 async function removeAllowed(kind, id) {
   if (!currentAgent) return
   const label = kind === 'user' ? t('channel.kind.user') : t('channel.kind.group')
-  if (!confirm(t('channel.confirm.remove', { label, id }))) return
+  const confirmed = await confirmDialog({
+    title: t('channel.confirm.remove_title'),
+    message: t('channel.confirm.remove', { label, id }),
+    okLabel: t('channel.confirm.remove_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`${channelApiBase()}/allowed/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
       throw new Error(err.error || t('channel.toast.remove_error'))
     }
-    showToast(t('common.toast.removed'))
+    showToast(t('common.toast.removed'), 'success')
     refreshAllowedList()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   }
 }
 
@@ -6330,8 +8344,8 @@ async function refreshInvites() {
       const status = inv.used
         ? `<span class="tg-allowed-kind" style="background:rgba(180,180,180,0.15); color:var(--text-muted);">${t('channel.invite.used_badge')}</span>`
         : `<span class="tg-allowed-kind tg-allowed-kind-group">${t('channel.invite.active_badge', { min: expiresIn })}</span>`
-      const linkHtml = inv.deepLink
-        ? `<a href="${escapeHtml(inv.deepLink)}" target="_blank" class="tg-allowed-id" style="text-decoration:underline;">${escapeHtml(inv.deepLink)}</a>`
+      const linkHtml = safeHref(inv.deepLink)
+        ? `<a href="${escapeHtml(safeHref(inv.deepLink))}" target="_blank" class="tg-allowed-id" style="text-decoration:underline;">${escapeHtml(inv.deepLink)}</a>`
         : `<span class="tg-allowed-id">${t('channel.invite.no_username')}</span>`
       item.innerHTML = `
         <div class="tg-allowed-meta" style="flex-wrap:wrap; gap:6px;">
@@ -6347,8 +8361,8 @@ async function refreshInvites() {
       if (copyBtn) {
         copyBtn.addEventListener('click', async (e) => {
           const link = e.currentTarget.getAttribute('data-link')
-          try { await navigator.clipboard.writeText(link); showToast(t('common.toast.copied')) }
-          catch { showToast(t('common.toast.copy_failed')) }
+          try { await navigator.clipboard.writeText(link); showToast(t('common.toast.copied'), 'success') }
+          catch { showToast(t('common.toast.copy_failed'), 'error') }
         })
       }
       const revokeBtn = item.querySelector('button[data-token]')
@@ -6369,18 +8383,18 @@ async function generateInvite() {
     const res = await fetch(`${channelApiBase()}/invites`, { method: 'POST' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || 'Sikertelen')
+      throw new Error(err.error || t('common.failed'))
     }
     const data = await res.json()
     if (data.deepLink) {
-      try { await navigator.clipboard.writeText(data.deepLink); showToast(t('channel.toast.invite_copied')) }
+      try { await navigator.clipboard.writeText(data.deepLink); showToast(t('channel.toast.invite_copied'), 'success') }
       catch { showToast(t('channel.toast.invite_created')) }
     } else {
       showToast(t('channel.toast.invite_pending'))
     }
     refreshInvites()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.textContent = t('channel.btn.invite_new')
@@ -6389,17 +8403,23 @@ async function generateInvite() {
 
 async function revokeInviteToken(token) {
   if (!currentAgent) return
-  if (!confirm(t('channel.confirm.revoke'))) return
+  const confirmed = await confirmDialog({
+    title: t('channel.confirm.revoke_title'),
+    message: t('channel.confirm.revoke'),
+    okLabel: t('channel.confirm.revoke_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`${channelApiBase()}/invites/${encodeURIComponent(token)}`, { method: 'DELETE' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || 'Sikertelen')
+      throw new Error(err.error || t('common.failed'))
     }
-    showToast(t('channel.toast.invite_revoked'))
+    showToast(t('channel.toast.invite_revoked'), 'success')
     refreshInvites()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   }
 }
 
@@ -6432,7 +8452,7 @@ async function refreshChannelRequests() {
     for (const req of items) {
       const item = document.createElement('div')
       item.className = 'tg-allowed-item'
-      const name = req.channel_name ? escapeHtml(req.channel_name) : req.channel_id
+      const name = escapeHtml(req.channel_name || req.channel_id)
       const ts = new Date(req.requested_at * 1000).toLocaleString('hu-HU')
       const userId = req.user_id ? `<span class="tg-allowed-id">user: ${escapeHtml(req.user_id)}</span>` : ''
       item.innerHTML = `
@@ -6459,8 +8479,8 @@ let _approveReqId = null
 function openApproveModal(id, channelName, userId) {
   _approveReqId = id
   const desc = document.getElementById('chApproveModalDesc')
-  const userNote = userId ? t('channel.approve.requester', { user: escapeHtml(userId) }) : ''
-  desc.textContent = t('channel.approve.desc', { channel: escapeHtml(channelName), requester: userNote })
+  const userNote = userId ? t('channel.approve.requester', { user: userId }) : ''
+  desc.textContent = t('channel.approve.desc', { channel: channelName, requester: userNote })
   document.getElementById('chApproveRequireMention').checked = true
   document.getElementById('chApproveAllowFromAll').checked = false
   document.getElementById('chApproveModalOverlay').hidden = false
@@ -6481,14 +8501,14 @@ async function submitApproveModal() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ requireMention, allowFromAll }),
     })
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Hiba')
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || t('common.failed'))
     document.getElementById('chApproveModalOverlay').hidden = true
-    const item = document.querySelector(`[data-req-id="${id}"]`)
+    const item = document.querySelector(`[data-req-id="${CSS.escape(String(id))}"]`)
     if (item) item.remove()
-    showToast(t('channel.toast.approved'))
+    showToast(t('channel.toast.approved'), 'success')
     refreshChannelRequests()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     confirmBtn.querySelector('.btn-text').hidden = false
     confirmBtn.querySelector('.btn-loading').hidden = true
@@ -6502,11 +8522,11 @@ async function denyChannelRequest(id, itemEl) {
   if (itemEl) itemEl.remove()
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/channel-requests/${id}/deny`, { method: 'POST' })
-    if (!res.ok) throw new Error('Hiba')
+    if (!res.ok) throw new Error(t('common.failed'))
     showToast(t('channel.toast.denied'))
     refreshChannelRequests()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
     refreshChannelRequests()
   }
 }
@@ -6535,14 +8555,25 @@ document.getElementById('chApproveBtn').addEventListener('click', async () => {
 document.getElementById('chDisconnectBtn').addEventListener('click', async () => {
   if (!currentAgent) return
   const provLabel = getProviderLabel()
-  if (!confirm(`Biztosan levalasztod a ${provLabel} csatornat?`)) return
+  const confirmed = await confirmDialog({
+    title: t('channel.confirm.disconnect_title'),
+    message: t('channel.confirm.disconnect', { provider: provLabel }),
+    okLabel: t('channel.confirm.disconnect_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
-    await fetch(`${channelApiBase()}`, { method: 'DELETE' })
-    showToast(`${provLabel} levalasztva`)
+    // OWNERGATE2-1104: the server may refuse (403 owner_session_required); a refusal is never shown as done.
+    const res = await fetch(`${channelApiBase()}`, { method: 'DELETE' })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+    showToast(t('channel.toast.disconnected', { provider: provLabel }), 'success')
+    // CHANNELUNCONF1110: the main agent's detail draws from /api/marveen; fetch it first so the status and the banner follow.
+    if (currentAgent.name === mainAgentId()) await refreshMainChannelUnconfBanner()
     await openAgentDetail(currentAgent.name)
     loadAgents()
   } catch {
-    showToast(t('channel.toast.disconnect_error'))
+    showToast(t('channel.toast.disconnect_error'), 'error')
   }
 })
 
@@ -6583,13 +8614,19 @@ async function loadSkills(agentName) {
       const delBtn = item.querySelector('.btn-icon-danger')
       if (delBtn) {
         delBtn.addEventListener('click', async () => {
-          if (!confirm(t('skills.confirm.delete', { name: skill.name }))) return
+          const confirmed = await confirmDialog({
+            title: t('skills.confirm.delete_title'),
+            message: t('skills.confirm.delete', { name: skill.name }),
+            okLabel: t('skills.confirm.delete_ok'),
+            danger: true,
+          })
+          if (!confirmed) return
           try {
             await fetch(`/api/agents/${encodeURIComponent(agentName)}/skills/${encodeURIComponent(skill.name)}`, { method: 'DELETE' })
-            showToast(t('skills.toast.deleted'))
+            showToast(t('skills.toast.deleted'), 'success')
             loadSkills(agentName)
           } catch {
-            showToast(t('common.error_delete'))
+            showToast(t('common.error_delete'), 'error')
           }
         })
       }
@@ -6649,7 +8686,17 @@ document.getElementById('saveSkillBtn').addEventListener('click', async () => {
   const isGlobal = skillModalScope === 'global'
   if (!isGlobal && !currentAgent) return
   const name = document.getElementById('skillName').value.trim()
-  if (!name) { document.getElementById('skillName').focus(); return }
+  if (!name) {
+    document.getElementById('skillName').focus()
+    showToast(t('skills.toast.name_required'), 'warn')
+    return
+  }
+  const description = document.getElementById('skillDescription').value.trim()
+  if (!description) {
+    document.getElementById('skillDescription').focus()
+    showToast(t('skills.toast.desc_required'), 'warn')
+    return
+  }
 
   const btn = document.getElementById('saveSkillBtn')
   btn.disabled = true
@@ -6665,22 +8712,23 @@ document.getElementById('saveSkillBtn').addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name,
-        description: document.getElementById('skillDescription').value.trim(),
+        description,
       }),
     })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Hiba')
+      throw new Error(err.error || t('common.error'))
     }
+    const created = await res.json().catch(() => ({}))
     closeModal(skillModalOverlay)
-    showToast(t('skills.toast.added'))
+    showToast(created.pending ? t('skills.toast.queued') : t('skills.toast.added'), created.pending ? undefined : 'success')
     if (isGlobal) {
       loadGlobalSkills()
     } else {
       loadSkills(agentApiName())
     }
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -6691,8 +8739,8 @@ document.getElementById('saveSkillBtn').addEventListener('click', async () => {
 // Import skill
 document.getElementById('importSkillBtn').addEventListener('click', async () => {
   const isGlobal = skillModalScope === 'global'
-  if (!skillFile) { showToast(t('skills.toast.select_file')); return }
-  if (!isGlobal && !currentAgent) { showToast(t('skills.toast.select_file')); return }
+  if (!skillFile) { showToast(t('skills.toast.select_file'), 'warn'); return }
+  if (!isGlobal && !currentAgent) { showToast(t('skills.toast.select_file'), 'warn'); return }
 
   const btn = document.getElementById('importSkillBtn')
   btn.disabled = true
@@ -6711,12 +8759,12 @@ document.getElementById('importSkillBtn').addEventListener('click', async () => 
     })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Import hiba')
+      throw new Error(err.error || t('common.failed'))
     }
     const result = await res.json()
     closeModal(skillModalOverlay)
     const importedList = Array.isArray(result.imported) ? result.imported : []
-    showToast(t('skills.toast.imported', { list: importedList.join(', ') }))
+    showToast(t(result.pending ? 'skills.toast.imported_queued' : 'skills.toast.imported', { list: importedList.join(', ') }), result.pending ? undefined : 'success')
     skillFile = null
     document.getElementById('skillFileName').textContent = ''
     if (isGlobal) {
@@ -6725,7 +8773,7 @@ document.getElementById('importSkillBtn').addEventListener('click', async () => 
       loadSkills(agentApiName())
     }
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -6759,7 +8807,7 @@ document.getElementById('addScheduleBtn').addEventListener('click', () => {
     setTimeout(() => document.getElementById('scheduleName').focus(), 200)
   })
 })
-document.getElementById('scheduleModalClose').addEventListener('click', () => closeModal(scheduleModalOverlay))
+document.getElementById('scheduleModalClose').addEventListener('click', () => requestOverlayClose(scheduleModalOverlay))
 attachOverlayCloseGuard(scheduleModalOverlay)
 
 // Frequency change handler
@@ -6849,6 +8897,11 @@ function resetScheduleForm() {
   document.getElementById('scheduleSkipIfBusy').checked = false
   document.getElementById('scheduleForceSend').checked = false
   document.getElementById('scheduleTargetSession').value = ''
+  for (const id of ['schedulePreCheck', 'schedulePreCheckTimeout']) {
+    const el = document.getElementById(id)
+    el.value = el.defaultValue = ''
+  }
+  document.getElementById('schedulePreCheckGroup').hidden = true
   scheduleFrequency.value = 'daily'
   document.getElementById('scheduleTime').value = '09:00'
   document.getElementById('scheduleCustomCron').value = ''
@@ -6990,7 +9043,9 @@ async function loadScheduleAgents() {
 async function loadSchedules() {
   try {
     const [schedulesRes] = await Promise.all([
-      fetch('/api/schedules'),
+      // include=prompt: the edit form fills its prompt from this list (openEditSchedule),
+      // and the list leaves prompts out by default (card 12b0f698).
+      fetch('/api/schedules?include=prompt'),
       loadScheduleAgents(),
     ])
     schedules = await schedulesRes.json()
@@ -7069,13 +9124,25 @@ function renderPendingRetries(container, rows) {
       const row = e.currentTarget.closest('.pending-retry-row')
       const id = row?.dataset.id
       if (!id) return
-      if (!confirm(t('tasks.confirm.cancel_pending'))) return
+      const r = rows.find(x => String(x.id) === id)
+      const confirmed = await confirmDialog({
+        title: t('tasks.confirm.cancel_pending_title'),
+        // Without an agent name the text drops the parentheses instead of printing an empty pair.
+        message: (r && r.agentName)
+          ? t('tasks.confirm.cancel_pending', { name: r.taskName || id, agent: r.agentName })
+          : t('tasks.confirm.cancel_pending_no_agent', { name: (r && r.taskName) || id }),
+        okLabel: t('tasks.confirm.cancel_pending_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
         const res = await fetch(`/api/schedules/pending/${encodeURIComponent(id)}`, { method: 'DELETE' })
-        if (!res.ok) throw new Error('cancel failed')
+        // The server's reasons are English API texts ("Pending retry not found"): a translated toast instead,
+        // and the list is reloaded, since a 404 means the retry is already gone.
+        if (!res.ok) showToast(t('tasks.toast.cancel_pending_error'), 'error')
         loadPendingRetries()
-      } catch (err) {
-        console.error('Pending retry cancel hiba:', err)
+      } catch {
+        showToast(t('tasks.toast.cancel_pending_error'), 'error')
       }
     })
   })
@@ -7095,6 +9162,29 @@ function cronCadence(cron) {
 }
 const CADENCE_ICON = { 0: '⚡', 1: '☀️', 2: '📅', 3: '🗓️', 5: '•' }
 
+// A task the runner skips (#2429). GET /api/schedules carries `registry` per task:
+// 'ok' when the runner fires it, else the reason it does not ('unregistered',
+// 'hash-mismatch', 'no-hash', 'registry-error'). Such a row says "not firing"
+// in place of active/paused, with the reason and the fix in the row itself (a
+// tooltip alone is invisible on touch). An answer without the field (an older
+// server) renders as before.
+const SCHEDULE_REGISTRY_REASONS = ['unregistered', 'hash-mismatch', 'no-hash', 'registry-error']
+
+function scheduleNotFiring(task) {
+  return !!task && typeof task.registry === 'string' && task.registry !== 'ok'
+}
+
+function scheduleStatusBadge(task) {
+  if (scheduleNotFiring(task)) return `<span class="badge badge-not-firing">${t('tasks.status.not_firing')}</span>`
+  return `<span class="badge ${task.enabled ? 'badge-active' : 'badge-paused'}">${task.enabled ? t('tasks.status.active') : t('tasks.status.paused')}</span>`
+}
+
+function scheduleNotFiringNote(task) {
+  if (!scheduleNotFiring(task)) return ''
+  const reason = SCHEDULE_REGISTRY_REASONS.includes(task.registry) ? t('tasks.registry.' + task.registry) : task.registry
+  return `<div class="schedule-not-firing">${escapeHtml(t('tasks.status.not_firing_tip', { reason, name: task.dirName || task.name }))}</div>`
+}
+
 function makeScheduleRow(task) {
     const row = document.createElement('div')
     row.className = 'schedule-row'
@@ -7108,13 +9198,14 @@ function makeScheduleRow(task) {
         <div class="schedule-title">
           ${escapeHtml(task.description || task.name)}
           ${task.type === 'heartbeat' ? '<span class="badge badge-heartbeat">💓 heartbeat</span>' : ''}
-          <span class="badge ${task.enabled ? 'badge-active' : 'badge-paused'}">${task.enabled ? t('tasks.status.active') : t('tasks.status.paused')}</span>
+          ${scheduleStatusBadge(task)}
         </div>
         <div class="schedule-meta">
           <span class="schedule-cron">${escapeHtml(task.schedule)}</span>
-          <span>${describeCron(task.schedule)}</span>
+          <span>${escapeHtml(describeCron(task.schedule))}</span>
           <span class="schedule-agent-name">${escapeHtml(agent.label || agent.name)}</span>
         </div>
+        ${scheduleNotFiringNote(task)}
       </div>
       <div class="schedule-actions">
         <button class="btn-icon" data-action="run" title="${t('tasks.btn.run_now')}">
@@ -7144,29 +9235,39 @@ function makeScheduleRow(task) {
       try {
         const r = await fetch(`/api/schedules/${encodeURIComponent(task.name)}/run`, { method: 'POST' })
         const data = await r.json().catch(() => ({}))
-        if (r.ok) showToast(t('tasks.toast.run_started') + (data.result ? ': ' + data.result : ''))
-        else showToast('Hiba: ' + (data.error || r.status))
+        if (r.ok) showToast(t('tasks.toast.run_started') + (data.result ? ': ' + data.result : ''), 'success')
+        else showToast(t('common.not_done', { msg: refusalReason(r, data) }), 'error')
         loadSchedules()
-      } catch { showToast(t('tasks.toast.run_error')) }
+      } catch { showToast(t('tasks.toast.run_error'), 'error') }
     })
 
     row.querySelector('[data-action="toggle"]').addEventListener('click', async (e) => {
       e.stopPropagation()
       try {
-        await fetch(`/api/schedules/${encodeURIComponent(task.name)}/toggle`, { method: 'POST' })
-        showToast(task.enabled ? t('tasks.toast.toggled_paused') : t('tasks.toast.toggled_resumed'))
+        const res = await fetch(`/api/schedules/${encodeURIComponent(task.name)}/toggle`, { method: 'POST' })
+        const reply = await readActionReply(res)
+        if (reply.ok) showToast(task.enabled ? t('tasks.toast.toggled_paused') : t('tasks.toast.toggled_resumed'), 'success')
+        else showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error')
         loadSchedules()
-      } catch { showToast(t('common.error')) }
+      } catch { showToast(t('common.error'), 'error') }
     })
 
     row.querySelector('[data-action="delete"]').addEventListener('click', async (e) => {
       e.stopPropagation()
-      if (!confirm(t('tasks.confirm.task_delete'))) return
+      const confirmed = await confirmDialog({
+        title: t('tasks.confirm.task_delete_title'),
+        message: t('tasks.confirm.task_delete', { name: task.description || task.name }),
+        okLabel: t('tasks.confirm.task_delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
-        await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
-        showToast(t('tasks.toast.deleted'))
+        const res = await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
+        const reply = await readActionReply(res)
+        if (reply.ok) showToast(t('tasks.toast.deleted'), 'success')
+        else showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error')
         loadSchedules()
-      } catch { showToast(t('common.error_delete')) }
+      } catch { showToast(t('common.error_delete'), 'error') }
     })
 
     row.querySelector('[data-action="history"]').addEventListener('click', async (e) => {
@@ -7198,7 +9299,7 @@ function renderScheduleList(tasks) {
 }
 
 const scheduleRunHistoryOverlay = document.getElementById('scheduleRunHistoryOverlay')
-document.getElementById('scheduleRunHistoryClose').addEventListener('click', () => closeModal(scheduleRunHistoryOverlay))
+document.getElementById('scheduleRunHistoryClose').addEventListener('click', () => requestOverlayClose(scheduleRunHistoryOverlay))
 attachOverlayCloseGuard(scheduleRunHistoryOverlay)
 
 const RUN_STATUS_LABEL = {
@@ -7210,6 +9311,31 @@ const RUN_STATUS_CLASS = {
   fired: 'badge-active',
   error: 'badge-danger',
   skipped: 'badge-paused',
+}
+
+// SCHEDDONEB1127: how the run ENDED (task_runs.outcome), next to how it was dispatched. 'done-unverified' is a
+// run that went idle after a turn while its prompt's delivery was not verified intact; the delivery verdict is
+// shown beside it, so the reader sees what arrived. An outcome without a label here is shown as it is.
+const RUN_OUTCOME_LABEL = {
+  done: () => t('tasks.outcome.done'),
+  'done-unverified': () => t('tasks.outcome.done_unverified'),
+  failed: () => t('tasks.outcome.failed'),
+}
+const RUN_OUTCOME_CLASS = {
+  done: 'badge-active',
+  'done-unverified': 'badge-paused',
+  failed: 'badge-not-firing',
+  lost: 'badge-not-firing',
+  unauth: 'badge-not-firing',
+}
+
+function runOutcomeCell(run) {
+  if (run.outcome == null) return run.completed_at == null ? escapeHtml(t('tasks.outcome.open')) : '-'
+  const labelFn = RUN_OUTCOME_LABEL[run.outcome]
+  const label = labelFn ? labelFn() : run.outcome
+  const cls = RUN_OUTCOME_CLASS[run.outcome] || 'badge-paused'
+  const delivery = run.delivery ? `<div class="hint" style="font-size:11px;overflow-wrap:anywhere">${escapeHtml(run.delivery)}</div>` : ''
+  return `<span class="badge ${cls}">${escapeHtml(label)}</span>${delivery}`
 }
 
 async function openScheduleRunHistory(taskName) {
@@ -7235,6 +9361,7 @@ async function openScheduleRunHistory(taskName) {
       return `<tr>
         <td style="white-space:nowrap">${date} ${time}</td>
         <td><span class="badge ${cls}">${escapeHtml(label)}</span></td>
+        <td>${runOutcomeCell(run)}</td>
         <td style="text-align:right;font-variant-numeric:tabular-nums">${tokens}</td>
       </tr>`
     }).join('')
@@ -7242,6 +9369,7 @@ async function openScheduleRunHistory(taskName) {
       <thead><tr>
         <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.time')}</th>
         <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.status')}</th>
+        <th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.outcome')}</th>
         <th style="text-align:right;padding:4px 8px;border-bottom:1px solid var(--border)">${t('tasks.history.tokens')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
@@ -7484,6 +9612,12 @@ function openEditSchedule(task) {
     document.getElementById('scheduleSkipIfBusy').checked = !!task.skipIfBusy
     document.getElementById('scheduleForceSend').checked = !!task.forceSend
     document.getElementById('scheduleTargetSession').value = task.targetSession || ''
+    // edit only: the loaded list carries both fields; defaultValue is what the save compares against
+    const preCheckEl = document.getElementById('schedulePreCheck')
+    preCheckEl.value = preCheckEl.defaultValue = typeof task.preCheck === 'string' ? task.preCheck : ''
+    const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
+    preCheckTimeoutEl.value = preCheckTimeoutEl.defaultValue = task.preCheckTimeoutSeconds ?? ''
+    document.getElementById('schedulePreCheckGroup').hidden = false
 
     // Set type (heartbeat or task; custom types fall back to task)
     const typeEl = document.getElementById('scheduleType')
@@ -7492,7 +9626,7 @@ function openEditSchedule(task) {
 
     // Set agent
     const agentSel = document.getElementById('scheduleAgent')
-    if (agentSel.querySelector(`option[value="${task.agent}"]`)) {
+    if (agentSel.querySelector(`option[value="${CSS.escape(String(task.agent))}"]`)) {
       agentSel.value = task.agent
     }
 
@@ -7571,7 +9705,7 @@ document.getElementById('expandPromptBtn').addEventListener('click', async () =>
     applyBtn.className = 'btn-primary btn-compact'
     applyBtn.innerHTML = `<span class="btn-text">${t('tasks.expand.apply_btn')}</span><span class="btn-loading" hidden><span class="spinner"></span></span>`
     applyBtn.addEventListener('click', async () => {
-      if (expandAnswers.length === 0) { showToast(t('tasks.expand.need_answer')); return }
+      if (expandAnswers.length === 0) { showToast(t('tasks.expand.need_answer'), 'warn'); return }
       applyBtn.disabled = true
       applyBtn.querySelector('.btn-text').hidden = true
       applyBtn.querySelector('.btn-loading').hidden = false
@@ -7585,9 +9719,9 @@ document.getElementById('expandPromptBtn').addEventListener('click', async () =>
         const { prompt: expanded } = await res2.json()
         document.getElementById('schedulePrompt').value = expanded
         questionsEl.hidden = true
-        showToast(t('tasks.expand.done'))
+        showToast(t('tasks.expand.done'), 'success')
       } catch {
-        showToast(t('tasks.expand.error'))
+        showToast(t('tasks.expand.error'), 'error')
       } finally {
         applyBtn.disabled = false
         applyBtn.querySelector('.btn-text').hidden = false
@@ -7617,10 +9751,18 @@ saveScheduleBtn.addEventListener('click', async () => {
   const targetSession = document.getElementById('scheduleTargetSession').value.trim()
   const advanced = { skipIfBusy, forceSend }
   if (targetSession) advanced.targetSession = targetSession
+  // preCheck / preCheckTimeoutSeconds are owner fields (OWNEREXEC1109): sent only when changed, so a plain edit
+  // needs no owner session; an emptied field sends null, which clears it. The server makes the owner check.
+  const preCheckEl = document.getElementById('schedulePreCheck')
+  if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null
+  const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
+  if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {
+    advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null
+  }
 
   if (!name) { document.getElementById('scheduleName').focus(); return }
   if (!prompt) { document.getElementById('schedulePrompt').focus(); return }
-  if (!schedule) { showToast(t('tasks.toast.select_schedule')); return }
+  if (!schedule) { showToast(t('tasks.toast.select_schedule'), 'warn'); return }
 
   saveScheduleBtn.disabled = true
   saveScheduleBtn.querySelector('.btn-text').hidden = true
@@ -7636,9 +9778,9 @@ saveScheduleBtn.addEventListener('click', async () => {
       })
       if (!res.ok) {
         const err = await res.json()
-        throw new Error(err.error || 'Hiba')
+        throw new Error(err.error || t('common.failed'))
       }
-      showToast(t('tasks.toast.updated'))
+      showToast(t('tasks.toast.updated'), 'success')
     } else {
       // Create
       const res = await fetch('/api/schedules', {
@@ -7648,14 +9790,14 @@ saveScheduleBtn.addEventListener('click', async () => {
       })
       if (!res.ok) {
         const err = await res.json()
-        throw new Error(err.error || 'Ismeretlen hiba')
+        throw new Error(err.error || t('common.failed'))
       }
-      showToast(t('tasks.toast.created'))
+      showToast(t('tasks.toast.created'), 'success')
     }
     closeModal(scheduleModalOverlay)
     loadSchedules()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     saveScheduleBtn.disabled = false
     saveScheduleBtn.querySelector('.btn-text').hidden = false
@@ -7691,8 +9833,8 @@ async function loadMemAgents() {
     sel.innerHTML = `<option value="">${t('memories.agent_all')}</option>`
     memSel.innerHTML = ''
     for (const a of agents) {
-      sel.innerHTML += `<option value="${a.name}">${a.label}</option>`
-      memSel.innerHTML += `<option value="${a.name}">${a.label}</option>`
+      sel.innerHTML += `<option value="${escapeHtml(a.name)}">${escapeHtml(a.label)}</option>`
+      memSel.innerHTML += `<option value="${escapeHtml(a.name)}">${escapeHtml(a.label)}</option>`
     }
   } catch {}
 }
@@ -7757,11 +9899,13 @@ document.getElementById('memAddBtn').addEventListener('click', () => {
 })
 
 // Close memory modal
-document.getElementById('memModalClose').addEventListener('click', () => closeModal(memModalOverlay))
+document.getElementById('memModalClose').addEventListener('click', () => requestOverlayClose(memModalOverlay))
 attachOverlayCloseGuard(memModalOverlay)
 
-// Save memory (create or edit)
-document.getElementById('saveMemBtn').addEventListener('click', async () => {
+// Save memory (create or edit). A refused save (#2425) keeps the modal open with
+// the text: only a 2xx answer closes it. The destructive-edit refusal gets its own
+// text with the two lengths (the server's how_to_proceed is written for API callers).
+async function saveMemoryFromModal() {
   const content = document.getElementById('memContent').value.trim()
   if (!content) { document.getElementById('memContent').focus(); return }
 
@@ -7771,28 +9915,127 @@ document.getElementById('saveMemBtn').addEventListener('click', async () => {
   const keywords = document.getElementById('memKeywords').value.trim()
 
   try {
-    if (editId) {
-      await fetch(`/api/memories/${editId}`, {
+    const res = editId
+      ? await fetch(`/api/memories/${editId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content, tier, agent_id: agentId, keywords }),
       })
-      showToast(t('memories.toast.updated'))
-    } else {
-      await fetch('/api/memories', {
+      : await fetch('/api/memories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agent_id: agentId, content, tier, keywords }),
       })
-      showToast(t('memories.toast.created'))
+    const reply = await readActionReply(res)
+    if (!reply.ok) {
+      const b = reply.body
+      showToast(b.error === 'destructive_memory_write' && Number.isFinite(b.old_len) && Number.isFinite(b.new_len)
+        ? t('memories.toast.destructive_refused', { old_len: b.old_len, new_len: b.new_len })
+        : t('memories.toast.save_refused', { msg: refusalReason(res, b) }), { kind: 'error', duration: 6000 })
+      return
     }
+    showToast(t(editId ? 'memories.toast.updated' : 'memories.toast.created'), 'success')
     closeModal(memModalOverlay)
     loadMemories()
     loadMemStats()
   } catch {
-    showToast(t('common.error_save'))
+    showToast(t('common.error_save'), 'error')
   }
-})
+}
+document.getElementById('saveMemBtn').addEventListener('click', saveMemoryFromModal)
+
+// Card ca046c9a (#570): nothing moves a hot memory down on its own, so hot rows
+// pile up. The stats endpoint counts the ones with no write for staleHotDays;
+// the Hot tab shows that count and lets the viewer list only those.
+let memStaleInfo = { count: 0, days: 7 }
+let memStaleOnly = false
+// Inline preview of a referenced memory under the chip row, toggled per id.
+async function toggleMemRefPreview(item, refId) {
+  const box = item.querySelector('.mem-ref-preview')
+  if (!box) return
+  if (!box.hidden && box.dataset.refId === String(refId)) {
+    box.hidden = true
+    return
+  }
+  box.hidden = false
+  box.dataset.refId = String(refId)
+  box.textContent = t('memories.chain.loading')
+  try {
+    const res = await fetch(`/api/memories/${refId}`)
+    if (!res.ok) throw new Error(String(res.status))
+    const m = await res.json()
+    box.textContent = ''
+    const head = document.createElement('div')
+    head.className = 'mem-ref-preview-head'
+    head.textContent = `#${m.id} · ${tierLabels[m.category] || m.category} · ${m.agent_id || ''}`
+    const body = document.createElement('div')
+    body.className = 'mem-ref-preview-body'
+    body.textContent = m.content
+    box.append(head, body)
+  } catch {
+    box.textContent = t('memories.chain.not_found', { id: refId })
+  }
+}
+
+// #573: when the server began logging real uses (0 = nothing logged yet).
+let memUseSince = 0
+
+// The "used" chip: last real use by an agent (read by id, a top search hit
+// that matched as asked, a partial FELULIRJA reference), or that there is none
+// since logging began. Not the write age and not accessed_at.
+function memUseChip(mem) {
+  const since = memUseSince ? new Date(memUseSince * 1000).toLocaleDateString('hu-HU') : ''
+  if (!mem.last_used_at) {
+    return `<span class="mem-use-badge none" title="${escapeHtml(t('memories.use.none_title', { since: since || '-' }))}">${escapeHtml(t('memories.use.none'))}</span>`
+  }
+  const days = Math.floor((Date.now() / 1000 - Number(mem.last_used_at)) / 86400)
+  const label = days <= 0 ? t('memories.use.today', { count: mem.use_count }) : t('memories.use.days', { days, count: mem.use_count })
+  return `<span class="mem-use-badge" title="${escapeHtml(t('memories.use.title', { since: since || '-' }))}">${escapeHtml(label)}</span>`
+}
+
+function memLastWrite(mem) {
+  return Number(mem.updated_at || mem.created_at || 0)
+}
+
+function renderMemStaleBanner() {
+  const el = document.getElementById('memStaleBanner')
+  if (!el) return
+  const q = memSearchInput.value.trim()
+  if (currentMemTier !== 'hot' || q || (memStaleInfo.count === 0 && !memStaleOnly)) {
+    el.hidden = true
+    el.textContent = ''
+    return
+  }
+  el.hidden = false
+  el.textContent = ''
+  const text = document.createElement('span')
+  text.textContent = t('memories.stale.banner', { count: memStaleInfo.count, days: memStaleInfo.days })
+  const btn = document.createElement('button')
+  btn.className = 'btn-secondary btn-compact'
+  btn.id = 'memStaleToggle'
+  btn.textContent = memStaleOnly ? t('memories.stale.show_all') : t('memories.stale.only_stale')
+  btn.addEventListener('click', () => {
+    memStaleOnly = !memStaleOnly
+    loadMemories()
+  })
+  el.append(text, btn)
+}
+
+async function moveMemTier(mem, tier) {
+  try {
+    const res = await fetch(`/api/memories/${mem.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tier, updated_by: 'dashboard' }),
+    })
+    if (!res.ok) throw new Error(String(res.status))
+    showToast(t('memories.stale.moved', { tier: tierLabels[tier] || tier }), 'success')
+    loadMemories()
+    loadMemStats()
+  } catch {
+    showToast(t('common.error_save'), 'error')
+  }
+}
 
 async function loadMemStats() {
   try {
@@ -7800,10 +10043,12 @@ async function loadMemStats() {
     const stats = await res.json()
     const embCount = stats.withEmbedding || 0
     const embPct = stats.total > 0 ? Math.round(embCount / stats.total * 100) : 0
+    memStaleInfo = { count: stats.staleHot || 0, days: stats.staleHotDays || 7 }
+    renderMemStaleBanner()
     memStats.innerHTML = `
       <div class="stat-card"><div class="stat-value">${stats.total}</div><div class="stat-label">${t('memories.stat.total')}</div></div>
       ${Object.entries(stats.byTier || {}).map(([tier, count]) =>
-        `<div class="stat-card"><div class="stat-value" style="color:${tierColors[tier] || 'var(--accent)'}">${count}</div><div class="stat-label">${tierLabels[tier] || tier}</div></div>`
+        `<div class="stat-card"><div class="stat-value" style="color:${tierColors[tier] || 'var(--accent)'}">${count}</div><div class="stat-label">${escapeHtml(tierLabels[tier] || tier)}</div></div>`
       ).join('')}
       <div class="stat-card"><div class="stat-value">${embCount}</div><div class="stat-label">${t('memories.stat.vectors_pct', { pct: embPct })}</div></div>
       <button class="btn-secondary btn-compact" id="memBackfillBtn" style="margin-left:auto;font-size:11px;padding:6px 12px;align-self:center">${t('memories.stat.vectors_btn')}</button>
@@ -7814,9 +10059,11 @@ async function loadMemStats() {
       try {
         const r = await fetch('/api/memories/backfill', { method: 'POST' })
         const data = await r.json()
-        showToast(t('memories.toast.vector_count', { count: data.count }))
+        // ok:false = pending memories but the embedding backend answered none
+        if (data.ok === false) showToast(t('memories.toast.vector_error'), 'error')
+        else showToast(t('memories.toast.vector_count', { count: data.embedded ?? data.count }), 'success')
         loadMemStats()
-      } catch { showToast(t('memories.toast.vector_error')) }
+      } catch { showToast(t('memories.toast.vector_error'), 'error') }
     })
   } catch (err) {
     console.error('Stats hiba:', err)
@@ -7835,6 +10082,8 @@ async function loadMemories() {
   }
   if (agent) params.set('agent', agent)
   if (currentMemTier) params.set('tier', currentMemTier)
+  // stale_days is listing-only on the server (400 with q), so a search wins.
+  if (currentMemTier === 'hot' && memStaleOnly && !q) params.set('stale_days', String(memStaleInfo.days))
   params.set('limit', '50')
 
   try {
@@ -7847,6 +10096,8 @@ async function loadMemories() {
     // with res.json() alone threw it away, so a viewer saw fifty rescued rows
     // as fifty hits. The header is only set on a search (q), not on listing.
     renderMemSearchLabel(q ? res.headers.get('X-Memory-Search') : null)
+    memUseSince = Number(res.headers.get('X-Memory-Use-Since')) || 0
+    renderMemStaleBanner()
     renderMemories(memories)
   } catch (err) {
     console.error('Memória betöltés hiba:', err)
@@ -7877,6 +10128,66 @@ function renderMemSearchLabel(header) {
   el.append(strong, body, raw)
 }
 
+// #571: the chain chips of one memory card. Every interpolation is a
+// Number() or an escapeHtml(t(...)), so the HTML is safe by construction.
+function memChainChipsHtml(supersedes, supersededBy) {
+  let html = ''
+  for (const r of supersedes) {
+    const key = r.partial ? 'memories.chain.supersedes_part' : 'memories.chain.supersedes'
+    html += `<button type="button" class="mem-chain-chip${r.partial ? ' partial' : ''}" data-ref-id="${Number(r.id)}">${escapeHtml(t(key, { id: Number(r.id) }))}</button>`
+  }
+  if (supersededBy) {
+    html += `<button type="button" class="mem-chain-chip replaced" data-ref-id="${Number(supersededBy)}">${escapeHtml(t('memories.chain.superseded_by', { id: Number(supersededBy) }))}</button>`
+  }
+  return html
+}
+
+// Card 3ddb2b1d (#572): a short title line instead of the first 120 characters.
+// Measured 2026-10-17 on a copy of the owner store (1377 rows): the first
+// sentence or "HEADER:" segment of the first line is the title; median 58,
+// 90th percentile 87 characters. A leading "FELULIRJA <id>:" is dropped (the
+// chain chip says it). When the first segment is only a date, time or status
+// word ("2026-10-03 16:02", "LEZARVA 2026-09-09 03:3x") the next segment is
+// added, otherwise the title would say nothing.
+const MEM_TITLE_MAX = 90
+// The marker ends at the first '.' or ':' FOLLOWED BY A SPACE, so a time inside
+// it ("FELULIRJA a 20:35-os allapotot.") does not end it early.
+const MEM_TITLE_PREFIX = /^\s*(?:fel[uü]l[ií]rja\b[^\n]{0,40}?[:.](?=\s)\s*|aktu[aá]lis[,:]?\s*)/i
+const MEM_TITLE_SPLIT = /(?<=.{12})(?:[.:;!?](?=\s)| -- | — )/
+const MEM_TITLE_NOISE = /\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2})?x?|\d{1,2}:\dx|\b(?:BST|GMT|UTC)\b|\b(?:lez[aá]rva|friss[ií]tve|aktu[aá]lis|[aá]llapot|k[eé]sz|nyitott|sz[aá]l)\b|[~()[\],.\-:]/gi
+
+function memTitleParts(content) {
+  const body = String(content || '').replace(MEM_TITLE_PREFIX, '')
+  const nl = body.indexOf('\n')
+  const line = (nl >= 0 ? body.slice(0, nl) : body).trim()
+  const lead = body.length - body.trimStart().length
+  let head = line
+  let consumed = line.length
+  const m = MEM_TITLE_SPLIT.exec(line)
+  if (m) {
+    head = line.slice(0, m.index)
+    consumed = m.index + m[0].length
+    if (head.replace(MEM_TITLE_NOISE, '').replace(/\s+/g, '').length < 10) {
+      const restLine = line.slice(consumed)
+      const m2 = MEM_TITLE_SPLIT.exec(restLine.trimStart())
+      const skip = restLine.length - restLine.trimStart().length
+      const next = m2 ? restLine.trimStart().slice(0, m2.index) : restLine.trimStart()
+      head = `${head}: ${next}`
+      consumed += skip + (m2 ? m2.index + m2[0].length : next.length)
+    }
+  }
+  let title = head.trim().replace(/[.:;]+$/, '')
+  if (title.length > MEM_TITLE_MAX) {
+    const cut = title.slice(0, MEM_TITLE_MAX)
+    const sp = cut.lastIndexOf(' ')
+    title = (sp > MEM_TITLE_MAX * 0.55 ? cut.slice(0, sp) : cut).replace(/[\s,;(-]+$/, '') + '…'
+    // A clipped title has not said all of its segment: the snippet repeats it.
+    consumed = 0
+  }
+  const rest = body.slice(lead + consumed).replace(/^[\s.:;!?—-]+/, '').replace(/\s+/g, ' ').trim()
+  return { title: title || String(content || '').slice(0, MEM_TITLE_MAX), rest }
+}
+
 function renderMemories(memories) {
   memList.innerHTML = ''
   memEmpty.hidden = memories.length > 0
@@ -7886,10 +10197,20 @@ function renderMemories(memories) {
     item.className = 'mem-item'
 
     const tier = mem.tier || mem.category || 'warm'
-    const tierBadge = tierLabels[tier] || tier
+    const tierBadge = escapeHtml(tierLabels[tier] || tier)
     const badgeClass = 'badge-' + tier
-    const shortContent = mem.content.length > 120 ? mem.content.slice(0, 120) + '...' : mem.content
+    const { title: memTitle, rest: memRest } = memTitleParts(mem.content)
     const agentLabel = mem.agent_id || mainAgentId()
+    const ageDays = Math.floor((Date.now() / 1000 - memLastWrite(mem)) / 86400)
+    const isStaleHot = tier === 'hot' && memLastWrite(mem) > 0 && ageDays >= memStaleInfo.days
+    const supersedes = Array.isArray(mem.chain_refs) ? mem.chain_refs : []
+    const supersededBy = mem.chain_replaced_by || null
+    // Move targets: a stale hot row may go to warm or cold; a fully replaced
+    // row that is not cold yet gets the cold button.
+    const moveTargets = []
+    if (isStaleHot) moveTargets.push('warm', 'cold')
+    else if (supersededBy && tier !== 'cold') moveTargets.push('cold')
+    const chainChips = memChainChipsHtml(supersedes, supersededBy)
 
     // Build keywords HTML
     let keywordsHtml = ''
@@ -7906,11 +10227,16 @@ function renderMemories(memories) {
         <span class="mem-agent-badge">${escapeHtml(agentLabel)}</span>
         <span class="mem-date">${escapeHtml(mem.created_label || '')}</span>
         ${typeof mem.salience === 'number' ? `<span class="mem-salience" title="Relevancia ertek">S: ${mem.salience.toFixed(2)}</span>` : ''}
+        ${memUseChip(mem)}
+        ${isStaleHot ? `<span class="mem-stale-badge" title="${escapeHtml(t('memories.stale.age_title'))}">${escapeHtml(t('memories.stale.age', { days: ageDays }))}</span>` : ''}
       </div>
-      <div class="mem-content-short">${escapeHtml(shortContent)}</div>
+      ${chainChips ? `<div class="mem-chain">${chainChips}</div><div class="mem-ref-preview" hidden></div>` : ''}
+      <div class="mem-title">${escapeHtml(memTitle)}</div>
+      ${memRest ? `<div class="mem-content-short">${escapeHtml(memRest)}</div>` : ''}
       <div class="mem-content-full">${escapeHtml(mem.content)}</div>
       ${keywordsHtml}
       <div class="mem-item-footer">
+        ${moveTargets.map(tg => `<button class="btn-secondary mem-move-btn" data-move-tier="${escapeHtml(tg)}" style="padding:6px 14px; font-size:12px;">${escapeHtml(t(tg === 'warm' ? 'memories.stale.to_warm' : 'memories.stale.to_cold'))}</button>`).join('')}
         <button class="btn-secondary" data-edit-memid="${mem.id}" style="padding:6px 14px; font-size:12px;">${t('common.btn.edit')}</button>
         <button class="btn-danger" data-memid="${mem.id}" style="padding:6px 14px; font-size:12px;">${t('common.btn.delete')}</button>
       </div>
@@ -7918,9 +10244,23 @@ function renderMemories(memories) {
 
     // Toggle expand
     item.addEventListener('click', (e) => {
-      if (e.target.closest('.btn-danger') || e.target.closest('.btn-secondary')) return
+      if (e.target.closest('.btn-danger') || e.target.closest('.btn-secondary') || e.target.closest('.mem-chain') || e.target.closest('.mem-ref-preview')) return
       item.classList.toggle('expanded')
     })
+
+    for (const chip of item.querySelectorAll('[data-ref-id]')) {
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation()
+        toggleMemRefPreview(item, chip.dataset.refId)
+      })
+    }
+
+    for (const b of item.querySelectorAll('[data-move-tier]')) {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation()
+        moveMemTier(mem, b.dataset.moveTier)
+      })
+    }
 
     // Edit
     const editBtn = item.querySelector('[data-edit-memid]')
@@ -7939,14 +10279,34 @@ function renderMemories(memories) {
     const delBtn = item.querySelector('.btn-danger')
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation()
-      if (!confirm('Biztosan torlod ezt az emleket?')) return
+      const confirmed = await confirmDialog({
+        title: t('memories.confirm.delete_title'),
+        message: t('memories.confirm.delete'),
+        okLabel: t('memories.confirm.delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
-        await fetch(`/api/memories/${mem.id}`, { method: 'DELETE' })
-        showToast(t('memories.toast.deleted'))
-        loadMemories()
-        loadMemStats()
+        // MARVEENGAPS1020 (a): below data_delete level 3 the first DELETE files
+        // an approval request (409 approval_required). Once it is approved, the
+        // same click finishes the delete with the one-shot approval id.
+        let res = await fetch(`/api/memories/${mem.id}`, { method: 'DELETE' })
+        let body = await res.json().catch(() => ({}))
+        if (res.status === 409 && body.error === 'approval_required' && body.status === 'approved') {
+          res = await fetch(`/api/memories/${mem.id}?approval_id=${encodeURIComponent(body.approval_id)}`, { method: 'DELETE' })
+          body = await res.json().catch(() => ({}))
+        }
+        if (res.ok) {
+          showToast(t('memories.toast.deleted'), 'success')
+          loadMemories()
+          loadMemStats()
+        } else if (body.error === 'approval_required') {
+          showToast(t('memories.toast.delete_pending'))
+        } else {
+          showToast(`${t('common.error_delete')}: ${body.error || res.status}`, 'error')
+        }
       } catch {
-        showToast(t('common.error_delete'))
+        showToast(t('common.error_delete'), 'error')
       }
     })
 
@@ -8487,7 +10847,7 @@ function showGraphPanel(node) {
   const created = node.mem.created_label || ''
   panel.innerHTML = `
     <div class="graph-panel-header">
-      <span class="badge badge-${node.tier}">${tierLabelsMap[node.tier] || node.tier}</span>
+      <span class="badge badge-${escapeHtml(node.tier)}">${escapeHtml(tierLabelsMap[node.tier] || node.tier)}</span>
       <span class="graph-panel-agent">${escapeHtml(node.agent)}</span>
       <button class="graph-panel-close" id="graphPanelCloseBtn">&times;</button>
     </div>
@@ -8825,9 +11185,9 @@ document.getElementById('connectorRefreshBtn').addEventListener('click', async (
     const res = await fetch('/api/connectors/refresh', { method: 'POST' })
     const data = await res.json().catch(() => ({}))
     if (!res.ok || !data.ok) {
-      showToast(t('updates.error', {msg: data.error || 'HTTP ' + res.status}))
+      showToast(t('updates.error', {msg: data.error || 'HTTP ' + res.status}), 'error')
     } else {
-      showToast(t('connectors.toast.mcp_refreshed', { n: data.count || 0 }))
+      showToast(t('connectors.toast.mcp_refreshed', { n: data.count || 0 }), 'success')
     }
     await loadConnectors()
     // Reload catalog only if the Gallery tab is currently active so we
@@ -8836,7 +11196,7 @@ document.getElementById('connectorRefreshBtn').addEventListener('click', async (
       await loadCatalog()
     }
   } catch (err) {
-    showToast(t('updates.toast.error', {msg: err.message || err}))
+    showToast(t('updates.toast.error', {msg: err.message || err}), 'error')
   } finally {
     btn.disabled = false
   }
@@ -8853,7 +11213,7 @@ document.querySelectorAll('.catalog-filter-btn').forEach(btn => {
 })
 
 // Catalog install modal
-document.getElementById('catalogInstallClose').addEventListener('click', () => closeModal(catalogInstallOverlay))
+document.getElementById('catalogInstallClose').addEventListener('click', () => requestOverlayClose(catalogInstallOverlay))
 attachOverlayCloseGuard(catalogInstallOverlay)
 
 async function loadCatalog() {
@@ -8883,20 +11243,20 @@ function renderCatalog() {
     const authHint = item.authType === 'oauth' && item.authNote ? `<span class="catalog-auth-hint">${escapeHtml(item.authNote)}</span>` : ''
     card.innerHTML = `
       <div class="catalog-card-header">
-        <div class="catalog-card-icon">${item.icon || '?'}</div>
+        <div class="catalog-card-icon">${escapeHtml(item.icon || '?')}</div>
         <div class="catalog-card-info">
           <div class="catalog-card-name">
             ${escapeHtml(item.name)}
-            <span class="catalog-card-type ${item.type}">${item.type}</span>
-            ${item.infoUrl ? `<a href="${escapeHtml(item.infoUrl)}" target="_blank" rel="noopener" class="catalog-card-link" title="${t('connectors.tooltip.docs')}" onclick="event.stopPropagation()">&#x2197;</a>` : ''}
+            <span class="catalog-card-type ${escapeHtml(item.type)}">${escapeHtml(item.type)}</span>
+            ${safeHref(item.infoUrl, { relative: true }) ? `<a href="${escapeHtml(safeHref(item.infoUrl, { relative: true }))}" target="_blank" rel="noopener" class="catalog-card-link" title="${t('connectors.tooltip.docs')}" onclick="event.stopPropagation()">&#x2197;</a>` : ''}
           </div>
           <div class="catalog-card-desc">${escapeHtml(item.description)}</div>
         </div>
       </div>
       <div class="catalog-card-footer">
         ${item.installed
-          ? `<span class="catalog-install-btn installed" title="${item.configMatch ? t('connectors.tooltip.installed_mcp') : t('connectors.tooltip.installed_src', { src: escapeHtml(item.installedSource || '') })}">Telepítve &#10003;${item.configMatch ? ' (.mcp.json)' : item.installedSource === 'claude.ai' ? ' (claude.ai)' : item.installedSource === 'plugin' ? ' (plugin)' : ''}</span>${(item.installedSource === 'claude.ai' || item.configMatch) ? '' : `<a class="catalog-uninstall-link" data-id="${item.id}">Eltávolítás</a>`}`
-          : `<button class="catalog-install-btn install" data-id="${item.id}">${t('connectors.catalog.install_btn')}</button>${authHint}`
+          ? `<span class="catalog-install-btn installed" title="${item.configMatch ? t('connectors.tooltip.installed_mcp') : t('connectors.tooltip.installed_src', { src: escapeHtml(item.installedSource || '') })}">${escapeHtml(t('connectors.catalog.installed'))} &#10003;${item.configMatch ? ' (.mcp.json)' : item.installedSource === 'claude.ai' ? ' (claude.ai)' : item.installedSource === 'plugin' ? ' (plugin)' : ''}</span>${(item.installedSource === 'claude.ai' || item.configMatch) ? '' : `<a class="catalog-uninstall-link" data-id="${escapeHtml(item.id)}">Eltávolítás</a>`}`
+          : `<button class="catalog-install-btn install" data-id="${escapeHtml(item.id)}">${t('connectors.catalog.install_btn')}</button>${authHint}`
         }
       </div>
     `
@@ -8970,7 +11330,7 @@ document.getElementById('catalogInstallBtn').addEventListener('click', async () 
     const val = input.value.trim()
     if (!val) {
       input.focus()
-      showToast(t('connectors.toast.required_field', { key }))
+      showToast(t('connectors.toast.required_field', { key }), 'warn')
       return
     }
     envData[key] = val
@@ -8986,15 +11346,17 @@ document.getElementById('catalogInstallBtn').addEventListener('click', async () 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ env: envData }),
     })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Hiba')
+    // OWNERGATE3-1104: a refusal (403 owner_session_required) is shown in the page language (refusalReason).
+    const reply = await readActionReply(res)
+    const data = reply.body
+    if (!reply.ok) throw new Error(refusalReason(res, data))
     closeModal(catalogInstallOverlay)
-    showToast(data.message || t('connectors.toast.installed'))
+    showToast(data.message || t('connectors.toast.installed'), 'success')
     // Reload both views
     loadCatalog()
     loadConnectors()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -9003,16 +11365,24 @@ document.getElementById('catalogInstallBtn').addEventListener('click', async () 
 })
 
 async function catalogUninstall(item) {
-  if (!confirm(t('connectors.confirm.remove', { name: item.name }))) return
+  const confirmed = await confirmDialog({
+    title: t('connectors.confirm.remove_title'),
+    message: t('connectors.confirm.remove', { name: item.name }),
+    okLabel: t('connectors.confirm.remove_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`/api/mcp-catalog/${encodeURIComponent(item.id)}/uninstall`, { method: 'DELETE' })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Hiba')
-    showToast(data.message || t('connectors.toast.removed'))
+    // OWNERGATE3-1104: an owner-session refusal is shown in the page language (refusalReason).
+    const reply = await readActionReply(res)
+    const data = reply.body || {}
+    if (!reply.ok) throw new Error(refusalReason(res, reply.body))
+    showToast(data.message || t('connectors.toast.removed'), 'success')
     loadCatalog()
     loadConnectors()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   }
 }
 
@@ -9033,8 +11403,8 @@ document.getElementById('addConnectorBtn').addEventListener('click', () => {
   loadNewConnectorAgents()
   openModal(connectorModalOverlay)
 })
-document.getElementById('connectorModalClose').addEventListener('click', () => closeModal(connectorModalOverlay))
-document.getElementById('connectorDetailClose').addEventListener('click', () => closeModal(connectorDetailOverlay))
+document.getElementById('connectorModalClose').addEventListener('click', () => requestOverlayClose(connectorModalOverlay))
+document.getElementById('connectorDetailClose').addEventListener('click', () => requestOverlayClose(connectorDetailOverlay))
 attachOverlayCloseGuard(connectorModalOverlay)
 attachOverlayCloseGuard(connectorDetailOverlay)
 
@@ -9089,6 +11459,7 @@ async function loadConnectors() {
     renderConnectors()
     loadExternalPaths()
     loadGitHubRepos()
+    loadOssInventory()
     loadVault()
   } catch (err) {
     console.error('Connector betöltés hiba:', err)
@@ -9108,13 +11479,13 @@ const BUILTIN_MCPS = [
     name: 'computer-use',
     label: 'Computer Use',
     desc: () => t('connectors.builtin.computer_use'),
-    get detailHtml() { return t('connectors.builtin.computer_use_html') },
+    get detailHtml() { return tHtml('connectors.builtin.computer_use_html') },
   },
   {
     name: 'chrome',
     label: 'Claude in Chrome',
     desc: () => t('connectors.builtin.chrome'),
-    get detailHtml() { return t('connectors.builtin.chrome_html') },
+    get detailHtml() { return tHtml('connectors.builtin.chrome_html') },
   },
 ]
 
@@ -9123,9 +11494,9 @@ function openBuiltinDetail(item) {
   if (!overlay) return
   document.getElementById('builtinDetailTitle').textContent = item.label
   document.getElementById('builtinDetailDesc').textContent = typeof item.desc === 'function' ? item.desc() : item.desc
-  // Static strings only. Never interpolate user or server input here
-  // without passing it through escapeHtml first -- detailHtml is a
-  // raw HTML sink.
+  // detailHtml is a raw HTML sink: it comes from tHtml(), which escapes the
+  // {brand} token (.env BRAND_NAME / BOT_NAME) and every param. Never build it
+  // from plain t() or from unescaped user or server input.
   document.getElementById('builtinDetailBody').innerHTML = item.detailHtml
   openModal(overlay)
   // Move focus into the dialog so keyboard users land inside the new
@@ -9185,7 +11556,7 @@ function renderConnectors() {
   if (connectors.length > 0 && !connectorCacheWarming && connectorCacheError && hasClaudeAiEntries) {
     const banner = document.createElement('div')
     banner.className = 'connector-stale-banner'
-    banner.innerHTML = t('connectors.stale_banner', { msg: escapeHtml(connectorCacheError) })
+    banner.innerHTML = tHtml('connectors.stale_banner', { msg: connectorCacheError })
     connectorGrid.appendChild(banner)
   }
   if (connectors.length === 0 && !BUILTIN_MCPS.length) {
@@ -9351,7 +11722,12 @@ function renderConnectors() {
 // re-runs the update with scripts and stores the choice for later updates.
 async function offerGitHubRepoScriptsOptIn(name, skipped) {
   if (!Array.isArray(skipped) || skipped.length === 0) return
-  const ok = confirm(t('connectors.scripts_skipped_confirm', { name: name.replace('--', '/'), list: skipped.join(', ') }))
+  const ok = await confirmDialog({
+    title: t('connectors.scripts_skipped_confirm_title'),
+    message: t('connectors.scripts_skipped_confirm', { name: name.replace('--', '/'), list: skipped.join(', ') }),
+    okLabel: t('connectors.scripts_skipped_confirm_ok'),
+    danger: true,
+  })
   if (!ok) return
   const res = await fetch(`/api/connectors/github-repos/${encodeURIComponent(name)}`, {
     method: 'PATCH',
@@ -9359,7 +11735,7 @@ async function offerGitHubRepoScriptsOptIn(name, skipped) {
     body: JSON.stringify({ runScripts: true }),
   })
   const data = await res.json()
-  if (data.error) alert(data.error)
+  if (data.error) showToast(data.error, 'error')
 }
 
 async function loadGitHubRepos() {
@@ -9374,7 +11750,7 @@ async function loadGitHubRepos() {
       const item = document.createElement('div')
       item.className = 'connector-external-item github-repo-item'
       const date = new Date(r.installedAt).toLocaleDateString('hu-HU')
-      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(r.name.replace('--', '/'))}</span><span class="github-repo-date">${date}</span></div><div class="github-repo-actions"><button class="github-repo-update" title="Frissites">&#x21bb;</button><button class="github-repo-delete" title="Torles">&times;</button></div>`
+      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(r.name.replace('--', '/'))}</span><span class="github-repo-date">${date}</span></div><div class="github-repo-actions"><button class="github-repo-update" title="${t('common.btn.refresh')}">&#x21bb;</button><button class="github-repo-delete" title="${t('common.btn.delete')}">&times;</button></div>`
       item.querySelector('.github-repo-update').addEventListener('click', async (e) => {
         const btn = e.currentTarget
         btn.disabled = true
@@ -9382,13 +11758,19 @@ async function loadGitHubRepos() {
         try {
           const res = await fetch(`/api/connectors/github-repos/${encodeURIComponent(r.name)}`, { method: 'PATCH' })
           const data = await res.json()
-          if (data.error) { alert(data.error); return }
+          if (data.error) { showToast(data.error, 'error'); return }
           await offerGitHubRepoScriptsOptIn(r.name, data.scriptsSkipped)
           loadConnectors()
         } finally { btn.disabled = false; btn.innerHTML = '&#x21bb;' }
       })
       item.querySelector('.github-repo-delete').addEventListener('click', async () => {
-        if (!confirm(`Torlod: ${r.name.replace('--', '/')}?`)) return
+        const confirmed = await confirmDialog({
+          title: t('connectors.confirm.repo_delete_title'),
+          message: t('connectors.confirm.repo_delete', { name: r.name.replace('--', '/') }),
+          okLabel: t('connectors.confirm.repo_delete_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
         await fetch(`/api/connectors/github-repos/${encodeURIComponent(r.name)}`, { method: 'DELETE' })
         loadGitHubRepos()
         loadExternalPaths()
@@ -9398,6 +11780,149 @@ async function loadGitHubRepos() {
     }
   } catch { /* ignore */ }
 }
+
+// --- Adopted open-source inventory ---
+// Read-only view of scripts/opensource-inventory.py's output. The header count
+// is the number of DIRECT entries (transitive pip and npm deps are behind the
+// checkbox), shown next to the GitHub repos counter, which counts dashboard installs.
+let ossInventory = null
+const OSS_TYPE_ORDER = ['skill', 'vendor', 'mcp', 'npm', 'pip']
+
+async function loadOssInventory(refresh = false) {
+  const countEl = document.getElementById('ossInventoryCount')
+  const errEl = document.getElementById('ossInventoryError')
+  if (!countEl || !errEl) return
+  try {
+    const res = await fetch('/api/opensource-inventory' + (refresh ? '?refresh=1' : ''))
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !Array.isArray(data.entries)) {
+      throw new Error(data.detail || data.error || ('HTTP ' + res.status))
+    }
+    ossInventory = data
+    const regenError = data.cache && data.cache.regen_error
+    errEl.hidden = !regenError
+    errEl.textContent = regenError ? t('oss.regen_error', { msg: regenError }) : ''
+    renderOssInventory()
+  } catch (err) {
+    countEl.textContent = '?'
+    errEl.hidden = false
+    errEl.textContent = t('oss.load_error', { msg: err && err.message ? err.message : String(err) })
+  }
+}
+
+function renderOssInventory() {
+  const data = ossInventory
+  const list = document.getElementById('ossInventoryList')
+  const countEl = document.getElementById('ossInventoryCount')
+  const metaEl = document.getElementById('ossInventoryMeta')
+  const showTransitive = !!document.getElementById('ossInventoryTransitive')?.checked
+  if (!data || !list) return
+  const entries = data.entries
+  const transitive = entries.filter((e) => !e.direct).length
+  countEl.textContent = String(entries.length - transitive)
+  const when = data.generated_at ? new Date(data.generated_at).toLocaleString(window._lang === 'en' ? 'en-GB' : 'hu-HU') : '?'
+  metaEl.textContent = t('oss.meta', { total: entries.length, transitive, when })
+  // Clones the generator counts but does not list (no name, path or origin),
+  // one sentence per reason, saying what the generator checked: the clone's
+  // own origin owner name is in the OSS_INVENTORY_OWN_OWNERS setting, or the
+  // clone has no readable http(s) or ssh origin. Clones the scan reaches that
+  // have a readable http(s) or ssh origin are listed unless their origin owner
+  // name is in the setting; while it is empty, the hint says so. What the scan
+  // does not look inside: scripts/opensource-inventory.py, "Git clones".
+  const ownEl = document.getElementById('ossInventoryOwnClones')
+  const unlisted = data.summary && data.summary.unlisted_clones
+  if (ownEl) {
+    const num = (v) => (Number.isInteger(v) ? v : 0)
+    const byReason = (unlisted && unlisted.by_reason) || {}
+    const inSetting = num(byReason.owner_in_setting)
+    const noHttpSsh = num(byReason.no_http_ssh_origin)
+    const settingEmpty = num(unlisted && unlisted.owners_in_setting) === 0
+    const listedClones = num(unlisted && unlisted.listed_network_clones)
+    const lines = []
+    if (inSetting > 0) lines.push(t('oss.clones_owner_in_setting', { n: inSetting }))
+    if (noHttpSsh > 0) lines.push(t('oss.clones_no_http_ssh_origin', { n: noHttpSsh }))
+    if (unlisted && settingEmpty && listedClones > 0) lines.push(t('oss.own_owners_hint'))
+    ownEl.hidden = lines.length === 0
+    ownEl.textContent = lines.join(' · ')
+  }
+  list.innerHTML = ''
+  if (entries.length === 0) {
+    list.innerHTML = `<div class="oss-inv-sub">${escapeHtml(t('oss.empty'))}</div>`
+    return
+  }
+  const byAgent = new Map()
+  for (const e of entries) {
+    if (!byAgent.has(e.agent)) byAgent.set(e.agent, [])
+    byAgent.get(e.agent).push(e)
+  }
+  for (const [agent, rows] of [...byAgent.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const visible = rows.filter((e) => showTransitive || e.direct)
+    const hidden = rows.length - visible.length
+    const typeCounts = OSS_TYPE_ORDER
+      .map((ty) => [ty, rows.filter((e) => e.type === ty && (showTransitive || e.direct)).length])
+      .filter(([, n]) => n > 0)
+      .map(([ty, n]) => `${ty} ${n}`)
+      .join(' · ')
+    const group = document.createElement('div')
+    group.className = 'oss-inv-agent'
+    group.innerHTML = `<div class="oss-inv-agent-head"><span>${escapeHtml(agent)}</span>`
+      + `<span class="oss-inv-agent-counts">${escapeHtml(t('oss.agent_count', { n: visible.length }))}`
+      + `${typeCounts ? ' · ' + escapeHtml(typeCounts) : ''}`
+      + `${hidden > 0 ? ' · ' + escapeHtml(t('oss.transitive_hidden', { n: hidden })) : ''}</span></div>`
+    for (const e of visible) group.appendChild(renderOssRow(e))
+    list.appendChild(group)
+  }
+}
+
+function renderOssRow(e) {
+  const item = document.createElement('div')
+  item.className = 'connector-external-item oss-inv-item'
+  const safeUrl = typeof e.source_url === 'string' && /^https:\/\//.test(e.source_url) ? e.source_url : null
+  const name = safeUrl
+    ? `<a class="oss-inv-name" href="${escapeHtml(safeHref(safeUrl))}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a>`
+    : `<span class="oss-inv-name">${escapeHtml(e.name)}</span>`
+  // An npx MCP spec without @version is its bare name: that is "not pinned",
+  // not a version string.
+  const version = e.version || (e.declared && e.declared !== e.name ? e.declared : t('oss.unpinned'))
+  const sub = []
+  if (e.license) {
+    const tip = e.license_source === 'skill-header' ? ` title="${escapeHtml(t('oss.license_header'))}"` : ''
+    sub.push(`<span${tip}>${escapeHtml(e.license)}${e.license_source === 'skill-header' ? '*' : ''}</span>`)
+  } else {
+    sub.push(escapeHtml(t('oss.license_unknown')))
+  }
+  if (e.stars) {
+    sub.push(`<span title="${escapeHtml(t('oss.source', { src: e.stars_source || '' }))}">${escapeHtml(t('oss.stars', { n: e.stars }))}</span>`)
+  }
+  if (e.used_in && e.used_in.length) sub.push(escapeHtml(t('oss.used_in', { list: e.used_in.join(', ') })))
+  sub.push(escapeHtml(e.path))
+  let html = `<div class="oss-inv-line">${name}<span class="oss-inv-type">${escapeHtml(e.type)}</span>`
+    + `<span class="oss-inv-version">${escapeHtml(version)}</span></div>`
+    + `<div class="oss-inv-sub">${sub.join(' · ')}</div>`
+  if (e.effect) {
+    html += `<div class="oss-inv-effect">${escapeHtml(t('oss.effect', { text: e.effect }))}`
+      + ` <span class="oss-inv-sub">(${escapeHtml(e.effect_source || '')})</span></div>`
+  }
+  item.innerHTML = html
+  return item
+}
+
+;(function wireOssInventory() {
+  const toggle = document.getElementById('ossInventoryToggle')
+  const body = document.getElementById('ossInventoryBody')
+  if (!toggle || !body) return
+  toggle.addEventListener('click', () => {
+    const arrow = toggle.querySelector('.connector-scope-toggle')
+    if (body.hidden) { body.hidden = false; arrow.textContent = '▼' }
+    else { body.hidden = true; arrow.textContent = '▶' }
+  })
+  document.getElementById('ossInventoryTransitive')?.addEventListener('change', renderOssInventory)
+  const refreshBtn = document.getElementById('ossInventoryRefresh')
+  refreshBtn?.addEventListener('click', async () => {
+    refreshBtn.disabled = true
+    try { await loadOssInventory(true) } finally { refreshBtn.disabled = false }
+  })
+})()
 
 ;(function wireGitHubRepos() {
   const toggle = document.getElementById('githubReposToggle')
@@ -9416,9 +11941,15 @@ async function loadGitHubRepos() {
     if (!val) return
     const runScriptsBox = document.getElementById('githubRepoRunScripts')
     const runScripts = !!(runScriptsBox && runScriptsBox.checked)
-    if (!confirm(t(runScripts ? 'connectors.install_confirm_scripts' : 'connectors.install_confirm', { url: val }))) return
+    const confirmed = await confirmDialog({
+      title: t('connectors.install_confirm_title'),
+      message: t(runScripts ? 'connectors.install_confirm_scripts' : 'connectors.install_confirm', { url: val }),
+      okLabel: t('connectors.install_confirm_ok'),
+      danger: runScripts,
+    })
+    if (!confirmed) return
     addBtn.disabled = true
-    addBtn.textContent = 'Telepites...'
+    addBtn.textContent = t('common.installing')
     status.hidden = false
     status.className = 'github-repo-status loading'
     status.textContent = t('connectors.cloning')
@@ -9436,8 +11967,8 @@ async function loadGitHubRepos() {
       }
       // Installed, but npm install failed: keep it visible instead of reporting success.
       // The opt-in is only offered after an install that completed.
-      if (data.installWarning) alert(t('connectors.install_warning', { msg: data.installWarning }))
-      else await offerGitHubRepoScriptsOptIn(data.repo.name, data.scriptsSkipped)
+      const warning = data.installWarning ? t('connectors.install_warning', { msg: data.installWarning }) : ''
+      if (!warning) await offerGitHubRepoScriptsOptIn(data.repo.name, data.scriptsSkipped)
       if (data.requiredEnvVars && data.requiredEnvVars.length > 0) {
         status.className = 'github-repo-status loading'
         status.textContent = t('connectors.api_keys_needed')
@@ -9457,7 +11988,7 @@ async function loadGitHubRepos() {
             status.textContent = 'Telepitve, kulcsok mentve a Vault-ba!'
           } else {
             status.className = 'github-repo-status error'
-            status.textContent = 'Telepitve, de néhány kulcs mentése sikertelen. Add meg újra a Vault-ban.'
+            status.textContent = t('connectors.env_modal.partial_save')
           }
           loadVault()
         } else {
@@ -9472,13 +12003,19 @@ async function loadGitHubRepos() {
       loadGitHubRepos()
       loadExternalPaths()
       loadConnectors()
-      setTimeout(() => { status.hidden = true }, 4000)
+      if (warning) {
+        // The failed npm install stays in the status line, in red, in place of the success text (the MCP
+        // servers may not start). A key-save failure is kept below it.
+        const keyError = status.className === 'github-repo-status error' ? '\n\n' + status.textContent : ''
+        status.className = 'github-repo-status error'
+        status.textContent = warning + keyError
+      } else setTimeout(() => { status.hidden = true }, 4000)
     } catch (err) {
       status.className = 'github-repo-status error'
       status.textContent = 'Hiba: ' + err.message
     } finally {
       addBtn.disabled = false
-      addBtn.textContent = 'Telepites'
+      addBtn.textContent = t('connectors.catalog.install_btn')
     }
   })
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') addBtn.click() })
@@ -9497,11 +12034,17 @@ async function loadVault() {
       const item = document.createElement('div')
       item.className = 'connector-external-item'
       const date = new Date(s.updatedAt).toLocaleDateString('hu-HU')
-      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(s.label)}</span><span class="github-repo-date">${escapeHtml(s.id)} &middot; ${date}</span></div><button title="Torles" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;padding:2px 6px">&times;</button>`
+      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(s.label)}</span><span class="github-repo-date">${escapeHtml(s.id)} &middot; ${date}</span></div><button title="${t('common.btn.delete')}" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;padding:2px 6px">&times;</button>`
       item.querySelector('button').addEventListener('click', async () => {
-        if (!confirm(`Torlod: ${s.label}?`)) return
+        const confirmed = await confirmDialog({
+          title: t('vault.confirm.delete_title'),
+          message: t('vault.confirm.delete', { name: s.label }),
+          okLabel: t('vault.confirm.delete_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
         const res = await fetch(`/api/vault/${encodeURIComponent(s.id)}`, { method: 'DELETE' })
-        if (!res.ok) { showToast('Törlés sikertelen'); return }
+        if (!res.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
         loadVault()
       })
       list.appendChild(item)
@@ -9532,7 +12075,7 @@ async function loadVault() {
     })
     if (!res.ok) {
       const e = await res.json().catch(() => ({}))
-      showToast('Mentés sikertelen: ' + (e.error || res.status))
+      showToast(t('vault.toast.save_failed', { msg: e.error || res.status }), 'error')
       return
     }
     idInput.value = ''
@@ -9630,10 +12173,10 @@ function renderSshKeys() {
       <td class="ssh-table-mono" style="font-size:11px">${k.fingerprint ? escapeHtml(k.fingerprint.slice(0,28)) + '…' : ''}</td>
       <td class="ssh-table-mono">${k.createdAt ? new Date(k.createdAt).toLocaleDateString('hu-HU') : ''}</td>
       <td><div class="ssh-table-actions">
-        <button class="btn-secondary btn-compact ssh-key-copy-btn" data-id="${escapeHtml(k.id)}" title="Publikus kulcs másolása">
+        <button class="btn-secondary btn-compact ssh-key-copy-btn" data-id="${escapeHtml(k.id)}" title="${escapeHtml(t('vault.ssh.keys.copy_title'))}">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
-        <button class="btn-secondary btn-compact ssh-key-delete-btn" data-id="${escapeHtml(k.id)}" title="Törlés">
+        <button class="btn-secondary btn-compact ssh-key-delete-btn" data-id="${escapeHtml(k.id)}" title="${escapeHtml(t('common.btn.delete'))}">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
         </button>
       </div></td>
@@ -9656,15 +12199,30 @@ function renderSshKeys() {
   })
   tbody.querySelectorAll('.ssh-key-delete-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
-      if (!confirm('Biztosan törlöd ezt a kulcsot?')) return
-      await fetch(`/api/vault/ssh-keys/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
+      const key = _sshKeys.find(k => k.id === btn.dataset.id)
+      // Deleting a key unassigns it server-side, so name the servers that lose it.
+      const servers = _sshServers
+        .filter(s => (s.sshKeyId || s.assignedKeyId || s.vaultKeyId) === btn.dataset.id)
+        .map(s => `"${s.name || s.id}"`)
+      let message = t('vault.ssh.confirm.key_delete', { name: (key && key.label) || btn.dataset.id })
+      if (servers.length) message += '\n\n' + t('vault.ssh.confirm.key_delete_servers', { servers: servers.join(', ') })
+      const confirmed = await confirmDialog({
+        title: t('vault.ssh.confirm.key_delete_title'),
+        message,
+        okLabel: t('vault.ssh.confirm.key_delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
+      const res = await fetch(`/api/vault/ssh-keys/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
+      if (!res.ok) showToast(t('vault.toast.delete_error'), 'error')
       await loadSshKeys()
+      await loadSshServers()
     })
   })
 }
 
 function _refreshKeySelects() {
-  const opts = ['<option value="">-- Nincs kulcs --</option>',
+  const opts = [`<option value="">${escapeHtml(t('vault.ssh.no_key'))}</option>`,
     ..._sshKeys.map(k => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.label || k.id)} (${escapeHtml(k.username || '')})</option>`)
   ].join('')
   document.querySelectorAll('.ssh-key-select').forEach(sel => {
@@ -9675,28 +12233,28 @@ function _refreshKeySelects() {
 }
 
 function _sshKeyBadge(status) {
-  const labels = { ok: 'OK', missing: 'Hiányzó', expired: 'Lejárt' }
+  const labels = { ok: t('vault.ssh.status.ok'), missing: t('vault.ssh.status.missing'), expired: t('vault.ssh.status.expired') }
   const icons = {
     ok: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>',
     missing: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
     expired: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   }
-  return `<span class="ssh-key-badge ${status}">${icons[status] || ''} ${labels[status] || status}</span>`
+  return `<span class="ssh-key-badge ${escapeHtml(status)}">${icons[status] || ''} ${escapeHtml(labels[status] || status)}</span>`
 }
 
 function _sshKeyAssignSelect(s) {
   const currentKeyId = s.sshKeyId || s.assignedKeyId || s.vaultKeyId || ''
-  const opts = ['<option value="">-- Nincs kulcs --</option>',
+  const opts = [`<option value="">${escapeHtml(t('vault.ssh.no_key'))}</option>`,
     ..._sshKeys.map(k => {
       const sel = (currentKeyId && currentKeyId === k.id) ? ' selected' : ''
       return `<option value="${escapeHtml(k.id)}"${sel}>${escapeHtml(k.label || k.id)}</option>`
     })
   ].join('')
-  return `<select class="ssh-key-assign ssh-key-select" data-id="${escapeHtml(s.id)}" title="Kulcs hozzárendelése">${opts}</select>`
+  return `<select class="ssh-key-assign ssh-key-select" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('vault.ssh.assign_title'))}">${opts}</select>`
 }
 
 function _sshInfoBtn(s) {
-  return `<button class="ssh-info-btn" data-id="${escapeHtml(s.id)}" data-user="${escapeHtml(s.user)}" title="Telepítési útmutató">i</button>`
+  return `<button class="ssh-info-btn" data-id="${escapeHtml(s.id)}" data-user="${escapeHtml(s.user)}" title="${escapeHtml(t('vault.ssh.install_title'))}">i</button>`
 }
 
 function renderSshServers() {
@@ -9748,10 +12306,10 @@ function renderSshServers() {
         <div style="display:flex;align-items:center;gap:4px;width:100%">
           ${_sshKeyAssignSelect(s)}
           <div class="ssh-card-actions">
-            <button class="btn-secondary btn-compact ssh-edit-btn" data-id="${escapeHtml(s.id)}" title="Szerkesztés">
+            <button class="btn-secondary btn-compact ssh-edit-btn" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('common.btn.edit'))}">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             </button>
-            <button class="btn-secondary btn-compact ssh-delete-btn" data-id="${escapeHtml(s.id)}" title="Törlés">
+            <button class="btn-secondary btn-compact ssh-delete-btn" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('common.btn.delete'))}">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
             </button>
           </div>
@@ -9770,10 +12328,10 @@ function renderSshServers() {
       <td>${_sshKeyAssignSelect(s)}</td>
       <td style="color:var(--text-muted)">${escapeHtml(s.desc || '')}</td>
       <td><div class="ssh-table-actions">
-        <button class="btn-secondary btn-compact ssh-edit-btn" data-id="${escapeHtml(s.id)}" title="Szerkesztés">
+        <button class="btn-secondary btn-compact ssh-edit-btn" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('common.btn.edit'))}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
-        <button class="btn-secondary btn-compact ssh-delete-btn" data-id="${escapeHtml(s.id)}" title="Törlés">
+        <button class="btn-secondary btn-compact ssh-delete-btn" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('common.btn.delete'))}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
         </button>
       </div></td>
@@ -9784,11 +12342,18 @@ function renderSshServers() {
   document.querySelectorAll('.ssh-delete-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-id')
-      if (!confirm(`Törlöd: ${id}?`)) return
+      const server = _sshServers.find(s => s.id === id)
+      const confirmed = await confirmDialog({
+        title: t('vault.ssh.confirm.server_delete_title'),
+        message: t('vault.ssh.confirm.server_delete', { name: (server && server.name) || id }),
+        okLabel: t('vault.ssh.confirm.server_delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
         await fetch(`/api/vault/ssh-servers/${encodeURIComponent(id)}`, { method: 'DELETE' })
         await loadSshServers()
-      } catch { showToast('Törlés sikertelen') }
+      } catch { showToast(t('vault.toast.delete_error'), 'error') }
     })
   })
 
@@ -9809,7 +12374,7 @@ function renderSshServers() {
       if (keySel) keySel.value = server.sshKeyId || server.assignedKeyId || server.vaultKeyId || ''
 
       const titleEl = document.getElementById('sshAddPanelTitle')
-      if (titleEl) titleEl.textContent = `Szerver szerkesztése – ${server.name}`
+      if (titleEl) titleEl.textContent = t('vault.ssh.form.edit_title', { name: server.name })
 
       const panel = document.getElementById('sshAddPanel')
       panel.hidden = false
@@ -9845,6 +12410,8 @@ function openSshKeygenModal(callback) {
   document.getElementById('sshKeygenSpinner').hidden = true
   document.getElementById('sshKeygenResult').hidden = true
   document.getElementById('sshKeygenFooter').hidden = false
+  document.getElementById('sshKeygenSubmitBtn').hidden = false
+  document.getElementById('sshKeygenDoneBtn').hidden = true
   document.getElementById('sshKeygenForm').hidden = false
   document.getElementById('sshKeygenPubkeyBox').value = ''
   _sshKeygenCallback = callback || null
@@ -9857,15 +12424,17 @@ function openSshKeygenModal(callback) {
   const closeBtn = document.getElementById('sshKeygenClose')
   const submitBtn = document.getElementById('sshKeygenSubmitBtn')
   const copyBtn = document.getElementById('sshKeygenCopyBtn')
+  const doneBtn = document.getElementById('sshKeygenDoneBtn')
   if (!overlay) return
 
   overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(overlay) })
   closeBtn.addEventListener('click', () => closeModal(overlay))
+  doneBtn.addEventListener('click', () => closeModal(overlay))
 
   submitBtn.addEventListener('click', async () => {
     const label = document.getElementById('sshKeygenLabelInput').value.trim()
     const username = document.getElementById('sshKeygenUserInput').value.trim()
-    if (!label || !username) { showToast('Cimke és felhasználónév megadása kötelező'); return }
+    if (!label || !username) { showToast(t('vault.ssh.toast.label_user_required'), 'warn'); return }
 
     document.getElementById('sshKeygenForm').hidden = true
     document.getElementById('sshKeygenSpinner').hidden = false
@@ -9879,23 +12448,33 @@ function openSshKeygenModal(callback) {
         body: JSON.stringify({ label, username }),
       })
       const data = await res.json()
-      if (!res.ok) { showToast(data.error || 'Generálás sikertelen'); resetKeygenForm(); return }
+      if (!res.ok) {
+        showToast(data.code === 'label_taken' ? t('vault.ssh.toast.label_taken', { name: label }) : (data.error || t('vault.ssh.keygen.failed')), 'error')
+        resetKeygenForm()
+        if (data.code === 'label_taken') document.getElementById('sshKeygenLabelInput').focus()
+        return
+      }
 
       const pubkey = data.publicKey || (data.key && data.key.publicKey) || ''
       document.getElementById('sshKeygenPubkeyBox').value = pubkey
       document.getElementById('sshKeygenSpinner').hidden = true
       document.getElementById('sshKeygenResult').hidden = false
+      // The key is made: the footer offers Close, not a second Generate.
+      submitBtn.hidden = true
+      doneBtn.hidden = false
+      document.getElementById('sshKeygenFooter').hidden = false
+      doneBtn.focus()
 
       await loadSshKeys()
       if (_sshKeygenCallback) _sshKeygenCallback(data.key || data)
-    } catch { showToast('Hálózati hiba'); resetKeygenForm() }
+    } catch { showToast(t('vault.toast.network_error'), 'error'); resetKeygenForm() }
   })
 
   copyBtn?.addEventListener('click', () => {
     const val = document.getElementById('sshKeygenPubkeyBox').value
     navigator.clipboard.writeText(val).then(() => {
-      copyBtn.textContent = 'Másolva!'
-      setTimeout(() => { copyBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Másolás' }, 2000)
+      copyBtn.textContent = t('common.copied')
+      setTimeout(() => { copyBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> ' + escapeHtml(t('common.copy')) }, 2000)
     }).catch(() => {})
   })
 
@@ -9904,6 +12483,8 @@ function openSshKeygenModal(callback) {
     document.getElementById('sshKeygenSpinner').hidden = true
     document.getElementById('sshKeygenResult').hidden = true
     document.getElementById('sshKeygenFooter').hidden = false
+    submitBtn.hidden = false
+    doneBtn.hidden = true
   }
 })()
 
@@ -9942,9 +12523,9 @@ async function _sshInfoLoadKey(keyId, serverUser) {
 
   const cmd2text = pubkey
     ? `echo "${pubkey}" >> ~/.ssh/authorized_keys`
-    : `echo "<publikus kulcs ide>" >> ~/.ssh/authorized_keys`
+    : `echo "${t('vault.ssh.install.pubkey_here')}" >> ~/.ssh/authorized_keys`
   document.getElementById('sshInfoCmd2').textContent = cmd2text
-  document.getElementById('sshInfoPubkey').textContent = pubkey || '(kulcs nem elérhető)'
+  document.getElementById('sshInfoPubkey').textContent = pubkey || t('vault.ssh.install.pubkey_missing')
 
   const overlay = document.getElementById('sshInfoOverlay')
   overlay.querySelectorAll('.ssh-code-copy').forEach(btn => {
@@ -9967,7 +12548,7 @@ function _sshInfoLoadServer(serverId) {
   document.getElementById('sshInfoServerName').textContent = server ? server.name : (serverId || '')
 
   const keySel = document.getElementById('sshInfoKeySelect')
-  keySel.innerHTML = ['<option value="">-- Nincs kulcs --</option>',
+  keySel.innerHTML = [`<option value="">${escapeHtml(t('vault.ssh.no_key'))}</option>`,
     ..._sshKeys.map(k => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.label || k.id)} (${escapeHtml(k.username || '')})</option>`)
   ].join('')
   const assignedKeyId = (server && (server.sshKeyId || server.assignedKeyId || server.vaultKeyId)) || ''
@@ -9983,11 +12564,11 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
     // Key-only mode: hide server selector, reset server context
     serverSection.hidden = true
     _sshInfoServerId = null
-    document.getElementById('sshInfoServerName').textContent = 'Új szerver'
+    document.getElementById('sshInfoServerName').textContent = t('vault.ssh.install.new_server')
 
     // Populate key selector without a pre-selected key
     const keySel = document.getElementById('sshInfoKeySelect')
-    keySel.innerHTML = ['<option value="">-- Válassz kulcsot --</option>',
+    keySel.innerHTML = [`<option value="">${escapeHtml(t('vault.ssh.choose_key'))}</option>`,
       ..._sshKeys.map(k => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.label || k.id)} (${escapeHtml(k.username || '')})</option>`)
     ].join('')
     // Pre-select whatever is chosen in the form's key dropdown
@@ -10003,7 +12584,7 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
     // Normal mode: show server selector, pick first server by default
     serverSection.hidden = false
     const serverSel = document.getElementById('sshInfoServerSelect')
-    serverSel.innerHTML = ['<option value="">-- Válassz szervert --</option>',
+    serverSel.innerHTML = [`<option value="">${escapeHtml(t('vault.ssh.choose_server'))}</option>`,
       ..._sshServers.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.host)})</option>`)
     ].join('')
 
@@ -10070,7 +12651,7 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
   function resetSshAddForm() {
     _sshEditingId = null
     const titleEl = document.getElementById('sshAddPanelTitle')
-    if (titleEl) titleEl.textContent = 'Szerver hozzáadása'
+    if (titleEl) titleEl.textContent = t('vault.ssh.form.add_title')
     document.getElementById('sshNameInput').value = ''
     document.getElementById('sshHostInput').value = ''
     document.getElementById('sshUserInput').value = ''
@@ -10109,7 +12690,12 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
     const port = parseInt(document.getElementById('sshPortInput').value, 10) || 22
     const desc = document.getElementById('sshDescInput').value.trim()
     const sshKeyId = document.getElementById('sshKeySelectInput')?.value || null
-    if (!name || !host || !user) { showToast('Név, IP és felhasználó megadása kötelező'); return }
+    // Point at the first empty required field, as the new-skill form does.
+    const missing = !name ? ['sshNameInput', 'vault.ssh.form.name_required']
+      : !host ? ['sshHostInput', 'vault.ssh.form.host_required']
+      : !user ? ['sshUserInput', 'vault.ssh.form.user_required']
+      : null
+    if (missing) { document.getElementById(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
     const isEdit = !!_sshEditingId
     try {
       const res = await fetch(
@@ -10122,13 +12708,13 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
       )
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
-        showToast(err.error || 'Hiba a mentéskor'); return
+        showToast(err.error || t('common.error_save'), 'error'); return
       }
       resetSshAddForm()
       panel.hidden = true
       await loadSshServers()
-      showToast(isEdit ? 'Szerver frissítve' : 'Szerver hozzáadva')
-    } catch { showToast('Hálózati hiba') }
+      showToast(t(isEdit ? 'vault.ssh.toast.server_updated' : 'vault.ssh.toast.server_added'), 'success')
+    } catch { showToast(t('vault.toast.network_error'), 'error') }
   })
 
   cardViewBtn?.addEventListener('click', () => {
@@ -10147,7 +12733,7 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
     tableView.hidden = false
   })
 
-  // Kulcstároló "Új kulcs generálása" button
+  // SSH key store "New key" button
   document.getElementById('sshKeyNewBtn')?.addEventListener('click', () => {
     openSshKeygenModal()
   })
@@ -10155,6 +12741,194 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
   // Global (i) info button in section header
   document.getElementById('sshInfoGlobalBtn')?.addEventListener('click', () => {
     openSshInfoModal()
+  })
+})()
+
+// --- Web logins (VAULTLOGIN1112) ---
+// The vault's web logins: an exact origin, a username and a password the dashboard types into an agent's own
+// browser. The password is write-only here: it is sent once on save and never rendered or read back.
+let _webLogins = []
+let _webLoginAgents = []
+let _webLoginEditingId = null
+
+async function loadWebLogins() {
+  try {
+    const [res, agentsRes] = await Promise.all([fetch('/api/vault/web-logins'), fetch('/api/agents')])
+    if (res.ok) _webLogins = (await res.json()).logins || []
+    if (agentsRes.ok) {
+      const list = await agentsRes.json()
+      _webLoginAgents = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(n => n && n !== mainAgentId())
+    }
+    renderWebLogins()
+  } catch { /* ignore */ }
+}
+
+function _webLoginResultText(result) {
+  const key = 'vault.weblogin.result.' + result
+  const text = t(key)
+  return text === key ? result : text
+}
+
+function renderWebLogins() {
+  const cards = document.getElementById('webLoginCards')
+  const empty = document.getElementById('webLoginEmpty')
+  if (!cards || !empty) return
+  if (_webLogins.length === 0) { cards.innerHTML = ''; empty.hidden = false; return }
+  empty.hidden = true
+  cards.innerHTML = _webLogins.map(e => {
+    const agents = (e.allowedAgents || []).length ? e.allowedAgents.join(', ') : t('vault.weblogin.card.no_agents')
+    const last = e.lastResult
+      ? t('vault.weblogin.card.last', {
+          result: _webLoginResultText(e.lastResult),
+          agent: e.lastAgent || '',
+          time: e.lastAttemptAt ? new Date(e.lastAttemptAt).toLocaleString(window._lang === 'en' ? 'en-GB' : 'hu-HU') : '',
+        })
+      : t('vault.weblogin.card.never')
+    return `
+    <div class="ssh-card web-login-card" data-id="${escapeHtml(e.id)}">
+      <div class="ssh-card-head">
+        <div class="ssh-card-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        </div>
+        <div class="ssh-card-title">
+          <div class="ssh-card-name" title="${escapeHtml(e.origin)}">${escapeHtml(e.origin)}</div>
+          <div class="ssh-card-desc">${escapeHtml(e.username)}</div>
+        </div>
+        ${e.locked ? `<span class="ssh-key-badge expired web-login-locked" title="${escapeHtml(t('vault.weblogin.card.locked_title'))}">${escapeHtml(t('vault.weblogin.card.locked'))}</span>` : ''}
+      </div>
+      <div class="ssh-card-meta">
+        <div class="ssh-card-row web-login-agents-row">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>${escapeHtml(t('vault.weblogin.card.agents', { agents }))}</span>
+        </div>
+        <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
+      </div>
+      <div class="ssh-card-footer">
+        <div class="ssh-card-actions web-login-actions">
+          ${e.locked ? `<button class="btn-secondary btn-compact web-login-unlock-btn" data-id="${escapeHtml(e.id)}">${escapeHtml(t('vault.weblogin.card.unlock'))}</button>` : ''}
+          <button class="btn-secondary btn-compact web-login-edit-btn" data-id="${escapeHtml(e.id)}" title="${escapeHtml(t('common.btn.edit'))}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+          </button>
+          <button class="btn-secondary btn-compact web-login-delete-btn" data-id="${escapeHtml(e.id)}" title="${escapeHtml(t('common.btn.delete'))}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>`
+  }).join('')
+
+  cards.querySelectorAll('.web-login-edit-btn').forEach(btn => btn.addEventListener('click', () => openWebLoginForm(btn.dataset.id)))
+  cards.querySelectorAll('.web-login-unlock-btn').forEach(btn => btn.addEventListener('click', async () => {
+    try {
+      const res = await fetch(`/api/vault/web-logins/${encodeURIComponent(btn.dataset.id)}/unlock`, { method: 'POST' })
+      if (!res.ok) { const err = await res.json().catch(() => ({})); showToast(err.error || t('common.error_save'), 'error'); return }
+      showToast(t('vault.weblogin.toast.unlocked'), 'success')
+      await loadWebLogins()
+    } catch { showToast(t('vault.toast.network_error'), 'error') }
+  }))
+  cards.querySelectorAll('.web-login-delete-btn').forEach(btn => btn.addEventListener('click', async () => {
+    const entry = _webLogins.find(e => e.id === btn.dataset.id)
+    const confirmed = await confirmDialog({
+      title: t('vault.weblogin.confirm.delete_title'),
+      message: t('vault.weblogin.confirm.delete', { name: entry ? `${entry.origin} (${entry.username})` : btn.dataset.id }),
+      okLabel: t('vault.weblogin.confirm.delete_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
+    try {
+      const res = await fetch(`/api/vault/web-logins/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error || t('vault.toast.delete_error'), 'error'); return }
+      showToast(t('vault.weblogin.toast.deleted'), 'success')
+      _showWebLoginRestartNote(data.restartAgents)
+      await loadWebLogins()
+    } catch { showToast(t('vault.toast.network_error'), 'error') }
+  }))
+}
+
+function _showWebLoginRestartNote(agents) {
+  const note = document.getElementById('webLoginRestartNote')
+  if (!note) return
+  if (!Array.isArray(agents) || agents.length === 0) { note.hidden = true; note.textContent = ''; return }
+  note.textContent = t('vault.weblogin.restart_note', { agents: agents.join(', ') })
+  note.hidden = false
+}
+
+function _renderWebLoginAgentChecks(checked) {
+  const box = document.getElementById('webLoginAgents')
+  if (!box) return
+  if (_webLoginAgents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.weblogin.form.no_agents'))}</span>`; return }
+  box.innerHTML = _webLoginAgents.map(a => `
+    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}</span></label>`).join('')
+}
+
+function openWebLoginForm(id) {
+  const entry = id ? _webLogins.find(e => e.id === id) : null
+  _webLoginEditingId = entry ? entry.id : null
+  const origin = document.getElementById('webLoginOriginInput')
+  origin.value = entry ? entry.origin : ''
+  // The origin is the entry's identity: it is not changed in place (delete and add instead).
+  origin.disabled = !!entry
+  document.getElementById('webLoginUserInput').value = entry ? entry.username : ''
+  const pass = document.getElementById('webLoginPassInput')
+  pass.value = ''
+  pass.placeholder = entry ? t('vault.weblogin.form.password_keep_ph') : ''
+  document.getElementById('webLoginUrlInput').value = entry && entry.loginUrl ? entry.loginUrl : ''
+  document.getElementById('webLoginUserSelInput').value = entry && entry.userSelector ? entry.userSelector : ''
+  document.getElementById('webLoginPassSelInput').value = entry && entry.passSelector ? entry.passSelector : ''
+  _renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])
+  document.getElementById('webLoginPanelTitle').textContent = entry
+    ? t('vault.weblogin.form.edit_title', { name: entry.origin })
+    : t('vault.weblogin.form.add_title')
+  document.getElementById('webLoginPanel').hidden = false
+  ;(entry ? document.getElementById('webLoginUserInput') : origin).focus()
+}
+
+function closeWebLoginForm() {
+  // The password never stays in the DOM once the form is closed or saved.
+  document.getElementById('webLoginPassInput').value = ''
+  document.getElementById('webLoginPanel').hidden = true
+  _webLoginEditingId = null
+}
+
+;(function wireWebLogins() {
+  const newBtn = document.getElementById('webLoginNewBtn')
+  if (!newBtn) return
+  newBtn.addEventListener('click', () => openWebLoginForm(null))
+  document.getElementById('webLoginPanelClose')?.addEventListener('click', closeWebLoginForm)
+  document.getElementById('webLoginSaveBtn')?.addEventListener('click', async () => {
+    const isEdit = !!_webLoginEditingId
+    const origin = document.getElementById('webLoginOriginInput').value.trim()
+    const username = document.getElementById('webLoginUserInput').value.trim()
+    const passEl = document.getElementById('webLoginPassInput')
+    const password = passEl.value
+    const loginUrl = document.getElementById('webLoginUrlInput').value.trim()
+    const userSelector = document.getElementById('webLoginUserSelInput').value.trim()
+    const passSelector = document.getElementById('webLoginPassSelInput').value.trim()
+    const allowedAgents = [...document.querySelectorAll('#webLoginAgents input[type="checkbox"]:checked')].map(c => c.value)
+    const missing = !isEdit && !origin ? ['webLoginOriginInput', 'vault.weblogin.form.origin_required']
+      : !username ? ['webLoginUserInput', 'vault.weblogin.form.user_required']
+      : !isEdit && !password ? ['webLoginPassInput', 'vault.weblogin.form.pass_required']
+      : null
+    if (missing) { document.getElementById(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
+    const body = { username, loginUrl: loginUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
+    if (!isEdit) body.origin = origin
+    // On edit an empty password field keeps the stored one: the key is only sent when the owner typed a new one.
+    if (password) body.password = password
+    try {
+      const res = await fetch(isEdit ? `/api/vault/web-logins/${encodeURIComponent(_webLoginEditingId)}` : '/api/vault/web-logins', {
+        method: isEdit ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error || t('common.error_save'), 'error'); return }
+      passEl.value = ''
+      closeWebLoginForm()
+      showToast(t(isEdit ? 'vault.weblogin.toast.updated' : 'vault.weblogin.toast.added'), 'success')
+      _showWebLoginRestartNote(data.restartAgents)
+      await loadWebLogins()
+    } catch { showToast(t('vault.toast.network_error'), 'error') }
   })
 })()
 
@@ -10176,7 +12950,7 @@ async function loadVaultPage() {
     document.getElementById('vaultStatTotal').textContent = String(_vaultSecrets.length)
     document.getElementById('vaultStatBindings').textContent = String(_vaultBindings.length)
     renderVaultGrid(_vaultSecrets)
-    await Promise.all([loadSshKeys(), loadSshServers()])
+    await Promise.all([loadSshKeys(), loadSshServers(), loadWebLogins()])
   } catch { /* ignore */ }
 }
 
@@ -10191,7 +12965,7 @@ function renderVaultGrid(secrets) {
     card.className = 'vault-card'
     const date = new Date(s.updatedAt).toLocaleDateString('hu-HU')
     const bindingCount = _vaultBindings.filter(b => b.vaultSecretId === s.id).length
-    const bindingBadge = bindingCount > 0 ? `<span class="vault-binding-badge" title="${bindingCount} kotes">${bindingCount} kotes</span>` : ''
+    const bindingBadge = bindingCount > 0 ? `<span class="vault-binding-badge" title="${escapeHtml(t('vault.binding_count', { n: bindingCount }))}">${escapeHtml(t('vault.binding_count', { n: bindingCount }))}</span>` : ''
     card.innerHTML = `<div class="vault-card-header"><div class="vault-card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div><div class="vault-card-title"><div class="vault-card-id">${escapeHtml(s.id)} ${bindingBadge}</div>${s.label !== s.id ? `<div class="vault-card-label">${escapeHtml(s.label)}</div>` : ''}</div><div class="vault-card-meta">${date}</div></div><div class="vault-card-actions"><button class="btn-secondary btn-compact vault-card-reveal" data-id="${escapeHtml(s.id)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>${t('vault.btn.show')}</button><button class="btn-secondary btn-compact vault-card-edit" data-id="${escapeHtml(s.id)}" data-label="${escapeHtml(s.label)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>${t('vault.btn.edit')}</button><button class="btn-secondary btn-compact vault-card-delete" data-id="${escapeHtml(s.id)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>${t('vault.btn.delete')}</button></div>`
     list.appendChild(card)
   }
@@ -10213,59 +12987,79 @@ function renderVaultGrid(secrets) {
     })
   })
   list.querySelectorAll('.vault-card-edit').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-id')
-      const label = btn.getAttribute('data-label')
+      const label = (btn.getAttribute('data-label') || '').trim() || id
       const card = btn.closest('.vault-card')
       const existing = card.querySelector('.vault-card-edit-form')
       if (existing) { existing.remove(); return }
       card.querySelector('.vault-card-value')?.remove()
-      const res = await fetch(`/api/vault/${encodeURIComponent(id)}`)
-      const data = await res.json()
-      if (!data.value) return
+      // The current value is never fetched here: leaving the value empty keeps it,
+      // and the card has its own Show button.
+      const initialLabel = label === id ? '' : label
       const form = document.createElement('div')
       form.className = 'vault-card-edit-form'
-      form.innerHTML = `<input type="password" class="input vault-edit-value" value="${escapeHtml(data.value)}" style="font-size:13px;margin-bottom:6px"><button class="btn-primary btn-compact vault-edit-save">${t('vault.btn.save')}</button> <button class="btn-secondary btn-compact vault-edit-cancel">${t('vault.btn.cancel')}</button>`
+      form.innerHTML = `<input type="text" class="input vault-edit-label" maxlength="200" value="${escapeHtml(initialLabel)}" placeholder="${escapeHtml(id)}" aria-label="${escapeHtml(t('vault.field.desc_label'))}" style="font-size:13px"><input type="password" class="input vault-edit-value" value="" placeholder="${escapeHtml(t('vault.edit.value_placeholder'))}" aria-label="${escapeHtml(t('vault.field.value_label'))}" autocomplete="new-password" style="font-size:13px"><button class="btn-primary btn-compact vault-edit-save">${t('vault.btn.save')}</button> <button class="btn-secondary btn-compact vault-edit-cancel">${t('vault.btn.cancel')}</button>`
       card.appendChild(form)
+      const labelInput = form.querySelector('.vault-edit-label')
       const input = form.querySelector('.vault-edit-value')
-      input.focus()
-      input.select()
+      labelInput.focus()
       form.querySelector('.vault-edit-cancel').addEventListener('click', () => form.remove())
       form.querySelector('.vault-edit-save').addEventListener('click', async () => {
         const newVal = input.value
-        if (!newVal) return
+        const newLabel = labelInput.value.trim() || id
+        if (!newVal && newLabel === label) { form.remove(); return }
         const saveBtn = form.querySelector('.vault-edit-save')
         saveBtn.disabled = true
         saveBtn.textContent = '...'
-        const res = await fetch('/api/vault', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id, label, value: newVal }),
-        })
-        if (!res.ok) {
-          const e = await res.json().catch(() => ({}))
-          showToast('Frissítés sikertelen: ' + (e.error || res.status))
+        const request = newVal
+          ? ['/api/vault', 'POST', { id, label: newLabel, value: newVal }]
+          : [`/api/vault/${encodeURIComponent(id)}`, 'PATCH', { label: newLabel }]
+        let failure = null
+        try {
+          const res = await fetch(request[0], {
+            method: request[1],
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request[2]),
+          })
+          if (!res.ok) {
+            const e = await res.json().catch(() => ({}))
+            failure = e.error || res.status
+          }
+        } catch (err) {
+          failure = err && err.message ? err.message : String(err)
+        }
+        if (failure !== null) {
+          showToast(t('vault.toast.update_error') + ': ' + failure, 'error')
           saveBtn.disabled = false
-          saveBtn.textContent = 'Mentés'
+          saveBtn.textContent = t('vault.btn.save')
           return
         }
         form.remove()
-        showToast('Kulcs frissitve es szinkronizalva')
+        showToast(t(newVal ? 'vault.toast.updated_synced' : 'vault.toast.label_updated'), 'success')
         loadVaultPage()
         loadVault()
       })
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') form.querySelector('.vault-edit-save').click()
-        if (e.key === 'Escape') form.remove()
-      })
+      for (const el of [labelInput, input]) {
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') form.querySelector('.vault-edit-save').click()
+          if (e.key === 'Escape') form.remove()
+        })
+      }
     })
   })
   list.querySelectorAll('.vault-card-delete').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-id')
-      if (!confirm(`Torlod: ${id}?`)) return
+      const confirmed = await confirmDialog({
+        title: t('vault.confirm.delete_title'),
+        message: t('vault.confirm.delete', { name: id }),
+        okLabel: t('vault.confirm.delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       const res = await fetch(`/api/vault/${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) { showToast('Törlés sikertelen'); return }
+      if (!res.ok) { showToast(t('vault.toast.delete_error'), 'error'); return }
       loadVaultPage()
       loadVault()
     })
@@ -10291,11 +13085,26 @@ function renderVaultGrid(secrets) {
     const value = document.getElementById('vaultPageValueInput').value
     if (!id || !value) return
     addBtn.disabled = true
-    await fetch('/api/vault', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, label, value }),
-    })
+    let failure = null
+    try {
+      const res = await fetch('/api/vault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, label, value }),
+      })
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}))
+        failure = e.error || res.status
+      }
+    } catch (err) {
+      failure = err && err.message ? err.message : String(err)
+    }
+    if (failure !== null) {
+      // keep the inputs so the pasted value is not lost
+      showToast(t('vault.toast.save_error') + ': ' + failure, 'error')
+      addBtn.disabled = false
+      return
+    }
     document.getElementById('vaultPageIdInput').value = ''
     document.getElementById('vaultPageLabelInput').value = ''
     document.getElementById('vaultPageValueInput').value = ''
@@ -10349,7 +13158,7 @@ function renderVaultGrid(secrets) {
       }
       if (secrets.length === 0) {
         const opt = document.createElement('option')
-        opt.textContent = '-- Nincs vault kulcs --'
+        opt.textContent = t('vault.bind.no_secret')
         opt.disabled = true
         secretSelect.appendChild(opt)
       }
@@ -10364,7 +13173,7 @@ function renderVaultGrid(secrets) {
       }
       if (mcpConnectors.length === 0) {
         const opt = document.createElement('option')
-        opt.textContent = '-- Nincs MCP szerver --'
+        opt.textContent = t('vault.bind.no_server')
         opt.disabled = true
         serverSelect.appendChild(opt)
       }
@@ -10372,7 +13181,7 @@ function renderVaultGrid(secrets) {
       openModal(overlay)
     } catch (err) {
       console.error('Vault bind modal error:', err)
-      showToast('Hiba a hozzarendeles betoltesekor: ' + err.message)
+      showToast(t('vault.bind.load_error', { msg: err.message }), 'error')
     }
   })
 
@@ -10381,7 +13190,7 @@ function renderVaultGrid(secrets) {
     const serverName = serverSelect.value
     const envVar = envVarInput.value.trim()
     if (!vaultSecretId || !serverName || !envVar) {
-      statusEl.textContent = 'Minden mezo kitoltese kotelezo'
+      statusEl.textContent = t('vault.bind.all_required')
       statusEl.className = 'vault-bind-status error'
       statusEl.hidden = false
       return
@@ -10397,24 +13206,24 @@ function renderVaultGrid(secrets) {
       })
       const data = await res.json()
       if (data.ok) {
-        statusEl.textContent = `Hozzarendelve! ${data.synced || 0} fajl frissitve.`
+        statusEl.textContent = t('vault.bind.done', { n: data.synced || 0 })
         statusEl.className = 'vault-bind-status success'
         statusEl.hidden = false
         loadVaultPage()
         loadVault()
         setTimeout(() => { closeModal(overlay) }, 1500)
       } else {
-        statusEl.textContent = data.error || 'Hiba tortent'
+        statusEl.textContent = data.error || t('common.error')
         statusEl.className = 'vault-bind-status error'
         statusEl.hidden = false
       }
     } catch (err) {
-      statusEl.textContent = 'Halozati hiba'
+      statusEl.textContent = t('vault.toast.network_error')
       statusEl.className = 'vault-bind-status error'
       statusEl.hidden = false
     } finally {
       saveBtn.disabled = false
-      saveBtn.textContent = 'Hozzarendeles'
+      saveBtn.textContent = t('vault.btn.bind')
     }
   })
 })()
@@ -10430,7 +13239,7 @@ function renderVaultGrid(secrets) {
 
   scanBtn.addEventListener('click', async () => {
     scanBtn.disabled = true
-    scanBtn.textContent = 'Kereses...'
+    scanBtn.textContent = t('common.searching')
     try {
       const res = await fetch('/api/vault/scan')
       const data = await res.json()
@@ -10439,7 +13248,7 @@ function renderVaultGrid(secrets) {
       openModal(overlay)
     } finally {
       scanBtn.disabled = false
-      scanBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> Scan &amp; Import'
+      scanBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> ' + escapeHtml(t('vault.btn.scan'))
     }
   })
 
@@ -10448,21 +13257,21 @@ function renderVaultGrid(secrets) {
 
   syncBtn?.addEventListener('click', async () => {
     syncBtn.disabled = true
-    syncBtn.textContent = 'Szinkron...'
+    syncBtn.textContent = t('vault.btn.syncing')
     try {
       const res = await fetch('/api/vault/sync', { method: 'POST' })
       const data = await res.json()
       if (data.updated > 0) {
-        showToast(`${data.updated} .mcp.json frissitve`)
+        showToast(t('vault.sync.updated', { n: data.updated }), 'success')
       } else {
-        showToast('Nincs szinkronizalando kotes')
+        showToast(t('vault.sync.nothing'))
       }
       if (data.errors?.length) {
-        showToast('Hibak: ' + data.errors.join(', '))
+        showToast(t('vault.toast.errors', { list: data.errors.join(', ') }), 'error')
       }
     } finally {
       syncBtn.disabled = false
-      syncBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> Szinkron'
+      syncBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> ' + escapeHtml(t('vault.btn.sync'))
     }
   })
 
@@ -10476,9 +13285,8 @@ function renderVaultGrid(secrets) {
     if (actionable.length === 0) {
       empty.hidden = false
       footer.hidden = true
-      if (findings.length > 0) {
-        empty.textContent = `${findings.length} erzekeny ertek talalva, de mind mar a Vault-ban van.`
-      }
+      // Set both ways: an earlier all-in-the-Vault scan must not leave its count behind.
+      empty.textContent = findings.length > 0 ? t('vault.scan.all_in_vault', { n: findings.length }) : t('vault.scan.empty')
       return
     }
     empty.hidden = true
@@ -10486,7 +13294,8 @@ function renderVaultGrid(secrets) {
 
     const grouped = new Map()
     for (const f of actionable) {
-      const key = `${f.serverName}|${f.envVar}`
+      // JSON tuple: server names and env keys are free text and may contain '|'.
+      const key = JSON.stringify([f.serverName, f.envVar])
       if (!grouped.has(key)) grouped.set(key, { ...f, allTargets: [] })
       grouped.get(key).allTargets.push({ mcpFilePath: f.mcpFilePath, serverName: f.serverName })
     }
@@ -10501,7 +13310,7 @@ function renderVaultGrid(secrets) {
         <div class="vault-scan-info">
           <div class="vault-scan-server">${escapeHtml(f.serverName)}</div>
           <div class="vault-scan-env">${escapeHtml(f.envVar)} = <code>${escapeHtml(f.maskedValue)}</code></div>
-          <div class="vault-scan-targets">${f.allTargets.length} fajlban</div>
+          <div class="vault-scan-targets">${escapeHtml(t('vault.scan.in_files', { n: f.allTargets.length }))}</div>
         </div>
         <div class="vault-scan-id">
           <input type="text" class="input vault-scan-vault-id" value="${escapeHtml(f.suggestedVaultId)}" data-key="${escapeHtml(key)}" style="font-size:12px;width:180px">
@@ -10524,9 +13333,10 @@ function renderVaultGrid(secrets) {
       const cb = row.querySelector('input[type="checkbox"]')
       if (!cb?.checked) continue
       const key = cb.getAttribute('data-key')
-      const [serverName, envVar] = key.split('|')
+      let serverName, envVar
+      try { [serverName, envVar] = JSON.parse(key) } catch { continue }
       const vaultIdInput = row.querySelector('.vault-scan-vault-id')
-      const vaultId = vaultIdInput?.value?.trim() || key
+      const vaultId = vaultIdInput?.value?.trim() || `${serverName}|${envVar}`
 
       const matchingFindings = allFindings.filter(
         f => f.serverName === serverName && f.envVar === envVar && !f.alreadyInVault,
@@ -10543,10 +13353,10 @@ function renderVaultGrid(secrets) {
       })
     }
 
-    if (imports.length === 0) { showToast('Nincs kivalasztott elem'); return }
+    if (imports.length === 0) { showToast(t('vault.scan.none_selected'), 'warn'); return }
 
     importBtn.disabled = true
-    importBtn.textContent = 'Importalas...'
+    importBtn.textContent = t('common.importing')
 
     try {
       const res = await fetch('/api/vault/import', {
@@ -10556,14 +13366,14 @@ function renderVaultGrid(secrets) {
       })
       const data = await res.json()
       if (data.imported > 0) {
-        showToast(`${data.imported} kulcs importalva, ${data.bound} kotes letrehozva`)
+        showToast(t('vault.scan.imported', { imported: data.imported, bound: data.bound }), 'success')
       }
       if (data.errors?.length) {
-        showToast('Hibak: ' + data.errors.join(', '))
+        showToast(t('vault.toast.errors', { list: data.errors.join(', ') }), 'error')
       }
     } finally {
       importBtn.disabled = false
-      importBtn.textContent = 'Kivalasztottak importalasa'
+      importBtn.textContent = t('vault.scan.import_btn')
     }
     closeModal(overlay)
     loadVaultPage()
@@ -10583,7 +13393,7 @@ async function loadExternalPaths() {
     for (const p of paths) {
       const item = document.createElement('div')
       item.className = 'connector-external-item'
-      item.innerHTML = `<span>${escapeHtml(p)}</span><button title="Torles">&times;</button>`
+      item.innerHTML = `<span>${escapeHtml(p)}</span><button title="${t('common.btn.delete')}">&times;</button>`
       item.querySelector('button').addEventListener('click', async () => {
         await fetch('/api/connectors/external-paths', {
           method: 'DELETE',
@@ -10618,13 +13428,194 @@ async function loadExternalPaths() {
       body: JSON.stringify({ path: val }),
     })
     const data = await res.json()
-    if (data.error) { alert(data.error); return }
+    if (data.error) { showToast(data.error, 'error'); return }
     input.value = ''
     loadExternalPaths()
     loadConnectors()
   })
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') addBtn.click() })
 })()
+
+// --- CLI inventory page ---
+// Read-only view of scripts/cli-inventory.py's output, built like the MCP page:
+// stat cards, one heading per configured folder, a card per tool, and a
+// detail modal. Every field comes from a CLI's own manifest, help text or
+// README, so each one is escaped before it reaches innerHTML.
+let cliInventory = null
+
+const CLI_PROBE_DOT = { ok: 'connected', no_binary: 'unknown', timeout: 'failed', failed: 'failed', unparsed: 'failed' }
+
+async function loadCliTools(refresh = false) {
+  const grid = document.getElementById('cliToolGrid')
+  const stats = document.getElementById('cliToolStats')
+  const errEl = document.getElementById('cliToolError')
+  if (!grid || !stats || !errEl) return
+  grid.innerHTML = `<div class="connector-loading"><span class="spinner"></span> ${escapeHtml(t('clitools.loading'))}</div>`
+  stats.innerHTML = ''
+  try {
+    const res = await fetch('/api/cli-inventory' + (refresh ? '?refresh=1' : ''))
+    const data = await res.json().catch(() => ({}))
+    // Off (no folder configured) or no inventory yet for a caller that may not
+    // start the generator: a plain empty state, not an error.
+    if (res.ok && (data.enabled === false || data.pending === true)) {
+      cliInventory = null
+      errEl.hidden = true
+      errEl.textContent = ''
+      const meta = document.getElementById('cliToolMeta')
+      if (meta) meta.textContent = ''
+      grid.innerHTML = `<div class="connector-loading">${escapeHtml(t(data.enabled === false ? 'clitools.disabled' : 'clitools.pending'))}</div>`
+      return
+    }
+    // A refresh only the owner may start: the refusal is said, and the inventory already shown stays.
+    const refusal = ownerSessionText(data)
+    if (refusal) {
+      if (cliInventory) renderCliTools()
+      else grid.innerHTML = ''
+      errEl.hidden = false
+      errEl.textContent = refusal
+      return
+    }
+    if (!res.ok || !Array.isArray(data.tools)) {
+      throw new Error(data.detail || data.error || ('HTTP ' + res.status))
+    }
+    cliInventory = data
+    const regenError = data.cache && data.cache.regen_error
+    const regenSkipped = data.cache && data.cache.regen_skipped
+    errEl.hidden = !regenError && !regenSkipped
+    errEl.textContent = regenError ? t('clitools.regen_error', { msg: regenError })
+      : regenSkipped ? t('clitools.regen_skipped') : ''
+    renderCliTools()
+  } catch (err) {
+    cliInventory = null
+    grid.innerHTML = ''
+    errEl.hidden = false
+    errEl.textContent = t('clitools.load_error', { msg: err && err.message ? err.message : String(err) })
+  }
+}
+
+function renderCliTools() {
+  const grid = document.getElementById('cliToolGrid')
+  const stats = document.getElementById('cliToolStats')
+  const meta = document.getElementById('cliToolMeta')
+  if (!grid || !stats || !cliInventory) return
+  const tools = cliInventory.tools
+  const summary = cliInventory.summary || {}
+  const working = tools.filter((x) => x.probe && x.probe.status === 'ok').length
+  const noBinary = tools.filter((x) => x.probe && x.probe.status === 'no_binary').length
+  const failed = Number(summary.probe_failures) || 0
+  stats.innerHTML = `
+    <div class="stat-card"><div class="stat-value">${Number(tools.length)}</div><div class="stat-label">${escapeHtml(t('clitools.stat.total'))}</div></div>
+    <div class="stat-card"><div class="stat-value" style="color:var(--success)">${working}</div><div class="stat-label">${escapeHtml(t('clitools.stat.working'))}</div></div>
+    ${failed ? `<div class="stat-card"><div class="stat-value" style="color:var(--danger)">${failed}</div><div class="stat-label">${escapeHtml(t('clitools.stat.failed'))}</div></div>` : ''}
+    ${noBinary ? `<div class="stat-card"><div class="stat-value" style="color:var(--text-muted)">${noBinary}</div><div class="stat-label">${escapeHtml(t('clitools.stat.no_binary'))}</div></div>` : ''}
+  `
+  if (meta) {
+    const age = cliInventory.cache && cliInventory.cache.age_seconds
+    meta.textContent = age == null ? '' : t('clitools.meta_age', { min: Math.round(age / 60) })
+  }
+
+  grid.innerHTML = ''
+  const dirs = Array.isArray(summary.dirs) ? summary.dirs : []
+  if (tools.length === 0) {
+    grid.innerHTML = `<div class="connector-loading">${escapeHtml(t('clitools.empty', { dirs: dirs.map((d) => d.dir).join(', ') }))}</div>`
+    return
+  }
+  for (const d of dirs) {
+    const heading = document.createElement('div')
+    heading.className = 'connector-group-heading'
+    heading.textContent = d.found ? d.dir : t('clitools.dir_missing', { dir: d.dir })
+    grid.appendChild(heading)
+    const scopeGrid = document.createElement('div')
+    scopeGrid.className = 'connector-scope-grid'
+    for (const tool of tools.filter((x) => x.root === d.dir)) {
+      scopeGrid.appendChild(renderCliToolCard(tool))
+    }
+    if (scopeGrid.children.length > 0) grid.appendChild(scopeGrid)
+  }
+}
+
+function renderCliToolCard(tool) {
+  const card = document.createElement('div')
+  card.className = 'connector-card'
+  const status = (tool.probe && tool.probe.status) || 'failed'
+  const dotClass = CLI_PROBE_DOT[status] || 'failed'
+  const name = tool.display_name || tool.name
+  const version = tool.version ? `<span class="connector-source-badge">${escapeHtml(tool.version)}</span>` : ''
+  card.innerHTML = `
+    <div class="connector-status-dot ${escapeHtml(dotClass)}" title="${escapeHtml(t('clitools.probe.' + status))}"></div>
+    <div class="connector-info">
+      <div class="connector-name">${escapeHtml(name)} ${version}</div>
+      <div class="connector-endpoint">${escapeHtml(tool.description || tool.name)}</div>
+    </div>
+    <span class="connector-type-badge local">CLI</span>
+  `
+  card.addEventListener('click', () => openCliToolDetail(tool))
+  return card
+}
+
+// Both label and value are plain text; the row escapes them itself.
+function cliDetailRow(label, value, isMono = false) {
+  const style = isMono ? ' style="font-family:monospace;font-size:12px"' : ''
+  return `<div class="connector-detail-row"><span class="meta-label">${escapeHtml(label)}</span><span class="meta-value"${style}>${escapeHtml(value)}</span></div>`
+}
+
+function openCliToolDetail(tool) {
+  const overlay = document.getElementById('cliToolDetailOverlay')
+  if (!overlay) return
+  document.getElementById('cliToolDetailTitle').textContent = tool.display_name || tool.name
+  const mono = (s) => `<span style="font-family:monospace;font-size:12px">${escapeHtml(s)}</span>`
+  const status = (tool.probe && tool.probe.status) || 'failed'
+  const auth = tool.auth
+  const commands = Array.isArray(tool.commands) ? tool.commands : []
+  const rows = [
+    tool.binary ? cliDetailRow(t('clitools.field.binary'), tool.binary, true) : cliDetailRow(t('clitools.field.binary'), t('clitools.no_binary')),
+    cliDetailRow(t('clitools.field.status'), t('clitools.probe.' + status)),
+    tool.version ? cliDetailRow(t('clitools.field.version'), tool.version) : '',
+    tool.license ? cliDetailRow(t('clitools.field.license'), tool.license) : '',
+    cliDetailRow(t('clitools.field.dir'), tool.dir, true),
+    auth ? cliDetailRow(t('clitools.field.auth'), [auth.mode || '-', ...(auth.env_vars || [])].join(' · '), true) : '',
+    commands.length ? cliDetailRow(t('clitools.field.commands'), t('clitools.commands_count', {
+      n: commands.length, source: (tool.probe && tool.probe.command_source) || '-' })) : '',
+    tool.docs && tool.docs.length ? cliDetailRow(t('clitools.field.docs'), tool.docs.join(', '), true) : '',
+  ]
+  document.getElementById('cliToolDetailInfo').innerHTML = rows.join('')
+
+  const skills = Array.isArray(tool.skills) ? tool.skills : []
+  document.getElementById('cliToolDetailSkills').innerHTML = skills.length
+    ? skills.map((s) => `<div class="connector-agent-item"><label>${escapeHtml(s.scope === 'global' ? t('clitools.skill_global') : s.agent)}</label> ${mono(s.skill)}</div>`).join('')
+    : `<p style="color:var(--text-muted);font-size:13px;margin:0">${escapeHtml(t('clitools.no_skills'))}</p>`
+
+  document.getElementById('cliToolDetailCommands').innerHTML = commands.length
+    ? commands.map((c) => `<div class="connector-detail-row"><span class="meta-label">${mono(c.name)}</span><span class="meta-value">`
+      + escapeHtml(c.description || '')
+      + (c.subcommands && c.subcommands.length ? `<br>${mono(c.subcommands.join(' · '))}` : '')
+      + '</span></div>').join('')
+    : `<p style="color:var(--text-muted);font-size:13px;margin:0">${escapeHtml(t('clitools.no_commands'))}</p>`
+
+  const readme = document.getElementById('cliToolDetailReadme')
+  readme.textContent = tool.readme_excerpt || ''
+  document.getElementById('cliToolDetailReadmeGroup').hidden = !tool.readme_excerpt
+  openModal(overlay)
+  const closeBtn = document.getElementById('cliToolDetailClose')
+  if (closeBtn) setTimeout(() => closeBtn.focus(), 50)
+}
+
+function wireCliToolsPage() {
+  const overlay = document.getElementById('cliToolDetailOverlay')
+  const closeBtn = document.getElementById('cliToolDetailClose')
+  const refreshBtn = document.getElementById('cliToolRefreshBtn')
+  if (!overlay || !closeBtn || !refreshBtn) return
+  closeBtn.addEventListener('click', () => closeModal(overlay))
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal(overlay)
+  })
+  refreshBtn.addEventListener('click', () => loadCliTools(true))
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', wireCliToolsPage)
+} else {
+  wireCliToolsPage()
+}
 
 async function openConnectorDetail(connector) {
   document.getElementById('connectorDetailTitle').textContent = connector.name
@@ -10637,10 +13628,12 @@ async function openConnectorDetail(connector) {
     const statusLabels = { connected: t('connectors.status.connected'), needs_auth: t('connectors.status.needs_auth'), failed: t('connectors.status.failed'), unknown: t('connectors.status.unknown') }
     const statusColors = { connected: 'var(--success)', needs_auth: 'var(--accent)', failed: 'var(--danger)', unknown: 'var(--text-muted)' }
 
+    // Every field here can come from an agent's, a project's or an external
+    // .mcp.json (routes/connectors.ts), so each one is escaped -- the env KEYS too.
     document.getElementById('connectorDetailInfo').innerHTML = `
       <div class="connector-detail-row">
         <span class="meta-label">Statusz</span>
-        <span class="meta-value" style="color:${statusColors[detail.status] || ''}">${statusLabels[detail.status] || detail.status}</span>
+        <span class="meta-value" style="color:${statusColors[detail.status] || ''}">${escapeHtml(statusLabels[detail.status] || detail.status || '')}</span>
       </div>
       <div class="connector-detail-row">
         <span class="meta-label">Hatokor</span>
@@ -10648,7 +13641,7 @@ async function openConnectorDetail(connector) {
       </div>
       ${detail.type ? `<div class="connector-detail-row"><span class="meta-label">Tipus</span><span class="meta-value">${escapeHtml(detail.type)}</span></div>` : ''}
       ${detail.command ? `<div class="connector-detail-row"><span class="meta-label">Parancs</span><span class="meta-value" style="font-family:monospace;font-size:12px">${escapeHtml(detail.command)} ${escapeHtml(detail.args || '')}</span></div>` : ''}
-      ${Object.keys(detail.env || {}).length ? `<div class="connector-detail-row"><span class="meta-label">Env</span><span class="meta-value" style="font-family:monospace;font-size:11px">${Object.entries(detail.env).map(([k,v]) => `${k}=${v}`).join(', ')}</span></div>` : ''}
+      ${Object.keys(detail.env || {}).length ? `<div class="connector-detail-row"><span class="meta-label">Env</span><span class="meta-value" style="font-family:monospace;font-size:11px">${Object.entries(detail.env).map(([k,v]) => `${escapeHtml(k)}=${escapeHtml(String(v))}`).join(', ')}</span></div>` : ''}
     `
   } catch {
     document.getElementById('connectorDetailInfo').innerHTML = `<p>${t('connectors.detail_error')}</p>`
@@ -10686,8 +13679,8 @@ async function openConnectorDetail(connector) {
       const item = document.createElement('div')
       item.className = 'connector-agent-item'
       item.innerHTML = `
-        <input type="checkbox" id="assign-${agent.name}" value="${agent.name}" ${isAssigned ? 'checked' : ''}>
-        <label for="assign-${agent.name}">${escapeHtml(agent.label || agent.name)}</label>
+        <input type="checkbox" id="assign-${escapeHtml(agent.name)}" value="${escapeHtml(agent.name)}" ${isAssigned ? 'checked' : ''}>
+        <label for="assign-${escapeHtml(agent.name)}">${escapeHtml(agent.label || agent.name)}</label>
       `
       listEl.appendChild(item)
     }
@@ -10700,14 +13693,20 @@ async function openConnectorDetail(connector) {
 
   // Delete button
   document.getElementById('connectorDeleteBtn').onclick = async () => {
-    if (!confirm(`Biztosan torlod: ${connector.name}?`)) return
+    const confirmed = await confirmDialog({
+      title: t('connectors.confirm.delete_title'),
+      message: t('connectors.confirm.delete', { name: connector.name }),
+      okLabel: t('connectors.confirm.delete_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
     try {
       await fetch(`/api/connectors/${encodeURIComponent(connector.name)}`, { method: 'DELETE' })
       closeModal(connectorDetailOverlay)
-      showToast(t('connectors.toast.deleted'))
+      showToast(t('connectors.toast.deleted'), 'success')
       loadConnectors()
     } catch {
-      showToast(t('common.error_delete'))
+      showToast(t('common.error_delete'), 'error')
     }
   }
 
@@ -10721,11 +13720,11 @@ async function openConnectorDetail(connector) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agents: checked, allAgents: allVisible }),
       })
-      showToast(t('connectors.toast.assignment_updated'))
+      showToast(t('connectors.toast.assignment_updated'), 'success')
       closeModal(connectorDetailOverlay)
       loadConnectors()
     } catch {
-      showToast(t('connectors.toast.assignment_error'))
+      showToast(t('connectors.toast.assignment_error'), 'error')
     }
   }
 
@@ -10757,8 +13756,8 @@ async function loadNewConnectorAgents() {
       const item = document.createElement('div')
       item.className = 'connector-agent-item'
       item.innerHTML = `
-        <input type="checkbox" id="new-assign-${agent.name}" value="${agent.name}">
-        <label for="new-assign-${agent.name}">${escapeHtml(agent.label || agent.name)}</label>
+        <input type="checkbox" id="new-assign-${escapeHtml(agent.name)}" value="${escapeHtml(agent.name)}">
+        <label for="new-assign-${escapeHtml(agent.name)}">${escapeHtml(agent.label || agent.name)}</label>
       `
       list.appendChild(item)
     }
@@ -10806,7 +13805,7 @@ document.getElementById('saveConnectorBtn').addEventListener('click', async () =
     })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Hiba')
+      throw new Error(err.error || t('common.failed'))
     }
     const result = await res.json()
     const savedName = result.name || name
@@ -10823,13 +13822,13 @@ document.getElementById('saveConnectorBtn').addEventListener('click', async () =
 
     closeModal(connectorModalOverlay)
     if (result.nameChanged) {
-      showToast(t('connectors.toast.added', { name: savedName }))
+      showToast(t('connectors.toast.added', { name: savedName }), 'success')
     } else {
-      showToast(t('connectors.toast.created'))
+      showToast(t('connectors.toast.created'), 'success')
     }
     loadConnectors()
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -10846,6 +13845,250 @@ function escapeHtml(str) {
   // renderers interpolate escapeHtml() output into data-*/title/value="..."
   // attributes, where a surviving " would allow an attribute breakout.
   return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+// A value passed as a string argument of an inline handler
+// (onclick="fn(${jsArg(id)})"). escapeHtml alone is NOT enough there: the
+// HTML parser decodes &#39; back to ' before the handler's JavaScript is
+// parsed, so a quote in the value would end the JS string. JSON.stringify
+// makes it a JS string literal; escapeHtml then keeps it inside the attribute.
+function jsArg(v) {
+  return escapeHtml(JSON.stringify(String(v ?? '')))
+}
+
+// A shortened text for HTML: cut the RAW text, then escape it, and add the
+// ellipsis by the raw length. Escaping first and slicing after could split an
+// entity (&quot; -> &q) and would count entity bytes as visible characters.
+function escSnippet(raw, max) {
+  const s = String(raw ?? '')
+  return escapeHtml(s.slice(0, max)) + (s.length > max ? '…' : '')
+}
+
+// The one gate for a URL from data (a catalogue file, the API, CLI output, a
+// markdown doc) before it becomes an href. escapeHtml stops an attribute
+// breakout but not the scheme: only http(s) and mailto pass, or -- with
+// { relative: true } -- a scheme-less relative or fragment link. The URL
+// parser drops control characters and spaces, and a leading // or /\ means
+// another host, so the check judges the URL the same way. Returns the URL
+// unchanged when it passes, '' otherwise. HTML-encode the result in markup.
+function safeHref(raw, { relative = false } = {}) {
+  const s = String(raw ?? '')
+  const u = s.replace(/[\x00-\x20\x7f]/g, '')
+  if (!u) return ''
+  const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(u)
+  if (scheme) return /^(https?|mailto):$/i.test(scheme[0]) ? s : ''
+  return relative && !/^[\\/][\\/]/.test(u) ? s : ''
+}
+
+// The dashboard's mirror of src/css-color.ts normalizeCssColor -- the same
+// colour table, regexes and arithmetic; both are checked against the same
+// vectors (src/__tests__/fixtures/css-color-vectors.json) and the table is
+// compared entry by entry, so the server and the page apply ONE policy:
+// hex kept, a CSS colour name or a strictly numeric rgb()/rgba()/hsl()/hsla()
+// becomes hex, anything else (url(), declarations, words, bad hex) is null.
+const CSS_NAMED_COLORS = {
+  aliceblue: '#f0f8ff', antiquewhite: '#faebd7', aqua: '#00ffff', aquamarine: '#7fffd4', azure: '#f0ffff',
+  beige: '#f5f5dc', bisque: '#ffe4c4', black: '#000000', blanchedalmond: '#ffebcd', blue: '#0000ff',
+  blueviolet: '#8a2be2', brown: '#a52a2a', burlywood: '#deb887', cadetblue: '#5f9ea0', chartreuse: '#7fff00',
+  chocolate: '#d2691e', coral: '#ff7f50', cornflowerblue: '#6495ed', cornsilk: '#fff8dc', crimson: '#dc143c',
+  cyan: '#00ffff', darkblue: '#00008b', darkcyan: '#008b8b', darkgoldenrod: '#b8860b', darkgray: '#a9a9a9',
+  darkgreen: '#006400', darkgrey: '#a9a9a9', darkkhaki: '#bdb76b', darkmagenta: '#8b008b', darkolivegreen: '#556b2f',
+  darkorange: '#ff8c00', darkorchid: '#9932cc', darkred: '#8b0000', darksalmon: '#e9967a', darkseagreen: '#8fbc8f',
+  darkslateblue: '#483d8b', darkslategray: '#2f4f4f', darkslategrey: '#2f4f4f', darkturquoise: '#00ced1', darkviolet: '#9400d3',
+  deeppink: '#ff1493', deepskyblue: '#00bfff', dimgray: '#696969', dimgrey: '#696969', dodgerblue: '#1e90ff',
+  firebrick: '#b22222', floralwhite: '#fffaf0', forestgreen: '#228b22', fuchsia: '#ff00ff', gainsboro: '#dcdcdc',
+  ghostwhite: '#f8f8ff', gold: '#ffd700', goldenrod: '#daa520', gray: '#808080', green: '#008000',
+  greenyellow: '#adff2f', grey: '#808080', honeydew: '#f0fff0', hotpink: '#ff69b4', indianred: '#cd5c5c',
+  indigo: '#4b0082', ivory: '#fffff0', khaki: '#f0e68c', lavender: '#e6e6fa', lavenderblush: '#fff0f5',
+  lawngreen: '#7cfc00', lemonchiffon: '#fffacd', lightblue: '#add8e6', lightcoral: '#f08080', lightcyan: '#e0ffff',
+  lightgoldenrodyellow: '#fafad2', lightgray: '#d3d3d3', lightgreen: '#90ee90', lightgrey: '#d3d3d3', lightpink: '#ffb6c1',
+  lightsalmon: '#ffa07a', lightseagreen: '#20b2aa', lightskyblue: '#87cefa', lightslategray: '#778899', lightslategrey: '#778899',
+  lightsteelblue: '#b0c4de', lightyellow: '#ffffe0', lime: '#00ff00', limegreen: '#32cd32', linen: '#faf0e6',
+  magenta: '#ff00ff', maroon: '#800000', mediumaquamarine: '#66cdaa', mediumblue: '#0000cd', mediumorchid: '#ba55d3',
+  mediumpurple: '#9370db', mediumseagreen: '#3cb371', mediumslateblue: '#7b68ee', mediumspringgreen: '#00fa9a', mediumturquoise: '#48d1cc',
+  mediumvioletred: '#c71585', midnightblue: '#191970', mintcream: '#f5fffa', mistyrose: '#ffe4e1', moccasin: '#ffe4b5',
+  navajowhite: '#ffdead', navy: '#000080', oldlace: '#fdf5e6', olive: '#808000', olivedrab: '#6b8e23',
+  orange: '#ffa500', orangered: '#ff4500', orchid: '#da70d6', palegoldenrod: '#eee8aa', palegreen: '#98fb98',
+  paleturquoise: '#afeeee', palevioletred: '#db7093', papayawhip: '#ffefd5', peachpuff: '#ffdab9', peru: '#cd853f',
+  pink: '#ffc0cb', plum: '#dda0dd', powderblue: '#b0e0e6', purple: '#800080', rebeccapurple: '#663399',
+  red: '#ff0000', rosybrown: '#bc8f8f', royalblue: '#4169e1', saddlebrown: '#8b4513', salmon: '#fa8072',
+  sandybrown: '#f4a460', seagreen: '#2e8b57', seashell: '#fff5ee', sienna: '#a0522d', silver: '#c0c0c0',
+  skyblue: '#87ceeb', slateblue: '#6a5acd', slategray: '#708090', slategrey: '#708090', snow: '#fffafa',
+  springgreen: '#00ff7f', steelblue: '#4682b4', tan: '#d2b48c', teal: '#008080', thistle: '#d8bfd8',
+  tomato: '#ff6347', turquoise: '#40e0d0', violet: '#ee82ee', wheat: '#f5deb3', white: '#ffffff',
+  whitesmoke: '#f5f5f5', yellow: '#ffff00', yellowgreen: '#9acd32', transparent: '#00000000',
+}
+
+const CSS_HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+// CSS <number>: optional sign, digits with an optional fraction or a leading
+// dot, optional exponent (1e2, -1, .5, +3.25E-1); nothing else
+const CSS_NUMBER = /^[+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?$/i
+const CSS_HUE_UNIT = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 }
+
+const CSS_HUE_UNITS = ['grad', 'turn', 'deg', 'rad']
+// Input budget, as on the server: a resource bound
+// well above any real spelling (a full-precision JS number serialization is
+// ~85 characters); a longer value is not a colour, decided before parsing.
+const MAX_CSS_COLOR_LENGTH = 256
+
+function isCssWs(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'
+}
+
+// Trim and split are plain character scans, one pass each, no regex (the
+// regex trim was quadratic on a long internal whitespace run)
+function cssTrim(s) {
+  let i = 0
+  let j = s.length
+  while (i < j && isCssWs(s[i])) i++
+  while (j > i && isCssWs(s[j - 1])) j--
+  return s.slice(i, j)
+}
+
+// the tokens of a TRIMMED string separated by runs of CSS whitespace
+function cssSplitWs(s) {
+  const out = []
+  let i = 0
+  while (i < s.length) {
+    let j = i
+    while (j < s.length && !isCssWs(s[j])) j++
+    out.push(s.slice(i, j))
+    while (j < s.length && isCssWs(s[j])) j++
+    i = j
+  }
+  return out
+}
+
+function cssHex2(n) {
+  // + 1e-7: a half-way channel that float arithmetic left at 127.4999999
+  // rounds up like the browser's 127.5 does
+  return Math.round(Math.min(255, Math.max(0, n)) + 1e-7).toString(16).padStart(2, '0')
+}
+
+function cssToHex(r, g, b, a) {
+  const rgb = `#${cssHex2(r)}${cssHex2(g)}${cssHex2(b)}`
+  return a >= 1 ? rgb : rgb + cssHex2(Math.max(0, a) * 255)
+}
+
+// a token: a number (pct=false) or a percentage (pct=true), else null
+function cssNum(token) {
+  const pct = token.endsWith('%')
+  const t = pct ? token.slice(0, -1) : token
+  if (!CSS_NUMBER.test(t)) return null
+  const n = Number(t)
+  return Number.isNaN(n) ? null : { n, pct }
+}
+
+// alpha: a number or a percentage, clamped to 0..1
+function cssAlpha(token) {
+  const v = cssNum(token)
+  if (!v) return null
+  const a = v.pct ? v.n / 100 : v.n
+  return Math.min(1, Math.max(0, a))
+}
+
+// hue: a number (degrees) or a number with deg / grad / rad / turn
+// (the unit is matched ASCII case-insensitively; 'grad' is tried before 'rad')
+function cssHue(token) {
+  const unit = CSS_HUE_UNITS.find((u) => token.slice(-u.length).replace(/[A-Z]/g, (c) => c.toLowerCase()) === u)
+  const v = cssNum(unit ? token.slice(0, -unit.length) : token)
+  if (!v || v.pct) return null
+  const deg = v.n * (unit ? CSS_HUE_UNIT[unit] : 1)
+  return Number.isFinite(deg) ? ((deg % 360) + 360) % 360 : null
+}
+
+function cssHslToRgb(hue, s, l) {
+  const h = hue / 360
+  const sat = Math.min(1, Math.max(0, s / 100))
+  const lig = Math.min(1, Math.max(0, l / 100))
+  if (sat === 0) return [lig * 255, lig * 255, lig * 255]
+  const q = lig < 0.5 ? lig * (1 + sat) : lig + sat - lig * sat
+  const p = 2 * lig - q
+  const ch = (t) => {
+    if (t < 0) t += 1
+    if (t > 1) t -= 1
+    if (t < 1 / 6) return p + (q - p) * 6 * t
+    if (t < 1 / 2) return q
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+    return p
+  }
+  return [ch(h + 1 / 3) * 255, ch(h) * 255, ch(h - 1 / 3) * 255]
+}
+
+// rgb()/rgba()/hsl()/hsla() with numeric arguments (CSS Color 4):
+// - legacy comma syntax: 3 values (+ alpha); rgb channels all numbers or all
+//   percentages; hsl saturation / lightness must be percentages
+// - modern space syntax: 3 values (+ "/ alpha"); rgb channels may mix numbers
+//   and percentages; hsl saturation / lightness numbers or percentages
+// Numbers may carry a sign, a leading dot or an exponent; channels clamp to
+// 0..255, alpha to 0..1, saturation / lightness to 0..100. No nested
+// function, keyword (none, calc, var) or anything else is accepted.
+function cssColorFunction(c) {
+  const m = /^(rgba?|hsla?)\(([^()]*)\)$/i.exec(c)
+  if (!m) return null
+  const fn = m[1].toLowerCase()
+  const body = cssTrim(m[2])
+  let parts
+  let alphaToken
+  const legacy = body.includes(',')
+  if (legacy) {
+    parts = body.split(',').map(cssTrim)
+    if (parts.length === 4) alphaToken = parts.pop()
+  } else {
+    const slash = body.split('/')
+    if (slash.length > 2) return null
+    if (slash.length === 2) alphaToken = cssTrim(slash[1])
+    parts = cssSplitWs(cssTrim(slash[0]))
+  }
+  if (parts.length !== 3) return null
+  const a = alphaToken === undefined ? 1 : cssAlpha(alphaToken)
+  if (a === null) return null
+  if (fn.startsWith('rgb')) {
+    const ch = parts.map(cssNum)
+    if (ch.some((v) => v === null)) return null
+    if (legacy && !(ch.every((v) => v.pct) || ch.every((v) => !v.pct))) return null
+    const [r, g, b] = ch.map((v) => (v.pct ? (v.n * 255) / 100 : v.n))
+    return cssToHex(r, g, b, a)
+  }
+  const hue = cssHue(parts[0])
+  const s = cssNum(parts[1])
+  const l = cssNum(parts[2])
+  if (hue === null || !s || !l) return null
+  if (legacy && !(s.pct && l.pct)) return null
+  const [r, g, b] = cssHslToRgb(hue, s.n, l.n)
+  return cssToHex(r, g, b, a)
+}
+
+function normalizeCssColor(value) {
+  if (typeof value !== 'string' || value.length > MAX_CSS_COLOR_LENGTH) return null
+  const c = cssTrim(value)
+  if (CSS_HEX_COLOR.test(c)) return c
+  const named = /^[a-z]+$/i.test(c) && Object.prototype.hasOwnProperty.call(CSS_NAMED_COLORS, c.toLowerCase()) ? CSS_NAMED_COLORS[c.toLowerCase()] : undefined
+  if (named) return named
+  return cssColorFunction(c)
+}
+
+// A colour from data (settings files, label records) before it lands in a
+// style: escapeHtml keeps it inside the attribute, but a ';' or url(...) would
+// still add CSS declarations or fetch a resource. A colour normalizeCssColor
+// accepts comes back as hex; a var(--token) passes as is; anything else
+// becomes the fallback.
+function safeCssColor(v, fallback = '') {
+  const n = normalizeCssColor(v)
+  if (n) return n
+  const c = String(v ?? '').trim()
+  return /^var\(--[a-z0-9-]+\)$/i.test(c) ? c : fallback
+}
+
+// t() for a translation that is itself HTML (the *_html keys, data-i18n-html):
+// the template is trusted markup, but every substituted value -- the brand
+// tokens, which come from .env BRAND_NAME / BOT_NAME, and the caller's params
+// -- is text, so each one is HTML-escaped. Plain t() stays raw for its
+// textContent / confirm / toast callers.
+function tHtml(key, params = {}) {
+  const enc = {}
+  for (const [k, v] of Object.entries({ ...window._brandTokens, ...params })) enc[k] = v == null ? v : escapeHtml(String(v))
+  return t(key, enc)
 }
 
 // ============================================================
@@ -10926,7 +14169,7 @@ async function loadStatus() {
         div.innerHTML = `
           <div class="status-incident-header">
             <span class="status-incident-title">${escapeHtml(inc.title)}</span>
-            <span class="status-incident-badge ${inc.status}">${(typeof statusLabels[inc.status] === 'function' ? statusLabels[inc.status]() : statusLabels[inc.status]) || inc.status}</span>
+            <span class="status-incident-badge ${escapeHtml(inc.status)}">${escapeHtml((typeof statusLabels[inc.status] === 'function' ? statusLabels[inc.status]() : statusLabels[inc.status]) || inc.status)}</span>
           </div>
           <div class="status-incident-desc">${escapeHtml(inc.description.slice(0, 300))}</div>
           <div class="status-incident-date">${date}</div>
@@ -10994,7 +14237,7 @@ async function loadCosts() {
       </table></div>`
     }
 
-    html += `<p style="${mutedStyle};margin-top:16px">${t('costs.token_usage_note')} (${(s.token_usage?.calls ?? 0)} ${t('costs.calls')}, ${(s.token_usage?.input_tokens ?? 0) + (s.token_usage?.output_tokens ?? 0)} tokens)</p>`
+    html += `<p style="${mutedStyle};margin-top:16px">${t('costs.token_usage_note')} (${Number(s.token_usage?.calls ?? 0)} ${t('costs.calls')}, ${Number(s.token_usage?.input_tokens ?? 0) + Number(s.token_usage?.output_tokens ?? 0)} tokens)</p>`
 
     el.innerHTML = html
   } catch (err) {
@@ -11035,7 +14278,7 @@ document.getElementById('memImportOpenBtn').addEventListener('click', () => {
 })
 
 // Close import modal
-document.getElementById('memImportClose').addEventListener('click', () => closeModal(memImportOverlay))
+document.getElementById('memImportClose').addEventListener('click', () => requestOverlayClose(memImportOverlay))
 attachOverlayCloseGuard(memImportOverlay)
 
 // File area click -> trigger file input
@@ -11096,7 +14339,7 @@ async function parseFileToChunks(file) {
 // Import button click
 memImportSaveBtn.addEventListener('click', async () => {
   if (!memImportFiles.length) {
-    showToast(t('memories.toast.select_files'))
+    showToast(t('memories.toast.select_files'), 'warn')
     return
   }
 
@@ -11120,7 +14363,7 @@ memImportSaveBtn.addEventListener('click', async () => {
       memImportSaveBtn.querySelector('.btn-text').hidden = false
       memImportSaveBtn.querySelector('.btn-loading').hidden = true
       memImportSaveBtn.disabled = false
-      showToast(t('memories.toast.no_content'))
+      showToast(t('memories.toast.no_content'), 'warn')
       return
     }
 
@@ -11146,15 +14389,15 @@ memImportSaveBtn.addEventListener('click', async () => {
           Hot: ${s.hot || 0} | Warm: ${s.warm || 0} | Cold: ${s.cold || 0} | Shared: ${s.shared || 0}
         </div>
       `
-      showToast(t('memories.toast.imported', { n: data.imported }))
+      showToast(t('memories.toast.imported', { n: data.imported }), 'success')
       loadMemories()
       loadMemStats()
     } else {
-      showToast('Hiba: ' + (data.error || 'Ismeretlen'))
+      showToast(`${t('common.error')}: ${data.error || t('common.unknown')}`, 'error')
     }
   } catch (err) {
     memImportProgress.hidden = true
-    showToast(t('memories.toast.import_error'))
+    showToast(t('memories.toast.import_error'), 'error')
   }
 
   memImportSaveBtn.querySelector('.btn-text').hidden = false
@@ -11200,7 +14443,7 @@ document.getElementById('migrateScanBtn').addEventListener('click', async () => 
       body: JSON.stringify({ sourcePath: path }),
     })
     const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Hiba')
+    if (!res.ok) throw new Error(data.error || t('common.failed'))
 
     migrateFindings = data.findings
     renderMigrateFindings(data)
@@ -11208,7 +14451,7 @@ document.getElementById('migrateScanBtn').addEventListener('click', async () => 
     document.getElementById('migrateStep1').hidden = true
     document.getElementById('migrateStep2').hidden = false
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -11295,7 +14538,7 @@ document.getElementById('migrateRunBtn').addEventListener('click', async () => {
       body: JSON.stringify({ findings: migrateFindings, agentId }),
     })
     const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Hiba')
+    if (!res.ok) throw new Error(data.error || t('common.failed'))
 
     // Show results
     document.getElementById('migrateStep2').hidden = true
@@ -11314,7 +14557,7 @@ document.getElementById('migrateRunBtn').addEventListener('click', async () => {
       ${data.details ? '<div class="migrate-result-details">' + data.details.map(d => escapeHtml(d)).join('<br>') + '</div>' : ''}
     `
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -11351,7 +14594,7 @@ document.getElementById('fleetExportBtn').addEventListener('click', async () => 
     const res = await fetch('/api/fleet/export', { headers })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      showToast(data.error || t('fleet.export.error'))
+      showToast(data.error || t('fleet.export.error'), 'error')
       return
     }
 
@@ -11369,9 +14612,9 @@ document.getElementById('fleetExportBtn').addEventListener('click', async () => 
     a.remove()
     URL.revokeObjectURL(url)
 
-    showToast(t('fleet.export.success'))
+    showToast(t('fleet.export.success'), 'success')
   } catch (err) {
-    showToast(`${t('fleet.export.error')}: ${err.message}`)
+    showToast(`${t('fleet.export.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -11382,7 +14625,7 @@ document.getElementById('fleetExportBtn').addEventListener('click', async () => 
 document.getElementById('fleetDryRunBtn').addEventListener('click', async () => {
   const fileInput = document.getElementById('fleetImportFile')
   if (!fileInput.files.length) {
-    showToast(t('fleet.import.no_file'))
+    showToast(t('fleet.import.no_file'), 'warn')
     return
   }
 
@@ -11402,7 +14645,7 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
   try {
     const text = await fileInput.files[0].text()
     // Validate JSON client-side first
-    try { JSON.parse(text) } catch { showToast(t('fleet.import.invalid_json')); return }
+    try { JSON.parse(text) } catch { showToast(t('fleet.import.invalid_json'), 'error'); return }
 
     const password = document.getElementById('fleetImportPassword').value.trim()
     const headers = { 'Content-Type': 'application/json' }
@@ -11463,7 +14706,7 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
       applyBtn.disabled = false
     }
   } catch (err) {
-    showToast(`${t('fleet.import.error')}: ${err.message}`)
+    showToast(`${t('fleet.import.error')}: ${err.message}`, 'error')
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
@@ -11474,7 +14717,13 @@ document.getElementById('fleetDryRunBtn').addEventListener('click', async () => 
 document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
   if (!fleetLastBody) return
 
-  if (!confirm(t('fleet.import.apply_confirm'))) return
+  const confirmed = await confirmDialog({
+    title: t('fleet.import.apply_confirm_title'),
+    message: t('fleet.import.apply_confirm'),
+    okLabel: t('fleet.import.apply_confirm_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
 
   const btn = document.getElementById('fleetApplyBtn')
   btn.disabled = true
@@ -11513,7 +14762,7 @@ document.getElementById('fleetApplyBtn').addEventListener('click', async () => {
     fleetLastBody = null
     btn.disabled = true
   } catch (err) {
-    showToast(`${t('fleet.import.error')}: ${err.message}`)
+    showToast(`${t('fleet.import.error')}: ${err.message}`, 'error')
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false
     btn.querySelector('.btn-loading').hidden = true
@@ -11553,8 +14802,8 @@ function formatMtime(ms) {
   return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-document.getElementById('skillDetailClose').addEventListener('click', () => closeModal(skillDetailOverlay))
-attachOverlayCloseGuard(skillDetailOverlay)
+document.getElementById('skillDetailClose').addEventListener('click', () => requestOverlayClose(skillDetailOverlay))
+attachOverlayCloseGuard(skillDetailOverlay, _skillDetailConfirmDiscard)
 
 // Scope for the next skill create/import action. 'global' means the
 // Skills page opened the modal (write to ~/.claude/skills/); any other
@@ -11593,9 +14842,195 @@ async function loadGlobalSkills() {
     globalSkills = await globalRes.json()
     localAgentSkills = localRes.ok ? await localRes.json() : []
     renderGlobalSkills()
+    loadPendingSkills()
   } catch (err) {
     console.error('Skills betoltes hiba:', err)
     skillsGrid.innerHTML = `<div class="connector-loading">${t('skills.error')}</div>`
+  }
+}
+
+// MARVEENGAPS1020 (b): skills waiting for approval. A generated or imported
+// skill is not live until it is approved here. The approver sees every file
+// in FULL (the text of every non-binary file, size and sha256 of every file,
+// scripts and executables listed first), the scan's findings, and where the
+// skill will land; the approval is bound to the hash of exactly that content,
+// name and target. Everything below is built with textContent: the skill's
+// own text is untrusted data, never markup.
+async function loadPendingSkills() {
+  const box = document.getElementById('skillsPending')
+  if (!box) return
+  let list = []
+  try {
+    const res = await fetch('/api/skills/pending')
+    list = res.ok ? await res.json() : []
+  } catch { list = [] }
+  if (!Array.isArray(list)) list = []
+  const details = await Promise.all(list.map(async (p) => {
+    try {
+      const r = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}`)
+      return r.ok ? await r.json() : null
+    } catch { return null }
+  }))
+  renderPendingSkills(box, details.filter(Boolean))
+}
+
+function pendingEl(tag, cls, text) {
+  const el = document.createElement(tag)
+  if (cls) el.className = cls
+  if (text != null) el.textContent = String(text)
+  return el
+}
+
+// SKILLSPLIT1101 (Dani 65108): where a file of a proposal comes from, so on a 15-file replacement the approver
+// sees what to read: the proposal's own SKILL.md and references (new or overwriting), or copied from the live skill.
+function pendingFileOrigin(p, path) {
+  if (!p || p.source !== 'propose') return null
+  if (path === 'SKILL.md') return p.replaces ? 'proposed_replaced' : 'proposed_new'
+  const pf = Array.isArray(p.proposedFiles) ? p.proposedFiles.find((x) => x.path === path) : null
+  if (pf) return pf.replaced ? 'proposed_replaced' : 'proposed_new'
+  // Not the proposal's, yet not equal to the live file (Dani 65296): never "unchanged".
+  const drift = Array.isArray(p.liveDrift) ? p.liveDrift.find((x) => x.path === path) : null
+  if (drift) return drift.live === 'missing' ? 'not_proposed_missing' : 'not_proposed_changed'
+  return p.replaces ? 'from_live' : null
+}
+
+function pendingFileRow(f, origin) {
+  const det = pendingEl('details', 'skills-pending-file')
+  const flagged = f.kind === 'script' || f.kind === 'binary' || f.executable || (origin || '').startsWith('not_proposed')
+  const sum = pendingEl('summary', flagged ? 'is-flagged' : null)
+  const flags = [f.kind]
+  if (f.executable) flags.push(t('skills.pending.executable'))
+  if (f.shebang) flags.push(f.shebang)
+  if (origin) flags.push(t(`skills.pending.origin_${origin}`))
+  sum.appendChild(pendingEl('code', null, f.path))
+  sum.appendChild(pendingEl('span', null, ` ${f.size} B · ${flags.join(' · ')}`))
+  det.appendChild(sum)
+  det.appendChild(pendingEl('div', 'skills-pending-sha', `sha256 ${f.sha256 || '-'}`))
+  det.appendChild(f.text != null
+    ? pendingEl('pre', null, f.text)
+    : pendingEl('div', 'skills-pending-warn', t('skills.pending.binary_not_shown')))
+  // #2088 delta 3: the readable runs of an image (what `cat` would hand the model)
+  if (f.text == null && f.strings) {
+    det.appendChild(pendingEl('div', 'skills-pending-warn', t('skills.pending.image_strings')))
+    det.appendChild(pendingEl('pre', null, f.strings))
+    det.open = true
+  }
+  if (f.path === 'SKILL.md' || (origin && origin !== 'from_live')) det.open = true
+  return det
+}
+
+function renderPendingSkills(box, list) {
+  box.replaceChildren()
+  if (!list.length) { box.hidden = true; return }
+  box.hidden = false
+  box.appendChild(pendingEl('h2', 'skills-pending-title', t('skills.pending.title', { n: list.length })))
+  box.appendChild(pendingEl('p', 'skills-pending-intro', t('skills.pending.intro')))
+  for (const p of list) {
+    const card = pendingEl('div', 'skills-pending-card')
+    const head = pendingEl('div', 'skills-pending-head')
+    head.appendChild(pendingEl('strong', null, p.name))
+    const where = p.target && p.target.scope === 'agent'
+      ? t('skills.pending.target_agent', { agent: p.target.agent })
+      : p.target && p.target.scope === 'project' ? t('skills.pending.target_project')
+      : t('skills.pending.target_global')
+    const src = p.source === 'import' ? t('skills.pending.source_import')
+      : p.source === 'propose' ? t('skills.pending.source_propose', { agent: p.proposedBy || '?' })
+      : t('skills.pending.source_generate')
+    head.appendChild(pendingEl('span', 'skills-pending-meta', `${src} · ${new Date(p.createdAt).toLocaleString()}`))
+    card.appendChild(head)
+    card.appendChild(pendingEl('div', p.target && p.target.scope === 'agent' ? 'skills-pending-target' : 'skills-pending-target is-global', where))
+    if (p.replaces) card.appendChild(pendingEl('div', 'skills-pending-sub is-flagged', t('skills.pending.replaces', { name: p.name })))
+    if (p.reason) card.appendChild(pendingEl('div', 'skills-pending-intro', t('skills.pending.reason', { reason: p.reason })))
+    // SKILLSPLIT1101: which references/*.md the proposal brought, and which of them overwrite a live file.
+    if (Array.isArray(p.proposedFiles) && p.proposedFiles.length) {
+      const list = p.proposedFiles.map((f) => `${f.path} (${t(f.replaced ? 'skills.pending.proposed_file_replaced' : 'skills.pending.proposed_file_new')})`).join(', ')
+      card.appendChild(pendingEl('div', p.proposedFiles.some((f) => f.replaced) ? 'skills-pending-sub is-flagged' : 'skills-pending-sub', t('skills.pending.proposed_files', { n: p.proposedFiles.length, list })))
+    }
+    if (p.replaces && typeof p.liveSkillMd === 'string') {
+      const cur = pendingEl('details', 'skills-pending-file')
+      cur.appendChild(pendingEl('summary', null, t('skills.pending.current_version')))
+      cur.appendChild(pendingEl('pre', null, p.liveSkillMd))
+      card.appendChild(cur)
+    }
+
+    const report = p.report || { files: [], findings: [], truncated: false }
+    const files = Array.isArray(report.files) ? report.files : []
+    const risky = files.filter((f) => f.kind === 'script' || f.kind === 'binary' || f.executable)
+    const rest = files.filter((f) => !risky.includes(f))
+    if (risky.length) {
+      card.appendChild(pendingEl('div', 'skills-pending-sub is-flagged', t('skills.pending.scripts', { n: risky.length })))
+      for (const f of risky) card.appendChild(pendingFileRow(f, pendingFileOrigin(p, f.path)))
+    }
+    card.appendChild(pendingEl('div', 'skills-pending-sub', t('skills.pending.files', { n: rest.length })))
+    for (const f of rest) card.appendChild(pendingFileRow(f, pendingFileOrigin(p, f.path)))
+
+    card.appendChild(pendingEl('div', 'skills-pending-sub',
+      report.findings.length ? t('skills.pending.findings', { n: report.findings.length }) : t('skills.pending.no_findings')))
+    if (report.findings.length) {
+      const fl = pendingEl('ul', 'skills-pending-findings')
+      for (const f of report.findings) {
+        const li = pendingEl('li')
+        li.appendChild(pendingEl('span', 'skills-pending-pattern', f.pattern))
+        li.appendChild(pendingEl('code', null, `${f.file}:${f.line}`))
+        li.appendChild(pendingEl('span', 'skills-pending-excerpt', f.excerpt))
+        fl.appendChild(li)
+      }
+      card.appendChild(fl)
+    }
+    if (report.findingsTruncated) card.appendChild(pendingEl('div', 'skills-pending-warn', t('skills.pending.findings_truncated')))
+    if (Array.isArray(report.unreviewable) && report.unreviewable.length) {
+      card.appendChild(pendingEl('div', 'skills-pending-warn', t('skills.pending.unreviewable', { list: report.unreviewable.join(', ') })))
+    } else if (!p.approvable) {
+      card.appendChild(pendingEl('div', 'skills-pending-warn', t('skills.pending.not_approvable')))
+    }
+
+    const actions = pendingEl('div', 'skills-pending-actions')
+    const approve = pendingEl('button', 'btn-primary btn-compact', t('skills.pending.approve'))
+    const reject = pendingEl('button', 'btn-danger btn-compact', t('skills.pending.reject'))
+    approve.disabled = !p.approvable
+    approve.addEventListener('click', async () => {
+      const confirmed = await confirmDialog({
+        title: t('skills.pending.confirm_approve_title'),
+        message: t('skills.pending.confirm_approve', { name: p.name, where }),
+        okLabel: t('skills.pending.confirm_approve_ok'),
+      })
+      if (!confirmed) return
+      approve.disabled = true
+      try {
+        const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hash: p.hash }),
+        })
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(refusalReason(res, body))
+        showToast(t('skills.pending.approved', { name: p.name }), 'success')
+        loadGlobalSkills()
+      } catch (err) {
+        showToast(`${t('skills.pending.error')}: ${err.message}`, 'error')
+        loadPendingSkills()
+      } finally { approve.disabled = !p.approvable }
+    })
+    reject.addEventListener('click', async () => {
+      const confirmed = await confirmDialog({
+        title: t('skills.pending.confirm_reject_title'),
+        message: t('skills.pending.confirm_reject', { name: p.name }),
+        okLabel: t('skills.pending.confirm_reject_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
+      reject.disabled = true
+      try {
+        const res = await fetch(`/api/skills/pending/${encodeURIComponent(p.id)}/reject`, { method: 'POST' })
+        if (!res.ok) throw new Error(refusalReason(res, await res.json().catch(() => ({}))))
+        showToast(t('skills.pending.rejected', { name: p.name }))
+      } catch (err) {
+        showToast(`${t('skills.pending.error')}: ${err.message}`, 'error')
+      } finally { reject.disabled = false; loadPendingSkills() }
+    })
+    actions.append(approve, reject)
+    card.appendChild(actions)
+    box.appendChild(card)
   }
 }
 
@@ -11791,6 +15226,25 @@ let _skillDetailCurrentName = null
 let _skillDetailCurrentAgentId = null
 let _skillDetailIsPlugin = false
 
+// The content as last loaded or saved. An edit that differs from it is unsaved: Cancel and the close
+// button ask before dropping it, and a confirmed Cancel puts this back, so a later Edit starts clean.
+let _skillDetailSavedContent = ''
+
+function _skillDetailHasUnsavedEdit() {
+  const editor = document.getElementById('skillDetailEditor')
+  return !editor.hidden && editor.value !== _skillDetailSavedContent
+}
+
+async function _skillDetailConfirmDiscard() {
+  if (!_skillDetailHasUnsavedEdit()) return true
+  return confirmDialog({
+    title: t('skills.confirm.discard_edit_title'),
+    message: t('skills.confirm.discard_edit'),
+    okLabel: t('skills.confirm.discard_edit_ok'),
+    danger: true,
+  })
+}
+
 function _skillDetailExitEdit() {
   const editor = document.getElementById('skillDetailEditor')
   const contentEl = document.getElementById('skillDetailContent')
@@ -11897,6 +15351,7 @@ async function openSkillDetail(skillName, displayLabel, agentId = null) {
     // Prefill editor
     const editor = document.getElementById('skillDetailEditor')
     if (editor) editor.value = rawContent
+    _skillDetailSavedContent = rawContent
 
   } catch (err) {
     console.error('Skill detail hiba:', err)
@@ -11931,7 +15386,11 @@ async function openSkillDetail(skillName, displayLabel, agentId = null) {
   }
 
   if (cancelBtn) {
-    cancelBtn.addEventListener('click', _skillDetailExitEdit)
+    cancelBtn.addEventListener('click', async () => {
+      if (!(await _skillDetailConfirmDiscard())) return
+      editor.value = _skillDetailSavedContent
+      _skillDetailExitEdit()
+    })
   }
 
   if (saveBtn) {
@@ -11950,13 +15409,14 @@ async function openSkillDetail(skillName, displayLabel, agentId = null) {
         })
         if (!res.ok) throw new Error('PUT failed: ' + res.status)
         contentEl.innerHTML = renderMarkdown(newContent)
+        _skillDetailSavedContent = newContent
         _skillDetailExitEdit()
-        showToast(t('skills.toast.saved'))
+        showToast(t('skills.toast.saved'), 'success')
         // Refresh list to pick up new description/keywords
         loadGlobalSkills()
       } catch (err) {
         console.error('Skill mentés hiba:', err)
-        showToast(t('skills.toast.save_error'))
+        showToast(t('skills.toast.save_error'), 'error')
       } finally {
         saveBtn.disabled = false
       }
@@ -11978,7 +15438,7 @@ async function loadTeamGraph() {
     renderTeamGraph(container, data, { editable: true, activeIds: _workingAgentIds })
     if (agentsBusyTimer) refreshAgentTerminalBusy()
   } catch (err) {
-    container.innerHTML = `<div class="team-empty">${t('team.error', { msg: err.message || err })}</div>`
+    container.innerHTML = `<div class="team-empty">${t('team.error', { msg: escapeHtml(String(err.message || err)) })}</div>`
   }
 }
 
@@ -11989,7 +15449,7 @@ async function saveTeamReportsTo(childId, parentId, ctx) {
   const { byId, parentOf, descendantsOf, mainAgentId } = ctx
   if (!childId || childId === parentId || childId === mainAgentId) return
   if (parentOf.get(childId) === parentId) return  // already the parent
-  if (descendantsOf(childId).has(parentId)) { showToast(t('team.drop.cycle')); return }
+  if (descendantsOf(childId).has(parentId)) { showToast(t('team.drop.cycle'), 'warn'); return }
   try {
     const r = await fetch(`/api/agents/${encodeURIComponent(childId)}/team`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -11997,13 +15457,13 @@ async function saveTeamReportsTo(childId, parentId, ctx) {
     })
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const result = await r.json().catch(() => ({}))
-    if (result.cycleRejected) { showToast(t('team.drop.cycle')); return }
+    if (result.cycleRejected) { showToast(t('team.drop.cycle'), 'warn'); return }
     const childLabel = (byId.get(childId) || {}).label || childId
     const parentLabel = (byId.get(parentId) || {}).label || parentId
-    showToast(t('team.drop.saved', { child: childLabel, parent: parentLabel }))
+    showToast(t('team.drop.saved', { child: childLabel, parent: parentLabel }), 'success')
     loadTeamGraph()
   } catch {
-    showToast(t('team.drop.error'))
+    showToast(t('team.drop.error'), 'error')
   }
 }
 
@@ -12042,6 +15502,10 @@ function renderTeamGraph(container, data, opts = {}) {
     if (node.role === 'main') div.classList.add('main')
     else if (node.role === 'leader') div.classList.add('leader')
     const roleLabel = node.role === 'main' ? t('team.role.main') : (node.role === 'leader' ? t('team.role.leader') : t('team.role.member'))
+    // The owner-written tagline ("P+R", "JIRA ügyintéző") says what the agent
+    // does; when set it takes the role line, and the role moves to the tooltip.
+    const tagline = (node.tagline || '').trim()
+    if (tagline) div.title = roleLabel
     // Same pulsing dot the agent cards use, instead of the '●' that used to be
     // baked into the translation -- a static glyph read as "stopped" next to a
     // card whose dot was breathing.
@@ -12057,12 +15521,13 @@ function renderTeamGraph(container, data, opts = {}) {
     div.innerHTML = `
       <div class="team-node-avatar"><img src="${avatarUrl}" alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
       <div class="team-node-name">${escapeHtml(node.label || node.id)}</div>
-      <div class="team-node-meta">${escapeHtml(roleLabel)}</div>
+      <div class="team-node-meta${tagline ? ' team-node-tagline' : ''}">${escapeHtml(tagline || roleLabel)}</div>
       <div class="team-node-meta team-node-status"><span class="process-dot ${runDotClass}"></span>${escapeHtml(runLabel)}</div>
     `
-    if (node.id !== mainAgentId) {
-      div.addEventListener('click', () => openAgentDetail(node.id))
-    }
+    // The main agent opens too: openAgentDetail() hands it to openMarveenDetail(). It used to be
+    // left without a click (from before the main agent had a detail view), so its card on the
+    // overview and in the org chart looked clickable but did nothing.
+    div.addEventListener('click', () => openAgentDetail(node.id))
     // Drag-and-drop reporting edit (Team page only). Any agent except the main
     // one can be dragged; any node can be a drop target (dropping onto the main
     // agent makes the report a direct report of it).
@@ -12223,6 +15688,9 @@ const MSG_STATUS_META = {
   delivered: { label: () => t('messages.status.delivered'), cls: 'badge-active' },
   done: { label: () => t('messages.status.done'), cls: 'badge-active' },
   failed: { label: () => t('messages.status.failed'), cls: 'badge-paused' },
+  // badges of the reply bubble chatWithReplies() adds after an owner's closed message
+  reply: { label: () => t('messages.conv.reply_label'), cls: 'badge-active' },
+  reply_failed: { label: () => t('messages.conv.reply_label'), cls: 'badge-paused' },
 }
 async function resolveOwnerName() {
   try {
@@ -12242,7 +15710,7 @@ const chatAgentHasAvatar = new Map() // name -> true|false
 let chatSelectedAgent = null
 
 function chatMonogramEl(agentName, size) {
-  const letter = agentName.charAt(0).toUpperCase()
+  const letter = escapeHtml(agentName.charAt(0).toUpperCase())
   const colors = ['#d97757','#00C2A8','#818cf8','#22c55e','#f59e0b','#ec4899']
   const color = colors[agentName.split('').reduce((a,c)=>a+c.charCodeAt(0),0) % colors.length]
   return `<div class="chat-avatar chat-avatar-mono" style="width:${size}px;height:${size}px;background:${color};font-size:${Math.round(size*0.4)}px">${letter}</div>`
@@ -12441,7 +15909,7 @@ async function loadChatAgentList() {
 }
 
 // Pagination state for the open thread
-const chatThreadState = { agent: null, minLoadedId: null, hasMore: true, loading: false }
+const chatThreadState = { agent: null, minLoadedId: null, hasMore: true, loading: false, liveSig: null, liveTimer: null, loadedCount: 0 }
 const CHAT_PAGE_SIZE = 10
 const CHAT_LOAD_MORE = 20
 
@@ -12453,6 +15921,7 @@ async function loadChatThread(agentName) {
   chatThreadState.minLoadedId = null
   chatThreadState.hasMore = true
   chatThreadState.loading = false
+  chatThreadState.loadedCount = 0
 
   const owner = chatOwnerName()
   const threadDisplayName = owner && agentName === owner ? owner + ' (te)' : chatDisplayName(agentName)
@@ -12461,7 +15930,7 @@ async function loadChatThread(agentName) {
     <div class="chat-thread-header">
       ${chatAvatarHtml(agentName, 32)}
       <span class="chat-thread-title">${escapeHtml(threadDisplayName)}</span>
-      <button class="btn-secondary btn-compact" style="margin-left:auto" onclick="loadChatThread('${escapeHtml(agentName)}')">
+      <button class="btn-secondary btn-compact" style="margin-left:auto" onclick="loadChatThread(${jsArg(agentName)})">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
     </div>
@@ -12481,6 +15950,7 @@ async function loadChatThread(agentName) {
 
   // Initial load
   await fetchChatPage(agentName, null, CHAT_PAGE_SIZE, 'replace')
+  startChatLivePoll()
   // Mark thread as read (localStorage last-seen)
   const threadData = (await fetch('/api/messages/threads').then(r => r.ok ? r.json() : []).catch(() => []))
     .find(t => t.agent === agentName)
@@ -12532,6 +16002,112 @@ function buildBubbleHtml(m) {
   </div>`
 }
 
+// The ANSWER to a closed message lives in its `result` column, not in a row
+// of its own, so this view used to end at the request: the badge turned
+// "done" and the reply was nowhere on screen (measured twice on 2026-10-30,
+// both times read as "the agent never answered" -- it had, in 24 s).
+//
+// Drawn ONLY for the owner's own messages, on purpose. Agent -> agent, the
+// close also creates a reverse `[Eredmeny]` message (shouldNotifyDelegator in
+// routes/messages.ts), which already renders as its own bubble further down
+// the thread -- rendering `result` there too would show the same answer
+// twice. That notification is skipped when the sender is not a registered
+// agent, which is exactly the owner's case (they send under OWNER_NAME), so
+// this is the one path where the answer has no row to appear in.
+//
+// The reply is a plain message object handed to buildBubbleHtml, so it goes
+// through the same template and escaping as every other bubble. It is sent by
+// the RECIPIENT, so from/to are swapped; it keeps the request's id.
+//
+// The shared id is deliberate: the reply is the result column of that same
+// message, not a message of its own, and the #id chip should name the message
+// the owner can look up. Two rows therefore carry one data-msg-id, the request
+// first and its reply right after it; a lookup that needs the reply must take
+// the LAST row with that id (or the one with the reply badge), not the first.
+// Giving the reply an id of its own would mean a non-numeric value in the
+// m.id sink, which the HTML-sink allowlist pins as the integer primary key.
+function chatWithReplies(sorted) {
+  const owner = chatOwnerName()
+  const out = []
+  for (const m of sorted) {
+    out.push(m)
+    const closed = m.status === 'done' || m.status === 'failed'
+    const replyText = closed && owner && m.from_agent === owner ? String(m.result || '').trim() : ''
+    if (!replyText) continue
+    out.push({
+      id: m.id,
+      from_agent: m.to_agent,
+      to_agent: m.from_agent,
+      content: replyText,
+      status: m.status === 'failed' ? 'reply_failed' : 'reply',
+      created_at: m.completed_at || null,
+    })
+  }
+  return out
+}
+
+// What the newest page shows that can change after it is drawn: new ids, the
+// status badge and the reply (result) of a closed message.
+function chatListSig(msgs) {
+  return msgs.map(m => `${m.id}:${m.status || ''}:${String(m.result || '').length}:${m.completed_at || ''}`).join(',')
+}
+
+// Oldest first. created_at is whole seconds, so a tie is broken by id: the API
+// pages newest first by (created_at, id), and with created_at alone the page
+// drawn and the page polled could hold different ids at a same-second boundary,
+// so the signatures would never match and every poll would redraw.
+function chatSortAsc(msgs) {
+  return [...msgs].sort((a, b) => (a.created_at || 0) - (b.created_at || 0) || a.id - b.id)
+}
+
+// Live refresh of the open thread. Before this the view only changed on the
+// manual reload button, so an agent's reply (or the done badge) stayed
+// invisible until the owner clicked. Polls the newest page; when it differs
+// from what was last drawn, the thread is redrawn through the normal initial
+// load (fetchChatPage 'replace'), so there is no second render path. Runs only
+// while a thread is open; skipped while the tab or the panel is hidden, a load
+// runs, or the owner has scrolled up to read older messages (the redraw would
+// jump the view -- the next poll catches up).
+//
+// The change check looks at the newest page only, but the redraw fetches as
+// many messages as are currently loaded (capped at the API's 200), so older
+// pages the owner paginated in survive the redraw instead of collapsing the
+// thread back to one page.
+const CHAT_LIVE_REDRAW_MAX = 200
+const CHAT_LIVE_POLL_MS = 5000
+function startChatLivePoll() {
+  stopChatLivePoll()
+  chatThreadState.liveTimer = setInterval(pollChatThread, CHAT_LIVE_POLL_MS)
+}
+function stopChatLivePoll() {
+  if (chatThreadState.liveTimer) clearInterval(chatThreadState.liveTimer)
+  chatThreadState.liveTimer = null
+}
+async function pollChatThread() {
+  const agent = chatThreadState.agent
+  const container = document.getElementById('chatBubbles')
+  if (!agent || !container) { stopChatLivePoll(); return }
+  if (document.hidden || container.offsetParent === null || chatThreadState.loading) return
+  if (container.scrollHeight - container.scrollTop - container.clientHeight >= 60) return
+  let msgs
+  try {
+    const res = await fetch(`/api/messages?agent=${encodeURIComponent(agent)}&limit=${CHAT_PAGE_SIZE}`)
+    if (!res.ok) return
+    msgs = await res.json()
+  } catch { return }
+  if (!Array.isArray(msgs) || chatThreadState.agent !== agent || chatThreadState.loading) return
+  const sorted = chatSortAsc(msgs)
+  if (chatListSig(sorted) === chatThreadState.liveSig) return
+  // New messages push the oldest loaded ones out of a same-size window, so the
+  // redraw asks for that many more.
+  const drawnIds = new Set(String(chatThreadState.liveSig || '').split(',').map(s => s.split(':')[0]))
+  const added = sorted.filter(m => !drawnIds.has(String(m.id))).length
+  const limit = Math.min(Math.max(CHAT_PAGE_SIZE, chatThreadState.loadedCount + added), CHAT_LIVE_REDRAW_MAX)
+  chatThreadState.minLoadedId = null
+  chatThreadState.hasMore = true
+  await fetchChatPage(agent, null, limit, 'replace')
+}
+
 async function fetchChatPage(agentName, beforeId, limit, mode) {
   if (chatThreadState.loading) return
   chatThreadState.loading = true
@@ -12545,24 +16121,27 @@ async function fetchChatPage(agentName, beforeId, limit, mode) {
     const res = await fetch(url)
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const msgs = await res.json()
-    const sorted = Array.isArray(msgs) ? [...msgs].sort((a, b) => (a.created_at || 0) - (b.created_at || 0)) : []
+    const sorted = Array.isArray(msgs) ? chatSortAsc(msgs) : []
 
     if (mode === 'replace') {
       if (sorted.length === 0) {
         container.innerHTML = '<p class="activity-empty">' + t('messages.empty_thread') + '</p>'
       } else {
         container.innerHTML = '<div class="chat-loading-indicator" id="chatLoadingTop" style="display:none;text-align:center;padding:8px;font-size:11px;color:var(--text-muted)">' + t('messages.loading') + '</div>'
-        container.insertAdjacentHTML('beforeend', sorted.map(buildBubbleHtml).join(''))
+        container.insertAdjacentHTML('beforeend', chatWithReplies(sorted).map(buildBubbleHtml).join(''))
         container.scrollTop = container.scrollHeight
       }
       if (sorted.length < limit) chatThreadState.hasMore = false
+      chatThreadState.liveSig = chatListSig(sorted.slice(-CHAT_PAGE_SIZE))
+      chatThreadState.loadedCount = sorted.length
     } else { // prepend
       if (loadingIndicator) loadingIndicator.style.display = 'none'
       if (!sorted.length) { chatThreadState.hasMore = false; chatThreadState.loading = false; return }
       if (sorted.length < limit) chatThreadState.hasMore = false
+      chatThreadState.loadedCount += sorted.length
       const prevHeight = container.scrollHeight
       const indicator = document.getElementById('chatLoadingTop')
-      const html = sorted.map(buildBubbleHtml).join('')
+      const html = chatWithReplies(sorted).map(buildBubbleHtml).join('')
       if (indicator) {
         indicator.insertAdjacentHTML('afterend', html)
       } else {
@@ -12595,8 +16174,8 @@ function renderChatBubbles(msgs, agentName) {
     container.innerHTML = '<p class="activity-empty">' + t('messages.empty_thread') + '</p>'
     return
   }
-  const sorted = [...msgs].sort((a,b) => (a.created_at||0) - (b.created_at||0))
-  container.innerHTML = sorted.map(buildBubbleHtml).join('')
+  const sorted = chatSortAsc(msgs)
+  container.innerHTML = chatWithReplies(sorted).map(buildBubbleHtml).join('')
   container.scrollTop = container.scrollHeight
 }
 
@@ -12613,13 +16192,16 @@ async function sendChatMessage(toAgent) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to: toAgent, content }),
     })
-    if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Hiba') }
+    const reply = await readActionReply(res)
+    if (!reply.ok) throw new Error(refusalReason(res, reply.body))
     if (textarea) textarea.value = ''
-    showToast(t('messages.sent'))
+    // A stopped target (#2426): the server stores the message as pending and says
+    // queued; it is delivered when the agent starts, so "sent" would be wrong.
+    showToast(reply.body.queued === true ? t('messages.queued', { agent: toAgent }) : t('messages.sent'), reply.body.queued === true ? 6000 : { kind: 'success', duration: 3000 })
     await loadChatThread(toAgent)
     await loadChatAgentList()
   } catch (e) {
-    showToast(t('messages.error_send', { msg: e.message || e }))
+    showToast(t('messages.error_send', { msg: e.message || e }), 'error')
   } finally {
     if (btn) btn.disabled = false
   }
@@ -12633,6 +16215,8 @@ document.getElementById('chatRefreshBtn')?.addEventListener('click', () => {
 function renderTeamEditor(agent, allAgents) {
   const team = agent.team || { role: 'member', reportsTo: null, delegatesTo: [], autoDelegation: false, trustFrom: [] }
   document.getElementById('editTeamRole').value = team.role || 'member'
+  const taglineInput = document.getElementById('editTeamTagline')
+  if (taglineInput) taglineInput.value = agent.tagline || ''
   const reportsSel = document.getElementById('editTeamReportsTo')
   reportsSel.innerHTML = ''
   const emptyOpt = document.createElement('option')
@@ -12686,6 +16270,7 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
   const delegates = Array.from(document.querySelectorAll('#editTeamDelegatesList input[type=checkbox]:checked')).map(cb => cb.value)
   const trustFrom = Array.from(document.querySelectorAll('#editTeamTrustFromList input[type=checkbox]:checked')).map(cb => cb.value)
   const autoDelegation = document.getElementById('editTeamAutoDelegation').checked
+  const tagline = (document.getElementById('editTeamTagline')?.value || '').trim()
   const originalText = btn.textContent
   btn.disabled = true
   btn.textContent = t('team.save_saving')
@@ -12699,9 +16284,11 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
         delegatesTo: role === 'leader' ? delegates : [],
         trustFrom,
         autoDelegation: role === 'leader' ? autoDelegation : false,
+        tagline,
       }),
     })
     if (!res.ok) throw new Error()
+    markFieldSaved(document.getElementById('editTeamTagline'))
     // The server sanitizes the team config (strips self-references and
     // unknown agent ids) and reports what it dropped in `warnings`. Surface
     // that to the operator so a mistyped name isn't silently lost.
@@ -12720,12 +16307,12 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
         if (parts.length) warningMsg = parts.join(' · ')
       }
     } catch { /* body already consumed or not JSON -- OK, no warnings to show */ }
-    showToast(warningMsg ? t('team.save_warning', { detail: warningMsg }) : t('team.save_ok'))
+    showToast(warningMsg ? t('team.save_warning', { detail: warningMsg }) : t('team.save_ok'), warningMsg ? 'warn' : 'success')
     btn.textContent = t('team.save_done')
     setTimeout(() => { btn.textContent = originalText; btn.disabled = false }, 1800)
     loadAgents()
   } catch {
-    showToast(t('team.save_error'))
+    showToast(t('team.save_error'), 'error')
     btn.textContent = originalText
     btn.disabled = false
   }
@@ -12742,6 +16329,197 @@ function formatRelative(ts) {
   const day = Math.floor(hr / 24)
   return t('common.time.day_abbr', { n: day })
 }
+
+// === Projects overview page ===
+// Human-readable, project-grouped summary of the kanban board. Everything
+// except the free-text description is computed server-side straight from
+// kanban_cards (GET /api/kanban-projects/summary) -- this page never derives
+// card counts/status locally, so it can never disagree with the Kanban board
+// itself. Fetches its own assignee list rather than depending on
+// kanbanAssignees (populated by loadKanban()) so the page works correctly
+// even if the user opens Projects before ever visiting Kanban.
+let _projectsAssignees = []
+// Last fetched summaries, kept so the status filter toggles below can
+// re-render instantly without a round trip -- the summary endpoint already
+// carries everything the filter needs (cardTotal/cardDone), so this is a
+// pure client-side filter, no new API.
+let _projectsLastSummaries = []
+let projectsShowDone = true
+let projectsShowInProgress = true
+
+// A project's overall state, derived the same way the card-count badge is:
+// "done" once every one of its (non-archived) cards is done, and only once
+// it has at least one card -- a project with zero live cards never reaches
+// here anyway (listKanbanProjectSummaries excludes it), but cardTotal===0
+// is guarded regardless so a future zero-card summary can't misreport as done.
+function projectOverallStatus(p) {
+  return p.cardTotal > 0 && p.cardDone === p.cardTotal ? 'done' : 'in_progress'
+}
+
+async function loadProjects() {
+  const grid = document.getElementById('projectsGrid')
+  const empty = document.getElementById('projectsEmpty')
+  if (!grid) return
+  try {
+    const [summaryRes, assigneesRes] = await Promise.all([
+      fetch('/api/kanban-projects/summary'),
+      fetch('/api/kanban/assignees'),
+    ])
+    if (!summaryRes.ok) throw new Error('HTTP ' + summaryRes.status)
+    _projectsLastSummaries = await summaryRes.json()
+    _projectsAssignees = assigneesRes.ok ? await assigneesRes.json() : []
+    renderProjects()
+  } catch (err) {
+    console.error('loadProjects failed:', err)
+    grid.innerHTML = ''
+    if (empty) { empty.hidden = false; empty.textContent = t('projects.load_error') }
+  }
+}
+
+function setProjectsFilterBtn(btnId, active) {
+  const btn = document.getElementById(btnId)
+  if (btn) btn.classList.toggle('active', active)
+}
+
+document.getElementById('projectsFilterDone')?.addEventListener('click', () => {
+  projectsShowDone = !projectsShowDone
+  setProjectsFilterBtn('projectsFilterDone', projectsShowDone)
+  renderProjects()
+})
+document.getElementById('projectsFilterInProgress')?.addEventListener('click', () => {
+  projectsShowInProgress = !projectsShowInProgress
+  setProjectsFilterBtn('projectsFilterInProgress', projectsShowInProgress)
+  renderProjects()
+})
+
+// Case-insensitive match against the assignee list (mirrors
+// kanbanSwimlaneKeyFor's own resolution rule) so display names/avatar colors
+// are consistent with how the Kanban board itself labels the same assignee.
+// An assignee id with no match (e.g. one that predates the current agent
+// roster) falls back to the raw id with the neutral "unknown" dot color --
+// same fallback the Kanban board uses, not a worse one.
+function projectAssigneeMeta(rawName) {
+  const raw = String(rawName || '').trim()
+  const match = _projectsAssignees.find((a) => a.name.toLowerCase() === raw.toLowerCase())
+  return match
+    ? { label: match.displayName || match.name, type: match.type }
+    : { label: raw, type: 'unknown' }
+}
+
+function renderProjects() {
+  const grid = document.getElementById('projectsGrid')
+  const empty = document.getElementById('projectsEmpty')
+  if (!grid) return
+  grid.innerHTML = ''
+  const all = Array.isArray(_projectsLastSummaries) ? _projectsLastSummaries : []
+  if (all.length === 0) {
+    if (empty) { empty.hidden = false; empty.textContent = t('projects.empty') }
+    return
+  }
+  const summaries = all.filter((p) => {
+    const status = projectOverallStatus(p)
+    if (status === 'done') return projectsShowDone
+    return projectsShowInProgress
+  })
+  if (summaries.length === 0) {
+    // Projects exist, but the current filter combination hides all of
+    // them -- a different message from "no project at all", so the user
+    // does not read this as an empty board.
+    if (empty) { empty.hidden = false; empty.textContent = t('projects.filter_empty') }
+    return
+  }
+  if (empty) empty.hidden = true
+
+  for (const p of summaries) {
+    const pct = p.cardTotal > 0 ? Math.round((p.cardDone / p.cardTotal) * 100) : 0
+    const activity = p.lastActivityAt
+      ? t('projects.last_activity', { when: formatRelative(p.lastActivityAt * 1000) })
+      : t('projects.no_activity')
+    const assigneeChips = (p.activeAssignees || []).length
+      ? p.activeAssignees.map((name) => {
+          const meta = projectAssigneeMeta(name)
+          return `<span class="kanban-card-assignee"><span class="assignee-dot ${escapeAttr(meta.type)}">${escapeHtml((meta.label[0] || '?').toUpperCase())}</span>${escapeHtml(meta.label)}</span>`
+        }).join('')
+      : `<span class="kanban-card-assignee">${escapeHtml(t('projects.no_assignee'))}</span>`
+
+    const card = document.createElement('div')
+    card.className = 'overview-card'
+    card.dataset.project = p.project
+    card.innerHTML = `
+      <div class="overview-card-head">
+        <h3>${escapeHtml(p.project)}</h3>
+        <span class="overview-card-meta">${escapeHtml(t('projects.cards_done', { done: p.cardDone, total: p.cardTotal }))}</span>
+      </div>
+      <div class="project-card-progress"><div class="project-card-progress-fill" style="width:${pct}%"></div></div>
+      <div class="project-card-desc" data-role="desc-view" data-raw="${escapeHtml(p.description || '')}">${p.description ? escapeHtml(p.description) : `<em>${escapeHtml(t('projects.no_description'))}</em>`}</div>
+      <textarea class="project-card-desc-edit" data-role="desc-edit" hidden>${escapeHtml(p.description || '')}</textarea>
+      <div data-role="desc-actions" style="display:flex;gap:6px;margin:6px 0">
+        <button class="btn-secondary btn-compact" data-act="edit">${escapeHtml(t('projects.edit'))}</button>
+        <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
+        <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+      </div>
+      <div class="project-card-assignees">${assigneeChips}</div>
+      <div class="project-card-foot">
+        <span>${escapeHtml(activity)}</span>
+        <a href="#" data-act="view-kanban">${escapeHtml(t('projects.view_in_kanban'))}</a>
+      </div>
+    `
+    grid.appendChild(card)
+  }
+}
+
+// Delegated click handler (one listener for the whole grid, not one per
+// card): the grid is fully re-rendered on every loadProjects() call, so
+// per-card listeners would leak on each refresh. data-act encodes which
+// button was pressed; data-project on the ancestor card carries the key.
+document.getElementById('projectsGrid')?.addEventListener('click', async (e) => {
+  const card = e.target.closest('.overview-card[data-project]')
+  if (!card) return
+  const project = card.dataset.project
+  const view = card.querySelector('[data-role="desc-view"]')
+  const editArea = card.querySelector('[data-role="desc-edit"]')
+  const [editBtn, saveBtn, cancelBtn] = card.querySelectorAll('[data-role="desc-actions"] button')
+
+  if (e.target.closest('[data-act="edit"]')) {
+    view.hidden = true; editArea.hidden = false
+    editBtn.hidden = true; saveBtn.hidden = false; cancelBtn.hidden = false
+    editArea.focus()
+    return
+  }
+  if (e.target.closest('[data-act="cancel"]')) {
+    editArea.value = view.dataset.raw ?? editArea.value
+    view.hidden = false; editArea.hidden = true
+    editBtn.hidden = false; saveBtn.hidden = true; cancelBtn.hidden = true
+    return
+  }
+  if (e.target.closest('[data-act="save"]')) {
+    const text = editArea.value
+    try {
+      const res = await fetch(`/api/kanban-projects/${encodeURIComponent(project)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: text }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      view.innerHTML = text.trim() ? escapeHtml(text.trim()) : `<em>${escapeHtml(t('projects.no_description'))}</em>`
+      view.dataset.raw = text.trim()
+      view.hidden = false; editArea.hidden = true
+      editBtn.hidden = false; saveBtn.hidden = true; cancelBtn.hidden = true
+      showToast(t('common.saved'), 'success')
+    } catch (err) {
+      console.error('save project description failed:', err)
+      showToast(t('projects.save_error'), 'error')
+    }
+    return
+  }
+  if (e.target.closest('[data-act="view-kanban"]')) {
+    e.preventDefault()
+    kanbanProjectFilter = project
+    const sel = document.getElementById('kanbanProjectFilter')
+    if (sel) sel.value = project
+    switchPage('kanban')
+  }
+})
 
 // Forward-looking duration, reusing the same abbreviations formatRelative uses
 // so the strip does not invent a second time vocabulary.
@@ -12762,13 +16540,19 @@ function quotaLevelClass(pct) {
   return ''
 }
 
-// Weekly quota row: 7 day segments, day names underneath and a "now" marker.
-// The window is NOT a calendar week: it runs resetsAt-7d -> resetsAt
-// (measured 2026-09-29: Monday 09:00 CEST for both the previous and the
-// current window), so the labels and the marker are derived from resetsAt,
-// never from "Monday". Each segment is labelled with the weekday it STARTS
-// on. Returns null when there is no usable current window -- the row then
-// keeps the plain bar instead of drawing a week it cannot place.
+// Weekly quota row: one segment per CALENDAR day, day names underneath and a
+// "now" marker. The window is NOT a calendar week: it runs resetsAt-7d ->
+// resetsAt and the reset is rarely at midnight (measured: Monday 09:00 CEST
+// on 2026-09-29, Friday 22:00 CEST on 2026-10-20). Equal 24 h segments
+// labelled by their start day were therefore up to a day off: with a Friday
+// 22:00 reset the "Friday" segment was 22 h of Saturday, and Tuesday morning
+// sat in "Monday" (Guido, 2026-10-20). So the segment boundaries are the
+// local midnights inside the window: a partial first and last day around 6
+// whole ones (8 segments, or 7 when the reset is at midnight), each labelled
+// with the day it covers. A segment shorter than half a day keeps its width
+// but no label (renderQuotaStrip), as a 2 h sliver has no room for one.
+// Returns null when there is no usable current window -- the row then keeps
+// the plain bar instead of drawing a week it cannot place.
 // timeZone is for tests only; the dashboard uses the viewer's local time.
 function weekSegments(resetsAt, nowSec, lang, timeZone) {
   const WEEK = 7 * 86400
@@ -12777,7 +16561,35 @@ function weekSegments(resetsAt, nowSec, lang, timeZone) {
   const start = resetsAt - WEEK
   if (resetsAt <= nowSec || nowSec < start) return null
   const locale = lang === 'en' ? 'en-US' : 'hu-HU'
-  const starts = Array.from({ length: 7 }, (_, i) => start + i * 86400)
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' })
+  // Local calendar date of an instant as one comparable number (YYYYMMDD).
+  const dateKey = (sec) => {
+    const p = {}
+    for (const x of fmt.formatToParts(new Date(sec * 1000))) p[x.type] = Number(x.value)
+    return p.year * 10000 + p.month * 100 + p.day
+  }
+  // The next day's first instant: the first second whose local DATE differs
+  // from sec's, found by binary search in (sec, sec + 26 h]. No wall-clock
+  // arithmetic, so a 23 h / 25 h DST day ends where it really ends, and on a
+  // day whose 00:00 does not exist (DST starting AT midnight, e.g.
+  // America/Santiago 2026-09-06) the cut is its real first instant, 01:00 --
+  // a 00:00 computed from offsets fell back to the previous day's 23:00 and
+  // left a zero-width segment (review of #2082).
+  const midnightAfter = (sec) => {
+    const day = dateKey(sec)
+    let lo = Math.floor(sec)
+    let hi = lo + 26 * 3600
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (dateKey(mid) === day) lo = mid
+      else hi = mid
+    }
+    return hi
+  }
+  const bounds = [start]
+  for (let m = midnightAfter(start); m < resetsAt && bounds.length < 9; m = midnightAfter(m)) bounds.push(m)
+  bounds.push(resetsAt)
+  const starts = bounds.slice(0, -1)
   const name = (weekday) => starts.map((sec) => {
     const s = new Date(sec * 1000).toLocaleDateString(locale, { weekday, timeZone })
     return s.charAt(0).toUpperCase() + s.slice(1)
@@ -12793,6 +16605,7 @@ function weekSegments(resetsAt, nowSec, lang, timeZone) {
   const short = name('short')
   return {
     starts,
+    widths: starts.map((sec, i) => ((bounds[i + 1] - sec) / WEEK) * 100),
     labels: name('long'),
     shortLabels: short,
     narrowLabels: lang === 'en' ? name('narrow') : null,
@@ -12874,14 +16687,24 @@ function renderQuotaStrip(q, fable) {
     const week = labelKey === 'overview.quota.seven_day' && !w.expired
       ? weekSegments(w.resetsAt, nowSec, window._lang)
       : null
-    const track = `<div class="quota-bar-track${week ? ' week' : ''}"><div class="quota-bar-fill ${muted ? '' : quotaLevelClass(pct)}" style="width:${pct}%"></div></div>`
+    // Day separators sit on the inner boundaries; a segment under half a day
+    // (100/14 %) keeps its column but gets no label.
+    let seps = ''
+    if (week) {
+      let left = 0
+      for (const w of week.widths.slice(0, -1)) {
+        left += w
+        seps += `<div class="quota-bar-sep" style="left:${left.toFixed(2)}%"></div>`
+      }
+    }
+    const trackHtml = `<div class="quota-bar-track${week ? ' week' : ''}"><div class="quota-bar-fill ${muted ? '' : quotaLevelClass(pct)}" style="width:${pct}%"></div>${seps}</div>`
     row.innerHTML = `
       <div class="quota-bar-label">${escapeHtml(t(labelKey))}</div>
       ${week ? `<div class="quota-bar-col">
-        ${track}
+        ${trackHtml}
         <div class="quota-bar-now" style="left:${week.nowPct.toFixed(2)}%"></div>
-        <div class="quota-bar-days${week.narrowLabels ? '' : ' no-narrow'}">${week.labels.map((d, i) => `<span><span class="day-full">${escapeHtml(d)}</span><span class="day-short">${escapeHtml(week.shortLabels[i])}</span>${week.narrowLabels ? `<span class="day-narrow">${escapeHtml(week.narrowLabels[i])}</span>` : ''}</span>`).join('')}</div>
-      </div>` : track}
+        <div class="quota-bar-days${week.narrowLabels ? '' : ' no-narrow'}" style="grid-template-columns:${week.widths.map((w) => w.toFixed(3) + 'fr').join(' ')}">${week.labels.map((d, i) => week.widths[i] < 100 / 14 ? '<span></span>' : `<span><span class="day-full">${escapeHtml(d)}</span><span class="day-short">${escapeHtml(week.shortLabels[i])}</span>${week.narrowLabels ? `<span class="day-narrow">${escapeHtml(week.narrowLabels[i])}</span>` : ''}</span>`).join('')}</div>
+      </div>` : trackHtml}
       <div class="quota-bar-value">${pct}%<span class="quota-bar-reset">${escapeHtml(tail)}</span></div>
     `
     bars.appendChild(row)
@@ -12912,6 +16735,83 @@ function renderQuotaStrip(q, fable) {
   }
 }
 
+// === Overview: token usage card (last 24h, per agent) ===
+// Reads the same /api/token-usage/summary the Token Monitor page uses. The
+// server only auto-collects hourly, so the overview triggers the incremental
+// collect itself (cursor-based, cheap), at most every 5 minutes, before reading.
+let _overviewTokensCollectedAt = 0
+async function loadOverviewTokens() {
+  const box = document.getElementById('overviewTokens')
+  if (!box) return
+  try {
+    if (Date.now() - _overviewTokensCollectedAt > 5 * 60_000) {
+      _overviewTokensCollectedAt = Date.now()
+      await fetch('/api/token-usage/collect', { method: 'POST' }).catch(() => {})
+    }
+    const now = Math.floor(Date.now() / 1000)
+    const [res, agentsRes] = await Promise.all([
+      fetch(`/api/token-usage/summary?from=${now - 86400}&to=${now}`),
+      fetch('/api/agents').catch(() => null),
+    ])
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const rows = await res.json()
+    // Rows are keyed by agent id; show the display name instead (the id stays
+    // in the tooltip). The main agent is not in /api/agents, so it goes through
+    // mainAgentDisplayName() like the Messages view. A failed /api/agents only
+    // costs the names, not the card.
+    const names = new Map()
+    try {
+      const agents = agentsRes && agentsRes.ok ? await agentsRes.json() : []
+      for (const a of Array.isArray(agents) ? agents : []) {
+        if (a && a.name) names.set(a.name, a.displayName || a.name)
+      }
+    } catch {}
+    const label = (id) => (id === mainAgentId() ? mainAgentDisplayName() : names.get(id) || id)
+    const list = (Array.isArray(rows) ? rows : []).map((r) => {
+      const read = r.totalCacheRead || 0
+      const ctxIn = (r.totalInput || 0) + read + (r.totalCacheCreation || 0)
+      return { agent: r.agent, name: label(r.agent), calls: r.totalCalls || 0, read, out: r.totalOutput || 0, ctxIn, total: ctxIn + (r.totalOutput || 0) }
+    }).filter((r) => r.total > 0).sort((a, b) => b.total - a.total)
+    if (list.length === 0) {
+      box.innerHTML = `<div class="overview-token-total">${escapeHtml(t('overview.tokens.empty'))}</div>`
+      return
+    }
+    const max = list[0].total
+    let sum = 0, sumRead = 0
+    box.innerHTML = list.map((r) => {
+      sum += r.total; sumRead += r.read
+      const pct = Math.max(2, Math.round((r.total / max) * 100))
+      const sub = t('overview.tokens.row_sub', {
+        calls: r.calls,
+        ctx: tuFormatTokens(r.calls ? Math.round(r.ctxIn / r.calls) : 0),
+        out: tuFormatTokens(r.out),
+      })
+      return `<div class="overview-token-row">
+        <div class="overview-token-name" title="${escapeHtml(r.agent)}">${escapeHtml(r.name)}</div>
+        <div class="overview-token-bar"><div class="overview-token-bar-fill" style="width:${pct}%"></div></div>
+        <div class="overview-token-value">${escapeHtml(tuFormatTokens(r.total))}</div>
+        <div class="overview-token-sub">${escapeHtml(sub)}</div>
+      </div>`
+    }).join('') + `<div class="overview-token-total">${escapeHtml(t('overview.tokens.total', {
+      total: tuFormatTokens(sum), pct: sum ? Math.round((sumRead / sum) * 100) : 0,
+    }))}</div>`
+  } catch {
+    box.innerHTML = `<div class="overview-token-total">${escapeHtml(t('overview.tokens.error'))}</div>`
+  }
+}
+{
+  const more = document.getElementById('overviewTokensMore')
+  if (more) more.addEventListener('click', (e) => { e.preventDefault(); switchPage('tokenUsage') })
+}
+
+// After the roster changes (an agent deleted), the team graph is drawn again where it is on screen: the overview card
+// (with its agent count) and the Agents page tree view both open the agent's detail, where the delete button is.
+// loadAgents() only redraws the card grid, and the 3s busy poll only repaints the nodes the graph already has.
+function refreshVisibleTeamGraphs() {
+  if (document.getElementById('overviewPage')?.hidden === false) loadOverview()
+  if (document.getElementById('agentsPage')?.hidden === false && _agentsActiveView === 'tree') loadTeamGraph()
+}
+
 async function loadOverview() {
   try {
     const res = await fetch('/api/overview')
@@ -12924,17 +16824,20 @@ async function loadOverview() {
     const taskDiff = d.tasksToday - d.tasksYesterday
     document.getElementById('statTasksSub').textContent = taskDiff === 0 ? t('overview.stat.same_as_yesterday') : (taskDiff > 0 ? '+' + taskDiff + ' ' + t('overview.stat.change', { n: '' }).trim() : taskDiff + ' ' + t('overview.stat.change', { n: '' }).trim())
     document.getElementById('statMemories').textContent = d.memories.count.toLocaleString('hu-HU').replace(/,/g, ' ')
-    document.getElementById('statMemoriesSub').textContent = `${t('overview.stat.sub.memories')} · ${d.memories.categories} category`
+    document.getElementById('statMemoriesSub').textContent = `${t('overview.stat.sub.memories')} · ${t('overview.stat.sub.categories', { n: d.memories.categories })}`
     document.getElementById('statSkills').textContent = d.skills.count
     document.getElementById('statSkillsSub').textContent = d.skills.today > 0 ? t('overview.stat.skills_today', { n: d.skills.today }) : ''
     renderQuotaStrip(d.quota, d.quotaFable)
+    loadOverviewTokens()
     // Team: reuse the hierarchy graph renderer so the overview card shows
     // exactly what the Csapat page does (avatars + reports-to tree).
     try {
       const tg = await fetch('/api/team/graph')
       if (tg.ok) {
         const graph = await tg.json()
-        renderTeamGraph(document.getElementById('overviewTeamGrid'), graph)
+        // Seed the working border from the last poll; the 3s poll keeps it current.
+        renderTeamGraph(document.getElementById('overviewTeamGrid'), graph, { activeIds: _workingAgentIds })
+        if (agentsBusyTimer) refreshAgentTerminalBusy()
       }
     } catch {}
     // Activity
@@ -13091,6 +16994,78 @@ function wireBranchDriftBanner() {
   })
 }
 
+// === Main channel not configured (CHANNELUNCONF1110) ===
+// /api/marveen carries `mainChannelUnconfigured`: the provider whose token is missing, or null. The main session then
+// runs WITHOUT its channel (channels.sh), so nobody can message the main agent; the dashboard, the scheduled tasks and
+// the other agents keep working. One sentence plus the way to the main agent's Channel tab. Not dismissible.
+const MAIN_CHANNEL_PROVIDER_LABELS = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', teams: 'Microsoft Teams' }
+// DOCKERI18N1119: the last /api/marveen payload the banner was drawn from, so a language change redraws it
+// (renderStaticI18n). `var`: renderStaticI18n is defined earlier in the file.
+var mainChannelUnconfLast = null
+function updateMainChannelUnconfBanner(m) {
+  mainChannelUnconfLast = m || null
+  const banner = document.getElementById('mainChannelUnconfBanner')
+  if (!banner) return
+  const provider = m && typeof m.mainChannelUnconfigured === 'string' ? m.mainChannelUnconfigured : null
+  if (!provider) { banner.hidden = true; return }
+  const textEl = document.getElementById('mainChannelUnconfBannerText')
+  if (textEl) textEl.textContent = t('main_channel.unconfigured.banner', { provider: MAIN_CHANNEL_PROVIDER_LABELS[provider] || provider })
+  banner.hidden = false
+}
+async function refreshMainChannelUnconfBanner() {
+  try {
+    const r = await fetch('/api/marveen')
+    if (!r.ok) return
+    const m = await r.json()
+    window._marveen = { ...(window._marveen || {}), ...m }
+    updateMainChannelUnconfBanner(m)
+  } catch { /* the banner keeps its last state */ }
+}
+function wireMainChannelUnconfBanner() {
+  const btn = document.getElementById('mainChannelUnconfSetup')
+  if (!btn) return
+  btn.addEventListener('click', async () => {
+    // openMarveenDetail draws from window._marveen and returns silently while it is empty, and only the Agents page
+    // fills it: on a fresh install the owner lands on the overview, so the click opened nothing (live acceptance,
+    // measured in a browser). Fetch it first.
+    await refreshMainChannelUnconfBanner()
+    if (!window._marveen) return
+    await openAgentDetail(mainAgentId())
+    switchAgentTab('channel')
+  })
+}
+
+// === Update-conflict guard (UPDATECONFLICT1105) ===
+// scripts/update-conflict-guard.sh (run by start.sh) repairs, or refuses to repair, what a conflicted auto-stash pop
+// left in a tracked file, and writes a report; /api/updates carries it as `conflictGuard`. One sentence: what
+// happened and where the backup is. Dismissal persists per browser and per guard run (`at`), so a later run re-warns.
+// textContent only: the paths are file names from the install, never markup.
+const UPDATE_CONFLICT_DISMISS_PREFIX = 'marveen.update-conflict-dismissed.'
+function updateConflictGuardUI(status) {
+  const banner = document.getElementById('updateConflictBanner')
+  if (!banner) return
+  const g = status && status.conflictGuard
+  let dismissed = false
+  try { dismissed = !!(g && localStorage.getItem(UPDATE_CONFLICT_DISMISS_PREFIX + g.at) === '1') } catch { /* storage blocked */ }
+  if (!g || !g.state || dismissed) { banner.hidden = true; return }
+  const paths = Array.isArray(g.paths) && g.paths.length ? g.paths.join(', ') : '?'
+  const stash = typeof g.stash === 'string' ? g.stash.split(':')[0] : 'git stash'
+  const textEl = document.getElementById('updateConflictBannerText')
+  if (textEl) textEl.textContent = t('update_conflict.banner.' + g.state, { paths, backup: g.backup || 'store/', stash })
+  banner.dataset.at = String(g.at)
+  banner.hidden = false
+}
+function wireUpdateConflictBanner() {
+  const dismiss = document.getElementById('updateConflictDismiss')
+  if (!dismiss) return
+  dismiss.addEventListener('click', () => {
+    const banner = document.getElementById('updateConflictBanner')
+    const at = banner && banner.dataset.at
+    try { if (at) localStorage.setItem(UPDATE_CONFLICT_DISMISS_PREFIX + at, '1') } catch { /* storage blocked */ }
+    if (banner) banner.hidden = true
+  })
+}
+
 function renderBranchNotice(status) {
   const el = document.getElementById('updatesBranchNotice')
   if (!el) return
@@ -13116,6 +17091,7 @@ async function pollUpdatesBadge() {
     window._updatesStatus = data
     renderUpdatesBadge(data)
     updateBranchDriftUI(data)
+    updateConflictGuardUI(data)
   } catch {}
 }
 
@@ -13161,13 +17137,18 @@ async function loadUpdates() {
     renderUpdatesVersion(data)
     updateBranchDriftUI(data)
     renderBranchNotice(data)
-    if (data.error) {
+    if (data.deployment === 'docker') {
+      // HOSTINGERDOCKER1107: the image owns the version (no git checkout here): say how to update instead of a failure.
+      summary.className = 'updates-summary'
+      summary.textContent = t('updates.docker_managed')
+      applyBtn.hidden = true
+    } else if (data.error) {
       summary.className = 'updates-summary error'
       summary.innerHTML = `<strong>${t('updates.check_failed')}:</strong> ${escapeHtmlUpdates(data.error)}`
       applyBtn.hidden = true
     } else if (data.behind === 0) {
       summary.className = 'updates-summary up-to-date'
-      summary.innerHTML = `<strong>${t('updates.up_to_date_html')}</strong>. ${t('updates.no_changes')}`
+      summary.innerHTML = `<strong>${tHtml('updates.up_to_date_html')}</strong>. ${t('updates.no_changes')}`
       applyBtn.hidden = true
     } else {
       summary.className = 'updates-summary behind'
@@ -13234,6 +17215,8 @@ async function renderCliUpdateOffer(fresh) {
   if (!box) return
   let d
   try { d = await (await fetch('/api/updates/cli' + (fresh ? '?fresh=1' : ''))).json() } catch { box.hidden = true; return }
+  // HOSTINGERDOCKER1107: in the container the claude CLI comes with the image; nothing to install from here.
+  if (d.deployment === 'docker') { box.hidden = true; return }
   const esc = escapeHtmlUpdates
   const lines = []
   lines.push(`<strong>${esc(t('updates.cli.title'))}</strong>`)
@@ -13272,7 +17255,12 @@ async function renderCliUpdateOffer(fresh) {
 
 async function applyCliUpdate(target) {
   if (!target) return
-  if (!confirm(t('updates.cli.confirm', { v: target }))) return
+  const confirmed = await confirmDialog({
+    title: t('updates.cli.confirm_title'),
+    message: t('updates.cli.confirm', { v: target }),
+    okLabel: t('updates.cli.confirm_ok'),
+  })
+  if (!confirmed) return
   const btn = document.getElementById('updatesCliBtn')
   if (btn) btn.disabled = true
   try {
@@ -13282,14 +17270,14 @@ async function applyCliUpdate(target) {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
       if (btn) btn.disabled = false
-      showToast(t('updates.cli.failed', { msg: data.error || ('HTTP ' + res.status) }))
+      showToast(t('updates.cli.failed', { msg: data.error || ('HTTP ' + res.status) }), 'error')
       return
     }
     showToast(t('updates.cli.started', { v: target }))
     renderCliUpdateOffer(true)
   } catch (err) {
     if (btn) btn.disabled = false
-    showToast(t('updates.cli.failed', { msg: err.message || err }))
+    showToast(t('updates.cli.failed', { msg: err.message || err }), 'error')
   }
 }
 
@@ -13317,7 +17305,14 @@ async function renderDiagnoseOffer() {
 }
 
 async function runDiagnose() {
-  if (!confirm(t('updates.diagnose.consent'))) return
+  // The post-rollback-diagnose task runs on the main agent: it reads the update log, fixes what it safely can, never
+  // drops local changes and never restarts the services (seed-scheduled-tasks/post-rollback-diagnose/SKILL.md).
+  const confirmed = await confirmDialog({
+    title: t('updates.diagnose.consent_title'),
+    message: t('updates.diagnose.consent'),
+    okLabel: t('updates.diagnose.consent_ok'),
+  })
+  if (!confirmed) return
   const btn = document.getElementById('updatesDiagnoseBtn')
   if (btn) btn.disabled = true
   try {
@@ -13325,14 +17320,14 @@ async function runDiagnose() {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
       if (btn) btn.disabled = false
-      showToast(t('updates.diagnose.failed', { msg: data.error || ('HTTP ' + res.status) }))
+      showToast(t('updates.diagnose.failed', { msg: data.error || ('HTTP ' + res.status) }), 'error')
       return
     }
     showToast(data.already ? t('updates.diagnose.already') : t('updates.diagnose.started'))
     if (btn) { btn.hidden = true }
   } catch (err) {
     if (btn) btn.disabled = false
-    showToast(t('updates.diagnose.failed', { msg: err.message || err }))
+    showToast(t('updates.diagnose.failed', { msg: err.message || err }), 'error')
   }
 }
 
@@ -13344,7 +17339,80 @@ document.getElementById('updatesCheckBtn').addEventListener('click', async () =>
   btn.disabled = false
 })
 
-async function runUpdate(autoStash) {
+// AUTOUPDATEDIVERG1110: a diverged install (local commits AND a newer upstream) used to end in a "not started"
+// toast. Now the dialog shows the plan (GET /api/updates/rebase-plan, read-only): the local commits that would be
+// replayed and the upstream commit. The owner approves exactly that plan: its hash goes back, and the server
+// refuses when the plan changed meanwhile. Then the update runs with that approval. Every text goes in through
+// textContent (commit subjects are free text from the install).
+async function offerRebaseUpdate() {
+  let plan
+  try {
+    const r = await fetch('/api/updates/rebase-plan')
+    plan = await r.json().catch(() => ({}))
+    if (!r.ok || !plan || typeof plan.hash !== 'string') {
+      showToast(t('updates.rebase.plan_error', { msg: (plan && plan.error) || ('HTTP ' + r.status) }), { kind: 'error', duration: 12000 })
+      return
+    }
+  } catch (err) {
+    showToast(t('updates.rebase.plan_error', { msg: err.message || String(err) }), { kind: 'error', duration: 12000 })
+    return
+  }
+  if (plan.willFail) {
+    showToast(plan.willFail === 'local-dependency-without-lock'
+      ? t('updates.rebase.will_fail_lock')
+      : t('updates.rebase.will_fail', { reason: plan.willFail }), { kind: 'warn', duration: 20000 })
+    return
+  }
+  const content = document.createElement('div')
+  const list = document.createElement('ul')
+  list.className = 'settings-reset-confirm-keys update-rebase-commits'
+  list.dataset.testid = 'update-rebase-commits'
+  for (const c of plan.commits || []) {
+    const li = document.createElement('li')
+    const sha = document.createElement('span')
+    sha.className = 'settings-reset-confirm-key'
+    sha.textContent = String(c.sha || '').slice(0, 7)
+    const subject = document.createElement('span')
+    subject.textContent = String(c.subject || '')
+    li.append(sha, subject)
+    list.appendChild(li)
+  }
+  if ((plan.commits || []).length < plan.ahead) {
+    const li = document.createElement('li')
+    li.textContent = t('updates.rebase.more', { n: plan.ahead - plan.commits.length })
+    list.appendChild(li)
+  }
+  const target = document.createElement('p')
+  target.textContent = plan.targetSource === 'ls-remote'
+    ? t('updates.rebase.target_now', { target: String(plan.target).slice(0, 12) })
+    : t('updates.rebase.target_fetch', { target: String(plan.target).slice(0, 12), age: Math.round((plan.localRefAgeS || 0) / 60) })
+  const windowNote = document.createElement('p')
+  windowNote.textContent = t('updates.rebase.window')
+  const agentNote = document.createElement('p')
+  agentNote.textContent = t('updates.rebase.agent_path')
+  content.append(list, target, windowNote, agentNote)
+  const ok = await confirmDialog({
+    title: t('updates.rebase.title'),
+    message: t('updates.rebase.message', { n: plan.ahead }),
+    okLabel: t('updates.rebase.ok'),
+    content,
+    wide: true,
+  })
+  if (!ok) return
+  const a = await fetch('/api/updates/rebase-approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hash: plan.hash }),
+  })
+  const approval = await a.json().catch(() => ({}))
+  if (!a.ok || typeof approval.id !== 'string') {
+    showToast(t('updates.rebase.approve_failed', { msg: approval.error || ('HTTP ' + a.status) }), { kind: 'error', duration: 12000 })
+    return
+  }
+  await runUpdate(false, approval.id)
+}
+
+async function runUpdate(autoStash, rebaseApproval) {
   const btn = document.getElementById('updatesApplyBtn')
   btn.disabled = true
   btn.querySelector('.btn-text').hidden = true
@@ -13358,7 +17426,9 @@ async function runUpdate(autoStash) {
     const res = await fetch('/api/updates/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ autoStash: autoStash === true }),
+      body: JSON.stringify(typeof rebaseApproval === 'string'
+        ? { autoStash: autoStash === true, rebaseApproval }
+        : { autoStash: autoStash === true }),
     })
     // Parse the body regardless of status so preflight reasons
     // (not-on-main / dirty-tree / detached-head returned as 409 by
@@ -13368,12 +17438,23 @@ async function runUpdate(autoStash) {
       resetBtn()
       // dirty-tree without autoStash: offer the auto-stash retry inline.
       if (data.reason === 'dirty-tree' && !autoStash) {
-        if (confirm(t('updates.confirm.stash'))) {
-          await runUpdate(true)
-        }
+        // update.sh stashes, updates and pops; a path whose pop conflicts stays on the updated version and the
+        // local change is left in the stash only (ANETTUPDATESTASH1102), hence the danger dialog.
+        const stash = await confirmDialog({
+          title: t('updates.confirm.stash_title'),
+          message: t('updates.confirm.stash'),
+          okLabel: t('updates.confirm.stash_ok'),
+          danger: true,
+        })
+        if (stash) await runUpdate(true)
         return
       }
-      showToast(t('updates.toast.not_started', { msg: data.error || ('HTTP ' + res.status) }))
+      // A diverged install: not a dead end, the approval dialog opens (AUTOUPDATEDIVERG1110).
+      if (data.reason === 'local-commits' && typeof rebaseApproval !== 'string') {
+        await offerRebaseUpdate()
+        return
+      }
+      showToast(t('updates.toast.not_started', { msg: data.error || ('HTTP ' + res.status) }), 'error')
       return
     }
     showToast(t('updates.toast.applying'))
@@ -13384,15 +17465,27 @@ async function runUpdate(autoStash) {
     await pollUpdateOutcome(resetBtn)
   } catch (err) {
     resetBtn()
-    showToast(t('updates.toast.error', {msg: err.message || err}))
+    showToast(t('updates.toast.error', {msg: err.message || err}), 'error')
   }
 }
+
+// How long the UI waits for the update verdict (UPDATEUIPLAFON1120, #2991). The
+// finalizer in update.sh runs _health up to twice (after the restart, and again
+// after a rollback), each bounded by its 120 s deadline plus one last
+// `curl -m 3` and `sleep 1` started just before it. The headroom covers
+// git pull + npm ci + build and the rollback's own npm ci + build. A dead new
+// build then still ends in "rolled back" / "failed" on a slow box, not in
+// "did not arrive in time". update-poll-cap.test.ts derives the health figure
+// from update.sh, so raising that window fails the test until this follows.
+const FINALIZER_HEALTH_WORST_S = 124
+const UPDATE_BUILD_HEADROOM_S = 300
+const UPDATE_POLL_CAP_MS = (2 * FINALIZER_HEALTH_WORST_S + UPDATE_BUILD_HEADROOM_S) * 1000
 
 // Poll /api/updates/status until the run finishes (pidfile gone AND a fresh
 // result is present), then show the true outcome. Reload only on success.
 async function pollUpdateOutcome(resetBtn) {
   const startedAt = Date.now()
-  const deadline = startedAt + 5 * 60_000   // hard cap: 5 min
+  const deadline = startedAt + UPDATE_POLL_CAP_MS
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 3000))
     let data
@@ -13408,29 +17501,44 @@ async function pollUpdateOutcome(resetBtn) {
     if (data && !data.running && fresh) {
       const st = result.status
       if (st === 'success') {
-        showToast(t('updates.toast.success', { old: result.old || '', new: result.new || '' }))
+        showToast(t('updates.toast.success', { old: result.old || '', new: result.new || '' }), 'success')
         setTimeout(() => window.location.reload(), 2000)
+        return
+      }
+      if (st === 'warning') {
+        // ANETTUPDATESTASH1102: the update applied, but something needs a
+        // human (stash conflict, settings.json gate). No auto-reload: it
+        // would wipe this message before anyone reads it.
+        if (resetBtn) resetBtn()
+        showToast(t('updates.toast.warning', { old: result.old || '', new: result.new || '', msg: result.message || '' }), { kind: 'warn', duration: 30000 })
         return
       }
       if (st === 'rolled-back') {
         if (resetBtn) resetBtn()
-        showToast(t('updates.toast.rolled_back', { old: result.old || '', msg: result.message || '' }))
+        showToast(t('updates.toast.rolled_back', { old: result.old || '', msg: result.message || '' }), 'error')
         renderDiagnoseOffer()
         return
       }
       // failed
       if (resetBtn) resetBtn()
-      showToast(t('updates.toast.failed', { phase: result.phase || '?', msg: result.message || ('code ' + result.code) }))
+      showToast(t('updates.toast.failed', { phase: result.phase || '?', msg: result.message || ('code ' + result.code) }), 'error')
       renderDiagnoseOffer()
       return
     }
   }
   if (resetBtn) resetBtn()
-  showToast(t('updates.toast.status_timeout'))
+  showToast(t('updates.toast.status_timeout'), 'warn')
 }
 
+// update.sh stops and starts the dashboard and the channels unit (scripts/stop.sh, start.sh), and channels.sh
+// always starts a fresh conversation; a dashboard that does not come up is rolled back to the previous version.
 document.getElementById('updatesApplyBtn').addEventListener('click', async () => {
-  if (!confirm(t('updates.confirm.apply'))) return
+  const confirmed = await confirmDialog({
+    title: t('updates.confirm.apply_title'),
+    message: t('updates.confirm.apply'),
+    okLabel: t('updates.confirm.apply_ok'),
+  })
+  if (!confirmed) return
   await runUpdate(false)
 })
 
@@ -13477,43 +17585,206 @@ function onboardingCurrentStep(s) {
 // Operator can dismiss the wizard (skip/close). A false positive must never
 // lock the dashboard, so the choice persists across reloads; normal UI still
 // covers any real setup that remains.
+// ONBOARDNOTG1108 (b): the close is remembered on the machine too (POST /api/onboarding/dismiss, the status's
+// `dismissed`). localStorage is bound to the origin, and the Bridge opens the dashboard on a new local port on every
+// connect, so a close kept only there was lost on every Bridge open. localStorage stays as the fallback for a caller the
+// server refuses (no owner session yet): that close holds on this origin, as before.
 const ONBOARDING_DISMISS_KEY = 'mvOnboardingDismissed'
+let onboardingDismissedOnServer = false
 function onboardingDismissed() {
+  if (onboardingDismissedOnServer) return true
   try { return localStorage.getItem(ONBOARDING_DISMISS_KEY) === '1' } catch { return false }
+}
+// Best effort: a refusal or a network error leaves the browser-local close in place.
+async function saveOnboardingDismissed(dismissed) {
+  try { await fetch('/api/onboarding/dismiss', { method: dismissed ? 'POST' : 'DELETE' }) } catch { /* offline */ }
 }
 function dismissOnboarding() {
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
+  onboardingDismissedOnServer = true
+  saveOnboardingDismissed(true)
   const overlay = document.getElementById('onboardingOverlay')
   if (overlay) { overlay.classList.remove('active'); overlay.hidden = true }
   document.body.style.overflow = ''
+  showSetupResumeBanner()
+}
+// The owner reopens the wizard (the auth banner, the setup-resume banner): both records are cleared.
+function undismissOnboarding() {
+  try { localStorage.removeItem(ONBOARDING_DISMISS_KEY) } catch { /* storage blocked */ }
+  onboardingDismissedOnServer = false
+  saveOnboardingDismissed(false)
+}
+// DOCKERFIXES1109 (2): a closed wizard had only one way back, the auth banner, and that one shows only while no
+// dashboard login exists. Whoever closed the wizard after creating the login (measured on the Docker trial, step 4)
+// had none. This banner shows while the wizard is closed AND the server still says the setup is unfinished; its
+// close hides it for this browser session only, so it cannot become the next dead end.
+const SETUP_RESUME_HIDE_KEY = 'mvSetupResumeHidden'
+async function showSetupResumeBanner(known) {
+  const banner = document.getElementById('setupResumeBanner')
+  if (!banner) return
+  let hidden = false
+  try { hidden = sessionStorage.getItem(SETUP_RESUME_HIDE_KEY) === '1' } catch { /* storage blocked */ }
+  if (hidden || !onboardingDismissed()) { banner.hidden = true; return }
+  // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 2): while the auth banner is actually SHOWN (no login yet),
+  // it is the one way back (its button opens the wizard too), so this one stays out of the way. Only while it is shown:
+  // once the owner closes it, initAuthBanner's dismiss re-runs this check and this banner comes back.
+  const auth = document.getElementById('authSetupBanner')
+  if (auth && !auth.hidden) { banner.hidden = true; return }
+  const s = known || await fetchOnboardingStatus()
+  banner.hidden = !(s && s.needsOnboarding)
+}
+function setupResumeMessage(text) {
+  const msg = document.getElementById('setupResumeMsg')
+  if (!msg) return
+  msg.textContent = text || ''
+  msg.hidden = !text
+}
+function wireSetupResumeBanner() {
+  const banner = document.getElementById('setupResumeBanner')
+  if (!banner) return
+  const go = document.getElementById('setupResumeGoBtn')
+  const close = document.getElementById('setupResumeDismiss')
+  if (close) close.addEventListener('click', () => {
+    try { sessionStorage.setItem(SETUP_RESUME_HIDE_KEY, '1') } catch { /* storage blocked */ }
+    banner.hidden = true
+  })
+  if (go) go.addEventListener('click', async () => {
+    const s = await fetchOnboardingStatus()
+    // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 1): an unreadable status (offline, a 5xx) used to hide
+    // the banner and open nothing, so there was no way back until a reload. The banner now stays, with a message.
+    if (!s) { setupResumeMessage(t('onboarding.resume.status_error')); return }
+    setupResumeMessage('')
+    banner.hidden = true
+    if (!s.needsOnboarding) return
+    undismissOnboarding()
+    renderOnboarding(s, await fetchOnboardingAuth())
+  })
 }
 async function initOnboarding() {
-  if (onboardingDismissed()) return
+  wireSetupResumeBanner()
+  if (onboardingDismissed()) { await showSetupResumeBanner(); return }
   const s = await fetchOnboardingStatus()
-  if (!s || !s.needsOnboarding) return
-  renderOnboarding(s)
+  if (!s) return
+  if (s.dismissed === true) { onboardingDismissedOnServer = true; await showSetupResumeBanner(s); return }
+  if (!s.needsOnboarding) return
+  renderOnboarding(s, await fetchOnboardingAuth())
 }
 async function refreshOnboarding() {
   const s = await fetchOnboardingStatus()
-  if (s) renderOnboarding(s)
+  if (s) renderOnboarding(s, await fetchOnboardingAuth())
+}
+// DOCKERUX1118 (owner 33327/33329, Samu 80886): the install's language on the wizard's first screen, in the container
+// only. Before the owner is signed in a click switches the wizard's text in this browser and is remembered; the
+// install's own language (its persona files and seeded texts, where untouched) changes once the owner is signed in,
+// through POST /api/onboarding/language, which also says which edited files it kept.
+const ONB_LANG_PENDING = 'marveen.onbLangPending'
+let onbLangState = { docker: false, installLang: null, loginStep: true, busy: false }
+function onbLangPending() { try { return localStorage.getItem(ONB_LANG_PENDING) } catch { return null } }
+function setOnbLangPending(lang) { try { if (lang) localStorage.setItem(ONB_LANG_PENDING, lang); else localStorage.removeItem(ONB_LANG_PENDING) } catch { /* ignore */ } }
+function syncOnboardingLang(s, loginStep) {
+  onbLangState = { ...onbLangState, docker: s.deployment === 'docker', installLang: s.installLang || null, loginStep }
+  const box = document.getElementById('onbLang')
+  if (!box) return
+  box.hidden = !onbLangState.docker
+  box.querySelectorAll('.onb-lang-btn').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.lang === window._lang))
+    b.disabled = onbLangState.busy
+  })
+}
+// The server's answer as one line: how many files follow the new language, and which edited ones were kept.
+function onbLangSummary(d) {
+  const files = Array.isArray(d.files) ? d.files : []
+  const done = files.filter((f) => f.result === 're-rendered' || f.result === 'added').length
+  const kept = files.filter((f) => f.result === 'kept_customized').map((f) => f.file)
+  return t('onboarding.lang.done', { done }) + (kept.length ? ' ' + t('onboarding.lang.kept', { files: kept.join(', ') }) : '')
+}
+async function switchInstallLang(lang) {
+  onbLangState.busy = true
+  const before = window._lang
+  try {
+    const r = await fetch('/api/onboarding/language', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang }) })
+    const d = await r.json().catch(() => ({}))
+    setOnbLangPending(null)
+    onbLangState.busy = false
+    if (r.ok && d.ok) {
+      window.setLang(lang)
+      await refreshOnboarding()
+      onbMsg(onbLangSummary(d))
+      return
+    }
+    // Not switched: the wizard stays in the install's language, so what it shows is what the agent will use.
+    window.setLang(onbLangState.installLang || before)
+    await refreshOnboarding()
+    onbMsg(t('onboarding.lang.failed', { error: d.error || r.status }), true)
+  } catch {
+    onbLangState.busy = false
+    window.setLang(before)
+    onbMsg(t('auth.login.err_network'), true)
+  }
+}
+document.querySelectorAll('#onbLang .onb-lang-btn').forEach((b) => b.addEventListener('click', async () => {
+  const lang = b.dataset.lang
+  if (onbLangState.busy || !onbLangState.docker) return
+  if (onbLangState.loginStep) {
+    // Not signed in yet: this browser only; the install follows right after the login.
+    setOnbLangPending(lang === onbLangState.installLang ? null : lang)
+    if (lang !== window._lang) window.setLang(lang)
+    applyOnboardingProviderTab()
+    await refreshOnboarding()
+    return
+  }
+  if (lang === onbLangState.installLang && lang === window._lang) return
+  await switchInstallLang(lang)
+}))
+// ONBOARDOWNERPW1107 (owner decision, 11-07): the wizard's FIRST step is the dashboard login, so every later step runs
+// in the owner's session (the Bridge key or the token plus the owner cookie) and never stops on a "go to Settings"
+// text. owner_session is in the status only for a caller that could hold it (the shared token, a FULL device key, a
+// session); false means this window can become the owner by creating or signing in to the login. An operator key or a
+// sub-agent token gets no such field, so no sign-in step it could never complete; an unreadable status skips the step
+// too, and the server's gate decides.
+async function fetchOnboardingAuth() {
+  try {
+    const r = await fetch('/api/auth/status', { cache: 'no-store' })
+    return r.ok ? await r.json() : null
+  } catch {
+    return null
+  }
+}
+function onboardingNeedsLogin(auth) {
+  return !!auth && auth.owner_session === false
+}
+// The bar's step for an onboarding step (onboardingCurrentStep, 1-4): the login is 1, the rest move one along.
+function onboardingDisplayStep(base, auth) {
+  return onboardingNeedsLogin(auth) ? 1 : base + 1
 }
 let onboardingChannelProvider = 'telegram'
 let onboardingAgentId = null
 // The step-3 tab is a static HTML label ("Telegram bot") that renderStaticI18n's generic data-i18n sweep would otherwise reset
 // to the Telegram wording on every language switch, so both call sites re-apply the provider-specific text here.
 function applyOnboardingProviderTab() {
-  const el = document.querySelector('#onboardingSteps .onboarding-step[data-ostep="3"] span:last-child')
+  const el = document.querySelector('#onboardingSteps .onboarding-step[data-ostep="4"] span:last-child')
   if (el) el.textContent = onboardingChannelProvider === 'slack' ? t('onboarding.step2.tab_slack') : t('onboarding.step2.tab')
 }
-function renderOnboarding(s) {
+function renderOnboarding(s, auth) {
   if (onboardingDismissed()) return
   const overlay = document.getElementById('onboardingOverlay')
   if (!overlay) return
   if (s.channelProvider) onboardingChannelProvider = s.channelProvider
   if (s.agentId) onboardingAgentId = s.agentId
   applyOnboardingProviderTab()
-  const step = onboardingCurrentStep(s)
-  if (step === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; return }
+  const base = onboardingCurrentStep(s)
+  if (base === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; return }
+  const loginStep = onboardingNeedsLogin(auth)
+  syncOnboardingLang(s, loginStep)
+  // DOCKERUX1118: a language chosen before the login is the install's now that the owner is signed in.
+  const pendingLang = onbLangPending()
+  if (!loginStep && onbLangState.docker && !onbLangState.busy && (pendingLang === 'en' || pendingLang === 'hu')) {
+    if (pendingLang === s.installLang) setOnbLangPending(null)
+    else { switchInstallLang(pendingLang); return }
+  }
+  // DOCKERHTTPS1119: the optional two-step sign-in step belongs to the login step (1) in the bar.
+  const totpOffer = !loginStep && onbTotpOfferPending()
+  const step = totpOffer ? 1 : onboardingDisplayStep(base, auth)
   overlay.hidden = false
   overlay.classList.add('active')
   document.body.style.overflow = 'hidden'
@@ -13526,20 +17797,170 @@ function renderOnboarding(s) {
   // of step 4 -- say so, or a fresh installer reads step 2's "saved" as "done"
   // and every later "bot token not found" as a failure (BK bootcamp, 07-28).
   const flowNote = document.getElementById('onbFlowNote')
-  if (flowNote) flowNote.textContent = step === 4 ? t('onboarding.flow_note_last') : t('onboarding.flow_note')
+  if (flowNote) flowNote.textContent = step === 5 ? t('onboarding.flow_note_last') : t('onboarding.flow_note')
   const body = document.getElementById('onboardingBody')
-  if (step === 1) body.innerHTML = onbIdentityHtml(s)
-  else if (step === 2) body.innerHTML = onbStep1Html(s)
-  else if (step === 3) body.innerHTML = onbStep2Html(s)
+  if (loginStep) {
+    body.innerHTML = onbLoginHtml(auth)
+    wireOnboardingLogin(auth)
+    return
+  }
+  if (totpOffer) { renderOnbTotpOffer(body); return }
+  if (base === 1) body.innerHTML = onbIdentityHtml(s)
+  else if (base === 2) body.innerHTML = onbStep1Html(s)
+  else if (base === 3) body.innerHTML = onbStep2Html(s)
   else body.innerHTML = onbStep3Html(s)
-  wireOnboarding(step)
+  wireOnboarding(base)
   // Step 3, token already on disk, managed-settings.json still missing: the status GET already knows this (no probe/write/restart triggered),
   // so show the sudo command right away instead of waiting for a Save click. Retry just re-polls status -- no token POST, no channel restart.
-  if (step === 3 && s.sudoCommand) showSudoModal(s.sudoCommand, () => refreshOnboarding())
+  if (base === 3 && s.sudoCommand) showSudoModal(s.sudoCommand, () => refreshOnboarding())
 }
 function onbMsg(text, isErr) {
   const el = document.getElementById('onbMsg')
   if (el) { el.textContent = text; el.className = 'onb-msg' + (isErr ? ' err' : ' ok') }
+}
+// ONBOARDOWNERPW1107: the login step, three forms. (a) no login yet: create it, then sign in with it at once;
+// (b) a login exists but this window holds no owner session: sign in; (c) only disabled logins: neither works over HTTP,
+// the machine-local CLI is the way. Own ids (onbLogin*): the Settings auth card has its own create form.
+function onbLoginHtml(auth) {
+  if (auth && auth.setup_required) {
+    return `<p>${escapeHtml(t('onboarding.login.create_desc'))}</p>`
+      + `<label class="form-label-sm">${escapeHtml(t('auth.login.username'))}</label>`
+      + `<input id="onbLoginUser" type="text" class="onb-input" maxlength="64" autocomplete="username" autocapitalize="off" spellcheck="false">`
+      + `<label class="form-label-sm">${escapeHtml(t('auth.card.new_password'))}</label>`
+      + `<input id="onbLoginPass" type="password" class="onb-input" autocomplete="new-password">`
+      + `<label class="form-label-sm">${escapeHtml(t('auth.card.repeat_password'))}</label>`
+      + `<input id="onbLoginPass2" type="password" class="onb-input" autocomplete="new-password">`
+      + `<button class="btn-primary btn-compact" id="onbLoginCreateBtn">${escapeHtml(t('onboarding.login.create_btn'))}</button>`
+      + `<div id="onbMsg" class="onb-msg"></div>`
+  }
+  if (auth && auth.login_available) {
+    return `<p>${escapeHtml(t('onboarding.login.signin_desc'))}</p>`
+      + `<label class="form-label-sm">${escapeHtml(t('auth.login.username'))}</label>`
+      + `<input id="onbLoginUser" type="text" class="onb-input" maxlength="64" autocomplete="username" autocapitalize="off" spellcheck="false">`
+      + `<label class="form-label-sm">${escapeHtml(t('auth.login.password'))}</label>`
+      + `<input id="onbLoginPass" type="password" class="onb-input" autocomplete="current-password">`
+      + `<button class="btn-primary btn-compact" id="onbLoginSignInBtn">${escapeHtml(t('auth.login.submit'))}</button>`
+      + `<div id="onbMsg" class="onb-msg"></div>`
+  }
+  return `<p>${escapeHtml(t('onboarding.login.disabled_only'))}</p><div id="onbMsg" class="onb-msg"></div>`
+}
+// The sign-in after a create, or on its own. On success the page reloads, like the login overlay: the cookie and the
+// stored token or key stay, and the wizard comes back on its next step with the whole page in the owner's session.
+async function onbSignIn(username, password) {
+  const r = await window.mvPasswordLogin(username, password)
+  if (r.ok) { window.location.reload(); return true }
+  // DOCKERHTTPS1119: the second factor is on: the code step, as in the login overlay.
+  if (r.totpRequired) { renderOnbTotpLogin(r.pending); return true }
+  if (r.status === 429) onbMsg(t('auth.login.err_throttled') + (r.retryAfter ? ` (${r.retryAfter}s)` : ''), true)
+  else if (r.code === 'totp_store_unavailable') onbMsg(t('auth.totp.err_unavailable'), true)
+  else if (r.status === 401) onbMsg(t('auth.login.err_invalid'), true)
+  else onbMsg(t('auth.login.err_network'), true)
+  return false
+}
+// DOCKERHTTPS1119: the optional two-step sign-in step, right after the owner login is created in the wizard. A flag for
+// this browser tab (no secret in it) carries "just created" across the sign-in's reload; Skip is the default action.
+const ONB_TOTP_OFFER_KEY = 'mvOnbTotpOffer'
+function onbTotpOfferPending() {
+  try { return sessionStorage.getItem(ONB_TOTP_OFFER_KEY) === '1' } catch { return false }
+}
+function setOnbTotpOffer(on) {
+  try { if (on) sessionStorage.setItem(ONB_TOTP_OFFER_KEY, '1'); else sessionStorage.removeItem(ONB_TOTP_OFFER_KEY) } catch { /* storage blocked */ }
+}
+function renderOnbTotpOffer(body) {
+  body.innerHTML = `<p><strong>${escapeHtml(t('onboarding.totp.title'))}</strong></p>`
+    + `<p>${escapeHtml(t('onboarding.totp.desc'))}</p>`
+    + `<div class="totp-actions" id="onbTotpActions">`
+    + `<button class="btn-primary btn-compact" id="onbTotpSkip">${escapeHtml(t('onboarding.totp.skip'))}</button>`
+    + `<button class="btn-secondary btn-compact" id="onbTotpStart">${escapeHtml(t('onboarding.totp.start'))}</button>`
+    + `</div>`
+    + `<div id="onbTotpFlow"></div>`
+    + `<div id="onbMsg" class="onb-msg"></div>`
+  const finish = () => { setOnbTotpOffer(false); refreshOnboarding() }
+  const skip = document.getElementById('onbTotpSkip')
+  skip.addEventListener('click', finish)
+  document.getElementById('onbTotpStart').addEventListener('click', () => {
+    document.getElementById('onbTotpActions').hidden = true
+    mountTotpSetup(document.getElementById('onbTotpFlow'), { idPrefix: 'onbTotpSetup', cancelLabel: t('onboarding.totp.skip'), onDone: finish })
+  })
+  setTimeout(() => skip.focus(), 50)
+}
+// The wizard's sign-in, second step: the shared code step in the wizard's body.
+function renderOnbTotpLogin(pending) {
+  const body = document.getElementById('onboardingBody')
+  if (!body) return
+  body.innerHTML = ''
+  body.appendChild(buildTotpCodeStep({
+    pending,
+    idPrefix: 'onbTotpLogin',
+    formClass: 'auth-form onb-totp-login',
+    descClass: '',
+    errClass: 'onb-msg err',
+    inputClass: 'onb-input',
+    submitClass: 'btn-primary btn-compact',
+    onExpired: async (msg) => { await refreshOnboarding(); onbMsg(msg, true) },
+  }))
+}
+function wireOnboardingLogin(auth) {
+  const field = (id) => document.getElementById(id)
+  const clearPasswords = () => { for (const id of ['onbLoginPass', 'onbLoginPass2']) { const el = field(id); if (el) el.value = '' } }
+  const createBtn = field('onbLoginCreateBtn')
+  if (createBtn) createBtn.addEventListener('click', async () => {
+    const username = (field('onbLoginUser').value || '').trim()
+    const p1 = field('onbLoginPass').value || ''
+    const p2 = field('onbLoginPass2').value || ''
+    if (!username || !p1) { onbMsg(t('auth.login.err_empty'), true); return }
+    if (p1 !== p2) { onbMsg(t('auth.card.err_mismatch'), true); return }
+    createBtn.disabled = true; onbMsg(t('onboarding.saving'))
+    try {
+      const r = await fetch('/api/auth/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: p1 }) })
+      const d = await r.json().catch(() => ({}))
+      if (r.ok) {
+        // DOCKERHTTPS1119: the optional two-step step comes right after this new login, past the sign-in's reload.
+        setOnbTotpOffer(true)
+        const signedIn = await onbSignIn(username, p1)
+        clearPasswords()
+        if (!signedIn) {
+          // The login exists, this window is not signed in: the step turns into the sign-in form.
+          await refreshOnboarding()
+          onbMsg(t('onboarding.login.created_signin'), true)
+        }
+        return
+      }
+      clearPasswords()
+      if (r.status === 403 || r.status === 409) {
+        // Another window created the login meanwhile (the server creates only one): sign in with it instead.
+        await refreshOnboarding()
+        onbMsg(t('onboarding.login.taken_signin'), true)
+        return
+      }
+      createBtn.disabled = false
+      onbMsg(d.error || t('auth.card.err_generic'), true)
+    } catch {
+      clearPasswords()
+      createBtn.disabled = false
+      onbMsg(t('auth.login.err_network'), true)
+    }
+  })
+  const signInBtn = field('onbLoginSignInBtn')
+  if (signInBtn) signInBtn.addEventListener('click', async () => {
+    const username = (field('onbLoginUser').value || '').trim()
+    const password = field('onbLoginPass').value || ''
+    if (!username || !password) { onbMsg(t('auth.login.err_empty'), true); return }
+    signInBtn.disabled = true
+    const ok = await onbSignIn(username, password)
+    clearPasswords()
+    if (!ok) signInBtn.disabled = false
+  })
+}
+// ONBOARDOWNERPW1107: an owner refusal inside the wizard. When this window can become the owner, the wizard goes back
+// to its login step (true). Otherwise (an operator key, a sub-agent token, an unreadable status, or a session the gate
+// still refused) the caller shows the server's own reason, and nothing jumps to Settings: ownerSessionText would open
+// the Settings page and hide the wizard, the very stop the owner ruled out.
+async function onbOwnerRefused(d) {
+  if (!d || d.code !== 'owner_session_required') return false
+  if (!onboardingNeedsLogin(await fetchOnboardingAuth())) return false
+  await refreshOnboarding()
+  return true
 }
 function onbIdentityHtml(s) {
   return `<p>${escapeHtml(t('onboarding.identity.desc'))}</p>`
@@ -13551,13 +17972,35 @@ function onbIdentityHtml(s) {
     + `<button class="btn-primary btn-compact" id="onbIdentityBtn">${escapeHtml(t('onboarding.identity.save_btn'))}</button>`
     + `<div id="onbMsg" class="onb-msg"></div>`
 }
+// HOSTINGERROUTER1122 (Samu 83036): on a Hostinger install the Claude step offers the Hostinger AI Router as its SECOND
+// choice; the Claude subscription stays the first, preselected one. Elsewhere the step is exactly as before.
+function onbRouterChoiceHtml(s) {
+  const r = s && s.router
+  if (!r || !r.available) return ''
+  const opts = (r.models || []).map((m) => `<option value="${escapeHtml(m)}"${m === r.defaultModel ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('')
+  return `<div role="radiogroup" style="display:flex;flex-direction:column;gap:6px;margin:6px 0 10px">`
+    + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="claude" checked>${escapeHtml(t('onboarding.router.choice_claude'))}</label>`
+    + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="router">${escapeHtml(t('onboarding.router.choice_router'))}</label>`
+    + `</div>`
+    + `<div id="onbRouterSection" hidden>`
+    + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.key_label'))}</label>`
+    + `<input id="onbRouterKey" type="password" class="onb-input" placeholder="sk-hstgr-..." autocomplete="off">`
+    + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.model_label'))}</label>`
+    + `<select id="onbRouterModel" class="onb-input">${opts}</select>`
+    + `<div class="onb-hint">${escapeHtml(t('onboarding.router.notice'))}</div>`
+    + `<div class="onb-hint">${escapeHtml(t('onboarding.router.more_models'))}</div>`
+    + `</div>`
+}
 function onbStep1Html(s) {
   return `<p>${escapeHtml(t('onboarding.step1.desc'))}</p>`
     + (s.claudeAuthPresent
       ? `<p class="onb-ok-line">${escapeHtml(t('onboarding.step1.auth_done'))}</p>`
-      : `<label class="form-label-sm">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
+      : onbRouterChoiceHtml(s)
+        + `<div id="onbClaudeSection">`
+        + `<label class="form-label-sm">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
         + `<input id="onbToken" type="password" class="onb-input" placeholder="sk-ant-oat01-..." autocomplete="off">`
         + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.token_hint'))}</div>`
+        + `</div>`
         + `<button class="btn-primary btn-compact" id="onbAuthBtn">${escapeHtml(t('onboarding.step1.save_btn'))}</button>`)
     + (s.claudeAuthPresent && !s.agentsRunning
       ? `<button class="btn-primary btn-compact" id="onbLaunchBtn">${escapeHtml(t('onboarding.step1.launch_btn'))}</button>`
@@ -13596,7 +18039,9 @@ function onbStep3Html(s) {
     : `<p class="onb-hint">${escapeHtml(t('onboarding.step3.svc_starting'))}</p>`
   return `<p>${escapeHtml(t('onboarding.step3.desc'))}</p>`
     + svcLine
-    + `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li></ol>`
+    + (onboardingChannelProvider === 'teams'
+      ? `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1_teams'))}</li><li>${escapeHtml(t('onboarding.step3.li2_teams'))}</li></ol>`
+      : `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li></ol>`)
     + `<div id="onbPending" class="onb-pending"></div>`
     + `<button class="btn-secondary btn-compact" id="onbRefreshBtn">${escapeHtml(t('onboarding.step3.refresh_btn'))}</button>`
     + `<div id="onbMsg" class="onb-msg"></div>`
@@ -13612,7 +18057,8 @@ function wireOnboarding(step) {
       try {
         const res = await fetch('/api/onboarding/identity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentName, ownerName }) })
         const d = await res.json().catch(() => ({}))
-        if (!res.ok) { idBtn.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+        // ONBOARDOWNERPW1107: an owner refusal takes the wizard back to its login step (onbOwnerRefused); otherwise the reason.
+        if (!res.ok) { idBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.error || t('onboarding.error'), true); return }
         // The name is live in the .env now -- repaint the chrome from
         // /api/marveen so the sidebar/title reflect it immediately, and
         // surface the automatic channels restart (same pattern as the
@@ -13629,20 +18075,35 @@ function wireOnboarding(step) {
   }
   if (step === 2) {
     const authBtn = document.getElementById('onbAuthBtn')
+    // HOSTINGERROUTER1122: the router choice (present only on a Hostinger install) swaps the token field for its own.
+    const onbRouterSelected = () => (document.querySelector('input[name="onbAuthKind"]:checked') || {}).value === 'router'
+    document.querySelectorAll('input[name="onbAuthKind"]').forEach((el) => el.addEventListener('change', () => {
+      const router = onbRouterSelected()
+      const rs = document.getElementById('onbRouterSection')
+      const cs = document.getElementById('onbClaudeSection')
+      if (rs) rs.hidden = !router
+      if (cs) cs.hidden = router
+    }))
     if (authBtn) authBtn.addEventListener('click', async () => {
-      const token = (document.getElementById('onbToken').value || '').trim()
-      if (!token) { onbMsg(t('onboarding.step1.token_empty'), true); return }
+      const router = onbRouterSelected()
+      const token = router ? '' : (document.getElementById('onbToken').value || '').trim()
+      const routerKey = router ? (document.getElementById('onbRouterKey').value || '').trim() : ''
+      const routerModel = router ? (document.getElementById('onbRouterModel').value || '') : ''
+      if (router && !routerKey) { onbMsg(t('onboarding.router.key_empty'), true); return }
+      if (!router && !token) { onbMsg(t('onboarding.step1.token_empty'), true); return }
       authBtn.disabled = true; onbMsg(t('onboarding.saving'))
       try {
-        const res = await fetch('/api/onboarding/claude-auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })
+        const payload = router ? { routerKey, routerModel } : { token }
+        const res = await fetch('/api/onboarding/claude-auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         const d = await res.json().catch(() => ({}))
-        if (!res.ok) { authBtn.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+        if (!res.ok) { authBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : onbAuthErrorText(d, router), true); return }
         // Fresh-install path: the server restarts the (previously
         // unauthenticated) channels session right after the first auth save --
         // surface that, and on failure show the manual restart step instead of
         // silently advancing.
         if (d.restartError) { authBtn.disabled = false; onbMsg(t('onboarding.step1.saved_restart_failed', { cmd: d.restartCommand || '' }), true); setTimeout(refreshOnboarding, 6000); return }
         if (d.restarted) { onbMsg(t('onboarding.step1.saved_restarted')); setTimeout(refreshOnboarding, 2500); return }
+        if (d.router) { onbMsg(t('onboarding.router.saved', { model: d.model || '' })); await refreshOnboarding(); return }
         onbMsg(d.verified ? t('onboarding.step1.saved_verified') : t('onboarding.step1.saved_unverified'))
         await refreshOnboarding()
       } catch (e) { authBtn.disabled = false; onbMsg((e && e.message) || t('onboarding.error'), true) }
@@ -13696,7 +18157,8 @@ function wireOnboarding(step) {
           showSudoModal(d.sudoCommand, () => botBtn.click())
           return
         }
-        if (!res.ok) { botBtn.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+        // ONBOARDOWNERPW1107: an owner refusal takes the wizard back to its login step (onbOwnerRefused); otherwise the reason.
+        if (!res.ok) { botBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.error || t('onboarding.error'), true); return }
         // The server restarts the channels session so the new bot token goes
         // live. Do NOT advance on a timer: the restart response is a dispatch
         // receipt, and the cold start is ~minutes. Wait for the MEASURED
@@ -13707,7 +18169,8 @@ function wireOnboarding(step) {
         // #1878 (6): a failed restart is said at once, not after the ~2 min wait below.
         if (d.restartError) { botBtn.disabled = false; onbMsg(t('onboarding.step2.saved_restart_failed', { cmd: d.restartCommand || '' }), true); return }
         onbMsg(d.restarted ? t('onboarding.step2.saved_restarted') : t('onboarding.step2.saved'))
-        onbMsg(t('onboarding.step2.waiting_channel'))
+        // INSTTGPOLLWARN1119: onbMsg replaces its text, so the note rides with the message that stays during the wait.
+        onbMsg(t('onboarding.step2.waiting_channel') + (d.pollerNote ? ' ' + t('channel.telegram.poller_unverifiable') : ''))
         const outcome = await waitForChannelLive(fetchOnboardingStatus, 3000, 40)  // ~2 min bound
         if (outcome === 'live') { await refreshOnboarding() }
         else { botBtn.disabled = false; onbMsg(t('onboarding.step2.channel_slow'), true) }
@@ -13766,7 +18229,8 @@ function wireOnboarding(step) {
           try {
             const res = await fetch(`/api/agents/${encodeURIComponent(onboardingAgentId || mainAgentId())}/channels/${onboardingChannelProvider}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: b.dataset.code }) })
             const d = await res.json().catch(() => ({}))
-            if (!res.ok) { b.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+            // ONBOARDOWNERPW1107: an owner refusal takes the wizard back to its login step (onbOwnerRefused); otherwise the reason.
+            if (!res.ok) { b.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.error || t('onboarding.error'), true); return }
             onbMsg(t('onboarding.step3.approved'))
             setTimeout(refreshOnboarding, 1500)
           } catch (e) { b.disabled = false; onbMsg((e && e.message) || t('onboarding.error'), true) }
@@ -13787,6 +18251,10 @@ function wireOnboarding(step) {
 populateAvatarGrid()
 loadMemAgents()
 loadOverview()
+// The overview is the landing page without going through switchPage(), so its
+// live team-graph border needs the busy poll started here too. A tab opened in
+// the background starts it on its first visibilitychange instead.
+if (!document.hidden && !document.getElementById('overviewPage').hidden) startAgentsBusyPoll()
 loadAvailableModels()
 loadOllamaModels()
 {
@@ -13855,10 +18323,10 @@ function fallbackCopyToClipboard(text, btn) {
       btn.textContent = t('common.copied')
       setTimeout(() => { btn.textContent = t('common.copy') }, 1500)
     } else {
-      showToast(t('common.toast.copy_failed'))
+      showToast(t('common.toast.copy_failed'), 'error')
     }
   } catch {
-    showToast(t('common.toast.copy_failed'))
+    showToast(t('common.toast.copy_failed'), 'error')
   }
   document.body.removeChild(ta)
 }
@@ -13922,7 +18390,7 @@ document.getElementById('chSlackManifestBtn').addEventListener('click', async ()
     const data = await res.json()
     showSlackManifestModal(data.manifest, data.instructions)
   } catch {
-    showToast(t('channel.toast.manifest_failed'))
+    showToast(t('channel.toast.manifest_failed'), 'error')
   } finally {
     btn.disabled = false
   }
@@ -14091,9 +18559,9 @@ function renderRecallTimeline(el, data) {
 
 function esc(s) {
   if (!s) return ''
-  const d = document.createElement('div')
-  d.textContent = String(s)
-  return d.innerHTML
+  // Quote-safe like escapeHtml: esc() output also lands in attributes
+  // (data-cat, style), where a bare " would break out of the attribute.
+  return escapeHtml(String(s))
 }
 
 // ============================================================
@@ -14136,8 +18604,8 @@ async function loadBgTasksPage() {
 async function startBgTask() {
   const agent = document.getElementById('bgAgent').value
   const prompt = document.getElementById('bgPrompt').value.trim()
-  if (!agent) { showToast(t('bgTasks.select_agent')); return }
-  if (!prompt) { showToast(t('bgTasks.enter_task')); return }
+  if (!agent) { showToast(t('bgTasks.select_agent'), 'warn'); return }
+  if (!prompt) { showToast(t('bgTasks.enter_task'), 'warn'); return }
 
   const btn = document.getElementById('bgStartBtn')
   btn.disabled = true
@@ -14149,14 +18617,14 @@ async function startBgTask() {
     })
     const data = await res.json()
     if (!res.ok) {
-      showToast(data.error || t('common.error'))
+      showToast(data.error || t('common.error'), 'error')
       return
     }
     document.getElementById('bgPrompt').value = ''
-    showToast(t('bgTasks.toast.started'))
+    showToast(t('bgTasks.toast.started'), 'success')
     loadBgTasks()
   } catch {
-    showToast(t('bgTasks.toast.start_error'))
+    showToast(t('bgTasks.toast.start_error'), 'error')
   } finally {
     btn.disabled = false
   }
@@ -14180,26 +18648,26 @@ async function loadBgTasks() {
       return
     }
 
-    list.innerHTML = tasks.map(t => {
+    list.innerHTML = tasks.map(task => {
       const statusColors = { running: '#f59e0b', done: '#22c55e', failed: '#ef4444', timeout: '#6b7280' }
       const statusLabels = { running: () => t('bgTasks.status.running'), done: () => t('bgTasks.status.done'), failed: () => t('bgTasks.status.failed'), timeout: () => t('bgTasks.status.timeout') }
-      const color = statusColors[t.status] || '#6b7280'
-      const labelRaw = statusLabels[t.status]; const label = labelRaw ? (typeof labelRaw === 'function' ? labelRaw() : labelRaw) : t.status
-      const output = t.output ? `<pre style="margin-top:8px;padding:8px;background:var(--bg);border-radius:6px;font-size:12px;max-height:200px;overflow:auto;white-space:pre-wrap;">${esc(t.output.slice(-2000))}</pre>` : ''
+      const color = statusColors[task.status] || '#6b7280'
+      const labelRaw = statusLabels[task.status]; const label = labelRaw ? (typeof labelRaw === 'function' ? labelRaw() : labelRaw) : task.status
+      const output = task.output ? `<pre style="margin-top:8px;padding:8px;background:var(--bg);border-radius:6px;font-size:12px;max-height:200px;overflow:auto;white-space:pre-wrap;">${esc(task.output.slice(-2000))}</pre>` : ''
       return `<div style="margin-bottom:12px;padding:12px 16px;border-radius:8px;background:var(--surface);border:1px solid var(--border);border-left:3px solid ${color};">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
           <div style="display:flex;gap:8px;align-items:center;">
-            <span style="font-weight:600;font-size:13px;">${esc(t.id)}</span>
-            <span class="badge" style="font-size:11px;background:${color};color:#fff;padding:2px 8px;border-radius:12px;">${label}</span>
-            <span class="badge" style="font-size:11px;background:var(--primary);color:#fff;padding:2px 8px;border-radius:12px;">${esc(t.agent_id)}</span>
+            <span style="font-weight:600;font-size:13px;">${esc(task.id)}</span>
+            <span class="badge" style="font-size:11px;background:${color};color:#fff;padding:2px 8px;border-radius:12px;">${escapeHtml(label)}</span>
+            <span class="badge" style="font-size:11px;background:var(--primary);color:#fff;padding:2px 8px;border-radius:12px;">${esc(task.agent_id)}</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
-            <span style="font-size:12px;color:var(--text-muted)">${esc(t.started_label)}</span>
-            ${t.status === 'running' ? `<button class="btn btn-sm" onclick="viewBgTask('${esc(t.id)}')" style="font-size:11px;padding:2px 8px;">${t('bgTasks.output_btn')}</button><button class="btn btn-sm" onclick="cancelBgTask('${esc(t.id)}')" style="font-size:11px;padding:2px 8px;color:var(--danger)">${t('bgTasks.stop_btn')}</button>` : ''}
+            <span style="font-size:12px;color:var(--text-muted)">${esc(task.started_label)}</span>
+            ${task.status === 'running' ? `<button class="btn btn-sm" onclick="viewBgTask(${jsArg(task.id)})" style="font-size:11px;padding:2px 8px;">${t('bgTasks.output_btn')}</button><button class="btn btn-sm" onclick="cancelBgTask(${jsArg(task.id)}, ${jsArg(task.agent_id)})" style="font-size:11px;padding:2px 8px;color:var(--danger)">${t('bgTasks.stop_btn')}</button>` : ''}
           </div>
         </div>
-        <div style="font-size:13px;color:var(--text-primary);margin-bottom:4px;">${esc(t.prompt)}</div>
-        ${t.finished_label ? `<div style="font-size:12px;color:var(--text-muted);">${t('bgTasks.finished_label')} ${esc(t.finished_label)}</div>` : ''}
+        <div style="font-size:13px;color:var(--text-primary);margin-bottom:4px;">${esc(task.prompt)}</div>
+        ${task.finished_label ? `<div style="font-size:12px;color:var(--text-muted);">${t('bgTasks.finished_label')} ${esc(task.finished_label)}</div>` : ''}
         ${output}
       </div>`
     }).join('')
@@ -14211,7 +18679,7 @@ async function loadBgTasks() {
 async function viewBgTask(id) {
   try {
     const res = await fetch(`/api/background-tasks/${id}`)
-    if (!res.ok) { showToast(t('bgTasks.load_error')); return }
+    if (!res.ok) { showToast(t('bgTasks.load_error'), 'error'); return }
     const task = await res.json()
     const output = task.liveOutput || task.output || t('bgTasks.no_output')
     const modal = document.createElement('div')
@@ -14227,22 +18695,29 @@ async function viewBgTask(id) {
     modal.addEventListener('click', e => { if (e.target === modal) modal.remove() })
     document.getElementById('bgModalClose').addEventListener('click', () => modal.remove())
   } catch {
-    showToast('Hiba')
+    showToast(t('bgTasks.load_error'), 'error')
   }
 }
 
-async function cancelBgTask(id) {
-  if (!confirm(t('bgTasks.cancel.confirm'))) return
+async function cancelBgTask(id, agent) {
+  // The server kills the task's tmux session; the output so far is kept on the task.
+  const confirmed = await confirmDialog({
+    title: t('bgTasks.cancel.title'),
+    message: agent ? t('bgTasks.cancel.confirm', { id, agent }) : t('bgTasks.cancel.confirm_no_agent', { id }),
+    okLabel: t('bgTasks.cancel.ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
-    const res = await fetch(`/api/background-tasks/${id}`, { method: 'DELETE' })
+    const res = await fetch(`/api/background-tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
     if (res.ok) {
-      showToast(t('bgTasks.toast.stopped'))
+      showToast(t('bgTasks.toast.stopped'), 'success')
       loadBgTasks()
     } else {
-      showToast(t('bgTasks.toast.stop_error'))
+      showToast(t('bgTasks.toast.stop_error'), 'error')
     }
   } catch {
-    showToast('Hiba')
+    showToast(t('bgTasks.toast.stop_error'), 'error')
   }
 }
 
@@ -14323,7 +18798,7 @@ async function setAutonomyLevel(key, level) {
     })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      showToast(data.error || 'Hiba')
+      showToast(data.error || t('common.error_save'), 'error')
       return
     }
     // Refresh the settings tab autonomy grid if it is visible
@@ -14331,7 +18806,7 @@ async function setAutonomyLevel(key, level) {
     const tabFooter = document.getElementById('settingsAutonomyUpdatedAt')
     if (tabGrid) renderAutonomyContent(tabGrid, tabFooter)
   } catch {
-    showToast(t('kanban.toast.save_error'))
+    showToast(t('kanban.toast.save_error'), 'error')
   }
 }
 
@@ -14451,7 +18926,11 @@ function _renderApprovalsTable() {
            <button class="btn-danger btn-compact approvals-decide" data-id="${escapeAttr(a.id)}" data-decision="rejected" style="font-size:11px">${t('approvals.btn.reject')}</button>
          </div>`
       : (() => {
-          const resolvedBy = escapeHtml(a.resolved_by || '')
+          // APPROVALSLACK1030 B: a decision taken in Slack gets a readable label; the raw value stays beside it.
+          const rawBy = a.resolved_by || ''
+          const byLabel = rawBy.startsWith('slack_reply:') ? t('approvals.by.slack_reply')
+            : rawBy.startsWith('slack_reaction:') ? t('approvals.by.slack_reaction') : ''
+          const resolvedBy = byLabel ? `${escapeHtml(byLabel)} <span style="opacity:0.7">(${escapeHtml(rawBy)})</span>` : escapeHtml(rawBy)
           if (!a.resolved_at) return `<span style="font-size:12px;color:var(--text-muted)">${resolvedBy}</span>`
           const resolvedDate = new Date(a.resolved_at * 1000)
           const requestedDate = a.requested_at ? new Date(a.requested_at * 1000) : null
@@ -14481,7 +18960,7 @@ function _renderApprovalsTable() {
 function _approvalBadge(status) {
   const colors = { pending: 'var(--warning)', approved: 'var(--success)', rejected: 'var(--danger)', timeout: 'var(--text-muted)' }
   const color = colors[status] || 'var(--text-muted)'
-  return `<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;background:color-mix(in srgb,${color} 15%,transparent);color:${color}">${t('approvals.status.' + status) || status}</span>`
+  return `<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;background:color-mix(in srgb,${color} 15%,transparent);color:${color}">${escapeHtml(t('approvals.status.' + status) || status)}</span>`
 }
 
 function _updateCountdowns() {
@@ -14525,21 +19004,41 @@ function _renderApprovalsPagination(total) {
 
 async function _resolveApproval(id, decision) {
   try {
+    const payload = { status: decision, resolved_by: 'dashboard' }
+    // AGENTCREATEPR2-1119: a new agent is approved on the WHOLE server-rendered spec (the table shows 80 characters),
+    // and the click sends back the hash the owner was shown; the server decides with it.
+    const row = _approvalsAll.find(a => a.id === id)
+    // SCHEDPROPOSAL1126: a schedule_change proposal the same way (its text is the server-rendered field diff).
+    if (row && (row.category === 'agent_create' || row.category === 'schedule_change') && decision === 'approved') {
+      const pre = document.createElement('pre')
+      pre.className = 'approval-spec-text'
+      pre.style.whiteSpace = 'pre-wrap'
+      pre.textContent = row.action_description
+      const ok = await confirmDialog({
+        title: t(`approvals.${row.category}.confirm_title`),
+        message: t(`approvals.${row.category}.confirm_message`, { code: String(row.content_hash || '').slice(0, 8) }),
+        okLabel: t(`approvals.${row.category}.confirm_ok`),
+        content: pre,
+        wide: true,
+      })
+      if (!ok) return
+      payload.content_hash = row.content_hash
+    }
     const res = await fetch(`/api/approvals/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: decision, resolved_by: 'dashboard' }),
+      body: JSON.stringify(payload),
     })
     const data = await res.json()
-    if (!res.ok) { showToast(t('approvals.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
-    showToast(t(decision === 'approved' ? 'approvals.toast.approved' : 'approvals.toast.rejected'))
+    if (!res.ok) { showToast(t('approvals.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
+    showToast(t(decision === 'approved' ? 'approvals.toast.approved' : 'approvals.toast.rejected'), decision === 'approved' ? 'success' : undefined)
     // Update in-place to avoid full reload flicker
     const idx = _approvalsAll.findIndex(a => a.id === id)
     if (idx !== -1) _approvalsAll[idx] = data
     _renderApprovalsStats()
     _renderApprovalsTable()
   } catch (err) {
-    showToast(t('approvals.toast.error', { msg: String(err.message || err) }))
+    showToast(t('approvals.toast.error', { msg: String(err.message || err) }), 'error')
   }
 }
 
@@ -14593,6 +19092,404 @@ function markSettingDirty(key, input, originalValue, type, errorEl) {
 
 const SETTINGS_ACTIVE_TAB_KEY = 'settings-active-tab'
 
+// === Two-step sign-in (TOTP, DOCKERHTTPS1119) ===
+// Off by default. The login overlay and the wizard's sign-in ask for the code after a right password (401
+// totp_required); Settings and the wizard's optional step turn it on and off. Every branch is keyed on the contract's
+// `code`, never on the English `error` text. The calls go through window.mvTotpCall (the unwrapped fetch).
+
+// What an answer of these endpoints means. Pure, so the tests run the shipped code.
+function totpOutcome(status, body) {
+  const CODE_KINDS = {
+    totp_invalid: 'invalid',
+    totp_pending_expired: 'expired',
+    totp_store_unavailable: 'unavailable',
+    totp_already_enabled: 'already_on',
+    totp_not_enabled: 'not_on',
+    totp_setup_missing: 'setup_missing',
+    totp_code_required: 'code_required',
+    owner_session_required: 'owner',
+  }
+  const b = body && typeof body === 'object' ? body : {}
+  const code = typeof b.code === 'string' ? b.code : ''
+  if (!status) return { kind: 'network' }
+  if (status >= 200 && status < 300) {
+    return {
+      kind: 'ok',
+      backupUsed: b.backup_code_used === true,
+      left: Number.isInteger(b.backup_codes_left) ? b.backup_codes_left : null,
+    }
+  }
+  if (status === 429) return { kind: 'throttled', retry: Number.isInteger(b.retry_after_s) ? b.retry_after_s : 0 }
+  if (code === 'totp_required') {
+    return typeof b.pending === 'string' && b.pending ? { kind: 'totp_required', pending: b.pending } : { kind: 'other' }
+  }
+  if (Object.prototype.hasOwnProperty.call(CODE_KINDS, code)) {
+    const kind = CODE_KINDS[code]
+    return kind === 'owner' ? { kind, setupRequired: b.setup_required === true } : { kind }
+  }
+  // A 401 without a code is the password's: "Invalid credentials" at login, at disable (and at enable).
+  if (status === 401 && !code) return { kind: 'bad_password' }
+  return { kind: 'other' }
+}
+function totpOutcomeText(o) {
+  switch (o && o.kind) {
+    case 'invalid': return t('auth.totp.err_invalid')
+    case 'expired': return t('auth.totp.err_expired')
+    case 'unavailable': return t('auth.totp.err_unavailable')
+    case 'throttled': return t('auth.login.err_throttled') + (o.retry ? ` (${o.retry}s)` : '')
+    case 'bad_password': return t('auth.totp.err_password')
+    case 'code_required': return t('auth.totp.err_code_required')
+    case 'owner': return t(o.setupRequired ? 'auth.totp.err_owner_setup' : 'auth.totp.err_owner')
+    case 'already_on': return t('auth.totp.err_already_on')
+    case 'not_on': return t('auth.totp.err_not_on')
+    case 'setup_missing': return t('auth.totp.err_setup_missing')
+    case 'network': return t('auth.login.err_network')
+    default: return t('auth.card.err_generic')
+  }
+}
+// After a backup-code sign-in: the count, and at 0-2 the way to new codes.
+function totpBackupLeftText(n) {
+  const left = Number.isInteger(n) ? n : 0
+  return t('auth.totp.backup_left', { n: left }) + (left <= 2 ? ' ' + t('auth.totp.backup_low') : '')
+}
+// The base32 key in groups of four, for typing it by hand.
+function totpGroupSecret(secret) {
+  return String(secret || '').replace(/\s+/g, '').replace(/(.{4})(?=.)/g, '$1 ')
+}
+
+// The code step of the sign-in (the login overlay and the wizard). The pending token stays in this closure only.
+// opts: pending, idPrefix, title?, formClass, descClass, errClass, inputClass?, submitClass?, cancel? {label, onClick},
+// onExpired(msg). The markup is static; ids and classes are set on the elements (data-totp names the parts).
+function buildTotpCodeStep(opts) {
+  const p = opts.idPrefix
+  let pending = opts.pending
+  const form = document.createElement('form')
+  form.className = (opts.formClass || '') + ' totp-code-step'
+  form.id = p + '-form'
+  form.innerHTML =
+    (opts.title ? `<h2>${escapeHtml(opts.title)}</h2>` : '') +
+    `<p data-totp="desc"></p>` +
+    `<input data-totp="code" type="text" autocapitalize="off" autocorrect="off" spellcheck="false">` +
+    `<button type="button" class="totp-switch" data-totp="switch"></button>` +
+    `<button type="submit" data-totp="submit">${escapeHtml(t('auth.totp.verify'))}</button>` +
+    `<div data-totp="err" role="alert"></div>`
+  const descEl = form.querySelector('[data-totp="desc"]')
+  const codeEl = form.querySelector('[data-totp="code"]')
+  const switchEl = form.querySelector('[data-totp="switch"]')
+  const submitEl = form.querySelector('[data-totp="submit"]')
+  const errEl = form.querySelector('[data-totp="err"]')
+  descEl.className = opts.descClass || 'auth-muted'
+  descEl.id = p + '-desc'
+  codeEl.className = opts.inputClass || ''
+  codeEl.id = p + '-code'
+  switchEl.id = p + '-switch'
+  submitEl.className = opts.submitClass || ''
+  submitEl.id = p + '-submit'
+  errEl.className = opts.errClass || 'auth-form-msg err'
+  errEl.id = p + '-err'
+  if (opts.cancel) {
+    const c = document.createElement('button')
+    c.type = 'button'
+    c.className = 'btn-secondary btn-compact'
+    c.id = p + '-cancel'
+    c.textContent = opts.cancel.label
+    c.addEventListener('click', opts.cancel.onClick)
+    form.appendChild(c)
+  }
+  let backup = false
+  const setMode = (toBackup) => {
+    backup = toBackup
+    codeEl.value = ''
+    descEl.textContent = t(backup ? 'auth.totp.login_backup_desc' : 'auth.totp.login_code_desc')
+    codeEl.placeholder = t(backup ? 'auth.totp.backup_placeholder' : 'auth.totp.code_placeholder')
+    codeEl.setAttribute('inputmode', backup ? 'text' : 'numeric')
+    codeEl.setAttribute('autocomplete', backup ? 'off' : 'one-time-code')
+    codeEl.maxLength = backup ? 40 : 7
+    switchEl.textContent = t(backup ? 'auth.totp.use_app_code' : 'auth.totp.use_backup')
+    errEl.textContent = ''
+    setTimeout(() => codeEl.focus(), 50)
+  }
+  switchEl.addEventListener('click', () => setMode(!backup))
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const code = (codeEl.value || '').trim()
+    if (!code) { errEl.textContent = t('auth.totp.err_code_required'); return }
+    errEl.textContent = ''
+    submitEl.disabled = true
+    const r = await window.mvTotpCall('POST', '/api/auth/login/totp', { pending, code })
+    submitEl.disabled = false
+    const o = totpOutcome(r.status, r.body)
+    if (o.kind === 'ok') {
+      pending = null
+      if (!o.backupUsed) { window.location.reload(); return }
+      // Signed in with a backup code: the remaining count first, then on.
+      for (const el of [codeEl, switchEl, submitEl, errEl]) el.remove()
+      const cancelEl = form.querySelector('.btn-secondary')
+      if (cancelEl) cancelEl.remove()
+      descEl.id = p + '-left'
+      descEl.textContent = totpBackupLeftText(o.left)
+      const go = document.createElement('button')
+      go.type = 'button'
+      go.className = opts.submitClass || ''
+      go.id = p + '-continue'
+      go.textContent = t('auth.totp.continue')
+      go.addEventListener('click', () => window.location.reload())
+      form.appendChild(go)
+      setTimeout(() => go.focus(), 50)
+      return
+    }
+    if (o.kind === 'expired') { pending = null; opts.onExpired(totpOutcomeText(o)); return }
+    errEl.textContent = totpOutcomeText(o)
+    if (o.kind === 'invalid') codeEl.select()
+  })
+  setMode(false)
+  return form
+}
+
+// Turning it on: setup -> QR + key -> password and code -> enable -> the backup codes, once. The same component in
+// Settings and in the wizard. The key and the URI live only in this closure, the QR and the grouped key under it;
+// they and the codes are dropped when the component closes. opts: idPrefix, cancelLabel, onDone(enabledNow).
+// The markup is static; the parts are found by data-totp and get their ids (idPrefix + name) after rendering.
+function mountTotpSetup(host, opts) {
+  const p = opts.idPrefix
+  let secret = null
+  let uri = null
+  let codes = null
+  const close = (enabled) => {
+    secret = null; uri = null; codes = null
+    host.innerHTML = ''
+    opts.onDone(enabled)
+  }
+  const name = (el) => el.dataset.totp.charAt(0).toUpperCase() + el.dataset.totp.slice(1)
+  const tagIds = () => { host.querySelectorAll('[data-totp]').forEach((el) => { el.id = p + name(el) }) }
+  const say = (text, isErr) => {
+    const m = host.querySelector('[data-totp="msg"]')
+    if (!m) return
+    m.className = 'auth-form-msg' + (isErr ? ' err' : ' ok')
+    m.textContent = text
+  }
+  function renderError(text, alreadyOn) {
+    host.innerHTML = `<div class="totp-setup"><p class="auth-form-msg err" data-totp="msg"></p>` +
+      `<div class="totp-actions"><button type="button" class="btn-secondary btn-compact" data-totp="close"></button></div></div>`
+    tagIds()
+    host.querySelector('[data-totp="msg"]').textContent = text
+    const btn = host.querySelector('[data-totp="close"]')
+    btn.textContent = opts.cancelLabel
+    btn.addEventListener('click', () => close(alreadyOn))
+  }
+  async function start(note) {
+    host.innerHTML = `<p class="auth-muted">${escapeHtml(t('common.loading'))}</p>`
+    const r = await window.mvTotpCall('POST', '/api/auth/totp/setup', {})
+    if (!host.isConnected) return
+    const o = totpOutcome(r.status, r.body)
+    if (o.kind !== 'ok' || !r.body || typeof r.body.secret !== 'string' || typeof r.body.otpauth_uri !== 'string') {
+      renderError(o.kind === 'ok' ? t('auth.card.err_generic') : totpOutcomeText(o), o.kind === 'already_on')
+      return
+    }
+    secret = r.body.secret
+    uri = r.body.otpauth_uri
+    renderScan(note)
+  }
+  function renderScan(note) {
+    host.innerHTML =
+      `<div class="totp-setup">` +
+        `<p class="auth-muted">${escapeHtml(t('auth.totp.setup_scan'))}</p>` +
+        `<div class="totp-qr" data-totp="qr"></div>` +
+        `<p class="auth-muted" data-totp="secretLabel">${escapeHtml(t('auth.totp.setup_manual'))}</p>` +
+        `<div class="totp-secret-row"><code class="totp-secret" data-totp="secret"></code>` +
+          `<button type="button" class="btn-secondary btn-compact" data-totp="copySecret">${escapeHtml(t('auth.totp.copy'))}</button></div>` +
+        `<p class="auth-muted">${escapeHtml(t('auth.totp.setup_confirm'))}</p>` +
+        `<div class="auth-form">` +
+          `<input data-totp="pass" type="password" autocomplete="current-password" placeholder="${escapeHtml(t('auth.card.current_password'))}">` +
+          `<input data-totp="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="${escapeHtml(t('auth.totp.code_placeholder'))}">` +
+          `<div class="totp-actions">` +
+            `<button type="button" class="btn-primary btn-compact" data-totp="enable">${escapeHtml(t('auth.totp.turn_on'))}</button>` +
+            `<button type="button" class="btn-secondary btn-compact" data-totp="cancel"></button>` +
+          `</div>` +
+          `<div class="auth-form-msg" data-totp="msg"></div>` +
+        `</div>` +
+      `</div>`
+    tagIds()
+    host.querySelector('[data-totp="secret"]').textContent = totpGroupSecret(secret)
+    host.querySelector('[data-totp="cancel"]').textContent = opts.cancelLabel
+    const qrBox = host.querySelector('[data-totp="qr"]')
+    let drawn = false
+    if (typeof qrcode === 'function') {
+      try {
+        const qr = qrcode(0, 'M')
+        qr.addData(uri)
+        qr.make()
+        qrBox.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true })
+        drawn = true
+      } catch { /* drawn stays false: the key alone */ }
+    }
+    if (!drawn) {
+      // No QR library (CDN blocked) or a failed draw: only the key, said plainly.
+      qrBox.hidden = true
+      host.querySelector('[data-totp="secretLabel"]').textContent = t('auth.totp.setup_no_qr')
+    }
+    if (note) say(note, true)
+    const copyBtn = host.querySelector('[data-totp="copySecret"]')
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(secret || ''); copyBtn.textContent = t('auth.totp.copied') } catch { /* clipboard blocked: the key is on screen */ }
+    })
+    host.querySelector('[data-totp="cancel"]').addEventListener('click', () => close(false))
+    host.querySelector('[data-totp="enable"]').addEventListener('click', enable)
+    host.querySelector('[data-totp="code"]').addEventListener('keydown', (e) => { if (e.key === 'Enter') enable() })
+  }
+  async function enable() {
+    const passEl = host.querySelector('[data-totp="pass"]')
+    const codeEl = host.querySelector('[data-totp="code"]')
+    const btn = host.querySelector('[data-totp="enable"]')
+    const password = passEl.value || ''
+    const code = (codeEl.value || '').trim()
+    if (!password) { say(t('auth.totp.err_password_required'), true); return }
+    if (!code) { say(t('auth.totp.err_code_required'), true); return }
+    btn.disabled = true
+    say('')
+    const r = await window.mvTotpCall('POST', '/api/auth/totp/enable', { password, code })
+    if (!host.isConnected) return
+    const o = totpOutcome(r.status, r.body)
+    if (o.kind === 'ok' && r.body && Array.isArray(r.body.backup_codes)) {
+      passEl.value = ''
+      secret = null
+      uri = null
+      renderCodes(r.body.backup_codes)
+      return
+    }
+    btn.disabled = false
+    if (o.kind === 'setup_missing') { await start(t('auth.totp.err_setup_missing')); return }
+    if (o.kind === 'already_on') { renderError(totpOutcomeText(o), true); return }
+    say(totpOutcomeText(o), true)
+    if (o.kind === 'invalid') codeEl.select()
+    else if (o.kind === 'bad_password') passEl.select()
+  }
+  function renderCodes(list) {
+    codes = list.map(String)
+    host.innerHTML =
+      `<div class="totp-setup">` +
+        `<p class="totp-codes-title" data-totp="codesTitle">${escapeHtml(t('auth.totp.codes_title'))}</p>` +
+        `<p class="auth-muted">${escapeHtml(t('auth.totp.codes_note'))}</p>` +
+        `<ol class="totp-codes" data-totp="codes"></ol>` +
+        `<div class="totp-actions">` +
+          `<button type="button" class="btn-secondary btn-compact" data-totp="copyCodes">${escapeHtml(t('auth.totp.copy'))}</button>` +
+          `<button type="button" class="btn-secondary btn-compact" data-totp="downloadCodes">${escapeHtml(t('auth.totp.download'))}</button>` +
+        `</div>` +
+        `<label class="totp-saved"><input type="checkbox" data-totp="saved"> <span>${escapeHtml(t('auth.totp.codes_saved'))}</span></label>` +
+        `<div class="totp-actions"><button type="button" class="btn-primary btn-compact" data-totp="done" disabled>${escapeHtml(t('auth.totp.codes_done'))}</button></div>` +
+      `</div>`
+    tagIds()
+    const ol = host.querySelector('[data-totp="codes"]')
+    for (const c of codes) { const li = document.createElement('li'); li.textContent = c; ol.appendChild(li) }
+    const copyBtn = host.querySelector('[data-totp="copyCodes"]')
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText((codes || []).join('\n')); copyBtn.textContent = t('auth.totp.copied') } catch { /* clipboard blocked: the codes are on screen */ }
+    })
+    host.querySelector('[data-totp="downloadCodes"]').addEventListener('click', () => {
+      const text = t('auth.totp.file_header') + '\n\n' + (codes || []).join('\n') + '\n'
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'backup-codes.txt'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    })
+    const saved = host.querySelector('[data-totp="saved"]')
+    const done = host.querySelector('[data-totp="done"]')
+    saved.addEventListener('change', () => { done.disabled = !saved.checked })
+    done.addEventListener('click', () => { if (saved.checked) close(true) })
+  }
+  start()
+}
+
+// The Settings block: status, on, off. Only for an owner session (renderAuthCard decides); a refusal shows its reason.
+async function renderTotpSection(body) {
+  let wrap = document.getElementById('authTotp')
+  if (!wrap || !body.contains(wrap)) {
+    wrap = document.createElement('div')
+    wrap.className = 'auth-device-keys auth-totp'
+    wrap.id = 'authTotp'
+    body.appendChild(wrap)
+  }
+  wrap.innerHTML = `<div class="auth-sessions-title">${escapeHtml(t('auth.totp.title'))}</div>` +
+    `<div id="authTotpBody"><p class="auth-muted">${escapeHtml(t('common.loading'))}</p></div>`
+  const inner = wrap.querySelector('#authTotpBody')
+  const r = await window.mvTotpCall('GET', '/api/auth/totp')
+  if (!inner.isConnected) return
+  if (r.status !== 200 || !r.body || typeof r.body.enabled !== 'boolean') {
+    inner.innerHTML = `<p class="auth-form-msg err" id="authTotpStatus"></p>`
+    inner.querySelector('#authTotpStatus').textContent = totpOutcomeText(totpOutcome(r.status === 200 ? 500 : r.status, r.body))
+    return
+  }
+  const on = r.body.enabled
+  const left = Number.isInteger(r.body.backup_codes_left) ? r.body.backup_codes_left : 0
+  inner.innerHTML =
+    `<p class="auth-muted">${escapeHtml(t('auth.totp.desc'))}</p>` +
+    `<p class="auth-totp-status" id="authTotpStatus"></p>` +
+    `<div class="auth-actions" id="authTotpActions">` +
+      `<button type="button" class="btn-secondary btn-compact" id="${on ? 'authTotpOffBtn' : 'authTotpOnBtn'}">${escapeHtml(t(on ? 'auth.totp.turn_off' : 'auth.totp.turn_on'))}</button>` +
+    `</div>` +
+    `<div id="authTotpFlow"></div>`
+  inner.querySelector('#authTotpStatus').textContent = on
+    ? t('auth.totp.status_on', { n: left }) + (left <= 2 ? ' ' + t('auth.totp.backup_low') : '')
+    : t('auth.totp.status_off')
+  const actions = inner.querySelector('#authTotpActions')
+  const flow = inner.querySelector('#authTotpFlow')
+  const again = () => renderTotpSection(body)
+  if (!on) {
+    inner.querySelector('#authTotpOnBtn').addEventListener('click', () => {
+      actions.hidden = true
+      mountTotpSetup(flow, { idPrefix: 'authTotpSetup', cancelLabel: t('auth.totp.cancel'), onDone: again })
+    })
+    return
+  }
+  inner.querySelector('#authTotpOffBtn').addEventListener('click', () => {
+    actions.hidden = true
+    flow.innerHTML =
+      `<p class="auth-muted">${escapeHtml(t('auth.totp.off_desc'))}</p>` +
+      `<div class="auth-form">` +
+        `<input id="authTotpOffPass" type="password" autocomplete="current-password" placeholder="${escapeHtml(t('auth.card.current_password'))}">` +
+        `<input id="authTotpOffCode" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" placeholder="${escapeHtml(t('auth.totp.off_code_placeholder'))}">` +
+        `<div class="totp-actions">` +
+          `<button type="button" class="btn-primary btn-compact" id="authTotpOffConfirm">${escapeHtml(t('auth.totp.turn_off'))}</button>` +
+          `<button type="button" class="btn-secondary btn-compact" id="authTotpOffCancel">${escapeHtml(t('auth.totp.cancel'))}</button>` +
+        `</div>` +
+        `<div class="auth-form-msg" id="authTotpOffMsg"></div>` +
+      `</div>`
+    const msg = flow.querySelector('#authTotpOffMsg')
+    const say = (text, isErr) => { msg.className = 'auth-form-msg' + (isErr ? ' err' : ' ok'); msg.textContent = text }
+    flow.querySelector('#authTotpOffCancel').addEventListener('click', again)
+    const btn = flow.querySelector('#authTotpOffConfirm')
+    btn.addEventListener('click', async () => {
+      const passEl = flow.querySelector('#authTotpOffPass')
+      const codeEl = flow.querySelector('#authTotpOffCode')
+      const password = passEl.value || ''
+      const code = (codeEl.value || '').trim()
+      if (!password) { say(t('auth.totp.err_password_required'), true); return }
+      if (!code) { say(t('auth.totp.err_code_required'), true); return }
+      btn.disabled = true
+      say('')
+      const res = await window.mvTotpCall('POST', '/api/auth/totp/disable', { password, code })
+      if (!flow.isConnected) return
+      btn.disabled = false
+      const o = totpOutcome(res.status, res.body)
+      if (o.kind === 'ok' || o.kind === 'not_on') {
+        passEl.value = ''
+        await again()
+        const st = document.getElementById('authTotpStatus')
+        if (st && o.kind === 'ok') st.textContent = t('auth.totp.turned_off')
+        return
+      }
+      say(totpOutcomeText(o), true)
+      if (o.kind === 'invalid') codeEl.select()
+      else if (o.kind === 'bad_password') passEl.select()
+    })
+    setTimeout(() => flow.querySelector('#authTotpOffPass').focus(), 50)
+  })
+}
+
 // === Dashboard browser login (optional) ===
 // The card in the Settings page lets the operator opt into a username+password
 // login (in addition to the always-available access token). All copy is framed
@@ -14612,16 +19509,24 @@ async function renderAuthCard() {
   const body = document.getElementById('authCardBody')
   if (!body) return
   const status = await fetchAuthStatus()
+  // ONBOARDFOLLOW1107: the card may have left the page while the status was on its way; a newer render owns it then.
+  if (!body.isConnected) return
   if (!status) { body.innerHTML = `<p class="auth-muted">${t('auth.card.unavailable')}</p>`; return }
   if (status.setup_required) { renderCreateLoginForm(body) }
   else if (status.method === 'session') { renderSessionPanel(body, status) }
-  else renderTokenModePanel(body)
+  else renderTokenModePanel(body, status)
+  // DOCKERHTTPS1119: two-step sign-in, only where the owner's session rides on this window.
+  if (status.owner_session === true && !status.setup_required) renderTotpSection(body)
   // Device keys are managed by token/session operators only (a device key
   // itself gets 403 from the management endpoints, so don't render the panel).
-  if (status.method === 'token' || status.method === 'session') {
+  // Once a login exists, issuing keys and pairing take the owner's session
+  // (DEVKEYMINT1022), so a token-mode browser gets the sign-in button above instead.
+  if (status.method === 'session' || (status.method === 'token' && status.setup_required)) {
     renderDeviceKeysSection(body)
     renderBridgeEnrollSection(body)
     renderOperatorAccessSection(body)
+    // FIGURAKULCS1125: a companion key needs the owner's session (no first-run pass), so only a signed-in owner sees it.
+    if (status.method === 'session') renderCompanionKeySection(body)
   }
 }
 
@@ -14678,8 +19583,14 @@ async function bridgeEnrollFromUi() {
   msg.textContent = ''
   out.hidden = true
   if (!keyLine || !name) { msg.classList.add('err'); msg.textContent = t('auth.bridge.err_empty'); return }
-  // The confirm step: pairing grants the device SSH-tunnel + dashboard access.
-  if (!confirm(t('auth.bridge.confirm', { name }))) return
+  // The confirm step: pairing writes a restricted authorized_keys line (a tunnel to the dashboard port only) and mints
+  // a device key; a Bridge paired before (the same install id) loses its old key (mintBridgeDeviceKey).
+  const confirmed = await confirmDialog({
+    title: t('auth.bridge.confirm_title'),
+    message: t('auth.bridge.confirm', { name }),
+    okLabel: t('auth.bridge.confirm_ok'),
+  })
+  if (!confirmed) return
   msg.textContent = t('auth.bridge.working')
   try {
     const r = await fetch('/api/security/bridge-enroll', {
@@ -14700,12 +19611,27 @@ async function bridgeEnrollFromUi() {
       `<div class="auth-form auth-device-minted-row">` +
         `<input id="authBridgeBundleVal" type="text" readonly value="${escapeHtml(data.bundle)}" onclick="this.select()">` +
         `<button class="btn-secondary btn-compact" id="authBridgeCopyBtn">${t('auth.devices.copy')}</button>` +
-      `</div>`
+      `</div>` +
+      (window.isSecureContext ? '' : `<p class="auth-muted">${t('auth.bridge.copy_insecure_hint')}</p>`) +
+      `<p id="authBridgeCopyMsg" class="auth-form-msg err" hidden></p>`
+    // #3160: navigator.clipboard exists only in a secure context (https or localhost). On plain http over a LAN IP it
+    // throws, and the old catch only selected the field: nothing was copied and nothing said so. execCommand('copy')
+    // on the selected field still works there; if it fails too, the message below the field says what to do.
     document.getElementById('authBridgeCopyBtn').addEventListener('click', async () => {
+      const copyBtn = document.getElementById('authBridgeCopyBtn')
+      const copyMsg = document.getElementById('authBridgeCopyMsg')
+      copyMsg.hidden = true
       try {
         await navigator.clipboard.writeText(data.bundle)
-        document.getElementById('authBridgeCopyBtn').textContent = t('auth.devices.copied')
-      } catch { document.getElementById('authBridgeBundleVal').select() }
+        copyBtn.textContent = t('auth.devices.copied')
+        return
+      } catch { /* not a secure context, or no permission: fall back */ }
+      document.getElementById('authBridgeBundleVal').select()
+      let copied = false
+      try { copied = document.execCommand('copy') } catch { copied = false }
+      if (copied) { copyBtn.textContent = t('auth.devices.copied'); return }
+      copyMsg.textContent = t('auth.bridge.copy_failed')
+      copyMsg.hidden = false
     })
     refreshDeviceKeyList()
   } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -14750,15 +19676,32 @@ async function refreshDeviceKeyList() {
       const expires = k.expiresAt ? ` &middot; ${t('auth.devices.expires', { date: new Date(k.expiresAt * 1000).toLocaleDateString() })}` : ''
       const bridge = k.installId ? ` <span class="auth-device-bridge-badge">${t('auth.devices.bridge_badge')}</span>` : ''
         + (k.scope === 'operator' ? ` <span class="auth-device-bridge-badge">${t('auth.operator.badge')}</span>` : '')
+        + (k.scope === 'messenger' ? ` <span class="auth-device-bridge-badge">${t('auth.messenger.badge')}</span>` : '')
+        + (k.scope === 'companion' ? ` <span class="auth-device-bridge-badge">${t('auth.companion.badge')}</span>` : '')
+      // FIGURAKULCS1125: a companion key names whom it can write to, and the address it is bound to.
+      const companion = k.scope === 'companion'
+        ? ` &middot; ${t('auth.companion.list_recipients', { list: escapeHtml((k.recipients || []).join(', ')) })}`
+          + (k.bound_ip ? ` &middot; ${t('auth.companion.list_bound_ip', { ip: escapeHtml(k.bound_ip) })}` : '')
+        : ''
       return `<div class="auth-session-row auth-device-row" data-key-id="${k.id}">` +
         `<span class="auth-device-name">${escapeHtml(k.name)}${bridge}</span>` +
-        `<span class="auth-device-meta">${created} &middot; ${t('auth.devices.last_used', { date: lastUsed })}${expires}</span>` +
+        `<span class="auth-device-meta">${created} &middot; ${t('auth.devices.last_used', { date: lastUsed })}${expires}${companion}</span>` +
         `<button class="btn-secondary btn-compact auth-device-revoke" data-key-id="${k.id}">${t('auth.devices.revoke')}</button>` +
       `</div>`
     }).join('')
     el.querySelectorAll('.auth-device-revoke').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm(t('auth.devices.revoke_confirm'))) return
+        // Name the device; a Bridge-paired one loses its SSH tunnel line too (the server removes both halves).
+        const key = keys.find((x) => String(x.id) === btn.dataset.keyId)
+        let message = t('auth.devices.revoke_confirm', { name: (key && key.name) || btn.dataset.keyId })
+        if (key && key.installId) message += ' ' + t('auth.devices.revoke_confirm_bridge')
+        const confirmed = await confirmDialog({
+          title: t('auth.devices.revoke_confirm_title'),
+          message,
+          okLabel: t('auth.devices.revoke_confirm_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
         // A Bridge-paired revoke means BOTH halves (dashboard key + ssh line).
         // The key is dead either way, but ssh_removed:false means the
         // authorized_keys line survived (fs error) and the device can still
@@ -14836,9 +19779,9 @@ function renderOperatorAccessSection(body) {
     `<p class="auth-muted">${t('auth.operator.desc')}</p>` +
     `<label class="auth-operator-switch"><input type="checkbox" id="opAccEnabled"> <strong>${t('auth.operator.enabled')}</strong></label>` +
     `<div id="opAccCaps">` +
-      OPERATOR_CAPS.map((c) => `<label class="auth-operator-switch"><input type="checkbox" data-op-cap="${c}"> ${t('auth.operator.cap.' + c)}</label>`).join('') +
+      OPERATOR_CAPS.map((c) => `<label class="auth-operator-switch"><input type="checkbox" data-op-cap="${escapeHtml(c)}"> ${escapeHtml(t('auth.operator.cap.' + c))}</label>`).join('') +
       `<div class="auth-muted" style="margin-left:1.5em">` +
-        OPERATOR_CMDS.map((c) => `<label class="auth-operator-switch"><input type="checkbox" data-op-cmd="${c}"> /${c}</label>`).join(' ') +
+        OPERATOR_CMDS.map((c) => `<label class="auth-operator-switch"><input type="checkbox" data-op-cmd="${escapeHtml(c)}"> /${escapeHtml(c)}</label>`).join(' ') +
       `</div>` +
     `</div>` +
     `<div class="auth-form-msg" id="opAccMsg"></div>` +
@@ -14857,8 +19800,8 @@ function renderOperatorAccessSection(body) {
 
 function applyOperatorAccess(a) {
   document.getElementById('opAccEnabled').checked = !!a.enabled
-  for (const c of OPERATOR_CAPS) document.querySelector(`[data-op-cap="${c}"]`).checked = !!(a.capabilities && a.capabilities[c])
-  for (const c of OPERATOR_CMDS) document.querySelector(`[data-op-cmd="${c}"]`).checked = (a.commands || []).includes(c)
+  for (const c of OPERATOR_CAPS) document.querySelector(`[data-op-cap="${CSS.escape(String(c))}"]`).checked = !!(a.capabilities && a.capabilities[c])
+  for (const c of OPERATOR_CMDS) document.querySelector(`[data-op-cmd="${CSS.escape(String(c))}"]`).checked = (a.commands || []).includes(c)
   document.getElementById('opAccCaps').style.opacity = a.enabled ? '1' : '0.5'
 }
 
@@ -14873,14 +19816,23 @@ async function saveOperatorAccess(ev) {
   const msg = document.getElementById('opAccMsg')
   msg.className = 'auth-form-msg'
   // Turning on the pane view shows the operator the conversation itself: ask first.
-  if (ev && ev.target && ev.target.dataset.opCap === 'paneView' && ev.target.checked && !confirm(t('auth.operator.pane_warning'))) {
-    ev.target.checked = false
-    return
+  if (ev && ev.target && ev.target.dataset.opCap === 'paneView' && ev.target.checked) {
+    // The box stays unticked while the dialog is open: a save from another switch
+    // behind the dialog reads the boxes, and must not carry paneView=true unconfirmed.
+    const box = ev.target
+    box.checked = false
+    const confirmed = await confirmDialog({
+      title: t('auth.operator.pane_warning_title'),
+      message: t('auth.operator.pane_warning', { cmds: OPERATOR_CMDS.map((c) => '/' + c).join(', ') }),
+      okLabel: t('auth.operator.pane_warning_ok'),
+    })
+    if (!confirmed) return
+    box.checked = true
   }
   const next = {
     enabled: document.getElementById('opAccEnabled').checked,
-    capabilities: Object.fromEntries(OPERATOR_CAPS.map((c) => [c, document.querySelector(`[data-op-cap="${c}"]`).checked])),
-    commands: OPERATOR_CMDS.filter((c) => document.querySelector(`[data-op-cmd="${c}"]`).checked),
+    capabilities: Object.fromEntries(OPERATOR_CAPS.map((c) => [c, document.querySelector(`[data-op-cap="${CSS.escape(String(c))}"]`).checked])),
+    commands: OPERATOR_CMDS.filter((c) => document.querySelector(`[data-op-cmd="${CSS.escape(String(c))}"]`).checked),
   }
   try {
     const r = await fetch('/api/operator-access', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) })
@@ -14922,6 +19874,103 @@ async function mintOperatorKey() {
         await navigator.clipboard.writeText(data.key)
         document.getElementById('opKeyCopyBtn').textContent = t('auth.devices.copied')
       } catch { document.getElementById('opKeyMintedVal').select() }
+    })
+    refreshDeviceKeyList()
+  } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
+}
+
+// === Desktop companion key (FIGURAKULCS1125) ===
+// The desktop companion sends the owner's typed messages to the agents listed
+// on its key (the main agent by default), and nothing else. The key always
+// expires (30 days by default, 90 at most) and is shown once, right after minting.
+
+const COMPANION_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
+
+function renderCompanionKeySection(body) {
+  const wrap = document.createElement('div')
+  wrap.className = 'auth-device-keys'
+  wrap.id = 'authCompanionKey'
+  wrap.innerHTML =
+    `<div class="auth-sessions-title">${t('auth.companion.title')}</div>` +
+    `<p class="auth-muted">${t('auth.companion.desc')}</p>` +
+    `<div class="auth-muted">${t('auth.companion.recipients_label')}</div>` +
+    `<div id="compKeyRecipients"></div>` +
+    `<label class="auth-operator-switch"><input type="checkbox" id="compKeyBindIp"> ${t('auth.companion.bind_ip')}</label>` +
+    `<p class="auth-muted">${t('auth.companion.bind_ip_hint')}</p>` +
+    `<div class="auth-form auth-device-mint">` +
+      `<input id="compKeyName" type="text" autocapitalize="off" spellcheck="false" maxlength="64" placeholder="${t('auth.companion.name_placeholder')}">` +
+      `<div class="auth-muted">${t('auth.companion.expiry_placeholder')}</div>` +
+      `<input id="compKeyExpiry" type="number" min="1" max="90" value="30" placeholder="${t('auth.companion.expiry_placeholder')}" title="${t('auth.companion.expiry_placeholder')}">` +
+      `<input id="compKeyIp" type="text" autocapitalize="off" spellcheck="false" maxlength="64" placeholder="${t('auth.companion.ip_placeholder')}" hidden>` +
+      `<button class="btn-secondary" id="compKeyMintBtn">${t('auth.companion.mint')}</button>` +
+      `<div class="auth-form-msg" id="compKeyMsg"></div>` +
+      `<div id="compKeyMinted" hidden></div>` +
+    `</div>`
+  body.appendChild(wrap)
+  document.getElementById('compKeyBindIp').addEventListener('change', (ev) => {
+    document.getElementById('compKeyIp').hidden = !ev.target.checked
+  })
+  document.getElementById('compKeyMintBtn').addEventListener('click', mintCompanionKey)
+  loadCompanionRecipients()
+}
+
+// Default: only the main agent is ticked; every other fleet agent can be added.
+async function loadCompanionRecipients() {
+  const el = document.getElementById('compKeyRecipients')
+  if (!el) return
+  await ensureMarveenLoaded()
+  const main = mainAgentId()
+  let names = []
+  try {
+    const r = await fetch('/api/agents')
+    const list = r.ok ? await r.json() : []
+    if (Array.isArray(list)) names = list.map((a) => a && a.name).filter(Boolean)
+  } catch { /* the main agent alone keeps the form usable */ }
+  const all = [main, ...[...new Set(names)].filter((n) => n !== main).sort()]
+  el.innerHTML = all.map((n) =>
+    `<div><label class="auth-operator-switch"><input type="checkbox" data-comp-recipient="${escapeHtml(n)}"${n === main ? ' checked' : ''}> ${escapeHtml(n)}` +
+    (n === main ? ` (${t('auth.companion.main_agent')})` : '') + `</label></div>`).join('')
+}
+
+async function mintCompanionKey() {
+  const msg = document.getElementById('compKeyMsg')
+  const minted = document.getElementById('compKeyMinted')
+  const name = (document.getElementById('compKeyName').value || '').trim()
+  const days = Number(document.getElementById('compKeyExpiry').value)
+  const recipients = [...document.querySelectorAll('[data-comp-recipient]')].filter((cb) => cb.checked).map((cb) => cb.dataset.compRecipient)
+  const bindIp = document.getElementById('compKeyBindIp').checked
+  const ip = (document.getElementById('compKeyIp').value || '').trim()
+  msg.className = 'auth-form-msg'
+  msg.textContent = ''
+  minted.hidden = true
+  const fail = (text) => { msg.classList.add('err'); msg.textContent = text }
+  if (!name) return fail(t('auth.devices.err_name'))
+  if (!COMPANION_NAME_RE.test(name)) return fail(t('auth.companion.err_name'))
+  if (!Number.isInteger(days) || days < 1 || days > 90) return fail(t('auth.companion.err_expiry'))
+  if (!recipients.length) return fail(t('auth.companion.err_recipients'))
+  if (bindIp && !ip) return fail(t('auth.companion.err_ip'))
+  // The main agent alone is sent as no list: the key then follows the main agent (the server's default).
+  const payload = { name, scope: 'companion', expires_in_days: days }
+  if (!(recipients.length === 1 && recipients[0] === mainAgentId())) payload.recipients = recipients
+  if (bindIp) payload.bound_ip = ip
+  try {
+    const r = await fetch('/api/auth/device-keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok) { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic'); return }
+    document.getElementById('compKeyName').value = ''
+    minted.hidden = false
+    minted.innerHTML =
+      `<p class="auth-muted">${t('auth.companion.minted_hint', { date: new Date(data.expires_at * 1000).toLocaleDateString(), list: escapeHtml((data.recipients || []).join(', ')) })}</p>` +
+      `<p class="auth-form-msg err">${t('auth.companion.minted_risk')}</p>` +
+      `<div class="auth-form auth-device-minted-row">` +
+        `<input id="compKeyMintedVal" type="text" readonly value="${escapeHtml(data.key)}" onclick="this.select()">` +
+        `<button class="btn-secondary btn-compact" id="compKeyCopyBtn">${t('auth.devices.copy')}</button>` +
+      `</div>`
+    document.getElementById('compKeyCopyBtn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(data.key)
+        document.getElementById('compKeyCopyBtn').textContent = t('auth.devices.copied')
+      } catch { document.getElementById('compKeyMintedVal').select() }
     })
     refreshDeviceKeyList()
   } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -15017,13 +20066,43 @@ async function renderAuthSessions() {
   } catch { el.innerHTML = '' }
 }
 
-function renderTokenModePanel(body) {
+function renderTokenModePanel(body, status) {
   body.innerHTML =
     `<p class="auth-muted">${t('auth.card.token_mode')}</p>`
+  if (!status || !status.login_available) return
+  // The browser sends a stored access token ahead of the session cookie, so a
+  // browser that came in with ?token= (or the mobile QR) never reaches the login.
+  // Dropping the stored token and reloading lands on the sign-in overlay; from
+  // then on this browser runs on the owner's session (DEVKEYMINT1022).
+  const p = document.createElement('p')
+  p.className = 'auth-muted'
+  p.textContent = t('auth.card.token_mode_signin_desc')
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'btn-primary'
+  btn.id = 'authTokenSignIn'
+  btn.textContent = t('auth.card.token_mode_signin_btn')
+  btn.addEventListener('click', () => {
+    try { localStorage.removeItem('marveen-dashboard-token') } catch { /* storage blocked */ }
+    window.location.reload()
+  })
+  body.appendChild(p)
+  body.appendChild(btn)
+  // DASHUSERGATE1123: a forgotten password from here too. The Bridge opens the page with its device key, so its sign-in
+  // window comes up only when an owner step asks for it; this button is the way in that is always there.
+  const reset = document.createElement('button')
+  reset.type = 'button'
+  reset.className = 'btn-secondary btn-compact'
+  reset.id = 'authResetCodeBtn'
+  reset.textContent = t('auth.reset.open')
+  reset.addEventListener('click', () => { if (typeof window.mvShowResetCode === 'function') window.mvShowResetCode({}) })
+  body.appendChild(reset)
 }
 
-// Dismissible setup banner: shown only when the operator is authed via the token
-// and has not yet created a browser login. Dismissal persists per browser.
+// Dismissible setup banner: shown only when no browser login exists yet and this window can create one: the
+// access token, or (OWNERGATE4-1104) the full device key the first device pairing gave this window (the Bridge). The
+// status carries owner_session only for a full key, never for an operator key, so that is the full-key test here.
+// Dismissal persists per browser.
 const AUTH_BANNER_DISMISS_KEY = 'marveen.auth-banner-dismissed'
 
 async function initAuthBanner() {
@@ -15032,8 +20111,12 @@ async function initAuthBanner() {
   let dismissed = false
   try { dismissed = localStorage.getItem(AUTH_BANNER_DISMISS_KEY) === '1' } catch { /* storage blocked */ }
   const status = await fetchAuthStatus()
-  const show = !!status && status.authenticated && status.method === 'token' && status.setup_required && !dismissed
+  const canCreate = !!status && (status.method === 'token' || (status.method === 'device' && 'owner_session' in status))
+  const show = !!status && status.authenticated && canCreate && status.setup_required && !dismissed
   banner.hidden = !show
+  // DOCKERFIXES1109 follow-up: the setup-resume banner stays out of the way while this one is shown; re-check it now
+  // that this one is decided (whichever of the two inits finishes first).
+  if (show) showSetupResumeBanner()
 }
 
 function wireAuthBanner() {
@@ -15044,13 +20127,20 @@ function wireAuthBanner() {
   if (dismiss) dismiss.addEventListener('click', () => {
     try { localStorage.setItem(AUTH_BANNER_DISMISS_KEY, '1') } catch { /* storage blocked */ }
     banner.hidden = true
+    // DOCKERFIXES1109 follow-up: closing this one must not close the last way back to an unfinished setup.
+    showSetupResumeBanner()
   })
-  if (go) go.addEventListener('click', () => {
-    // Land on the Security tab, where the auth card lives now.
-    try { localStorage.setItem(SETTINGS_ACTIVE_TAB_KEY, 'security') } catch { /* storage blocked */ }
-    if (typeof switchPage === 'function') switchPage('settings')
-    const link = document.querySelector('.sb-link[data-page="settings"]')
-    if (link) { document.querySelectorAll('.sb-link').forEach((l) => l.classList.remove('active')); link.classList.add('active') }
+  // Land on the Security tab, where the auth card lives now (openCreateLoginSettings, shared with the 403 setup_required path).
+  // ONBOARDOWNERPW1107 (Samu 72423): while the onboarding is unfinished, the banner takes the owner back to the wizard,
+  // which opens on its login step (a closed wizard is reopened); otherwise to the Security tab as before.
+  if (go) go.addEventListener('click', async () => {
+    const s = await fetchOnboardingStatus()
+    if (s && s.needsOnboarding) {
+      undismissOnboarding()
+      renderOnboarding(s, await fetchOnboardingAuth())
+      return
+    }
+    openCreateLoginSettings()
   })
 }
 
@@ -15058,12 +20148,87 @@ document.addEventListener('DOMContentLoaded', () => {
   wireAuthBanner()
   initAuthBanner()
   wireBranchDriftBanner()
+  wireUpdateConflictBanner()
+  wireMainChannelUnconfBanner()
+  wireFleetFreeze()
 })
 
+// --- Fleet freeze, the red button (KILLSWITCH1022) ---------------------------
+// Pulling it is open to every signed-in browser; lifting it needs the owner's
+// dashboard login (the server answers 403 owner_session_required otherwise).
+const FLEET_FREEZE_POLL_MS = 15000
+
+function renderFleetFreeze(data) {
+  const banner = document.getElementById('fleetFreezeBanner')
+  const text = document.getElementById('fleetFreezeBannerText')
+  const btn = document.getElementById('fleetFreezeBtn')
+  if (!banner || !text || !btn) return
+  const st = data && data.frozen ? data.state : null
+  if (!st) {
+    banner.hidden = true
+    btn.disabled = false
+    return
+  }
+  const when = st.at ? new Date(st.at).toLocaleString() : ''
+  text.textContent = t(st.mode === 'stop' ? 'fleet_freeze.banner.stop' : 'fleet_freeze.banner.freeze',
+    { by: st.by || '?', at: when, reason: st.reason || '' })
+  banner.hidden = false
+  btn.disabled = st.mode === 'stop'
+}
+
+async function pollFleetFreeze() {
+  try {
+    const res = await fetch('/api/fleet/freeze')
+    if (!res.ok) return
+    renderFleetFreeze(await res.json())
+  } catch { /* the next poll retries */ }
+}
+
+function wireFleetFreeze() {
+  const btn = document.getElementById('fleetFreezeBtn')
+  const unfreezeBtn = document.getElementById('fleetUnfreezeBtn')
+  if (!btn || !unfreezeBtn) return
+  btn.addEventListener('click', async () => {
+    const reason = (window.prompt(t('fleet_freeze.prompt.reason')) || '').trim()
+    if (!reason) return
+    const mode = window.confirm(t('fleet_freeze.prompt.stop')) ? 'stop' : 'freeze'
+    try {
+      const res = await fetch('/api/fleet/freeze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason, mode }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error || ('HTTP ' + res.status), 'error'); return }
+      renderFleetFreeze(data)
+      showToast(t('fleet_freeze.toast.frozen'), 'success')
+    } catch (err) { showToast(String(err.message || err), 'error') }
+  })
+  unfreezeBtn.addEventListener('click', async () => {
+    if (!window.confirm(t('fleet_freeze.prompt.unfreeze'))) return
+    try {
+      const res = await fetch('/api/fleet/unfreeze', { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (res.status === 403) { showToast(t('fleet_freeze.toast.owner_only'), { kind: 'warn', duration: 8000 }); return }
+      if (!res.ok) { showToast(data.error || ('HTTP ' + res.status), 'error'); return }
+      renderFleetFreeze({ frozen: false })
+      showToast(t('fleet_freeze.toast.unfrozen'), 'success')
+    } catch (err) { showToast(String(err.message || err), 'error') }
+  })
+  pollFleetFreeze()
+  setInterval(pollFleetFreeze, FLEET_FREEZE_POLL_MS)
+}
+
+// ONBOARDFOLLOW1107: Settings can be loaded again while a run still waits for /api/settings (opened twice, a language
+// switch). Only the newest run may touch the panels after its await: an older one clearing #settingsTabPanels would tear
+// out the auth card the newer run moved into the Security panel (the card left the page, and the pending renderAuthCard
+// wrote into a detached body). tests/browser/settings-load-race.spec.ts.
+let settingsLoadGen = 0
 async function loadSettings() {
   const tabNav = document.getElementById('settingsTabNav')
   const tabPanels = document.getElementById('settingsTabPanels')
   if (!tabNav || !tabPanels) return
+  const gen = ++settingsLoadGen
 
   // Park the auth card back outside the panels before wiping them: a previous
   // loadSettings run moved it INTO the Security panel, and clearing
@@ -15080,11 +20245,25 @@ async function loadSettings() {
   updateSettingsSaveBar()
 
   renderAuthCard()
+  if (typeof window.loadGromzoCard === 'function') window.loadGromzoCard()
+  if (typeof window.loadGromzoAgents === 'function') window.loadGromzoAgents()
 
   try {
     const res = await fetch('/api/settings')
     if (!res.ok) throw new Error('fetch failed')
-    const { settings } = await res.json()
+    const { settings, overridesFile } = await res.json()
+    if (gen !== settingsLoadGen) return // a newer run owns the panels now
+
+    // ENVRELAXGATE1104 step 2: an unreadable config-overrides.json drops every saved value, a tightening one too.
+    const overridesBanner = document.getElementById('settingsOverridesBanner')
+    if (overridesBanner) overridesBanner.remove()
+    if (overridesFile && overridesFile.state === 'unreadable') {
+      const banner = document.createElement('p')
+      banner.id = 'settingsOverridesBanner'
+      banner.style.cssText = 'padding:12px 24px;color:var(--danger, var(--text));font-size:13px'
+      banner.textContent = t('settings.overrides_unreadable').replace('{cause}', String(overridesFile.cause ?? '?'))
+      tabNav.parentNode?.insertBefore(banner, tabNav)
+    }
 
     const byModule = new Map()
     for (const s of settings) {
@@ -15138,6 +20317,7 @@ async function loadSettings() {
       for (const def of defs) {
         group.appendChild(buildSettingRow(def))
       }
+      buildSettingsGroupReset(group)
       panel.appendChild(group)
       tabPanels.appendChild(panel)
     }
@@ -15171,6 +20351,7 @@ async function loadSettings() {
         for (const def of securityDefs) {
           group.appendChild(buildSettingRow(def))
         }
+        buildSettingsGroupReset(group)
         panel.appendChild(group)
       }
       tabPanels.appendChild(panel)
@@ -15252,6 +20433,7 @@ async function loadSettings() {
         for (const def of claudePlansDefs) {
           group.appendChild(buildSettingRow(def))
         }
+        buildSettingsGroupReset(group)
         panel.appendChild(group)
       }
 
@@ -15268,7 +20450,7 @@ async function loadSettings() {
       const btn = document.createElement('button')
       btn.className = 'tab-btn' + (mod === activeTab ? ' active' : '')
       btn.dataset.tab = mod
-      btn.textContent = 'Provider-ok'
+      btn.textContent = t('providers.tab')
       btn.addEventListener('click', () => activateSettingsTab(mod))
       tabNav.appendChild(btn)
 
@@ -15288,6 +20470,7 @@ async function loadSettings() {
       }
     }
   } catch (err) {
+    if (gen !== settingsLoadGen) return // a stale run's failure must not wipe the newer run's panels either
     tabPanels.innerHTML = `<p style="padding:24px;color:var(--danger)">${t('settings.error')}</p>`
   }
 }
@@ -15346,6 +20529,7 @@ async function renderClaudePlansPanel(body) {
         <div class="form-group" style="flex:1">
           <label>${t('settings.claude_plans.form.mode')}</label>
           <select class="input" id="cpFormMode">
+            <option value="login">${t('settings.claude_plans.form.mode_login')}</option>
             <option value="token">${t('settings.claude_plans.form.mode_token')}</option>
             <option value="configDir">${t('settings.claude_plans.form.mode_config_dir')}</option>
           </select>
@@ -15362,6 +20546,23 @@ async function renderClaudePlansPanel(body) {
         <label for="cpFormToken">${t('settings.claude_plans.form.token')}</label>
         <input class="input" id="cpFormToken" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-oat01-…">
         <div class="claude-plans-form-hint" id="cpFormTokenHint">${t('settings.claude_plans.form.token_hint')}</div>
+      </div>
+      <div class="form-group" id="cpFormLoginGroup" hidden>
+        <div class="claude-plans-form-hint">${t('settings.claude_plans.login.hint')}</div>
+        <div id="cpLoginStep" class="claude-plans-login-step" hidden>
+          <a class="btn-secondary btn-compact" id="cpLoginLink" href="#" target="_blank" rel="noopener noreferrer">${t('settings.claude_plans.login.open_link')}</a>
+          <label for="cpLoginUrl">${t('settings.claude_plans.login.copy_hint')}</label>
+          <div class="form-row">
+            <input class="input" id="cpLoginUrl" style="flex:1" readonly spellcheck="false">
+            <button class="btn-secondary btn-compact" id="cpLoginCopyBtn">${t('settings.claude_plans.login.copy_btn')}</button>
+          </div>
+          <label for="cpLoginCode">${t('settings.claude_plans.login.code')}</label>
+          <div class="form-row">
+            <input class="input" id="cpLoginCode" style="flex:1" autocomplete="off" spellcheck="false">
+            <button class="btn-secondary btn-compact" id="cpLoginCodeBtn">${t('settings.claude_plans.login.submit_code')}</button>
+          </div>
+        </div>
+        <div id="cpLoginStatus" class="claude-plans-form-hint" role="status" hidden></div>
       </div>
       <div class="form-group" id="cpFormConfigDirGroup" hidden>
         <label for="cpFormConfigDir">${t('settings.claude_plans.form.config_dir')}</label>
@@ -15380,15 +20581,27 @@ async function renderClaudePlansPanel(body) {
   `
 
   document.getElementById('cpFormMode').addEventListener('change', () => syncClaudePlanFormMode())
-  document.getElementById('cpFormAddBtn').addEventListener('click', () => saveClaudePlan())
-  document.getElementById('cpFormCancelBtn').addEventListener('click', () => resetClaudePlanForm())
+  document.getElementById('cpFormAddBtn').addEventListener('click', () => {
+    if (document.getElementById('cpFormMode').value === 'login' && !claudePlanFormEditing) startClaudePlanLogin()
+    else saveClaudePlan()
+  })
+  document.getElementById('cpFormCancelBtn').addEventListener('click', () => {
+    if (claudePlanLoginActive) cancelClaudePlanLogin()
+    else resetClaudePlanForm()
+  })
+  document.getElementById('cpLoginCodeBtn').addEventListener('click', () => submitClaudePlanLoginCode())
+  document.getElementById('cpLoginCopyBtn').addEventListener('click', () => copyClaudePlanLoginUrl())
+  document.getElementById('cpLoginUrl').addEventListener('focus', (e) => e.target.select())
+  document.getElementById('cpLoginCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitClaudePlanLoginCode() })
   for (const id of ['cpFormId', 'cpFormLabel', 'cpFormConfigDir', 'cpFormToken']) {
     document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') saveClaudePlan() })
   }
   claudePlanFormEditing = null
+  claudePlanLoginActive = false
   syncClaudePlanFormMode()
 
   await loadClaudePlansList()
+  await resumeClaudePlanLogin()
 }
 
 // The plan being edited in the form (the GET /api/claude-plans object), or
@@ -15432,9 +20645,19 @@ function syncClaudePlanFormMode() {
   const mode = document.getElementById('cpFormMode')?.value
   const tokenGroup = document.getElementById('cpFormTokenGroup')
   const dirGroup = document.getElementById('cpFormConfigDirGroup')
-  if (!tokenGroup || !dirGroup) return
+  const loginGroup = document.getElementById('cpFormLoginGroup')
+  if (!tokenGroup || !dirGroup || !loginGroup) return
   tokenGroup.hidden = mode !== 'token'
-  dirGroup.hidden = mode === 'token'
+  dirGroup.hidden = mode !== 'configDir'
+  loginGroup.hidden = mode !== 'login'
+  // Logging in creates a NEW plan; an edit keeps the paste and config-dir ways.
+  const loginOption = document.querySelector('#cpFormMode option[value="login"]')
+  if (loginOption) loginOption.hidden = !!claudePlanFormEditing
+  const addBtn = document.getElementById('cpFormAddBtn')
+  if (addBtn && !claudePlanFormEditing) {
+    addBtn.textContent = t(mode === 'login' ? 'settings.claude_plans.login.start_btn' : 'settings.claude_plans.form.add_btn')
+    addBtn.hidden = mode === 'login' && claudePlanLoginActive
+  }
   const hasStoredToken = !!claudePlanFormEditing?.tokenSecretId
   const hint = document.getElementById('cpFormTokenHint')
   if (hint) {
@@ -15456,13 +20679,14 @@ function resetClaudePlanForm() {
   document.getElementById('cpFormLabel').value = ''
   document.getElementById('cpFormConfigDir').value = ''
   document.getElementById('cpFormToken').value = ''
-  document.getElementById('cpFormMode').value = 'token'
+  document.getElementById('cpFormMode').value = 'login'
   document.getElementById('cpFormType').value = 'personal'
   document.getElementById('cpFormChannelsAllowed').checked = true
   document.getElementById('cpFormTitle').textContent = t('settings.claude_plans.form.title_add')
   document.getElementById('cpFormAddBtn').textContent = t('settings.claude_plans.form.add_btn')
   document.getElementById('cpFormCancelBtn').hidden = true
   document.getElementById('cpFormError').hidden = true
+  showClaudePlanLoginStep(null)
   syncClaudePlanFormMode()
 }
 
@@ -15539,10 +20763,193 @@ async function saveClaudePlan() {
   }
 }
 
+// "Log in to add a plan" (SETUPTOKENWIZ1022): the server runs claude
+// setup-token, this form shows its login link, takes the code the login page
+// gives, and the server stores the token it catches. The token never reaches
+// the browser. The paste and config-dir modes stay as they were.
+let claudePlanLoginActive = false
+
+// Pure: the start body from the form fields, or an i18n error key.
+function buildClaudePlanLoginStartBody(fields) {
+  const id = String(fields.id || '').trim()
+  const label = String(fields.label || '').trim()
+  if (!id || !label) return { error: 'settings.claude_plans.form.error_required' }
+  return { body: { id, label, planType: fields.planType, channelsAllowed: !!fields.channelsAllowed } }
+}
+
+// Server error code -> i18n key; unknown codes fall back to the server text.
+const CLAUDE_PLAN_LOGIN_ERROR_KEYS = {
+  'busy': 'settings.claude_plans.login.error_busy',
+  'id-taken': 'settings.claude_plans.login.error_id_taken',
+  'invalid-plan': 'settings.claude_plans.login.error_invalid',
+  'invalid-label': 'settings.claude_plans.login.error_invalid_label',
+  'claude-not-found': 'settings.claude_plans.login.error_claude_missing',
+  'url-timeout': 'settings.claude_plans.login.error_no_link',
+  'code-timeout': 'settings.claude_plans.login.error_expired',
+  'token-timeout': 'settings.claude_plans.login.error_no_token',
+  'exited': 'settings.claude_plans.login.error_no_token',
+  'bad-code': 'settings.claude_plans.login.error_bad_code',
+  'wrong-phase': 'settings.claude_plans.login.error_expired',
+  'verify-failed': 'settings.claude_plans.login.error_rejected',
+  // Every route here takes the owner session or a paired Bridge key: a token or other device-key window gets this.
+  'owner_session_required': 'settings.claude_plans.login.error_owner_session',
+}
+
+function claudePlanLoginErrorText(data) {
+  const key = data && CLAUDE_PLAN_LOGIN_ERROR_KEYS[data.code]
+  if (key) return t(key)
+  return (data && data.error) || t('settings.claude_plans.form.error_generic')
+}
+
+// url: show the link + code step; null: back to the start button.
+function showClaudePlanLoginStep(url) {
+  const step = document.getElementById('cpLoginStep')
+  const link = document.getElementById('cpLoginLink')
+  const code = document.getElementById('cpLoginCode')
+  if (!step || !link || !code) return
+  claudePlanLoginActive = !!url
+  step.hidden = !url
+  const safeUrl = url && url.startsWith('https://') ? url : ''
+  link.href = safeUrl || '#'
+  const urlField = document.getElementById('cpLoginUrl')
+  if (urlField) urlField.value = safeUrl
+  code.value = ''
+  for (const id of ['cpFormId', 'cpFormLabel', 'cpFormType', 'cpFormChannelsAllowed', 'cpFormMode']) {
+    const el = document.getElementById(id)
+    if (el) el.disabled = !!url
+  }
+  const cancelBtn = document.getElementById('cpFormCancelBtn')
+  if (cancelBtn) cancelBtn.hidden = !url && !claudePlanFormEditing
+  setClaudePlanLoginStatus(url ? t('settings.claude_plans.login.waiting_code') : null)
+  syncClaudePlanFormMode()
+}
+
+function setClaudePlanLoginStatus(text) {
+  const el = document.getElementById('cpLoginStatus')
+  if (!el) return
+  el.textContent = text || ''
+  el.hidden = !text
+}
+
+function showClaudePlanFormError(text) {
+  const errEl = document.getElementById('cpFormError')
+  errEl.textContent = text
+  errEl.hidden = false
+}
+
+// The link is also shown as text, for opening it on another device or in
+// another browser profile (the Claude account to add may live there).
+async function copyClaudePlanLoginUrl() {
+  const field = document.getElementById('cpLoginUrl')
+  if (!field || !field.value) return
+  try {
+    await navigator.clipboard.writeText(field.value)
+    showToast(t('settings.claude_plans.login.copied'), 'success')
+  } catch {
+    field.focus()
+    field.select()
+  }
+}
+
+async function startClaudePlanLogin() {
+  document.getElementById('cpFormError').hidden = true
+  const built = buildClaudePlanLoginStartBody({
+    id: document.getElementById('cpFormId').value,
+    label: document.getElementById('cpFormLabel').value,
+    planType: document.getElementById('cpFormType').value,
+    channelsAllowed: document.getElementById('cpFormChannelsAllowed').checked,
+  })
+  if (built.error) { showClaudePlanFormError(t(built.error)); return }
+  const addBtn = document.getElementById('cpFormAddBtn')
+  addBtn.disabled = true
+  setClaudePlanLoginStatus(t('settings.claude_plans.login.starting'))
+  try {
+    const res = await fetch('/api/claude-plans/login/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(built.body),
+    })
+    let data = null
+    try { data = await res.json() } catch { /* non-JSON error body */ }
+    if (!res.ok || !data || typeof data.url !== 'string') {
+      setClaudePlanLoginStatus(null)
+      showClaudePlanFormError(claudePlanLoginErrorText(data))
+      return
+    }
+    showClaudePlanLoginStep(data.url)
+    document.getElementById('cpLoginLink').focus()
+  } catch {
+    setClaudePlanLoginStatus(null)
+    showClaudePlanFormError(t('settings.claude_plans.form.error_generic'))
+  } finally {
+    addBtn.disabled = false
+  }
+}
+
+async function submitClaudePlanLoginCode() {
+  const codeEl = document.getElementById('cpLoginCode')
+  const code = codeEl.value.trim()
+  if (!code) return
+  document.getElementById('cpFormError').hidden = true
+  const btn = document.getElementById('cpLoginCodeBtn')
+  btn.disabled = true
+  setClaudePlanLoginStatus(t('settings.claude_plans.login.checking'))
+  try {
+    const res = await fetch('/api/claude-plans/login/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    })
+    let data = null
+    try { data = await res.json() } catch { /* non-JSON error body */ }
+    if (res.status === 201 && data) {
+      showToast(t(data.verified ? 'settings.claude_plans.login.done' : 'settings.claude_plans.login.done_unverified', { label: data.label || data.id }), data.verified ? 'success' : 'warn')
+      resetClaudePlanForm()
+      await loadClaudePlansList()
+      return
+    }
+    // A mistyped code leaves the login waiting; anything else has ended it.
+    if (data && data.code === 'bad-code') {
+      setClaudePlanLoginStatus(t('settings.claude_plans.login.waiting_code'))
+    } else {
+      showClaudePlanLoginStep(null)
+    }
+    showClaudePlanFormError(claudePlanLoginErrorText(data))
+  } catch {
+    showClaudePlanLoginStep(null)
+    showClaudePlanFormError(t('settings.claude_plans.form.error_generic'))
+  } finally {
+    btn.disabled = false
+  }
+}
+
+async function cancelClaudePlanLogin() {
+  try { await fetch('/api/claude-plans/login/cancel', { method: 'POST' }) } catch { /* the server ends it on its own timeout */ }
+  resetClaudePlanForm()
+}
+
+// Coming back to the tab while a login waits for its code: show its link again.
+async function resumeClaudePlanLogin() {
+  try {
+    const res = await fetch('/api/claude-plans/login/status')
+    if (!res.ok) return
+    const data = await res.json()
+    if (data && data.active && typeof data.url === 'string') {
+      document.getElementById('cpFormMode').value = 'login'
+      showClaudePlanLoginStep(data.url)
+    }
+  } catch { /* status is a convenience */ }
+}
+
 // POST /api/claude-plans/rotate for the main agent (agentId defaults to it
 // server-side). Restarts the main agent's session, hence the confirm.
 async function switchToClaudePlan(plan) {
-  if (!confirm(t('settings.claude_plans.confirm_switch', { label: plan.label }))) return
+  const confirmed = await confirmDialog({
+    title: t('settings.claude_plans.confirm_switch_title'),
+    message: t('settings.claude_plans.confirm_switch', { label: plan.label }),
+    okLabel: t('settings.claude_plans.confirm_switch_ok'),
+  })
+  if (!confirmed) return
   try {
     const res = await fetch('/api/claude-plans/rotate', {
       method: 'POST',
@@ -15554,7 +20961,7 @@ async function switchToClaudePlan(plan) {
     if (!res.ok) {
       showToast((data && data.error) || t('settings.claude_plans.switch_error'), 'error')
     } else {
-      showToast(t('settings.claude_plans.switch_done', { label: plan.label }))
+      showToast(t('settings.claude_plans.switch_done', { label: plan.label }), 'success')
     }
   } catch {
     showToast(t('settings.claude_plans.switch_error'), 'error')
@@ -15562,10 +20969,47 @@ async function switchToClaudePlan(plan) {
   await loadClaudePlansList()
 }
 
-async function deleteClaudePlan(id) {
-  if (!confirm(t('settings.claude_plans.confirm_delete', { id }))) return
-  await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (claudePlanFormEditing?.id === id) resetClaudePlanForm()
+// The agents set to a plan: the rotation's record (the main agent included) and every agent whose own claudePlan
+// field points at it (set in the agent editor, which the rotation does not record). After the delete they all
+// stop using the plan from their next start (resolveAgentConfigDir reports planUnresolved). If the agent list
+// cannot be read, the rotation's record is still named.
+async function claudePlanUsers(planId, rotationUsers = []) {
+  const users = new Set(rotationUsers)
+  try {
+    const res = await fetch('/api/agents')
+    const list = res.ok ? await res.json() : []
+    for (const a of Array.isArray(list) ? list : []) if (a && a.claudePlan === planId && a.name) users.add(a.name)
+  } catch {}
+  return [...users]
+}
+
+async function deleteClaudePlan(plan, rotationUsers = []) {
+  const id = plan.id
+  const users = await claudePlanUsers(id, rotationUsers)
+  let message = t('settings.claude_plans.confirm_delete', { label: plan.label || id })
+  // Only a token-mode plan has a token in the Vault, and the server removes only that one (deleteOwnTokenSecret);
+  // a configDir plan loses nothing there.
+  if (plan.tokenSecretId) message += ' ' + t('settings.claude_plans.confirm_delete_token')
+  if (users.length) message += '\n\n' + t('settings.claude_plans.confirm_delete_used_by', { agents: users.map(n => `"${n}"`).join(', ') })
+  const confirmed = await confirmDialog({
+    title: t('settings.claude_plans.confirm_delete_title'),
+    message,
+    okLabel: t('settings.claude_plans.confirm_delete_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
+  // OWNERGATE2-1104: the server may refuse (403 owner_session_required); show why instead of a silent no-op.
+  try {
+    const res = await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    const reply = await readActionReply(res)
+    if (!reply.ok) {
+      showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error')
+    } else if (claudePlanFormEditing?.id === id) {
+      resetClaudePlanForm()
+    }
+  } catch {
+    showToast(t('common.not_done', { msg: t('common.error') }), 'error')
+  }
   await loadClaudePlansList()
 }
 
@@ -15671,11 +21115,11 @@ async function probeClaudePlan(id, btn) {
       // 422) is not recorded, so surface it here.
       // A 429 is the per-plan probe throttle: the reloaded row already shows
       // the last measurement, so just say why nothing new happened.
-      if (res.status === 429) showToast(t('settings.claude_plans.probe_throttled'))
-      else if (res.status !== 502) showToast((data && data.error) || t('settings.claude_plans.probe_failed'))
+      if (res.status === 429) showToast(t('settings.claude_plans.probe_throttled'), 'warn')
+      else if (res.status !== 502) showToast((data && data.error) || t('settings.claude_plans.probe_failed'), 'error')
     }
   } catch {
-    showToast(t('settings.claude_plans.probe_failed'))
+    showToast(t('settings.claude_plans.probe_failed'), 'error')
   }
   btn.textContent = original
   await loadClaudePlansList()
@@ -15796,7 +21240,9 @@ async function loadClaudePlansList() {
       delBtn.className = 'claude-plan-delete'
       delBtn.title = t('common.btn.delete')
       delBtn.textContent = '×'
-      delBtn.addEventListener('click', () => deleteClaudePlan(plan.id))
+      // The agents the rotation has on this plan; deleteClaudePlan adds the ones set to it in the agent editor.
+      const planUsers = Object.entries(state.activePlanByAgent || {}).filter(([, id]) => id === plan.id).map(([agent]) => agent)
+      delBtn.addEventListener('click', () => deleteClaudePlan(plan, planUsers))
       actions.appendChild(delBtn)
       row.appendChild(actions)
 
@@ -15809,14 +21255,14 @@ async function loadClaudePlansList() {
 
 
 async function renderProvidersContent(container) {
-  container.innerHTML = '<p style="padding:16px;color:var(--text-muted);font-size:13px">Betöltés...</p>'
+  container.innerHTML = '<p style="padding:16px;color:var(--text-muted);font-size:13px">' + escapeHtml(t('common.loading')) + '</p>'
   try {
     const res = await fetch('/api/custom-providers')
     if (!res.ok) throw new Error('fetch failed')
     const { providers } = await res.json()
     buildProvidersUI(container, providers)
   } catch {
-    container.innerHTML = '<p style="padding:16px;color:var(--danger);font-size:13px">Hiba a provider lista betöltésekor.</p>'
+    container.innerHTML = '<p style="padding:16px;color:var(--danger);font-size:13px">' + escapeHtml(t('providers.load_error')) + '</p>'
   }
 }
 
@@ -15825,7 +21271,7 @@ function buildProvidersUI(container, providers) {
 
   const notice = document.createElement('p')
   notice.style.cssText = 'font-size:12.5px;color:var(--text-muted);padding:12px 0 8px;line-height:1.5'
-  notice.textContent = 'Egyéni Anthropic Messages API (/v1/messages) kompatibilis végpontok. Tiszta OpenAI végponthoz proxy szükséges.'
+  notice.textContent = t('providers.notice')
   container.appendChild(notice)
 
   if (providers.length > 0) {
@@ -15834,10 +21280,11 @@ function buildProvidersUI(container, providers) {
     const table = document.createElement('table')
     table.style.cssText = 'width:100%;min-width:520px;border-collapse:collapse;font-size:13px'
     table.innerHTML = `<thead><tr style="border-bottom:1px solid var(--border)">
-      <th style="text-align:left;padding:6px 8px">Név</th>
-      <th style="text-align:left;padding:6px 8px">Base URL</th>
-      <th style="text-align:left;padding:6px 8px">Auth</th>
-      <th style="text-align:left;padding:6px 8px">Vault kulcs</th>
+      <th style="text-align:left;padding:6px 8px">${escapeHtml(t('providers.col.name'))}</th>
+      <th style="text-align:left;padding:6px 8px">${escapeHtml(t('providers.col.base_url'))}</th>
+      <th style="text-align:left;padding:6px 8px">${escapeHtml(t('providers.col.auth'))}</th>
+      <th style="text-align:left;padding:6px 8px">${escapeHtml(t('providers.col.vault_key'))}</th>
+      <th style="text-align:left;padding:6px 8px">${escapeHtml(t('providers.col.used_by'))}</th>
       <th style="padding:6px 8px"></th>
     </tr></thead><tbody id="customProvidersTableBody"></tbody>`
     tableWrap.appendChild(table)
@@ -15850,10 +21297,11 @@ function buildProvidersUI(container, providers) {
         <td style="padding:6px 8px;font-weight:500">${escapeHtml(p.label)}</td>
         <td style="padding:6px 8px;font-family:monospace;font-size:12px;word-break:break-all">${escapeHtml(p.baseUrl)}</td>
         <td style="padding:6px 8px">${escapeHtml(p.authHeader)}</td>
-        <td style="padding:6px 8px;font-family:monospace;font-size:12px">${p.vaultKey ? escapeHtml(p.vaultKey) : '<em style="color:var(--text-muted)">nincs</em>'}</td>
+        <td style="padding:6px 8px;font-family:monospace;font-size:12px">${p.vaultKey ? escapeHtml(p.vaultKey) : `<em style="color:var(--text-muted)">${escapeHtml(t('providers.none'))}</em>`}</td>
+        <td style="padding:6px 8px">${(p.usedBy || []).length ? escapeHtml(p.usedBy.join(', ')) : `<em style="color:var(--text-muted)">${escapeHtml(t('providers.none'))}</em>`}</td>
         <td style="padding:6px 8px;text-align:right;white-space:nowrap">
-          <button class="btn-secondary btn-compact" data-provider-edit="${escapeHtml(p.id)}" style="margin-right:4px">Szerkesztés</button>
-          <button class="btn-secondary btn-compact" style="color:var(--danger)" data-provider-delete="${escapeHtml(p.id)}">Törlés</button>
+          <button class="btn-secondary btn-compact" data-provider-edit="${escapeHtml(p.id)}" style="margin-right:4px">${escapeHtml(t('common.btn.edit'))}</button>
+          <button class="btn-secondary btn-compact" style="color:var(--danger)" data-provider-delete="${escapeHtml(p.id)}">${escapeHtml(t('common.btn.delete'))}</button>
         </td>`
       tbody.appendChild(tr)
     }
@@ -15867,25 +21315,40 @@ function buildProvidersUI(container, providers) {
     tbody.querySelectorAll('[data-provider-delete]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.providerDelete
-        if (!confirm(`Biztosan törlöd a(z) "${id}" providert?`)) return
+        const p = providers.find(x => x.id === id)
+        // An agent whose provider is gone no longer starts, so name the agents that use it.
+        const users = (p && p.usedBy) || []
+        let message = t('providers.confirm.delete', { name: (p && p.label) || id })
+        if (users.length) message += '\n\n' + t('providers.confirm.delete_used_by', { agents: users.map(n => `"${n}"`).join(', ') })
+        const confirmed = await confirmDialog({
+          title: t('providers.confirm.delete_title'),
+          message,
+          okLabel: t('providers.confirm.delete_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
         try {
           const r = await fetch(`/api/custom-providers/${encodeURIComponent(id)}`, { method: 'DELETE' })
-          if (!r.ok) throw new Error()
+          if (!r.ok) {
+            const err = await r.json().catch(() => ({}))
+            showToast(err.error || t('providers.toast.delete_error'), 'error')
+            return
+          }
           renderProvidersContent(container)
           loadAvailableModels()
-        } catch { alert('Hiba a törléskor.') }
+        } catch { showToast(t('providers.toast.delete_error'), 'error') }
       })
     })
   } else {
     const empty = document.createElement('p')
     empty.style.cssText = 'color:var(--text-muted);font-size:13px;padding:8px 0 16px'
-    empty.textContent = 'Nincs egyéni provider konfigurálva.'
+    empty.textContent = t('providers.empty')
     container.appendChild(empty)
   }
 
   const addBtn = document.createElement('button')
   addBtn.className = 'btn-primary btn-compact'
-  addBtn.textContent = '+ Új provider'
+  addBtn.textContent = '+ ' + t('providers.new_btn')
   addBtn.addEventListener('click', () => openAddProviderModal(container))
   container.appendChild(addBtn)
 }
@@ -15903,42 +21366,42 @@ function openAddProviderModal(container, editProvider = null) {
   overlay.innerHTML = `
     <div class="modal" style="max-width:480px">
       <div class="modal-header">
-        <h2>${isEdit ? 'Provider szerkesztése' : 'Új egyéni provider'}</h2>
+        <h2>${escapeHtml(t(isEdit ? 'providers.modal.edit_title' : 'providers.modal.add_title'))}</h2>
         <button class="modal-close" id="addProviderModalClose">&times;</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
         <div class="form-group">
-          <label class="form-label">Megjelenő név *</label>
-          <input type="text" id="cpLabel" class="input" placeholder="pl. DeepSeek (saját kulcs)" value="${v('label')}">
+          <label class="form-label">${escapeHtml(t('providers.field.label'))} *</label>
+          <input type="text" id="cpLabel" class="input" placeholder="${escapeHtml(t('providers.field.label_ph'))}" value="${v('label')}">
         </div>
         <div class="form-group">
-          <label class="form-label">Provider azonosító (belső név) * <small style="color:var(--text-muted)">(csak a-z 0-9 _ -)</small></label>
-          <input type="text" id="cpId" class="input" placeholder="pl. my-deepseek" value="${v('id')}"${isEdit ? ' readonly style="opacity:0.6;cursor:not-allowed"' : ''}>
-          <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">Ez a provider belső neve, nem a modellazonosító. A modellt az ágens szerkesztőjében adod meg.</small>
+          <label class="form-label">${escapeHtml(t('providers.field.id'))} * <small style="color:var(--text-muted)">${escapeHtml(t('providers.field.id_chars'))}</small></label>
+          <input type="text" id="cpId" class="input" placeholder="${escapeHtml(t('providers.field.id_ph'))}" value="${v('id')}"${isEdit ? ' readonly style="opacity:0.6;cursor:not-allowed"' : ''}>
+          <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">${escapeHtml(t('providers.field.id_help'))}</small>
         </div>
         <div class="form-group">
-          <label class="form-label">Base URL * <small style="color:var(--text-muted)">(https:// vagy http://localhost)</small></label>
+          <label class="form-label">${escapeHtml(t('providers.field.base_url'))} * <small style="color:var(--text-muted)">${escapeHtml(t('providers.field.base_url_hint'))}</small></label>
           <input type="text" id="cpBaseUrl" class="input" placeholder="https://api.deepseek.com/anthropic" value="${v('baseUrl')}">
         </div>
         <div class="form-group">
-          <label class="form-label">Auth header *</label>
+          <label class="form-label">${escapeHtml(t('providers.field.auth'))} *</label>
           <select id="cpAuthHeader" class="input">
             <option value="x-api-key"${isEdit && editProvider.authHeader === 'x-api-key' ? ' selected' : ''}>x-api-key (ANTHROPIC_API_KEY)</option>
             <option value="Bearer"${isEdit && editProvider.authHeader === 'Bearer' ? ' selected' : ''}>Bearer (ANTHROPIC_AUTH_TOKEN)</option>
-            <option value="none"${isEdit && editProvider.authHeader === 'none' ? ' selected' : ''}>none (Ollama-szerű, token nélkül)</option>
+            <option value="none"${isEdit && editProvider.authHeader === 'none' ? ' selected' : ''}>${escapeHtml(t('providers.field.auth_none'))}</option>
           </select>
         </div>
         <div class="form-group" id="cpVaultKeyGroup"${isEdit && editProvider.authHeader === 'none' ? ' style="display:none"' : ''}>
-          <label class="form-label">Vault kulcs neve *</label>
-          <input type="text" id="cpVaultKey" class="input" placeholder="pl. my-deepseek-api-key" value="${v('vaultKey')}">
-          <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">A kulcs értékét a Vault tabon veheted fel.</small>
+          <label class="form-label">${escapeHtml(t('providers.field.vault_key'))} *</label>
+          <input type="text" id="cpVaultKey" class="input" placeholder="${escapeHtml(t('providers.field.vault_key_ph'))}" value="${v('vaultKey')}">
+          <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px">${escapeHtml(t('providers.field.vault_key_help'))}</small>
         </div>
         <p style="font-size:12px;color:var(--text-muted);background:var(--surface-hover);padding:10px;border-radius:6px;line-height:1.5">
-          Csak Anthropic Messages API (/v1/messages) kompatibilis végpont működik. Tiszta OpenAI végponthoz (pl. /v1/chat/completions) fordítóproxy szükséges, az most nem támogatott.
+          ${escapeHtml(t('providers.modal.note'))}
         </p>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button class="btn-secondary" id="addProviderCancelBtn">Mégsem</button>
-          <button class="btn-primary" id="addProviderSaveBtn">Mentés</button>
+          <button class="btn-secondary" id="addProviderCancelBtn">${escapeHtml(t('common.btn.cancel'))}</button>
+          <button class="btn-primary" id="addProviderSaveBtn">${escapeHtml(t('common.btn.save'))}</button>
         </div>
       </div>
     </div>`
@@ -15959,10 +21422,13 @@ function openAddProviderModal(container, editProvider = null) {
     const baseUrl = overlay.querySelector('#cpBaseUrl').value.trim()
     const authHeader = overlay.querySelector('#cpAuthHeader').value
     const vaultKey = authHeader !== 'none' ? overlay.querySelector('#cpVaultKey').value.trim() : null
-    if (!id || !label || !baseUrl || (authHeader !== 'none' && !vaultKey)) {
-      alert('Töltsd ki az összes kötelező mezőt.')
-      return
-    }
+    // Point at the first empty required field, in the form's order, as the add-server form does.
+    const missing = !label ? ['#cpLabel', 'providers.form.label_required']
+      : !id ? ['#cpId', 'providers.form.id_required']
+      : !baseUrl ? ['#cpBaseUrl', 'providers.form.base_url_required']
+      : (authHeader !== 'none' && !vaultKey) ? ['#cpVaultKey', 'providers.form.vault_key_required']
+      : null
+    if (missing) { overlay.querySelector(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
     try {
       const r = await fetch('/api/custom-providers', {
         method: 'POST',
@@ -15971,14 +21437,23 @@ function openAddProviderModal(container, editProvider = null) {
       })
       if (!r.ok) {
         const err = await r.json().catch(() => ({}))
-        alert(err.error || 'Hiba a mentéskor.')
+        showToast(err.error || t('providers.toast.save_error'), 'error')
         return
       }
       overlay.remove()
       renderProvidersContent(container)
       loadAvailableModels()
-    } catch { alert('Hiba a mentéskor.') }
+    } catch { showToast(t('providers.toast.save_error'), 'error') }
   })
+}
+
+// t() answers a missing key with the key itself, which is truthy, so a plain
+// `t(...) || def.description` never fell back and the row showed the raw
+// settings.desc.<KEY> (#2228). Compare with the key instead.
+function settingDescription(def) {
+  const key = 'settings.desc.' + def.key
+  const text = t(key)
+  return text === key ? (def.description || '') : text
 }
 
 function buildSettingRow(def) {
@@ -16001,7 +21476,7 @@ function buildSettingRow(def) {
 
   const desc = document.createElement('div')
   desc.className = 'settings-row-desc'
-  desc.textContent = t('settings.desc.' + def.key) || def.description
+  desc.textContent = settingDescription(def)
   info.appendChild(desc)
 
   const meta = document.createElement('div')
@@ -16013,8 +21488,18 @@ function buildSettingRow(def) {
   }
   if (def.type === 'color') metaParts.push(t('settings.meta.format') + ': #rrggbb')
   metaParts.push(t('settings.meta.default') + ': ' + def.default)
+  if (def.source === 'override') metaParts.push(t('settings.meta.overridden'))
   meta.textContent = metaParts.join(' · ')
   info.appendChild(meta)
+  // ENVRELAXGATE1104 step 2: a .env line for this security key is ignored (it would loosen it). The server sends a
+  // marker only, never the .env value.
+  if (def.envIgnored) {
+    const ignored = document.createElement('div')
+    ignored.className = 'settings-row-meta settings-env-ignored'
+    ignored.style.color = 'var(--warning, var(--text-muted))'
+    ignored.textContent = t('settings.meta.env_ignored')
+    info.appendChild(ignored)
+  }
 
   row.appendChild(info)
 
@@ -16068,8 +21553,256 @@ function buildSettingRow(def) {
   valueInput.addEventListener('input', () => markSettingDirty(def.key, valueInput, originalValue, def.type, errorEl))
   valueInput.addEventListener('change', () => markSettingDirty(def.key, valueInput, originalValue, def.type, errorEl))
 
+  // A value saved from this page is an override (config-overrides.json), and
+  // until now it could only be replaced, never removed. The button drops the
+  // override; the row is rebuilt from the answer so the input, the dirty
+  // tracking and the button itself all reflect the layer that answers now.
+  if (def.source === 'override') {
+    const resetBtn = document.createElement('button')
+    resetBtn.type = 'button'
+    resetBtn.className = 'btn-secondary btn-compact settings-reset-default-btn'
+    resetBtn.textContent = t('settings.btn.reset_default')
+    const preview = settingResetPreview(def)
+    resetBtn.title = t('settings.btn.reset_default_title') + ' ' + formatSettingValue(preview.from) + ' \u2192 ' + formatSettingValue(preview.to) + ' (' + preview.source + ')'
+    resetBtn.addEventListener('click', () => resetSettingToDefault(def, row, resetBtn, errorEl))
+    editor.insertBefore(resetBtn, errorEl)
+  }
+
+  row._settingDef = def
   row.appendChild(editor)
   return row
+}
+
+// Removes one saved override and rebuilds its row from the answer. Shared by
+// the row button and the per-tab button; reports instead of toasting so the
+// caller decides what to tell the operator.
+async function removeSettingOverride(row) {
+  const def = row._settingDef
+  const errorEl = row.querySelector('.settings-row-error')
+  if (errorEl) errorEl.textContent = ''
+  try {
+    const res = await fetch('/api/settings/' + encodeURIComponent(def.key), { method: 'DELETE' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      if (errorEl) errorEl.textContent = data.error || 'Hiba'
+      return { ok: false }
+    }
+    settingsDirty.delete(def.key)
+    row.replaceWith(buildSettingRow({ ...def, value: data.value, source: data.source, resetValue: data.value, resetSource: data.source }))
+    return { ok: true, source: data.source, requiresRestart: !!data.requiresRestart }
+  } catch {
+    if (errorEl) errorEl.textContent = 'Kapcsolati hiba'
+    return { ok: false }
+  }
+}
+
+async function resetSettingToDefault(def, row, btn, errorEl) {
+  // One row is confirmed the same way as a tab: the button used to reset at
+  // once, and the first sign of a wrong click could be a notification on the
+  // wrong channel.
+  if (!(await confirmSettingsReset([settingResetPreview(def)]))) return
+  btn.disabled = true
+  const group = row.closest('.settings-group')
+  const result = await removeSettingOverride(row)
+  if (!result.ok) {
+    btn.disabled = false
+    return
+  }
+  refreshSettingsGroupReset(group)
+  updateSettingsSaveBar()
+  loadClaudePlansReadiness()
+  const base = result.source === 'env' ? t('settings.toast.reset_env') : t('settings.toast.reset_default')
+  showToast(result.requiresRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, result.requiresRestart ? 'warn' : 'success')
+}
+
+// One button per tab: every overridden row of this group back to its default.
+// It changes several values at once, so it is confirmed, and the question
+// lists the keys -- the operator approves a named set, not "everything here".
+function overriddenSettingRows(group) {
+  return [...group.querySelectorAll('.settings-row')].filter((r) => r._settingDef && r._settingDef.source === 'override')
+}
+
+function buildSettingsGroupReset(group) {
+  const bar = document.createElement('div')
+  bar.className = 'settings-group-actions'
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'btn-secondary btn-compact settings-reset-tab-btn'
+  btn.addEventListener('click', () => resetSettingsGroupToDefault(group))
+  bar.appendChild(btn)
+  group.prepend(bar)
+  refreshSettingsGroupReset(group)
+}
+
+function refreshSettingsGroupReset(group) {
+  const btn = group ? group.querySelector('.settings-reset-tab-btn') : null
+  if (!btn) return
+  const count = overriddenSettingRows(group).length
+  btn.disabled = count === 0
+  btn.textContent = count === 0 ? t('settings.btn.reset_tab') : t('settings.btn.reset_tab') + ' (' + count + ')'
+  btn.title = count === 0 ? t('settings.btn.reset_tab_none') : t('settings.btn.reset_tab_title')
+}
+
+// What a row turns into when its override is removed, as the page knows it
+// from GET /api/settings: the value that answers without the override, and the
+// layer it comes from (.env or the registry default).
+function settingResetPreview(def) {
+  return {
+    key: def.key,
+    from: String(def.value),
+    to: String(def.resetValue !== undefined ? def.resetValue : def.default),
+    source: def.resetSource === 'env' ? t('settings.source.env') : t('settings.source.default'),
+    requiresRestart: !!def.requiresRestart,
+  }
+}
+
+function formatSettingValue(value) {
+  return value === '' ? t('settings.value.empty') : value
+}
+
+// The app's own confirmation dialog, in place of the native confirm(): that one
+// carries the host name as its title, cannot show a list as a list, and looks
+// the same for "stop" as for "delete". Resolves true only on the explicit
+// confirm button; Escape, the close button, the backdrop and Cancel all resolve
+// false, and Cancel has the focus, so Enter on a freshly opened dialog changes
+// nothing. `danger` styles the confirm button for an action that cannot be
+// undone or cuts running work. Every text goes in through textContent; extra
+// markup (`content`) is built by the caller from elements, never from HTML.
+function confirmDialog({ title, message, okLabel, danger = false, content = null, wide = false, bodyClass = '', cancelLabel = '' }) {
+  return new Promise((resolve) => {
+    // Where the focus was (the button that asked, usually), so it goes back there afterwards.
+    const previous = document.activeElement
+    const overlay = document.createElement('div')
+    overlay.className = 'modal-overlay active'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+
+    const modal = document.createElement('div')
+    modal.className = wide ? 'modal modal-wide' : 'modal'
+
+    const header = document.createElement('div')
+    header.className = 'modal-header'
+    const titleEl = document.createElement('h2')
+    titleEl.textContent = title
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'modal-close'
+    closeBtn.textContent = '\u00d7'
+    header.append(titleEl, closeBtn)
+
+    const body = document.createElement('div')
+    body.className = 'modal-body confirm-dialog' + (bodyClass ? ' ' + bodyClass : '')
+    const messageEl = document.createElement('p')
+    messageEl.textContent = message
+    body.appendChild(messageEl)
+    if (content) body.appendChild(content)
+    const actions = document.createElement('div')
+    actions.className = 'confirm-dialog-actions'
+    const cancelBtn = document.createElement('button')
+    cancelBtn.type = 'button'
+    cancelBtn.className = 'btn-secondary'
+    cancelBtn.textContent = cancelLabel || t('common.cancel')
+    const okBtn = document.createElement('button')
+    okBtn.type = 'button'
+    okBtn.className = danger ? 'btn-danger' : 'btn-primary'
+    okBtn.textContent = okLabel
+    actions.append(cancelBtn, okBtn)
+    body.appendChild(actions)
+
+    modal.append(header, body)
+    overlay.appendChild(modal)
+
+    const finish = (answer) => {
+      document.removeEventListener('keydown', onKey)
+      overlay.remove()
+      if (previous && previous.isConnected && typeof previous.focus === 'function') previous.focus()
+      resolve(answer)
+    }
+    // Tab stays inside the dialog: from its last focusable element on to the first, and Shift+Tab
+    // back, so the focus cannot wander to the page behind the backdrop.
+    const focusables = () => [...modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null)
+    const onKey = (e) => {
+      if (e.key === 'Escape') { finish(false); return }
+      if (e.key !== 'Tab') return
+      const items = focusables()
+      if (!items.length) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      const outside = !modal.contains(active)
+      if (e.shiftKey && (active === first || outside)) { e.preventDefault(); last.focus() }
+      else if (!e.shiftKey && (active === last || outside)) { e.preventDefault(); first.focus() }
+    }
+    document.addEventListener('keydown', onKey)
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) finish(false) })
+    closeBtn.addEventListener('click', () => finish(false))
+    cancelBtn.addEventListener('click', () => finish(false))
+    okBtn.addEventListener('click', () => finish(true))
+
+    document.body.appendChild(overlay)
+    cancelBtn.focus()
+  })
+}
+
+// The confirmation for a reset, per row and per tab. An override is often a
+// deliberate choice, and removing one can switch a safety setting back
+// (notifications on again, isolation off), so the dialog shows for every key
+// what the value is now, what it becomes and where that comes from -- the owner
+// approves a change, not a list of names.
+function confirmSettingsReset(items) {
+  const list = document.createElement('ul')
+  list.className = 'settings-reset-confirm-keys'
+  for (const item of items) {
+    const li = document.createElement('li')
+    const key = document.createElement('span')
+    key.className = 'settings-reset-confirm-key'
+    key.textContent = item.key
+    const change = document.createElement('span')
+    change.className = 'settings-reset-confirm-change'
+    change.textContent = formatSettingValue(item.from) + ' \u2192 ' + formatSettingValue(item.to) + ' (' + item.source + ')'
+    li.append(key, change)
+    if (item.requiresRestart) {
+      const restart = document.createElement('span')
+      restart.className = 'settings-restart-badge'
+      restart.textContent = t('settings.restart_badge')
+      li.appendChild(restart)
+    }
+    list.appendChild(li)
+  }
+  return confirmDialog({
+    title: t('settings.confirm.reset_tab_title'),
+    message: t('settings.confirm.reset_tab'),
+    okLabel: t('settings.confirm.reset_tab_ok'),
+    content: list,
+    wide: true,
+    bodyClass: 'settings-reset-confirm',
+  })
+}
+
+async function resetSettingsGroupToDefault(group) {
+  const rows = overriddenSettingRows(group)
+  if (rows.length === 0) return
+  if (!(await confirmSettingsReset(rows.map((r) => settingResetPreview(r._settingDef))))) return
+
+  const btn = group.querySelector('.settings-reset-tab-btn')
+  if (btn) btn.disabled = true
+  let failed = 0
+  let needsRestart = false
+  for (const row of rows) {
+    const result = await removeSettingOverride(row)
+    if (!result.ok) failed++
+    else if (result.requiresRestart) needsRestart = true
+  }
+  refreshSettingsGroupReset(group)
+  updateSettingsSaveBar()
+  loadClaudePlansReadiness()
+  if (failed) {
+    showToast(t('settings.toast.reset_tab_partial'), { kind: 'error', duration: 6000 })
+  } else {
+    const base = t('settings.toast.reset_tab')
+    showToast(needsRestart ? base + ' ' + t('settings.toast.reset_restart_suffix') : base, needsRestart ? 'warn' : 'success')
+  }
 }
 
 async function saveAllSettings() {
@@ -16096,6 +21829,14 @@ async function saveAllSettings() {
       } else {
         input.dataset.originalValue = String(raw)
         if (data.requiresRestart) needsRestart = true
+        // The saved value is an override now: rebuild the row so it offers
+        // "reset to default" without a page reload.
+        const savedRow = input.closest('.settings-row')
+        if (savedRow && savedRow._settingDef) {
+          const rebuilt = buildSettingRow({ ...savedRow._settingDef, value: data.value ?? raw, source: 'override' })
+          savedRow.replaceWith(rebuilt)
+          refreshSettingsGroupReset(rebuilt.closest('.settings-group'))
+        }
       }
     } catch {
       errorEl.textContent = 'Kapcsolati hiba'
@@ -16116,14 +21857,14 @@ async function saveAllSettings() {
   if (errors.length) {
     showToast(t('settings.toast.partial_error'), 'error')
   } else {
-    showToast(needsRestart ? t('settings.toast.saved_restart') : t('settings.toast.saved'))
+    showToast(needsRestart ? t('settings.toast.saved_restart') : t('settings.toast.saved'), needsRestart ? 'warn' : 'success')
   }
 }
 
 function resetAllSettings() {
   for (const [key, { input, originalValue }] of settingsDirty) {
     input.value = originalValue
-    const errorEl = document.querySelector(`[data-setting-key="${key}"]`)?.closest('.settings-row')?.querySelector('.settings-row-error')
+    const errorEl = document.querySelector(`[data-setting-key="${CSS.escape(String(key))}"]`)?.closest('.settings-row')?.querySelector('.settings-row-error')
     if (errorEl) errorEl.textContent = ''
   }
   settingsDirty.clear()
@@ -16280,6 +22021,8 @@ const TU_MODEL_PRICING = {
   'claude-sonnet-4-6':   { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
   'claude-sonnet-4-5':   { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
   'claude-fable-5':      { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
+  // Fable 5.2: official pricing page, read 2026-11-09 (FABLE52SELECTOR1109): $8 in, $40 out, $10 5m cache write, $0.20 cache hit.
+  'claude-fable-5-2':    { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.20 },
   'claude-mythos-5':     { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
   // Haiku 5.5, from the official pricing page (2026-10-08): prompts up to 100k
   // tokens 0.10 / 0.50 (5m cache write 0.125, hit 0.01); prompts over 100k
@@ -16841,7 +22584,7 @@ function renderTuTimeline(data, filterAgent) {
   ctx.fillStyle = 'rgba(239, 68, 68, 0.15)'
   ctx.fillRect(legendX, legendY - 7, 10, 10)
   ctx.fillStyle = textSecondary; ctx.font = '10px sans-serif'
-  ctx.fillText('csúcsidő', legendX + 14, legendY + 2)
+  ctx.fillText(t('tokenUsage.chart.peak_legend'), legendX + 14, legendY + 2)
 
   // Store legend hit areas for click handling
   tuChartState = { barRects, pad, h, cssW, cssH, maxVal, maxCum, win5h, winWeekly, legendHits }
@@ -16875,7 +22618,7 @@ function renderTuTimeline(data, filterAgent) {
       let html = `<div style="font-weight:600;margin-bottom:4px">${tuFormatLocalShort(hit.bucket)}${isPeak ? ` <span style="color:#ef4444;font-size:10px">${t('tokenUsage.chart.peak')}</span>` : ''}</div>`
       let total = 0
       for (const seg of hit.segments) {
-        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${seg.agent}: ${tuFormatTokens(seg.val)}</div>`
+        html += `<div><span style="color:${tuGetColor(seg.agent)}">&#9632;</span> ${escapeHtml(seg.agent)}: ${tuFormatTokens(seg.val)}</div>`
         total += seg.val
       }
       if (hit.segments.length > 1) html += `<div style="border-top:1px solid rgba(255,255,255,0.2);margin-top:4px;padding-top:4px;font-weight:600">${t('tokenUsage.total')} ${tuFormatTokens(total)}</div>`
@@ -16991,7 +22734,12 @@ function renderTuDetailsTable() {
     const totalIn = (d.input_tokens || 0) + (d.cache_read_tokens || 0) + (d.cache_creation_tokens || 0)
     const timeStr = tuFormatLocalDate(d.timestamp)
     const preview = d.content_preview ? d.content_preview.slice(0, 80) + (d.content_preview.length > 80 ? '...' : '') : ''
-    const taskInfo = d.task_title ? `<span style="color:var(--text-secondary);font-size:11px"> [${escapeHtml(d.task_title)}]</span>` : ''
+    // DBSIZE1111: the card comes from the agent's in_progress windows at read time (taskCards). Two or more
+    // overlapping cards are all shown, none is picked: the call itself does not say which one it was for.
+    const cards = Array.isArray(d.taskCards) ? d.taskCards : []
+    const taskInfo = cards.length
+      ? `<span style="color:var(--text-secondary);font-size:11px"${cards.length > 1 ? ` title="${escapeHtml(t('tokenUsage.cards_overlap', { n: cards.length }))}"` : ''}> [${cards.map(c => escapeHtml(c.title)).join(' / ')}]</span>`
+      : ''
     return `<tr>
       <td style="white-space:nowrap">${timeStr}</td>
       <td><span style="color:${tuGetColor(d.agent)};font-weight:600">${escapeHtml(d.agent)}</span>${taskInfo}</td>
@@ -17279,6 +23027,169 @@ let ideaScope = (() => {
 const STATUS_COLORS = { new: 'var(--accent)', reviewed: '#f59e0b', kanban: '#22c55e', rejected: '#ef4444' }
 const STATUS_LABELS = { new: () => t('ideas.status.new'), reviewed: () => t('ideas.status.reviewed'), kanban: () => t('ideas.status.kanban'), rejected: () => t('ideas.status.rejected') }
 
+// ============================================================
+// === Team notes ("Jegyzetek") ===
+// ============================================================
+// The team's small follow-ups, kept off the kanban board. Rows come from
+// /api/notes (active, sorted by due date) and ?include_deleted=1 for the
+// last-7-days deleted section. Deletion is soft on the server.
+
+let notesAssigneesLoaded = false
+
+function notesLocalToday() {
+  // The viewer's local date (the browser's timezone), not UTC.
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function notesFmtTs(unix) {
+  if (!unix) return ''
+  const locale = (window._lang || 'hu') === 'en' ? 'en-GB' : 'hu-HU'
+  return new Date(unix * 1000).toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function notesAssigneeLabel(name) {
+  if (name === 'mindenki') return t('notes.assignee.mindenki')
+  if (name === 'gazda') return t('notes.assignee.gazda')
+  return name
+}
+
+async function loadNotesAssignees() {
+  const sel = document.getElementById('notesAssignee')
+  if (!sel) return
+  let names = []
+  let loaded = false
+  try {
+    const r = await fetch('/api/agents')
+    if (r.ok) {
+      const list = await r.json()
+      if (Array.isArray(list)) { names = list.map((a) => a && a.name).filter(Boolean); loaded = true }
+    }
+  } catch { /* the fixed entries below are enough to keep the form usable */ }
+  // Stored assignees are lower-case (the server lower-cases them too).
+  const main = mainAgentId().toLowerCase()
+  const fixed = ['mindenki', 'gazda', main]
+  const all = [...fixed, ...[...new Set(names.map((n) => String(n).toLowerCase()))].filter((n) => !fixed.includes(n)).sort()]
+  const prev = sel.value
+  sel.innerHTML = all.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(notesAssigneeLabel(n))}</option>`).join('')
+  if (prev && all.includes(prev)) sel.value = prev
+  // Only a real agent list counts as loaded: after a failed request the next
+  // visit tries again instead of keeping the fallback list for the session.
+  notesAssigneesLoaded = loaded
+}
+
+async function loadNotesPage() {
+  // The author (kanbanMoveActor) and the assignee list (mainAgentId) both read
+  // window._marveen, which only some pages fill: resolve it first, or a
+  // token-authenticated first add/delete goes out without a name and gets a 400.
+  await ensureMarveenLoaded()
+  wireNotesPage()
+  if (!notesAssigneesLoaded) loadNotesAssignees()
+  // A language switch since the options were drawn: relabel them in place.
+  document.querySelectorAll('#notesAssignee option').forEach((o) => { o.textContent = notesAssigneeLabel(o.value) })
+  const tbody = document.getElementById('notesTbody')
+  const delTbody = document.getElementById('notesDeletedTbody')
+  let rows = []
+  try {
+    const r = await fetch('/api/notes?include_deleted=1')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    rows = await r.json()
+  } catch (err) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('notes.load_error', { msg: String(err.message || err) }))}</td></tr>`
+    return
+  }
+  const active = rows.filter((n) => n.deleted_at == null)
+  const deleted = rows.filter((n) => n.deleted_at != null).sort((a, b) => b.deleted_at - a.deleted_at)
+  const today = notesLocalToday()
+
+  if (tbody) {
+    tbody.innerHTML = active.length ? active.map((n) => {
+      const overdue = n.due_date && n.due_date < today
+      const dueToday = n.due_date === today
+      const cls = overdue ? 'notes-row-overdue' : dueToday ? 'notes-row-today' : ''
+      const dueLabel = n.due_date
+        ? escapeHtml(n.due_date) + (overdue ? ` <span class="notes-due-tag">${escapeHtml(t('notes.overdue'))}</span>` : dueToday ? ` <span class="notes-due-tag">${escapeHtml(t('notes.today'))}</span>` : '')
+        : '<span class="notes-muted">-</span>'
+      return `<tr class="${cls}">
+        <td data-label="${escapeHtml(t('notes.col.assignee'))}" class="notes-assignee">${escapeHtml(notesAssigneeLabel(n.assignee))}</td>
+        <td data-label="${escapeHtml(t('notes.col.content'))}" class="notes-content">${escapeHtml(n.content)}</td>
+        <td data-label="${escapeHtml(t('notes.col.created'))}" class="notes-muted">${escapeHtml(notesFmtTs(n.created_at))} · ${escapeHtml(n.created_by)}</td>
+        <td data-label="${escapeHtml(t('notes.col.due'))}">${dueLabel}</td>
+        <td class="notes-actions"><button class="btn-secondary btn-compact" data-note-done="${escapeHtml(n.id)}">${escapeHtml(t('notes.btn.done'))}</button></td>
+      </tr>`
+    }).join('') : `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('notes.empty'))}</td></tr>`
+  }
+
+  if (delTbody) {
+    delTbody.innerHTML = deleted.length ? deleted.map((n) => `<tr>
+        <td data-label="${escapeHtml(t('notes.col.assignee'))}">${escapeHtml(notesAssigneeLabel(n.assignee))}</td>
+        <td data-label="${escapeHtml(t('notes.col.content'))}" class="notes-content">${escapeHtml(n.content)}</td>
+        <td data-label="${escapeHtml(t('notes.deleted.col_when'))}" class="notes-muted">${escapeHtml(notesFmtTs(n.deleted_at))}</td>
+        <td data-label="${escapeHtml(t('notes.deleted.col_by'))}">${escapeHtml(n.deleted_by || '')}</td>
+        <td data-label="${escapeHtml(t('notes.deleted.col_reason'))}" class="notes-muted">${escapeHtml(n.delete_reason || '-')}</td>
+      </tr>`).join('') : `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('notes.deleted.empty'))}</td></tr>`
+  }
+  const summary = document.querySelector('#notesDeleted > summary')
+  if (summary) summary.textContent = t('notes.deleted.title_n', { n: deleted.length })
+}
+
+let notesPageWired = false
+function wireNotesPage() {
+  if (notesPageWired) return
+  notesPageWired = true
+  document.getElementById('notesForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const assignee = document.getElementById('notesAssignee')?.value || ''
+    const contentEl = document.getElementById('notesContent')
+    const dueEl = document.getElementById('notesDue')
+    const content = (contentEl?.value || '').trim()
+    if (!content) { contentEl?.focus(); return }
+    await ensureMarveenLoaded()
+    // The author is the owner from the page config, as for the board's moves
+    // (kanbanMoveActor). A login session or device key overrides it on the
+    // server with the name of whoever is actually signed in.
+    const body = { assignee, content, created_by: kanbanMoveActor() }
+    if (dueEl?.value) body.due_date = dueEl.value
+    const btn = document.getElementById('notesAddBtn')
+    if (btn) btn.disabled = true
+    try {
+      const r = await fetch('/api/notes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
+      if (contentEl) contentEl.value = ''
+      if (dueEl) dueEl.value = ''
+      showToast(t('notes.toast.added'), 'success')
+      loadNotesPage()
+    } catch (err) {
+      showToast(t('notes.toast.error', { msg: String(err.message || err) }), 'error')
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  })
+  document.getElementById('notesTbody')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-note-done]')
+    if (!btn) return
+    const reason = window.prompt(t('notes.prompt.reason'), '')
+    if (reason === null) return // cancelled
+    btn.disabled = true
+    await ensureMarveenLoaded()
+    try {
+      const r = await fetch(`/api/notes/${encodeURIComponent(btn.dataset.noteDone)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ by: kanbanMoveActor(), reason: reason.trim() || null }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
+      showToast(t('notes.toast.deleted'), 'success')
+      loadNotesPage()
+    } catch (err) {
+      btn.disabled = false
+      showToast(t('notes.toast.error', { msg: String(err.message || err) }), 'error')
+    }
+  })
+}
+
 async function loadIdeasPage() {
   const statusFilter = document.getElementById('ideaStatusFilter')?.value ?? 'active'
   const categoryFilter = document.getElementById('ideaCategoryFilter')?.value || ''
@@ -17378,7 +23289,7 @@ function ideaScoreBadge(idea) {
   if (!idea.impact || !idea.effort) return ''
   const score = idea.impact - idea.effort
   const color = score > 0 ? '#22c55e' : score < 0 ? '#ef4444' : 'var(--text-muted)'
-  return `<span style="font-size:11px;color:${color};border:1px solid ${color};border-radius:4px;padding:2px 5px" title="Impact ${idea.impact} - Effort ${idea.effort}">I${idea.impact}·E${idea.effort}</span>`
+  return `<span style="font-size:11px;color:${color};border:1px solid ${color};border-radius:4px;padding:2px 5px" title="Impact ${escapeHtml(idea.impact)} - Effort ${escapeHtml(idea.effort)}">I${escapeHtml(idea.impact)}·E${escapeHtml(idea.effort)}</span>`
 }
 
 function renderIdeaCard(idea) {
@@ -17390,20 +23301,20 @@ function renderIdeaCard(idea) {
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="idea-title-link" style="font-weight:600;font-size:14px;cursor:pointer" onclick="openIdeaDetail('${idea.id}')">${escapeHtml(idea.title)}</span>
-          <span style="font-size:11px;color:${statusColor};padding:2px 6px;border:1px solid ${statusColor};border-radius:4px">${statusLabel}</span>
+          <span class="idea-title-link" style="font-weight:600;font-size:14px;cursor:pointer" onclick="openIdeaDetail(${jsArg(idea.id)})">${escapeHtml(idea.title)}</span>
+          <span style="font-size:11px;color:${statusColor};padding:2px 6px;border:1px solid ${statusColor};border-radius:4px">${escapeHtml(statusLabel)}</span>
           ${ideaScoreBadge(idea)}
           ${staleBadge}
         </div>
         ${desc}
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
-        ${idea.status !== 'reviewed' && idea.status !== 'kanban' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus('${idea.id}','reviewed')" style="font-size:11px">${t('ideas.btn.reviewed')}</button>` : ''}
-        ${idea.status !== 'rejected' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus('${idea.id}','rejected')" style="font-size:11px;color:#ef4444">${t('ideas.btn.rejected')}</button>` : ''}
-        ${idea.status === 'reviewed' || idea.status === 'rejected' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus('${idea.id}','new')" style="font-size:11px">${t('ideas.btn.reopen')}</button>` : ''}
-        <button class="btn-secondary btn-compact" onclick="openIdeaEdit('${idea.id}')" style="font-size:11px">${t('ideas.btn.edit')}</button>
-        ${idea.status !== 'kanban' && idea.status !== 'rejected' ? `<button class="btn-primary btn-compact" onclick="openIdeaBreakdown('${idea.id}')" style="font-size:11px">${t('ideas.btn.kanban_ai')}</button>` : ''}
-        <button class="btn-secondary btn-compact" onclick="deleteIdeaItem('${idea.id}')" style="font-size:11px;color:#ef4444">${t('ideas.btn.delete')}</button>
+        ${idea.status !== 'reviewed' && idea.status !== 'kanban' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus(${jsArg(idea.id)},'reviewed')" style="font-size:11px">${t('ideas.btn.reviewed')}</button>` : ''}
+        ${idea.status !== 'rejected' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus(${jsArg(idea.id)},'rejected')" style="font-size:11px;color:#ef4444">${t('ideas.btn.rejected')}</button>` : ''}
+        ${idea.status === 'reviewed' || idea.status === 'rejected' ? `<button class="btn-secondary btn-compact" onclick="setIdeaStatus(${jsArg(idea.id)},'new')" style="font-size:11px">${t('ideas.btn.reopen')}</button>` : ''}
+        <button class="btn-secondary btn-compact" onclick="openIdeaEdit(${jsArg(idea.id)})" style="font-size:11px">${t('ideas.btn.edit')}</button>
+        ${idea.status !== 'kanban' && idea.status !== 'rejected' ? `<button class="btn-primary btn-compact" onclick="openIdeaBreakdown(${jsArg(idea.id)})" style="font-size:11px">${t('ideas.btn.kanban_ai')}</button>` : ''}
+        <button class="btn-secondary btn-compact" onclick="deleteIdeaItem(${jsArg(idea.id)})" style="font-size:11px;color:#ef4444">${t('ideas.btn.delete')}</button>
       </div>
     </div>
   </div>`
@@ -17445,7 +23356,7 @@ function openIdeaEdit(id) {
 
 async function saveIdea() {
   const title = document.getElementById('ideaTitleInput').value.trim()
-  if (!title) { showToast(t('common.title') + ' ' + t('common.error'), 'error'); return }
+  if (!title) { document.getElementById('ideaTitleInput').focus(); showToast(t('ideas.form.title_required'), 'warn'); return }
   const impactRaw = document.getElementById('ideaImpactInput').value
   const effortRaw = document.getElementById('ideaEffortInput').value
   const body = {
@@ -17457,18 +23368,39 @@ async function saveIdea() {
     impact: impactRaw ? parseInt(impactRaw) : null,
     effort: effortRaw ? parseInt(effortRaw) : null,
   }
-  if (ideaEditId) {
-    await fetch(`/api/ideas/${ideaEditId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  } else {
-    await fetch('/api/ideas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, status: 'new' }) })
-  }
+  // A failed save keeps the modal open with what was typed, and says so.
+  try {
+    const res = ideaEditId
+      ? await fetch(`/api/ideas/${encodeURIComponent(ideaEditId)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      : await fetch('/api/ideas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, status: 'new' }) })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('ideas.toast.save_error'), 'error')
+      return
+    }
+  } catch { showToast(t('ideas.toast.save_error'), 'error'); return }
   closeModal(document.getElementById('ideaModalOverlay'))
   loadIdeasPage()
 }
 
 async function deleteIdeaItem(id) {
-  if (!confirm(t('kanban.confirm.delete'))) return
-  await fetch(`/api/ideas/${id}`, { method: 'DELETE' })
+  const idea = ideasAll.find(i => i.id === id) || ideas.find(i => i.id === id)
+  // The server deletes the idea's attachments (and their files) and its comments with it, so say so.
+  const confirmed = await confirmDialog({
+    title: t('ideas.confirm.delete_title'),
+    message: t('ideas.confirm.delete', { title: (idea && idea.title) || id }) + '\n\n' + t('ideas.confirm.delete_children'),
+    okLabel: t('ideas.confirm.delete_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/ideas/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('ideas.toast.delete_error'), 'error')
+      return
+    }
+  } catch { showToast(t('ideas.toast.delete_error'), 'error'); return }
   loadIdeasPage()
 }
 
@@ -17478,7 +23410,9 @@ async function openIdeaDetail(id) {
   const idea = ideas.find(i => i.id === id)
   if (!idea) return
   ideaDetailId = id
-  const statusLabel = STATUS_LABELS[idea.status] || idea.status
+  // STATUS_LABELS holds functions (the language can change): call it, as the list does.
+  const statusLabelFn = STATUS_LABELS[idea.status]
+  const statusLabel = typeof statusLabelFn === 'function' ? statusLabelFn() : (statusLabelFn || idea.status)
   document.getElementById('ideaDetailTitle').textContent = idea.title
   document.getElementById('ideaDetailMeta').textContent = `${idea.category} · ${statusLabel}`
   document.getElementById('ideaDetailDesc').textContent = idea.description || t('ideas.no_description')
@@ -17520,7 +23454,7 @@ async function loadIdeaAttachments(id) {
           <div style="font-size:11px;color:var(--text-muted)">${formatIdeaAttachmentSize(a.size)}${a.has_text ? ` · <span title="${t('ideas.detail.attach.has_text')}" style="color:var(--success)">✓ ${t('ideas.detail.attach.text_marker')}</span>` : ''}</div>
         </div>
         <a class="btn-secondary btn-compact" style="font-size:11px;text-decoration:none" href="/api/ideas/attachments/${encodeURIComponent(a.id)}/download">${t('ideas.detail.attach.download')}</a>
-        <button class="btn-secondary btn-compact" style="font-size:11px;color:var(--danger)" onclick="deleteIdeaAttachmentItem('${encodeURIComponent(a.id)}')">${t('ideas.detail.attach.delete')}</button>
+        <button class="btn-secondary btn-compact" style="font-size:11px;color:var(--danger)" onclick="deleteIdeaAttachmentItem(${jsArg(encodeURIComponent(a.id))}, ${jsArg(a.filename)})">${t('ideas.detail.attach.delete')}</button>
       </div>`).join('')
   } catch {
     list.innerHTML = `<div style="color:var(--danger);font-size:12px">${t('ideas.detail.attach.load_error')}</div>`
@@ -17547,7 +23481,7 @@ document.getElementById('ideaAttachmentInput')?.addEventListener('change', async
         throw new Error(data.error || t('ideas.detail.attach.upload_error'))
       }
     }
-    if (files.length) showToast(t('ideas.detail.attach.uploaded'))
+    if (files.length) showToast(t('ideas.detail.attach.uploaded'), 'success')
     await loadIdeaAttachments(ideaDetailId)
   } catch (err) {
     showToast(err.message || t('ideas.detail.attach.upload_error'), 'error')
@@ -17559,8 +23493,14 @@ document.getElementById('ideaAttachmentInput')?.addEventListener('change', async
   }
 })
 
-async function deleteIdeaAttachmentItem(encodedId) {
-  if (!confirm(t('ideas.detail.attach.confirm_delete'))) return
+async function deleteIdeaAttachmentItem(encodedId, filename) {
+  const confirmed = await confirmDialog({
+    title: t('ideas.detail.attach.confirm_delete_title'),
+    message: t('ideas.detail.attach.confirm_delete', { name: filename || '' }),
+    okLabel: t('ideas.detail.attach.confirm_delete_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`/api/ideas/attachments/${encodedId}`, { method: 'DELETE' })
     if (!res.ok) throw new Error('HTTP ' + res.status)
@@ -17604,7 +23544,7 @@ document.getElementById('ideaDetailScoreSave')?.addEventListener('click', async 
       idea.effort = effort ? Number(effort) : null
     }
     updateDetailScoreChip()
-    showToast(t('ideas.toast.score_saved'))
+    showToast(t('ideas.toast.score_saved'), 'success')
     renderIdeasList()
   } catch { showToast(t('ideas.toast.score_saved_error'), 'error') }
 })
@@ -17678,16 +23618,16 @@ async function promoteIdea(phase) {
   const data = await res.json()
   ideasPromoteId = null
   closeModal(document.getElementById('ideaPromoteOverlay'))
-  if (data.ok) showToast(t('kanban.toast.card_created') + ': ' + data.kanban_id)
+  if (data.ok) showToast(t('kanban.toast.card_created') + ': ' + data.kanban_id, 'success')
   loadIdeasPage()
 }
 
 async function setIdeaStatus(id, status) {
   try {
     const res = await fetch(`/api/ideas/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) })
-    if (!res.ok) { showToast(t('ideas.toast.status_error')); return }
+    if (!res.ok) { showToast(t('ideas.toast.status_error'), 'error'); return }
     loadIdeasPage()
-  } catch { showToast(t('ideas.toast.status_error')) }
+  } catch { showToast(t('ideas.toast.status_error'), 'error') }
 }
 
 // Promote an idea to the board via AI breakdown + per-subtask approval.
@@ -17699,14 +23639,14 @@ async function openIdeaBreakdown(id) {
   // populated by loadKanban(). If the user lands here without visiting the board,
   // fetch it so the AI-suggested assignees are selectable.
   if (!kanbanAssignees.length) {
-    try { kanbanAssignees = await (await fetch('/api/kanban/assignees')).json() } catch { /* dropdown falls back to "nincs" */ }
+    try { kanbanAssignees = await (await fetch('/api/kanban/assignees')).json() } catch { /* dropdown falls back to "unassigned" */ }
   }
   showToast(t('ideas.toast.ai_elaborating'))
   try {
     const res = await fetch(`/api/ideas/${id}/breakdown`, { method: 'POST', headers: { 'Content-Type': 'application/json' } })
     const data = await res.json()
-    if (!res.ok) { showToast(data.error || 'Breakdown hiba'); return }
-    if (!data.subtasks || !data.subtasks.length) { showToast('Az AI nem adott vissza alfeladatot'); return }
+    if (!res.ok) { showToast(data.error || t('kanban.breakdown.failed'), 'error'); return }
+    if (!data.subtasks || !data.subtasks.length) { showToast(t('ideas.toast.no_subtasks'), 'warn'); return }
     breakdownMode = 'idea'
     breakdownIdeaId = id
     breakdownSubtasks = data.subtasks
@@ -17715,7 +23655,7 @@ async function openIdeaBreakdown(id) {
     const dodSection = document.getElementById('breakdownDoDSection')
     if (dodSection) { dodSection.style.display = ''; document.getElementById('breakdownSuccessCriteria').value = '' }
   } catch {
-    showToast('Breakdown hiba')
+    showToast(t('kanban.breakdown.failed'), 'error')
   }
 }
 
@@ -17750,7 +23690,8 @@ async function handleAgentLogin(agentName, btn) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phase }),
     })
-    if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'HTTP ' + res.status) }
+    // OWNERGATE3-1104: an owner-session refusal is shown in the page language (refusalReason).
+    if (!res.ok) { const reply = await readActionReply(res); throw new Error(refusalReason(res, reply.body)) }
     if (phase === 'start') {
       btn.dataset.phase = 'confirm'
       btn.textContent = t('agents.auth.btn_confirm')
@@ -17758,11 +23699,11 @@ async function handleAgentLogin(agentName, btn) {
       showToast(t('agents.auth.toast_started'))
     } else {
       btn.textContent = t('agents.auth.btn_logged_in')
-      showToast(t('agents.auth.toast_success'))
+      showToast(t('agents.auth.toast_success'), 'success')
       setTimeout(() => loadAgents(), 1500)
     }
   } catch (e) {
-    showToast('Hiba: ' + (e.message || e))
+    showToast(`${t('common.error')}: ${e.message || e}`, 'error')
     btn.textContent = origText
     btn.dataset.phase = 'start'
     btn.disabled = false
@@ -17778,6 +23719,8 @@ let terminalFit = null
 // server enforces the same gate independently (fail-closed). Owner flips it via
 // the checkbox in the modal header (POST /api/terminal-input).
 let terminalInputEnabled = false
+// When the last refused-keystroke toast was shown (OWNERGATE3-1104), to show at most one every 5 s.
+let terminalKeysRefusalToastAt = 0
 
 function syncTerminalInputToggleUI() {
   const cb = document.getElementById('terminalInputToggle')
@@ -17826,8 +23769,38 @@ function openTerminalModal(agentName) {
   terminalInstance = term
   terminalFit = fitAddon
 
+  // The pane below is a capture-pane mirror, so it can never be larger than the
+  // agent's tmux window -- a detached session sits at the tmux default 80x24,
+  // which left a small block in the corner of the modal. Tell the server the
+  // fitted xterm size (on open and on every resize) and it resizes the agent's
+  // window to match; a refusal (e.g. no owner session) just keeps the old size.
+  let sizeTimer = null
+  // Escape and click-outside close the overlay through closeModal(), which keeps
+  // terminalInstance, so the instance check alone would let a hidden modal post.
+  const isShown = () => overlay.classList.contains('active')
+  const reportSize = () => {
+    clearTimeout(sizeTimer)
+    if (!isShown()) return
+    sizeTimer = setTimeout(() => {
+      // modal closed, or reopened for another agent, meanwhile
+      if (terminalInstance !== term || !isShown()) return
+      fetch(`/api/agents/${encodeURIComponent(agentName)}/pane/size`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cols: term.cols, rows: term.rows }),
+      }).catch(() => {})
+    }, 150)
+  }
+  term.onResize(reportSize)
+
   openModal(overlay)
-  setTimeout(() => term.focus(), 50)
+  setTimeout(() => {
+    term.focus()
+    // Fit again now that the modal is visible, and report the size even when the
+    // fit did not change it (the agent's window may still be at 80x24).
+    if (!isShown()) return
+    try { fitAddon.fit() } catch {}
+    reportSize()
+  }, 50)
 
   // SSE pane stream.
   // The pane snapshot now includes scrollback history (server uses
@@ -17886,14 +23859,23 @@ function openTerminalModal(agentName) {
     if (!terminalInputEnabled) {
       // Read-only mode: input gate is OFF. Drop the keystroke locally (server
       // would 403 it anyway) and nudge the user to the toggle.
-      showToast('Terminal input is off. Enable it with the header toggle first.')
+      showToast(t('terminal.input_off'), 'warn')
       return
     }
     const special = ESC_TO_SPECIAL[data]
     const body = special ? { special } : { keys: data }
+    // OWNERGATE3-1104: a refused keystroke (403 owner_session_required, or the toggle OFF on the server) was dropped
+    // silently; say why, at most once every 5 s, so typing does not stack a toast per key.
     fetch(`/api/agents/${encodeURIComponent(agentName)}/keys`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    }).then(async (r) => {
+      if (r.ok) return
+      const reply = await readActionReply(r)
+      const now = Date.now()
+      if (now - terminalKeysRefusalToastAt < 5000) return
+      terminalKeysRefusalToastAt = now
+      showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error')
     }).catch(() => {})
   })
 
@@ -17919,20 +23901,29 @@ document.getElementById('terminalClose')?.addEventListener('click', () => {
 // state, POST it, then reconcile with the server's authoritative response.
 document.getElementById('terminalInputToggle')?.addEventListener('change', (e) => {
   const desired = e.target.checked === true
+  // OWNERGATE3-1104: the server may refuse (403 owner_session_required). Show why, and re-read the real state from
+  // GET: a refused OFF leaves the switch ON on the server, so the UI must not show it as off.
   fetch('/api/terminal-input', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled: desired }),
   })
-    .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
-    .then(d => {
-      terminalInputEnabled = d.enabled === true
+    .then(async r => {
+      const reply = await readActionReply(r)
+      if (!reply.ok) {
+        showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error')
+        const cur = await fetch('/api/terminal-input').then(g => (g.ok ? g.json() : null)).catch(() => null)
+        terminalInputEnabled = cur ? cur.enabled === true : false
+        syncTerminalInputToggleUI()
+        return
+      }
+      terminalInputEnabled = reply.body.enabled === true
       syncTerminalInputToggleUI()
-      showToast(terminalInputEnabled ? 'Terminal input enabled (audit-logged)' : 'Terminal input disabled')
+      showToast(t(terminalInputEnabled ? 'terminal.input_enabled' : 'terminal.input_disabled'), 'success')
     })
     .catch(() => {
       terminalInputEnabled = false
       syncTerminalInputToggleUI()
-      showToast('Could not change terminal input state')
+      showToast(t('terminal.input_toggle_failed'), 'error')
     })
 })
 
@@ -18142,14 +24133,21 @@ function renderFederationPage() {
     </div>`
   document.getElementById('fedEnabledToggle').addEventListener('change', async (e) => {
     const enabled = e.target.checked
-    if (!enabled && !confirm(t('federation.confirm.disable'))) { e.target.checked = true; return }
+    if (!enabled) {
+      const confirmed = await confirmDialog({
+        title: t('federation.confirm.disable_title'),
+        message: t('federation.confirm.disable'),
+        okLabel: t('federation.confirm.disable_ok'),
+      })
+      if (!confirmed) { e.target.checked = true; return }
+    }
     try {
       const res = await fetch('/api/federation/enabled', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); e.target.checked = !enabled; return }
-      showToast(enabled ? t('federation.toast.enabled') : t('federation.toast.disabled'))
+      if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); e.target.checked = !enabled; return }
+      showToast(enabled ? t('federation.toast.enabled') : t('federation.toast.disabled'), 'success')
       fedRefreshAndReload()
-    } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })); e.target.checked = !enabled }
+    } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error'); e.target.checked = !enabled }
   })
   document.querySelectorAll('input[name="fedRoutingMode"]').forEach((radio) => {
     radio.addEventListener('change', async (e) => {
@@ -18157,9 +24155,9 @@ function renderFederationPage() {
       try {
         const res = await fetch('/api/federation/routing-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) })
         const data = await res.json().catch(() => ({}))
-        if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
+        if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
         showToast(t('federation.routing.toast_set', { mode: t('federation.routing.mode.' + mode + '.label') }))
-      } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+      } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
     })
   })
 
@@ -18213,25 +24211,56 @@ async function fedRevealToken(peerId, card) {
   try {
     const res = await fetch(`/api/federation/peers/${encodeURIComponent(peerId)}/inbound-token`)
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
     box.textContent = data.inboundToken
     box.hidden = false
     navigator.clipboard?.writeText(data.inboundToken).then(
-      () => showToast(t('federation.toast.token_copied')),
+      () => showToast(t('federation.toast.token_copied'), 'success'),
       () => {},
     )
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
+}
+
+// A peer's inbound token in the app's own dialog (the pairing showed it in a native prompt()): selectable,
+// and "Copy" puts it on the clipboard. The Inbound token button shows it again later.
+async function fedShowInboundTokenDialog(peerId, token, messageKey) {
+  const box = document.createElement('input')
+  box.type = 'text'
+  box.readOnly = true
+  box.className = 'confirm-dialog-token'
+  box.value = token
+  box.addEventListener('focus', () => box.select())
+  const copy = await confirmDialog({
+    title: t('federation.token_dialog.title', { peer: peerId }),
+    message: t(messageKey),
+    okLabel: t('federation.token_dialog.copy'),
+    cancelLabel: t('federation.token_dialog.close'),
+    content: box,
+  })
+  if (!copy) return
+  try {
+    await navigator.clipboard.writeText(token)
+    showToast(t('federation.toast.token_copied'), 'success')
+  } catch { showToast(t('federation.token_dialog.copy_failed'), 'error') }
 }
 
 async function fedRotateToken(peerId) {
-  if (!confirm(t('federation.confirm.rotate', { peer: peerId }))) return
+  const confirmed = await confirmDialog({
+    title: t('federation.confirm.rotate_title'),
+    message: t('federation.confirm.rotate', { peer: peerId }),
+    okLabel: t('federation.confirm.rotate_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`/api/federation/peers/${encodeURIComponent(peerId)}/rotate-inbound-token`, { method: 'POST' })
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
-    showToast(t('federation.toast.rotated'))
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
+    showToast(t('federation.toast.rotated'), 'success')
     loadFederationPage()
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+    // The answer carries the new token: shown right away, like at pairing.
+    if (data.inboundToken) await fedShowInboundTokenDialog(peerId, data.inboundToken, 'federation.token_dialog.rotated_hint')
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
 }
 
 async function fedToggleShareCap(peerId, share) {
@@ -18241,26 +24270,32 @@ async function fedToggleShareCap(peerId, share) {
       body: JSON.stringify({ shareCapabilitySummaries: share }),
     })
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); loadFederationPage(); return }
-    showToast(share ? t('federation.toast.share_cap_on') : t('federation.toast.share_cap_off'))
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })); loadFederationPage() }
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); loadFederationPage(); return }
+    showToast(share ? t('federation.toast.share_cap_on') : t('federation.toast.share_cap_off'), 'success')
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error'); loadFederationPage() }
 }
 
 async function fedDeletePeer(peerId) {
-  if (!confirm(t('federation.confirm.delete_peer', { peer: peerId }))) return
+  const confirmed = await confirmDialog({
+    title: t('federation.confirm.delete_peer_title'),
+    message: t('federation.confirm.delete_peer', { peer: peerId }),
+    okLabel: t('federation.confirm.delete_peer_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch(`/api/federation/peers/${encodeURIComponent(peerId)}`, { method: 'DELETE' })
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
     // Sweep browser leftovers scoped to the removed peer.
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i)
       if (key && key.startsWith('chat_last_seen_' + peerId + '/')) localStorage.removeItem(key)
     }
     if (chatSelectedAgent && chatSelectedAgent.startsWith(peerId + '/')) chatSelectedAgent = null
-    showToast(t('federation.toast.peer_deleted'))
+    showToast(t('federation.toast.peer_deleted'), 'success')
     loadFederationPage()
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
 }
 
 // Apply federation config changes to the RUNNING main agent by restarting it
@@ -18268,19 +24303,40 @@ async function fedDeletePeer(peerId) {
 // directive). Reuses the existing main-agent restart endpoint -- no new
 // backend, no terminal command for the operator.
 async function fedApplyToMainAgent() {
-  if (!confirm(t('federation.confirm.apply'))) return
+  const confirmed = await confirmDialog({
+    title: t('federation.confirm.apply_title'),
+    message: t('federation.confirm.apply'),
+    okLabel: t('federation.confirm.apply_ok'),
+  })
+  if (!confirmed) return
   try {
     // Server-side apply: restarts the main channels agent by MAIN_AGENT_ID,
     // so the client does not depend on window._marveen being loaded (the
     // Federation page does not populate it -> the old /api/agents/:name path
     // 404'd when it fell back to the 'marveen' default).
-    const res = await fetch('/api/federation/apply', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    // FEDAPPLYGATE1018: the apply restarts the main agent, so the server's busy gate applies; a refusal
+    // asks a second time, like the main restart button, and only then sends an explicit force.
+    const apply = (force) => fetch('/api/federation/apply', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: force ? JSON.stringify({ force: true }) : '{}',
     })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
-    showToast(t('federation.toast.applied'))
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+    let res = await apply(false)
+    let data = await res.json().catch(() => ({}))
+    if (res.status === 409 && data.error === 'restart-blocked') {
+      const key = data.reason === 'busy' ? 'agents.confirm.force_restart_busy' : 'agents.confirm.force_restart_unreadable'
+      // The same question as the main restart button (restartMainAgentGated).
+      const forced = await confirmDialog({
+        title: t('agents.confirm.hard_restart_title'),
+        message: t(key),
+        okLabel: t('agents.confirm.force_restart_ok'),
+        danger: true,
+      })
+      if (!forced) { showToast(t('agents.toast.restart_not_forced')); return }
+      res = await apply(true)
+      data = await res.json().catch(() => ({}))
+    }
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
+    showToast(t('federation.toast.applied'), 'success')
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
 }
 
 // Re-poll peer reachability then re-render. Called after config mutations
@@ -18303,7 +24359,14 @@ function fedOpenPeerModal(peer) {
   document.getElementById('fedPeerOutboundToken').value = ''
   document.getElementById('fedPeerOutboundToken').placeholder = peer && peer.hasOutboundToken ? t('federation.modal.outbound_keep') : ''
   document.getElementById('fedPeerAbandonWindow').value = peer && peer.abandonWindowMinutes ? String(peer.abandonWindowMinutes) : ''
+  // FEDALLOWUI1121: the peer's allowedAgents, editable here instead of only through the API.
+  document.getElementById('fedPeerAllowedAgents').value = peer && Array.isArray(peer.allowedAgents) ? peer.allowedAgents.join(', ') : ''
   openModal(document.getElementById('fedPeerModalOverlay'))
+}
+
+// FEDALLOWUI1121: "a, b c" -> ['a', 'b', 'c']; the server validates each id and folds the case.
+function fedParseAllowedAgents(raw) {
+  return String(raw || '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
 }
 
 async function fedSavePeerModal() {
@@ -18313,6 +24376,7 @@ async function fedSavePeerModal() {
   const baseUrl = document.getElementById('fedPeerBaseUrl').value.trim()
   const outbound = document.getElementById('fedPeerOutboundToken').value.trim()
   const abandonRaw = document.getElementById('fedPeerAbandonWindow').value.trim()
+  const allowed = fedParseAllowedAgents(document.getElementById('fedPeerAllowedAgents').value)
   try {
     let res, data
     if (fedPeerModalEditId) {
@@ -18320,32 +24384,41 @@ async function fedSavePeerModal() {
       if (outbound) body.outboundToken = outbound
       if (abandonRaw) body.abandonWindowMinutes = parseInt(abandonRaw, 10)
       else body.abandonWindowMinutes = null
+      // An empty field clears the list (null), so every agent of the peer is visible again.
+      body.allowedAgents = allowed.length ? allowed : null
       res = await fetch(`/api/federation/peers/${encodeURIComponent(fedPeerModalEditId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       data = await res.json().catch(() => ({}))
-      if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
-      showToast(t('federation.toast.peer_saved'))
+      if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
+      showToast(t('federation.toast.peer_saved'), 'success')
     } else {
       const body = { id, baseUrl }
       if (outbound) body.outboundToken = outbound
+      if (allowed.length) body.allowedAgents = allowed
       res = await fetch('/api/federation/peers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       data = await res.json().catch(() => ({}))
-      if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
+      if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
       // The minted inbound token is shown ONCE right away: the owner hands it
       // to the peer's operator during pairing.
-      prompt(t('federation.modal.minted_token_hint'), data.inboundToken)
-      showToast(t('federation.toast.peer_added'))
+      await fedShowInboundTokenDialog(id, data.inboundToken, 'federation.modal.minted_token_hint')
+      showToast(t('federation.toast.peer_added'), 'success')
     }
     closeModal(document.getElementById('fedPeerModalOverlay'))
     fedRefreshAndReload()
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
 }
 
 async function fedRemoveAll() {
-  if (!confirm(t('federation.confirm.remove'))) return
+  const confirmed = await confirmDialog({
+    title: t('federation.confirm.remove_title'),
+    message: t('federation.confirm.remove'),
+    okLabel: t('federation.confirm.remove_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
   try {
     const res = await fetch('/api/federation/remove', { method: 'POST' })
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) { showToast(t('federation.toast.error', { msg: data.error || ('HTTP ' + res.status) })); return }
+    if (!res.ok) { showToast(t('federation.toast.error', { msg: refusalReason(res, data) }), 'error'); return }
     federatedPeerStatus = []
     // Sweep browser leftovers for ALL federated (qualified) threads -- the
     // per-peer DELETE path does this per peer, full removal must do it wholesale.
@@ -18354,9 +24427,9 @@ async function fedRemoveAll() {
       if (key && /^chat_last_seen_[^/]+\//.test(key)) localStorage.removeItem(key)
     }
     if (chatSelectedAgent && chatSelectedAgent.includes('/')) chatSelectedAgent = null
-    showToast(t('federation.toast.removed'))
+    showToast(t('federation.toast.removed'), 'success')
     loadFederationPage()
-  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) })) }
+  } catch (err) { showToast(t('federation.toast.error', { msg: String(err.message || err) }), 'error') }
 }
 
 function wireFederationPage() {
@@ -18403,8 +24476,17 @@ function mdInline(text) {
   s = s.replace(/`([^`]+)`/g, (m, c) => '<code>' + c + '</code>')
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>')
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, url) =>
-    '<a href="' + escapeAttr(url) + '" target="_blank" rel="noopener noreferrer">' + txt + '</a>')
+  // Only a link safeHref() accepts (http(s), mailto, or scheme-less relative)
+  // becomes an anchor; anything else stays its text.
+  // url is a piece of the escaped text (and may hold the <em>/<strong>/<code>
+  // tags inserted above): turn it back into the raw URL, judge that, and
+  // encode it once for the attribute.
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, url) => {
+    const raw = url.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    return safeHref(raw, { relative: true })
+      ? '<a href="' + escapeHtml(safeHref(raw, { relative: true })) + '" target="_blank" rel="noopener noreferrer">' + txt + '</a>'
+      : txt
+  })
   return s
 }
 
@@ -18541,7 +24623,7 @@ function downloadMarkdown(name, content) {
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (e) {
-    showToast(t('common.toast.download_failed', { msg: String(e && e.message || e) }))
+    showToast(t('common.toast.download_failed', { msg: String(e && e.message || e) }), 'error')
   }
 }
 
@@ -18672,6 +24754,479 @@ async function openResearchDoc(agent, name) {
   overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(overlay) })
 })()
 
+// GROMZOLINKCONFIRM1106: the Gromzo card's status line, pure so the tests can run it. A link that waits for the
+// owner's confirmation says where to confirm and until when (on 2026-11-06 the owner saw only "not linked yet"
+// and the request ran out); a refused or expired one says what to do next. A new pending request wins over an
+// older refusal.
+const GROMZO_LINK_REFUSAL_KINDS = ['expired', 'refused', 'owner_mismatch', 'not_found']
+function gromzoStatusLine(s, nowMs) {
+  if (!s || !s.available) {
+    if (s && (s.code === 'not_running' || s.code === 'no_access')) return { key: 'gromzo.status.not_running' }
+    return { key: 'gromzo.status.unknown', params: { code: String((s && s.code) || '?') } }
+  }
+  if (s.linked) return { key: 'gromzo.status.linked' }
+  if (Number.isInteger(s.linkPendingExpiresIn)) {
+    if (s.linkPendingExpiresIn <= 0) return { key: 'gromzo.status.link_expired' }
+    return { key: 'gromzo.status.link_pending', until: nowMs + s.linkPendingExpiresIn * 1000 }
+  }
+  if (typeof s.linkRefusal === 'string') {
+    if (GROMZO_LINK_REFUSAL_KINDS.includes(s.linkRefusal)) return { key: 'gromzo.status.link_' + s.linkRefusal }
+    return { key: 'gromzo.status.link_failed', params: { kind: s.linkRefusal } }
+  }
+  return { key: 'gromzo.status.not_linked' }
+}
+
+// GROMZOORGWARN1129: the agents whose Gromzo channel the organization's claude.ai managed settings leave off (the
+// status's orgBlock rows). Pure so the tests run the shipped code: null when there is nothing to warn about.
+function gromzoOrgWarn(s) {
+  if (!s || !Array.isArray(s.orgBlock)) return null
+  const agents = s.orgBlock.map((r) => r && typeof r.agent === 'string' ? r.agent : '').filter(Boolean)
+  return agents.length ? { key: 'gromzo.org_warn', params: { agents: agents.join(', ') } } : null
+}
+
+// GROMZOLINKCONFIRM1106 follow-up (Dani, #2555 review): the deadline in the UI's own language (24-hour clock in both),
+// and the re-read of a pending link, both pure so the tests run the shipped code: 15 s after a pending line, once,
+// and only while the card is still on the page.
+const GROMZO_STATUS_REFRESH_MS = 15000
+function gromzoUntilText(untilMs, lang) {
+  return new Date(untilMs).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'hu-HU', { hour: '2-digit', minute: '2-digit' })
+}
+function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
+  return setT(() => { if (isConnected()) reload() }, GROMZO_STATUS_REFRESH_MS)
+}
+
+// === Gromzo card: the link status (GROMZOOWNERQR1030; GROMZOBRIDGEWIZARD1107 D5a) ===
+// The phone hookup and a new phone's code are the Marveen Bridge's ("Gromzo bekötése" wizard). The card's own owner
+// QR is gone: dash.sock never hands out the owner's codes (marveen-mxd #89), so it always ended on consent_required.
+// The card keeps the link status line; the agents are setupGromzoAgents below.
+;(function setupGromzoCard() {
+  const card = document.getElementById('gromzoCard')
+  if (!card) return
+  const statusEl = document.getElementById('gromzoStatus')
+  const orgWarnEl = document.getElementById('gromzoOrgWarn')
+  function showOrgWarn(s) {
+    if (!orgWarnEl) return
+    const warn = gromzoOrgWarn(s)
+    orgWarnEl.textContent = warn ? t(warn.key, warn.params) : ''
+    orgWarnEl.hidden = !warn
+  }
+
+  // While a link waits for the owner's confirmation the line is read again, so the card turns to "linked" on its
+  // own once the owner confirms (or to "expired" when the 15 minutes run out). Only while the card is on the page.
+  let statusRefresh = null
+  async function loadStatus() {
+    if (statusRefresh) { clearTimeout(statusRefresh); statusRefresh = null }
+    statusEl.textContent = t('gromzo.status.loading')
+    try {
+      const r = await fetch('/api/gromzo/status', { cache: 'no-store' })
+      const s = r.ok ? await r.json() : { available: false, code: 'http_' + r.status }
+      const line = gromzoStatusLine(s, Date.now())
+      showOrgWarn(s)
+      if (line.until) {
+        statusEl.textContent = t(line.key, { until: gromzoUntilText(line.until, window._lang) })
+        statusRefresh = gromzoScheduleStatusRefresh(() => statusEl.isConnected, () => { statusRefresh = null; loadStatus() }, setTimeout)
+      } else {
+        statusEl.textContent = t(line.key, line.params)
+      }
+    } catch (e) {
+      statusEl.textContent = t('gromzo.status.unknown', { code: 'network' })
+      showOrgWarn(null)
+    }
+  }
+  window.loadGromzoCard = loadStatus
+})()
+
+// === Gromzo card: which agents are on Gromzo (GROMZOAGENTPICK1101) ===
+// GET /api/gromzo/agents lists the fleet; switching on asks the owner to approve in the
+// app (POST .../enable), then this panel asks POST .../consent every few seconds until the
+// owner decided (the server paces the real mxd check to one per ~11 s). Switching off
+// is POST .../disable. Only the owner's dashboard session may do any of it; the
+// consent id never reaches the browser.
+;(function setupGromzoAgents() {
+  const listEl = document.getElementById('gromzoAgentList')
+  const errEl = document.getElementById('gromzoAgentsError')
+  // MXDAGENTSOCKID1106: mxd could not read its protection state, so it counts every agent as protected (Samu 71344 (1)).
+  const ratchetEl = document.getElementById('gromzoAgentsRatchet')
+  if (!listEl || !errEl) return
+  const POLL_MS = 6000
+  // slug -> { kind: 'pending'|'busy'|'error'|'restarting', text?, until? } (this page's view only)
+  const local = new Map()
+  let rows = []
+  let pollTimer = null
+  // GROMZONAMETAKEN1106: the name the agent gets on Gromzo. A row shows a name field once the controller refused its
+  // name (at the switch-on or at the approval). The codes that mean "pick another name", never "try again later".
+  const NAME_CODES = ['name_taken', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
+  const nameDraft = new Map() // slug -> what the owner typed (survives the list's re-renders)
+  const nameAsk = new Set() // slugs whose last switch-on came back with a name code
+
+  function agentErr(code) {
+    // The controller says name_taken for a taken AND a reserved name: one sentence that asks for another name.
+    if (code === 'name_taken') code = 'reserved_name'
+    for (const key of ['gromzo.agents.err.' + code, 'gromzo.err.' + code]) {
+      const s = t(key)
+      if (s !== key) return s
+    }
+    return t('gromzo.agents.err.generic', { code })
+  }
+
+  async function codeOf(r) {
+    let code = 'http_' + r.status
+    try { const b = await r.json(); code = String(b.code || b.error || code) } catch { /* keep the HTTP code */ }
+    return code
+  }
+
+  function showError(msg) {
+    errEl.textContent = msg
+    errEl.hidden = !msg
+  }
+
+  // GROMZOMAINAGENT1106: the main agent's own launch side (the server's mainLaunch), after the shared
+  // local/pending states. "running" is observed (the running session was started with the plugin), not
+  // assumed from the switch.
+  function mainStateOf(row) {
+    switch (row.mainLaunch) {
+      case 'running': return { cls: 'is-on', text: t('gromzo.agents.main.running') }
+      case 'restart_waiting': return { cls: 'is-pending', text: t(row.gromzo ? 'gromzo.agents.main.restart_waiting_on' : 'gromzo.agents.main.restart_waiting_off') }
+      case 'waiting_mxd': return { cls: 'is-pending', text: t('gromzo.agents.main.waiting_mxd') }
+      case 'held': return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+      case 'marketplace_failed': return { cls: 'is-error', text: t('gromzo.agents.main.marketplace_failed') }
+      case 'env_failed': return { cls: 'is-error', text: t('gromzo.agents.main.env_failed') }
+      case 'restart_failed': return { cls: 'is-error', text: t('gromzo.agents.main.restart_failed') }
+      case 'on_unknown': return { cls: 'is-on', text: t('gromzo.agents.state.on') }
+      default: return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.main.off') }
+    }
+  }
+
+  function stateOf(row) {
+    const l = local.get(row.slug)
+    if (l && l.kind === 'busy') return { cls: '', text: t('gromzo.agents.state.busy') }
+    if (l && l.kind === 'restarting') return { cls: 'is-on', text: t('gromzo.agents.state.restarting') }
+    if (l && l.kind === 'error') return { cls: 'is-error', text: l.text }
+    const until = (l && l.kind === 'pending' && l.until) || row.pendingUntil
+    if (until && until > Date.now()) {
+      const min = Math.max(1, Math.ceil((until - Date.now()) / 60000))
+      return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
+    }
+    if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    if (row.main) return mainStateOf(row)
+    return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
+  }
+
+  // Not on a held row: mxd asks for a held agent again only under the name it lists (marveen-mxd main.rs is_held), so a
+  // new name there could not take effect (Dani 71877).
+  function nameFieldShown(row, pending) {
+    return !pending && !row.gromzo && !row.held && nameAsk.has(row.slug)
+  }
+
+  function nameFor(row) {
+    return nameDraft.has(row.slug) ? nameDraft.get(row.slug) : (row.gromzoName || row.name || row.slug)
+  }
+
+  function render() {
+    // A re-render (the poll, a reload) must not take the name field from under the owner's typing.
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoName : undefined
+    const sel = focused !== undefined ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null
+    listEl.replaceChildren()
+    for (const row of rows) {
+      const li = document.createElement('li')
+      li.className = 'gromzo-agent-row'
+      const main = document.createElement('div')
+      main.className = 'gromzo-agent-main'
+      const name = document.createElement('span')
+      name.className = 'gromzo-agent-name'
+      name.textContent = row.name || row.slug
+      const st = stateOf(row)
+      const state = document.createElement('span')
+      state.className = 'gromzo-agent-state' + (st.cls ? ' ' + st.cls : '')
+      state.textContent = st.text
+      state.setAttribute('aria-live', 'polite')
+      main.append(name, state)
+      // The agent's picture on Gromzo (Samu 64526): say up front what would stop it (too large, not PNG/JPEG, ...).
+      if (!row.main && row.avatarProblem) {
+        const pic = document.createElement('span')
+        pic.className = 'gromzo-agent-state is-warn'
+        pic.textContent = t('gromzo.agents.avatar.' + row.avatarProblem)
+        main.append(pic)
+      }
+      // MXDAGENTSOCKID1106: the agent's agent.sock protection. Refused: its plugin sends no token for a protected
+      // agent; unprotected: running for 10 minutes without a token yet. Protected shows nothing.
+      if (row.protection === 'refused' || row.protection === 'unprotected') {
+        const prot = document.createElement('span')
+        prot.className = 'gromzo-agent-state ' + (row.protection === 'refused' ? 'is-error' : 'is-warn')
+        prot.textContent = t('gromzo.agents.prot.' + row.protection)
+        main.append(prot)
+      }
+      // The main agent: switching it on or off restarts the main conversation, so the row says so up front.
+      if (row.main) {
+        const note = document.createElement('span')
+        note.className = 'gromzo-agent-state gromzo-agent-note'
+        note.textContent = t('gromzo.agents.main.note')
+        main.append(note)
+      }
+      li.append(main)
+      {
+        const l = local.get(row.slug)
+        const pending = (l && l.kind === 'pending') || (row.pendingUntil && row.pendingUntil > Date.now())
+        const disabled = !!pending || !!(l && (l.kind === 'busy' || l.kind === 'restarting'))
+        if (nameFieldShown(row, pending)) {
+          const field = document.createElement('label')
+          field.className = 'gromzo-agent-namefield'
+          const cap = document.createElement('span')
+          cap.textContent = t('gromzo.agents.name.label')
+          const input = document.createElement('input')
+          input.type = 'text'
+          input.className = 'input'
+          input.maxLength = 64
+          input.autocomplete = 'off'
+          input.spellcheck = false
+          input.value = nameFor(row)
+          input.disabled = disabled
+          input.dataset.gromzoName = row.slug
+          input.addEventListener('input', () => nameDraft.set(row.slug, input.value))
+          input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !input.disabled) { e.preventDefault(); switchOn(row) } })
+          field.append(cap, input)
+          main.append(field)
+        }
+        const label = row.name || row.slug
+        const mk = (on, primary, textKey) => {
+          const b = document.createElement('button')
+          b.className = primary ? 'btn-primary btn-compact' : 'btn-secondary btn-compact'
+          b.textContent = t(textKey)
+          b.setAttribute('aria-label', t(on ? 'gromzo.agents.aria.on' : 'gromzo.agents.aria.off', { name: label }))
+          b.disabled = disabled
+          b.addEventListener('click', () => (on ? switchOn(row) : switchOff(row)))
+          return b
+        }
+        const actions = document.createElement('div')
+        actions.className = 'gromzo-agent-actions'
+        // A held agent: mxd lists it but its last start held it back; ask for a new approval, or take it off.
+        if (row.main && row.mainLaunch === 'restart_waiting' && !pending) {
+          const b = document.createElement('button')
+          b.className = 'btn-primary btn-compact'
+          b.textContent = t('gromzo.agents.main.btn_restart')
+          b.disabled = disabled
+          b.addEventListener('click', () => restartMain(row))
+          actions.append(b)
+        }
+        if (row.held) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
+        // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
+        // agent_remove, and it is the way to another name the held sentence names.
+        if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
+        else if (!row.held) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
+        li.append(actions)
+      }
+      listEl.append(li)
+    }
+    if (focused !== undefined) {
+      const again = [...listEl.querySelectorAll('input[data-gromzo-name]')].find((x) => x.dataset.gromzoName === focused)
+      if (again && !again.disabled) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]) } catch { /* not a text field */ } }
+    }
+  }
+
+  // GROMZOAGENTPICK1101 (Bridge): the Bridge's device key authenticates every call, but an owner
+  // action needs the owner's password login as well (a session cookie next to the key). The login
+  // button opens the dashboard's own login overlay; the logout button ends that session (the
+  // Bridge has no other way to: its Settings show the device, not the session).
+  // Shown AHEAD of any click (the card's first list load answers owner_session_required), as a notice,
+  // not an error: the owner learns up front that the password login is the missing step (Samu 64431 (3)).
+  const ownerInfo = document.getElementById('gromzoOwnerInfo')
+  const loginBtn = document.getElementById('gromzoLoginBtn')
+  const logoutBtn = document.getElementById('gromzoLogoutBtn')
+  window.gromzoOwnerLogin = (needed) => { if (ownerInfo) ownerInfo.hidden = !needed }
+  if (loginBtn) loginBtn.addEventListener('click', () => { if (typeof window.mvShowLogin === 'function') window.mvShowLogin({ cancellable: true }) })
+  if (logoutBtn) logoutBtn.addEventListener('click', async () => {
+    try { await fetch('/api/auth/logout', { method: 'POST' }) } catch { /* ignore */ }
+    window.location.reload()
+  })
+  async function showLogoutIfDevice() {
+    if (!logoutBtn) return
+    try {
+      const s = await (await fetch('/api/auth/status', { cache: 'no-store' })).json()
+      logoutBtn.hidden = s.method !== 'device'
+    } catch { logoutBtn.hidden = true }
+  }
+
+  // The protection banner: the fail-closed ratchet, or (Samu 71546) the state not available after a failed load.
+  function showProtBanner(key) {
+    if (!ratchetEl) return
+    ratchetEl.textContent = key ? t(key) : ''
+    ratchetEl.hidden = !key
+  }
+
+  async function loadAgents() {
+    showError('')
+    // Dani 71532 (1): a failed reload must not leave the last answer's "every agent protected" banner standing.
+    showProtBanner(null)
+    try {
+      const r = await fetch('/api/gromzo/agents', { cache: 'no-store' })
+      if (!r.ok) {
+        const code = await codeOf(r)
+        rows = []; render()
+        window.gromzoOwnerLogin(code === 'owner_session_required')
+        if (code !== 'owner_session_required') {
+          showError(agentErr(code))
+          showProtBanner('gromzo.agents.prot.unavailable')
+        }
+        if (logoutBtn) logoutBtn.hidden = true
+        return
+      }
+      window.gromzoOwnerLogin(false)
+      void showLogoutIfDevice()
+      const body = await r.json()
+      rows = body.agents || []
+      showProtBanner(body.ratchetUnreadable === true ? 'gromzo.agents.prot.ratchet_unreadable' : null)
+      for (const row of rows) if (row.pendingUntil && row.pendingUntil > Date.now() && !local.has(row.slug)) local.set(row.slug, { kind: 'pending', until: row.pendingUntil })
+      render()
+      ensurePolling()
+    } catch {
+      rows = []; render(); showError(agentErr('network'))
+      showProtBanner('gromzo.agents.prot.unavailable')
+    }
+  }
+
+  async function post(slug, action, body) {
+    return fetch('/api/gromzo/agents/' + encodeURIComponent(slug) + '/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '{}', cache: 'no-store',
+    })
+  }
+
+  // A name code: the row keeps (or gets) its name field, prefilled with the name just refused, and says why.
+  function nameRefused(row, code, tried) {
+    nameAsk.add(row.slug)
+    if (!nameDraft.has(row.slug) && tried) nameDraft.set(row.slug, tried)
+    // A held sub-agent has no name field (mxd asks for it again only under its listed name): its way to another name is
+    // switching it off (agent_remove), then on again. The main agent's switch-off does not remove it from mxd, so it
+    // keeps the general sentence (Dani 71903).
+    const text = row.held && !row.main && code === 'name_taken' ? t('gromzo.agents.err.name_taken_held') : agentErr(code)
+    local.set(row.slug, { kind: 'error', text })
+  }
+
+  async function switchOn(row) {
+    // The main agent's switch restarts the main conversation fresh (hardRestartMarveenChannels) after the approval,
+    // through the manual-restart pane gate: a busy pane is not cut off, the row offers "Restart now" instead.
+    if (row.main) {
+      const confirmed = await confirmDialog({
+        title: t('gromzo.agents.main.confirm_on_title'),
+        message: t('gromzo.agents.main.confirm_on'),
+        okLabel: t('gromzo.agents.main.confirm_on_ok'),
+      })
+      if (!confirmed) return
+    }
+    const withName = nameFieldShown(row, false)
+    const name = withName ? nameFor(row).trim() : ''
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'enable', withName ? { name } : null)
+      if (!r.ok) {
+        const code = await codeOf(r)
+        if (NAME_CODES.includes(code)) nameRefused(row, code, name || row.gromzoName || row.name)
+        else local.set(row.slug, { kind: 'error', text: agentErr(code) })
+        render(); return
+      }
+      nameAsk.delete(row.slug)
+      const b = await r.json()
+      if (b.state === 'pending') local.set(row.slug, { kind: 'pending', until: Date.now() + (Number(b.expires_in) || 600) * 1000 })
+      else local.delete(row.slug)
+      await loadAgents()
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  async function switchOff(row) {
+    // A sub-agent's switch-off removes it from mxd (agent_remove), so switching it on again asks for a new approval;
+    // the main agent stays listed in mxd, only its launch side goes, with the same fresh restart as the switch-on.
+    const confirmed = await confirmDialog(row.main
+      ? {
+        title: t('gromzo.agents.main.confirm_off_title'),
+        message: t('gromzo.agents.main.confirm_off'),
+        okLabel: t('gromzo.agents.main.confirm_off_ok'),
+      }
+      : {
+        title: t('gromzo.agents.confirm_off_title'),
+        message: t('gromzo.agents.confirm_off', { name: row.name || row.slug }),
+        okLabel: t('gromzo.agents.confirm_off_ok'),
+        danger: true,
+      })
+    if (!confirmed) return
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'disable')
+      if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
+      local.set(row.slug, { kind: 'restarting' })
+      await loadAgents()
+      setTimeout(() => { if (local.get(row.slug)?.kind === 'restarting') { local.delete(row.slug); loadAgents() } }, 15000)
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  // GROMZOMAINAGENT1106: the main conversation's restart, when the pane was busy at the switch. The server
+  // asks the pane gate again; a busy pane keeps the row on "waiting", never forced.
+  async function restartMain(row) {
+    const confirmed = await confirmDialog({
+      title: t('gromzo.agents.main.confirm_restart_title'),
+      message: t('gromzo.agents.main.confirm_restart'),
+      okLabel: t('gromzo.agents.main.confirm_restart_ok'),
+    })
+    if (!confirmed) return
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'restart')
+      if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
+      const b = await r.json()
+      local.delete(row.slug)
+      if (b.state === 'restart_waiting') local.set(row.slug, { kind: 'error', text: t('gromzo.agents.main.still_busy') })
+      await loadAgents()
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  async function pollOnce() {
+    const slugs = [...local].filter(([, l]) => l.kind === 'pending').map(([s]) => s)
+    if (!slugs.length || document.hidden) { stopPolling(); return }
+    for (const slug of slugs) {
+      try {
+        const r = await post(slug, 'consent')
+        if (!r.ok) {
+          let code = 'http_' + r.status
+          let added = ''
+          try { const e = await r.json(); code = String(e.code || e.error || code); added = typeof e.added_slug === 'string' ? e.added_slug : '' } catch { /* keep the HTTP code */ }
+          // mxd reloading or a transient refusal: keep waiting; a gone consent ends the wait.
+          if (code === 'no_pending') local.delete(slug)
+          // The approval belonged to another agent and mxd added THAT one (its switch here stays off).
+          else if (code === 'consent_mismatch' && added) local.set(slug, { kind: 'error', text: t('gromzo.agents.err.consent_mismatch_added', { slug: added }) })
+          // The controller checks the name again when the approval is used (a member may have taken it meanwhile).
+          else if (NAME_CODES.includes(code)) { const row = rows.find((x) => x.slug === slug); if (row) nameRefused(row, code, nameFor(row)); else local.set(slug, { kind: 'error', text: agentErr(code) }) }
+          else if (!['not_running', 'timeout', 'rate_limited', 'too_soon', 'unavailable', 'io'].includes(code)) local.set(slug, { kind: 'error', text: agentErr(code) })
+          continue
+        }
+        const b = await r.json()
+        if (b.state === 'pending') continue
+        if (b.state === 'added' || b.state === 'on') {
+          local.set(slug, { kind: 'restarting' })
+          setTimeout(() => { if (local.get(slug)?.kind === 'restarting') { local.delete(slug); loadAgents() } }, 15000)
+        } else {
+          local.set(slug, { kind: 'error', text: t('gromzo.agents.result.' + b.state) })
+        }
+      } catch { /* network blip: the next round asks again */ }
+    }
+    await loadAgents()
+  }
+
+  function ensurePolling() {
+    const any = [...local.values()].some((l) => l.kind === 'pending')
+    if (any && !pollTimer) pollTimer = setInterval(pollOnce, POLL_MS)
+    if (!any) stopPolling()
+  }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } }
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePolling() })
+  window.addEventListener('pagehide', stopPolling)
+  window.loadGromzoAgents = loadAgents
+})()
+
 // === Archivalt kartyak ===
 ;(() => {
   let archivedInit = false
@@ -18712,11 +25267,11 @@ async function openResearchDoc(agent, name) {
     let labelsHtml = ''
     if (Array.isArray(card.labels) && card.labels.length > 0) {
       const pills = card.labels
-        .map(l => `<span class="kanban-card-label-pill" style="--label-color:${esc(l.color)}">#${esc(l.name)}</span>`)
+        .map(l => `<span class="kanban-card-label-pill" style="--label-color:${escapeHtml(safeCssColor(l.color, '#64748b'))}">#${esc(l.name)}</span>`)
         .join('')
       labelsHtml = `<div class="kanban-card-labels">${pills}</div>`
     }
-    const prioPill = `<span class="archived-prio-pill" style="--prio-color:${prioColor}">${prioLabel}</span>`
+    const prioPill = `<span class="archived-prio-pill" style="--prio-color:${prioColor}">${escapeHtml(prioLabel)}</span>`
     return `<div class="kanban-card archived-card" data-id="${esc(card.id)}" data-priority="${esc(card.priority)}">
       ${projectHtml}
       <div class="kanban-card-title">${seqHtml}${esc(card.title)}</div>
@@ -18738,9 +25293,9 @@ async function openResearchDoc(agent, name) {
     const idLabel = (card.seq != null ? `#${card.seq} · ` : '') + card.id
     meta.innerHTML = `
       <div class="meta-item"><span class="meta-label">${t('kanban.meta.id')}</span><span class="meta-value" style="font-family:monospace">${esc(idLabel)}</span></div>
-      <div class="meta-item"><span class="meta-label">${t('kanban.meta.status')}</span><span class="meta-value">${STATUS_LABELS[card.status]?.() ?? card.status}</span></div>
+      <div class="meta-item"><span class="meta-label">${t('kanban.meta.status')}</span><span class="meta-value">${escapeHtml(STATUS_LABELS[card.status]?.() ?? card.status)}</span></div>
       <div class="meta-item"><span class="meta-label">${t('kanban.meta.assignee')}</span><span class="meta-value">${card.assignee ? esc(card.assignee) : t('kanban.meta.none')}</span></div>
-      <div class="meta-item"><span class="meta-label">${t('kanban.meta.priority')}</span><span class="meta-value">${PRIORITY_LABELS[card.priority]?.() ?? card.priority}</span></div>
+      <div class="meta-item"><span class="meta-label">${t('kanban.meta.priority')}</span><span class="meta-value">${escapeHtml(PRIORITY_LABELS[card.priority]?.() ?? card.priority)}</span></div>
       <div class="meta-item"><span class="meta-label">${t('kanban.meta.project')}</span><span class="meta-value">${card.project ? esc(card.project) : t('kanban.meta.none')}</span></div>
       <div class="meta-item"><span class="meta-label">${t('archived.meta.archived_at')}</span><span class="meta-value">${fmtDate(card.archived_at)}</span></div>
     `
@@ -18748,7 +25303,7 @@ async function openResearchDoc(agent, name) {
     const labelsBox = document.getElementById('archivedDetailLabels')
     if (Array.isArray(card.labels) && card.labels.length > 0) {
       labelsBox.innerHTML = card.labels
-        .map(l => `<span class="kanban-card-label-pill" style="--label-color:${esc(l.color)}">#${esc(l.name)}</span>`)
+        .map(l => `<span class="kanban-card-label-pill" style="--label-color:${escapeHtml(safeCssColor(l.color, '#64748b'))}">#${esc(l.name)}</span>`)
         .join('')
       labelsWrap.style.display = ''
     } else {
@@ -18790,7 +25345,7 @@ async function openResearchDoc(agent, name) {
         } else {
           restoreBtn.disabled = false
           restoreBtn.textContent = t('archived.btn.restore_to_board')
-          showToast(t('archived.restore_error'))
+          showToast(t('archived.restore_error'), 'error')
         }
       } catch {
         restoreBtn.disabled = false
@@ -18867,7 +25422,7 @@ async function openResearchDoc(agent, name) {
             } else {
               btn.disabled = false
               btn.textContent = t('archived.btn.restore')
-              showToast(t('archived.restore_error'))
+              showToast(t('archived.restore_error'), 'error')
             }
           } catch {
             btn.disabled = false
@@ -18876,7 +25431,7 @@ async function openResearchDoc(agent, name) {
         })
       })
     } catch (err) {
-      list.innerHTML = '<p class="naplo-empty error">' + t('common.error_network', {msg: err.message}) + '</p>'
+      list.innerHTML = '<p class="naplo-empty error">' + t('common.error_network', {msg: escapeHtml(String(err.message))}) + '</p>'
     }
   }
 
@@ -18891,7 +25446,7 @@ async function openResearchDoc(agent, name) {
       const backBtn = document.getElementById('archivedBackToKanban')
       if (backBtn) backBtn.addEventListener('click', () => switchPage('kanban'))
       const adOverlay = document.getElementById('archivedDetailOverlay')
-      document.getElementById('archivedDetailClose').addEventListener('click', () => closeModal(adOverlay))
+      document.getElementById('archivedDetailClose').addEventListener('click', () => requestOverlayClose(adOverlay))
       attachOverlayCloseGuard(adOverlay)
     }
     populateArchivedProjects()
@@ -18918,7 +25473,7 @@ async function openResearchDoc(agent, name) {
   function renderEntry(e) {
     const sourceColor = SOURCE_COLORS[e.source] || '#6b7280'
     const sourceLabelRaw = SOURCE_LABELS[e.source]; const sourceLabel = sourceLabelRaw ? (typeof sourceLabelRaw === 'function' ? sourceLabelRaw() : sourceLabelRaw) : e.source
-    const badge = `<span class="naplo-badge" style="background:${sourceColor}">${sourceLabel}</span>`
+    const badge = `<span class="naplo-badge" style="background:${sourceColor}">${escapeHtml(sourceLabel)}</span>`
     const ts = `<span class="naplo-ts">${fmtTs(e.created_at)}</span>`
     let detail = ''
     if (e.source === 'config') {
@@ -18938,10 +25493,9 @@ async function openResearchDoc(agent, name) {
     } else if (e.source === 'diary') {
       const entryColor = DIARY_ENTRY_COLORS[e.entry_type] || '#6b7280'
       const entryLabelRaw = DIARY_ENTRY_LABELS[e.entry_type]; const entryLabel = entryLabelRaw ? (typeof entryLabelRaw === 'function' ? entryLabelRaw() : entryLabelRaw) : e.entry_type
-      const entryBadge = `<span class="naplo-badge" style="background:${entryColor};font-size:10px">${entryLabel}</span>`
+      const entryBadge = `<span class="naplo-badge" style="background:${entryColor};font-size:10px">${escapeHtml(entryLabel)}</span>`
       const agentStr = e.agent_id ? ` <span class="naplo-actor">${esc(e.agent_id)}</span>` : ''
-      let contentSnippet = esc(e.content || '').replace(/\n/g, ' ').slice(0, 200)
-      if ((e.content || '').length > 200) contentSnippet += '…'
+      const contentSnippet = escSnippet((e.content || '').replace(/\n/g, ' '), 200)
       const keywordsStr = e.keywords ? `<div class="naplo-note" style="margin-top:2px">Kulcsszavak: ${esc(e.keywords)}</div>` : ''
       const catStr = e.category ? ` <span class="naplo-event-type">${esc(e.category)}</span>` : ''
       detail = `${entryBadge}${catStr}${agentStr}<div class="naplo-diary-content">${contentSnippet}</div>${keywordsStr}`
@@ -18977,7 +25531,7 @@ async function openResearchDoc(agent, name) {
       if (entries.length === 0) { timeline.innerHTML = `<p class="naplo-empty">${t('naplo.empty')}</p>`; return }
       timeline.innerHTML = entries.map(renderEntry).join('')
     } catch (err) {
-      timeline.innerHTML = `<p class="naplo-empty error">${t('naplo.error', { msg: err.message })}</p>`
+      timeline.innerHTML = `<p class="naplo-empty error">${t('naplo.error', { msg: escapeHtml(String(err.message)) })}</p>`
     }
   }
 
@@ -19101,7 +25655,7 @@ async function openResearchDoc(agent, name) {
 
     // Exclude cards whose entire bar lies outside the window
     cards = cards.filter(c => {
-      const barStart = c.created_at ? c.created_at * 1000 : rangeStart.getTime()
+      const barStart = c.start_date ? c.start_date * 1000 : c.created_at ? c.created_at * 1000 : rangeStart.getTime()
       const barEnd   = c.due_date * 1000
       return barEnd >= rangeStart && barStart <= rangeEnd
     })
@@ -19164,7 +25718,7 @@ async function openResearchDoc(agent, name) {
 
       // Card rows
       for (const card of projCards) {
-        const barStartMs = card.created_at ? card.created_at * 1000 : rangeStart.getTime()
+        const barStartMs = card.start_date ? card.start_date * 1000 : card.created_at ? card.created_at * 1000 : rangeStart.getTime()
         const barEndMs   = card.due_date * 1000
         const isOverdue  = card.status !== 'done' && barEndMs < nowMs
 
@@ -19352,6 +25906,8 @@ async function openResearchDoc(agent, name) {
   // Timeline / Archived buttons stayed dead. Catch up if the board is showing.
   if (document.getElementById('kanbanPage')?.hidden === false) initGanttViewSwitcher()
 })()
+
+revealAgentCatalogNav(fetch, document.getElementById('sbAgentCatalog'))
 
 // VIDEOREVIEW1002: reveal the sidebar link to the review page only when the
 // install has a video root configured. Failure-proof like the other optional

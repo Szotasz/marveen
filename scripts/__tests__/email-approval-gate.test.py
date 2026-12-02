@@ -14,15 +14,18 @@ Branches proven (Marveen msgs 17900/17936):
     missing/corrupt autonomy-config, unreadable letter ($VAR body), and a
     recipient that cannot be extracted all DENY (exit 2, never 1).
   - HOOKDEPLOAD1008: a dependency that does not load (email_extract.py,
-    outgoing-copy-gate.py) or a malformed EMAIL_APPROVAL_WINDOW_S DENIES the
-    send with exit 2 (never 1), measured on a disposable copy of the hooks.
+    outgoing-copy-gate.py) DENIES the send with exit 2 (never 1), measured on a
+    disposable copy of the hooks. The approval window is fixed (1800 s): the
+    environment does not change it (ENVRELAXGATE1104).
 
 Run: python3 <thisfile>   Exit 0 = all pass.
 """
+import atexit
 import json
 import os
 import re
 import hashlib
+import importlib.util
 import shutil
 import sqlite3
 import subprocess
@@ -36,6 +39,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.join(os.path.dirname(HERE), "hooks")
 GATE = os.path.join(HOOKS, "email-approval-gate.py")
 WINDOW = 1800
+
+
+def gate_for(store, gate):
+    """ENVRELAXGATE1104: the gate reads only <its own install>/store (and the
+    .env next to it), never a store named by the environment. So:
+      - the real gate runs from the tmp install that owns `store`: <root>/scripts
+        is linked to this repo's scripts/ (the gate takes its root from abspath,
+        not realpath, so <root> stays the root);
+      - a disposable copy (copy_hook_tree) gets its store/ and .env linked to
+        the ones of `store`, re-pointed on every run."""
+    root = os.path.dirname(os.path.abspath(store))
+    if gate == GATE:
+        link = os.path.join(root, "scripts")
+        if not os.path.lexists(link):
+            os.symlink(os.path.dirname(HOOKS), link)
+        return os.path.join(link, "hooks", "email-approval-gate.py")
+    copy_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(gate))))
+    for name, target in (("store", os.path.abspath(store)), (".env", os.path.join(root, ".env"))):
+        p = os.path.join(copy_root, name)
+        if os.path.islink(p):
+            os.unlink(p)
+        if os.path.exists(target) and not os.path.exists(p):
+            os.symlink(target, p)
+    return gate
 # Same portability constraint as the gate: this file drives the gate through
 # the HOST's python3, so its own fixtures must not need SQLite 3.38 either.
 NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
@@ -47,6 +74,22 @@ def check(name, ok, detail=""):
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if not ok and detail else ""))
     if not ok:
         failed.append(name)
+
+
+def reaches_model(out, code):
+    """A pass-with-warning must carry the SAME text in additionalContext: a
+    systemMessage alone is shown on the terminal and never reaches the agent.
+    It must also stay a PASS: exit 0, and hookSpecificOutput holds exactly
+    these two keys, so a permissionDecision ("deny"/"ask") slipped into the
+    warning helper fails here instead of passing because the text matches."""
+    try:
+        j = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        return False
+    hso = j.get("hookSpecificOutput") or {}
+    return (code == 0
+            and bool(j.get("systemMessage"))
+            and hso == {"hookEventName": "PreToolUse", "additionalContext": j["systemMessage"]})
 
 
 def make_store(td, level=2, max_level=None, config="ok"):
@@ -115,10 +158,8 @@ def make_daily_log_stub(received):
 
 
 def run_gate(store, payload, extra_env=None, gate=GATE):
-    env = dict(os.environ,
-               EMAIL_APPROVAL_GATE_STORE=store,
-               EMAIL_APPROVAL_WINDOW_S=str(WINDOW),
-               OUTGOING_COPY_GATE_RULES=os.path.join(store, "no-rules.json"))
+    gate = gate_for(store, gate)
+    env = dict(os.environ)
     if extra_env:
         env.update(extra_env)
     proc = subprocess.run([sys.executable, gate], input=json.dumps(payload).encode(),
@@ -168,6 +209,18 @@ def anchor_from_stderr(err):
     return m.group(1) if m else None
 
 
+def gate_anchor_of(payload):
+    """The anchor the gate computes for a call, from the gate's own functions.
+    A letter the copy audit refuses is denied before the gate prints its
+    anchor (APPROVALPRECHECK1122), so its approval is built from this."""
+    spec = importlib.util.spec_from_file_location("email_approval_gate_anchor", GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    env = mod._load_collect_email_envelope()(payload["tool_name"], payload["tool_input"])
+    assert not env["unreadable_reason"], env
+    return mod.content_anchor(env)
+
+
 with tempfile.TemporaryDirectory() as td:
     # --- scope: what the gate must NOT touch --------------------------------
     store = make_store(os.path.join(td, "s0"), level=1)
@@ -202,6 +255,8 @@ with tempfile.TemporaryDirectory() as td:
     code, out, _ = run_gate(store, payload)
     check("level 2 with approved+matching+in-window approval: ALLOWED",
           code == 0 and "felhasznalva" in out, f"exit={code} out={out[:120]!r}")
+    check("the consumed-approval notice reaches the agent (additionalContext)",
+          reaches_model(out, code), f"out={out[:200]!r}")
 
     con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
     consumed = con.execute("SELECT consumed_at FROM approvals WHERE content_hash=?", (anchor,)).fetchone()[0]
@@ -295,9 +350,8 @@ with tempfile.TemporaryDirectory() as td:
     # Marveen's #1149 review: this gate AUTHORIZES, so unlike the copy gate it
     # must fail closed on an unparseable payload too -- the docstring and the
     # code now state the same contract.
-    env = dict(os.environ, EMAIL_APPROVAL_GATE_STORE=store,
-               OUTGOING_COPY_GATE_RULES=os.path.join(store, "no-rules.json"))
-    proc = subprocess.run([sys.executable, GATE], input=b"this is not json",
+    env = dict(os.environ)
+    proc = subprocess.run([sys.executable, gate_for(store, GATE)], input=b"this is not json",
                           capture_output=True, env=env)
     check("fail-closed: unparseable stdin -> DENIED (exit 2, never 0/1)",
           proc.returncode == 2, f"exit={proc.returncode}")
@@ -562,6 +616,36 @@ with tempfile.TemporaryDirectory() as td:
     check("standing: a listan NEM szereplo cimre tovabbra is jovahagyas kell",
           code == 2 and "NINCS jovahagyas" in err, f"exit={code}")
 
+    # A reply addressed by its original carries an anchor TOKEN in `to`, not a
+    # recipient: an address typed into the messageId must not read as the one
+    # listed recipient (measured before the fix: exit 0, no approval).
+    for mid in ("<dani@pelda.hu>", "dani@pelda.hu", "Dani <dani@pelda.hu>"):
+        code, out, err = run_gate(store, connector("reply", messageId=mid, body="Kedves Ügyfelünk! Válasz."))
+        check(f"standing: a connector reply with messageId={mid!r} still needs approval",
+              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
+    # A call that names its original never takes the standing path, even with a
+    # listed `to` next to the messageId: reply and reply_all reach the original's
+    # sender or participants, forward carries content the gate never read
+    # (PR #2098 review, measured before the fix: exit 0 for all three).
+    for tool in ("reply", "reply_all", "forward"):
+        code, out, err = run_gate(store, connector(tool, messageId="m1", to=["dani@pelda.hu"],
+                                                   body="Kedves Ügyfelünk! Válasz."))
+        check(f"standing: a connector {tool} with messageId and a listed to still needs approval",
+              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
+    code, out, _ = run_gate(store, connector("send_message", to=["dani@pelda.hu"], subject="T",
+                                             body="Kedves Ügyfelünk! Levél."))
+    check("standing: a connector send_message to the listed address still passes (control)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:120]!r}")
+    _spec = importlib.util.spec_from_file_location("eag_standing", GATE)
+    _eag = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_eag)
+    listed = {"dani@pelda.hu"}
+    for tok in ('messageId:<dani@pelda.hu>', 'reply_to:["", "dani@pelda.hu"]', 'reply_to:["dani@pelda.hu", "7"]'):
+        got = _eag.standing_match({"to": [tok], "cc": [], "bcc": []}, listed)
+        check(f"standing_match: the anchor token {tok!r} is never the listed recipient", got is None, f"got={got!r}")
+    check("standing_match: the plain listed address still matches (control)",
+          _eag.standing_match({"to": ["dani@pelda.hu"], "cc": [], "bcc": []}, listed) == "dani@pelda.hu")
+
     # A ketto egyutt a lenyeg: a lista NEM a level helyettesitoje.
     store1 = make_store(os.path.join(td, "sl2"), level=1)
     write_standing(store1, {"recipients": ["dani@pelda.hu"]})
@@ -647,9 +731,11 @@ with tempfile.TemporaryDirectory() as td:
           "NEM MENT KI" in log_text, f"log={log_text!r}")
     check("keres2: a systemMessage sem allitja, hogy a gazda latta",
           "NEM sikerult ertesiteni" in out, f"out={out[:300]!r}")
+    check("keres2: a kuldo ugynok is megkapja (additionalContext), nem csak a terminal",
+          reaches_model(out, code), f"out={out[:300]!r}")
 
     # A ket kuldes ket sor: a naplo append-only, nem felulir.
-    run_gate(store4, mcp_send(to="dani@pelda.hu", subject="Masodik"))
+    run_gate(store4, mcp_send(to="dani@pelda.hu", subject="Második"))
     after = open(log_path, encoding="utf-8").read() if os.path.exists(log_path) else ""
     check("keres2: a naplo append-only (ket kuldes = ket sor)",
           len([l for l in after.splitlines() if l.strip()]) == 2, f"log={after!r}")
@@ -722,7 +808,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # Az elesites NEM egyszer-hasznalatos es NEM jar le -- kulonben csak egy
     # level-enkenti jovahagyas lenne mas neven.
-    code2, _, _ = run_gate(store7, mcp_send(to="dani@pelda.hu", subject="Masodik level"))
+    code2, _, _ = run_gate(store7, mcp_send(to="dani@pelda.hu", subject="Második levél"))
     check("keres3: az elesites NEM fogy el (masodik kuldes is atmegy)",
           code2 == 0, f"exit={code2}")
     store8 = make_store(os.path.join(td, "sl9"), level=2)
@@ -820,6 +906,60 @@ with tempfile.TemporaryDirectory() as td:
     check("control: the host's own sqlite3 really executes the replacement expression",
           sqlite3.connect(":memory:").execute(f"SELECT {NOW_S}").fetchone()[0] > 1_700_000_000)
 
+# --- tool names: a prefix or another server name does not move a send out of scope ---
+# The vendored Gmail MCP prepends its tool prefix verbatim (mcp__gmail__v2_reply_all),
+# and the same server is often registered under another name
+# (mcp__server-gmail-autoauth-mcp__reply_all). The scope regex this gate carried,
+# `send_email|manage_email|gmail__(reply|reply_all|send_message|forward)$`, saw none
+# of those, and send_draft not at all: each exited 0 even at level 1.
+SEND_DRAFT = {"tool_name": "mcp__gmail__send_draft", "tool_input": {"draftId": "r-1"}}
+PREFIXED_SENDS = (
+    ("mcp__gmail__v2_reply_all", {"messageId": "m-1", "body": "Kedves Ügyfelünk! Válasz."}),
+    ("mcp__server-gmail-autoauth-mcp__reply_all", {"messageId": "m-1", "body": "Kedves Ügyfelünk! Válasz."}),
+    ("mcp__claude_ai_Gmail__work-send_message", {"to": ["a@b.hu"], "body": "Kedves Ügyfelünk! Törzs."}),
+    ("mcp__gmail__v2_send_email", {"to": ["a@b.hu"], "subject": "Tárgy", "body": "Kedves Ügyfelünk! Törzs."}),
+    ("mcp__google-workspace__v2_manage_email", {"operation": "send", "to": ["a@b.hu"], "body": "Törzs."}),
+    ("mcp__google_workspace__send_gmail_message", {"to": "a@b.hu", "subject": "Tárgy", "body": "Törzs."}),
+)
+with tempfile.TemporaryDirectory() as td:
+    store = make_store(os.path.join(td, "n1"), level=1)
+    code, _, err = run_gate(store, SEND_DRAFT)
+    check("level 1: send_draft DENIED", code == 2 and "szint 1" in err, f"exit={code}")
+    for name, ti in PREFIXED_SENDS:
+        code, _, err = run_gate(store, {"tool_name": name, "tool_input": ti})
+        check(f"level 1: {name} DENIED", code == 2 and "szint 1" in err, f"exit={code} err={err[:120]!r}")
+    for name in ("mcp__gmail__v2_draft_email", "mcp__gmail__work-update_draft", "mcp__workmail__create_draft",
+                 "mcp__gmail__v2_read_email", "mcp__gmail__v2_search_emails"):
+        code, _, err = run_gate(store, {"tool_name": name, "tool_input": {"to": ["a@b.hu"], "body": "x"}})
+        check(f"level 1: {name} (draft or read) still passes", code == 0, f"exit={code} err={err[:120]!r}")
+    code, _, err = run_gate(store, {"tool_name": "mcp__google-workspace__manage_emails_bulk",
+                                    "tool_input": {"operation": "send", "to": ["a@b.hu"], "body": "x"}})
+    check("level 1: a manage_email look-alike stays in this gate's scope (substring, judged by operation)",
+          code == 2 and "szint 1" in err, f"exit={code}")
+    code, _, _ = run_gate(store, {"tool_name": "mcp__plugin_telegram_telegram__reply",
+                                  "tool_input": {"chat_id": "1", "text": "x"}})
+    check("level 1: the Telegram reply tool is not a mail send", code == 0, f"exit={code}")
+
+    store = make_store(os.path.join(td, "n2"), level=2)
+    code, _, err = run_gate(store, SEND_DRAFT)
+    check("level 2: send_draft DENIED, pointing to send_email with the full envelope",
+          code == 2 and "send_draft nem horgonyozhato" in err and "send_email" in err,
+          f"exit={code} err={err[:160]!r}")
+    reply = {"tool_name": "mcp__gmail__v2_reply_all",
+             "tool_input": {"messageId": "m-7", "body": "Kedves Ügyfelünk! Válasz."}}
+    code, _, err = run_gate(store, reply)
+    anchor = anchor_from_stderr(err)
+    check("level 2: a prefixed reply_all is anchored like the bare one (deny + anchor)",
+          code == 2 and anchor is not None and "messageId:m-7" in err, f"exit={code} err={err[:160]!r}")
+    approve(store, anchor)
+    code, out, _ = run_gate(store, reply)
+    check("level 2: the approved prefixed reply_all goes out once", code == 0 and "felhasznalva" in out,
+          f"exit={code}")
+
+    store = make_store(os.path.join(td, "n3"), level=3)
+    code, _, _ = run_gate(store, SEND_DRAFT)
+    check("level 3: send_draft allowed", code == 0, f"exit={code}")
+
 # --- HOOKDEPLOAD1008: a dependency that does not load DENIES (exit 2), never exit 1 ---
 # The extractor used to be imported at MODULE level, outside the __main__ net:
 # a broken email_extract.py (a conflicted stash pop leaves exactly such a
@@ -884,17 +1024,730 @@ with tempfile.TemporaryDirectory() as td:
     check("HOOKDEPLOAD1008: broken outgoing-copy-gate.py -> Bash DENIED, exit 2, naming the file",
           code == 2 and "outgoing-copy-gate.py" in err and "nem toltheto be" in err,
           f"exit={code} err={err[:200]!r}")
-    real, copy = run_gate(store, mcp_send()), run_gate(store, mcp_send(), gate=broken)
-    check("HOOKDEPLOAD1008: broken outgoing-copy-gate.py -> an MCP send is decided as before (no classifier needed)",
-          (copy[0], copy[2]) == (real[0], real[2]), f"real={real[0]} copy={copy[0]} err={copy[2][:200]!r}")
+    # APPROVALPRECHECK1122: at level 2 the copy audit runs before the consume,
+    # so a broken copy gate is a fail-closed deny that names it, and a live
+    # approval of the letter stays UNCONSUMED (it used to be decided without it).
+    real = run_gate(store, mcp_send())
+    approve(store, anchor_from_stderr(real[2]))
+    copy = run_gate(store, mcp_send(), gate=broken)
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    left = con.execute("SELECT COUNT(*) FROM approvals WHERE consumed_at IS NULL").fetchone()[0]
+    con.close()
+    check("HOOKDEPLOAD1008: broken outgoing-copy-gate.py -> a level-2 MCP send is DENIED, naming the file, "
+          "and its approval is NOT consumed",
+          copy[0] == 2 and "outgoing-copy-gate.py" in copy[2] and left == 1,
+          f"copy={copy[0]} unconsumed={left} err={copy[2][:200]!r}")
+    for level, want in ((1, 2), (3, 0)):
+        code, _, err = run_gate(make_store(os.path.join(td, f"dep-cg-l{level}"), level=level),
+                                mcp_send(), gate=broken)
+        check(f"HOOKDEPLOAD1008: broken outgoing-copy-gate.py -> level {level} MCP send decided as before (exit {want})",
+              code == want, f"exit={code} err={err[:200]!r}")
 
-    bad_window = {"EMAIL_APPROVAL_WINDOW_S": "abc"}
-    code, _, err = run_gate(store, mcp_send(), extra_env=bad_window)
-    check("HOOKDEPLOAD1008: malformed EMAIL_APPROVAL_WINDOW_S -> send DENIED, exit 2, naming the variable",
-          code == 2 and "EMAIL_APPROVAL_WINDOW_S" in err, f"exit={code} err={err[:200]!r}")
-    code, _, err = run_gate(store, LS, extra_env=bad_window)
-    check("HOOKDEPLOAD1008: malformed EMAIL_APPROVAL_WINDOW_S -> a non-send Bash still passes",
+    # ENVRELAXGATE1104: the window is fixed. An environment value neither breaks the gate nor stretches it.
+    code, _, err = run_gate(store, LS, extra_env={"EMAIL_APPROVAL_WINDOW_S": "abc"})
+    check("ENVRELAXGATE1104: an EMAIL_APPROVAL_WINDOW_S in the environment is ignored (a non-send Bash passes)",
           code == 0, f"exit={code} err={err[:200]!r}")
+    wstore = make_store(os.path.join(td, "window-env"), level=2)
+    _, _, err = run_gate(wstore, mcp_send(subject="Ablak"))
+    approve(wstore, anchor_from_stderr(err), resolved_ago=WINDOW + 60)
+    code, _, err = run_gate(wstore, mcp_send(subject="Ablak"), extra_env={"EMAIL_APPROVAL_WINDOW_S": "999999"})
+    check("ENVRELAXGATE1104: a longer window in the environment does not revive an expired approval",
+          code == 2 and "lejart" in err, f"exit={code} err={err[:200]!r}")
+
+print("\nMAILCCGATE1016: the owner's copy is a gate at every level")
+OWNER = "owner@example.com"
+
+
+def owner_store(root, level, value=OWNER):
+    """A store whose install root (its parent) has a .env with MAIL_OWNER_CC."""
+    store = make_store(root, level=level)
+    if value is not None:
+        with open(os.path.join(root, ".env"), "w", encoding="utf-8") as fh:
+            fh.write(f"MAIL_OWNER_CC={value}\n")
+    return store
+
+
+with tempfile.TemporaryDirectory() as td:
+    for lvl in (2, 3):
+        store = owner_store(os.path.join(td, f"l{lvl}"), lvl)
+        code, _, err = run_gate(store, mcp_send())
+        check(f"level {lvl}: send_email without the owner in to/cc/bcc -> DENIED, naming the address",
+              code == 2 and OWNER in err and "cc" in err, f"exit={code} err={err[:200]!r}")
+    store = owner_store(os.path.join(td, "l3b"), 3)
+    code, _, err = run_gate(store, mcp_send(cc=OWNER))
+    check("level 3: the owner in cc -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(cc="Owner Name <OWNER@Example.com>"))
+    check("level 3: the owner in cc as a display-name form, other case -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(to=OWNER))
+    check("level 3: the owner as the recipient (to) -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    bcc = mcp_send()
+    bcc["tool_input"]["bcc"] = [OWNER]
+    code, _, err = run_gate(store, bcc)
+    check("level 3: the owner in bcc -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(cc="other@example.org"))
+    check("level 3: a cc that is not the owner -> DENIED", code == 2, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(cc="xowner@example.com"))
+    check("level 3: an address that only CONTAINS the owner's -> DENIED", code == 2, f"exit={code} err={err[:200]!r}")
+    mixed = owner_store(os.path.join(td, "mixed"), 3, value="Owner@Example.COM")
+    code, _, err = run_gate(mixed, mcp_send(cc=OWNER))
+    check("level 3: a mixed-case MAIL_OWNER_CC still matches the owner in cc -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    off = owner_store(os.path.join(td, "off"), 3, value=None)
+    code, _, err = run_gate(off, mcp_send())
+    check("level 3: no MAIL_OWNER_CC in the install .env -> the check is off, allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    empty = owner_store(os.path.join(td, "empty"), 3, value="")
+    code, _, err = run_gate(empty, mcp_send())
+    check("level 3: MAIL_OWNER_CC empty in the install .env -> off, allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(), extra_env={"MAIL_OWNER_CC": ""})
+    check("an EMPTY MAIL_OWNER_CC in the process env does NOT switch the gate off (.env only)",
+          code == 2, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(off, mcp_send(), extra_env={"MAIL_OWNER_CC": OWNER})
+    check("a MAIL_OWNER_CC in the process env alone does not switch it on either (.env only)",
+          code == 0, f"exit={code} err={err[:200]!r}")
+    reply = {"tool_name": "mcp__claude_ai_Gmail__reply", "tool_input": {"messageId": "m1", "body": "y"}}
+    code, _, err = run_gate(store, reply)
+    check("a messageId-addressed reply (no recipient field) -> DENIED, and the message points to send_email with the owner in cc",
+          code == 2 and "send_email" in err and "messageId" in err and OWNER in err, f"exit={code} err={err[:300]!r}")
+    draft = {"tool_name": "mcp__server-gmail-autoauth-mcp__draft_email",
+             "tool_input": {"to": ["a@b.hu"], "subject": "x", "body": "y"}}
+    code, _, err = run_gate(store, draft)
+    check("a draft without the owner -> DENIED (send_draft can only be checked here)",
+          code == 2 and "piszkozat" in err, f"exit={code} err={err[:200]!r}")
+    draft["tool_input"]["cc"] = [OWNER]
+    code, _, err = run_gate(store, draft)
+    check("a draft with the owner in cc -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    l1 = owner_store(os.path.join(td, "l1"), 1)
+    code, _, err = run_gate(l1, draft)
+    check("level 1: a draft with the owner in cc is still not a send -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    mdraft = {"tool_name": "mcp__x__manage_email",
+              "tool_input": {"operation": "reply", "draft": True, "body": "y"}}
+    code, _, err = run_gate(store, mdraft)
+    check("manage_email reply draft without the owner -> DENIED", code == 2, f"exit={code} err={err[:200]!r}")
+    msearch = {"tool_name": "mcp__x__manage_email", "tool_input": {"operation": "search", "query": "x"}}
+    code, _, err = run_gate(store, msearch)
+    check("manage_email search -> not checked, allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    upd = {"tool_name": "mcp__claude_ai_Gmail__update_draft", "tool_input": {"draftId": "d1", "body": "y"}}
+    code, _, err = run_gate(store, upd)
+    check("update_draft (only the changed fields) -> not checked, allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    msend = {"tool_name": "mcp__x__manage_email",
+             "tool_input": {"operation": "send", "to": "a@b.hu", "cc": OWNER, "subject": "x", "body": "y"}}
+    code, _, err = run_gate(store, msend)
+    check("level 3: manage_email send with the owner in cc (string field) -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    msend["tool_input"].pop("cc")
+    code, _, err = run_gate(store, msend)
+    check("level 3: manage_email send without the owner -> DENIED", code == 2, f"exit={code} err={err[:200]!r}")
+    conn = {"tool_name": "mcp__claude_ai_Gmail__send_message",
+            "tool_input": {"to": "a@b.hu, " + OWNER, "subject": "x", "body": "y"}}
+    code, _, err = run_gate(store, conn)
+    check("level 3: connector send with the owner in a comma-separated to -> allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    LSX = {"tool_name": "Bash", "tool_input": {"command": "ls -la"}}
+    code, _, err = run_gate(store, LSX)
+    check("a non-send Bash -> not checked, allowed", code == 0, f"exit={code} err={err[:200]!r}")
+    # Scope through the shared classifier (#1995): prefixed and off-server names
+    # are in the owner-CC check, send_draft and update_draft are not.
+    for name in ("mcp__gmail__v2_send_email", "mcp__server-gmail-autoauth-mcp__reply_all",
+                 "mcp__gmail__v2_reply_all", "mcp__workspace__send_gmail_message"):
+        code, _, err = run_gate(store, {"tool_name": name,
+                                        "tool_input": {"to": ["a@b.hu"], "subject": "x", "body": "y"}})
+        check(f"level 3: {name} without the owner -> DENIED", code == 2 and OWNER in err,
+              f"exit={code} err={err[:200]!r}")
+    for name in ("mcp__gmail__v2_draft_email", "mcp__workspace__draft_gmail_message"):
+        code, _, err = run_gate(store, {"tool_name": name,
+                                        "tool_input": {"to": ["a@b.hu"], "subject": "x", "body": "y"}})
+        check(f"{name} without the owner -> DENIED as a draft", code == 2 and "piszkozat" in err,
+              f"exit={code} err={err[:200]!r}")
+    for name in ("mcp__gmail__send_draft", "mcp__gmail__v2_update_draft"):
+        code, _, err = run_gate(store, {"tool_name": name, "tool_input": {"draftId": "d1"}})
+        check(f"level 3: {name} (no envelope) -> not owner-CC checked, allowed", code == 0,
+              f"exit={code} err={err[:200]!r}")
+
+    # The classifier lives in email_extract.py too: a broken extractor must not
+    # change what levels 1 and 3 decide for a name-classified tool either.
+    broken = copy_hook_tree(os.path.join(td, "broken-extract-names"))
+    break_module(broken, "email_extract.py")
+    for level, payload, want in ((1, SEND_DRAFT, 2), (3, SEND_DRAFT, 0),
+                                 (1, {"tool_name": "mcp__gmail__v2_reply_all", "tool_input": {"messageId": "m"}}, 2),
+                                 (1, {"tool_name": "mcp__gmail__read_email", "tool_input": {"messageId": "m"}}, 0),
+                                 (1, {"tool_name": "mcp__x__manage_email", "tool_input": {"operation": "search"}}, 0)):
+        code, _, err = run_gate(make_store(os.path.join(td, f"dn-{level}-{want}-{payload['tool_name']}"), level=level),
+                                payload, gate=broken)
+        check(f"broken email_extract.py -> {payload['tool_name']} at level {level} exits {want}",
+              code == want, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(make_store(os.path.join(td, "dn-2"), level=2), SEND_DRAFT, gate=broken)
+    check("broken email_extract.py -> send_draft at level 2 DENIED, naming the module",
+          code == 2 and "email_extract.py" in err, f"exit={code} err={err[:200]!r}")
+    # With the classifier gone every tool is "unclassified", and owner_cc_scope
+    # falls back to the #2012 send regex: a send must stay owner-checked, or a
+    # broken extractor would switch the owner-CC check off at level 3.
+    code, _, err = run_gate(owner_store(os.path.join(td, "dn-owner-3"), 3), mcp_send(), gate=broken)
+    check("broken email_extract.py -> level 3 send_email without the owner DENIED, naming the owner",
+          code == 2 and OWNER in err, f"exit={code} err={err[:200]!r}")
+
+# --- the level-2 pass-through for this project's own senders -----------------
+# The senders consume the level-2 approval themselves (scripts/hooks/sender_check.py).
+# The hook passes a Bash send through WITHOUT consuming only when the whole command
+# is one literal call of THIS project's own sender; every other form is levelled by
+# the hook as before (so a sender copy elsewhere, which may check nothing, never
+# goes out unlevelled).
+# ENVRELAXGATE1104: the gate reads only its own install's store, and the
+# pass-through only trusts a project root that is a REAL path (no symlink on the
+# way, _canonical_sender). So this block runs a real copy of the hook tree in a
+# tmp install whose path is already resolved (macOS: /var -> /private/var).
+PT_TD = os.path.realpath(tempfile.mkdtemp(prefix="eag-pt-"))
+atexit.register(shutil.rmtree, PT_TD, True)
+REPO = os.path.join(PT_TD, "install")
+copy_hook_tree(REPO)
+# the project's own senders, as real files: the hook recognises them by path
+for _rel in ("scripts/support-mail/" + "se" + "nd.py", "scripts/graph-mai" + "l.ts"):
+    os.makedirs(os.path.dirname(os.path.join(REPO, _rel)), exist_ok=True)
+    shutil.copy(os.path.join(os.path.dirname(os.path.dirname(HOOKS)), _rel), os.path.join(REPO, _rel))
+SENDER_REL = "scripts/support-mail/" + "se" + "nd.py"
+GRAPH_REL = "scripts/graph-mai" + "l.ts"
+SENDER_ABS = os.path.join(REPO, SENDER_REL)
+LETTER = " --to a@example.com --subject 'Teszt targy' --body 'Kedves Ugyfelunk! Torzs.'"
+
+
+def bash_payload(cmd, cwd=REPO):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}
+
+
+def unconsumed_count(store):
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    n = con.execute("SELECT COUNT(*) FROM approvals WHERE consumed_at IS NULL").fetchone()[0]
+    con.close()
+    return n
+
+
+with tempfile.TemporaryDirectory() as td:
+    store = make_store(REPO, level=2)
+    canonical = {
+        "relative, cwd = project root": bash_payload("python3 " + SENDER_REL + LETTER),
+        "absolute project path": bash_payload("python3 " + SENDER_ABS + LETTER, cwd="/"),
+        "graph sender via npx tsx": bash_payload("npx tsx " + GRAPH_REL + " send" + LETTER),
+        "heredoc with a quoted delimiter": bash_payload(
+            "python3 " + SENDER_REL + " --to a@example.com --subject T <<'EOF'\nTorzs.\nEOF"),
+        "with 2>&1 | tail -5": bash_payload("python3 " + SENDER_REL + LETTER + " 2>&1 | tail -5"),
+    }
+    for label, payload in canonical.items():
+        code, out, err = run_gate(store, payload)
+        check(f"pass-through at level 2: {label} -> allowed, the hook consumes nothing",
+              code == 0 and "a kuldo maga ellenorzi" in out and unconsumed_count(store) == 0,
+              f"exit={code} out={out[:120]!r} err={err[:160]!r}")
+        check(f"pass-through at level 2: {label} -> the notice reaches the agent",
+              reaches_model(out, code), f"out={out[:200]!r}")
+    own_noncanonical = {
+        "a cd prefix": bash_payload("cd " + REPO + " && python3 " + SENDER_REL + LETTER),
+        "a relative cd": bash_payload("cd scripts/support-mail && python3 " + "se" + "nd.py" + LETTER),
+        "a second command": bash_payload("python3 " + SENDER_REL + LETTER + "; ls"),
+        "a variable in a value": bash_payload("python3 " + SENDER_REL + LETTER.replace("'Teszt targy'", '"$S"')),
+        "an unquoted heredoc delimiter": bash_payload(
+            "python3 " + SENDER_REL + " --to a@example.com --subject T <<EOF\nTorzs.\nEOF"),
+        "a path with /./ in it": bash_payload("python3 " + REPO + "/scripts/./support-mail/" + "se" + "nd.py" + LETTER, cwd="/"),
+        "an unknown flag": bash_payload("python3 " + SENDER_REL + LETTER + " --bcc x@example.org"),
+        "an env prefix": bash_payload("A=1 python3 " + SENDER_REL + LETTER),
+        "a wrapper": bash_payload("timeout 30 python3 " + SENDER_REL + LETTER),
+        "a display-name recipient": bash_payload("timeout 30 python3 " + SENDER_REL
+                                                 + LETTER.replace("--to a@example.com", "--to 'Ann <a@example.com>'")),
+    }
+    # an approval the owner granted must survive every one of these calls
+    approve(store, "e" * 64)
+    for label, payload in own_noncanonical.items():
+        code, _, err = run_gate(store, payload)
+        check(f"own sender, not canonical, level 2: {label} -> denied WITHOUT consuming and without an anchor",
+              code == 2 and "nem a kanonikus alakban" in err and anchor_from_stderr(err) is None
+              and "a projekt gyokerebol, cd nelkul" in err and unconsumed_count(store) == 1,
+              f"exit={code} err={err[:200]!r}")
+    levelled = {
+        "a sender copy at another path": bash_payload("python3 /tmp/other/" + SENDER_REL + LETTER),
+        "the relative path from another cwd": bash_payload("python3 " + SENDER_REL + LETTER, cwd="/tmp"),
+        "another mailer": bash_payload("sendmail --to a@example.com --subject T --body 'Torzs.'"),
+    }
+    for label, payload in levelled.items():
+        code, _, err = run_gate(store, payload)
+        check(f"levelled by the hook at level 2: {label} -> denied without an approval, with the anchor",
+              code == 2 and "NINCS jovahagyas" in err and anchor_from_stderr(err) is not None,
+              f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, levelled["a sender copy at another path"])
+    anchor = anchor_from_stderr(err)
+    approve(store, anchor)
+    code, out, _ = run_gate(store, levelled["a sender copy at another path"])
+    check("a sender copy elsewhere is consumed BY THE HOOK with an approval, as before",
+          code == 0 and "felhasznalva" in out, f"exit={code} out={out[:200]!r}")
+    store1 = make_store(os.path.join(td, "pt1"), level=1)
+    code, _, err = run_gate(store1, canonical["relative, cwd = project root"])
+    check("level 1: the canonical sender form is still denied by the hook", code == 2 and "szint 1" in err,
+          f"exit={code}")
+
+# --- the recipient ledger on the main agent, opt-in (MAIN_AGENT_RECIPIENT_LEDGER) ---
+# Read from the .env next to the store the gate uses, never from the environment.
+# Off (no .env line): the gate behaves exactly as before.
+def ledger_store(td, name, level, switch, recipients):
+    store = make_store(os.path.join(td, name), level=level)
+    if switch:
+        with open(os.path.join(td, name, ".env"), "w", encoding="utf-8") as fh:
+            fh.write("MAIN_AGENT_RECIPIENT_LEDGER=1\n")
+    if recipients is not None:
+        with open(os.path.join(store, "verified-recipients.json"), "w", encoding="utf-8") as fh:
+            if isinstance(recipients, str):
+                fh.write(recipients)
+            else:
+                json.dump({"version": 1, "recipients": {a: {"source": "owner"} for a in recipients}}, fh)
+    return store
+
+
+with tempfile.TemporaryDirectory() as td:
+    off = ledger_store(td, "off", 3, False, ["known@example.com"])
+    code, _, _ = run_gate(off, mcp_send(to="invented@example.org"))
+    check("ledger off: an unknown address passes at level 3 (unchanged)", code == 0, f"exit={code}")
+    code, _, _ = run_gate(off, {"tool_name": "Bash", "tool_input": {"command": "sendmail invented@example.org"}},
+                          extra_env={"MAIN_AGENT_RECIPIENT_LEDGER": "1"})
+    check("ledger off: the switch in the ENVIRONMENT changes nothing", code == 0, f"exit={code}")
+
+    on = ledger_store(td, "on", 3, True, ["known@example.com"])
+    code, _, err = run_gate(on, mcp_send(to="invented@example.org"))
+    check("ledger on: an unknown MCP recipient is denied, with the add command",
+          code == 2 and "Nem igazolt cimzett: invented@example.org" in err and "recipient-ledger.mjs add" in err,
+          f"exit={code} err={err[:200]!r}")
+    code, _, _ = run_gate(on, mcp_send(to="Known <KNOWN@example.com>"))
+    check("ledger on: a known recipient passes", code == 0, f"exit={code}")
+    code, _, err = run_gate(on, {"tool_name": "mcp__gmail__v2_draft_email",
+                                 "tool_input": {"to": ["Known <known@example.com>, Bad <invented@example.org>"], "body": "x"}})
+    check("ledger on: a draft hiding an unknown address is denied", code == 2 and "invented@example.org" in err,
+          f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(on, {"tool_name": "mcp__gmail__draft_email",
+                                 "tool_input": {"to": "invented@example.org <known@example.com>", "body": "x"}})
+    check("ledger on: an address in the display name is unparseable and denied",
+          code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(on, {"tool_name": "Bash", "tool_input": {"command": "sendmail invented@example.org < /dev/null"}})
+    check("ledger on: a Bash send with a positional (unreadable) recipient is denied",
+          code == 2 and "nem nyerheto ki cimzett" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(on, bash_payload("python3 " + SENDER_REL + LETTER.replace("a@example.com", "invented@example.org")))
+    check("ledger on: a Bash send to an unknown --to is denied by the hook too",
+          code == 2 and "invented@example.org" in err, f"exit={code}")
+    code, _, _ = run_gate(on, {"tool_name": "mcp__gmail__send_draft", "tool_input": {"draftId": "r-1"}})
+    check("ledger on: a send_draft (no address field) is decided by the level only", code == 0, f"exit={code}")
+
+    on2 = ledger_store(td, "on2", 2, True, ["known@example.com"])
+    payload = mcp_send(to="invented@example.org")
+    approve(on2, "f" * 64)
+    code, _, err = run_gate(on2, payload)
+    check("ledger on: the ledger runs BEFORE the level-2 anchor (no approval is looked up or consumed)",
+          code == 2 and "Nem igazolt cimzett" in err and "Tartalom-horgony" not in err, f"err={err[:200]!r}")
+
+    bad = ledger_store(td, "bad", 3, True, '{"version":1,"recipients":')
+    code, _, err = run_gate(bad, mcp_send(to="known@example.com"))
+    check("ledger on: an unusable ledger denies, naming that `add` refuses to overwrite it",
+          code == 2 and "nem hasznalhato" in err and "megtagadja" in err, f"err={err[:200]!r}")
+    missing = ledger_store(td, "missing", 3, True, None)
+    code, _, err = run_gate(missing, mcp_send(to="known@example.com"))
+    check("ledger on: a missing ledger denies, with the command that creates it",
+          code == 2 and "letrehozza" in err, f"err={err[:200]!r}")
+
+# --- harder-mail (HARDERMAILGATES1019): only the SEND asks for approval ---------
+def hm(tool, **fields):
+    ti = {"account": "ceges", "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk! Törzs."}
+    ti.update(fields)
+    return {"tool_name": f"mcp__harder-mail__{tool}", "tool_input": ti}
+
+
+with tempfile.TemporaryDirectory() as td:
+    store = make_store(td, level=1)
+    code, _, err = run_gate(store, hm("send_mail", to=["a@b.hu"]))
+    check("harder-mail level 1: send_mail -> DENIED", code == 2 and "szint 1" in err, f"exit={code} err={err[:160]!r}")
+    code, _, err = run_gate(store, hm("send_mail_auto", to=["a@b.hu"]))
+    check("harder-mail level 1: send_mail_auto -> DENIED", code == 2, f"exit={code} err={err[:160]!r}")
+    code, _, err = run_gate(store, hm("create_draft", to=["a@b.hu"]))
+    check("harder-mail level 1: create_draft -> no approval asked, allowed", code == 0, f"exit={code} err={err[:160]!r}")
+
+with tempfile.TemporaryDirectory() as td:
+    store = make_store(td, level=2)
+    code, _, err = run_gate(store, hm("create_draft", to=["a@b.hu"]))
+    check("harder-mail level 2: create_draft -> allowed without approval", code == 0, f"exit={code} err={err[:160]!r}")
+    code, _, err = run_gate(store, hm("create_draft", reply_to_uid=7, reply_folder="INBOX"))
+    check("harder-mail level 2: reply draft (no to) -> allowed", code == 0, f"exit={code} err={err[:160]!r}")
+
+    new = hm("send_mail", to=["a@b.hu"])
+    code, _, err = run_gate(store, new)
+    anchor = anchor_from_stderr(err)
+    check("harder-mail level 2: unapproved new-thread send -> DENIED with an anchor",
+          code == 2 and anchor is not None, f"exit={code} err={err[:160]!r}")
+    approve(store, anchor)
+    code, _, err = run_gate(store, new)
+    check("harder-mail level 2: the approved send goes out", code == 0, f"exit={code} err={err[:160]!r}")
+    code, _, err = run_gate(store, new)
+    check("harder-mail level 2: the approval is one-shot", code == 2, f"exit={code}")
+
+    other_account = hm("send_mail", to=["a@b.hu"], account="info")
+    _, _, err = run_gate(store, other_account)
+    check("harder-mail: the same letter from another account has another anchor",
+          anchor_from_stderr(err) not in (None, anchor), f"err={err[:160]!r}")
+
+    reply7 = hm("send_mail", reply_to_uid=7, reply_folder="INBOX")
+    code, _, err = run_gate(store, reply7)
+    a7 = anchor_from_stderr(err)
+    check("harder-mail reply without to: anchored on the original message, not 'nincs cimzett'",
+          code == 2 and a7 is not None and "nem nyerheto ki cimzett" not in err, f"exit={code} err={err[:200]!r}")
+    _, _, err = run_gate(store, hm("send_mail", reply_to_uid=8, reply_folder="INBOX"))
+    check("harder-mail reply to another uid: another anchor", anchor_from_stderr(err) not in (None, a7))
+    approve(store, a7)
+    code, _, err = run_gate(store, reply7)
+    check("harder-mail approved reply goes out", code == 0, f"exit={code} err={err[:160]!r}")
+
+    # Fail-closed on a field the anchor does not cover (e.g. a future body_format or
+    # attachment): an approval for a plain letter must not release another shape.
+    code, _, err = run_gate(store, hm("send_mail", to=["a@b.hu"], attachments=["/tmp/x.pdf"]))
+    check("harder-mail send with an unknown field -> DENIED as unanchorable",
+          code == 2 and "nem horgonyozhato" in err and "attachments" in err, f"exit={code} err={err[:200]!r}")
+
+    # APPROVALPRECHECK1122: a formatted letter is copy-audited on its RENDERED
+    # text before the consume, so these cases need the server's render; a
+    # stand-in like the copy gate's own tests use (tags stripped, entities decoded).
+    render_stub = os.path.join(td, "fake-python")
+    with open(render_stub, "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\n"
+                 "import html, json, re, sys\n"
+                 "assert sys.argv[1:5] == ['-I', '-m', 'harder_mail_mcp.render', '--format'], sys.argv\n"
+                 "body = sys.stdin.read()\n"
+                 "print(json.dumps({'text': html.unescape(re.sub(r'<[^>]+>|[*_]', '', body)), 'html': ''}))\n")
+    os.chmod(render_stub, 0o755)
+    os.environ["HARDER_MAIL_PYTHON"] = render_stub
+
+    # Design 6.3b: body_format joins the anchor (only when not plain).
+    fresh = hm("send_mail", to=["a@b.hu"], body="Harmadik level.")
+    _, _, err = run_gate(store, fresh)
+    plain_anchor = anchor_from_stderr(err)
+    _, _, err = run_gate(store, hm("send_mail", to=["a@b.hu"], body="Harmadik level.", body_format="plain"))
+    check("harder-mail: an explicit body_format=plain keeps the plain anchor byte-identical",
+          anchor_from_stderr(err) == plain_anchor, f"{anchor_from_stderr(err)} vs {plain_anchor}")
+    html_letter = hm("send_mail", to=["a@b.hu"], body="Harmadik level.", body_format="html")
+    approve(store, plain_anchor)
+    code, _, err = run_gate(store, html_letter)
+    html_anchor = anchor_from_stderr(err)
+    check("harder-mail: a plain approval does NOT release the same body as html",
+          code == 2 and html_anchor not in (None, plain_anchor), f"exit={code} err={err[:200]!r}")
+    approve(store, html_anchor)
+    code, _, err = run_gate(store, html_letter)
+    check("harder-mail: the approved html send goes out", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, fresh)
+    check("harder-mail: the plain approval is still unused and releases the plain letter", code == 0,
+          f"exit={code} err={err[:200]!r}")
+    _, _, err = run_gate(store, hm("send_mail", to=["a@b.hu"], body="Harmadik level.", body_format="markdown"))
+    check("harder-mail: markdown and html anchors differ", anchor_from_stderr(err) not in (None, html_anchor))
+    # The rendered text, not the raw markup, decides: a tag splits "kuldom" so
+    # the RAW text passes the audit, the rendered one does not; it is refused
+    # before the consume, and its approval stays unused.
+    dash_html = hm("send_mail", to=["a@b.hu"], body_format="html",
+                   body="<p>Köszönöm szépen a megkeresést, holnap k<b>uldom</b> a számlát és a részleteket is.</p>")
+    dstore = make_store(os.path.join(td, "hm-dash"), level=2)
+    approve(dstore, gate_anchor_of(dash_html))
+    code, _, err = run_gate(dstore, dash_html)
+    con = sqlite3.connect(os.path.join(dstore, "claudeclaw.db"))
+    left = con.execute("SELECT COUNT(*) FROM approvals WHERE consumed_at IS NULL").fetchone()[0]
+    con.close()
+    check("APPROVALPRECHECK1122: harder-mail html whose RENDERED text the copy audit refuses -> DENIED, "
+          "approval UNCONSUMED", code == 2 and "KIMENO-SZOVEG" in err and left == 1,
+          f"exit={code} unconsumed={left} err={err[:200]!r}")
+    del os.environ["HARDER_MAIL_PYTHON"]
+    # The reply anchor is structured: a ':' in the folder cannot collide with another uid.
+    _, _, e1 = run_gate(store, hm("send_mail", reply_to_uid="b:7", reply_folder="a"))
+    _, _, e2 = run_gate(store, hm("send_mail", reply_to_uid="7", reply_folder="a:b"))
+    check("harder-mail reply anchor: folder/uid split is unambiguous",
+          anchor_from_stderr(e1) not in (None, anchor_from_stderr(e2)))
+
+    auto = hm("send_mail_auto", to=["a@b.hu"], body="Masik level.")
+    code, _, err = run_gate(store, auto)
+    check("harder-mail send_mail_auto is gated like send_mail", code == 2 and anchor_from_stderr(err), f"exit={code}")
+
+    # The account/reply fields join the anchor ONLY for harder-mail: a send_email
+    # anchor stays byte-identical to its pre-change value.
+    plain = mcp_send()
+    _, _, err = run_gate(store, plain)
+    sys.path.insert(0, HOOKS)
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("eag", GATE)
+    _eag = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_eag)
+    from email_extract import collect_email_envelope as _cee
+    legacy = {"to": ["a@b.hu"], "cc": [], "text": "Kedves Ügyfelünk! Törzs.\nTeszt tárgy"}
+    legacy_hash = hashlib.sha256(json.dumps(legacy, ensure_ascii=False, sort_keys=True,
+                                            separators=(",", ":")).encode()).hexdigest()
+    check("send_email anchor unchanged by the harder-mail fields",
+          anchor_from_stderr(err) == _eag.content_anchor(_cee(plain["tool_name"], plain["tool_input"])))
+    check("send_email anchor equals the pre-change canon", anchor_from_stderr(err) == legacy_hash,
+          f"got={anchor_from_stderr(err)} legacy={legacy_hash}")
+
+# --- harder-mail and the standing list (security review): a reply is addressed by
+# its original, so an address typed into reply_to_uid / reply_folder must never
+# be read as the one listed recipient that skips the approval.
+with tempfile.TemporaryDirectory() as td:
+    store = make_store(os.path.join(td, "hm-standing"), level=2)
+    write_standing(store, {"recipients": ["dani@pelda.hu"]})
+    activate_standing(store, "dani@pelda.hu")
+    code, out, err = run_gate(store, hm("send_mail", to=["dani@pelda.hu"]))
+    check("harder-mail standing: a new-thread send to the listed address goes out (control)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:120]!r} err={err[:120]!r}")
+    for uid, folder in (("dani@pelda.hu", ""), (7, "dani@pelda.hu"), ("Dani <dani@pelda.hu>", "")):
+        code, out, err = run_gate(store, hm("send_mail", reply_to_uid=uid, reply_folder=folder))
+        check(f"harder-mail standing: a reply with the address in uid={uid!r} folder={folder!r} still needs approval",
+              code == 2 and anchor_from_stderr(err) is not None, f"exit={code} out={out[:120]!r}")
+
+# --- harder-mail tool-name fixture: the outcome per NAME and per gate, at every
+# approval level, so a classifier change that moves one of these names to
+# another kind fails here, whatever the classifier is called.
+print("\nHARDERMAILGATES1019: shared harder-mail tool-name fixture, gate by gate")
+with open(os.path.join(HERE, "fixtures", "harder-mail-tool-names.json"), encoding="utf-8") as fh:
+    HM_NAMES = json.load(fh)
+check("fixture names the three harder-mail letter tools",
+      HM_NAMES["names"] == ["mcp__harder-mail__send_mail", "mcp__harder-mail__send_mail_auto",
+                            "mcp__harder-mail__create_draft"]
+      and sorted(HM_NAMES["cases"]) == sorted(HM_NAMES["names"]), f"names={HM_NAMES['names']}")
+sys.path.insert(0, HOOKS)
+import email_extract as _ee  # noqa: E402
+for name in HM_NAMES["names"]:
+    check(f"{name}: the shared classifier gives {HM_NAMES['cases'][name]['kind']}",
+          _ee.classify_mail_tool(name) == HM_NAMES["cases"][name]["kind"], _ee.classify_mail_tool(name))
+HM_SHAPES = {"new thread": {"to": ["a@b.hu"]}, "reply": {"reply_to_uid": 7, "reply_folder": "INBOX"}}
+with tempfile.TemporaryDirectory() as td:
+    stores = {
+        "approval_level1": make_store(os.path.join(td, "l1"), level=1),
+        "approval_level2": make_store(os.path.join(td, "l2"), level=2),
+        "approval_level3": make_store(os.path.join(td, "l3"), level=3),
+        "owner_cc_missing": owner_store(os.path.join(td, "owner"), 3),
+        "owner_cc_present": owner_store(os.path.join(td, "owner-ok"), 3),
+    }
+    for name in HM_NAMES["names"]:
+        for shape, fields in HM_SHAPES.items():
+            for key, store in stores.items():
+                ti = {"account": "ceges", "subject": "Teszt tárgy", "body": f"Kedves Ügyfelünk! {shape}.", **fields}
+                if key == "owner_cc_present":
+                    ti["cc"] = [OWNER]
+                payload = {"tool_name": name, "tool_input": ti}
+                want = HM_NAMES["cases"][name][key]
+                code, _, err = run_gate(store, payload)
+                if want == "approval":
+                    # level 2: denied with the letter's anchor, released by approving
+                    # exactly that anchor, once.
+                    anchor = anchor_from_stderr(err)
+                    ok = code == 2 and anchor is not None
+                    if ok:
+                        approve(store, anchor)
+                        code2, _, err2 = run_gate(store, payload)
+                        code3, _, _ = run_gate(store, payload)
+                        ok = code2 == 0 and code3 == 2
+                    check(f"{name} ({shape}) {key}: denied, then released by its approval once", ok,
+                          f"exit={code} err={err[:160]!r}")
+                    continue
+                check(f"{name} ({shape}) {key}: {want}", code == (2 if want == "deny" else 0),
+                      f"exit={code} err={err[:160]!r}")
+
+    # A broken email_extract.py takes the classifier with it: every harder-mail
+    # letter must stay owner-CC checked (the fallback regex), and the sends keep
+    # their level-1 deny / level-3 pass, as for every other send.
+    broken = copy_hook_tree(os.path.join(td, "broken-extract-harder"))
+    break_module(broken, "email_extract.py")
+    for name in HM_NAMES["names"]:
+        payload = {"tool_name": name, "tool_input": {"account": "ceges", "to": ["a@b.hu"],
+                                                     "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk!"}}
+        code, _, err = run_gate(owner_store(os.path.join(td, f"hm-owner-{name}"), 3), payload, gate=broken)
+        check(f"broken email_extract.py -> {name} at level 3 without the owner DENIED, naming the owner",
+              code == 2 and OWNER in err, f"exit={code} err={err[:200]!r}")
+        if HM_NAMES["cases"][name]["kind"] == "connector_send":
+            for level, want in ((1, 2), (3, 0)):
+                code, _, err = run_gate(make_store(os.path.join(td, f"hm-dn-{level}-{name}"), level=level),
+                                        payload, gate=broken)
+                check(f"broken email_extract.py -> {name} at level {level} exits {want}",
+                      code == want, f"exit={code} err={err[:200]!r}")
+
+
+# --- ENVRELAXGATE1104: the environment cannot choose the gate's store -------------
+with tempfile.TemporaryDirectory() as td:
+    own = make_store(os.path.join(td, "own"), level=2)
+    open_store = make_store(os.path.join(td, "elsewhere"), level=3)
+    code, _, err = run_gate(own, mcp_send(), extra_env={"EMAIL_APPROVAL_GATE_STORE": open_store})
+    check("ENVRELAXGATE1104: a level-3 store named in the environment does not open a level-2 install",
+          code == 2 and "NINCS jovahagyas" in err, f"exit={code} err={err[:200]!r}")
+    code, _, _ = run_gate(open_store, mcp_send(), extra_env={"EMAIL_APPROVAL_GATE_STORE": own})
+    check("ENVRELAXGATE1104 control: the level-3 install itself lets the send through", code == 0, f"exit={code}")
+
+# --- EMAILMESSAGESMUX1108: the `email` MCP server's `messages` multiplexer -------
+# Measured on the live install 2026-11-08: a real letter went out through
+# mcp__email__messages (action=new) with NO approval and NO copy audit, because
+# the tool was in neither gate's matcher list and the classifier did not know the
+# name. The matcher-drift test could not catch it: it checks settings.json
+# AGAINST the canonical constant, so a gap in the constant passes green.
+# Its operation key is `action` (not `operation`) and its send op is `new`.
+with tempfile.TemporaryDirectory() as td:
+    store1 = make_store(os.path.join(td, "mux1"), level=1)
+
+    def mux(action=None, to="a@b.hu", subject="Teszt tárgy", body="Kedves Ügyfelünk! Törzs.", **extra):
+        ti = {"account": "x@y.hu", "to": to, "subject": subject, "body": body}
+        if action is not None:
+            ti["action"] = action
+        ti.update(extra)
+        return {"tool_name": "mcp__email__messages", "tool_input": ti}
+
+    # The read/manage half of the multiplexer is not a send: it must pass even at level 1.
+    for action in ("search", "read", "mark_read", "mark_unread", "flag", "unflag",
+                   "move", "archive", "trash"):
+        code, _, _ = run_gate(store1, mux(action))
+        check(f"email__messages action={action} passes at level 1 (not a send)", code == 0, f"exit={code}")
+    # The send half is a send: denied at level 1, whatever the casing.
+    for action in ("new", "reply", "forward", "NEW", "Reply"):
+        code, _, _ = run_gate(store1, mux(action))
+        check(f"email__messages action={action} is DENIED at level 1 (it is a send)", code == 2, f"exit={code}")
+    # Fail-closed on doubt: no action, or one we cannot read, counts as a send.
+    code, _, _ = run_gate(store1, mux(None))
+    check("email__messages without an action is DENIED (fail-closed)", code == 2, f"exit={code}")
+    code, _, _ = run_gate(store1, {"tool_name": "mcp__email__messages", "tool_input": {"action": 42}})
+    check("email__messages with a non-string action is DENIED (fail-closed)", code == 2, f"exit={code}")
+
+    # level 2: denied without an approval, and the deny hands over the anchor;
+    # the SAME call then passes against that approval, and only once.
+    store2 = make_store(os.path.join(td, "mux2"), level=2)
+    code, _, err = run_gate(store2, mux("new"))
+    check("email__messages action=new at level 2 is DENIED without an approval", code == 2, f"exit={code}")
+    anchor = anchor_from_stderr(err)
+    check("the deny hands over a usable content anchor", bool(anchor), f"err={err[:200]!r}")
+    if anchor:
+        approve(store2, anchor)
+        code, _, err = run_gate(store2, mux("new"))
+        check("the same send passes against its approval", code == 0, f"exit={code} err={err[:200]!r}")
+        code, _, err = run_gate(store2, mux("new"))
+        check("the same send a second time is DENIED (one-shot consumption)", code == 2, f"exit={code}")
+
+    # The four-field anchor still binds the recipient: an approval for this
+    # letter must not release the same text to somebody else.
+    store3 = make_store(os.path.join(td, "mux3"), level=2)
+    _, _, err = run_gate(store3, mux("new", to="a@b.hu"))
+    anchor3 = anchor_from_stderr(err)
+    if anchor3:
+        approve(store3, anchor3)
+        code, _, _ = run_gate(store3, mux("new", to="idegen@masik.hu"))
+        check("an approval for one recipient does NOT release the same text to another",
+              code == 2, f"exit={code}")
+
+    # EMAILMUXFOLLOWUP1111 (Dani's #2635 review, Samu 75811), measured on the
+    # #2635 head before this fix: each row below passed at level 1.
+    # F1: a decoy `operation` must not hide the `action` the server reads, in
+    # either order, on both multiplexers.
+    for ti_extra, label in (
+        ({"operation": "search"}, "operation=search + action=new"),
+        ({"operation": "read"}, "operation=read + action=new"),
+    ):
+        code, _, _ = run_gate(store1, mux("new", **ti_extra))
+        check(f"email__messages {label} is DENIED (any op key names a send)", code == 2, f"exit={code}")
+    code, _, _ = run_gate(store1, {"tool_name": "mcp__email__messages", "tool_input": {
+        "action": "search", "operation": "reply", "to": "a@b.hu", "subject": "T", "body": "B."}})
+    check("email__messages action=search + operation=reply is DENIED (the other order)", code == 2, f"exit={code}")
+    code, _, _ = run_gate(store1, {"tool_name": "mcp__google-workspace__manage_email", "tool_input": {
+        "operation": "read", "action": "send", "to": ["a@b.hu"], "subject": "T", "body": "B."}})
+    check("manage_email operation=read + action=send is DENIED (any op key)", code == 2, f"exit={code}")
+    # F2: draft:true is no exemption on this tool (measured for manage_email only).
+    code, _, _ = run_gate(store1, mux("new", draft=True))
+    check("email__messages action=new + draft:true is DENIED (no draft exemption here)", code == 2, f"exit={code}")
+    # F3: an allow list of the measured reads -- any other operation is a send.
+    for action in ("send_draft", "compose", "send", "reply_all", "reply-all", "Forward"):
+        code, _, _ = run_gate(store1, mux(action))
+        check(f"email__messages unknown/send action={action} is DENIED (allow list)", code == 2, f"exit={code}")
+    code, _, _ = run_gate(store1, mux("read", operation="search"))
+    check("email__messages two read ops still pass", code == 0, f"exit={code}")
+    code, _, _ = run_gate(store1, {"tool_name": "mcp__email__messages", "tool_input": {
+        "operation": "search", "action": ["new"], "to": "a@b.hu", "subject": "T", "body": "B."}})
+    check("email__messages a non-string action next to a read operation is DENIED (closed)", code == 2, f"exit={code}")
+
+    # Control, so the narrow name test is proven narrow: a CHAT server's
+    # `messages` tool is not a mail tool and must stay untouched, even at level 1.
+    code, _, _ = run_gate(store1, {"tool_name": "mcp__slack__messages",
+                                   "tool_input": {"action": "new", "channel": "#x", "text": "szia"}})
+    check("a chat server's messages tool is NOT gated as mail (mcp__slack__messages)",
+          code == 0, f"exit={code}")
+
+# graph-mail.ts --signature / --reply-to are the sender's own flags (it anchors
+# them itself, sender_check.py): a literal signed or threaded send of THIS
+# project's sender is passed through like --html, an unknown flag still is not.
+_gm_spec = importlib.util.spec_from_file_location("eag_gm_flags", GATE)
+_gm = importlib.util.module_from_spec(_gm_spec)
+_gm_spec.loader.exec_module(_gm)
+if os.path.realpath(_gm._ROOT) == _gm._ROOT:
+    _gm_base = (f"npx tsx {_gm._ROOT}/scripts/graph-mail.ts send --to a@b.hu "
+                "--subject 'Teszt' --body 'Kedves Ugyfel!'")
+    for extra, want in ((" --signature", True), (" --reply-to AAMkAGI-orig", True),
+                        (" --signature --reply-to AAMkAGI-orig", True), (" --reply-to=AAMkAGI-orig", True),
+                        (" --reply-to --signature", False), (" --nonsense", False)):
+        check(f"graph-mail canonical send with{extra}: {'passed through' if want else 'not canonical'}",
+              _gm.canonical_sender_send(_gm_base + extra, "/") is want)
+else:
+    print("  [SKIP] graph-mail canonical-flag check: the checkout path runs through a symlink")
+
+# --- APPROVALPRECHECK1122: the copy audit runs BEFORE the consume -----------
+# Claude Code starts the copy gate and this gate in parallel, and a deny by one
+# does not stop the other's side effect: a letter the copy gate refused had
+# already used up its approval here. Negative control (asked for by the owner's
+# operator): a letter the copy audit refuses, at level 2, with a LIVE matching
+# approval, is DENIED and the approval is still UNCONSUMED afterwards.
+def unconsumed_rows(store):
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    n = con.execute("SELECT COUNT(*) FROM approvals WHERE category='email_send' AND consumed_at IS NULL").fetchone()[0]
+    con.close()
+    return n
+
+
+def write_copy_rules(store, value):
+    with open(os.path.join(store, "outgoing-copy-gate-rules.json"), "w", encoding="utf-8") as fh:
+        fh.write(value if isinstance(value, str) else json.dumps(value))
+
+
+with tempfile.TemporaryDirectory() as td:
+    cases = (
+        ("an em dash", mcp_send(body="Kedves Ügyfelünk! Törzs — vége."), {"no_name_rule": True}),
+        ("missing Hungarian accents", mcp_send(subject="Koszonjuk",
+                                               body="Koszonom a levelet, udvozlettel es tehat holnap kuldom."),
+         {"no_name_rule": True}),
+        ("a forbidden name (store rules)", mcp_send(body="Kedves Rossz Nev! Törzs."),
+         {"bad_name_patterns": ["Rossz Nev"], "correction": "Jó Név"}),
+        ("an INVALID rules file", mcp_send(), "{not json"),
+        ("an em dash on the Bash path", {"tool_name": "Bash", "tool_input": {
+            "command": 'sendmail --to a@b.hu --subject "Bash tárgy" --body "Bash törzs — vége."'}},
+         {"no_name_rule": True}),
+    )
+    for i, (label, payload, rules) in enumerate(cases):
+        store = make_store(os.path.join(td, f"pre{i}"), level=2)
+        write_copy_rules(store, rules)
+        approve(store, gate_anchor_of(payload))
+        code, out, err = run_gate(store, payload)
+        check(f"APPROVALPRECHECK1122: {label} + a live approval at level 2 -> DENIED by the approval gate",
+              code == 2 and "KIMENO-SZOVEG" in err, f"exit={code} err={err[:200]!r}")
+        check(f"APPROVALPRECHECK1122: {label} -> the approval is still UNCONSUMED",
+              unconsumed_rows(store) == 1, f"unconsumed={unconsumed_rows(store)}")
+        check(f"APPROVALPRECHECK1122: {label} -> the deny says the approval was not used",
+              "NEM lett felhasznalva" in err, f"err={err[-200:]!r}")
+
+    # Positive case: a clean letter with its approval still consumes exactly once.
+    store = make_store(os.path.join(td, "pre-clean"), level=2)
+    write_copy_rules(store, {"no_name_rule": True})
+    approve(store, gate_anchor_of(mcp_send()))
+    code, out, err = run_gate(store, mcp_send())
+    check("APPROVALPRECHECK1122: a clean letter with its approval -> ALLOWED and consumed",
+          code == 0 and "felhasznalva" in out and unconsumed_rows(store) == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send())
+    check("APPROVALPRECHECK1122: ... exactly once (the replay is denied as used)",
+          code == 2 and "FEL LETT HASZNALVA" in err, f"exit={code}")
+
+    # A MISSING rules file passes, with the loud warning on the allow.
+    store = make_store(os.path.join(td, "pre-norules"), level=2)
+    approve(store, gate_anchor_of(mcp_send()))
+    code, out, err = run_gate(store, mcp_send())
+    check("APPROVALPRECHECK1122: a MISSING rules file -> allowed with the HIANYZIK warning, consumed",
+          code == 0 and "HIANYZIK" in out and unconsumed_rows(store) == 0, f"exit={code} out={out[:200]!r}")
+
+    # The standing path: a refused letter leaves no trace and sends nothing.
+    store = make_store(os.path.join(td, "pre-standing"), level=2)
+    write_copy_rules(store, {"no_name_rule": True})
+    write_standing(store, {"recipients": ["dani@pelda.hu"]})
+    activate_standing(store, "dani@pelda.hu")
+    code, _, err = run_gate(store, mcp_send(to="dani@pelda.hu", body="Kedves Dani! Törzs — vége."))
+    check("APPROVALPRECHECK1122: a refused letter to a live standing recipient -> DENIED, no trace written",
+          code == 2 and "KIMENO-SZOVEG" in err
+          and not os.path.exists(os.path.join(store, "email-standing-sends.log")), f"exit={code} err={err[:200]!r}")
 
 print()
 if failed:

@@ -7,7 +7,8 @@
 # munkát a beseedelt reggeli-napindito scheduled task végzi 07:30-kor, az élő
 # csatorna-munkamenetben, ahol VAN channel allowlist. Ez a script a tartalék
 # és a kézi út marad (systemctl --user enable --now <agent>-morning.timer,
-# vagy MORNING_FORCE=1 mellett közvetlen futtatás).
+# vagy MORNING_FORCE=1 mellett közvetlen futtatás), és CSAK ANTHROPIC_API_KEY-jel
+# fut: az előfizetéses logint fej nélküli futásra nem használja (MORNTIMER2197).
 
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -27,9 +28,8 @@ CLAUDE="${CLAUDE_BIN:-$(command -v claude)}"
 LOG="$INSTALL_DIR/store/morning.log"
 
 # Load config
-if [ -f "$INSTALL_DIR/.env" ]; then
-  export $(grep -v '^#' "$INSTALL_DIR/.env" | xargs)
-fi
+. "$INSTALL_DIR/scripts/lib/load-env.sh"
+load_env_file "$INSTALL_DIR/.env"
 
 CALENDAR_ID="${HEARTBEAT_CALENDAR_ID:-primary}"
 # The install zone for "today" (ISSUE1895 / #1895), not a hardcoded Europe/Budapest.
@@ -64,7 +64,7 @@ cd "$INSTALL_DIR"
 # The "nothing to deliver to" decision is made below, once both channels are
 # known (still before the model call).
 . "$INSTALL_DIR/scripts/lib/owner-chat.sh"
-CHAT_ID="$(resolve_owner_chat_id "$INSTALL_DIR/.env" 2>>"$LOG")" || CHAT_ID=""
+CHAT_ID="$(resolve_alert_chat_id "$INSTALL_DIR/.env" 2>>"$LOG")" || CHAT_ID=""
 
 # Delivery-proof sentinel. The dedup stamp must record "the briefing REACHED
 # the owner", not "the process exited 0" -- those diverged on 2026-09-13: the
@@ -112,7 +112,7 @@ SENTINEL="MORNING_SENT_OK_$(date +%s)_$$"
 # Not closed here (said in #1770 too): managed settings, an .mcp.json server env
 # block, a renamed plugin id. The pin in scripts/__tests__ refuses --channels on
 # any `claude -p` under scripts/.
-CHANNEL_PLUGINS_OFF='{"enabledPlugins":{"telegram@claude-plugins-official":false,"slack-channel@marveen-marketplace":false,"discord@claude-plugins-official":false,"googlechat@claude-channel-googlechat":false,"teams@marveen-marketplace":false}}'
+CHANNEL_PLUGINS_OFF='{"enabledPlugins":{"telegram@claude-plugins-official":false,"slack-channel@marveen-marketplace":false,"discord@claude-plugins-official":false,"googlechat@claude-channel-googlechat":false,"teams@marveen-marketplace":false,"gromzo-channel@gromzo-local":false}}'
 
 # Delivery token: the install .env first, then the same state dir that resolved
 # the owner chat (owner-chat.sh). Read BEFORE the model call; no token means no
@@ -149,12 +149,26 @@ if [ "$TG_READY" = "0" ] && [ -z "$SLACK_TARGET" ]; then
   exit 0
 fi
 
+# MORNTIMER2197 (#2197): this headless `claude -p` runs on an API key only. The
+# daily briefing ships as the seeded reggeli-napindito task inside the live
+# channel session; this script is the manual path an operator opts into, and it
+# must not quietly spend the install's subscription login on an unattended run.
+# No key: no model call, no stamp, a non-zero exit so `systemctl status` shows it.
+if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+  echo "=== Reggeli napindító MEGTAGADVA: nincs ANTHROPIC_API_KEY (a .env-ben vagy a környezetben). Ez a szkript csak API-kulccsal fut; a napindítót a reggeli-napindito ütemezett feladat szállítja. -- guard nem pecsételve ===" >> "$LOG"
+  echo "morning-briefing: refusing to run without ANTHROPIC_API_KEY (the subscription login is not used headlessly); the seeded reggeli-napindito task delivers the briefing" >&2
+  exit 1
+fi
+
 RUN_OUT="$(mktemp)"; RUN_ERR="$(mktemp)"; BODY="$(mktemp)"; NO_CHANNEL_STATE="$(mktemp -d)"
 trap 'rm -f "$RUN_OUT" "$RUN_ERR" "$BODY"; rm -rf "$NO_CHANNEL_STATE"' EXIT
 
 # ROOTRESPAWN1001: claude refuses --dangerously-skip-permissions as root without it.
 if [ "$(id -u)" = "0" ]; then export IS_SANDBOX=1; fi
+# The subscription tokens an .env may carry are dropped too, so the call cannot
+# fall back to them (MORNTIMER2197).
 env -u TELEGRAM_BOT_TOKEN -u SLACK_BOT_TOKEN -u SLACK_APP_TOKEN -u DISCORD_BOT_TOKEN \
+  -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN \
   TELEGRAM_STATE_DIR="$NO_CHANNEL_STATE" SLACK_STATE_DIR="$NO_CHANNEL_STATE" \
   DISCORD_STATE_DIR="$NO_CHANNEL_STATE" GOOGLECHAT_STATE_DIR="$NO_CHANNEL_STATE" \
   TEAMS_STATE_DIR="$NO_CHANNEL_STATE" \

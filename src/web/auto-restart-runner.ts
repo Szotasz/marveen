@@ -1,3 +1,5 @@
+import { autoRestartSupportsEngine } from '../auto-restart.js'
+import { readAgentEngineConfigSafe } from './agent-config.js'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { logger } from '../logger.js'
@@ -18,6 +20,7 @@ import { createAgentMessage, hasOpenInboundQuestion } from '../db.js'
 import { readContextGuardConfig } from './context-guard-store.js'
 import { getHardGuardPhase } from './context-guard-runner.js'
 import { dailyHandoffArmed } from '../context-guard.js'
+import { whileNotFrozen } from './fleet-freeze.js'
 
 // Drives per-agent scheduled restarts (see src/auto-restart.ts for the why and
 // the pure due-logic). Mirrors the other watcher loops: a 60s sweep, started
@@ -128,6 +131,7 @@ async function performRestart(name: string, cfg: AutoRestartConfig): Promise<voi
 }
 
 async function checkAgent(name: string, nowMs: number): Promise<void> {
+  if (!autoRestartSupportsEngine(readAgentEngineConfigSafe(name).engine)) return
   const cfg = readAutoRestartConfig(name)
   if (!cfg.enabled) {
     lastRestart.delete(name) // re-seed cleanly if re-enabled later
@@ -299,6 +303,8 @@ export function startAutoRestartRunner(): NodeJS.Timeout {
       tickRunning = false
     }
   }
-  setTimeout(sweep, INITIAL_DELAY_MS)
-  return setInterval(sweep, INTERVAL_MS)
+  setTimeout(whileNotFrozen('auto-restart', sweep), INITIAL_DELAY_MS)
+  return setInterval(whileNotFrozen('auto-restart', sweep), INTERVAL_MS)
 }
+
+export { checkAgent as checkAutoRestartAgent }

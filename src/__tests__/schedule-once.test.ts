@@ -19,8 +19,20 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { safeRmTmp } from './helpers/safe-rm-tmp.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Scheduled-task registry: the runner fires only registry-matched tasks and the API routes register what
+// they write. The registry gate is covered by schedule-source-registry.test.ts; here it is a passthrough.
+vi.mock('../web/schedule-registry.js', () => ({
+  filterRegisteredTasks: <T,>(tasks: T[]) => tasks,
+  backfillScheduledTaskRegistryOnce: () => ({ ran: false, registered: [] }),
+  verifyScheduledTask: () => ({ ok: true }),
+  describeVerdict: () => '',
+  registerScheduledTask: () => 'test-hash',
+  unregisterScheduledTask: () => true,
+}))
 
 const tmpHome = mkdtempSync(join(tmpdir(), 'schedule-once-home-'))
 const realHome = process.env.HOME
@@ -50,7 +62,7 @@ function fixture(name: string, config: Record<string, unknown>, withSkill = true
   writeFileSync(join(dirOf(name), 'task-config.json'), JSON.stringify(config, null, 2))
 }
 
-beforeEach(() => { rmSync(io.SCHEDULED_TASKS_DIR, { recursive: true, force: true }) })
+beforeEach(() => { safeRmTmp(io.SCHEDULED_TASKS_DIR) })
 
 describe('the sandbox holds', () => {
   it('SCHEDULED_TASKS_DIR is under the throwaway HOME', () => {
@@ -80,6 +92,11 @@ describe('isOnceRunSuccess: a run closed done AND delivered intact, nothing else
     expect(io.isOnceRunSuccess('done', undefined, { remote: true })).toBe(true)
     expect(io.isOnceRunSuccess('abandoned', undefined, { remote: true })).toBe(false)
     expect(io.isOnceRunSuccess('lost', undefined, { remote: true })).toBe(false)
+  })
+  it('a WORKSOURCE run is a success only when closed done AND acknowledged (work_complete, item in done/)', () => {
+    expect(io.isOnceRunSuccess('done', undefined, { worksourceAcked: true })).toBe(true)
+    expect(io.isOnceRunSuccess('abandoned', undefined, { worksourceAcked: true })).toBe(false)
+    expect(io.isOnceRunSuccess('done', undefined, { worksourceAcked: false })).toBe(false)
   })
   it('a LOCAL run without a verdict is still "never checked", not a success', () => {
     expect(io.isOnceRunSuccess('done', undefined, { remote: false })).toBe(false)
@@ -121,10 +138,29 @@ describe('settleOnceAfterRun: the sweep\'s done branch, behaviour on a real task
     expect(cfgOf('local-once-unchecked').enabled).toBe(true)
     expect(onceLogs(warn)).toHaveLength(1)
   })
+  it('a local done run with a SPLICED delivery leaves the once task on (SCHEDDONEB1127: recorded done-unverified)', () => {
+    fixture('local-once-spliced', { schedule: '0 5 22 9 *', agent: 'c3po', enabled: true, once: true })
+    runner.settleOnceAfterRun('local-once-spliced', 'done', 'spliced', NOW, false)
+    expect(cfgOf('local-once-spliced').enabled).toBe(true)
+    expect(onceLogs(warn)).toHaveLength(1)
+  })
   it('a local done run delivered intact switches the once task off', () => {
     fixture('local-once-intact', { schedule: '0 5 22 9 *', agent: 'c3po', enabled: true, once: true })
     runner.settleOnceAfterRun('local-once-intact', 'done', 'intact', NOW, false)
     expect(cfgOf('local-once-intact').enabled).toBe(false)
+  })
+  it('a once task queued to WORKSOURCE and acknowledged (item in done/) is switched off', () => {
+    fixture('ws-once-acked', { schedule: '10 18 10 11 *', agent: 'c3po', enabled: true, once: true })
+    runner.settleOnceAfterRun('ws-once-acked', 'done', undefined, NOW, false, true)
+    expect(cfgOf('ws-once-acked').enabled).toBe(false)
+    expect(cfgOf('ws-once-acked').onceDisabledAt).toBe(new Date(NOW).toISOString())
+    expect(onceLogs(warn)).toHaveLength(0)
+  })
+  it('a once task queued to WORKSOURCE but never acknowledged stays on, and says so (fail closed)', () => {
+    fixture('ws-once-unacked', { schedule: '10 18 10 11 *', agent: 'c3po', enabled: true, once: true })
+    runner.settleOnceAfterRun('ws-once-unacked', 'done', undefined, NOW, false, false)
+    expect(cfgOf('ws-once-unacked').enabled).toBe(true)
+    expect(onceLogs(warn)).toHaveLength(1)
   })
   it('a non-once task with a damaged delivery logs nothing about once, and its file is byte-identical', () => {
     fixture('plain-task', { schedule: '*/30 * * * *', agent: 'c3po', enabled: true })
@@ -133,6 +169,13 @@ describe('settleOnceAfterRun: the sweep\'s done branch, behaviour on a real task
     expect(onceLogs(warn)).toHaveLength(0)
     expect(onceLogs(info)).toHaveLength(0)
     expect(rawOf('plain-task', 'task-config.json')).toBe(before)
+  })
+  it('a recurring (non-once) task after an acknowledged WORKSOURCE run stays on, its file byte-identical', () => {
+    fixture('ws-plain-acked', { schedule: '*/30 * * * *', agent: 'c3po', enabled: true })
+    const before = rawOf('ws-plain-acked', 'task-config.json')
+    runner.settleOnceAfterRun('ws-plain-acked', 'done', undefined, NOW, false, true)
+    expect(cfgOf('ws-plain-acked').enabled).toBe(true)
+    expect(rawOf('ws-plain-acked', 'task-config.json')).toBe(before)
   })
 })
 
@@ -312,7 +355,8 @@ describe('the runner and the command path call it, and only on success (source l
     expect(at).toBeGreaterThan(-1)
     const branch = RUNNER.slice(at, RUNNER.indexOf('\n        }', at))
     // ...and tells it whether the run went to a remote agent, where no verdict can exist (review on #1806).
-    expect(branch).toContain('settleOnceAfterRun(entry.taskName, decision, entry.deliveryVerdict, now, entry.host != null)')
+    // ...and whether a worksource-queued item was acknowledged (in done/), where no verdict exists either.
+    expect(branch).toContain("settleOnceAfterRun(entry.taskName, decision, entry.deliveryVerdict, now, entry.host != null, worksourceStage === 'done')")
   })
   it('the command path switches off only when the command succeeded', () => {
     expect(COMMAND).toMatch(/if \(ok && task\.once\) \{[\s\S]{0,400}disableOnceTask\(task\.name, now\)/)

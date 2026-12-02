@@ -88,12 +88,14 @@ describe('readScheduledDeliveryDefault: a set but bad value is warned about and 
     expect(def?.requiresRestart).toBe(false)
   })
 
-  it('the default reader reads the install .env (launchd: the .env never reaches process.env)', () => {
+  it('the default reader IGNORES an install .env line: the target is overrides-only (ENVRELAXGATE1104)', () => {
+    // Any change re-routes the main agent's scheduled results, so only the owner's Settings override counts; the
+    // dashboard names an ignored .env line in its boot log, the update output and the Settings page.
     const before = process.env.SCHEDULED_DELIVERY_CHANNEL
     delete process.env.SCHEDULED_DELIVERY_CHANNEL
     ENV_FILE_VALUE = 'slack:DENVFILE1'
     try {
-      expect(readScheduledDeliveryDefault()).toEqual({ provider: 'slack', chatId: 'DENVFILE1' })
+      expect(readScheduledDeliveryDefault()).toBeNull()
       ENV_FILE_VALUE = undefined
       expect(readScheduledDeliveryDefault()).toBeNull()
     } finally {
@@ -214,7 +216,11 @@ describe('the binding: the delivery prompt line carries the fallback clause', ()
   it('the resolved-chat prefix interpolates deliveryFallbackClause(bound.provider, <is main>)', async () => {
     const { readFileSync } = await import('node:fs')
     const src = readFileSync(join(__dirname, '..', 'web', 'schedule-runner.ts'), 'utf-8')
-    expect(src).toMatch(/Az eredmenyt kuldd el \$\{channelDeliveryName\(bound\.provider\)\} \(chat_id: \$\{bound\.chatId\}, reply tool\)\. \$\{deliveryFallbackClause\(bound\.provider, agentName === MAIN_AGENT_ID\)\}`/)
+    // The prefix is built by taskDeliveryPrefix (pinned byte for byte in
+    // schedule-runner-delivery-prefix.test.ts); the call site passes the main-agent flag.
+    expect(src).toMatch(/Az eredmenyt kuldd el \$\{channelDeliveryName\(provider\)\} \(chat_id: \$\{chatId\}\$\{topic\}, reply tool\)\. \$\{deliveryFallbackClause\(provider, isMain\)\}`/)
+    expect(src).toContain('const isMain = agentName === MAIN_AGENT_ID')
+    expect(src).toContain('taskDeliveryPrefix(task.name, bound.provider, bound.chatId, isMain, topic.threadId)')
   })
 
   it('the fallback sentence covers a FAILING reply tool and asks for the error on the first line (review 35241)', async () => {

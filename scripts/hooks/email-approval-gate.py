@@ -16,6 +16,41 @@ The `email_send.level` in store/autonomy-config.json becomes a real switch:
               re-sent to a different recipient -- hence every recipient field, bcc included (msg 17936, EMAILBCCHORGONY903).
   level 3  -> allow (autonomous; the outgoing-copy-gate still audits copy).
 
+Tool scope comes from the shared name classifier
+(email_extract.classify_mail_tool), which keys on the base-name suffix, so a
+tool prefix (mcp__gmail__v2_reply_all) or a server of any name
+(mcp__server-gmail-autoauth-mcp__reply_all) is in scope like the bare name.
+send_draft carries only a draftId, so no envelope can be anchored: level 1
+deny, level 2 deny with a pointer to send_email with the full envelope (which
+the anchor CAN pin), level 3 allow. A draft tool puts nothing on the wire and
+stays out of scope.
+
+THE SENDERS CHECK THEMSELVES. A hook sees a command's text, not what runs:
+a glob or variable script path, an interpreter option (python3 -u / -X utf8)
+or a program read from stdin passes this hook as "not a send", and the
+email_send level did not apply at all. So the project's own senders
+(scripts/support-mail/send.py, scripts/graph-mail.ts) run the level check
+THEMSELVES on the exact letter they deliver (scripts/hooks/sender_check.py,
+built on this module's level reader, standing list and anchor): level 1
+refuses, level 2 consumes the approval of the delivered envelope (or applies
+the standing list), level 3 sends. To keep ONE consumption per send, this hook
+passes a level-2 Bash send through WITHOUT consuming only when the WHOLE
+command is one literal call of this project's own sender
+(canonical_sender_send). Any OTHER spelling that still runs this project's
+own sender (a cd prefix, a wrapper, a second command...) is denied WITHOUT
+consuming and without an anchor (names_own_sender): the sender would anchor
+the envelope it parses itself, so a hook anchor could never be the one it
+consumes. Every other Bash send (another mailer, a sender copy elsewhere) is
+levelled here as before.
+
+RECIPIENT LEDGER, opt-in: with MAIN_AGENT_RECIPIENT_LEDGER=1 in the install's
+.env, the verified-recipient ledger (store/verified-recipients.json, the one
+the sub-agent gate enforces) applies to the main agent too: every to/cc/bcc
+address of a send, a draft or a manage_email call, and of a Bash send, must be
+in it, at every level and BEFORE any approval is consumed; the senders check
+every address they deliver to as well. Off by default: whether the main agent
+is held to the ledger is the install owner's decision.
+
 At level 2 there is ONE narrow bypass, the standing recipient list
 (store/email-standing-recipients.json, EMAILALLANDOCIMZETT926): a letter whose
 sole recipient is on that list, with no cc and no bcc, is allowed without an
@@ -67,19 +102,27 @@ EVERY malformed input (unparseable stdin included) blocks: unlike the copy
 gate, which audits and stays alive on harness faults, this gate authorizes,
 so "cannot decide" is always a deny.
 """
+import ctypes
 import email.utils
+import errno
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import sqlite3
+import stat
+import subprocess
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))
-STORE_DIR = os.environ.get("EMAIL_APPROVAL_GATE_STORE",
-                           os.path.join(_ROOT, "store"))
+# Always the install's own store (ENVRELAXGATE1104): the hook runs in the
+# checked agent's own environment, so no environment variable may choose the
+# store whose config, approvals and lists this gate decides by. A test runs the
+# hook from a tmp install (<tmp>/scripts linked to the repo's scripts/;
+# abspath, not realpath, keeps <tmp> as the root).
+STORE_DIR = os.path.join(_ROOT, "store")
 DB_PATH = os.path.join(STORE_DIR, "claudeclaw.db")
 CONFIG_PATH = os.path.join(STORE_DIR, "autonomy-config.json")
 # EMAILALLANDOCIMZETT926: a standing recipient list, consulted at level 2 ONLY.
@@ -90,25 +133,408 @@ CONFIG_PATH = os.path.join(STORE_DIR, "autonomy-config.json")
 STANDING_PATH = os.path.join(STORE_DIR, "email-standing-recipients.json")
 
 
-def _window_from_env():
-    """(seconds, error). HOOKDEPLOAD1008: a non-integer override used to
-    raise at module load, before the __main__ net: exit 1, which PreToolUse
-    treats as NON-blocking. The error is kept here, and the send path denies
-    with it."""
-    raw = os.environ.get("EMAIL_APPROVAL_WINDOW_S", "1800")
+EXCEPTIONS_PATH = os.path.join(STORE_DIR, "agent-send-exceptions.json")
+_EXCEPTION_KEYS = ("scripts", "modes", "valueArgs", "repeatableArgs", "booleanArgs", "readFiles")
+# REPEATENVELOPE (card f2ccb0bb, round 2): the parser returns only the FIRST value of a
+# repeatable flag, so an entry that makes an envelope flag repeatable would let the
+# recipient verification (and this gate's envelope hash) see only the first recipient.
+# Such an entry is invalid in ALL THREE validators: this one, validAgentSendException in
+# email-send-gate.mjs, and readAgentSendExceptions in agent-scaffold.ts.
+_NON_REPEATABLE_FLAGS = frozenset({"--to", "--cc", "--subject", "--body-file"})
+# C1 (PR #2843 review): the gates verify and hash only --to and --cc as recipients,
+# so an entry naming --bcc, --reply-to, --from, --sender or --return-path in ANY
+# of valueArgs, repeatableArgs or booleanArgs is invalid in ALL THREE validators:
+# this one,
+# validAgentSendException in email-send-gate.mjs, and readAgentSendExceptions
+# in agent-scaffold.ts. --envelope-sha256 is reserved for the gate itself.
+_RESERVED_FLAGS = frozenset({"--envelope-sha256", "--bcc", "--reply-to", "--from", "--sender", "--return-path"})
+
+# SCRIPTBIND (card f2ccb0bb, round 3): the grant binds the script CONTENT, not only its
+# path. "scripts" is an array of {"path", "sha256"} objects -- at least one entry, no
+# duplicate paths, an absolute path and a sha256 of exactly 64 lowercase hex characters --
+# and on EVERY invocation the matcher hashes and scans one read, and refuses a
+# writable file or ancestor directory; the path must be its own real path (no
+# symlink anywhere in it), and a path that cannot be resolved fails closed.
+# A read-only file system (EROFS) counts as unwritable, as EACCES/EPERM do; any other
+# probe error fails closed. A gate running as effective uid 0 never grants. Keep in sync with
+# validAgentSendException in email-send-gate.mjs and readAgentSendExceptions in agent-scaffold.ts.
+_SCRIPT_SHA256_RX = re.compile(r"[0-9a-f]{64}")
+
+# B2 (card f2ccb0bb R4, maintainer decision): the interpreter prefix is
+# an EXACT allowlist, not a path shape. Only the bare node/nodejs (on PATH),
+# /usr/bin/node and /usr/local/bin/node strip the interpreter (plus the two-token
+# "/usr/bin/env" + "node" handled in the matcher): every other absolute interpreter
+# path -- a writable fake "node" at an arbitrary path (/tmp/x/node), /usr/bin/nodejs,
+# /usr/local/bin/nodejs, ... -- leaves the command WITHOUT an exception, so the script
+# token cannot match a granted path. This narrows shapes, not the user trust boundary:
+# NODE_OPTIONS and shell start-up files are trusted as by the agent process, while the
+# resolved interpreter must be unwritable and symlink-free.
+# Keep in sync with
+# agentScriptException in email-send-gate.mjs.
+_NODE_INTERPRETERS = frozenset({"node", "nodejs", "/usr/bin/node", "/usr/local/bin/node"})
+
+
+def _valid_exception_scripts(scripts):
+    if not isinstance(scripts, list) or not scripts:
+        return False
+    paths = set()
+    for item in scripts:
+        if (not isinstance(item, dict) or set(item) != {"path", "sha256"}
+                or not isinstance(item["path"], str) or not os.path.isabs(item["path"])
+                or not isinstance(item["sha256"], str)
+                or not _SCRIPT_SHA256_RX.fullmatch(item["sha256"])
+                or item["path"] in paths):
+            return False
+        paths.add(item["path"])
+    return True
+
+
+def valid_agent_send_exception(entry):
+    if not isinstance(entry, dict) or any(k not in _EXCEPTION_KEYS for k in entry):
+        return False
+    for key in ("modes", "valueArgs", "repeatableArgs", "booleanArgs"):
+        values = entry.get(key)
+        if (not isinstance(values, list) or not all(isinstance(v, str) and v for v in values)
+                or len(set(values)) != len(values)):
+            return False
+    if "readFiles" in entry:
+        reads = entry["readFiles"]
+        if (not isinstance(reads, list)
+                or not all(isinstance(v, str) and v and os.path.isabs(v) for v in reads)
+                or len(set(reads)) != len(reads)):
+            return False
+    flags = entry["valueArgs"] + entry["repeatableArgs"] + entry["booleanArgs"]
+    # B1 (card f2ccb0bb R4): .get, not ["scripts"] -- an entry whose other four keys
+    # are valid but which has NO "scripts" key raised KeyError here, and
+    # read_agent_send_exceptions catches only (OSError, ValueError), so the hook
+    # crashed on every gated command while such an entry sat in the store. The mjs
+    # twin and the TS reader return false/null for the same shape; _valid_exception_scripts
+    # already returns False for a non-list (None included).
+    return (_valid_exception_scripts(entry.get("scripts"))
+            and bool(entry["modes"]) and all(m in ("draft", "send") for m in entry["modes"])
+            and not any(f in _NON_REPEATABLE_FLAGS for f in entry["repeatableArgs"])
+            and not any(f in _RESERVED_FLAGS for f in flags)
+            and all(re.fullmatch(r"--[a-z][a-z0-9-]*", f) for f in flags)
+            and len(set(flags)) == len(flags))
+
+
+def read_agent_send_exceptions():
     try:
-        return int(raw), None
-    except ValueError:
-        return None, f"EMAIL_APPROVAL_WINDOW_S={raw!r} nem egesz szam"
+        with open(EXCEPTIONS_PATH, encoding="utf-8") as fh:
+            config = json.load(fh)
+        agents = config.get("agents") if isinstance(config, dict) else None
+        if not isinstance(agents, dict):
+            return {}
+        return {"agents": {n: e for n, e in agents.items() if valid_agent_send_exception(e)}}
+    except (OSError, ValueError):
+        return {}
 
 
-# ~30 minutes from approval (resolved_at) to send; env override is for tests.
-WINDOW_S, _WINDOW_ERR = _window_from_env()
+def script_source_loads_only_builtins(data):
+    """Conservative text scan; comments and strings count. Twin of the JS scan."""
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    if "\\u" in text:
+        return False
+    if any(s in text for s in (
+            "node:module", "node:vm", "node:worker_threads", "node:child_process", "node:inspector",
+            "node:wasi", "node:repl", "child_process", "worker_threads", "--require", "--import",
+            "--loader", "--experimental-loader")):
+        return False
+    word_start, word_end = r"(?<![A-Za-z0-9_$])", r"(?![A-Za-z0-9_$])"
+    if re.search(word_start + r"(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor)" + word_end, text):
+        return False
+    ws = r"[ \t\r\n]"
+    spec = r"(?:'node:[a-z0-9_/]+'|\"node:[a-z0-9_/]+\")"
+    call = ws + r"*\(" + ws + "*" + spec + ws + r"*\)"
+    forms = {
+        "require": re.compile("require" + call),
+        "import": re.compile("import(?:" + call + "|" + ws + "*" + spec + "|" + ws
+                             + r"+[^'\"`;()]+?" + word_start + "from" + word_end + ws + "*" + spec + ")"),
+        "from": re.compile("from" + ws + "*" + spec),
+    }
+    for match in re.finditer(word_start + r"(require|import|from)" + word_end, text):
+        word = match[1]
+        if word == "from" and not re.match(r"[ \t\r\n]*['\"`]", text[match.end():]):
+            continue
+        if not forms[word].match(text, match.start()):
+            return False
+    return True
+
+
+_ACCESS_LIBC = None
+
+
+def _access_w_errno(p):
+    """0 when p is writable for the effective probe, else the errno of access(2) (W_OK).
+    os.access hides the errno, so call libc access(2) directly. Any failure to make the call
+    raises, and the callers treat that as writable (fail closed)."""
+    global _ACCESS_LIBC
+    if _ACCESS_LIBC is None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.access.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        libc.access.restype = ctypes.c_int
+        _ACCESS_LIBC = libc
+    ctypes.set_errno(0)
+    rc = _ACCESS_LIBC.access(os.fsencode(p), os.W_OK)
+    return 0 if rc == 0 else (ctypes.get_errno() or errno.EIO)
+
+
+def _any_path_component_writable(p):
+    while True:
+        err = _access_w_errno(p)
+        if err == 0:
+            return True
+        if err not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return True
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+
+
+def script_path_writable(path):
+    geteuid = getattr(os, 'geteuid', None)
+    if geteuid is not None and geteuid() == 0:
+        return True
+    try:
+        p = os.fspath(path)
+        if os.path.realpath(p, strict=True) != p:
+            return True
+        return _any_path_component_writable(p)
+    except Exception:
+        return True
+
+
+def _script_content_matches(path, sha256):
+    """SCRIPTBIND: read ONCE; hash and scan the same bytes on every invocation.
+    Unknown/unreadable content fails closed; path writability is checked separately.
+    Twin of scriptContentMatches in email-send-gate.mjs.
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return hashlib.sha256(data).hexdigest() == sha256 and script_source_loads_only_builtins(data)
+    except (OSError, ValueError):
+        return False
+
+
+def node_permission_version_ok(version_text):
+    if not isinstance(version_text, str):
+        return False
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version_text.strip(), flags=re.ASCII)
+    if not match:
+        return False
+    major, minor, _ = map(int, match.groups())
+    return major >= 24 or (major == 23 and minor >= 5) or (major == 22 and minor >= 13)
+
+
+def _read_grant_path_acceptable(path):
+    if any(s in ("", ".", "..") for s in path.split("/")[1:]):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError as err:
+        return err.errno == errno.ENOENT
+
+
+def resolve_node_interpreter(interp):
+    """The interpreter the shell would run for a bare `node`/`nodejs` (or '/usr/bin/env
+    node'): the first executable regular file on PATH, or an absolute interp as is.
+    Plain string join -- the candidate is never resolved or normalized, so a symlinked
+    parent stays visible to the writability check in probe_node_version. A relative or
+    empty PATH entry aborts the walk (None): the gate never guesses a directory."""
+    if interp == "/usr/bin/env node":
+        interp = "node"
+    if os.path.isabs(interp):
+        return interp
+    for directory in os.environ.get("PATH", "").split(":"):
+        if not directory.startswith("/"):
+            return None
+        candidate = directory + "/" + interp
+        try:
+            if os.access(candidate, os.X_OK) and stat.S_ISREG(os.stat(candidate).st_mode):
+                return candidate
+        except OSError:
+            pass
+    return None
+
+
+def probe_node_version(interp):
+    try:
+        resolved = resolve_node_interpreter(interp)
+        # #2843 review B1: an untrusted interpreter (writable path component, symlink, root) is
+        # refused BEFORE it is ever executed -- the same rule as the script itself.
+        if not resolved or script_path_writable(resolved):
+            return None
+        result = subprocess.run([resolved, "--version"], capture_output=True, text=True, timeout=2, check=False)
+        return result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def agent_script_exception(cmd, agent_name, config, *, check_paths=True):
+    """Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
+    The script is hash-bound; the text scanner is an early refusal only.
+    A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
+    NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
+    shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
+    path component, not root -- or there is no exception, and it is never executed.
+    macOS fails closed because the permission model was not measured there.
+    Twin of agentScriptException in scripts/email-send-gate.mjs.
+    check_paths=False is used only to DENY a recognized invocation with relative files;
+    the content, path and version checks run on EVERY invocation, on both paths.
+    """
+    if sys.platform == "darwin":
+        return None
+    agents = config.get("agents", {}) if isinstance(config, dict) else {}
+    if not agent_name or not isinstance(agents, dict) or agent_name not in agents:
+        return None
+    entry = agents[agent_name]
+    if (not valid_agent_send_exception(entry) or not isinstance(cmd, str)
+            or re.search(r"[;&|<>$()`\\\n\r\0#*?{}\[\]~]", cmd)):
+        return None
+    tokens, offset = [], 0
+    word = re.compile(r"(?:^|[ \t]+)(?:'([^']*)'|\"([^\"]*)\"|([^ \t'\"\n\r]+))(?=[ \t]|$)")
+    while offset < len(cmd):
+        if re.fullmatch(r"[ \t]*", cmd[offset:]):
+            break
+        match = word.match(cmd, offset)
+        if not match:
+            return None
+        tokens.append(next(g for g in match.groups() if g is not None))
+        offset = match.end()
+    if tokens[:2] == ["/usr/bin/env", "node"]:
+        interp, tokens = "node", tokens[2:]
+    elif tokens and tokens[0] in _NODE_INTERPRETERS:
+        interp, tokens = tokens[0], tokens[1:]
+    else:
+        return None
+    if not tokens or tokens.pop(0) != "--permission":
+        return None
+    reads = set()
+    while tokens and tokens[0].startswith("--allow-fs-read="):
+        path = tokens.pop(0)[len("--allow-fs-read="):]
+        if not path or not os.path.isabs(path) or path in reads:
+            return None
+        reads.add(path)
+    if not reads:
+        return None
+    if len(tokens) < 2:
+        return None
+    script, mode, *args = tokens
+    grant = next((s for s in entry["scripts"] if s["path"] == script), None)
+    # SCRIPTBIND: hash and scan the same bytes, and refuse writable path components
+    # on every invocation (also with check_paths=False).
+    if (grant is None or mode not in entry["modes"]
+            or not _script_content_matches(grant["path"], grant["sha256"])
+            or script_path_writable(grant["path"])):
+        return None
+    envelope_sha256 = None
+    values, i = {}, 0
+    while i < len(args):
+        flag = args[i]
+        i += 1
+        if flag == "--envelope-sha256":
+            if (mode != "send" or envelope_sha256 is not None or i >= len(args)
+                    or not _SCRIPT_SHA256_RX.fullmatch(args[i])):
+                return None
+            envelope_sha256 = args[i]
+            i += 1
+            continue
+        if flag in entry["booleanArgs"]:
+            values[flag] = True
+            continue
+        repeat = flag in entry["repeatableArgs"]
+        if not repeat and flag not in entry["valueArgs"]:
+            return None
+        if not repeat and flag in values:
+            return None
+        if i >= len(args) or not args[i] or args[i].startswith("-"):
+            return None
+        value = args[i]
+        i += 1
+        if check_paths and flag in ("--body-file", "--attach") and not os.path.isabs(value):
+            return None
+        values.setdefault(flag, []).append(value)
+    if mode == "send" and envelope_sha256 is None:
+        return None
+    required = {script, *values.get("--body-file", []), *values.get("--attach", [])}
+    allowed = required | set(entry.get("readFiles", []))
+    if not required <= reads or not reads <= allowed:
+        return None
+    # A directory, symlink or non-canonical grant (Node resolves it lexically) opens more than itself; checked at gate time only (a concurrent swap is out of scope).
+    if check_paths and not all(_read_grant_path_acceptable(p) for p in reads):
+        return None
+    # Probe last: all shape, content and path checks pass before spawning a process.
+    if not node_permission_version_ok(probe_node_version(interp)):
+        return None
+    return {"script": script, "mode": mode, **({"envelopeSha256": envelope_sha256} if mode == "send" else {}), "to": values.get("--to", [""])[0],
+            "cc": values.get("--cc", [""])[0], "subject": values.get("--subject", [""])[0],
+            "bodyFile": values.get("--body-file", [""])[0], "attach": values.get("--attach", [])}
+
+
+def script_exception_envelope(ex):
+    try:
+        # Decode and hash the SAME bytes, preserving CRLF in the approval anchor.
+        with open(ex["bodyFile"], "rb") as fh:
+            body_data = fh.read()
+        body = body_data.decode("utf-8", errors="strict")
+        digest_lines = ["marveen-script-envelope-v1", "to=" + ex["to"], "cc=" + ex["cc"],
+                        "subject=" + ex["subject"], "body=" + hashlib.sha256(body_data).hexdigest()]
+        env = _load_collect_email_envelope()("send_email", {
+            "to": ex["to"], "cc": ex["cc"], "subject": ex["subject"], "body": body})
+        attachments = []
+        for path in ex["attach"]:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            sha256 = hashlib.sha256(data).hexdigest()
+            digest_lines.append("attach=" + sha256)
+            attachments.append({"name": os.path.basename(path), "sha256": sha256, "size": len(data)})
+        digest = hashlib.sha256(("\n".join(digest_lines) + "\n").encode("utf-8")).hexdigest()
+        if digest != ex["envelopeSha256"]:
+            deny("Named-script send: --envelope-sha256 does not match the body and attachments as they are now. "
+                 "Compute the digest over the files you will send (docs/agent-send-exceptions.md, "
+                 "\"Envelope digest\") and run the command again.")
+        attachments.sort(key=lambda a: (a["name"], a["sha256"]))
+        if attachments:
+            env["attachments"] = attachments
+        return env
+    except (OSError, UnicodeError) as exc:
+        deny(f"Named-script send: unreadable body/attachment ({exc}). Use the sanctioned form: "
+             "<absolute-script> send --to <address> --subject <subject> --body-file <absolute-file> "
+             "[--attach <absolute-file>].")
+
+
+# The window from approval (resolved_at) to send: a fixed 1800 s, the SAME
+# value as the dashboard's (src/web/routes/approvals.ts APPROVAL_WINDOW_S; a
+# test pins the two). No environment override (ENVRELAXGATE1104): the hook runs
+# in the agent's own environment, and a longer window is a longer life for an
+# approval. Should it ever need tuning, it becomes a registry setting.
+APPROVAL_WINDOW_S = 1800
+WINDOW_S = APPROVAL_WINDOW_S
 
 # GMAILCONNECTOR914: the claude.ai Gmail connector's send-shaped tools carry
 # neither word (mcp__claude_ai_Gmail__send_message / reply / forward), so the
 # gate exited 0 on them and an unapproved connector send was never denied.
-_SEND_TOOL = re.compile(r"send_email|manage_email|gmail__(reply|reply_all|send_message|forward)$", re.I)
+# The scope test is now the shared classifier (email_extract.classify_mail_tool),
+# which also reaches prefixed names and send_draft. It lives in email_extract.py,
+# which loads lazily (HOOKDEPLOAD1008), so a name that cannot be any mail kind is
+# let through BEFORE the load: every name the classifier can put in scope holds
+# one of these words, so this is a superset of it, and a read-only call never
+# needs the module (classify_tool below).
+# EMAILMESSAGESMUX1108: `email__messages` holds NONE of these words -- the tool is
+# `messages` and its send action is `new` -- so the gate exited 0 before the
+# classifier was ever asked, and a real letter went out unapproved on the live
+# install (2026-11-08). This is the superset test, so a name the classifier can
+# put in scope must appear HERE too; the word list and classify_mail_tool have to
+# be extended together, and the test file pins both.
+_MAYBE_MAIL_TOOL = re.compile(
+    r"send|reply|forward|draft|manage_email|email__messages"
+    r"|update[-_]mail[-_]message|update[-_]shared[-_]mailbox[-_]message",
+    re.I)
 
 # manage_email is a MULTIPLEXER, not a send tool: the same MCP tool searches the
 # mailbox, reads a thread, writes a draft AND sends. Scoping this gate on the
@@ -123,8 +549,39 @@ _SEND_TOOL = re.compile(r"send_email|manage_email|gmail__(reply|reply_all|send_m
 # passes, drafts included (MANAGEDRAFT905). Fail-closed on doubt: a missing or
 # unreadable operation counts as a send, because that is the case where we
 # cannot prove it is not one. `send_email` needs no such test -- it only sends.
-_MULTIPLEX_TOOL = re.compile(r"manage_email", re.I)
-_MANAGE_EMAIL_SEND_OPS = {"send", "reply", "reply_all", "replyall", "forward"}
+# "new" and the `action` key come from the `email` MCP server's `messages`
+# multiplexer (EMAILMESSAGESMUX1108): there the send operations are new / reply /
+# forward and the key is `action`, not `operation`. Adding them here rather than
+# in a second code path keeps ONE send test for every multiplexer.
+_MANAGE_EMAIL_SEND_OPS = {"send", "new", "reply", "reply_all", "replyall", "forward"}
+# The keys a multiplexer may name its operation with.
+_MANAGE_EMAIL_OP_KEYS = ("operation", "action")
+# EMAILMUXFOLLOWUP1111 (Dani's #2635 review F3, Samu 75811): the `email` server's
+# `messages` tool is judged by an ALLOW list of the operations measured as reads
+# on the live install (the #2635 test list). Its full operation list is not in
+# this repo, so a deny list of send words let an unknown one (`send_draft`,
+# `compose`) through; here every operation not on this list is a send.
+_EMAIL_MUX_READ_OPS = frozenset({
+    "search", "read", "mark_read", "mark_unread", "flag", "unflag", "move", "archive", "trash"})
+
+
+def _is_email_messages_mux(tool_name) -> bool:
+    """The `email` MCP server's `messages` multiplexer (email_extract.is_email_messages_mux, same test)."""
+    return str(tool_name or "").lower().replace("-", "_").endswith("email__messages")
+
+
+def _multiplexer_ops(tool_input: dict) -> list:
+    """Every operation the call names, normalised (lower case, '-' -> '_'), from EVERY op key.
+
+    F1 of the #2635 review: reading only the first non-empty key let a decoy
+    `operation: "search"` hide `action: "new"` (the key the `email` server reads).
+    A key is judged whatever the server reads, so all of them are collected."""
+    ops = []
+    for key in _MANAGE_EMAIL_OP_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            ops.append(value.strip().lower().replace("-", "_"))
+    return ops
 
 
 def _is_explicit_draft(tool_input: dict) -> bool:
@@ -139,7 +596,160 @@ def _is_explicit_draft(tool_input: dict) -> bool:
     return draft is True or draft == "true"
 
 
-def manage_email_is_send(tool_input: dict) -> bool:
+# MAILCCGATE1016: the owner wants a copy of every letter the main agent sends.
+# The rule lived only in memory; measured over four days, at least six letters
+# left through send_email without it, and the owner noticed. So it is a gate
+# now, and it runs at EVERY email_send level (the owner's CC is not an approval
+# question). The address comes from MAIL_OWNER_CC in the install .env only (see
+# owner_cc_address); unset or empty means the check is off, so a fresh install
+# is unchanged. A draft is checked too: send_draft carries only a draft id, so the
+# letter it sends can only be checked where the draft is written. An update of
+# an existing draft is not checked: it may carry only the changed fields, and a
+# missing cc there would be a false deny.
+# Read on the name with hyphens as underscores: the Graph MCP's draft writers
+# (create-draft-email, create-reply-draft, ...) are hyphenated, and before this
+# their drafts skipped the owner-CC check (MS365MAIL1024). An update stays out.
+_DRAFT_TOOL = re.compile(
+    r"draft_email|create_draft|draft_gmail_message"
+    r"|create_(shared_mailbox_)?(reply_all_|reply_|forward_)?draft", re.I)
+
+
+def _draft_tool(tool: str) -> bool:
+    return bool(_DRAFT_TOOL.search(str(tool or "").replace("-", "_")))
+_ADDR = re.compile(r"[^\s<>,;:\"'()\[\]]+@[^\s<>,;:\"'()\[\]]+")
+
+
+def owner_cc_address() -> str:
+    """MAIL_OWNER_CC from the install .env ONLY, lowercased, or '' when the
+    check is off. Never from the process environment: an empty value that ends
+    up in the launch environment would switch the gate off with no trace (the
+    mail senders read their recipient settings from .env only for the same
+    reason). The .env is the one next to the store this gate uses, i.e. the
+    install root (a test's tmp install is its own root)."""
+    try:
+        with open(os.path.join(os.path.dirname(STORE_DIR), ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MAIL_OWNER_CC="):
+                    return line.split("=", 1)[1].strip().strip("'\"").lower()
+    except OSError:  # no .env: the check is off, as on a fresh install
+        pass
+    return ""
+
+
+# The Graph mail tool names (email_extract's _MS365_SEND/_DRAFT_SEND/_DRAFT_SUFFIXES),
+# copied so this precheck needs no module load; a test keeps the two in step.
+_MS365_TOOL_SUFFIXES = (
+    "send_mail", "send_shared_mailbox_mail", "reply_mail_message", "reply_all_mail_message",
+    "forward_mail_message", "reply_shared_mailbox_mail", "reply_all_shared_mailbox_mail",
+    "forward_shared_mailbox_mail", "forward_calendar_event", "reply_to_group_thread",
+    "send_draft_message", "send_shared_mailbox_draft",
+    "create_draft_email", "create_shared_mailbox_draft", "create_reply_draft", "create_reply_all_draft",
+    "create_forward_draft", "create_shared_mailbox_reply_draft", "create_shared_mailbox_reply_all_draft",
+    "create_shared_mailbox_forward_draft", "update_mail_message", "update_shared_mailbox_message")
+
+
+def _maybe_ms365_tool(tool: str) -> bool:
+    """Only a name hyphenated in its last segment AND ending in a Graph mail tool's name can be
+    one (email_extract.ms365_tool_kind decides), so any other call -- a hyphenated non-Graph
+    send-email or create-draft included -- never loads the extractor for these reads
+    (HOOKDEPLOAD1008)."""
+    raw = str(tool or "").lower()
+    return "-" in raw.rsplit("__", 1)[-1] and raw.replace("-", "_").endswith(_MS365_TOOL_SUFFIXES)
+
+
+def owner_cc_missing(tool_input: dict, owner: str, tool: str = "", draft: bool = False) -> bool:
+    """True when the owner's address is in none of the call's to / cc / bcc
+    fields. A Graph (ms365) call is decided by its NAME and read through
+    email_extract: a send through ms365_send_fields (only what Graph DELIVERS
+    counts, so a body-level recipient field a send does not read cannot satisfy
+    the check), a draft through ms365_recipients(include_top=False); a reason
+    (an unreadable list) means the owner cannot be proven in it, and a
+    send-draft carries no recipient of its own (its letter was checked where the
+    draft was written). Otherwise read straight from the MCP input, not through
+    email_extract: that collector only reads send_email-shaped tools, and a
+    draft or a manage_email call would come back with no recipients at all.
+    `draft` no longer picks the Graph read -- the tool's kind does -- and stays
+    in the signature for the callers' wording (piszkozat vs level)."""
+    if _maybe_ms365_tool(tool):
+        # Only a call a Graph tool NAME can be needs the extractor here, so a
+        # broken email_extract.py leaves every other call's owner check as it
+        # was (HOOKDEPLOAD1008); a load failure on this path is the loader's deny.
+        gk = _load_email_extract().ms365_tool_kind(tool)
+        if gk == "draft_send":
+            return False
+        if gk is not None:
+            extract = _load_email_extract()
+            if gk == "draft":
+                to, cc, bcc, reason = extract.ms365_recipients(tool_input, include_top=False)
+            else:
+                to, cc, bcc, _text, reason = extract.ms365_send_fields(tool_input, tool)
+            if reason:
+                return True  # cannot prove the owner is in it: fail-closed
+            found = set()
+            # The id/op tokens a send's anchor carries in `to` are not addresses:
+            # _ADDR would fish the owner out of "userId:owner@example.com" and
+            # pass a letter that goes to nobody the check saw.
+            for raw in [x for x in to + cc + bcc if not extract.is_ms365_anchor_token(x)]:
+                found.update(a.lower().rstrip(".") for a in _ADDR.findall(str(raw)))
+            return owner not in found
+    found = set()
+    for field in ("to", "cc", "bcc"):
+        v = tool_input.get(field)
+        for raw in (v if isinstance(v, (list, tuple)) else [v]):
+            if raw:
+                found.update(a.lower().rstrip(".") for a in _ADDR.findall(str(raw)))
+    return owner not in found
+
+
+# The pre-classifier send-name test, kept ONLY for owner_cc_scope when the
+# extractor does not load (classify_tool -> "unclassified"), so a broken
+# email_extract.py cannot switch the owner-CC check off at level 3.
+# send_mail(_auto)$: the harder-mail sends (HARDERMAILGATES1019), the suffix
+# classify_mail_tool gates them by.
+_OWNER_CC_SEND_FALLBACK = re.compile(
+    r"send_email|gmail__(reply|reply_all|send_message|forward)$|send_mail(_auto)?$", re.I)
+
+
+def owner_cc_scope(tool: str, kind, tool_input: dict):
+    """(is_mcp_draft, is_mcp_send) for the MAILCCGATE1016 check, from the
+    shared classifier's kind. A draft is a draft-writing tool other than
+    update_draft (an update may carry only the changed fields) or an explicit
+    manage_email draft; a send is every address-carrying or connector send and
+    a manage_email send. send_draft is neither: it carries only a draft id, and
+    its letter was checked where the draft was written."""
+    if kind == "unclassified":
+        return _draft_tool(tool), bool(_OWNER_CC_SEND_FALLBACK.search(tool))
+    is_send = kind in ("send_email", "connector_send") or (
+        kind == "manage_email" and manage_email_is_send(tool_input, tool))
+    is_draft = (kind == "draft" and _draft_tool(tool)) or (
+        kind == "manage_email" and not is_send and _is_explicit_draft(tool_input)
+        and not _is_email_messages_mux(tool))
+    return is_draft, is_send
+
+
+def owner_cc_gate(tool_input: dict, is_draft_only: bool, tool: str = "") -> None:
+    """Deny (exit 2) when MAIL_OWNER_CC is set and the owner is in none of the
+    call's to / cc / bcc. Returns normally when the check is off or passes."""
+    owner = owner_cc_address()
+    if not owner or not owner_cc_missing(tool_input, owner, tool=tool, draft=is_draft_only):
+        return
+    what = "piszkozat" if is_draft_only else "level"
+    no_fields = not any(tool_input.get(f) for f in ("to", "cc", "bcc"))
+    if no_fields and tool_input.get("messageId"):
+        # A messageId-addressed reply/forward has no recipient field at
+        # all, so "put the owner in cc" cannot be followed there.
+        how = (f"Ez a hivas az eredeti uzenetre valaszol (messageId), cimzett-mezo "
+               f"nelkul, igy a cc nem adhato hozza. Valaszolj send_email-lel: "
+               f"threadId / inReplyTo + a teljes boritek (to, subject, body), "
+               f"a cc-ben {owner}.")
+    else:
+        how = f"Tedd a cc-be ({owner}), aztan kuldd ujra."
+    deny(f"A gazda masolata hianyzik: a {what} cimzettjei kozott (to, cc, bcc) "
+         f"nincs ott a(z) {owner} cim.\n{how}\nA gazda minden kimeno "
+         "levelrol masolatot ker (MAIL_OWNER_CC az install .env-jeben).")
+
+
+def manage_email_is_send(tool_input: dict, tool_name: str = "") -> bool:
     """Is this manage_email call a send? Unreadable operation -> True (closed).
 
     MANAGEDRAFT905: the send OPERATIONS are also the only way to write a
@@ -154,10 +764,20 @@ def manage_email_is_send(tool_input: dict) -> bool:
     to stop the SEND. Fail-closed stays: only an explicit draft:true passes,
     a missing/ambiguous flag is a send.
     """
-    op = tool_input.get("operation")
-    if not isinstance(op, str) or not op.strip():
+    ops = _multiplexer_ops(tool_input)
+    if not ops:
         return True
-    if op.strip().lower().replace("-", "_") not in _MANAGE_EMAIL_SEND_OPS:
+    if _is_email_messages_mux(tool_name):
+        # F3: allow list -- a read only when EVERY named operation is a measured read.
+        # A non-string `action` next to a read `operation` is unreadable: a send (closed).
+        action = tool_input.get("action")
+        if action is not None and not (isinstance(action, str) and action.strip()):
+            return True
+        # F2: no draft:true exemption here. It is measured for manage_email only
+        # (MANAGEDRAFT905); nothing shows this server keeps a letter as a draft.
+        return not all(op in _EMAIL_MUX_READ_OPS for op in ops)
+    # F1: a send when ANY key names a send operation.
+    if not any(op in _MANAGE_EMAIL_SEND_OPS for op in ops):
         return False
     return not _is_explicit_draft(tool_input)
 
@@ -184,6 +804,62 @@ def _load_is_send_invocation():
              "kuld-e, ezert minden Bash-hivas tiltva, amig a modul nem javul. A javitas "
              "fajl-szerkeszto eszkozzel mehet: ez a kapu csak a Bash- es a levelezo "
              "eszkozokon fut.")
+
+
+def _load_script_run_sends():
+    """Import script_run_sends from outgoing-copy-gate.py, built like
+    _load_is_send_invocation (MAILGATESCRIPT1027): a mail send done by a script FILE
+    is not visible in the command text, so the file is read too. Without the
+    module no Bash call can be told apart from such a send, so a load failure is a
+    deny that names the file."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.script_run_sends
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, anything: fail-closed
+        deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
+             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-hivas scriptfajlbol "
+             "levelet kuld-e, ezert minden Bash-hivas tiltva, amig a modul nem javul. A javitas "
+             "fajl-szerkeszto eszkozzel mehet: ez a kapu csak a Bash- es a levelezo "
+             "eszkozokon fut.")
+
+
+def _load_unverifiable_construction():
+    """EMAILGATESUBST1116: (predicate, refusal text) from outgoing-copy-gate.py, loaded like the two loaders above: a
+    send command built by process substitution, a here-string, a stdin heredoc or xargs has no envelope this gate can
+    anchor, so it is refused at every level. A load failure is a deny that names the file."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.unverifiable_send_construction, mod.UNVERIFIABLE_CONSTRUCTION_MSG
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, anything: fail-closed
+        deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
+             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-hivas levelet "
+             "kuld-e, ezert minden Bash-hivas tiltva, amig a modul nem javul. A javitas "
+             "fajl-szerkeszto eszkozzel mehet: ez a kapu csak a Bash- es a levelezo "
+             "eszkozokon fut.")
+
+
+def draft_hint_note(cmd: str, cwd) -> str:
+    """COPYGATEDRAFTFP1104 (Samu 69345): the fix to name when a python run with an address is a send only because the
+    interpreter was not isolated (outgoing-copy-gate.draft_isolation_hint). A hint, never a decision: any failure
+    gives no hint."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "outgoing_copy_gate_hint", os.path.join(_HERE, "outgoing-copy-gate.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if not mod.draft_isolation_hint(cmd, cwd):
+            return ""
+    except Exception:  # noqa: BLE001 -- a hint only
+        return ""
+    return ("(Ha ez a szkript csak piszkozatot ir, futtasd igy: python3 -I -S <szkript> ... -- akkor a kapu a szkript "
+            "tartalma alapjan dont, es egy csak a piszkozat-iro modulokat hasznalo szkript nem kuldes. A -I -S nelkul "
+            "az indulaskor futo kod (.pth, sitecustomize) nem latszik, ezert a cimmel futtatott szkript kuldes.)\n")
 
 
 def read_email_level():
@@ -239,6 +915,11 @@ def read_standing():
     return out, None
 
 
+# The recipient-anchor tokens email_extract.collect_email_envelope (and the
+# credential gate) put in `to` for a reply addressed by its original.
+_ANCHOR_TOKEN_PREFIXES = ("messageId:", "reply_to:")
+
+
 def standing_match(env: dict, standing):
     """The address this letter may be sent to WITHOUT an approval, or None.
 
@@ -252,6 +933,21 @@ def standing_match(env: dict, standing):
     to exactly one known address falls through to the approval path -- never to
     an allow."""
     if not standing:
+        return None
+    # A harder-mail reply is addressed by its original (reply_to), not by `to`:
+    # the `to` the envelope holds is then a made-up anchor token, and an address
+    # typed into reply_folder / reply_to_uid parses out of it as a recipient
+    # (security review of HARDERMAILGATES1019). Such a letter is never on the list.
+    if env.get("reply_to"):
+        return None
+    # A reply addressed by its ORIGINAL carries a made-up anchor token in `to`
+    # (messageId:<id> for a connector reply, reply_to:[folder, uid] for a
+    # harder-mail one), not a recipient. getaddresses reads an address typed
+    # into the id as THE one listed recipient, and the reply -- whose real
+    # recipient is the original's sender -- went out without an approval
+    # (measured 2026-10-20: messageId "<listed@addr>" -> exit 0 at level 2).
+    # A letter whose `to` holds such a token is never on the list.
+    if any(str(v).startswith(_ANCHOR_TOKEN_PREFIXES) for v in (env.get("to") or [])):
         return None
     for field in ("cc", "bcc"):
         if any(str(v).strip() for v in (env.get(field) or [])):
@@ -301,6 +997,32 @@ def _install_setting(key: str, default: str) -> str:
     except Exception:  # noqa: BLE001 -- a missing .env just means the default
         pass
     return default
+
+
+def _env_file_setting(key: str, default: str = "") -> str:
+    """The install .env value of `key`, else the default -- NEVER os.environ.
+    For a setting that decides who may receive a letter: a sender runs in the
+    agent's own shell, where `KEY=... python3 ...` sets the environment. The
+    .env is the one next to the store this gate reads (<root>/.env for
+    <root>/store; a test's tmp install brings its own)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(STORE_DIR)), ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(key + "="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+    except Exception:  # noqa: BLE001 -- a missing .env just means the default
+        pass
+    return default
+
+
+LEDGER_SWITCH = "MAIN_AGENT_RECIPIENT_LEDGER"
+
+
+def ledger_enabled() -> bool:
+    """Is the verified-recipient ledger on for the main agent (and the senders)?"""
+    return _env_file_setting(LEDGER_SWITCH).lower() in ("1", "true", "yes", "on")
 
 
 def _standing_log_append(line: str) -> None:
@@ -437,14 +1159,31 @@ def content_anchor(env: dict) -> str:
     EMAILHTMLHORGONY929: the HTML body's and the attachments' sha256 join the
     canon the same way, ONLY when present: an approved letter re-sent with a
     different HTML or an added/changed attachment has another anchor, and a
-    plain letter's anchor is unchanged."""
+    plain letter's anchor is unchanged.
+
+    `render` follows the same rule: the render mode a sender delivers the body
+    in (send.py --html / --html-wrap, graph-mail.ts --html), set by the
+    senders' own check (sender_check.py) and absent for a plain letter, so an
+    approved plain letter cannot go out as HTML. A separate field, so no body
+    text can forge it."""
     fields = {"to": env["to"], "cc": env["cc"], "text": env["text"]}
     if env.get("bcc"):
         fields["bcc"] = env["bcc"]
+    if env.get("render"):
+        fields["render"] = env["render"]
     if env.get("html_sha256"):
         fields["html_sha256"] = env["html_sha256"]
     if env.get("attachments"):
         fields["attachments"] = env["attachments"]
+    # HARDERMAILGATES1019: a harder-mail send names its account (the From), a
+    # non-plain body_format and, for a reply, the original message; they join
+    # the canon only when present, so every other anchor stays byte-identical.
+    # PR #2983 (Dani B2): graph-mail.ts --signature reads the signature files
+    # at send time; their sha256 (and the address swap) joins the canon the
+    # same way, only when present.
+    for key in ("account", "reply_to", "body_format", "signature"):
+        if env.get(key):
+            fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
@@ -464,10 +1203,15 @@ def content_anchor(env: dict) -> str:
 NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
 
 
-def find_and_consume(anchor: str):
+def find_and_consume(anchor: str, consume: bool = True):
     """Return (verdict, detail). verdict: 'allowed' (consumed approval id),
     'pending', 'consumed', 'expired', 'none', 'race'. Raises on any DB problem
-    -- the caller turns that into a fail-closed deny."""
+    -- the caller turns that into a fail-closed deny.
+
+    consume=False only LOOKS (APPROVALPRECHECK1122): 'allowed' then means a
+    live, unused approval exists and was left unused. A sender runs this before
+    its own fallible steps (vault, SMTP login, Graph token), so a missing
+    approval is refused early, and consumes only once delivery can follow."""
     if not os.path.exists(DB_PATH):
         raise OSError(f"approvals DB hianyzik ({DB_PATH})")
     con = sqlite3.connect(DB_PATH, timeout=5)
@@ -477,6 +1221,8 @@ def find_and_consume(anchor: str):
             "SELECT id FROM approvals WHERE category='email_send' AND status='approved'"
             f" AND content_hash=? AND consumed_at IS NULL AND resolved_at >= {NOW_S}-?"
             " ORDER BY resolved_at DESC LIMIT 1", (anchor, WINDOW_S)).fetchone()
+        if row and not consume:
+            return ("allowed", row[0])
         if row:
             # Atomic one-shot: only the UPDATE that flips NULL->now wins.
             cur = con.execute(
@@ -499,25 +1245,482 @@ def find_and_consume(anchor: str):
         con.close()
 
 
+# --- verified-recipient ledger on the main agent (opt-in, LEDGER_SWITCH) -----
+# The same evidence store the sub-agent gate enforces (scripts/recipient-ledger.mjs),
+# read through its Python twin scripts/hooks/recipient_ledger.py, which loads
+# lazily like email_extract.py: only a call that needs the ledger needs it, and
+# its load failure is a deny that names the file.
+RECIPIENT_FIELDS = ("to", "cc", "bcc", "recipients", "recipient", "recipient_email")
+LEDGER_SOURCE_HELP = "mail:<messageId> | site:<url> | owner | crm:<ref> | order:<id> | doc:<ref>"
+
+
+def _load_recipient_ledger():
+    try:
+        sys.path.insert(0, _HERE)
+        import recipient_ledger
+        recipient_ledger.load_ledger  # noqa: B018 -- a stub without it is a load failure
+        recipient_ledger.parse_addresses  # noqa: B018
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, anything: fail-closed
+        deny(f"A kapu fuggosege (scripts/hooks/recipient_ledger.py) nem toltheto be ({exc!r}) "
+             "-- fail-closed: a cimzett nem ellenorizheto, ezert a hivas nem mehet at.")
+    return recipient_ledger
+
+
+def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
+    """Deny (exit 2) unless every recipient address of the call is in the
+    ledger. Returns normally when the call is clean or carries no address
+    field (a thread reply by messageId, a send_draft: nothing was typed)."""
+    rl = _load_recipient_ledger()
+    if kind == "bash":
+        to, cc, bcc, reason = _load_email_extract().collect_bash_recipients(cmd)
+        if reason:
+            deny("A cimzett nem olvashato ki determinisztikusan, igy a cimzett-ledger nem "
+                 f"ellenorizheti: {reason}.\n"
+                 "Fail-closed: adj meg literal --to/--cc/--bcc cimet (shell-valtozo NELKUL).")
+        fields = {"to": to, "cc": cc, "bcc": bcc}
+    else:
+        gk = None
+        if _maybe_ms365_tool(tool):
+            gk = _load_email_extract().ms365_tool_kind(tool)
+        if gk == "send":
+            # A Graph send, by NAME: read strictly (a reason fails closed, like
+            # Bash), and keep only real addresses -- the anchor's id/op tokens in
+            # `to` ("messageId:...", "op:...") are not things the ledger could vouch for.
+            extract = _load_email_extract()
+            to, cc, bcc, _text, reason = extract.ms365_send_fields(tool_input, tool)
+            if reason:
+                deny("A cimzett nem olvashato ki determinisztikusan, igy a cimzett-ledger nem "
+                     f"ellenorizheti: {reason}.\n"
+                     "Fail-closed.")
+            fields = {"to": to, "cc": cc, "bcc": bcc}
+            fields = {f: [x for x in v if not extract.is_ms365_anchor_token(x)]
+                      for f, v in fields.items()}
+        elif gk == "draft":
+            # A Graph draft: the recipients sit in toRecipients/ccRecipients/
+            # bccRecipients items wherever the server takes them from, read
+            # strictly -- a reason fails closed, like Bash.
+            to, cc, bcc, reason = _load_email_extract().ms365_recipients(tool_input, include_top=True)
+            if reason:
+                deny("A cimzett nem olvashato ki determinisztikusan, igy a cimzett-ledger nem "
+                     f"ellenorizheti: {reason}.\n"
+                     "Fail-closed.")
+            fields = {"to": to, "cc": cc, "bcc": bcc}
+        elif gk == "draft_send":
+            # Sends an existing draft by id: nothing was typed here, as a
+            # send_draft today -- its letter was checked where the draft was written.
+            fields = {}
+        else:
+            fields = {f: tool_input.get(f) for f in RECIPIENT_FIELDS}
+    addresses, unparseable = [], []
+    for f in RECIPIENT_FIELDS:
+        value = fields.get(f)
+        if value is None or value == "" or value == []:
+            continue
+        a, u = rl.parse_addresses(value)
+        addresses += [x for x in a if x not in addresses]
+        unparseable += [x for x in u if x not in unparseable]
+    if unparseable:
+        deny(f"Nem ertelmezheto cimzett: {' | '.join(unparseable)}.\n"
+             "A cimzett-mezo minden eleme (vesszovel vagy pontosvesszovel elvalasztva) "
+             "pontosan EGY cim legyen: \"cim@pelda.hu\" vagy \"Nev <cim@pelda.hu>\". "
+             "Ket cim egy elemben, cim a megjelenitett nevben vagy tobb <...> nem "
+             "ellenorizheto a cimzett-ledgerrel (fail-closed).")
+    if kind == "bash" and not addresses:
+        # A Bash sender always has a recipient: when the hook cannot see it
+        # (a positional sendmail address, a To: header in a piped file), it
+        # cannot vouch for it.
+        deny("A Bash-kuldesbol nem nyerheto ki cimzett, igy a cimzett-ledger nem "
+             "ellenorizheti (pozicionalis cim vagy fajlban levo To: fejlec).\n"
+             "Fail-closed: hasznalj explicit --to (es --cc/--bcc) flaget, aztan kuldd ujra.")
+    if not addresses:
+        return
+    cli = os.path.join(_ROOT, "scripts", "recipient-ledger.mjs")
+    try:
+        known = rl.load_ledger(os.path.join(STORE_DIR, "verified-recipients.json"))
+    except rl.LedgerUnreadable as exc:
+        if exc.missing:
+            fix = (f"Az elso igazolt cim felvetele letrehozza:\n  node {cli} add <cim> --source <forras> "
+                   f"--note \"<honnan>\"\n  --source: {LEDGER_SOURCE_HELP}")
+        else:
+            fix = ("Javitsd a fajlt kezzel, vagy allitsd vissza mentesbol: amig hasznalhatatlan, a "
+                   "recipient-ledger.mjs `add` parancsa megtagadja az irast.")
+        deny(f"A cimzett-ledger nem hasznalhato: {exc}. Fail-closed: olvashatatlan "
+             "bizonyitek-tar mellett egy cim sem igazolt.\n" + fix)
+    bad = [a for a in addresses if rl.normalize_address(a) not in known]
+    if bad:
+        deny(f"Nem igazolt cimzett: {', '.join(bad)}.\n"
+             "A cimzett-ledger (store/verified-recipients.json) nem ismeri ezt a cimet, es "
+             "ismeretlen cimre meg piszkozat sem mehet. Ne talalgass: keresd meg a cimet egy "
+             "valodi forrasban (a toluk kapott level From fejlece, az elo oldaluk, a rendeles, "
+             "a szerzodes), aztan vedd fel a ledgerbe:\n"
+             f"  node {cli} add {bad[0]} --source <forras> --note \"<honnan>\"\n"
+             f"  --source: {LEDGER_SOURCE_HELP}\n"
+             "Ha nem talalsz forrast, a cim NINCS meg: mondd meg a gazdanak, ne kuldj levelet.")
+
+
+# --- the level-2 pass-through for this project's own senders ----------------
+# The senders consume the level-2 approval themselves (sender_check.py), so a
+# Bash send of one of them must not be charged here too. The pass-through is
+# deliberately NARROW, because whatever it lets through is not levelled by the
+# hook: the WHOLE command must be exactly
+#
+#   python3 <SENDER.py> FLAGS...   or   [npx] tsx <SENDER.ts> send FLAGS...
+#   [<<'EOF' ... EOF | < FILE] [2>&1] [| tail -N | head -N]
+#
+#   SENDER  literally <root>/scripts/support-mail/send.py or
+#           <root>/scripts/graph-mail.ts (<root> = this hook's own project,
+#           a path that is its own realpath), or the same relative path when
+#           the payload's cwd IS <root>. No `cd`, no other path semantics: a
+#           sender copy elsewhere (another checkout, an old worktree) may not
+#           check anything itself, so it is levelled here as before.
+#   FLAGS   the sender's own flags, spelled exactly (`--flag value` or
+#           `--flag=value`), each value ONE literal word that does not start
+#           with '-'; no `$`, backtick or command substitution anywhere; a
+#           heredoc only with a QUOTED delimiter, and nothing after it.
+#
+# Anything else -- a second command, a wrapper, a variable, an unknown flag --
+# is not passed through. When such a command still runs THIS project's own
+# sender (names_own_sender), it is denied without consuming the approval and
+# without an anchor: the sender checks itself, so a consumption here would
+# burn the owner's approval and leave the sender none, and the hook's anchor
+# (built from the flags it can read) is not the one the sender computes from
+# the envelope it parses. The deny names the canonical forms. A command that
+# runs some other mailer or a sender copy elsewhere is levelled here exactly as
+# before.
+_SENDER_FLAGS = {
+    "send.py": ({"--to", "--cc", "--subject", "--body", "--attach"}, {"--no-owner-cc", "--html", "--html-wrap"}),
+    # --signature / --reply-to: the sender folds both into the envelope it
+    # anchors (render "--signature", reply_to ["graph", id]), so they are its own
+    # flags like --html; without them here a signed or threaded send of the
+    # project's own sender was denied as non-canonical.
+    "graph-mail.ts": ({"--to", "--cc", "--subject", "--body", "--attach", "--reply-to"}, {"--html", "--signature"}),
+}
+_CANONICAL_RELATIVE = {"scripts/support-mail/send.py": "send.py", "scripts/graph-mail.ts": "graph-mail.ts"}
+
+
+class _NotCanonical(ValueError):
+    pass
+
+
+class _ShapeScanner:
+    def __init__(self, s: str):
+        self.s, self.i, self.n = s, 0, len(s)
+
+    def fail(self, why):
+        raise _NotCanonical(why)
+
+    def peek(self, k=0):
+        j = self.i + k
+        return self.s[j] if j < self.n else ""
+
+    def skip_ws(self):
+        while self.i < self.n:
+            if self.s[self.i] in " \t":
+                self.i += 1
+            elif self.s.startswith("\\\n", self.i):
+                self.i += 2  # line continuation
+            else:
+                break
+
+    def word(self):
+        """One LITERAL word; anything run-time ($, backtick, glob...) fails."""
+        text, start = "", self.i
+        while self.i < self.n:
+            c = self.s[self.i]
+            if c in " \t\n;&|<>()":
+                break
+            if c == "'":
+                j = self.s.find("'", self.i + 1)
+                if j < 0:
+                    self.fail("unclosed '")
+                text += self.s[self.i + 1:j]
+                self.i = j + 1
+            elif c == '"':
+                j = self.i + 1
+                while True:
+                    if j >= self.n:
+                        self.fail('unclosed "')
+                    d = self.s[j]
+                    if d == '"':
+                        break
+                    if d in "$`":
+                        self.fail("$ or backtick inside double quotes")
+                    if d == "\\" and j + 1 < self.n and self.s[j + 1] in '"\\\n':
+                        if self.s[j + 1] != "\n":
+                            text += self.s[j + 1]
+                        j += 2
+                        continue
+                    text += d
+                    j += 1
+                self.i = j + 1
+            elif c == "\\" and self.peek(1) == "\n":
+                break
+            elif re.match(r"[\w@.+:,/%=-]", c):
+                text += c
+                self.i += 1
+            else:
+                self.fail(f"character {c!r} outside quotes")
+        if self.i == start:
+            self.fail("empty word")
+        return text
+
+    def words_until_operator(self):
+        out = []
+        while True:
+            self.skip_ws()
+            if self.i >= self.n or self.peek() in "\n;&|<>()" or self.s.startswith("2>&1", self.i):
+                return out
+            out.append(self.word())
+
+
+def _canonical_sender(word: str, cwd) -> str:
+    """The sender's short name when `word` names this project's own sender
+    by the literal rules above, else ''."""
+    for rel, short in _CANONICAL_RELATIVE.items():
+        canon = _ROOT + "/" + rel
+        if os.path.realpath(canon) != canon:
+            continue  # the project root runs through a symlink: never pass
+        if word == canon:
+            return short
+        if word == rel and isinstance(cwd, str) and cwd == _ROOT and os.path.realpath(cwd) == _ROOT:
+            return short
+    return ""
+
+
+def canonical_sender_send(cmd: str, cwd) -> bool:
+    """True ONLY when the whole command is one literal send of this project's
+    own sender (see above)."""
+    try:
+        sc = _ShapeScanner(cmd.strip(" \t\n"))
+        words = sc.words_until_operator()
+        if words[:1] == ["python3"]:
+            k = 1
+        elif words[:2] == ["npx", "tsx"]:
+            k = 2
+        elif words[:1] == ["tsx"]:
+            k = 1
+        else:
+            return False
+        if k >= len(words):
+            return False
+        short = _canonical_sender(words[k], cwd)
+        if not short or (short == "send.py") != (words[0] == "python3"):
+            return False
+        value_flags, bool_flags = _SENDER_FLAGS[short]
+        args = words[k + 1:]
+        if short == "graph-mail.ts":
+            if args[:1] != ["send"]:
+                return False
+            args = args[1:]
+        j = 0
+        while j < len(args):
+            name, eq, value = args[j].partition("=")
+            if name in value_flags:
+                if not eq:
+                    j += 1
+                    if j >= len(args):
+                        return False
+                    value = args[j]
+                if value.startswith("-"):
+                    return False
+            elif not (name in bool_flags and not eq):
+                return False
+            j += 1
+        heredoc, seen_stdin, seen_2to1 = None, False, False
+        while True:
+            sc.skip_ws()
+            if sc.s.startswith("2>&1", sc.i) and not seen_2to1:
+                seen_2to1 = True
+                sc.i += 4
+                continue
+            if sc.peek() == "<" and not seen_stdin and not seen_2to1:
+                seen_stdin = True
+                if sc.s.startswith("<<", sc.i):
+                    sc.i += 2
+                    if sc.peek() in "<-":
+                        return False
+                    sc.skip_ws()
+                    m = re.compile(r"'(\w+)'|\"(\w+)\"").match(sc.s, sc.i)
+                    if not m:
+                        return False  # an unquoted delimiter expands the body
+                    sc.i = m.end()
+                    heredoc = m.group(1) or m.group(2)
+                else:
+                    sc.i += 1
+                    sc.skip_ws()
+                    sc.word()
+                continue
+            break
+        if sc.peek() == "|" and sc.peek(1) != "|":
+            sc.i += 1
+            tt = sc.words_until_operator()
+            if not tt or tt[0] not in ("tail", "head") or not (
+                    (len(tt) == 2 and re.match(r"^-\d+$", tt[1]))
+                    or (len(tt) == 3 and tt[1] == "-n" and tt[2].isdigit())):
+                return False
+        sc.skip_ws()
+        if heredoc is not None:
+            if sc.peek() != "\n":
+                return False
+            lines = sc.s[sc.i + 1:].split("\n")
+            if heredoc not in lines:
+                return False
+            return not any(line.strip() for line in lines[lines.index(heredoc) + 1:])
+        return sc.i >= sc.n
+    except _NotCanonical:
+        return False
+
+
+def names_own_sender(cmd: str, cwd) -> bool:
+    """Does any word of `cmd` name THIS project's own sender file, read
+    literally or against the payload cwd or a `cd DIR` target in the command
+    (realpath on both sides)? Used only to DENY: a false positive refuses a
+    call, it never lets one through."""
+    import shlex
+    try:
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        # MAINGATENLCOMMENT1104: shlex starts a comment at a `#` inside a word and runs it to the end of the line, so
+        # `echo a#b; python3 scripts/send.py` hid the sender's name; this check only denies, so every word is kept.
+        lexer.commenters = ""
+        words = list(lexer)
+    except ValueError:
+        words = cmd.split()
+    targets = set()
+    for rel in _CANONICAL_RELATIVE:
+        p = os.path.realpath(os.path.join(_ROOT, rel))
+        if os.path.exists(p):
+            targets.add(p)
+    if not targets:
+        return False
+    here = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    bases = [here] if here else []
+    for i, w in enumerate(words[:-1]):
+        if w == "cd":
+            d = os.path.expanduser(words[i + 1])
+            if os.path.isabs(d):
+                bases.append(d)
+            elif here:
+                bases.append(os.path.join(here, d))
+    for w in words:
+        if os.path.basename(w) not in ("send.py", "graph-mail.ts", "graph-mail.js"):
+            continue
+        cands = [w] if os.path.isabs(w) else [os.path.join(b, w) for b in bases if os.path.isabs(b)]
+        if any(os.path.realpath(c) in targets for c in cands):
+            return True
+    return False
+
+
+def canonical_forms_text() -> str:
+    """The Bash send forms whose level-2 approval the SENDER consumes."""
+    return ("`python3 scripts/support-mail/send.py --flag 'ertek' ...` vagy "
+            "`npx tsx scripts/graph-mail.ts send --flag 'ertek' ...` a projekt gyokerebol, cd "
+            "nelkul, vagy ugyanez a projekt abszolut (szimlink nelkuli) utvonalaval; a torzs "
+            "literal, vagy <<'EOF' heredoc, utana semmi mas parancs")
+
+
+def pass_with_warning(msg: str) -> str:
+    """A non-blocking warning, for BOTH readers. `systemMessage` is shown on
+    the host's terminal only and never enters the model's request; the agent
+    that just made the call learns of it only through
+    `hookSpecificOutput.additionalContext` (measured 2026-11-08 on our own
+    transcripts: systemMessage 0/6, PreToolUse additionalContext 7/7)."""
+    return json.dumps({
+        "systemMessage": msg,
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg},
+    })
+
+
 def deny(msg: str):
     sys.stderr.write(f"EMAIL JOVAHAGYASI KAPU: TILTVA.\n{msg}\n")
     sys.exit(2)
 
 
-def _load_collect_email_envelope():
-    """The extractor, loaded where the gate first needs it (HOOKDEPLOAD1008).
-    A module-level import of a broken email_extract.py (a syntax error, a
-    conflicted merge) raised before the __main__ net: exit 1, which PreToolUse
-    treats as NON-blocking, so the letter went out UNCHECKED. Here any load
-    failure is a deny with the reason, and a call that is not a send never
-    needs the module."""
+def _load_email_extract():
+    """The extractor module, loaded where the gate first needs it
+    (HOOKDEPLOAD1008). A module-level import of a broken email_extract.py (a
+    syntax error, a conflicted merge) raised before the __main__ net: exit 1,
+    which PreToolUse treats as NON-blocking, so the letter went out UNCHECKED.
+    Here any load failure is a deny with the reason, and a call that is not a
+    send never needs the module."""
     try:
         sys.path.insert(0, _HERE)
-        from email_extract import collect_email_envelope
+        import email_extract
+        email_extract.collect_email_envelope  # noqa: B018 -- a stub without it is a load failure
+        email_extract.classify_mail_tool  # noqa: B018
     except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, anything: fail-closed
         deny(f"A kapu fuggosege (scripts/hooks/email_extract.py) nem toltheto be ({exc!r}) "
              "-- fail-closed: a level nem mehet ki, amig a modul nem javul.")
-    return collect_email_envelope
+    return email_extract
+
+
+def _load_collect_email_envelope():
+    return _load_email_extract().collect_email_envelope
+
+
+def copy_audit(tool: str, tool_input: dict, env: dict):
+    """APPROVALPRECHECK1122: the outgoing-copy audit of THIS letter, run here
+    BEFORE an approval is consumed. Return a warning line or None; deny (exit 2,
+    nothing consumed) when the copy gate would refuse the letter.
+
+    Why here and not only in outgoing-copy-gate.py: Claude Code starts every
+    matching PreToolUse hook in parallel, and one hook's deny does not stop the
+    other's side effect (measured 2026-11-22). A letter the copy gate refused
+    had already used up its approval in this gate, so the owner had to approve
+    the corrected letter AND pay for the refused one. The copy hook stays as
+    is: it also audits drafts and level 3.
+
+    The check is the senders' own (sender_check._copy_check: the copy gate's
+    audit(), loaded by path, its rules file, the email-path policy: a problem,
+    an empty letter or an INVALID rules file refuses, a missing or empty rules
+    file passes with a warning). The text is the one the copy gate audits: the
+    envelope text, except a formatted harder-mail letter, which the copy gate
+    audits on its rendered text."""
+    try:
+        sys.path.insert(0, _HERE)
+        import sender_check
+        text, unreadable = env["text"], None
+        if (tool != "Bash" and tool_input.get("body_format") not in (None, "")
+                and _load_email_extract().is_harder_mail_tool(tool)):
+            text, unreadable = _load_email_extract().collect_harder_mail_text(tool_input)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, anything: fail-closed
+        deny(f"A kapu fuggosege (scripts/hooks/sender_check.py) nem toltheto be ({exc!r}) "
+             "-- fail-closed: a level szovege nem ellenorizheto, a jovahagyas NEM lett felhasznalva.")
+    if unreadable:
+        deny(f"KIMENO-SZOVEG ELLENORZES: a level szovege nem vizsgalhato ({unreadable}). "
+             "A jovahagyas NEM lett felhasznalva.")
+    try:
+        return sender_check._copy_check(text)
+    except sender_check.Refused as exc:
+        deny(f"{exc}\nA jovahagyas NEM lett felhasznalva: a javitott level uj horgonyt kap, "
+             "arra kell jovahagyas.")
+
+
+def classify_tool(tool: str):
+    """The tool's mail kind (email_extract.classify_mail_tool), or
+    "unclassified" when the extractor does not load. Levels 1 and 3 never read
+    the letter, so a broken extractor must not change their decision
+    (HOOKDEPLOAD1008): such a call is treated as a SEND -- level 1 denies,
+    level 3 allows as before, and level 2 meets the extractor's own load deny.
+    A manage_email call keeps its operation test, as before the classifier."""
+    try:
+        sys.path.insert(0, _HERE)
+        import email_extract
+        return email_extract.classify_mail_tool(tool)
+    except Exception:  # noqa: BLE001 -- the level-2 path names the load failure
+        return "manage_email" if "manage_email" in tool.lower() else "unclassified"
+
+
+def scope_kind(tool: str):
+    """The kind this gate acts on: the shared classifier, plus the substring
+    `manage_email` this gate's scope always matched (a look-alike such as
+    manage_emails_bulk stays in scope here, judged by its operation)."""
+    kind = classify_tool(tool)
+    if kind is None and "manage_email" in tool.lower():
+        return "manage_email"
+    return kind
 
 
 def summarize(env: dict) -> str:
@@ -529,6 +1732,12 @@ def summarize(env: dict) -> str:
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
         extra += " | Csatolmany: " + ", ".join(f"{a['name']} ({a['sha256'][:16]})" for a in env["attachments"])
+    if env.get("account"):
+        extra += f" | Fiok: {env['account']}"
+    if env.get("body_format"):
+        extra += f" | Formatum: {env['body_format']}"
+    if env.get("reply_to"):
+        extra += f" | Valasz erre: {env['reply_to'][0]} / uid {env['reply_to'][1]}"
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
@@ -549,33 +1758,103 @@ def main():
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
 
-    if _SEND_TOOL.search(tool):
+    kind = None
+    cmd = ""
+    script_ex = None
+    script_env = None
+    if tool == "Bash":
+        cmd = str(tool_input.get("command") or "")
+        # This hook checks approval, not agent identity: the separate send gate
+        # grants only the --agent entry wired by the scaffold. Recognize every
+        # sanctioned shape here so none can miss the envelope approval check.
+        config = read_agent_send_exceptions()
+        for agent_name in config.get("agents", {}):
+            script_ex = agent_script_exception(cmd, agent_name, config)
+            if script_ex:
+                break
+            if agent_script_exception(cmd, agent_name, config, check_paths=False):
+                deny("Named-script send: use the sanctioned form with absolute --body-file and --attach paths that are regular files.")
+        if script_ex and script_ex["mode"] == "draft":
+            sys.exit(0)
+        if script_ex:
+            script_env = script_exception_envelope(script_ex)
+        if not script_ex:
+            unverifiable, unverifiable_msg = _load_unverifiable_construction()
+            if unverifiable(cmd, payload.get("cwd")):
+                deny(unverifiable_msg)
+        if not (script_ex or _load_is_send_invocation()(cmd, cwd=payload.get("cwd"))   # MAILURLFILE1118: the URL file's cwd
+                or _load_script_run_sends()(cmd, payload.get("cwd"))):
+            sys.exit(0)
+        if ledger_enabled():
+            if script_ex:
+                ledger_gate("send_email", {"to": script_ex["to"], "cc": script_ex["cc"]}, "")
+            else:
+                ledger_gate("bash", tool_input, cmd)
+    else:
+        if not _MAYBE_MAIL_TOOL.search(tool):
+            sys.exit(0)  # no mail kind is possible: the extractor is not needed
+        kind = scope_kind(tool)
+        # MAILCCGATE1016: the owner-CC check, before the level (it applies at
+        # every level) and for drafts too. MCP tools only: the Bash senders
+        # carry their own owner-CC default (scripts/support-mail/send.py,
+        # SUPPORT_OWNER_CC).
+        is_mcp_draft, is_mcp_send = owner_cc_scope(tool, kind, tool_input)
+        if is_mcp_draft or is_mcp_send:
+            owner_cc_gate(tool_input, is_mcp_draft and not is_mcp_send, tool)
+        if kind is None:
+            sys.exit(0)  # reads, labels: nothing goes on the wire
+        # The ledger comes first: it applies to drafts and at every level, and
+        # it must never run AFTER an approval was consumed.
+        if ledger_enabled():
+            ledger_gate(kind, tool_input, cmd, tool)
+        if kind == "draft":
+            sys.exit(0)  # a draft puts nothing on the wire; the level stops SENDS
         # A multiplexer tool is in scope only when the call is a send; a search,
         # a read or a draft is not what email_send levels.
-        if _MULTIPLEX_TOOL.search(tool) and not manage_email_is_send(tool_input):
+        if kind == "manage_email" and not manage_email_is_send(tool_input, tool):
             sys.exit(0)
-    elif tool == "Bash":
-        cmd = str(tool_input.get("command") or "")
-        if not _load_is_send_invocation()(cmd):
-            sys.exit(0)
-    else:
-        sys.exit(0)
 
     level, note = read_email_level()
     prefix = f"({note})\n" if note else ""
     if level >= 3:
         sys.exit(0)
+    if tool == "Bash":
+        prefix += draft_hint_note(cmd, payload.get("cwd"))
     if level <= 1:
         deny(prefix +
              "Az email_send autonomia-szint 1 (csak jelez): a kuldes tiltott.\n"
              "Jelezd a gazdanak inter-agent uzenettel vagy a dashboardon; a szint "
              "emelese a store/autonomy-config.json-ban a gazda dontese.")
+    if tool == "Bash" and not script_ex and canonical_sender_send(cmd, payload.get("cwd")):
+        # This project's own sender, called literally: it enforces level 2
+        # itself (sender_check.py) on the envelope it delivers, standing list
+        # included, and consumes the approval there. Not consuming here keeps
+        # exactly one consumption per send.
+        print(pass_with_warning(
+            "email-approval-gate: email_send level 2 -- a kuldo maga ellenorzi a jovahagyast "
+            "(vagy az allando cimzett-listat), es elutasitaskor kiirja a level horgonyat."))
+        sys.exit(0)
+    if tool == "Bash" and not script_ex and names_own_sender(cmd, payload.get("cwd")):
+        deny(prefix +
+             "email_send level 2: ez a parancs a projekt SAJAT kuldojet futtatja, de nem a "
+             "kanonikus alakban. A kuldo maga ellenorzi es hasznalja fel a jovahagyast a sajat "
+             "maga altal kezbesitett boritekra, ezert a kapu itt NEM hasznal fel jovahagyast, es "
+             "nem ad horgonyt (az ugysem az lenne, amit a kuldo szamol).\n"
+             f"Futtasd igy: {canonical_forms_text()}. Level 2-n a kuldo elutasitaskor kiirja a "
+             "level horgonyat, azzal kerj jovahagyast.")
+    if kind == "send_draft":
+        # The call carries only a draftId: the gate sees neither the recipient
+        # nor the text, so there is nothing an approval could be anchored to.
+        deny(prefix +
+             "email_send level 2 (CHECK-BEFORE-SEND): a send_draft nem horgonyozhato. "
+             "A hivas csak egy draftId-t visz, a piszkozat cimzettjet es szoveget a kapu "
+             "nem latja, igy nincs mihez jovahagyast kotni.\n"
+             "Kuldd a levelet send_email-lel, TELJES boritekkal (to + cc + bcc + subject + "
+             "body, ugyanaz, ami a piszkozatban van): arra a kapu kiadja a tartalom-horgonyt, "
+             "azzal kerj jovahagyast, es a jovahagyas utan ugyanaz a hivas atmegy.")
 
     # level 2: CHECK-BEFORE-SEND
-    if _WINDOW_ERR:
-        deny(prefix + f"A kapu beallitasa hibas ({_WINDOW_ERR}) -- fail-closed, "
-             "a level nem mehet ki.")
-    env = _load_collect_email_envelope()(tool, tool_input)
+    env = script_env if script_ex else _load_collect_email_envelope()(tool, tool_input)
     if env["unreadable_reason"]:
         deny(prefix +
              f"A level nem horgonyozhato: {env['unreadable_reason']}.\n"
@@ -589,6 +1868,12 @@ def main():
              "A hivasbol nem nyerheto ki cimzett (a horgony a cimzettet is fedi).\n"
              "Hasznalj explicit --to flaget vagy MCP to-mezot, aztan kuldd ujra.")
 
+    # APPROVALPRECHECK1122: the copy audit before anything is consumed or
+    # recorded (the standing trace included): a letter the copy gate refuses
+    # must leave its approval unused.
+    copy_warning = copy_audit(tool, tool_input, env)
+    copy_warning = f" {copy_warning}" if copy_warning else ""
+
     # The standing list is checked BEFORE the anchor, and only here -- i.e.
     # only at level 2. Level 1 stays a hard deny: "signal only" must not have a
     # back door, and the owner's plan is to sit at 2. Level 3 never reaches
@@ -596,7 +1881,13 @@ def main():
     standing, standing_note = read_standing()
     if standing_note:
         prefix = prefix + f"({standing_note})\n"
-    hit = standing_match(env, standing)
+    # A call that names its original (a connector reply, reply_all or forward)
+    # is never a standing-list send, whatever `to` says: the letter reaches the
+    # original's sender or participants, or carries the original's content,
+    # none of which this gate read. The envelope only shows the messageId as a
+    # `to` token when `to` is empty, so this is decided on the call itself
+    # (PR #2098 review: messageId + a listed `to` -> exit 0 at level 2).
+    hit = None if script_ex or tool_input.get("messageId") else standing_match(env, standing)
     if hit:
         # The list makes the address a CANDIDATE; only the owner's one-time
         # approval makes it live. Checked before the trace, because an address
@@ -638,9 +1929,9 @@ def main():
                 f"{os.path.basename(STANDING_LOG)} rogzitette a kuldest ES az ertesites "
                 "hianyat is, de a gazda ettol meg nem tud rola -- ha a level fontos, "
                 "szolj neki a csatornan.")
-        print(json.dumps({"systemMessage":
+        print(pass_with_warning(
             f"email-approval-gate: {hit} allando cimzett, a kuldes jovahagyas nelkul "
-            f"mehet. Minden mas cimzett tovabbra is jovahagyas-koteles. {note}"}))
+            f"mehet. Minden mas cimzett tovabbra is jovahagyas-koteles. {note}" + copy_warning))
         sys.exit(0)
 
     anchor = content_anchor(env)
@@ -651,9 +1942,15 @@ def main():
              f"A jovahagyasok nem elerheto(k) ({exc!r}) -- nem-eldontheto, ezert "
              "fail-closed TILTVA. Ha a dashboard/DB helyreallt, kuldd ujra.")
 
+    copy_note = ""
+    if tool == "Bash":
+        copy_note = ("\nMegjegyzes: ez a Bash-kuldes nem a projekt sajat kuldojet futtatja, ezert a "
+                     "kapu maga hasznalja fel a jovahagyast. A projekt kuldoinek alakja: "
+                     f"{canonical_forms_text()}.")
     if verdict == "allowed":
-        print(json.dumps({"systemMessage":
-            f"email-approval-gate: jovahagyas {detail} felhasznalva (egyszer-hasznalatos), a kuldes mehet."}))
+        print(pass_with_warning(
+            f"email-approval-gate: jovahagyas {detail} felhasznalva (egyszer-hasznalatos), a kuldes mehet."
+            + copy_note + copy_warning))
         sys.exit(0)
 
     reasons = {
@@ -676,7 +1973,7 @@ def main():
          "Ha ez visszatero, EGY cimzettnek szolo level (tipikusan a gazda sajat "
          "ertesitese), a gazda beallithatja a cimet allando cimzettnek. KERD TOLE "
          "a csatornan es vard meg a valaszat. A beallitast MAGAD NE vegezd el: ez "
-         "a kapu sajat korlatja, es egy korlatot nem a korlatozott old fel.")
+         "a kapu sajat korlatja, es egy korlatot nem a korlatozott old fel." + copy_note)
 
 
 if __name__ == "__main__":

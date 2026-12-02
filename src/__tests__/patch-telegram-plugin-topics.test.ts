@@ -5,15 +5,21 @@
 //  - the patched plugin code itself, RUN with stubbed bot/mcp objects: with the
 //    switch off, and with it on but no topic in play, every Bot API call and
 //    every inbound meta must be exactly what the unswitched patcher produces.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, copyFileSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, extname } from 'node:path'
 import { tmpdir } from 'node:os'
+import { scratchPatcher, REPO_PATCHER } from './helpers/scratch-patcher.js'
 import ts from 'typescript'
 
-const ROOT = join(__dirname, '..', '..')
-const SCRIPT = join(ROOT, 'scripts', 'patch-telegram-plugin.py')
+// A copy in an empty scratch install (helpers/scratch-patcher.ts): the checkout's own .env never decides a test.
+const PATCHER = scratchPatcher()
+// The historical excerpt lacks the new permission-config anchors; expect its explicit warning.
+const PERMISSION_ANCHOR_WARNING = /^.+patch-telegram-plugin: LOUD: permission access config not found exactly once in .+ -- the permapprovers patch left out, .+\n$/
+
+const SCRIPT = PATCHER.script
+afterAll(() => PATCHER.remove())
 const FIXTURE = join(__dirname, 'fixtures', 'telegram-plugin-0.0.7', 'server.ts.txt')
 const TAG = 'MARVEEN-PATCH(tgtopics)'
 
@@ -46,27 +52,36 @@ function syntaxErrors(text: string): string[] {
 }
 
 describe('patch-telegram-plugin.py --topics', () => {
+  // The same guard as in patch-telegram-plugin.test.ts (Geri on #2964): without it, pointing this file back at the
+  // checkout's script would stay green in CI, where there is no .env.
+  it('runs from a copy in an empty scratch install, so the checkout\'s own .env never decides a test', () => {
+    expect(SCRIPT.startsWith(join(REPO_PATCHER, '..', '..'))).toBe(false)
+    expect(existsSync(join(PATCHER.install, '.env'))).toBe(false)
+    expect(existsSync(join(PATCHER.install, 'store'))).toBe(false)
+    expect(readFileSync(SCRIPT, 'utf-8')).toBe(readFileSync(REPO_PATCHER, 'utf-8'))
+  })
+
   it('off (the default): no topics line, and the state says so', () => {
     const state = join(cache, 'state.json')
     expect(run(['--state', state, '--topics', 'off']).status).toBe(0)
     expect(readFileSync(server, 'utf-8')).not.toContain('tgtopics')
     const s = JSON.parse(readFileSync(state, 'utf-8'))
     expect(s.topics).toBe('off')
-    expect(s.files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'patched' })
+    expect(s.files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'patched', permapprovers: 'anchor-missing:permission access config' })
   })
 
   it('on: every step applied once, the file still parses, a second run is a byte-identical no-op', () => {
     const state = join(cache, 'state.json')
     const r = run(['--state', state, '--topics', 'on'])
     expect(r.status).toBe(0)
-    expect(r.stderr).toMatch(/patched .*\(d4, fwd, evid, kbd, topics\)/)
+    expect(r.stderr).toMatch(/patched .*\(d4, fwd, evid, quote, silent, kbd, invis, pairtext, invitetext, topics\)/)
     const once = readFileSync(server, 'utf-8')
     expect(syntaxErrors(once)).toEqual([])
     expect(JSON.parse(readFileSync(state, 'utf-8'))).toMatchObject({ topics: 'on', files: [{ patches: { topics: 'patched' } }] })
     const again = run(['--state', state, '--topics', 'on'])
-    expect(again.stderr).toBe('')
+    expect(again.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     expect(readFileSync(server, 'utf-8')).toBe(once)
-    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0]).toMatchObject({ status: 'already', patches: { topics: 'already' } })
+    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0]).toMatchObject({ status: 'anchor-missing:permission access config', patches: { topics: 'already', permapprovers: 'anchor-missing:permission access config' } })
   })
 
   it('on, then off: the topics lines go and the file is byte-identical to a never-switched one', () => {
@@ -78,7 +93,7 @@ describe('patch-telegram-plugin.py --topics', () => {
     const r = run(['--state', state, '--topics', 'off'])
     expect(r.stderr).toMatch(/patched .*\(topics removed\)/)
     expect(readFileSync(server, 'utf-8')).toBe(neverSwitched)
-    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0].patches).toEqual({ d4: 'already', fwd: 'already', evid: 'already', kbd: 'already', topics: 'removed' })
+    expect(JSON.parse(readFileSync(state, 'utf-8')).files[0].patches).toEqual({ d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already', pairtext: 'already', invitetext: 'already', permapprovers: 'anchor-missing:permission access config', topics: 'removed' })
   })
 
   it.each(['yes', 'true', '1', 'On', ''])('--topics %j: refused with exit 2, the plugin file and the state left alone', (value) => {
@@ -168,6 +183,7 @@ function load(source: string): Plugin {
   const record = (name: string) => async (...a: unknown[]) => { calls.push([name, ...a]); return { message_id: nextId++ } }
   const bot = {
     command: () => {},
+    on: () => {},
     start: async () => {},
     api: {
       sendChatAction: record('sendChatAction'),
@@ -191,14 +207,13 @@ function load(source: string): Plugin {
     bot, Server, ListToolsRequestSchema: ListTools, CallToolRequestSchema: CallTool, InputFile, extname,
     dmCommandGate: () => null,
     gate: () => ({ action: 'deliver', access: {} }),
-    PERMISSION_REPLY_RE: /^\b$/,
     chunk: (t: string) => t.split('|'),
     assertAllowedChat: () => {},
     assertSendable: () => {},
     statSync: () => ({ size: 1 }),
     MAX_ATTACHMENT_BYTES: 50 * 1024 * 1024,
     MAX_CHUNK_LIMIT: 4096,
-    loadAccess: () => ({}),
+    loadAccess: () => ({ allowFrom: ['42'] }),
     PHOTO_EXTS: new Set(['.png', '.jpg']),
     writeFileSync: () => {}, renameSync: () => {}, join, STATE_DIR: '/nonexistent',
   }
@@ -308,7 +323,7 @@ describe('the patched plugin, run', () => {
     const { calls } = await replyTrace(on, { text: 'a|b', message_thread_id: '12', buttons: ['Igen', 'Nem'] })
     expect(calls).toEqual([
       ['sendMessage', '42', 'a', { message_thread_id: 12 }],
-      ['sendMessage', '42', 'b', { message_thread_id: 12, reply_markup: { keyboard: [[{ text: 'Igen' }], [{ text: 'Nem' }]], one_time_keyboard: true, resize_keyboard: true } }],
+      ['sendMessage', '42', 'b', { message_thread_id: 12, reply_markup: { inline_keyboard: [[{ text: 'Igen', callback_data: 'kbd:0' }], [{ text: 'Nem', callback_data: 'kbd:1' }]] } }],
     ])
   })
 

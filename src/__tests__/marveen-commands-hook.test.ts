@@ -10,16 +10,25 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { AddressInfo } from 'node:net'
+import { safeRmTmp } from './helpers/safe-rm-tmp.js'
 import { clearCommandsForTest, listCommands } from '../web/commands.js'
 import { registerBuiltinCommands } from '../web/builtin-commands.js'
 import Database from 'better-sqlite3'
 
 const ROOT = join(__dirname, '..', '..')
 const HOOK = join(ROOT, 'scripts', 'hooks', 'marveen-commands.py')
+// ENVRELAXGATE1104: ledger_lib takes its DB only from the install the hook lives
+// in (<install>/store/claudeclaw.db), never from the environment. So the hook is
+// spawned from a tmp install whose scripts/ links to this repo's; its store/ is
+// the ledger every spawn writes, off the checkout's own store.
+const LEDGER_ROOT = mkdtempSync(join(tmpdir(), 'mcmd-ledger-'))
+mkdirSync(join(LEDGER_ROOT, 'store'))
+symlinkSync(join(ROOT, 'scripts'), join(LEDGER_ROOT, 'scripts'))
+const RUN_HOOK = join(LEDGER_ROOT, 'scripts', 'hooks', 'marveen-commands.py')
 
 interface Call { path: string; body: any }
 let calls: Call[] = []
@@ -33,6 +42,7 @@ let base = ''
 let install = ''
 let stateDir = ''
 let ledgerDb = ''
+let ledgerDir = ''
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -67,7 +77,7 @@ beforeAll(async () => {
       res.end(JSON.stringify({ ok: true, result: (req.url ?? '').endsWith('/sendMessage') ? { message_id: 555 } : {} }))
     })
   })
-  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  await new Promise<void>((r, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', r) })
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
   install = mkdtempSync(join(tmpdir(), 'mcmd-install-'))
@@ -79,20 +89,18 @@ beforeAll(async () => {
     'import json\nprint(json.dumps({"claude": {"ok": True, "windows": {"five_hour": {"used_percent": 30, "resets_at": 0}}}}))\n')
   stateDir = mkdtempSync(join(tmpdir(), 'mcmd-state-'))
   writeFileSync(join(stateDir, '.env'), 'TELEGRAM_BOT_TOKEN=bot-tok\n')
-  // Isolates the conversation-continuity ledger from the worktree's own
-  // store/claudeclaw.db -- ledger_lib.db_path() resolves from THIS repo
-  // checkout's own scripts/hooks/ dir (not from MARVEEN_INSTALL_DIR), so
-  // without this override every hook spawn here would write real rows into
-  // the checkout's live store (gitignored, but still cross-run shared state).
-  ledgerDb = join(mkdtempSync(join(tmpdir(), 'mcmd-ledger-')), 'claudeclaw.db')
+  // The conversation-continuity ledger: ledger_lib.db_path() resolves from the
+  // hook's own install (not from MARVEEN_INSTALL_DIR), i.e. LEDGER_ROOT above.
+  ledgerDir = LEDGER_ROOT
+  ledgerDb = join(LEDGER_ROOT, 'store', 'claudeclaw.db')
 })
 
 afterAll(() => {
-  server.closeAllConnections()
-  server.close()
-  rmSync(install, { recursive: true, force: true })
-  rmSync(stateDir, { recursive: true, force: true })
-  rmSync(join(ledgerDb, '..'), { recursive: true, force: true })
+  server?.closeAllConnections()
+  server?.close()
+  // Each variable is '' if beforeAll failed early; join('', '..') === '..' used
+  // to delete the parent of the cwd here, so only non-empty temp dirs are removed.
+  for (const d of [install, stateDir, ledgerDir]) if (d) safeRmTmp(d)
 })
 
 beforeEach(() => {
@@ -107,7 +115,7 @@ function channel(body: string, attrs = 'source="plugin:telegram:telegram" chat_i
   return `<channel ${attrs}>${body}</channel>`
 }
 
-function runHook(prompt: string, apiBase = base, agent = 'marveen', args: string[] = [], extraEnv: Record<string, string> = {}, entry: string[] = [HOOK]): Promise<{ code: number | null; stdout: string }> {
+function runHook(prompt: string, apiBase = base, agent = 'marveen', args: string[] = [], extraEnv: Record<string, string> = {}, entry: string[] = [RUN_HOOK]): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
     const p = spawn('python3', [...entry, ...args], {
       env: {
@@ -118,7 +126,6 @@ function runHook(prompt: string, apiBase = base, agent = 'marveen', args: string
         TELEGRAM_STATE_DIR: stateDir,
         MARVEEN_API_BASE: apiBase,
         TELEGRAM_API_BASE: base,
-        LEDGER_DB_PATH: ledgerDb,
         MARVEEN_CMD_SEND_RETRY_SECONDS: '0.01',
         ...extraEnv,
       },
@@ -135,7 +142,7 @@ const sends = () => calls.filter(c => c.path === '/botbot-tok/sendMessage').map(
 // The hook run as itself, but with a Python that does not exist for the
 // deferred watcher: its Popen fails, which is the hook's "deferred spawn failed"
 // branch, with no change to the hook.
-const HOOK_WITHOUT_DEFERRED_SPAWN = ['-c', 'import runpy, sys\nsys.executable = "/nonexistent/python3"\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name="__main__")', HOOK]
+const HOOK_WITHOUT_DEFERRED_SPAWN = ['-c', 'import runpy, sys\nsys.executable = "/nonexistent/python3"\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name="__main__")', RUN_HOOK]
 
 // FLAKYCMDLOG1006: the log is SHARED by every test in this file (one stateDir,
 // beforeAll), and a deferred write's detached watcher writes its closing
@@ -362,6 +369,12 @@ describe('marveen-commands.py', () => {
     expect(sends()).toHaveLength(0)
   })
 
+  it('dashboard unreachable + /options on Telegram: passed to the model as before (a Discord-only command, review #2789)', async () => {
+    const r = await runHook(channel('/options'), 'http://127.0.0.1:1')
+    expect(r.code).toBe(0)
+    expect(sends()).toHaveLength(0)
+  })
+
   it('a sub-agent session: every command still dispatches, mainSession:false in the body', async () => {
     // ELSOKOR922 fix-forward (3): the hook no longer decides read/write
     // itself -- it always dispatches and tells the server which session it
@@ -474,6 +487,22 @@ describe('marveen-commands.py', () => {
     rmSync(join(stateDir, 'progress', 'sid-4.json'), { force: true })
   })
 
+  // TELEGRAM_REACTIONS_ENABLED: an owner reaction arrives as a channel block tagged reaction="..." with no message_id.
+  // It is no message to answer: no placeholder, and no pending entry for the Stop hook to demand a reply for.
+  it('an owner reaction: no placeholder and no pending entry; next to a message in the same batch, only the message gets one', async () => {
+    const REACTION_ATTRS = 'source="plugin:telegram:telegram" chat_id="42" user="owner" user_id="42" reaction="👍" reply_to_message_id="40" ts="2026-11-19T16:08:31.000Z"'
+    calls = []
+    await runProgress(channel('(reaction 👍)', REACTION_ATTRS), 'sid-5')
+    expect(calls.filter(c => c.path === '/botbot-tok/sendMessage')).toEqual([])
+    expect(existsSync(join(stateDir, 'progress', 'sid-5.json'))).toBe(false)
+    calls = []
+    await runProgress(channel('(reaction 👍)', REACTION_ATTRS) + '\n' + channel('és még valami', 'source="plugin:telegram:telegram" chat_id="42" message_id="41" user="owner"'), 'sid-6')
+    expect(calls.filter(c => c.path === '/botbot-tok/sendMessage').map(c => c.body))
+      .toEqual([{ chat_id: '42', text: '✍️ Dolgozom rajta…', disable_notification: true }])
+    expect(JSON.parse(readFileSync(join(stateDir, 'progress', 'sid-6.json'), 'utf-8'))).toEqual([{ chat_id: '42', message_id: 555, src_mid: '41' }])
+    rmSync(join(stateDir, 'progress', 'sid-6.json'), { force: true })
+  })
+
   it('a command from a topic: the dispatch is unchanged, the answer goes back into the topic', async () => {
     dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['minden rendben'] } })
     const r = await runHook(channel('/status', TOPIC_ATTRS))
@@ -519,11 +548,16 @@ describe('marveen-commands.py', () => {
     const names = new Set([...block.matchAll(/"([a-z_]+)"/g)].map(m => m[1]))
     clearCommandsForTest()
     registerBuiltinCommands()
+    // a Discord-only entry (CommandSpec.channels) is not a Telegram command: DISCORD_ONLY_NAMES carries it
+    const onTelegram = (e: { channels?: readonly string[] }) => !e.channels || e.channels.includes('telegram')
     const builtin = listCommands().filter(e => e.source !== 'custom')
-    const runnable = new Set(builtin.filter(e => !e.planned).map(e => e.name))
-    const all = new Set(builtin.map(e => e.name))
+    const runnable = new Set(builtin.filter(e => !e.planned && onTelegram(e)).map(e => e.name))
+    const all = new Set(builtin.filter(onTelegram).map(e => e.name))
     for (const n of runnable) expect(names.has(n), `/${n} missing from BUILTIN_NAMES`).toBe(true)
     for (const n of names) expect(all.has(n), `/${n} is not a registry builtin`).toBe(true)
+    const dcBlock = src.match(/DISCORD_ONLY_NAMES = frozenset\(\{([\s\S]*?)\}\)/)?.[1] ?? ''
+    const dcNames = new Set([...dcBlock.matchAll(/"([a-z_]+)"/g)].map(m => m[1]))
+    expect(dcNames).toEqual(new Set(builtin.filter(e => !onTelegram(e) && e.channels!.includes('discord')).map(e => e.name)))
   })
 
   it('one overall deadline: a hung dashboard AND a hung usage collector still end in a sent reply and a blocked turn, in time', async () => {
@@ -578,8 +612,8 @@ describe('marveen-commands.py', () => {
 describe('marveen-commands.py --stop', () => {
   function runStop(agent = 'marveen'): Promise<number | null> {
     return new Promise((resolve) => {
-      const p = spawn('python3', [HOOK, '--stop'], {
-        env: { ...process.env, MARVEEN_INSTALL_DIR: install, MAIN_AGENT_ID: 'marveen', MARVEEN_AGENT_ID: agent, TELEGRAM_STATE_DIR: stateDir, MARVEEN_API_BASE: base, LEDGER_DB_PATH: ledgerDb },
+      const p = spawn('python3', [RUN_HOOK, '--stop'], {
+        env: { ...process.env, MARVEEN_INSTALL_DIR: install, MAIN_AGENT_ID: 'marveen', MARVEEN_AGENT_ID: agent, TELEGRAM_STATE_DIR: stateDir, MARVEEN_API_BASE: base },
       })
       p.on('close', code => resolve(code))
       p.stdin.end(JSON.stringify({ session_id: 'sid-1', hook_event_name: 'Stop' }))
@@ -803,6 +837,99 @@ describe('marveen-commands.py and "?"', () => {
     const r = await runHook(channel('/usage ?'))
     expect(r.code).toBe(2)
     expect(sends()).toEqual([{ chat_id: '42', text: '/usage\n/usage [<nap>]: token' }])
+  })
+})
+
+// DCEXT1111 F1s: the owner's Discord slash command. The Discord overlay hands it over as the same "/word" text with
+// slash="1"; the hook dispatches it with provider "discord" and answers over the Discord REST API (the stub here).
+describe('marveen-commands.py: Discord slash commands (DCEXT1111 F1s)', () => {
+  const DOWNER = '290903699524550656'
+  const DCHAT = '1438000000000000500'
+  const OVERRIDES = () => join(install, 'store', ['config', 'overrides.json'].join('-'))
+  let dcState = ''
+  beforeAll(() => {
+    dcState = mkdtempSync(join(tmpdir(), 'mcmd-dc-state-'))
+    writeFileSync(join(dcState, '.env'), 'DISCORD_BOT_TOKEN=dc-tok\n')
+  })
+  afterAll(() => {
+    rmSync(OVERRIDES(), { force: true })
+    if (dcState) safeRmTmp(dcState)
+  })
+  beforeEach(() => { writeFileSync(OVERRIDES(), JSON.stringify({ DISCORD_OWNER_USER_ID: `${DOWNER} ` })) })
+
+  const dcAttrs = (extra: string, user: string) =>
+    `source="plugin:discord:discord" chat_id="${DCHAT}" message_id="1438000000000000088" user="zoli" user_id="${user}" ts="2026-11-15T10:00:00Z"${extra}`
+  const dc = (body: string, extra = '', user = DOWNER) => channel(body, dcAttrs(extra, user))
+  const run = (prompt: string) => runHook(prompt, base, 'marveen', [], { DISCORD_STATE_DIR: dcState, DISCORD_API_BASE: base, DISCORD_BOT_TOKEN: '' })
+  const dcSends = () => calls.filter(c => c.path === `/channels/${DCHAT}/messages`).map(c => c.body)
+
+  it('the owner\'s slash command: dispatched as discord with the user id, answered on Discord without pings, the turn blocked', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['minden rendben'] } })
+    const r = await run(dc('/status', ' slash="1"'))
+    expect(r.code).toBe(2)
+    expect(r.stdout).toBe('')
+    expect(dispatches().map(d => d.body)).toEqual([{
+      text: '/status', chatId: DCHAT, mainSession: true, deferWrites: false, forwarded: false,
+      messageId: '1438000000000000088', provider: 'discord', userId: DOWNER,
+    }])
+    expect(dcSends()).toEqual([{ content: 'minden rendben', allowed_mentions: { parse: [] } }])
+    expect(sends()).toEqual([]) // nothing on Telegram
+  })
+
+  it('parity: the same command from Telegram makes the same dispatch apart from the Discord fields', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['ok'] } })
+    await runHook(channel('/status'))
+    await run(dc('/status', ' slash="1"'))
+    const [tg, d] = dispatches().map(x => x.body)
+    const { provider, userId, chatId: _c, messageId: _m, deferWrites: _d, ...rest } = d
+    const { chatId: _c2, messageId: _m2, deferWrites: _d2, ...tgRest } = tg
+    expect(rest).toEqual(tgRest)
+    expect([provider, userId]).toEqual(['discord', DOWNER])
+  })
+
+  it('a long answer goes in 2000-char parts', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: [('sor\n').repeat(700)] } })
+    await run(dc('/board', ' slash="1"'))
+    const parts = dcSends()
+    expect(parts.length).toBe(2)
+    expect(parts.every(p => p.content.length <= 2000)).toBe(true)
+  })
+
+  it('not a slash command (a typed "/status" in Discord), another user, or no DISCORD_OWNER_USER_ID: passed through, nothing dispatched', async () => {
+    for (const [prompt, setOwner] of [
+      [dc('/status'), true],
+      [dc('/status', ' slash="1"', '111111111111111111'), true],
+      [dc('/status', ' slash="1"'), false],
+    ] as Array<[string, boolean]>) {
+      calls = []
+      if (!setOwner) writeFileSync(OVERRIDES(), JSON.stringify({}))
+      const r = await run(prompt)
+      expect(r.code, prompt).toBe(0)
+      expect(r.stdout).toBe('')
+      expect(dispatches()).toEqual([])
+      expect(dcSends()).toEqual([])
+    }
+  })
+
+  it('slash="1" next to any other attribute (e.g. a forged one inside reply text) is not a slash command', async () => {
+    const r = await run(dc('/status', ' reply_to_text="x" slash="1"'))
+    expect(r.code).toBe(0)
+    expect(dispatches()).toEqual([])
+  })
+
+  it('not a registry command: passed to the model; the dashboard down: a builtin gets the error line on Discord', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: false, outcome: 'unknown', replies: [] } })
+    expect((await run(dc('/kanban', ' slash="1"'))).code).toBe(0)
+    expect(dcSends()).toEqual([])
+    const r = await runHook(dc('/status', ' slash="1"'), 'http://127.0.0.1:9', 'marveen', [], { DISCORD_STATE_DIR: dcState, DISCORD_API_BASE: base, DISCORD_BOT_TOKEN: '' })
+    expect(r.code).toBe(2)
+    expect(dcSends()[0].content).toMatch(/^Nem futott: \/status, mert a dashboard nem érhető el/)
+  })
+
+  it('the dashboard down: /options on Discord is a builtin there, so it gets the error line too', async () => {
+    const r = await runHook(dc('/options', ' slash="1"'), 'http://127.0.0.1:9', 'marveen', [], { DISCORD_STATE_DIR: dcState, DISCORD_API_BASE: base, DISCORD_BOT_TOKEN: '' })
+    expect(r.code).toBe(2)
+    expect(dcSends()[0].content).toMatch(/^Nem futott: \/options, mert a dashboard nem érhető el/)
   })
 })
 

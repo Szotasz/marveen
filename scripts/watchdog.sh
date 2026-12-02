@@ -65,9 +65,70 @@ agent_launch_env() {
   fi
 }
 
+# WDSANDBOXNODE1119: the node to run the dashboard's code with. This script's PATH (below) has the Homebrew,
+# Linuxbrew and /usr/local bins, not a node from nvm or elsewhere, so the dashboard records the one it runs on
+# (process.execPath) in store/.dashboard-node at start. It is taken only as one line holding an absolute path to an
+# existing executable file, with no quote and no colon (it also goes in front of PATH for npm start); anything else is
+# ignored and never run. Otherwise the node on PATH, and a log line says so. Prints nothing when there is neither.
+dashboard_node() {
+  local F="$INSTALL_DIR/store/.dashboard-node" N=""
+  if [ -f "$F" ]; then N="$(cat "$F" 2>/dev/null; printf x)"; N="${N%x}"; N="${N%$'\n'}"; fi
+  case "$N" in
+    *"'"*|*'"'*|*:*|*$'\n'*) ;;
+    /*) if [ -f "$N" ] && [ -x "$N" ]; then printf '%s' "$N"; return 0; fi ;;
+  esac
+  N="$(command -v node)"
+  echo "$(timestamp) [watchdog] dashboard node not recorded or not usable ($F); using the node on PATH: ${N:-none}" >> "$LOG"
+  printf '%s' "$N"
+}
+
+# BASHSANDBOX1022: an agent on the owner's BASH_SANDBOX_AGENTS list runs its Bash in Claude
+# Code's sandbox, from a --settings file the dashboard writes on every start of it (and removes
+# for an agent the switch does not list). A restart from here must carry the same file, or the
+# first auto-recovery would bring the agent back unsandboxed.
+# WDSANDBOXMARKER1119: the file on disk does not decide (any process of this user can delete or
+# edit it). The restart writes it the way the dashboard's start does, through the same function
+# (scripts/bash-sandbox-sync.mjs -> dist/web/bash-sandbox.js), from the owner's list and sources.
+# Prints the flag (empty for an unlisted agent); returns 1 when the file cannot be produced (no
+# node or dist, an unreadable owner source, a write failure, an unexpected answer): the caller
+# then does not start the agent, as the dashboard refuses it (fail closed).
+agent_sandbox_flag() {
+  local NODE OUT
+  NODE="$(dashboard_node)"
+  [ -n "$NODE" ] || return 1
+  OUT="$("$NODE" "$INSTALL_DIR/scripts/bash-sandbox-sync.mjs" "$1" 2>>"$LOG")" || return 1
+  case "$OUT" in
+    "settings=") return 0 ;;
+    *"'"*|*$'\n'*) return 1 ;;
+    "settings=/"*"/store/bash-sandbox/$1.settings.json") printf " --settings '%s'" "${OUT#settings=}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# CODEMODEFOLLOW1119: the dashboard decides whether an agent runs in Code Mode (resolveCodeModeLaunch: the owner's
+# switch AND the agent's own isolated config dir with the caveat keys) and keeps store/code-mode/<id>.on in step on
+# every start; the owner's "off" removes it at once. This restart follows that decision instead of copying the rule:
+# 1 only with the marker AND this launch on the agent's own .claude-config (agent_launch_env), else an explicit 0, so
+# an inherited value never decides. A missing marker is off, the safe direction (see code-mode-caveats.ts).
+agent_code_mode_env() {
+  local ON=0
+  if [ -f "$INSTALL_DIR/store/code-mode/$1.on" ] && [ -n "$(agent_launch_env "$2")" ]; then ON=1; fi
+  printf '%s' "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=$ON && "
+}
+
 # Self-test hook, mirroring --resolve-provider: print the launch-env prefix
 # for one agent dir and exit, so the isolation contract is testable from
 # fixtures (scripts/__tests__/watchdog-config-isolation.test.sh).
+if [ "${1:-}" = "--sandbox-flag" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --sandbox-flag <agent-id>" >&2; exit 2; }
+  if FLAG="$(agent_sandbox_flag "$2")"; then echo "flag=$FLAG"; else echo "flag=REFUSED"; fi
+  exit 0
+fi
+if [ "${1:-}" = "--code-mode-env" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --code-mode-env <agent-id>" >&2; exit 2; }
+  echo "env=$(agent_code_mode_env "$2" "$INSTALL_DIR/agents/$2/")"
+  exit 0
+fi
 if [ "${1:-}" = "--launch-env" ]; then
   [ -n "${2:-}" ] || { echo "usage: watchdog.sh --launch-env <agent-dir>" >&2; exit 2; }
   ENV_PREFIX="$(agent_launch_env "$2")"
@@ -96,70 +157,214 @@ if [ "${1:-}" = "--check-scaffolded" ]; then
   exit 0
 fi
 
+# MIOAGENTINSTALL1114 (plan 7.4, 7.5): the package start guard. This loop starts
+# agents WITHOUT startAgentProcess, so it carries the server guard's three
+# conditions itself, with the same texts:
+#   1. the name is on the hidden list the server writes (store/agent-package-hidden.json:
+#      the names under a VALID install marker); a missing or unreadable list is an
+#      empty list (logged): the watchdog then starts as it always did;
+#   2. CLAUDE.md starts with the shell prefix, but PACKAGE.md is missing, a link,
+#      not a regular file, unreadable or empty;
+#   3. .package/manifest.json exists and is not empty, but CLAUDE.md is not a
+#      regular file starting with the shell prefix.
+# The prefix bytes live in scripts/lib/package-shell-prefix (a test binds them to the
+# server's constant). They are compared through a pipe (head -c N | cmp), never read
+# into a variable: bash drops NUL bytes and trailing newlines there, and two inputs
+# the server refuses would look like the shell (plan 7.5, Dani B3).
+PACKAGE_SHELL_PREFIX_FILE="$INSTALL_DIR/scripts/lib/package-shell-prefix"
+PACKAGE_HIDDEN_LIST="$INSTALL_DIR/store/agent-package-hidden.json"
 
-export PATH="/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# 0 when $1 is a regular file (not a link) whose first bytes are the prefix. Any
+# failure of the compare (an unreadable file) is "not the shell".
+starts_with_package_shell() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -f "$PACKAGE_SHELL_PREFIX_FILE" ] || return 1
+  local n
+  n=$(LC_ALL=C wc -c < "$PACKAGE_SHELL_PREFIX_FILE" | tr -d ' ')
+  LC_ALL=C head -c "$n" "$1" 2>/dev/null | LC_ALL=C cmp -s - "$PACKAGE_SHELL_PREFIX_FILE"
+}
+
+# 0 when the readable regular file $1 holds no byte other than space, tab, LF, VT,
+# FF and CR (plan 7.5: the six bytes, LC_ALL=C; a BOM or a no-break space is content).
+file_is_blank() {
+  [ "$(LC_ALL=C tr -d ' \011\012\013\014\015' < "$1" 2>/dev/null | LC_ALL=C head -c 1 | LC_ALL=C wc -c | tr -d ' ')" = 0 ]
+}
+
+# 0 when PACKAGE.md is present: a regular, readable, non-empty file, not a link.
+# The link test comes first: [ -f ] and [ -s ] follow a link (Dani C3).
+package_layer_present() {
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] && ! file_is_blank "$1"
+}
+
+# 0 when the manifest file exists and is not empty. Fail closed: a link, a folder
+# or an unreadable file in its place counts as a non-empty manifest.
+package_manifest_present() {
+  [ -L "$1" ] || [ -e "$1" ] || return 1
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || return 0
+  ! file_is_blank "$1"
+}
+
+# 0 when the agent name $1 stands on the hidden list $2. A missing or unreadable list
+# answers 1 (not hidden); the caller logs that once per tick.
+package_install_hidden() {
+  [ -f "$2" ] || return 1
+  python3 -c 'import json,sys
+try:
+    names = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(names, list) and sys.argv[2] in names else 1)' "$2" "$1" 2>/dev/null
+}
+
+# Prints the refusal text, or nothing when the agent may start. $1 agent dir, $2 name,
+# $3 the hidden list file.
+package_start_refusal() {
+  local d="${1%/}"
+  if package_install_hidden "$2" "$3"; then echo "Package install incomplete"; return; fi
+  if starts_with_package_shell "$d/CLAUDE.md"; then
+    package_layer_present "$d/PACKAGE.md" || echo "Package files missing: run a package repair"
+    return
+  fi
+  if package_manifest_present "$d/.package/manifest.json"; then
+    echo "Package shell broken: CLAUDE.md must start with the PACKAGE.md and LOCAL.md import lines"
+  fi
+}
+
+# AGENTISO1123 (PR-A): this restart launches with --dangerously-skip-permissions and writes no profile settings, so
+# it must not start an agent whose security profile is strict (it would run in bypass, not dontAsk), nor one whose
+# configured profile is missing or unreadable (the dashboard refuses that start). Both are left to the dashboard's
+# start path. Resolved as the TS side does: agent-config.json securityProfile (absent, blank or 'default' = none
+# configured; then a team.role 'leader' gets 'applier', everyone else 'default'), then
+# templates/profiles/<id>.json -> permissionMode. A none-configured profile that cannot be read falls back to
+# default.json, as on the TS side. Prints "strict", "unknown" or nothing (may start).
+agent_profile_refusal() {
+  local cfg="${1%/}/agent-config.json" out
+  if out="$(python3 - "$cfg" "$INSTALL_DIR/templates/profiles" <<'PY'
+import json, os, sys
+cfg_path, profiles = sys.argv[1], sys.argv[2]
+try:
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+except Exception:
+    cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+stored = cfg.get("securityProfile")
+stored = stored.strip() if isinstance(stored, str) else ""
+explicit = bool(stored) and stored != "default"
+team = cfg.get("team") if isinstance(cfg.get("team"), dict) else {}
+pid = stored if explicit else ("applier" if team.get("role") == "leader" else "default")
+
+def load(name):
+    if "/" in name or name in (".", ".."):
+        return None
+    try:
+        with open(os.path.join(profiles, name + ".json"), encoding="utf-8") as fh:
+            p = json.load(fh)
+    except Exception:
+        return None
+    fs = p.get("filesystem") if isinstance(p, dict) else None
+    if not isinstance(fs, dict) or not isinstance(fs.get("allow"), list) or not isinstance(fs.get("deny"), list):
+        return None
+    return p
+
+p = load(pid)
+if p is None:
+    if explicit:
+        print("unknown")
+        sys.exit(0)
+    p = load("default") or {}
+print("strict" if p.get("permissionMode") == "strict" else "")
+PY
+)"; then
+    printf '%s' "$out"
+  else
+    # No python3: refuse only an agent that names a profile; one with none configured starts as before.
+    grep -Eq '"securityProfile"[[:space:]]*:[[:space:]]*"[^"]' "$cfg" 2>/dev/null \
+      && ! grep -Eq '"securityProfile"[[:space:]]*:[[:space:]]*"[[:space:]]*default[[:space:]]*"' "$cfg" 2>/dev/null \
+      && printf 'unknown'
+  fi
+}
+
+# Self-test hook: watchdog.sh --check-profile <agent-dir>
+if [ "${1:-}" = "--check-profile" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --check-profile <agent-dir>" >&2; exit 2; }
+  echo "profile=$(agent_profile_refusal "$2")"
+  exit 0
+fi
+
+# Self-test hook: watchdog.sh --check-package <agent-dir> [hidden-list-file]
+if [ "${1:-}" = "--check-package" ]; then
+  [ -n "${2:-}" ] || { echo "usage: watchdog.sh --check-package <agent-dir> [hidden-list-file]" >&2; exit 2; }
+  REFUSAL="$(package_start_refusal "$2" "$(basename "${2%/}")" "${3:-$PACKAGE_HIDDEN_LIST}")"
+  if [ -z "$REFUSAL" ]; then echo "package=ok"; else echo "package=refused:$REFUSAL"; fi
+  exit 0
+fi
+
+
+# NATIVECLAUDEFIRST1011 (#1896): $HOME/.local/bin first, as in channels.sh -- the
+# sub-agent restart below resolves claude by name (CLAUDE_BIN) under this PATH.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 . "$INSTALL_DIR/scripts/fleet-venv-prefix.sh" 2>/dev/null || fleet_venv_prefix() { :; }
 
 TOKEN=""
 if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
 fi
+# VOICETOKENLEAK1101 round 3: never in a child's environment (an exported TOKEN the caller had keeps its export
+# attribute through the assignment), and never on curl's argv (the redelivery request below passes it by process
+# substitution).
+export -n TOKEN
 
-# Replays delivered-but-not-completed messages from the last 2 hours into
-# a freshly restarted agent session. Called after a confirmed restart.
-replay_unfinished_messages() {
+# REPLAYNOENVELOPE1114: after a confirmed restart, ask the dashboard to put this agent's delivered, not closed
+# messages back in its queue (POST /api/agents/<id>/redeliver-open). The message router then delivers them again
+# through its normal path: envelope with sender and msg_id, a note that it is a redelivery, the pane mapping, the
+# chunker, the delivery trace, the seen sweep. This script types NOTHING into the pane any more (the Python replay
+# it used to call typed raw content with no envelope), and the call carries only the agent name: the server
+# chooses the rows (never a system directive, each row at most once). No token, no dashboard or a non-200 answer
+# means no redelivery, and each of those is a line in $LOG, never silent.
+request_open_redelivery() {
   local AGENT_ID="$1"
-  local SESSION_NAME="$2"
+  local RESPONSE HTTP_CODE BODY COUNT
 
-  [ -z "$TOKEN" ] && return
-
-  local NOW CUTOFF RESPONSE TMPDATA
-  NOW=$(date +%s)
-  CUTOFF=$(( NOW - 7200 ))
-
-  # ⛔ `agent`, nem `to`: a `to` SOSEM volt ismert parameter ezen a vegponton (KNOWN_PARAMS:
-  # agent, status, limit, before), es 2026-08-18 ota HANGOS 400-at kap.
-  # ⛔ A hiba NEM a `|| return` agan bukott ki: a curl `-f` nelkul 400-nal is 0-val ter vissza, es
-  # a hiba-JSON se nem ures, se nem "[]" -- tehat ADATKENT ment tovabb a replay-nek, ahol a
-  # json.load egy dict-et ad es a "for m in msgs" a KULCSOKON iteral. Ezert kell a HTTP-kod is.
-  # ⛔ A kommentek SZANDEKOSAN a parancs ELOTT allnak: egy `\`-folytatasorok koze tett komment
-  # elnyeli a sor hatralevo reszet (merve: az URL is a kommentbe kerult, a `bash -n` megis zold
-  # maradt -- a szintaxis-ellenorzes a JELENTEST nem meri).
-  RESPONSE=$(curl -s -m 5 \
-    -H "Authorization: Bearer $TOKEN" \
-    -w '\n%{http_code}' \
-    "http://localhost:${WEB_PORT}/api/messages?agent=${AGENT_ID}&limit=200" 2>/dev/null) || return
-  HTTP_CODE=$(printf '%s' "$RESPONSE" | tail -n1)
-  RESPONSE=$(printf '%s' "$RESPONSE" | sed '$d')
-  if [ "$HTTP_CODE" != "200" ]; then
-    echo "$(timestamp) [watchdog] $AGENT_ID: /api/messages HTTP $HTTP_CODE, replay kihagyva" >> "$LOG"
+  if [ -z "$TOKEN" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: nincs dashboard token, ujrakezbesites kihagyva" >> "$LOG"
     return
   fi
 
-  [ -z "$RESPONSE" ] || [ "$RESPONSE" = "[]" ] && return
-
-  TMPDATA=$(mktemp)
-  echo "$RESPONSE" > "$TMPDATA"
-
-  # Replay logic extracted to its own file (testable) + MSGSZIVARGAS826: every
-  # injected message writes a dated marker into the dashboard log -- this used
-  # to be a fully record-less injection path, invisible to every detector.
-  # stderr goes to the watchdog log, NOT /dev/null (NOTIFYVAKSWEEP826 zaro
-  # kor, Marveen msg 16091): the replay python is honest about a failed
-  # marker write, but the old 2>/dev/null buried exactly that line -- the
-  # instrument built against silence would have gone blind silently.
-  python3 "$INSTALL_DIR/scripts/watchdog-replay.py" \
-    "$SESSION_NAME" "$AGENT_ID" "$CUTOFF" "$TMPDATA" \
-    "$INSTALL_DIR/store/dashboard.log" 2>>"$LOG"
-
-  rm -f "$TMPDATA"
+  # The token goes in a header read from a process substitution (printf is a builtin): never on curl's argv, never
+  # exported. -w appends the HTTP code on its own last line; without -f curl exits 0 on a 4xx/5xx too, so the code
+  # is what tells success. An empty -X POST sends no body, which is the only body the endpoint accepts.
+  if ! RESPONSE=$(curl -s -m 5 -X POST \
+    -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
+    -w '\n%{http_code}' \
+    "http://localhost:${WEB_PORT}/api/agents/${AGENT_ID}/redeliver-open" 2>/dev/null); then
+    echo "$(timestamp) [watchdog] $AGENT_ID: dashboard nem erheto el, ujrakezbesites kihagyva" >> "$LOG"
+    return
+  fi
+  HTTP_CODE=$(printf '%s' "$RESPONSE" | tail -n1)
+  BODY=$(printf '%s' "$RESPONSE" | sed '$d')
+  if [ "$HTTP_CODE" != "200" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: redeliver-open HTTP $HTTP_CODE, ujrakezbesites kihagyva" >> "$LOG"
+    return
+  fi
+  COUNT=$(printf '%s' "$BODY" | sed -n 's/.*"requeued":\([0-9][0-9]*\).*/\1/p' | head -n1)
+  if [ -z "$COUNT" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: redeliver-open HTTP 200, de a valaszban nincs requeued szam" >> "$LOG"
+    return
+  fi
+  # Quiet on zero: a restart with nothing to put back is the normal case.
+  if [ "$COUNT" -gt 0 ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: $COUNT uzenet visszateve ujrakezbesitesre (redeliver-open)" >> "$LOG"
+  fi
 }
 
 # ── Dashboard ──────────────────────────────────────────────────────────────
 DASHBOARD_PID=$(ps -ef | grep "node dist/index.js" | grep -v grep | awk '{print $2}' | head -1)
 if [ -z "$DASHBOARD_PID" ]; then
   echo "$(timestamp) [watchdog] Dashboard down, restarting..." >> "$LOG"
-  cd "$INSTALL_DIR" && nohup npm start >> "$INSTALL_DIR/logs/dashboard.log" 2>&1 &
+  # WDSANDBOXNODE1119: npm and the node it starts come from the dashboard's own node directory first.
+  NODE_BIN="$(dashboard_node)"
+  cd "$INSTALL_DIR" && PATH="${NODE_BIN:+$(dirname "$NODE_BIN"):}$PATH" nohup npm start >> "$INSTALL_DIR/logs/dashboard.log" 2>&1 &
   sleep 5
   NEW_PID=$(ps -ef | grep "node dist/index.js" | grep -v grep | awk '{print $2}' | head -1)
   echo "$(timestamp) [watchdog] Dashboard restarted (PID: ${NEW_PID:-?})" >> "$LOG"
@@ -204,6 +409,12 @@ fi
 
 CLAUDE_BIN="$(command -v claude)"
 
+# The server writes the hidden list on every start (an empty one too), so a missing
+# list is abnormal: say so once per tick, then start as before (plan 7.2, J1/f).
+if [ ! -f "$PACKAGE_HIDDEN_LIST" ]; then
+  echo "$(timestamp) [watchdog] agent package hidden list missing ($PACKAGE_HIDDEN_LIST); treated as empty" >> "$LOG"
+fi
+
 for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
   AGENT_ID=$(basename "$AGENT_DIR")
   SESSION_NAME="agent-${AGENT_ID}"
@@ -219,13 +430,26 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
     continue
   fi
 
+  PKG_REFUSAL="$(package_start_refusal "$AGENT_DIR" "$AGENT_ID" "$PACKAGE_HIDDEN_LIST")"
+  if [ -n "$PKG_REFUSAL" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: $PKG_REFUSAL" >> "$LOG"
+    continue
+  fi
+
+  # AGENTISO1123: no restart attempt for these, so there is nothing to loop on; one line per agent per tick.
+  PROFILE_REFUSAL="$(agent_profile_refusal "$AGENT_DIR")"
+  if [ -n "$PROFILE_REFUSAL" ]; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: strict/unknown profile ($PROFILE_REFUSAL): left to the dashboard start path" >> "$LOG"
+    continue
+  fi
+
   echo "$(timestamp) [watchdog] $AGENT_ID missing, restarting..." >> "$LOG"
 
   resolve_agent_provider "$AGENT_DIR"
 
   CHAN_DIR="$AGENT_DIR/.claude/channels/$AGENT_PROVIDER"
   BOT_TOKEN=$(grep "$TOKEN_VAR" "$CHAN_DIR/.env" 2>/dev/null | cut -d= -f2- | head -1)
-  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5-20251001'))" 2>/dev/null || echo "claude-haiku-4-5-20251001")
+  MODEL=$(python3 -c "import json; d=json.load(open('$AGENT_DIR/agent-config.json')); print(d.get('model','claude-haiku-4-5'))" 2>/dev/null || echo "claude-haiku-4-5")
 
   if [ -z "$BOT_TOKEN" ]; then
     echo "$(timestamp) [watchdog] $AGENT_ID: no $AGENT_PROVIDER bot token, skipping" >> "$LOG"
@@ -236,16 +460,20 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
   # FLEETVENV923: the fleet venv's bin/ first, as in startAgentProcess -- a
   # watchdog restart must not hand the agent a different python3 (#1626 review).
   FLEET_VENV_PREFIX="$(fleet_venv_prefix "$INSTALL_DIR" "$LOG")"
+  CODE_MODE_ENV="$(agent_code_mode_env "$AGENT_ID" "$AGENT_DIR")"
+  if ! SANDBOX_FLAG="$(agent_sandbox_flag "$AGENT_ID")"; then
+    echo "$(timestamp) [watchdog] $AGENT_ID: not started: bash-sandbox settings could not be produced (fail-closed, BASH_SANDBOX_AGENTS)" >> "$LOG"
+    continue
+  fi
 
-  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official"
+  CMD="${ISO_ENV}export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH\" && unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && export ${STATE_ENV_VAR}=\"$CHAN_DIR\" && ${CODE_MODE_ENV}cd \"$AGENT_DIR\" && ${CLAUDE_BIN} --dangerously-skip-permissions --model '$MODEL' --channels plugin:${AGENT_PROVIDER}@claude-plugins-official${SANDBOX_FLAG}"
 
   tmux new-session -d -s "$SESSION_NAME" "$CMD" 2>/dev/null
   sleep 2
 
   if tmux has-session -t "=$SESSION_NAME:" 2>/dev/null; then
     echo "$(timestamp) [watchdog] $AGENT_ID restarted OK" >> "$LOG"
-    REPLAY_OUT=$(replay_unfinished_messages "$AGENT_ID" "$SESSION_NAME" 2>&1)
-    [ -n "$REPLAY_OUT" ] && echo "$(timestamp) $REPLAY_OUT" >> "$LOG"
+    request_open_redelivery "$AGENT_ID"
   else
     echo "$(timestamp) [watchdog] $AGENT_ID restart FAILED" >> "$LOG"
   fi

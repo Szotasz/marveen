@@ -1,3 +1,4 @@
+import { allowTargetSessionsForTest } from './helpers/allow-target-sessions.js'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,9 +32,21 @@ const mockListScheduledTasks = vi.fn(() => [] as ScheduledTask[])
 let duringPreCheck: () => void = () => {}
 let preCheckRuns = 0
 
+// Scheduled-task registry: the runner fires only registry-matched tasks and the API routes register what
+// they write. The registry gate is covered by schedule-source-registry.test.ts; here it is a passthrough.
+vi.mock('../web/schedule-registry.js', () => ({
+  filterRegisteredTasks: <T,>(tasks: T[]) => tasks,
+  backfillScheduledTaskRegistryOnce: () => ({ ran: false, registered: [] }),
+  verifyScheduledTask: () => ({ ok: true }),
+  describeVerdict: () => '',
+  registerScheduledTask: () => 'test-hash',
+  unregisterScheduledTask: () => true,
+}))
+
 vi.mock('node:child_process', async (importOriginal) => {
+  const { execFileFromSync } = await import('./helpers/exec-file-from-sync.js')
   const real = await importOriginal<typeof import('node:child_process')>()
-  return {
+  const mocked = {
     ...real,
     spawn: vi.fn(() => {
       preCheckRuns++
@@ -50,6 +63,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       return child
     }),
   }
+  return { ...mocked, execFile: execFileFromSync(mocked.execFileSync) }
 })
 
 vi.mock('../logger.js', () => ({
@@ -95,6 +109,7 @@ vi.mock('../web/scheduled-tasks-io.js', () => ({
 }))
 
 vi.mock('../web/agent-process.js', () => ({
+  withTmuxBatch: (fn: () => unknown) => fn(),
   clearFeedbackModalAndRecheck: () => false,
   agentSessionName: (name: string) => `agent-${name}`,
   isAgentRunning: () => true,
@@ -103,6 +118,7 @@ vi.mock('../web/agent-process.js', () => ({
   startAgentProcess: vi.fn(() => ({ ok: true })),
   sessionExistsOnHost: () => true,
   capturePane: () => null,
+  capturePaneAsync: async () => null,
   sendEnterToSession: vi.fn(),
   clearStaleParkedInput: vi.fn(() => false),
   resolveAgentProvider: () => 'telegram',
@@ -232,3 +248,6 @@ describe('schedule runner: a pending retry re-reads the task and the row after i
     expect(mockUpdatePendingRetry).not.toHaveBeenCalled()
   })
 })
+
+// OWNEREXEC1109: these fixtures route by made-up session names; the runner types only into fleet sessions, so exactly these are listed (helpers/allow-target-sessions.ts).
+allowTargetSessionsForTest(['plain-session', 'retry-test-session'])

@@ -49,6 +49,9 @@ import { computeNextRun } from './cron.js'
 import { getTokenSummary, getModelDistribution } from './token-usage.js'
 import { registerModelWriteCommands, readModelChoices as readChoiceList, readHold, readLastSent, readEffortSent, readConfiguredEffort, withRetry, MODEL_CHOICES_FILE, MODEL_HOLD_FILE, MODEL_LAST_SENT_FILE, EFFORT_SENT_FILE, EFFORT_LEVELS, type LastSent, type HoldState, modelSupportsEffort } from './main-model.js'
 import { contextClear } from './session-control.js'
+import { pullFleetBrake } from './routes/fleet-freeze.js'
+import { readFleetFreeze, REASON_MAX as FLEET_REASON_MAX } from './fleet-freeze.js'
+import { discordOptionsText } from './discord-options.js'
 
 function clip(s: string, n: number): string {
   const one = s.replace(/\s+/g, ' ').trim()
@@ -57,10 +60,10 @@ function clip(s: string, n: number): string {
 
 // ---- /status ----------------------------------------------------------------
 
-async function statusText(): Promise<string> {
+async function statusText(channel?: 'telegram' | 'discord'): Promise<string> {
   // The external lookup runs in parallel and never blocks the local rows.
   const [system, anthropic] = await Promise.all([
-    getSystemStatus(),
+    getSystemStatus({ channel }),
     fetchAnthropicStatus().catch(() => null),
   ])
   const row: StatusRow = {
@@ -520,7 +523,7 @@ export function boardText(cards: KanbanCard[], owner: string = OWNER_NAME): stri
       if (shown >= LIMIT) break
       lines.push(cardLine(c, owner, byId))
       const kids = openChildren(c, open).length
-      if (kids > 0) lines.push(`    └ ${kids} alfeladat`)
+      if (kids > 0) lines.push(`    └ ${kids} részfeladat`)
       first ??= c
       shown++
     }
@@ -634,7 +637,7 @@ export function boardHelpText(handle: string = botHandle()): string {
     '/board: a kanban tábla',
     '',
     '/board          ami rád vár (várakozik + hozzád rendelt)',
-    '/board 41       egy kártya, alfeladataival',
+    '/board 41       egy kártya, részfeladataival',
     '/board all      minden nyitott kártya, fában',
     '',
     'Egy oszlop:',
@@ -707,7 +710,7 @@ export function cardDetailText(card: KanbanCard, cards: KanbanCard[] = listKanba
   ]
   if (parent) lines.push(`↑ Szülő: ${seqOf(parent)}) ${clip(parent.title, TITLE_MAX)}`)
   if (kids.length > 0) {
-    lines.push('', `Alfeladatok (${openKids.length} nyitott${kids.length > openKids.length ? `, ${kids.length - openKids.length} kész` : ''}):`)
+    lines.push('', `Részfeladatok (${openKids.length} nyitott${kids.length > openKids.length ? `, ${kids.length - openKids.length} kész` : ''}):`)
     for (const k of openKids) lines.push(`${cardLine(k, owner, byId, { parentMark: false })} · ${k.status}`)
   }
   lines.push('', clip(card.description ?? '(nincs leírás)', 800), '', `Kommentek (${comments.length}):`)
@@ -745,8 +748,8 @@ const reply = (ctx: CommandContext, text: string) => ctx.reply(text)
 export function registerBuiltinCommands(): void {
   // OLVAS
   // "/help ?" is the help itself (owner, 2026-09-24).
-  registerCommand({ name: 'help', kind: 'read', description: 'ez a parancslista', help: () => renderHelp(), run: ctx => reply(ctx, renderHelp()) })
-  registerCommand({ name: 'status', kind: 'read', description: 'rendszer-állapot', run: async ctx => reply(ctx, await statusText()) })
+  registerCommand({ name: 'help', kind: 'read', description: 'ez a parancslista', help: () => renderHelp(), run: ctx => reply(ctx, renderHelp(ctx.channel)) })
+  registerCommand({ name: 'status', kind: 'read', description: 'rendszer-állapot', run: async ctx => reply(ctx, await statusText(ctx.channel)) })
   registerCommand({ name: 'queue', kind: 'read', description: 'mi vár rád, mi indul magától', run: ctx => reply(ctx, formatBlocks(collectQueue(ctx.now))) })
   registerCommand({
     name: 'runs', kind: 'read', usage: '/runs [<n>]', description: 'futó körök; <n>: egy kör részletei a futó hívásokkal',
@@ -809,6 +812,12 @@ export function registerBuiltinCommands(): void {
     },
   })
   registerCommand({ name: 'commands', kind: 'read', description: 'a saját parancsaid, az érvénytelenek külön', run: ctx => reply(ctx, customCommandsText()) })
+  // Owner request 2026-11-15: the Discord channel's switches, read-only. Discord only: on Telegram (and on an install
+  // without Discord) /options is not a command, not in /help or the menu, and goes to the model as it did before.
+  registerCommand({
+    name: 'options', kind: 'read', description: 'a Discord-csatorna kapcsolói, értékkel és az állítás helyével',
+    channels: ['discord'], run: ctx => reply(ctx, discordOptionsText()),
+  })
 
   // ÍR, megerősítés nélkül (CMD920 3.3, 3.4). /new and /clear are shipped
   // as default CUSTOM commands (custom-commands.ts DEFAULT_COMMANDS).
@@ -818,6 +827,30 @@ export function registerBuiltinCommands(): void {
     matches: args => args[0]?.toLowerCase() === 'clear',
     touches: ['context'],
     run: async ctx => { const r = await contextClear(ctx.now); await ctx.reply(withRetry('/context clear', { ok: r.cleared, text: r.text, busy: r.busy }, ctx)) },
+  })
+
+  // KILLSWITCH1022: the red button from the owner's phone. /stop pulls the brake
+  // (freeze: tool calls denied, loops paused, sessions kept); it is a write, so the
+  // owner-chat and inbound-evidence gates of dispatchForChat apply. Lifting it is
+  // NOT a command: this path runs on the shared token, and the unfreeze takes the
+  // owner's login (POST /api/fleet/unfreeze, the #2163 predicate). /resume says so.
+  registerCommand({
+    name: 'stop', kind: 'write', usage: '/stop <indok>', description: 'piros gomb: a flotta fagyasztása (feloldás a dashboardon, bejelentkezve)',
+    run: async (ctx, args) => {
+      const reason = args.join(' ').trim()
+      if (!reason) return reply(ctx, 'Írd mögé az okát: /stop <indok>. A gazda-üzenet és a napló is ezt mutatja.')
+      if (reason.length > FLEET_REASON_MAX) return reply(ctx, `Az indok legfeljebb ${FLEET_REASON_MAX} karakter lehet.`)
+      const state = await pullFleetBrake('freeze', reason, 'owner-command')
+      return reply(ctx, `🛑 A flotta ${state.mode === 'stop' ? 'LEÁLLÍTVA' : 'FAGYASZTVA'}: ${state.reason}\nFeloldás: a dashboardon, bejelentkezve (Feloldás gomb a piros sávban).`)
+    },
+  })
+  registerCommand({
+    name: 'resume', kind: 'read', description: 'a fagyasztás feloldása: hol és hogyan',
+    run: ctx => {
+      const st = readFleetFreeze()
+      if (!st) return reply(ctx, 'A flotta nincs fagyasztva.')
+      return reply(ctx, `A flotta ${st.mode === 'stop' ? 'leállítva' : 'fagyasztva'} (${st.by}): ${st.reason}\nFeloldani csak a dashboardon lehet, a dashboard-jelszóval bejelentkezve: a piros sáv Feloldás gombja. Innen nem, mert ez az út a közös tokennel fut.`)
+    },
   })
 
   // ÍR, megerősítéssel: planned until after the stabilization (CMD920 2.).

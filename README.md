@@ -23,7 +23,7 @@ Marveen is a self-hostable **agent harness** for Claude Code: it runs a team of 
 - **Mission Control**: Web dashboard (http://localhost:3420) a csapat kezeléséhez
 - **Inter-agent kommunikáció**: Az ágensek delegálhatnak egymásnak feladatokat
 - **Ütemezések**: Cron-alapú feladatok automatikus futtatása
-- **Kanban**: Feladattábla AI auto-bontással; Jira-szerű nézetek — swimlane (csoportosítás felelős vagy prioritás szerint), oszloponkénti WIP-limit, beakadt-kártya jelzés (card-aging), alfeladat-beágyazás és kártya-szerkesztő
+- **Kanban**: Feladattábla AI auto-bontással; Jira-szerű nézetek: swimlane (csoportosítás felelős vagy prioritás szerint), oszloponkénti WIP-limit, beakadt-kártya jelzés (card-aging), részfeladat-beágyazás és kártya-szerkesztő
 - **Heartbeat**: Csendes háttér-monitorozás, csak fontosnál szól (naptár, email, kanban)
 - **Memória**: Hot/Warm/Cold tier rendszer, hibrid kereséssel (FTS5 + vektor) és gráf nézettel
 - **MCP Connectorok**: Gmail, Calendar, Drive, Notion, Slack és más szolgáltatások
@@ -106,6 +106,18 @@ A Windows telepítő automatikusan beállítja a WSL-t (Windows Subsystem for Li
 > cd ~ && curl -fsSL https://raw.githubusercontent.com/Szotasz/marveen/main/install-linux.sh -o install.sh && bash install.sh
 > ```
 > Ez a megbízható út, ha a `wsl.exe`/Windows-claude környezet összeakad.
+
+### Docker (English)
+
+Marveen also runs as a container with Docker Compose, on any Linux server with Docker:
+
+```bash
+git clone -b main https://github.com/Szotasz/marveen.git && cd marveen
+docker compose up -d
+docker compose logs marveen   # the dashboard link
+```
+
+The dashboard listens on the server's `127.0.0.1` only: connect with Marveen Bridge or an SSH tunnel, or use your own domain with automatic HTTPS (`MARVEEN_DOMAIN=... docker compose --profile tls up -d`). The setup wizard in the dashboard asks for the owner, the Claude login (`claude setup-token`) and the chat channel. Full guide: [docs/docker.md](docs/docker.md).
 
 A telepítő végigvezet a beállításokon:
 1. Függőségek ellenőrzése és telepítése
@@ -249,6 +261,10 @@ ssh macmini "/opt/homebrew/bin/tmux kill-session -t monitor" && \
 
 A script automatikusan felderíti a futó `agent-*` és `marveen-channels` session-öket. A monitor session törlése nem érinti az ágens session-öket -- csak a linked-window referenciákat szünteti meg.
 
+### Ügynökönkénti költségkeret
+
+A CostOps-konfigurációban (`costops-config.json`) ügynökönként havi keret adható (`budgets`, `scope: "agent"`), az árakat a `token_prices` adja; ár nélküli modellt a rendszer nem becsül, árazatlannak jelöl. A `warning` és a `hard` szint havonta egyszer riaszt. A `hard` szint is csak riaszt: nem állítja le és nem lassítja az ügynököt. Ha egy hónapban árazatlan tokenek is vannak, arról külön, havonta egy riasztás megy, mert azok nincsenek benne a keret százalékában.
+
 ### Remote access key enrollment
 
 A helper that lets an operator enroll a single device's SSH public key with a tightly restricted `authorized_keys` entry, then hands back a copyable connection bundle. Each device carries its own revocation id (`marveen-remote:<uuid>`) so access can be replaced or removed per device.
@@ -309,6 +325,8 @@ A token 1 évig érvényes. Ne állíts be `ANTHROPIC_API_KEY`-t mellé.
 - **RAM**: legalább 2 GB ajánlott (t3.small). 1 GB-os gépen az npm build swap nélkül elbukhat -- a telepítő figyelmeztet és felajánl swap-létrehozást.
 - **claude.ai MCP-k**: ha a claude.ai fiókodban sok MCP connector van engedélyezve, a headless claude session megpróbálja betölteni mindet, ami instabilitást okozhat. Telepítés előtt tiltsd le a felesleges MCP-ket a claude.ai Settings oldalán.
 - **Közvetlen futtatás**: `./install-linux.sh` (Linux) vagy `./install-macos.sh` (macOS) ha az OS-detekciót ki akarod hagyni.
+- **Egyedi Homebrew-prefix (macOS)**: ha a Homebrew nem a `/opt/homebrew` vagy `/usr/local` alatt van, és a telepítő shelljében a `brew` nincs a PATH-on (például SSH-n át, nem-interaktívan futtatva), add meg a prefixet: `MARVEEN_BREW_PREFIX=$HOME/homebrew ./install-macos.sh`. Enélkül a telepítő nem találja a meglévő Homebrew-t, és egy másodikat telepít.
+- **Kérdések nélküli (szkriptelt) telepítés**: `./install-linux.sh --non-interactive`, minden válasz környezeti változóból, a titkok fájlból. Részletek: [docs/install-non-interactive.md](docs/install-non-interactive.md).
 
 ## Követelmények
 

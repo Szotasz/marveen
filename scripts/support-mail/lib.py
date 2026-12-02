@@ -14,8 +14,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def env_file_value(key: str, default: str = "") -> str:
+    """The project .env value of `key`, else default -- NEVER os.environ."""
+    envf = ROOT / ".env"
+    if envf.exists():
+        for line in envf.read_text().splitlines():
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line[len(key) + 1:].strip().strip('"').strip("'")
+    return default
+
+
 def _env(key: str, default: str = "") -> str:
-    """env var, else the project .env, else default. No operator data in code."""
+    """env var, else the project .env, else default. No operator data in code.
+
+    NOT for a setting that decides a RECIPIENT: an environment variable can be
+    set by any shell spelling in front of the send, and no mail gate sees it.
+    Recipient settings use env_file_value()."""
     v = os.environ.get(key)
     if v:
         return v
@@ -42,6 +57,9 @@ FROM_NAME = _env("SUPPORT_FROM_NAME", "Support")
 # Outgoing From address; may differ from the login mailbox (e.g. a product
 # alias hosted on a primary account). Defaults to the login address.
 FROM_ADDRESS = _env("SUPPORT_FROM_ADDRESS") or EMAIL
+# The IMAP folder send.py files its audit copy in (#3181). Empty: the mailbox the
+# server flags \Sent in its LIST reply, else "INBOX.Sent".
+SENT_FOLDER = _env("SUPPORT_SENT_FOLDER")
 WEB_PORT = _env("WEB_PORT", "3420")
 
 

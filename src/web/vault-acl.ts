@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
 import type { RouteContext } from './routes/types.js'
 
 export const VAULT_ACL_PATH = join(STORE_DIR, 'vault-acl.json')
@@ -43,7 +44,7 @@ export function readVaultAcl(path: string = VAULT_ACL_PATH): VaultAcl {
     logger.warn({ path }, 'vault-acl: top level is not an object, treating as empty')
     return {}
   }
-  const acl: VaultAcl = {}
+  const acl: VaultAcl = Object.create(null)
   for (const [id, agents] of Object.entries(raw as Record<string, unknown>)) {
     if (!Array.isArray(agents)) continue
     acl[id] = agents.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map(a => a.trim())
@@ -60,7 +61,10 @@ export function principalOf(auth: RouteContext['auth']): { kind: string; princip
     case 'session': return { kind: 'session', principal: auth.user ?? 'session' }
     case 'device': return { kind: 'device', principal: auth.device ?? 'device' }
     case 'federation': return { kind: 'federation', principal: auth.peer ?? 'federation' }
-    case 'token': return { kind: 'token', principal: 'token' }
+    // A sub-agent's OWN token (agent-tokens.ts) is the authenticated agent
+    // principal phase F1 reserved the 'agent' kind for; the shared token stays
+    // the nameless owner lane.
+    case 'token': return auth.tokenAgent ? { kind: 'agent', principal: auth.tokenAgent } : { kind: 'token', principal: 'token' }
     default: {
       // Forward-compatible with the F1 'agent' kind without widening the union
       // here: an unknown kind carrying an `agent` name is reported as such.
@@ -76,27 +80,128 @@ export function principalOf(auth: RouteContext['auth']): { kind: string; princip
 // kind so the audit rows are uniform.
 export type VaultAclVerdict = 'owner-lane' | 'allowed' | 'not-listed' | 'no-acl'
 
+// Own-property lookup only: an id like '__proto__' or 'constructor' must not reach Object.prototype.
+function listedFor(acl: VaultAcl, id: string): string[] | undefined {
+  return Object.prototype.hasOwnProperty.call(acl, id) && Array.isArray(acl[id]) ? acl[id] : undefined
+}
+
 export function evaluateVaultRead(id: string, auth: RouteContext['auth'], acl: VaultAcl): VaultAclVerdict {
   const { kind, principal } = principalOf(auth)
   if (kind !== 'agent') return 'owner-lane'
-  const listed = acl[id]
+  const listed = listedFor(acl, id)
   if (!listed || listed.length === 0) return 'no-acl'
   return listed.includes(principal) ? 'allowed' : 'not-listed'
+}
+
+// D1 (1): the switch, read where the Settings page writes it: the registry value (store/config-overrides.json, then .env,
+// then the default 'audit'), read fresh on every call. 'enforce' in the dashboard's process environment also enforces, so
+// a strict environment cannot be undone from the Settings page. Only the exact value 'enforce' enforces.
+export type VaultAclMode = 'audit' | 'enforce'
+export function vaultAclMode(env: NodeJS.ProcessEnv = process.env): VaultAclMode {
+  if ((env.VAULT_ACL_MODE ?? '').trim() === 'enforce') return 'enforce'
+  return String(getEffectiveSettingValue('VAULT_ACL_MODE')).trim() === 'enforce' ? 'enforce' : 'audit'
+}
+
+// VAULTSZELES826 PR-A: how a sub-agent's OWN token (auth.tokenAgent) is held to the allowlist. 'enforce' (the code
+// default, today's behaviour): only the ids store/vault-acl.json lists for it. 'audit': the observation week before the
+// list exists -- every read passes and is logged with its verdict, so the list can be proposed from measured rows. The
+// floor (isAgentReadableDecodedVaultId) holds in both. Only the exact value 'audit' loosens, and the key is
+// overrides-only with a `loosens` rule: the owner sets it in Settings, a .env line or the shared token cannot.
+// 'enforce' in the dashboard's process environment always wins, so a strict environment cannot be undone from Settings.
+export type AgentVaultMode = 'audit' | 'enforce'
+export function agentVaultMode(env: NodeJS.ProcessEnv = process.env): AgentVaultMode {
+  if ((env.VAULT_ACL_AGENT_MODE ?? '').trim() === 'enforce') return 'enforce'
+  return String(getEffectiveSettingValue('VAULT_ACL_AGENT_MODE')).trim() === 'audit' ? 'audit' : 'enforce'
+}
+
+// Vault ids a sub-agent token may never read, whatever the allowlist or the agent mode says: the vault's own
+// sub-resources (bindings, scan, sync, import, resolve) and every SSH id -- ssh-servers, ssh-keys and the ssh-key-<id>
+// PRIVATE keys. Judged on the DECODED, lower-cased id, the string the route hands to getSecret(). A floor under the ACL.
+export function isAgentReadableDecodedVaultId(id: string): boolean {
+  const lc = id.trim().toLowerCase()
+  if (!lc || lc.includes('/')) return false
+  if (['bindings', 'scan', 'sync', 'import', 'resolve'].includes(lc)) return false
+  if (lc.startsWith('ssh')) return false
+  if (lc.startsWith(WEB_LOGIN_SECRET_PREFIX)) return false
+  return true
+}
+
+// The same floor on a RAW path segment (the auth gate sees the undecoded url). Undecodable = not readable.
+export function isAgentReadableVaultId(rawId: string): boolean {
+  let id: string
+  try { id = decodeURIComponent(rawId) } catch { return false }
+  return isAgentReadableDecodedVaultId(id)
+}
+
+// The agent name a shared-token caller CLAIMS (X-Agent-Id). Self-asserted: it can attribute a read and
+// let an honest caller be held to its allowlist, it cannot authenticate anyone. This is a trail and an
+// access rule, NOT isolation: every agent runs as the same OS user and can read the master-key file.
+export function claimedAgentOf(auth: RouteContext['auth']): string | null {
+  if (!auth || auth.kind !== 'token') return null
+  const a = typeof auth.agent === 'string' ? auth.agent.trim() : ''
+  return a || null
+}
+
+// Whether this read is refused. Only in 'enforce', only for a caller that claims an agent, and only when
+// the allowlist does not list that agent for the secret (no entry, an empty list, or another agent).
+//
+// A sub-agent's own token (auth.tokenAgent) is NOT governed by VAULT_ACL_MODE: that switch decides how far a
+// self-asserted claim is trusted. The own token has its own switch, VAULT_ACL_AGENT_MODE (agentVaultMode above),
+// enforce by default; the SSH/sub-resource floor binds it in both positions.
+export function vaultReadRefused(
+  id: string,
+  auth: RouteContext['auth'],
+  acl: VaultAcl,
+  mode: VaultAclMode = vaultAclMode(),
+  agentMode: AgentVaultMode = agentVaultMode(),
+): boolean {
+  if (auth?.kind === 'token' && auth.tokenAgent) {
+    // The floor holds in both agent modes: SSH material and the vault's own sub-resources are never an agent's.
+    if (!isAgentReadableDecodedVaultId(id)) return true
+    if (agentMode === 'audit') return false
+    const listed = listedFor(acl, id)
+    return !listed || !listed.includes(auth.tokenAgent)
+  }
+  if (mode !== 'enforce') return false
+  const claimed = claimedAgentOf(auth)
+  if (!claimed) return false
+  const listed = listedFor(acl, id)
+  return !listed || !listed.includes(claimed)
+}
+
+// The allowlist's verdict for a name a caller claims (not the credential kind's lane).
+function claimedVerdict(id: string, claimed: string, acl: VaultAcl): VaultAclVerdict {
+  const listed = listedFor(acl, id)
+  if (!listed || listed.length === 0) return 'no-acl'
+  return listed.includes(claimed) ? 'allowed' : 'not-listed'
 }
 
 // The ONE audit line per value read. Fields: which secret, which credential
 // kind, which principal, what the allowlist says, and whether the secret
 // existed. The VALUE is never passed in and never logged -- the function
 // signature has no parameter for it on purpose.
-export function logVaultRead(id: string, auth: RouteContext['auth'], found: boolean, acl: VaultAcl = readVaultAcl()): void {
+export function logVaultRead(
+  id: string,
+  auth: RouteContext['auth'],
+  found: boolean,
+  acl: VaultAcl = readVaultAcl(),
+  extra: { channel?: 'value' | 'resolve'; refused?: boolean } = {},
+): void {
   const { kind, principal } = principalOf(auth)
+  const claimed = claimedAgentOf(auth)
   logger.info({
     event: 'vault-read',
     id,
     kind,
     principal,
-    acl: evaluateVaultRead(id, auth, acl),
-    mode: 'audit',
+    acl: claimed ? claimedVerdict(id, claimed, acl) : evaluateVaultRead(id, auth, acl),
+    mode: vaultAclMode(),
+    // How a sub-agent's own token was judged (PR-A). In 'audit' an agent row with acl 'no-acl' / 'not-listed' and
+    // refused:false is a read that 'enforce' would refuse: the week's list is proposed from exactly these rows.
+    agent_mode: agentVaultMode(),
+    claimed,
+    channel: extra.channel ?? 'value',
+    refused: extra.refused === true,
     found,
   }, 'vault: secret value read')
 }
@@ -108,4 +213,13 @@ export function logVaultRead(id: string, auth: RouteContext['auth'], found: bool
 // The two .mjs resolvers cannot import TypeScript and carry the same one-line check.
 export function isSshPrivateKeyId(id: string): boolean {
   return id.trim().startsWith('ssh-key-')
+}
+
+// VAULTLOGIN1112: a web login's password lives in the vault as `web-login-<id>` and is used ONLY in-process, by the
+// filler (vault-web-login.ts), which types it into the agent's browser. Like an SSH private key, no generic path hands
+// it out or lets it be written: not the value route, not resolve, not a binding, not the generic write routes. The two
+// .mjs resolvers carry the same one-line check.
+export const WEB_LOGIN_SECRET_PREFIX = 'web-login-'
+export function isWebLoginSecretId(id: string): boolean {
+  return id.trim().toLowerCase().startsWith(WEB_LOGIN_SECRET_PREFIX)
 }

@@ -101,6 +101,22 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   [ -n "$_oauth" ] && export CLAUDE_CODE_OAUTH_TOKEN="$_oauth"
   unset _api_key _oauth
 fi
+# APIKEYSCOPE1107 (APIKULCSINDITAS1004 B): the install's auth mode (scripts/lib/auth-key-mode.sh; the dashboard's
+# src/web/auth-key-mode.ts decides the same way from the same two inputs, a parity test keeps them equal):
+#   subscription: an OAuth token exists; an ANTHROPIC_API_KEY next to it is an EXTRA that must not reach the fleet
+#                 (it outranks the token: every pane would stop at "Detected a custom API key", every `claude -p` in a
+#                 pane would bill it; measured 2026-11-07, Claude Code 2.1.319);
+#   keyonly:      no OAuth token, the key IS the install's credential and stays the fleet's;
+#   none:         neither.
+# A missing lib = subscription: the key is then simply not distributed (the safe side).
+KEY_MODE=subscription
+if . "$INSTALL_DIR/scripts/lib/auth-key-mode.sh" 2>/dev/null; then
+  KEY_MODE="$(auth_key_mode "$INSTALL_DIR")"
+fi
+# A new-session that happens to CREATE the tmux server hands it this shell's env as the global env: off key-only, the
+# key stays out of it (the main pane gets its key from the pane-auth file anyway).
+_AKM_ENV_UNSET=""
+[ "$KEY_MODE" = keyonly ] || _AKM_ENV_UNSET="-u ANTHROPIC_API_KEY"
 CHANNEL_PROVIDER="${CHANNEL_PROVIDER:-telegram}"
 SESSION="${MAIN_AGENT_ID:-marveen}-channels"
 
@@ -117,6 +133,7 @@ resolve_plugin_ids() {
     whatsapp) PLUGIN_ID="whatsapp@marveen-marketplace";      PLUGIN_PANE_ID="plugin:whatsapp:marveen-marketplace" ;;
     teams)    PLUGIN_ID="teams@marveen-marketplace";         PLUGIN_PANE_ID="plugin:teams:marveen-marketplace" ;;
     discord)  PLUGIN_ID="discord@claude-plugins-official";   PLUGIN_PANE_ID="plugin:discord:discord" ;;
+    gromzo)   PLUGIN_ID="gromzo-channel@gromzo-local";       PLUGIN_PANE_ID="plugin:gromzo-channel:gromzo" ;;
     *)        PLUGIN_ID="telegram@claude-plugins-official";  PLUGIN_PANE_ID="plugin:telegram:telegram" ;;
   esac
 }
@@ -263,11 +280,16 @@ _resolve_main_model_raw() {
   # probe exactly as on the TS side (empty = unmeasured).
   # The probe needs the SAME binary the launch runs. The watchdogs call this
   # seam under a narrow launchd PATH, so after PATH try the dirs the TS side
-  # probes (platform.ts KNOWN_BIN_DIRS); a miss is unmeasured = fail-open.
+  # probes (platform.ts knownBinDirs(): the custom Homebrew prefix bin, from
+  # scripts/lib/helper-path.sh helper_brew_prefix_bin by the rule of the block
+  # below marked ISSUE1968BREWPREFIX, right after ~/.local/bin); a miss is
+  # unmeasured = fail-open.
   local _claude="${CLAUDE:-}"
   [ -z "$_claude" ] && _claude="$(command -v claude 2>/dev/null || true)"
   if [ -z "$_claude" ]; then
-    for _c in "$HOME/.local/bin/claude" "$HOME/.bun/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude /usr/bin/claude /bin/claude; do
+    local _bpc
+    _bpc="$(. "$INSTALL_DIR/scripts/lib/helper-path.sh" 2>/dev/null && helper_brew_prefix_bin)" || _bpc=""
+    for _c in "$HOME/.local/bin/claude" ${_bpc:+"$_bpc/claude"} "$HOME/.bun/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude /usr/bin/claude /bin/claude; do
       [ -x "$_c" ] && { _claude="$_c"; break; }
     done
   fi
@@ -598,90 +620,102 @@ if [ ! -f "$INSTALL_DIR/.env" ]; then
 fi
 # LAUNCHGATE1008-END: everything below launches.
 
-# Self-healing guard: ensure PLUGIN_ID is enabled in the PROJECT settings.json
-# before launch. A PR review-reset or branch-switch that reverts
-# .claude/settings.json can silently drop the entry and disable the channel
-# plugin, leaving Claude running with no active channel; this re-adds it.
-#
-# Deliberately PROJECT-SCOPED only ($INSTALL_DIR/.claude/settings.json). We do
-# NOT force-enable in the user-global ~/.claude/settings.json: that would make
-# EVERY Claude context (all sub-agent sessions) load the channel plugin, and a
-# provider that opens a single Socket-Mode connection (Slack) would then have
-# multiple sessions fighting over one workspace socket -- a duplicate-socket /
-# 409 hazard.
-_ensure_plugin_enabled() {
-  local settings_file="$1"
-  [ -f "$settings_file" ] || return 0
-  python3 - "$settings_file" "$PLUGIN_ID" <<'PYEOF'
-import json, os, sys, tempfile
-
-path, plugin_id = sys.argv[1], sys.argv[2]
-
-# SKIP-ON-PARSE-FAILURE: if the file is unreadable or not valid JSON (e.g. a
-# concurrent writer caught mid-write, or a genuinely corrupt file), NEVER fall
-# back to an empty object and write it back -- that would clobber the user's
-# hooks / model / permissions. Leave the file untouched; the next launch retries.
-try:
-    with open(path, "r") as f:
-        data = json.load(f)
-except (OSError, ValueError):
-    print("channels.sh: settings.json unreadable/invalid, guard skipped: %s" % path,
-          file=sys.stderr, flush=True)
-    sys.exit(0)
-
-if not isinstance(data, dict):
-    sys.exit(0)
-
-plugins = data.get("enabledPlugins")
-if not isinstance(plugins, dict):
-    plugins = {}
-    data["enabledPlugins"] = plugins
-
-if plugins.get(plugin_id) is True:
-    sys.exit(0)  # already enabled -> no write, no needless churn
-
-plugins[plugin_id] = True
-
-# ATOMIC write: serialize to a temp file in the SAME directory, then os.replace
-# (atomic rename on POSIX). A reader -- or the hook-registration guard (#565)
-# running concurrently -- never observes a half-written settings.json.
-dir_name = os.path.dirname(path) or "."
-fd, tmp = tempfile.mkstemp(dir=dir_name, prefix=".settings-", suffix=".tmp")
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-except BaseException:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-
-print("channels.sh: enabled %s in %s" % (plugin_id, path), flush=True)
-PYEOF
-}
-_ensure_plugin_enabled "$INSTALL_DIR/.claude/settings.json"
-unset -f _ensure_plugin_enabled
+# INSTALLDIRTYTREE1103: the primary channel plugin is enabled through the same
+# launch-time --settings file as the co-listen extras (main_extra_settings_flag
+# below), NOT by writing the TRACKED .claude/settings.json. The self-healing
+# guard that used to live here rewrote that file with json.dump(indent=2) --
+# ~500 lines of reformatting on every Slack install -- so every customer tree
+# came up dirty and every update went down the stash path (marveen2, 11-03:
+# the stash pop conflicted inside settings.json). A --settings file outranks the
+# project scope (measured, SLACKDMVESZT1006) and only this session reads it, so
+# the review-reset / branch-switch case the guard covered is covered too: the
+# flag file is rewritten on every launch.
 
 # Build the extra --channels args from CHANNEL_PLUGINS_EXTRA (space-separated
 # plugin IDs). Each becomes an additional `plugin:<id>` token appended to the
 # --channels list. `claude --channels` accepts a space-separated plugin list,
 # so one session can co-listen on several providers (e.g. Telegram + Discord).
-# NOTE: co-listen also requires each extra plugin to be enabled in
-# .claude/settings.json enabledPlugins (true) -- CHANNEL_PLUGINS_EXTRA alone is
-# not enough; Claude Code only starts plugins marked true there.
+# NOTE: co-listen also requires each extra plugin to be ENABLED --
+# CHANNEL_PLUGINS_EXTRA alone is not enough; Claude Code only starts plugins
+# marked true. The --settings file below carries that true for the primary and
+# every extra.
+# GROMZOMAINAGENT1106: the gromzo-channel id stays only when mxd's agent.sock is usable and the main id is a
+# valid mxd slug (scripts/main-gromzo-launch.sh); its MXD_AGENT/MXD_SCOPE go in as exports of THIS launch.
+GROMZO_ENV=""
+# shellcheck source=scripts/main-gromzo-launch.sh
+if . "$INSTALL_DIR/scripts/main-gromzo-launch.sh" 2>/dev/null; then
+  # shellcheck disable=SC2086 # word-split on purpose: space-separated plugin ids
+  CHANNEL_PLUGINS_EXTRA="$(main_gromzo_filter_ids "$MAIN_AGENT_ID" $CHANNEL_PLUGINS_EXTRA)"
+  # shellcheck disable=SC2086
+  GROMZO_ENV="$(main_gromzo_env "$MAIN_AGENT_ID" $CHANNEL_PLUGINS_EXTRA)"
+else
+  # No helper (a half-updated tree): every other extra (Slack co-listen) stays; only the gromzo id goes, since
+  # it must never start without its exports (Dani 71308 (2)).
+  # shellcheck disable=SC2086
+  CHANNEL_PLUGINS_EXTRA="$(printf '%s\n' $CHANNEL_PLUGINS_EXTRA | grep -vxF 'gromzo-channel@gromzo-local' | tr '\n' ' ')"
+  CHANNEL_PLUGINS_EXTRA="${CHANNEL_PLUGINS_EXTRA% }"
+fi
+# GROMZONOPROVIDER1108: CHANNEL_PROVIDER=gromzo makes the Gromzo plugin the PRIMARY channel (never also an extra).
+# It starts only when mxd's socket is usable AND the main agent is enrolled (main_gromzo_primary_ready); otherwise the
+# session is "gromzo pending": it starts WITHOUT the Gromzo channel (the dashboard still has its session, scheduled tasks
+# still run), the watchdog below does not count it against the never-started budget, and a 60 s poll restarts it once
+# the condition holds. One launch path: the same main_gromzo_env helper as the extras.
+GROMZO_PENDING=0
+GROMZO_LAST_POLL=0
+if [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+  # shellcheck disable=SC2086
+  CHANNEL_PLUGINS_EXTRA="$(printf '%s\n' $CHANNEL_PLUGINS_EXTRA | grep -vxF 'gromzo-channel@gromzo-local' | tr '\n' ' ')"
+  CHANNEL_PLUGINS_EXTRA="${CHANNEL_PLUGINS_EXTRA% }"
+  if command -v main_gromzo_primary_ready >/dev/null 2>&1 && main_gromzo_primary_ready "$MAIN_AGENT_ID"; then
+    GROMZO_ENV="$(main_gromzo_env "$MAIN_AGENT_ID" "$PLUGIN_ID")"
+  else
+    GROMZO_PENDING=1
+    GROMZO_ENV=""
+    PLUGIN_ID=""
+    # GROMZOPLUGREG1109: the reason, one word (main_gromzo_pending_reason), so the owner's install says WHY it waits.
+    GROMZO_LAST_REASON=""
+    command -v main_gromzo_pending_reason >/dev/null 2>&1 && GROMZO_LAST_REASON="$(main_gromzo_pending_reason "$MAIN_AGENT_ID")"
+    echo "channels.sh: gromzo pending (${GROMZO_LAST_REASON:-unknown}) -- the session starts without the Gromzo channel and is restarted when it is ready (mxd_socket: mxd's agent socket is not usable; not_enrolled: the main agent is not approved yet; plugin_not_registered: the Gromzo plugin is not registered for Claude Code)" >&2
+  fi
+fi
+# CHANNELUNCONF1110 (Samu 75584): a token provider (telegram, discord, slack, teams) with no token is "unconfigured":
+# the session starts WITHOUT its primary channel (the plugin would exit at once and the never-started guard would
+# restart the session forever), the marker tells the dashboard and the other launchers, the watchdog below spends no
+# never-started budget and polls for the token every 60 s, and one restart follows when it appears. A configured
+# channel and every other provider keep the launch they had. See scripts/main-channel-configured.sh.
+CHANNEL_UNCONFIGURED=0
+CHANNEL_UNCONF_LAST_POLL=0
+# shellcheck source=scripts/main-channel-configured.sh
+if . "$INSTALL_DIR/scripts/main-channel-configured.sh" 2>/dev/null; then
+  CHANNEL_UNCONF_MARKER="$(main_channel_unconfigured_marker "$INSTALL_DIR")"
+  if main_channel_unconfigured "$CHANNEL_PROVIDER" "$INSTALL_DIR" "$HOME"; then
+    CHANNEL_UNCONFIGURED=1
+    PLUGIN_ID=""
+    printf '%s\n' "$CHANNEL_PROVIDER" > "$CHANNEL_UNCONF_MARKER" 2>/dev/null || true
+    echo "channels.sh: no $CHANNEL_PROVIDER channel configured (no $(main_channel_token_key "$CHANNEL_PROVIDER") in its .env) -- the session starts without it and is restarted once the token is set" >&2
+  else
+    rm -f "$CHANNEL_UNCONF_MARKER" 2>/dev/null || true
+  fi
+fi
 EXTRA_CHANNELS=""
 for _p in $CHANNEL_PLUGINS_EXTRA; do
   [ -n "$_p" ] && EXTRA_CHANNELS="$EXTRA_CHANNELS plugin:$_p"
 done
 unset _p
-# SLACKDMVESZT1006: enable the extras for THIS session only, via a --settings
-# file (see the helper's header for why not a settings layer).
+# The --channels argument: the primary and the extras; a gromzo-pending session with no extra gets none at all.
+if [ -n "$PLUGIN_ID" ]; then
+  CHANNELS_ARG="--channels plugin:${PLUGIN_ID}${EXTRA_CHANNELS}"
+elif [ -n "$EXTRA_CHANNELS" ]; then
+  CHANNELS_ARG="--channels${EXTRA_CHANNELS}"
+else
+  CHANNELS_ARG=""
+fi
+# SLACKDMVESZT1006: enable the primary and the extras for THIS session only,
+# via a --settings file (see the helper's header for why not a settings layer).
 . "$INSTALL_DIR/scripts/main-extra-plugins-settings.sh"
 # shellcheck disable=SC2086 # word-split on purpose: space-separated plugin ids
-EXTRA_SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" $CHANNEL_PLUGINS_EXTRA)"
+EXTRA_SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" "$PLUGIN_ID" $CHANNEL_PLUGINS_EXTRA)"
+EXTRA_SETTINGS_FLAG="${EXTRA_SETTINGS_FLAG}$(main_disallowed_tools_flag "$INSTALL_DIR")"
 
 # ROOT-CAUSE NOTE (kali-linux WSL, claude-code 2.1.152, 2026-05-27):
 # Inbound MCP notifications from the `--channels` plugin go through a SECOND
@@ -716,7 +750,38 @@ unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN
 # scrub the env var before any tmux command runs.
 unset TMUX
 
-export PATH="/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+# NATIVECLAUDEFIRST1011 (#1896): $HOME/.local/bin leads, so `command -v claude`
+# below picks the install user's native launcher (~/.local/bin/claude) over a
+# Homebrew/npm copy in /opt/homebrew/bin -- the order the dashboard's launchd
+# PATH and platform.ts knownBinDirs() already use. With /opt/homebrew/bin first,
+# a Mac that also had an older shared claude there ran the main session on that
+# one while the sub-agents ran the native build, and claude_is_native looked at
+# the wrong binary. Every other directory keeps its relative order.
+# ISSUE1968BREWPREFIX (#1968): a Homebrew in a custom prefix (~/homebrew, say) keeps tmux, the claude cask and npm
+# in <prefix>/bin, which the fixed list below does not have: channels crash-looped on "claude not found". The prefix
+# is not stored anywhere, but every launchd PATH the installer ever wrote starts with node@22's keg,
+# <prefix>/opt/node@22/bin (NODE_BIN_DIR), and update.sh never rewrites that plist. So <prefix>/bin is derived from
+# the inherited PATH: the first keg entry whose <prefix>/bin exists and is not one the list already has. It goes
+# right after ~/.local/bin (the native claude still wins). No keg entry = the list exactly as before.
+# src/platform.ts knownBinDirs() applies the same rule for the dashboard.
+BREW_PREFIX_BIN=""
+while IFS= read -r -d : _bp_dir; do
+  case "$_bp_dir" in
+    /?*/opt/node@[0-9]/bin|/?*/opt/node@[0-9][0-9]/bin) ;;
+    *) continue ;;
+  esac
+  _bp_bin="${_bp_dir%/opt/node@*/bin}/bin"
+  case "$_bp_bin" in
+    /opt/homebrew/bin|/usr/local/bin|/usr/bin|/bin) continue ;;
+  esac
+  if [ -d "$_bp_bin" ]; then
+    BREW_PREFIX_BIN="$_bp_bin:"
+    break
+  fi
+done <<< "${PATH:-}:"
+unset _bp_dir _bp_bin
+export PATH="$HOME/.local/bin:${BREW_PREFIX_BIN}/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin"
+# /ISSUE1968BREWPREFIX
 
 # FLEETVENV923: the fleet Python venv's bin/ goes FIRST, when it is set and
 # exists, so the main session's `python3` (and markitdown & co.) come from the
@@ -812,7 +877,9 @@ export CLAUDE_CODE_DISABLE_AGENT_VIEW=1
 #     self-heal for an update a power-off or a race left half-finished.
 #   * claude PRESENT -> at most one update per 24h (stamp file), in the
 #     BACKGROUND. A foreground `npm install -g` would hold the Telegram
-#     channel offline for the 20-40s it takes, on every boot.
+#     channel offline for the 20-40s it takes, on every boot. And only once
+#     the main session is up (claude_daily_check_start, DAILYRACE1024): the
+#     install swaps the very binary the session launches from.
 # Failures are logged, never fatal: a stale claude still works, and a missing
 # one is retried by the next KeepAlive restart 30 seconds later.
 CLAUDE_UPDATE_STAMP="$INSTALL_DIR/store/.claude-update-stamp"
@@ -843,11 +910,8 @@ claude_install() {
 # one machine, the same second-install vector that broke the install four
 # times in one day in July.
 #
-# Auto-updating the native install from here is ALSO off, on purpose:
-# `claude update` on a native install can misdetect itself as npm-global and
-# reinstall the npm package, re-creating the very second install this block
-# prevents. Upgrading a native build is a deliberate step (`claude install
-# stable`), not a side effect of a boot.
+# The native install is updated by `claude update`, never by npm, and only
+# behind the guard in claude_native_update below (NATIVEAUTOUPD1642).
 CLAUDE_NATIVE_ROOT="$HOME/.local/share/claude/versions"
 claude_realpath() {
   python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null \
@@ -933,16 +997,222 @@ claude_relink_native() {
   command -v claude >/dev/null 2>&1
 }
 
-if ! command -v claude >/dev/null 2>&1; then
+# NATIVEBEHIND1011 (#1901 review): a host that once ran the native installer and
+# then went back to npm keeps an intact ~/.local/bin/claude -> versions/<old>.
+# With ~/.local/bin first on the PATH, that older build now wins, and because
+# claude_is_native is true the update path is skipped. The #1613 evidence that
+# npm was the live install -- the update stamp newer than the build -- is
+# named here with both versions, so the owner sees that the CLI went backwards
+# and why. Only a log line: the session still starts. The npm version is read
+# from package.json, never by running a second binary at boot.
+# Once per build (#1901 re-review): the line is written once for a given native
+# build and npm copy, not on every start; a new native build or a new npm copy
+# names it again. Without npm on the PATH the npm half of the advice is moot, so
+# only `claude install stable` is suggested.
+claude_native_behind_npm_note() {
+  local b t ver npm_root npm_ver="" npm_state fix key
+  local seen="$INSTALL_DIR/store/.claude-native-behind-warned"
+  b="$(command -v claude 2>/dev/null)" || return 0
+  t="$(claude_realpath "$b")" || return 0
+  [ -n "$t" ] && [ -e "$CLAUDE_UPDATE_STAMP" ] && [ "$CLAUDE_UPDATE_STAMP" -nt "$t" ] || return 0
+  ver="$(basename "$t")"
+  if command -v npm >/dev/null 2>&1; then
+    npm_root="$(npm root -g 2>/dev/null)"
+    if [ -n "$npm_root" ] && [ -f "$npm_root/@anthropic-ai/claude-code/package.json" ]; then
+      npm_ver="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        "$npm_root/@anthropic-ai/claude-code/package.json" | head -1)"
+    fi
+    npm_state="${npm_ver:-unknown}"
+    fix="\`claude install stable\` to bring the native build forward, or remove ~/.local/bin/claude to stay on npm"
+  else
+    npm_state="unknown (npm not found)"
+    fix="\`claude install stable\` to bring the native build forward"
+  fi
+  key="$t $npm_state"
+  [ "$(cat "$seen" 2>/dev/null)" = "$key" ] && return 0
+  if { echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN the native claude launcher wins and runs build ${ver} ($t), but the npm update stamp is newer than that build -- npm was the live install (npm copy: ${npm_state}). The main session now runs the OLDER native build and the update path is skipped. Fix: ${fix}." >> "$INSTALL_DIR/store/channels-failures.log"; } 2>/dev/null; then
+    { printf '%s\n' "$key" > "$seen"; } 2>/dev/null || true
+  fi
+}
+
+# DAILYRACE1024: the daily update is decided here but STARTED only once the
+# main session is up (claude_daily_check_start, after START_TS below). Started
+# here, in the background, it raced the launch a few lines down: `npm install
+# -g` replaces bin/claude.exe in place, and a launch that lands in that window
+# dies at once -- before remain-on-exit is set, so the whole tmux session goes
+# with it. Measured on a live install, three of five daily checks: install OK
+# 3 s after START, then "rapid-exit after 0s reason=session-gone", exit 1, the
+# OnFailure crash alert, and a systemd restart 10 s later (2026-10-14 20:09,
+# 2026-10-16 07:37, 2026-10-21 04:37). The two checks that did not crash took
+# 73-75 s (a new version to download): the swap came after the session was up,
+# and replacing the file under a running claude is harmless. So the update now
+# always runs under a running session, never under a launch; a new version
+# takes effect on the next restart, as before.
+DAILY_CLAUDE_CHECK=0
+claude_daily_check_start() {
+  case "$DAILY_CLAUDE_CHECK" in
+    1) DAILY_CLAUDE_CHECK=0; claude_install "daily check" & ;;
+    native) DAILY_CLAUDE_CHECK=0; claude_native_update "daily check" & ;;
+  esac
+}
+
+# NATIVEAUTOUPD1642 (#1642): a native host is updated once a day with
+# `claude update`, behind a guard. Until this, a native host never updated at
+# all (the reporter's sat on 2.1.284 from late September).
+#
+# The earlier worry was that `claude update` on a native install misdetects
+# itself as npm-global and installs a second, npm copy. Measured 2026-10-29 on
+# an isolated native 2.1.169 (macOS arm64, npm on the PATH, with and without
+# DISABLE_AUTOUPDATER=1): it moved ~/.local/bin/claude to versions/2.1.312,
+# kept the old version dir, created no npm copy, and its only npm call was a
+# read-only `npm --global config get prefix`; a second run said "up to date",
+# rc 0. The reporter measured the same on Ubuntu (2.1.284 -> 2.1.296). The
+# guard keeps that a checked fact on every run rather than an assumption:
+#   - the launcher still points into the versions dir and its build runs
+#     `--version`;
+#   - no npm-global claude appeared that was not there before;
+#   - `claude` on the PATH is still the launcher.
+# Any miss puts the launcher back on the build it pointed at before and is
+# logged as FAILED in channels-failures.log. The swap is a symlink re-point,
+# not a file replaced in place, and it runs after the launch like the npm path
+# (DAILYRACE1024), so the new build takes effect on the next restart.
+#
+# It has its own stamp on purpose: $CLAUDE_UPDATE_STAMP means "npm installed
+# after this build" to claude_host_is_native_now and
+# claude_native_behind_npm_note, and a native update writing it would read as
+# a host that went back to npm.
+#
+# `claude update` and `--version` run with an empty CLAUDE_CONFIG_DIR and
+# TELEGRAM_STATE_DIR: a child claude that loads the channel plugin takes the
+# bot poller from the running session (docs/mcp-list-channel-plugin.md). The
+# update itself works from $HOME, not the config dir (measured above).
+#
+# On by default: the owner's decision (#1642, 2026-10-30, option A); it is made HERE and
+# nowhere else. CLAUDE_NATIVE_AUTOUPDATE=1 / =0 in .env overrides it per host.
+CLAUDE_NATIVE_AUTOUPDATE_DEFAULT=1
+CLAUDE_NATIVE_UPDATE_STAMP="$INSTALL_DIR/store/.claude-native-update-stamp"
+claude_native_autoupdate_on() {
+  local v=""
+  [ -f "$INSTALL_DIR/.env" ] && v="$(grep -E '^CLAUDE_NATIVE_AUTOUPDATE=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
+  case "$v" in
+    1|0) ;;
+    *) v="$CLAUDE_NATIVE_AUTOUPDATE_DEFAULT" ;;
+  esac
+  [ "$v" = "1" ]
+}
+claude_under_native_root() {  # claude_under_native_root <resolved path>
+  local root
+  root="$(claude_realpath "$CLAUDE_NATIVE_ROOT")"
+  [ -n "$1" ] && [ -n "$root" ] || return 1
+  case "$1" in
+    "$root"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+claude_npm_copy_state() {
+  local npm_root
+  command -v npm >/dev/null 2>&1 || { echo "no-npm"; return 0; }
+  npm_root="$(npm root -g 2>/dev/null)"
+  if [ -n "$npm_root" ] && [ -d "$npm_root/@anthropic-ai/claude-code" ]; then echo "present"; else echo "absent"; fi
+}
+# claude_native_runs <path>: the build is there and answers --version, in the
+# same plugin-free environment as the update.
+claude_native_runs() {
+  local iso="$INSTALL_DIR/store/.claude-native-update-env"
+  [ -n "$1" ] && [ -x "$1" ] || return 1
+  CLAUDE_CONFIG_DIR="$iso/config" TELEGRAM_STATE_DIR="$iso/telegram" "$1" --version </dev/null >/dev/null 2>&1
+}
+claude_native_update() {
+  local why="$1" launcher="$HOME/.local/bin/claude" iso="$INSTALL_DIR/store/.claude-native-update-env"
+  local l0 l1 t1 n0 n1 out rc reason="" tmo="" target how v
+  l0="$(readlink "$launcher" 2>/dev/null)"
+  n0="$(claude_npm_copy_state)"
+  mkdir -p "$iso/config" "$iso/telegram" 2>/dev/null
+  # One attempt a day, success or not: a failing update is retried tomorrow,
+  # not on every restart.
+  : > "$CLAUDE_NATIVE_UPDATE_STAMP" 2>/dev/null
+  command -v timeout >/dev/null 2>&1 && tmo="timeout 900"
+  echo "$(date '+%F %T') claude update START (native, $why): ${l0##*/}" >&2
+  out="$(CLAUDE_CONFIG_DIR="$iso/config" TELEGRAM_STATE_DIR="$iso/telegram" $tmo "$launcher" update </dev/null 2>&1)"
+  rc=$?
+  l1="$(readlink "$launcher" 2>/dev/null)"
+  t1="$(claude_realpath "$launcher")"
+  n1="$(claude_npm_copy_state)"
+  if [ "$rc" != "0" ]; then
+    reason="claude update exited $rc: $(printf '%s' "$out" | tail -1)"
+  elif ! claude_under_native_root "$t1"; then
+    reason="the launcher no longer points into $CLAUDE_NATIVE_ROOT (${t1:-<nothing>})"
+  elif ! claude_native_runs "$t1"; then
+    reason="the new build does not run --version ($t1)"
+  elif [ "$n1" != "$n0" ]; then
+    reason="an npm-global claude appeared (npm copy: $n0 -> $n1)"
+  elif [ "$(command -v claude 2>/dev/null)" != "$launcher" ]; then
+    reason="claude on the PATH is no longer $launcher ($(command -v claude 2>/dev/null))"
+  fi
+  if [ -z "$reason" ]; then
+    echo "$(date '+%F %T') claude update OK (native, $why): ${l0##*/} -> ${l1##*/}" >&2
+    return 0
+  fi
+  if [ -n "$l0" ] && [ "$l1" != "$l0" ]; then
+    # Back to the previous build only if it is still there and runs: an update
+    # that pruned it would otherwise leave a dangling launcher, and the next
+    # start's relink would pick the newest dir -- the broken one (review #2339).
+    # Failing that, the newest build that runs; failing that, say so and leave
+    # the launcher alone rather than claim a restore.
+    target=""
+    if claude_native_runs "$l0"; then
+      target="$l0"; how="launcher restored to ${l0##*/}"
+    else
+      for v in $(ls -1 "$CLAUDE_NATIVE_ROOT" 2>/dev/null | sort -V -r); do
+        if claude_native_runs "$CLAUDE_NATIVE_ROOT/$v"; then target="$CLAUDE_NATIVE_ROOT/$v"; break; fi
+      done
+      if [ -n "$target" ]; then
+        how="the previous build ${l0##*/} is gone or does not run; launcher set to the newest build that runs, ${target##*/}"
+      else
+        how="the previous build ${l0##*/} is gone or does not run, and NO native build runs; launcher left on ${l1##*/}, claude will not start until a working build is installed (claude install stable)"
+      fi
+    fi
+    if [ -n "$target" ] && [ "$target" != "$l1" ]; then
+      command -v chflags >/dev/null 2>&1 && chflags -h nouchg "$launcher" 2>/dev/null
+      ln -sfn "$target" "$launcher" 2>/dev/null || how="moving the launcher to $target FAILED"
+    fi
+    reason="$reason; $how"
+  fi
+  if [ "$n1" = "present" ] && [ "$n0" != "present" ]; then
+    reason="$reason; the npm copy is still installed at $(npm root -g 2>/dev/null)/@anthropic-ai/claude-code (npm uninstall -g @anthropic-ai/claude-code removes it)"
+  fi
+  echo "$(date '+%F %T') claude update FAILED (native, $why): $reason" >&2
+  { echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: claude update FAILED (native, $why): $reason" >> "$INSTALL_DIR/store/channels-failures.log"; } 2>/dev/null
+  return 1
+}
+
+# HOSTINGERDOCKER1107: in the container the image owns the claude version (Dockerfile CLAUDE_CODE_VERSION, npm-global
+# in /usr/local, outside the volumes): no self-heal install and no daily update here. A newer claude is a newer image.
+marveen_in_docker() {
+  [ -f "$INSTALL_DIR/.env" ] && grep -qx 'MARVEEN_DEPLOYMENT=docker' "$INSTALL_DIR/.env"
+}
+if marveen_in_docker; then
+  command -v claude >/dev/null 2>&1 \
+    || echo "$(date '+%F %T') claude MISSING in the container: the image is broken (no self-heal install in Docker mode)" >&2
+  echo "$(date '+%F %T') claude update SKIPPED: Docker mode, the image owns the version" >&2
+elif ! command -v claude >/dev/null 2>&1; then
   if ! claude_relink_native; then
     claude_install "binary missing -- self-heal"
   fi
 elif claude_is_native; then
-  echo "$(date '+%F %T') claude update SKIPPED: native install, npm path disabled" >&2
+  claude_native_behind_npm_note
+  if [ "$AVX_LESS" = "0" ] && claude_native_autoupdate_on \
+     && [ -z "$(find "$CLAUDE_NATIVE_UPDATE_STAMP" -mtime -1 2>/dev/null)" ]; then
+    # Due, not started: see DAILYRACE1024 above.
+    DAILY_CLAUDE_CHECK=native
+  elif ! claude_native_autoupdate_on; then
+    echo "$(date '+%F %T') claude update SKIPPED: native install, auto-update off (CLAUDE_NATIVE_AUTOUPDATE)" >&2
+  fi
 elif [ "$AVX_LESS" = "0" ] && [ -z "$(find "$CLAUDE_UPDATE_STAMP" -mtime -1 2>/dev/null)" ]; then
   # AVX-less hosts are excluded on purpose: their claude is pinned, and
   # "keep it current" is exactly what breaks them.
-  claude_install "daily check" &
+  # Due, not started: see DAILYRACE1024 above.
+  DAILY_CLAUDE_CHECK=1
 fi
 
 CLAUDE="$(command -v claude)"
@@ -1025,6 +1295,8 @@ CFG_ENV=""
 CUSTOM_PROVIDER_ENV=""
 mkdir -p "$INSTALL_DIR/store" 2>/dev/null || true
 _node_bin="$(command -v node || true)"
+# MAINAUTH1107: set only by the main-auth contract line below, never inherited from the environment.
+MAIN_AUTH_APPLIED=""; MAIN_AUTH_CONFIGURED=""; MAIN_AUTH_EFFECTIVE=""; MAIN_AUTH_CONFLICT=""; MAIN_AUTH_FAILED=""
 if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # The helper's stdout is a CONTRACT ("<mode>\t<path>", or nothing), but it
   # imports a dist module that logs through pino -- whose default destination is
@@ -1038,7 +1310,7 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # for ANY future writer to the contract descriptor. Anything that is not the contract line is ignored,
   # and a non-empty output with no contract line in it is reported LOUDLY, because
   # that is the shape that silently disables isolation.
-  _cfg_raw="$("$_node_bin" "$INSTALL_DIR/scripts/main-agent-isolated-config.mjs" "$CHANNEL_PROVIDER" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
+  _cfg_raw="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-isolated-config.mjs" "$CHANNEL_PROVIDER" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
   _cfg_line="$(printf '%s\n' "$_cfg_raw" | grep -m1 -E '^(explicit|rotated|isolated|token)	/' || true)"
   if [ -n "$_cfg_raw" ] && [ -z "$_cfg_line" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-isolated-config.mjs printed output with NO contract line -- isolation skipped. Raw first line: $(printf '%s\n' "$_cfg_raw" | head -1)" >> "$INSTALL_DIR/store/channels-failures.log"
@@ -1059,7 +1331,19 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
       # Both carry their OWN .credentials.json (an operator-logged-in dir for
       # `explicit`, a registered plan's dir for `rotated` -- design 6.5/4) --
       # neither wants the fleet token injected below.
-      CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && "
+      # Not injecting is not enough: AUTH_PANE_ENV (sourced BEFORE CFG_ENV in
+      # the pane command) and the tmux global env already carry the fleet
+      # token, and an env CLAUDE_CODE_OAUTH_TOKEN wins over the dir's own
+      # login. The setup-token is inference-only, so the claude.ai connectors
+      # (user:mcp_servers) never loaded (measured 2026-10-16). Unset it here.
+      # The same two places carry ANTHROPIC_API_KEY when .env has one (the
+      # auth file and `set-environment -g` below), and it ranks above both the
+      # OAuth token and a /login credential (Claude Code docs, "Authentication
+      # precedence"); with it active the claude.ai connectors do not load either,
+      # and an interactive session first asks to approve the key. This dir
+      # authenticates with its own login only, so the key goes as well.
+      # A custom provider still gets its key: CUSTOM_PROVIDER_ENV comes after.
+      CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY && "
     elif [ "$_cfg_mode" = "token" ]; then
       # Token-mode rotated plan: same credential-less dir as `isolated`, but
       # export THAT plan's vault-stored token instead of the flotta's.
@@ -1080,7 +1364,43 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
       CFG_ENV="export CLAUDE_CONFIG_DIR=$(sh_single_quote "$_cfg_dir") && export CLAUDE_CODE_OAUTH_TOKEN=\"\$(cat $(sh_single_quote "$INSTALL_DIR/store/.claude-oauth-token"))\" && "
     fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: main-agent $_cfg_mode CLAUDE_CONFIG_DIR=$_cfg_dir" >> "$INSTALL_DIR/store/channels-failures.log"
+    # MAINCFGDIRUNSET1107: the plugin patchers further down run with the dir THIS session launches from; the
+    # _cfg_* names are unset at the end of this block, so they used to get an empty CLAUDE_CONFIG_DIR.
+    _MAIN_CFG_DIR="$_cfg_dir"
   fi
+  # MAINAUTH1107 (APIKULCSINDITAS1004 A): which credential the main pane runs on, decided and applied in ONE place
+  # (src/web/main-auth.ts) by every launch path: this boot, the dashboard's respawns and the two watchdogs. It writes
+  # the pane-auth file, the post-file (sourced right after CFG_ENV) and the key approval. Only the config-dir mode
+  # the launch REALLY uses counts (CFG_ENV set), so a mode line whose dir is missing is the shared root here too.
+  # No contract line (no node / stale dist) = the bash fallback below (B's rule), never a guess.
+  _ma_mode=""; _ma_dir=""
+  if [ -n "$CFG_ENV" ]; then _ma_mode="$_cfg_mode"; _ma_dir="$_cfg_dir"; fi
+  _ma_line="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-auth.mjs" "$_ma_mode" "$_ma_dir" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
+  _ma_line="$(printf '%s\n' "$_ma_line" | grep -m1 -E '^main-auth	' || true)"
+  if [ -n "$_ma_line" ]; then
+    IFS='	' read -r _ma_tag MAIN_AUTH_CONFIGURED MAIN_AUTH_EFFECTIVE MAIN_AUTH_CONFLICT MAIN_AUTH_FAILED <<EOF_MA
+$_ma_line
+EOF_MA
+    MAIN_AUTH_APPLIED=1
+    # A credential file that could not be written was removed by main-auth: then the bash writer below is the one
+    # that hands the pane its credential (B's rule), as when node is missing.
+    case ",$MAIN_AUTH_FAILED," in *,pane-auth,*|*,post,*) MAIN_AUTH_APPLIED="" ;; esac
+    # VAULTUNREAD1107 (Dani 72334, Samu 72337): api mode, but the vault could not be read, so nothing was decided or
+    # written. Documented fallback, not fail-closed (that would take the owner's channel down): the previous launch's
+    # files stay (its decision, its key reference), and with none yet, B's rule below (the subscription). Loud: a
+    # WARN line here and one owner notice further down (MAIN_AUTH_CONFIGURED=api, conflict vault-unreadable).
+    if [ "$MAIN_AUTH_EFFECTIVE" = kept ]; then
+      if [ -f "$INSTALL_DIR/store/.channels-pane-auth" ]; then
+        MAIN_AUTH_EFFECTIVE="$(sed -n 's/.*"effective": *"\([a-z]*\)".*/\1/p' "$INSTALL_DIR/store/.main-auth-launched" 2>/dev/null | head -1)"
+      else
+        MAIN_AUTH_APPLIED=""; MAIN_AUTH_EFFECTIVE=""
+      fi
+      echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-auth: the vault is unreadable in api mode -- $( [ "${MAIN_AUTH_APPLIED:-}" = 1 ] && echo "keeping the previous launch's credential files (effective=${MAIN_AUTH_EFFECTIVE:-unknown})" || echo "no previous files, falling back to the subscription rule")" >> "$INSTALL_DIR/store/channels-failures.log"
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: main-auth configured=$MAIN_AUTH_CONFIGURED effective=$MAIN_AUTH_EFFECTIVE conflict=$MAIN_AUTH_CONFLICT failed=$MAIN_AUTH_FAILED applied=${MAIN_AUTH_APPLIED:-0}" >> "$INSTALL_DIR/store/channels-failures.log"
+    unset _ma_tag
+  fi
+  unset _ma_line _ma_mode _ma_dir
   # LOUD REGRESSION GUARD, in two triggers. Both mean the same thing: this boot
   # resolved to the shared ~/.claude, so the main agent rides the rotating
   # shared credential session -- exactly how the 2026-07-27 evening 401 outage
@@ -1097,13 +1417,16 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # carrying one and still landing on the shared root means the setting is
   # missing, not that isolation was declined. This is the shape issue #835 is
   # about, and trigger 2 is structurally blind to it.
-  if [ -z "$CFG_ENV" ] && [ ! -d "$INSTALL_DIR/.channels-config" ] && [ -s "$INSTALL_DIR/store/.claude-oauth-token" ]; then
+  # MAINAUTH1107: neither trigger fires for a main agent on an API key: it does not ride the shared login at all.
+  if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ ! -d "$INSTALL_DIR/.channels-config" ] && [ -s "$INSTALL_DIR/store/.claude-oauth-token" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although a fleet setup-token exists (store/.claude-oauth-token) -- MAIN_AGENT_ISOLATED_CONFIG is unset, so the main bot authenticates from the rotating shared credential and can 401 into a silent channel." >> "$INSTALL_DIR/store/channels-failures.log"
+    # VOICETOKENLEAK1101 round 3: both guard alerts hand curl the token from a process substitution (printf is a
+    # builtin: nothing on any argv, which ps shows to the same user; nothing on disk), never as -H "...Bearer <token>".
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
       curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $(cat "$INSTALL_DIR/store/.dashboard-token")" \
+        -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")") \
         -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A fo agens a KOZOS ~/.claude alol indult, pedig van flotta setup-token (store/.claude-oauth-token). A MAIN_AGENT_ISOLATED_CONFIG nincs beallitva, ezert az auth a rotalodo megosztott credentialbol megy: ez lejarhat, 401-be all a TUI, es a csatorna NEMAN elerhetetlen lesz. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 beallitasa, majd channels session restart.\"}" \
         -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
       # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
@@ -1123,13 +1446,13 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
   # root -- so the isolation setting was LOST, e.g. store/config-overrides.json
   # deleted with no .env key backing it. Needing that dir is what makes this
   # trigger blind on a fresh install, hence trigger 1.
-  if [ -z "$CFG_ENV" ] && [ -d "$INSTALL_DIR/.channels-config" ]; then
+  if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ -d "$INSTALL_DIR/.channels-config" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although isolated dir $INSTALL_DIR/.channels-config exists -- MAIN_AGENT_ISOLATED_CONFIG resolution came back empty (overrides/.env key lost?). Auth rides the rotating shared session and can 401." >> "$INSTALL_DIR/store/channels-failures.log"
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
       curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $(cat "$INSTALL_DIR/store/.dashboard-token")" \
+        -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")") \
         -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A channels session most a KOZOS ~/.claude alol indult, pedig letezik izolalt config dir (.channels-config). A MAIN_AGENT_ISOLATED_CONFIG beallitas valoszinuleg elveszett (store/config-overrides.json torlodott es nincs .env kulcs). Az auth a rotalodo shared sessionbol megy, 401-veszely. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 visszaallitasa, majd channels session restart.\"}" \
         -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
       # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
@@ -1167,7 +1490,9 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
     # arg makes it fall back to ~/.claude.json (the standard path).
     _cp_cfg_dir=""
     [ -d "${_cfg_dir:-}" ] && _cp_cfg_dir="${_cfg_dir:-}"
-    _cp_env="$("$_node_bin" "$INSTALL_DIR/scripts/main-agent-custom-provider.mjs" "$_cp_cfg_dir" 2>>"$INSTALL_DIR/store/channels-failures.log")"
+    # CUSTPROVFD3-1125: the prefix on fd 3, the helper's stdout and stderr to the failures log (the isolated-config
+    # contract above): a line a dist module logs to fd 1 can never become part of the launch command.
+    _cp_env="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-custom-provider.mjs" "$_cp_cfg_dir" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2)"
     _cp_rc=$?
     if [ "$_cp_rc" -ne 0 ]; then
       echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: main-agent-custom-provider exited $_cp_rc -- customProvider configured but broken; aborting to avoid silent wrong-backend launch (see channels-failures.log)" >> "$INSTALL_DIR/store/channels-failures.log"
@@ -1175,6 +1500,10 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
     fi
     if [ -n "$_cp_env" ]; then
       CUSTOM_PROVIDER_ENV="$_cp_env"
+      # HOSTINGERROUTER1122: the provider's model comes as ANTHROPIC_MODEL in the env above. A --model flag (from
+      # MAIN_AGENT_MODEL, .claude/settings.json or the shipped default) would override it and send the provider a model
+      # it may not serve, so with a custom provider the flag is dropped.
+      MODEL_FLAG=""
       echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: main-agent custom-provider env injected" >> "$INSTALL_DIR/store/channels-failures.log"
     fi
     unset _cp_env _cp_rc _cp_cfg_dir
@@ -1224,6 +1553,7 @@ case "$CHANNEL_PROVIDER" in
   whatsapp) STATE_ENV_VAR="WHATSAPP_STATE_DIR" ;;
   teams)    STATE_ENV_VAR="TEAMS_STATE_DIR" ;;
   discord)  STATE_ENV_VAR="DISCORD_STATE_DIR" ;;
+  gromzo)   STATE_ENV_VAR="GROMZO_STATE_DIR" ;;
   *)        STATE_ENV_VAR="TELEGRAM_STATE_DIR" ;;
 esac
 ORPHAN_PIDS="$(/bin/ps eww -e 2>/dev/null | awk -v needle="${STATE_ENV_VAR}=${MAIN_CHAN_DIR}" '$0 ~ needle { print $1 }')"
@@ -1263,6 +1593,8 @@ fi
 # strings. The slack plugin's cache dir is `slack-channel`.
 case "$CHANNEL_PROVIDER" in
   slack) PLUGIN_SEG="/slack-channel" ;;
+  # GROMZONOPROVIDER1108: the plugin cache dir is gromzo-channel; a left-over main Gromzo plugin goes like any other.
+  gromzo) PLUGIN_SEG="/gromzo-channel" ;;
   *)     PLUGIN_SEG="/${CHANNEL_PROVIDER}" ;;
 esac
 ORPHAN_PIDS2="$(/bin/ps axeww 2>/dev/null | awk -v needle="CLAUDE_PLUGIN_ROOT=" -v prov="$PLUGIN_SEG" -v subdir="${INSTALL_DIR}/agents/" '$0 ~ (needle "[^ ]*" prov "([/@ ]|$)") && index($0, subdir) == 0 { print $1 }')"
@@ -1318,6 +1650,33 @@ fi
 # otherwise described the unexported state.
 export "$STATE_ENV_VAR"="$MAIN_CHAN_DIR"
 STATE_DIR_ENV="export ${STATE_ENV_VAR}=$(sh_single_quote "$MAIN_CHAN_DIR") && "
+# gromzo has no channel state dir (no token, no access.json): nothing to export (GROMZONOPROVIDER1108).
+[ "$CHANNEL_PROVIDER" = "gromzo" ] && STATE_DIR_ENV=""
+# TEAMSAPPROVECARD1118: the main agent's Teams plugin (0.3.3+) forwards a click on the dashboard's email approval card
+# to this URL and never hands it to the session (claude-channel-teams docs/approval-cards.md). The plugin accepts only a
+# loopback URL (127.0.0.1, [::1], localhost), so the URL names the loopback address the dashboard listens on for its
+# WEB_HOST. Measured with node 22 on macOS: an unset/empty WEB_HOST, 127.0.0.1, 0.0.0.0 and :: all answer on 127.0.0.1;
+# ::1 answers only on [::1]; localhost binds whichever address the resolver gives first (::1 on macOS), so it stays
+# localhost and the plugin's fetch resolves it the same way (Bun tried both addresses). A dashboard bound to one
+# non-loopback address is not reachable on loopback: nothing is exported, and the plugin answers such a click with its
+# fixed "decide on the dashboard" card.
+if [ "$CHANNEL_PROVIDER" = "teams" ]; then
+  _approval_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r"'"'"' ')"
+  case "$_approval_port" in ''|*[!0-9]*) _approval_port=3420 ;; esac
+  _approval_host="$(grep -E '^WEB_HOST=' "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r"'"'"' ')"
+  case "$_approval_host" in
+    ''|127.0.0.1|0.0.0.0|::) _approval_origin="127.0.0.1" ;;
+    ::1|'[::1]') _approval_origin="[::1]" ;;
+    localhost) _approval_origin="localhost" ;;
+    *) _approval_origin="" ;;
+  esac
+  if [ -n "$_approval_origin" ]; then
+    STATE_DIR_ENV="${STATE_DIR_ENV}export MARVEEN_APPROVAL_URL=$(sh_single_quote "http://${_approval_origin}:${_approval_port}/api/approvals/teams-card-action") && "
+  else
+    echo "[channels] TEAMSAPPROVECARD1118: WEB_HOST=$_approval_host is not loopback; Teams approval-card clicks are not forwarded"
+  fi
+fi
+# TEAMSAPPROVECARD1118 end
 
 # P1 FIX: put the Claude auth token into the tmux SERVER global env BEFORE
 # new-session. A new session inherits the tmux SERVER's global environment, not
@@ -1357,8 +1716,14 @@ _tmux_set_auth_globals() {
   if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     $TMUX set-environment -g CLAUDE_CODE_OAUTH_TOKEN "$CLAUDE_CODE_OAUTH_TOKEN" 2>/dev/null || true
   fi
-  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  # APIKEYSCOPE1107: the key goes into the SERVER global env (and with it into every new pane) only on a key-only
+  # install. Otherwise it is removed from there, so a server that still carries it from an older version is cleaned
+  # on this start (panes already running keep their copy until they restart). The main session itself gets its key
+  # from the pane-auth file below, and the respawn paths source that file too.
+  if [ "$KEY_MODE" = keyonly ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
     $TMUX set-environment -g ANTHROPIC_API_KEY "$ANTHROPIC_API_KEY" 2>/dev/null || true
+  else
+    $TMUX set-environment -g -u ANTHROPIC_API_KEY 2>/dev/null || true
   fi
   # Propagate the prompt-suggestion disable to every sub-agent tmux session.
   $TMUX set-environment -g CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION false 2>/dev/null || true
@@ -1372,11 +1737,60 @@ _tmux_set_auth_globals() {
   # Same for the auto-updater kill switch. A plain `export` above only reaches
   # sessions that inherit THIS shell, i.e. only when channels.sh happened to
   # create the tmux server first; the dashboard's worker sessions often win that
-  # race. -g makes launch order irrelevant, which matters here because it takes
-  # exactly two self-updating sessions to wipe the shared global install.
+  # race. -g covers every session created AFTER this line, which matters here
+  # because it takes exactly two self-updating sessions to wipe the shared
+  # global install. It does NOT reach a session that already exists: after a
+  # reboot the worker sessions usually predate it, so agent-worker.ts sets the
+  # variable in its own launch line (WORKERAUTOUPDATE1011) instead of relying
+  # on this.
   $TMUX set-environment -g DISABLE_AUTOUPDATER 1 2>/dev/null || true
 }
-$TMUX start-server 2>/dev/null || true
+# start-server, too, runs without the state-dir var exported above (same rule
+# as TMUXSERVERREAP929 for new-session). With exit-empty on (the default) the
+# server it forks exits at once, but under `set -g exit-empty off` (a user
+# tmux.conf) it LIVES, carrying <PROVIDER>_STATE_DIR in its own environ and
+# global env: every session created before the -g -u below inherits the main
+# session's channel dir, and the server process itself matches the reap's env
+# needle for its whole life (measured with tmux 3.4 on an isolated socket).
+env -u "$STATE_ENV_VAR" $TMUX start-server 2>/dev/null || true
+# APIKEYSCOPE1107 (Samu 72223): ONCE after the update, when .env holds an API key, the owner hears what changed and
+# what to do, through the usual alert path. The stamp is written only after notify.sh succeeded (a failed send is
+# tried again on the next start). In the background: a slow channel must not hold the launch. The key's value is
+# never in the text (the sentence names the variable), never in argv, never in a log.
+# MAINAUTHSWITCH1107: a new stamp name. Develop installs already sent B's text (without the switch) under the old
+# name; the release text names the switch, and each install hears it once.
+_notice_stamp="$INSTALL_DIR/store/.notice-apikey-scope-switch-1107"
+if [ ! -e "$_notice_stamp" ] && grep -qE '^ANTHROPIC_API_KEY=.' "$INSTALL_DIR/.env" 2>/dev/null \
+   && declare -F auth_key_mode_notice >/dev/null; then
+  _notice_text="$(auth_key_mode_notice "$KEY_MODE" "$(cat "$INSTALL_DIR/.lang" 2>/dev/null || echo hu)")"
+  if [ -n "$_notice_text" ]; then
+    ( bash "$INSTALL_DIR/scripts/notify.sh" "$_notice_text" >/dev/null 2>&1 && : > "$_notice_stamp" ) &
+  fi
+  unset _notice_text
+fi
+unset _notice_stamp
+# MAINAUTH1107: the owner chose the API key for the main agent and this start does not honour it (a conflict, or the
+# key approval could not be written): tell them once per distinct cause, through the usual alert path (notify.sh, not
+# the main agent: it may be the broken one). The marker is written only after a successful send; a resolved problem
+# removes it, so the same cause coming back later is told again.
+_ma_alert="$INSTALL_DIR/store/.main-auth-alerted"
+if [ "${MAIN_AUTH_CONFIGURED:-}" = api ] && declare -F main_auth_problem_notice >/dev/null; then
+  # (MAIN_AUTH_CONFIGURED is set by the contract line only; a write failure that sent the pane to the bash fallback
+  # keeps it, so the owner hears about that too.)
+  _ma_cause="${MAIN_AUTH_CONFLICT:--}|${MAIN_AUTH_FAILED:--}"
+  _ma_text="$(main_auth_problem_notice "${MAIN_AUTH_CONFLICT:--}" "${MAIN_AUTH_FAILED:--}" "$(cat "$INSTALL_DIR/.lang" 2>/dev/null || echo hu)")"
+  if [ -n "$_ma_text" ]; then
+    if [ "$(cat "$_ma_alert" 2>/dev/null)" != "$_ma_cause" ]; then
+      ( bash "$INSTALL_DIR/scripts/notify.sh" "$_ma_text" >/dev/null 2>&1 && printf '%s' "$_ma_cause" > "$_ma_alert" ) &
+    fi
+  else
+    rm -f "$_ma_alert" 2>/dev/null || true
+  fi
+  unset _ma_cause _ma_text
+elif [ "${MAIN_AUTH_APPLIED:-}" = 1 ]; then
+  rm -f "$_ma_alert" 2>/dev/null || true
+fi
+unset _ma_alert
 _tmux_set_auth_globals
 
 # Layer 1 of CHANNELSAUTHRACE923, WITHOUT the secret in any argv (TOKENARGV929).
@@ -1389,35 +1803,82 @@ _tmux_set_auth_globals
 # "evaluated in the launched shell, never in argv" rule as the $(cat) in
 # CFG_ENV above. CFG_ENV still comes AFTER it in the pane command, so a mode
 # that exports its own token keeps overriding this one, as it did with -e.
+# Scope: this removes the secret from the tmux SERVER's command line (it lives
+# as long as the server). Layer 2's `set-environment -g NAME value` still puts it
+# on a short-lived tmux CLIENT argv, which exits at once and is not the server.
 # The file is rewritten on every launch; store/ is gitignored.
 AUTH_PANE_ENV=""
 _auth_file="$INSTALL_DIR/store/.channels-pane-auth"
-if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+# MAINAUTH1107: the post-file is sourced right after CFG_ENV in both new-session lines below (and in every respawn).
+AUTH_POST_ENV="{ [ ! -f $(sh_single_quote "$INSTALL_DIR/store/.channels-pane-auth-post") ] || . $(sh_single_quote "$INSTALL_DIR/store/.channels-pane-auth-post"); } && "
+# The fallback writer below hands the main pane the key only on a key-only install (B's rule): on a subscription
+# install an unapproved key would stop the pane at "Detected a custom API key".
+_auth_key_for_pane=""
+[ "$KEY_MODE" = keyonly ] && _auth_key_for_pane="${ANTHROPIC_API_KEY:-}"
+if [ "${MAIN_AUTH_APPLIED:-}" = 1 ]; then
+  # main-auth wrote the file for this mode (and removed it when the mode needs none).
+  [ -f "$_auth_file" ] && AUTH_PANE_ENV=". $(sh_single_quote "$_auth_file") && "
+elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "$_auth_key_for_pane" ]; then
+  # Fallback (no main-auth): a post-file from an earlier main-auth run would follow a mode this boot did not decide,
+  # and its launch record would tell the reauth-healer the pane runs on a key.
+  rm -f "$INSTALL_DIR/store/.channels-pane-auth-post" "$INSTALL_DIR/store/.main-auth-launched" 2>/dev/null || true
   _q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
   # Written to a NEW file (mktemp: 0600, O_EXCL, never follows a symlink) and
   # renamed over the final name, so the value never lands in a pre-existing
   # wider-mode file or through a symlink planted at that path (Geri, #1647
   # review: `umask 077; : >` only applies to a file it CREATES, and `>` follows
   # a symlink). mv replaces the name itself, not a symlink's target.
-  _auth_tmp="$(mktemp "$_auth_file.XXXXXX")" || _auth_tmp=""
-  if [ -n "$_auth_tmp" ]; then
-    {
-      [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && printf 'export CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$(_q "$CLAUDE_CODE_OAUTH_TOKEN")"
-      [ -n "${ANTHROPIC_API_KEY:-}" ] && printf 'export ANTHROPIC_API_KEY=%s\n' "$(_q "$ANTHROPIC_API_KEY")"
-      true
-    } > "$_auth_tmp"
-    if mv -f "$_auth_tmp" "$_auth_file"; then
+  # Every failure below is NAMED (store/channels-failures.log + stderr), never
+  # silent: without the file the pane starts with no token whenever the dashboard
+  # worker created the tmux server first, and the old `-e` path had no such
+  # failure mode. A failed or empty write is never renamed over the final name.
+  # The launch still proceeds: layer 2 (set-environment -g) is the fallback.
+  _auth_fail() {
+    local _m
+    _m="$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN pane auth file NOT written ($1): the channels pane gets the token only through the tmux server global env"
+    echo "$_m" >> "$INSTALL_DIR/store/channels-failures.log" 2>/dev/null || true
+    echo "$_m" >&2
+  }
+  # A launch killed between mktemp and mv leaves a 0600 temp file that holds the
+  # token: sweep those before writing a new one. Only STALE ones (older than a
+  # minute): a concurrent launch may be between its own mktemp and mv right now,
+  # and sweeping its live temp file would make its next write create a fresh
+  # file (see the umask below) or rename nothing.
+  find "$(dirname "$_auth_file")" -maxdepth 1 -type f -name "$(basename "$_auth_file").??????" -mmin +1 -exec rm -f {} + 2>/dev/null || true
+  _auth_tmp="$(mktemp "$_auth_file.XXXXXX" 2>/dev/null)" || _auth_tmp=""
+  if [ -z "$_auth_tmp" ]; then
+    _auth_fail "mktemp failed"
+  else
+    # The writes run under umask 077: should the temp file vanish between mktemp
+    # and here, `>>` creates a new one, and that one must be 0600 too.
+    if (
+      umask 077
+      if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+        printf 'export CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$(_q "$CLAUDE_CODE_OAUTH_TOKEN")" >> "$_auth_tmp" || exit 1
+      fi
+      if [ -n "$_auth_key_for_pane" ]; then
+        printf 'export ANTHROPIC_API_KEY=%s\n' "$(_q "$_auth_key_for_pane")" >> "$_auth_tmp" || exit 1
+      fi
+    ) 2>/dev/null; then _auth_ok=1; else _auth_ok=0; fi
+    if [ "$_auth_ok" != 1 ] || [ ! -s "$_auth_tmp" ]; then
+      _auth_fail "write failed"
+      rm -f "$_auth_tmp" 2>/dev/null || true
+    elif mv -f "$_auth_tmp" "$_auth_file"; then
       AUTH_PANE_ENV=". $(sh_single_quote "$_auth_file") && "
     else
+      _auth_fail "rename failed"
       rm -f "$_auth_tmp" 2>/dev/null || true
     fi
   fi
+  unset -f _auth_fail
+  unset _auth_ok
   unset -f _q
   unset _auth_tmp
 else
-  rm -f "$_auth_file" 2>/dev/null || true
+  [ "${MAIN_AUTH_APPLIED:-}" = 1 ] || rm -f "$INSTALL_DIR/store/.main-auth-launched" 2>/dev/null || true
+  rm -f "$_auth_file" "$INSTALL_DIR/store/.channels-pane-auth-post" 2>/dev/null || true
 fi
-unset _auth_file
+unset _auth_file _auth_key_for_pane
 
 # Owner commands (ELSOKOR922 spec D-4): the Telegram plugin answers /status
 # and /help itself, so those two never reach the session's command hook. Take
@@ -1430,11 +1891,26 @@ unset _auth_file
 # top. The outcome lands in store/telegram-plugin-patch.json for /status.
 if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   if [ -n "$CFG_ENV" ]; then
-    CLAUDE_CONFIG_DIR="$_cfg_dir" python3 "$INSTALL_DIR/scripts/patch-telegram-plugin.py" --state "$INSTALL_DIR/store/telegram-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
+    CLAUDE_CONFIG_DIR="$_MAIN_CFG_DIR" python3 "$INSTALL_DIR/scripts/patch-telegram-plugin.py" --state "$INSTALL_DIR/store/telegram-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
   else
     python3 "$INSTALL_DIR/scripts/patch-telegram-plugin.py" --state "$INSTALL_DIR/store/telegram-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
   fi
 fi
+
+# Discord answer buttons (DCBTN1023): the plugin's reply tool gets an optional
+# `buttons` list. Same rules as the Telegram patch above: before the plugin is
+# spawned, only the cache this session launches from, idempotent, a missing
+# anchor leaves the file unchanged with one loud line, never fails the start.
+# Also when Discord is only co-listened (CHANNEL_PLUGINS_EXTRA).
+case " $CHANNEL_PROVIDER $CHANNEL_PLUGINS_EXTRA " in
+  *" discord "*|*" discord@"*)
+    if [ -n "$CFG_ENV" ]; then
+      CLAUDE_CONFIG_DIR="$_MAIN_CFG_DIR" python3 "$INSTALL_DIR/scripts/patch-discord-plugin.py" --state "$INSTALL_DIR/store/discord-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
+    else
+      python3 "$INSTALL_DIR/scripts/patch-discord-plugin.py" --state "$INSTALL_DIR/store/discord-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
+    fi
+    ;;
+esac
 
 # Hybrid channel-coordinator model: the native plugin stays the PRIMARY inbound
 # path (it always polls getUpdates here -- never outbound-only). The standalone
@@ -1464,6 +1940,24 @@ fi
 # shellcheck disable=SC2046,SC2086
 wait_for_channel_hosts $(channel_wait_hosts "$CHANNEL_PROVIDER" $CHANNEL_PLUGINS_EXTRA) || true
 $TMUX kill-session -t "=$SESSION:" 2>/dev/null || true
+# GROMZONEEDSAUTH1109 (Samu 74033): a launch that carries the Gromzo channel first takes the Gromzo server's cached
+# needs-auth entry out of the config dir it launches with. Measured on the QA VPS 11-09 (V30, V31): a gromzo-pending
+# session's failed plugin start left "plugin:gromzo-channel:gromzo" in <config dir>/mcp-needs-auth-cache.json, and the
+# next session skipped that server at start and stayed deaf until a /mcp reconnect. Only that key goes, the rest of the
+# file stays byte for byte; anything unexpected is a no-op with its reason (src/web/gromzo-needs-auth.ts). The line goes
+# to this script's stderr (channels.error.log), and a failure never blocks the start. The config dir is the one this
+# session launches with: its own CLAUDE_CONFIG_DIR when CFG_ENV set one, else the inherited one / ~/.claude.
+case " $CHANNELS_ARG " in
+  *" plugin:gromzo-channel@gromzo-local "*)
+    if [ -n "$CFG_ENV" ]; then _gz_na_dir="$_MAIN_CFG_DIR"; else _gz_na_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; fi
+    if command -v node >/dev/null 2>&1 && [ -f "$INSTALL_DIR/scripts/gromzo-needs-auth-clear.mjs" ]; then
+      node "$INSTALL_DIR/scripts/gromzo-needs-auth-clear.mjs" "$_gz_na_dir" || true
+    else
+      echo "gromzo-needs-auth: no-op: node or scripts/gromzo-needs-auth-clear.mjs missing: $_gz_na_dir" >&2
+    fi
+    unset _gz_na_dir
+    ;;
+esac
 # TMUXSERVERREAP929: create the session WITHOUT this shell's state-dir var in
 # the tmux client's environment. The export above is meant for THIS session's
 # claude/poller, and the command below re-exports it for the pane anyway. But
@@ -1476,8 +1970,8 @@ $TMUX kill-session -t "=$SESSION:" 2>/dev/null || true
 # the server's global environment, so every sub-agent session inherited the
 # MAIN session's channel state dir. The -g -u after the launch cleans a server
 # polluted earlier.
-env -u "$STATE_ENV_VAR" $TMUX new-session -d -s "$SESSION" -c "$INSTALL_DIR" \
-  "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${CUSTOM_PROVIDER_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}--channels plugin:${PLUGIN_ID}${EXTRA_CHANNELS}"
+env -u "$STATE_ENV_VAR" $_AKM_ENV_UNSET $TMUX new-session -d -s "$SESSION" -c "$INSTALL_DIR" \
+  "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
 # The server certainly exists now: see CHANNELSAUTHRACE923 above.
 _tmux_set_auth_globals
 # remain-on-exit: without this, if the pane's claude process dies for ANY
@@ -1543,7 +2037,17 @@ _answer_accept_dialog() {
 }
 
 _eperm_restarted=0
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+# #2389: the guard watches the pane for CHANNELS_BOOT_GUARD_S seconds (default
+# 90, was a fixed 12). REPORTED (2026-10-31, Linux/Discord): on a lagging boot
+# the trust dialog was drawn after the 12 s window, nobody answered it, and the
+# session sat on it until the /rename step. The loop still leaves at once on the
+# ready banner, so a normal boot does not wait longer. Not a positive integer ->
+# the default.
+_boot_guard_s="${CHANNELS_BOOT_GUARD_S:-90}"
+case "$_boot_guard_s" in ''|*[!0-9]*|0) _boot_guard_s=90 ;; esac
+i=0
+while [ "$i" -lt "$_boot_guard_s" ]; do
+  i=$((i + 1))
   sleep 1
   pane=$($TMUX capture-pane -t "=$SESSION:" -p 2>/dev/null || true)
   case "$pane" in
@@ -1568,8 +2072,8 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
         # invasive change (a stable fallback dir + a seeded ~/.claude.json project
         # entry); see the PR description / card 7EB18437.
         [ -e "$INSTALL_DIR/CLAUDE.md" ] && ln -sf "$INSTALL_DIR/CLAUDE.md" "$_CHANNELS_STARTDIR/CLAUDE.md" 2>/dev/null || true
-        env -u "$STATE_ENV_VAR" $TMUX new-session -d -s "$SESSION" -c "$_CHANNELS_STARTDIR" \
-          "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${CUSTOM_PROVIDER_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}--channels plugin:${PLUGIN_ID}${EXTRA_CHANNELS}"
+        env -u "$STATE_ENV_VAR" $_AKM_ENV_UNSET $TMUX new-session -d -s "$SESSION" -c "$_CHANNELS_STARTDIR" \
+          "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
         # See the primary new-session above: remain-on-exit keeps the pane
         # (and session) alive if claude dies early, so the scheduled relaunch
         # can always find it. This is the /tmp-fallback launch path, same fix.
@@ -1588,19 +2092,22 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
       sleep 1
       continue
       ;;
+    # 2.1.296 dropped "channel" and the colon from the ready banner
+    # ("Listening for messages from <x>"); match both wordings.
+    # Before the welcome branch (Dani 63870, #2389): a pane that shows the ready
+    # banner is never answered with the welcome's blind Enter, which would land
+    # in the live input box.
+    *"Listening for channel messages"*|*"Listening for messages from"*)
+      break
+      ;;
     *"Welcome to Claude Code"*)
       $TMUX send-keys -t "=$SESSION:" Enter
       sleep 1
       continue
       ;;
-    # 2.1.296 dropped "channel" and the colon from the ready banner
-    # ("Listening for messages from <x>"); match both wordings.
-    *"Listening for channel messages"*|*"Listening for messages from"*)
-      break
-      ;;
   esac
 done
-unset _eperm_restarted
+unset _eperm_restarted _boot_guard_s
 
 # Set agent name once the session is ready. (/remote-control dropped: the operator no
 # longer uses Remote Control.)
@@ -1609,13 +2116,15 @@ sleep 1
 # #1954: text and Enter go separately, and the Enter is repeated (bounded) while
 # the input box still holds the command -- a one-shot send whose Enter was lost
 # parked `/rename` in the box for an hour after a reboot. See the library.
-# If the library cannot be loaded, the old one-shot send still names the session.
+# If the library cannot be loaded, NOTHING is typed (TYPINGPATHS1114): the old
+# one-shot send typed the name without `-l` and looked only for an at-sign, so
+# it was the one place where a name reached the pane unchecked. The session
+# then keeps its default name, and this line says why.
 # shellcheck source=lib/main-rename.sh
 if . "$INSTALL_DIR/scripts/lib/main-rename.sh"; then
   main_rename_send "$TMUX" "=$SESSION:" "$_bot_name" || true
 else
-  echo "$(date '+%F %T') channels.sh: scripts/lib/main-rename.sh could not be loaded -- one-shot /rename" >&2
-  $TMUX send-keys -t "=$SESSION:" "/rename ${_bot_name}" Enter
+  echo "$(date '+%F %T') channels.sh: scripts/lib/main-rename.sh could not be loaded -- boot /rename NOT typed, the session keeps its default name (TYPINGPATHS1114)" >&2
 fi
 unset _bot_name
 
@@ -1676,13 +2185,26 @@ date +%s > "$INSTALL_DIR/store/.channel-last-respawn"
 #   - EFFECT: after a fired unlock the bun-poller check re-runs and the log
 #     records whether the plugin actually came up -- a green "firing unlock"
 #     line alone said nothing about whether the fix landed.
+# SLACKWATCHDOGNODE1113: the plugin poller under a claude pid. The Telegram plugin is a bun child; the Slack plugin
+# is a Node (tsx) child whose argv names its slack-channel plugin root, and a bun-only check never finds it.
+plugin_child_pid() {
+  [ -n "$1" ] || return 0
+  case "$CHANNEL_PROVIDER" in
+    slack) /usr/bin/pgrep -P "$1" -f '/slack-channel/' 2>/dev/null | head -1 ;;
+    *)     /usr/bin/pgrep -P "$1" bun 2>/dev/null | head -1 ;;
+  esac
+}
 (
+  # GROMZONOPROVIDER1108: the Gromzo plugin runs on Node and is never in a "failed" /mcp row this unlock handles.
+  [ "$CHANNEL_PROVIDER" = "gromzo" ] && exit 0
+  # CHANNELUNCONF1110: no primary channel was launched, so there is no plugin row to unlock and nothing to type.
+  [ "$CHANNEL_UNCONFIGURED" = "1" ] && exit 0
   sleep 15
   CLAUDE_PID="$($TMUX list-panes -t "=$SESSION:" -F '#{pane_pid}' 2>/dev/null | head -1)"
   # Check 1: bun grandchild of the marveen-channels claude
   BUN_CHILD=""
   if [ -n "$CLAUDE_PID" ]; then
-    BUN_CHILD="$(/usr/bin/pgrep -P "$CLAUDE_PID" bun 2>/dev/null | head -1)"
+    BUN_CHILD="$(plugin_child_pid "$CLAUDE_PID")"
   fi
   if [ -n "$BUN_CHILD" ]; then
     # Plugin is alive via the authoritative process-tree check. Don't probe the
@@ -1792,7 +2314,7 @@ date +%s > "$INSTALL_DIR/store/.channel-last-respawn"
     for _w in 1 2 3 4 5 6 7 8 9 10 11 12; do
       sleep 5
       if [ -n "$CLAUDE_PID" ]; then
-        BUN_AFTER="$(/usr/bin/pgrep -P "$CLAUDE_PID" bun 2>/dev/null | head -1)"
+        BUN_AFTER="$(plugin_child_pid "$CLAUDE_PID")"
       fi
       [ -n "$BUN_AFTER" ] && break
     done
@@ -1814,6 +2336,14 @@ fi
 # failure and exit non-zero so the service manager's own back-off kicks in
 # instead of tight-looping and burning API tokens.
 START_TS=$(date +%s)
+
+# DAILYRACE1024: the session is launched and past its dialogs; only now may the
+# daily update swap the binary under it. A session that is already gone does
+# not get it: this start exits as a rapid failure, and the next start, under a
+# session that came up, runs the check instead.
+if $TMUX has-session -t "=$SESSION:" 2>/dev/null; then
+  claude_daily_check_start
+fi
 
 # Plugin liveness watchdog (main channels session only) -- a last-resort
 # backstop UNDER the dashboard channel-monitor, not a replacement. The monitor
@@ -1881,8 +2411,66 @@ PLUGIN_NEVER_STARTED_DEADLINE=$((START_TS + PLUGIN_NEVER_STARTED_BUDGET))
 # Died-after-up budget: once we have seen the plugin alive, a continuous
 # disappearance this long means it crashed and is not self-recovering.
 PLUGIN_DEAD_GRACE=180
+# RELOADDEADGRACE1040: how long to wait inside the dead-grace window before
+# trying one in-place /reload-plugins. Half the grace leaves the other half
+# for the reload to actually take effect (bun poller respawn + reconnect)
+# before we give up and sacrifice the whole session.
+PLUGIN_RELOAD_AFTER=90
+# RESTARTCOALESCE1103: how long after store/.channel-last-respawn (epoch
+# seconds) a plugin disappearance is still the doing of the restart that wrote
+# the stamp, not a genuine unexplained crash. Compared against the FIXED stamp
+# (NOW - stamp), never against PLUGIN_DEAD_SINCE: the suppression branch below
+# leaves PLUGIN_DEAD_SINCE alone so it keeps the real death time, and a window
+# measured from it would slide.
+#
+# The value mirrors RESUME_GRACE_MS in src/web/channel-monitor.ts, which reads
+# this exact stamp file for the same question ("how long can a full resume
+# legitimately take", tuned 90s -> 150s -> 240s there). Two readers of one fact
+# should agree on it.
+#
+# Two writers, both covered ON PURPOSE:
+# - channel-monitor.ts writeRespawnStamp() on an in-process hard restart
+#   (e.g. a context-guard handoff restart). That restart tears the MCP server
+#   down just like a crash would, already has a fresh claude process and its
+#   own plugin-unlock probe scheduled, so exiting here as well would only
+#   sacrifice the conversation a second time.
+# - this script itself, on every start (the `date +%s >` line near the top).
+#   So the suppression also holds for the first $RESPAWN_SETTLE_BUDGET seconds
+#   after the watchdog's own start. That is intended: a plugin that came up
+#   and dropped again inside the cold-start window is still settling (the
+#   plugin-unlock probe and the /mcp handshake run in that window), and a
+#   restart there would cut the very startup it is waiting for. The delay is
+#   bounded: PLUGIN_DEAD_SINCE is not reset while suppressed, so once the
+#   budget runs out a plugin dead for $PLUGIN_DEAD_GRACE or longer exits on
+#   the next tick. Worst case: exit at start + RESPAWN_SETTLE_BUDGET instead of
+#   death + PLUGIN_DEAD_GRACE.
+RESPAWN_SETTLE_BUDGET=240
+
+# Pure verdict for one died-after-up watchdog tick, so the branch order is
+# testable without tmux (src/__tests__/channels-dead-after-up-verdict.test.ts).
+# Args: NOW DEAD_SINCE RESPAWN_STAMP RELOAD_ATTEMPTED(true|false)
+# stdout, exactly one word:
+#   suppress -- the respawn stamp is within $RESPAWN_SETTLE_BUDGET: keep watching
+#   exit     -- dead for $PLUGIN_DEAD_GRACE or longer: exit for a restart
+#   reload   -- dead for $PLUGIN_RELOAD_AFTER or longer, no reload tried yet
+#   wait     -- none of the above yet
+# A non-numeric or missing stamp counts as 0 (no stamp: nothing explains it).
+dead_after_up_verdict() {
+  _dv_now="$1"; _dv_since="$2"; _dv_stamp="$3"; _dv_tried="$4"
+  case "$_dv_stamp" in (*[!0-9]*|'') _dv_stamp=0 ;; esac
+  if [ "$_dv_stamp" -gt 0 ] && [ "$((_dv_now - _dv_stamp))" -le "$RESPAWN_SETTLE_BUDGET" ]; then
+    echo suppress
+  elif [ "$((_dv_now - _dv_since))" -ge "$PLUGIN_DEAD_GRACE" ]; then
+    echo exit
+  elif [ "$_dv_tried" != "true" ] && [ "$((_dv_now - _dv_since))" -ge "$PLUGIN_RELOAD_AFTER" ]; then
+    echo reload
+  else
+    echo wait
+  fi
+}
 PLUGIN_SEEN_ONCE=false
 PLUGIN_DEAD_SINCE=0
+PLUGIN_RELOAD_ATTEMPTED=false
 # Set to 1 when the watchdog below breaks out ON PURPOSE to be restarted. The
 # exit status has to carry that intent: a watchdog exit is not a normal one, and
 # a unit still carrying the old Restart=on-failure would read exit 0 as "this
@@ -1965,6 +2553,45 @@ while $TMUX has-session -t "=$SESSION:" 2>/dev/null; do
   _pane_pid_now="$($TMUX list-panes -t "=$SESSION:" -F '#{pane_pid}' 2>/dev/null | head -1)"
   [ -n "$_pane_pid_now" ] && _watchdog_claude_pid="$_pane_pid_now"
   unset _pane_pid_now
+  # GROMZONOPROVIDER1108: a gromzo-pending session is not a plugin that failed to start: no never-started budget,
+  # a readiness poll every 60 s, and one restart when the main agent can take its Gromzo channel.
+  if [ "$CHANNEL_PROVIDER" = "gromzo" ] && [ "$GROMZO_PENDING" = "1" ]; then
+    if [ "$((NOW - GROMZO_LAST_POLL))" -ge 60 ]; then
+      GROMZO_LAST_POLL=$NOW
+      # GROMZOPLUGREG1109: a changed reason is said once (e.g. not_enrolled -> plugin_not_registered), never per poll.
+      if command -v main_gromzo_pending_reason >/dev/null 2>&1; then
+        _gz_reason="$(main_gromzo_pending_reason "$MAIN_AGENT_ID")"
+        if [ -n "$_gz_reason" ] && [ "$_gz_reason" != "${GROMZO_LAST_REASON:-}" ]; then
+          echo "channels.sh: gromzo pending ($_gz_reason) -- still without the Gromzo channel" >&2
+          GROMZO_LAST_REASON="$_gz_reason"
+        fi
+        unset _gz_reason
+      fi
+      if command -v main_gromzo_primary_ready >/dev/null 2>&1 && main_gromzo_primary_ready "$MAIN_AGENT_ID"; then
+        echo "channels.sh: gromzo ready -- restarting the session with the Gromzo channel" >&2
+        respawn_log "gromzo-ready: the main agent can take its Gromzo channel now -- restarting $SESSION with it"
+        RESTART_REQUESTED=1
+        EXIT_REASON="gromzo-ready"
+        break
+      fi
+    fi
+    continue
+  fi
+  # CHANNELUNCONF1110: an unconfigured session has no primary plugin on purpose: no never-started budget, a token poll
+  # every 60 s, and one restart when the token is set (the same rule as at the launch, main-channel-configured.sh).
+  if [ "$CHANNEL_UNCONFIGURED" = "1" ]; then
+    if [ "$((NOW - CHANNEL_UNCONF_LAST_POLL))" -ge 60 ]; then
+      CHANNEL_UNCONF_LAST_POLL=$NOW
+      if ! main_channel_unconfigured "$CHANNEL_PROVIDER" "$INSTALL_DIR" "$HOME"; then
+        echo "channels.sh: $CHANNEL_PROVIDER channel configured -- restarting the session with it" >&2
+        respawn_log "channel-configured: the $CHANNEL_PROVIDER token is set now -- restarting $SESSION with its channel"
+        RESTART_REQUESTED=1
+        EXIT_REASON="channel-configured"
+        break
+      fi
+    fi
+    continue
+  fi
   _plugin_alive=false
   _bot_hijacked=false
   if [ -f "$MAIN_BOT_PID_FILE" ]; then
@@ -2014,7 +2641,21 @@ while $TMUX has-session -t "=$SESSION:" 2>/dev/null; do
   # failure the watchdog exists to catch, silently defeated. Single-agent
   # installs never saw this because there was only ever one plugin process to
   # find, and it happened to be the right one.
-  if [ "$_plugin_alive" != "true" ] && [ "$_bot_hijacked" != "true" ]; then
+  if [ "$CHANNEL_PROVIDER" = "slack" ]; then
+    # SLACKWATCHDOGNODE1113: the Slack plugin is a Node (tsx) child of THIS session's claude, never a bun process,
+    # so the bun check below can never see it: measured 2026-11-13 on a Slack main agent, the live plugin was missed
+    # and the never-started budget restarted the healthy session at 600, 1200 and 2400 s (exit 1, OnFailure alert).
+    if [ "$_plugin_alive" != "true" ] && [ "$_bot_hijacked" != "true" ] \
+      && [ -n "$_watchdog_claude_pid" ] && /usr/bin/pgrep -P "$_watchdog_claude_pid" -f '/slack-channel/' >/dev/null 2>&1; then
+      _plugin_alive=true
+    fi
+  elif [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+    # The Gromzo plugin: a Node child of THIS session's claude whose command names the gromzo-channel plugin root
+    # (no bot.pid, no Bun; GROMZO_ROOT_RE / SLUG_RX gromzo in the TS probes).
+    if [ -n "$_watchdog_claude_pid" ] && /usr/bin/pgrep -P "$_watchdog_claude_pid" -f '/gromzo-channel/' >/dev/null 2>&1; then
+      _plugin_alive=true
+    fi
+  elif [ "$_plugin_alive" != "true" ] && [ "$_bot_hijacked" != "true" ]; then
     if [ -n "$_watchdog_claude_pid" ] && /usr/bin/pgrep -P "$_watchdog_claude_pid" bun >/dev/null 2>&1; then
       _plugin_alive=true
     fi
@@ -2023,6 +2664,7 @@ while $TMUX has-session -t "=$SESSION:" 2>/dev/null; do
   if [ "$_plugin_alive" = "true" ]; then
     PLUGIN_SEEN_ONCE=true
     PLUGIN_DEAD_SINCE=0
+    PLUGIN_RELOAD_ATTEMPTED=false
     # The plugin came up, so this host is not in the never-starting state:
     # drop the streak so the next cold start gets the fast 10-minute watchdog
     # again instead of inheriting a 40-minute budget from an old outage.
@@ -2036,13 +2678,56 @@ while $TMUX has-session -t "=$SESSION:" 2>/dev/null; do
     if [ "$PLUGIN_DEAD_SINCE" -eq 0 ]; then
       PLUGIN_DEAD_SINCE=$NOW
       echo "WARN: $CHANNEL_PROVIDER plugin (bot.pid) disappeared -- ${PLUGIN_DEAD_GRACE}s grace before restart" >&2
-    elif [ "$((NOW - PLUGIN_DEAD_SINCE))" -ge "$PLUGIN_DEAD_GRACE" ]; then
+    fi
+    # RESTARTCOALESCE1103: before counting this disappearance towards a
+    # systemd-level restart, check whether it is already explained. A
+    # channel-monitor.ts hard restart (e.g. a context-guard handoff restart,
+    # which tears down the MCP server with SIGINT/SIGTERM just like a crash
+    # would -- confirmed 2026-11-03 against
+    # ~/.cache/claude-cli-nodejs/.../mcp-logs-plugin-telegram-telegram/*.jsonl
+    # and store/dashboard.log "context-guard: acting" entries) writes
+    # store/.channel-last-respawn at the moment it respawns the pane. While
+    # we are still within $RESPAWN_SETTLE_BUDGET of THAT FIXED stamp (never
+    # compared against the sliding PLUGIN_DEAD_SINCE -- see the budget's own
+    # comment above for why), the disappearance is that restart's own doing:
+    # it already has a fresh claude process and its own plugin-unlock probe
+    # scheduled, so exiting here too would only sacrifice the conversation a
+    # second time for nothing. Keep watching instead of counting towards
+    # exit; PLUGIN_DEAD_SINCE is left untouched so it keeps tracking the real
+    # death time for whoever reads it once the settle budget runs out.
+    _respawn_stamp="$(cat "$INSTALL_DIR/store/.channel-last-respawn" 2>/dev/null | tr -d '[:space:]')"
+    case "$_respawn_stamp" in (*[!0-9]*|'') _respawn_stamp=0 ;; esac
+    _dead_verdict="$(dead_after_up_verdict "$NOW" "$PLUGIN_DEAD_SINCE" "$_respawn_stamp" "$PLUGIN_RELOAD_ATTEMPTED")"
+    if [ "$_dead_verdict" = "suppress" ]; then
+      respawn_log "died-after-up-suppressed: $CHANNEL_PROVIDER plugin gone, but store/.channel-last-respawn ($_respawn_stamp) explains it (within ${RESPAWN_SETTLE_BUDGET}s settle budget, $((NOW - _respawn_stamp))s elapsed) -- the restart that wrote the stamp (an in-process hard restart, or this watchdog's own start) is still settling, not restarting again"
+    elif [ "$_dead_verdict" = "exit" ]; then
       echo "WARN: $CHANNEL_PROVIDER plugin dead for $((NOW - PLUGIN_DEAD_SINCE))s -- exiting for service-manager restart" >&2
-      respawn_log "died-after-up: $CHANNEL_PROVIDER plugin dead for $((NOW - PLUGIN_DEAD_SINCE))s -- exiting for service-manager restart -- mcp-log tail: $(mcp_plugin_log_tail)"
+      respawn_log "died-after-up: $CHANNEL_PROVIDER plugin dead for $((NOW - PLUGIN_DEAD_SINCE))s (RESTARTCOALESCE1103 saw respawn_stamp=$_respawn_stamp, settle_budget=${RESPAWN_SETTLE_BUDGET}s -- did not explain the gap) -- exiting for service-manager restart -- mcp-log tail: $(mcp_plugin_log_tail)"
       RESTART_REQUESTED=1
       EXIT_REASON="plugin-died"
       break
+    elif [ "$_dead_verdict" = "reload" ]; then
+      # RELOADDEADGRACE1040: the only thing measured to reliably revive a
+      # dead/absent plugin (RELOADPLUGINSABSENT1032, measured 2026-10-31 on
+      # the never-started path) is /reload-plugins. Until now this
+      # died-after-up path never tried it -- it went straight from "plugin
+      # gone" to "kill the whole session and lose the conversation", even
+      # though $PLUGIN_DEAD_GRACE leaves time for an in-place revival first.
+      # One shot, only into a provably idle pane (MCPDUP806 discipline -- never
+      # type over a live turn or someone else's parked draft; an unverifiable
+      # or busy pane just retries next tick), with the rest of the grace
+      # window left afterwards for the plugin to actually come back before we
+      # give up and restart.
+      _reload_probe="$($TMUX capture-pane -t "=$SESSION:" -e -p 2>/dev/null | probe_pane_input_state)"
+      if [ "$_reload_probe" = "idle" ]; then
+        $TMUX send-keys -t "=$SESSION:" '/reload-plugins' Enter
+        PLUGIN_RELOAD_ATTEMPTED=true
+        echo "WARN: $CHANNEL_PROVIDER plugin dead for $((NOW - PLUGIN_DEAD_SINCE))s -- sent /reload-plugins, waiting out the rest of the ${PLUGIN_DEAD_GRACE}s grace before restart" >&2
+        respawn_log "died-after-up-reload-attempt: $CHANNEL_PROVIDER plugin dead for $((NOW - PLUGIN_DEAD_SINCE))s -- sent /reload-plugins"
+      fi
+      unset _reload_probe
     fi
+    unset _respawn_stamp _dead_verdict
   else
     # Never came up at all (e.g. a Claude Code build that silently disables
     # --channels). Give it the full cold-start budget, then restart.
@@ -2062,7 +2747,12 @@ while $TMUX has-session -t "=$SESSION:" 2>/dev/null; do
 done
 
 ELAPSED=$(( $(date +%s) - START_TS ))
-if [ "$ELAPSED" -lt 30 ]; then
+# GROMZORAPIDREADY1109 (Samu 73998): a "gromzo ready" exit is a PLANNED restart, not a failed start. START_TS is set
+# only after the launch and its dialogs, and the pending poll's first check runs at once (GROMZO_LAST_POLL=0), so
+# that exit always came "after 5s": measured on the QA VPS 11-09, every ready exit counted as a rapid failure, the
+# 3rd and 4th waited 60 s, the 5th 300 s and ended as exit 1 FAILURE. It is never counted here.
+# CHANNELUNCONF1110: "channel-configured" is the same kind of planned restart (the token poll also runs at once).
+if [ "$ELAPSED" -lt 30 ] && [ "$EXIT_REASON" != "gromzo-ready" ] && [ "$EXIT_REASON" != "channel-configured" ]; then
   echo "WARN: channels session exited after ${ELAPSED}s (likely config error). Check logs." >&2
   rapid_exit_log_line "$ELAPSED" "$EXIT_REASON" "$PANE_EXIT_STATUS" >> "$INSTALL_DIR/store/channels-failures.log"
   # c5296a52: count the RAPID-EXIT lines, not every line in the file. The same log carries
@@ -2088,7 +2778,12 @@ rm -f "$INSTALL_DIR/store/channels-failures.log"
 # A watchdog exit asked for a restart, so it must NOT look like a clean finish.
 # Written as an if (not `[ ] && exit 1`) so a future `set -e` cannot turn the
 # false branch into an accidental non-zero exit of the whole script.
-if [ "$RESTART_REQUESTED" = "1" ]; then
+# GROMZORAPIDREADY1109: except the "gromzo ready" exit: a planned restart, so it ends 0 (no FAILURE, no OnFailure=).
+# The restart still comes: the Linux unit is Restart=always (update.sh migrate_channels_restart moves an old
+# on-failure unit to always in the same update that brings this script) and launchd's KeepAlive=true restarts on any
+# exit.
+# CHANNELUNCONF1110: the "channel configured" exit too.
+if [ "$RESTART_REQUESTED" = "1" ] && [ "$EXIT_REASON" != "gromzo-ready" ] && [ "$EXIT_REASON" != "channel-configured" ]; then
   exit 1
 fi
 exit 0

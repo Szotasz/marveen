@@ -2,22 +2,25 @@ import {
   createAgentMessage, getPendingMessages, listAgentMessages, getRecipientQueueState,
   getAgentConversation, getAgentConversationThreads,
   getKanbanSeqByIdPrefix,
-  markMessageDone, markMessageFailed, getAgentMessage,
+  markMessageDone, closeOpenMessage, closeMessageAsRecipient, getAgentMessage,
+  getDb, markPendingMessageFailed, countPairMessagesSinceHumanTurn, PAIR_BUDGET_HELD_PREFIX,
   closeOtelSpan,
   getPendingBacklogByAgent,
   countNewerMessagesForRows,
   getHeartbeatKanbanLive,
   COMPLETION_REPORT_PREFIX,
-  type AgentMessage,
-} from '../../db.js'
+  type AgentMessage, signedRowOverDelivered } from '../../db.js'
 import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
 import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
+import { rowSigOk } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
+import { COMPANION_SENDER_ID } from '../sanitize.js'
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
-import { isKnownAgent } from '../agent-config.js'
-import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
+import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
+import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
 import { isAgentRunning } from '../agent-process.js'
+import { MESSAGE_ABANDON_WINDOW_MS } from '../message-abandon.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { isHeartbeatTemplateLeak, stampHeartbeatHeader } from '../heartbeat-header-stamp.js'
@@ -25,9 +28,29 @@ import { verifyHeartbeatKanban, HEARTBEAT_KANBAN_WINDOW_SEC } from '../heartbeat
 import { buildFreshnessInfo, type MessageFreshness } from '../agent-message-wrap.js'
 import { parseQualifiedId, formatQualifiedId, isQualifiedId } from '../federation/address.js'
 import { getFederationConfig } from '../federation/config.js'
-import { decidePriority, parsePriorityField } from '../message-priority.js'
+import { containsPrivateData } from '../federation/capabilities.js'
+import { FEDERATION_MAX_CONTENT_BYTES } from '../federation/bridge.js'
+import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federation/outbound-scrub.js'
+import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, pairBudgetWindowHours } from '../message-priority.js'
 import { rankedSenders } from '../../delivery-order.js'
+import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
 import type { RouteContext } from './types.js'
+
+// A VOICE_CHANNEL_ID that is not a usable agent id was replaced by the default in
+// config.ts (which cannot log, VOICECHANNELID1022); say so once, when the message
+// routes load -- otherwise a relay writing under the configured name would get
+// a silent 403 and the operator would not know why. When the default names
+// another sender too, the voice lane is OFF: that is an error, the relay is
+// refused until the operator picks a free id.
+const VOICE_ID_RULE = 'lowercase a-z, 0-9 and single dashes, at most 50 characters, not a system id, a SYSTEM_SENDER_IDS entry, the main agent, a sub-agent or the owner'
+if (VOICE_CHANNEL_DISABLED_BY !== undefined) {
+  logger.error(
+    { rejected: VOICE_CHANNEL_ID_INVALID, default: DEFAULT_VOICE_CHANNEL_ID, collidesWith: VOICE_CHANNEL_DISABLED_BY },
+    `voice channel lane is OFF: ${VOICE_CHANNEL_ID_INVALID === undefined ? 'VOICE_CHANNEL_ID is unset' : `VOICE_CHANNEL_ID=${JSON.stringify(VOICE_CHANNEL_ID_INVALID)} is not usable (${VOICE_ID_RULE})`}, and the default '${DEFAULT_VOICE_CHANNEL_ID}' is ${VOICE_CHANNEL_DISABLED_BY}; set VOICE_CHANNEL_ID in .env to a free id and restart`,
+  )
+} else if (VOICE_CHANNEL_ID_INVALID !== undefined) {
+  logger.warn({ rejected: VOICE_CHANNEL_ID_INVALID, using: VOICE_CHANNEL_AGENT_ID }, `VOICE_CHANNEL_ID=${JSON.stringify(VOICE_CHANNEL_ID_INVALID)} is not a usable voice channel id (${VOICE_ID_RULE}); the default '${VOICE_CHANNEL_AGENT_ID}' is used instead`)
+}
 
 // Should closing a message produce a reverse "[Eredmény]" notification to its sender?
 //
@@ -51,6 +74,77 @@ export function shouldNotifyDelegator(fromAgent: string, toAgent: string, conten
   if (!isKnownAgent(fromAgent)) return false
   if (content.startsWith(COMPLETION_REPORT_PREFIX)) return false
   return true
+}
+
+/**
+ * The completion receipt for a FEDERATED sender ("<system>/<agent>"), or why none is sent.
+ *
+ * shouldNotifyDelegator refuses such a sender (no local agent directory), so until this
+ * existed a peer's task closed here with a result never reached the peer: measured
+ * 2026-10-15, a peer answered our status question by closing it, and the answer was lost
+ * on both sides while the sender saw only `delivered`. The receipt is an ordinary
+ * qualified-recipient row, so the bridge delivers it like any other outbound message.
+ *
+ * OPT-IN: the receipt publishes the result to ANOTHER system, so closing a task never does
+ * that by itself. The closer asks for it with `"federated_receipt": true` (a JSON boolean)
+ * in the PUT body; without it the answer says `not-requested` and the result stays here.
+ * The local receipt is a different matter (it never leaves the machine) and keeps its default.
+ *
+ * Even when asked for, it is stricter than the local receipt, because it leaves the machine:
+ *   - no result, no receipt: the bridge carries no content-free acknowledgements;
+ *   - `notify: false` wins over the opt-in (`notify-false`): the closer said "no receipt";
+ *   - the result goes through the deterministic private-data scrub of the manifest (owner
+ *     name, chat id, this install's tokens, internal system names) AND the shape scrub
+ *     (findSensitiveShape: private keys, vendor/bearer/JWT/long hex/opaque tokens, home
+ *     paths, e-mail addresses, phone numbers). A hit WITHHOLDS the receipt -- it is not
+ *     redacted, since a half-scrubbed answer reads as a whole one -- and the reason names
+ *     the category, never the matched text;
+ *   - a receipt is never answered with a receipt (the [Eredmény] prefix), so the two
+ *     systems cannot ping-pong -- and an older peer refuses it anyway (qualified sender);
+ *   - an oversized result is cut on a code-point boundary (truncateUtf8), never mid-character.
+ * The header names the PEER's message id (remote_ref), not ours: ours means nothing there.
+ * Skips are returned, not swallowed: the PUT answer reports them, so the closer learns it
+ * has to send the answer as a separate message instead.
+ */
+export type FederatedReceiptSkip =
+  | 'not-requested' | 'notify-false'
+  | 'empty-result' | 'completion-report' | 'federation-disabled' | 'unknown-peer' | 'private-data'
+  | SensitiveShape
+
+export type FederatedReceipt =
+  | { send: true; content: string }
+  | { send: false; reason: FederatedReceiptSkip }
+
+export function federatedReceipt(
+  done: Pick<AgentMessage, 'id' | 'from_agent' | 'content' | 'remote_ref'>,
+  status: string,
+  result: string | undefined | null,
+  opts: { requested: boolean; notify?: boolean | null } = { requested: false },
+): FederatedReceipt | null {
+  const sender = parseQualifiedId(done.from_agent)
+  if (!sender) return null
+  if (!opts.requested) return { send: false, reason: 'not-requested' }
+  if (opts.notify === false) return { send: false, reason: 'notify-false' }
+  if (done.content.startsWith(COMPLETION_REPORT_PREFIX)) return { send: false, reason: 'completion-report' }
+  const text = (result ?? '').trim()
+  if (!text) return { send: false, reason: 'empty-result' }
+  const cfg = getFederationConfig()
+  if (!cfg.enabled) return { send: false, reason: 'federation-disabled' }
+  if (!cfg.peers.some((p) => p.id === sender.system.toLowerCase())) return { send: false, reason: 'unknown-peer' }
+  if (containsPrivateData(text)) return { send: false, reason: 'private-data' }
+  const shape = findSensitiveShape(text)
+  if (shape) return { send: false, reason: shape.shape }
+  // The ref is peer-supplied: keep it to a plain id so it cannot reshape the header line.
+  const ref = (done.remote_ref ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
+  const header = ref
+    ? `${COMPLETION_REPORT_PREFIX} msg_id:${ref} status:${status}`
+    : `${COMPLETION_REPORT_PREFIX} msg_id:ismeretlen status:${status} (nálunk msg ${done.id})`
+  // The peer cannot follow a local "read the rest" pointer, so the whole result goes, up to
+  // what the bridge accepts; only a result larger than that is cut, and the cut says so.
+  const cutNote = '\n... [levágva: a teljes eredmény nem fér át a hídon]'
+  const budget = FEDERATION_MAX_CONTENT_BYTES - Buffer.byteLength(`${header}\n\n${cutNote}`, 'utf8')
+  const body = Buffer.byteLength(text, 'utf8') > budget ? truncateUtf8(text, budget) + cutNote : text
+  return { send: true, content: `${header}\n\n${body}` }
 }
 
 /** The result a voice-channel answer is closed with: it is read by the relay, never delivered. */
@@ -158,8 +252,8 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/messages' && method === 'POST') {
     const body = await readBody(req)
-    const { from, to, content, origin_note, priority, urgent } = JSON.parse(body.toString()) as
-      { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown }
+    const { from, to, content, origin_note, priority, urgent, affects_current_work } = JSON.parse(body.toString()) as
+      { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown; affects_current_work?: unknown }
     if (!from?.trim() || !to?.trim() || !content?.trim()) {
       json(res, { error: 'from, to, and content are required' }, 400)
       return true
@@ -177,6 +271,21 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: urgent without a listed device key')
       json(res, { error: 'urgent delivery requires a device key listed in MESSAGE_URGENT_DEVICE_IDS; the shared dashboard token (the agent API) cannot send an urgent row' }, 403)
+      return true
+    }
+    // UNBLOCKS925: the optional, named exception to "wait for an idle pane". One value, set by the main agent
+    // alone, never inferred from the text; anything else is a loud 400 so a typo does not send an ordinary row.
+    // It reaches a busy pane exactly as an urgent row does, so it sits behind the SAME key: a second route around
+    // the urgent gate is what the gate exists to prevent. The sender name in the body is self-declared, so the key,
+    // not the name, is what authenticates the request.
+    const affects = validateAffectsCurrentWork(affects_current_work, from.trim(), MAIN_AGENT_ID)
+    if (!affects.ok) {
+      json(res, { error: affects.error }, 400)
+      return true
+    }
+    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+      logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: affects_current_work without a listed device key')
+      json(res, { error: 'affects_current_work requires a device key listed in MESSAGE_URGENT_DEVICE_IDS, the same key as urgent delivery; the shared dashboard token (the agent API) cannot set it' }, 403)
       return true
     }
     // HBTEMPLATELEAK1002: a heartbeat report that still carries its template's
@@ -270,12 +379,34 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // owner message. A device key is a per-device secret the sub-agents do not
     // have, so requiring it is what makes the id trustworthy at DELIVERY time,
     // where the auth context is long gone and only from_agent survives.
-    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && ctx.auth?.kind !== 'device') {
+    //
+    // FIGVOICELANE1125: and only a FULL device key, on the scope like the companion lane, not on kind === 'device'
+    // alone. The narrow keys (operator, messenger, companion) cannot reach this today -- their own gates stop them
+    // first (operator: /api/operator/* only; messenger: from = its own name, never the voice id; companion: its own
+    // id only) -- so this is defence in depth, kept in the one place the voice id is accepted. The voice relay sends
+    // with a full key (measured on a live install 2026-11-25), so nothing that works today stops.
+    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && !(ctx.auth?.kind === 'device' && ctx.auth.scope === 'full')) {
       logger.warn(
-        { from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none' },
-        'Rejected /api/messages POST as voice channel without a device key',
+        { from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', scope: ctx.auth?.scope },
+        'Rejected /api/messages POST as voice channel without a full device key',
       )
-      json(res, { error: `from '${VOICE_CHANNEL_AGENT_ID}' requires an enrolled device key, not the shared dashboard token` }, 403)
+      json(res, { error: `from '${VOICE_CHANNEL_AGENT_ID}' requires an enrolled full device key, not the shared dashboard token or a narrower key` }, 403)
+      return true
+    }
+    // Desktop companion (FIGURAKULCS1125): the companion id is the owner typing on the desktop companion, framed as
+    // such at delivery ('companion-inbound'). Like the voice channel the guard is the auth lane, but narrower: only a
+    // 'companion' SCOPED device key, never the shared token and never another device key. The other way round too: a
+    // companion key sends as this id only (the gate refuses anything else first; this is the route's own check).
+    const isCompanionSender = sanitizeAgentIdent(from) === COMPANION_SENDER_ID
+    const isCompanionKey = ctx.auth?.kind === 'device' && ctx.auth.scope === 'companion'
+    if (isCompanionSender !== isCompanionKey) {
+      logger.warn(
+        { from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', scope: ctx.auth?.scope },
+        'Rejected /api/messages POST: the companion sender id and a companion key go together',
+      )
+      json(res, { error: isCompanionSender
+        ? `from '${COMPANION_SENDER_ID}' requires a companion device key, not the shared dashboard token or another key`
+        : `a companion device key sends as '${COMPANION_SENDER_ID}' only` }, 403)
       return true
     }
     // Federation spoof guard: a slash-qualified from ("teodor/teodor") is the
@@ -317,7 +448,8 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // device-key gated above, which is a STRONGER check than this one.
     const isVoiceChannelSender = sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID
     const isSystemSender = SYSTEM_SENDERS.has(sanitizeAgentIdent(from))
-    if (!isOwnerSender && !isSystemSender && !isVoiceChannelSender && !isKnownAgent(sanitizeAgentIdent(from))) {
+    // The companion is the owner too, key-gated above (FIGURAKULCS1125).
+    if (!isOwnerSender && !isSystemSender && !isVoiceChannelSender && !isCompanionSender && !isKnownAgent(sanitizeAgentIdent(from))) {
       logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST from unregistered agent')
       json(res, { error: `unknown agent '${from.trim()}' -- from must be a registered fleet agent id` }, 403)
       return true
@@ -413,7 +545,9 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     const normalizedContent = normalizeKanbanRefs(stampHeartbeatHeader(content.trim()), getKanbanSeqByIdPrefix)
     // Card 06f062e4: optional attributability tag, self-declared like `from`
     // itself -- capped short so it stays a label, not a second content field.
-    const trimmedOriginNote = origin_note?.trim().slice(0, 120) || null
+    // FIGURAKULCS1125: a companion row's note is the server's, naming the key that sent it (audit); the gate refuses a
+    // client-sent origin_note on that lane.
+    const trimmedOriginNote = isCompanionSender ? `companion:${ctx.auth?.device ?? ''}`.slice(0, 120) : origin_note?.trim().slice(0, 120) || null
     // Card ad771121: the optional priority. Absent = "normal" (today's FIFO); an unknown value is a
     // loud 400. Checked after every guard above, so their answers keep their precedence; the budget
     // decision and the insert run back to back with no await between them.
@@ -422,19 +556,90 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: parsedPriority.error }, 400)
       return true
     }
-    // Review point 1: the owner's own rows (and the voice channel's) already rank above a peer high by
-    // their sender (delivery-order.ts), so the per-pair budget, which exists to bound PEER highs, does not
-    // apply to them: an explicit "high" is stored as asked and never downgraded.
-    //
-    // Precedence (delivery-order.ts): STOP, urgent, system/owner, high, the rest. An urgent row is
-    // already above high by its own column, so it does not go through the per-pair budget at all
-    // and is stored with priority 0: it never spends that budget.
-    const decided = urgent === true
-      ? { priority: 0 as const, downgraded: false }
-      : rankedSenders().includes(from.trim())
-        ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
-        : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
-    const msg = createAgentMessage(from.trim(), storedTo, normalizedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority })
+    // FEATURE 1A: the opt-in inter-agent pair budget (web/message-priority.ts), read fresh per request. It
+    // applies only to a pair of two DISTINCT local agents, so what is already known here decides without a
+    // history read: OFF, an urgent row, a ranked sender, a federated id, a self-addressed row, or an
+    // endpoint that is not a local agent (the voice mailbox, an external system) all take the original
+    // path, untouched. The known-agent checks run only while the budget is ON: they are filesystem probes,
+    // and OFF must cost nothing. Ranked senders match on the exact stored id, as delivery-order.ts ranks them.
+    const pairFrom = from.trim()
+    const pairBudget = pairBudgetLimit()
+    const pairUrgent = urgent === true
+    const pairBudgeted = pairBudget > 0
+      && !pairUrgent
+      && !rankedSenders().includes(pairFrom)
+      && !pairFrom.includes('/') && !storedTo.includes('/')
+      && pairFrom !== storedTo
+      && isKnownAgent(sanitizeAgentIdent(pairFrom))
+      && isKnownAgent(sanitizeAgentIdent(storedTo))
+    let decided: { priority: 0 | 1; downgraded: boolean }
+    let msg: AgentMessage
+    if (pairBudgeted) {
+      const rankedSenderIds = rankedSenders()
+      const windowHours = pairBudgetWindowHours()
+      // One IMMEDIATE transaction from the history read to the insert: the count and the row that depends
+      // on it are written under the same write lock, so two senders of the pair cannot read the same count
+      // and both slip under the budget. Everything in it is synchronous (createAgentMessage's own
+      // transaction nests as a savepoint) and nothing is answered before it returns. A throw rolls the
+      // whole thing back: a held row never commits without its notice.
+      const outcome = getDb().transaction(():
+        | { held: true; row: AgentMessage; notify: boolean }
+        | { held: false; decided: { priority: 0 | 1; downgraded: boolean }; msg: AgentMessage } => {
+        const nowSec = Math.floor(Date.now() / 1000)
+        const history = countPairMessagesSinceHumanTurn(pairFrom, storedTo, nowSec - windowHours * 3600, nowSec)
+        const decision = decidePairBudget({
+          budget: pairBudget, from: pairFrom, to: storedTo, urgent: pairUrgent,
+          rankedSenderIds, localAgentPair: true,
+          previousCount: history.count, heldInEpisode: history.heldInEpisode,
+        })
+        if (decision.hold) {
+          // The row is written as asked and failed at once: it is the evidence of the attempt, and the
+          // durable marker that keeps the main agent to ONE notice per episode. It never reaches a queue or
+          // a pull claim, nothing answers it with a completion notice, and no retry revives it (the
+          // abandoned-message requeue matches its own exact result). Priority 0 whatever was asked: a held
+          // HIGH spends nothing of the hourly high budget and is never called downgraded.
+          const [a, b] = [pairFrom, storedTo].sort()
+          const held = createAgentMessage(pairFrom, storedTo, normalizedContent, trimmedOriginNote, null, { urgent: pairUrgent, priority: 0, affectsCurrentWork: affects.value })
+          const reason = `${PAIR_BUDGET_HELD_PREFIX}; pair=${a},${b}; count=${decision.count}; limit=${pairBudget}; window_hours=${windowHours}; re-send manually`
+          if (!markPendingMessageFailed(held.id, reason)) throw new Error(`pair budget: held row ${held.id} could not be marked failed`)
+          const heldRow = getAgentMessage(held.id)
+          if (!heldRow || heldRow.status !== 'failed') throw new Error(`pair budget: held row ${held.id} is not stored as failed`)
+          if (decision.notify) {
+            // Internal only (system -> the main agent): no human channel is asked to carry it.
+            createAgentMessage('system', MAIN_AGENT_ID,
+              `[pair-budget] ${a} <-> ${b}: message ${decision.count} exceeds limit ${pairBudget} in ${windowHours}h since the last human turn or rolling-window boundary. Held message id ${held.id}. To release, re-send manually as the owner, or wait for a human turn/window expiry and re-send. Held rows are never auto-retried.`)
+          }
+          return { held: true, row: heldRow, notify: decision.notify }
+        }
+        // Allowed: for a sender that is neither urgent nor ranked the ordinary decision is decidePriority,
+        // and the insert follows it inside the transaction that read the history.
+        const allowed = decidePriority(parsedPriority.level, pairFrom, storedTo, nowSec)
+        return { held: false, decided: allowed, msg: createAgentMessage(pairFrom, storedTo, normalizedContent, trimmedOriginNote, null, { urgent: pairUrgent, priority: allowed.priority, affectsCurrentWork: affects.value }) }
+      }).immediate()
+      if (outcome.held) {
+        // The queue is read AFTER the commit, like every queue answer: the held row is failed and not in the
+        // depth, and the first hold's notice is -- only when this recipient is the main agent.
+        logger.warn({ id: outcome.row.id, from: outcome.row.from_agent, to: outcome.row.to_agent, result: outcome.row.result, notified: outcome.notify }, 'Agent message held: the inter-agent pair budget is exceeded')
+        json(res, { ...outcome.row, held: true, reason: outcome.row.result, queue: getRecipientQueueState(storedTo) })
+        return true
+      }
+      decided = outcome.decided
+      msg = outcome.msg
+    } else {
+      // Review point 1: the owner's own rows (and the voice channel's) already rank above a peer high by
+      // their sender (delivery-order.ts), so the per-pair budget, which exists to bound PEER highs, does not
+      // apply to them: an explicit "high" is stored as asked and never downgraded.
+      //
+      // Precedence (delivery-order.ts): STOP, urgent, system/owner, high, the rest. An urgent row is
+      // already above high by its own column, so it does not go through the per-pair budget at all
+      // and is stored with priority 0: it never spends that budget.
+      decided = urgent === true
+        ? { priority: 0 as const, downgraded: false }
+        : rankedSenders().includes(from.trim())
+          ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
+          : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
+      msg = createAgentMessage(from.trim(), storedTo, normalizedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, affectsCurrentWork: affects.value })
+    }
     if (isVoiceMailbox) {
       markMessageDone(msg.id, VOICE_MAILBOX_RESULT)
       logger.info({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, 'Voice-channel answer stored in the mailbox (no session delivery)')
@@ -458,10 +663,11 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       { id: msg.id, from: msg.from_agent, to: msg.to_agent, originNote: msg.origin_note, queueDepth: queue?.queueDepth, priority: msg.priority, downgraded: decided.downgraded },
       'Agent message created',
     )
-    // A LOCAL recipient that is not running never receives this: the router
-    // retries for a while and then abandons it, and the failure notice goes to
-    // the MAIN agent, not to the sender. The caller therefore sees a plain 200
-    // and believes it delegated. Federated addresses already get an actionable
+    // A LOCAL recipient that is not running receives this only if it is
+    // started within the abandon window: the router keeps the row pending and
+    // retries, then abandons it, and the failure notice goes to the MAIN agent,
+    // not to the sender. The caller therefore sees a plain 200 and believes it
+    // delegated. Federated addresses already get an actionable
     // error at creation time (see above) -- give the local path the same
     // courtesy, as a non-breaking warning field rather than a status change, so
     // existing callers keep working.
@@ -473,16 +679,37 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // and on 2026-09-08 the false "not running" state reached the owner as a
     // system-down report. The worst reaction it invites -- starting a second
     // main instance -- is exactly what the pull model must never see.
+    // A PULL-delivery agent is exempt for the same reason: it runs on its own
+    // machine and claims its rows over the API, so isAgentRunning() (a local
+    // `agent-<name>` tmux probe) says stopped forever, and the router never
+    // abandons its messages. Telling the sender the row "elveszik" would be
+    // false, and the suggested fix (start the agent here) is not even possible.
     if (!storedTo.includes('/')
         && sanitizeAgentIdent(storedTo) !== sanitizeAgentIdent(MAIN_AGENT_ID)
+        && !readAgentPullDelivery(sanitizeAgentIdent(storedTo))
         && !isAgentRunning(sanitizeAgentIdent(storedTo))) {
-      logger.warn({ id: msg.id, to: msg.to_agent }, 'Agent message queued for a STOPPED agent -- likely to be abandoned')
+      logger.warn({ id: msg.id, to: msg.to_agent }, 'Agent message queued for a STOPPED agent -- delivered if it starts within the abandon window')
+      // The warning must say what the router actually does: the row stays
+      // `pending`, and the router delivers it as soon as the target's session
+      // appears, for MESSAGE_ABANDON_WINDOW_MS. Only after that window is it
+      // marked failed. The earlier text claimed the message was LOST
+      // immediately; measured on a live install, the sender believed it and
+      // re-sent a duplicate handoff, while the original was in fact delivered
+      // 23 s after the target was started.
+      // abandonAt is created_at + the window. It is an estimate, not a promise:
+      // the router counts the target's CONTINUOUS absence as it observes it
+      // (shouldAbandon in message-router.ts), a clock that starts within one
+      // tick of this row for a target that has nothing else pending, earlier if
+      // older rows to the same target are already waiting, and anew after a
+      // dashboard restart.
       json(res, {
         ...msg,
         ...queueField,
         ...downgradedField,
         targetRunning: false,
-        warning: `'${msg.to_agent}' nem fut -- indítsd el (POST /api/agents/${msg.to_agent}/start), várd meg amíg feláll, és küldd újra. Egy leállított ügynöknek küldött üzenet nem várakozik, hanem elveszik.`,
+        queued: true,
+        abandonAt: msg.created_at + Math.floor(MESSAGE_ABANDON_WINDOW_MS / 1000),
+        warning: `'${msg.to_agent}' most nem fut: az üzenet SORBAN VÁR, és kézbesül, amint elindul (POST /api/agents/${msg.to_agent}/start). Ha nem indul el, az üzenet failed lesz, amint a célpont ${Math.round(MESSAGE_ABANDON_WINDOW_MS / 60000)} perce folyamatosan nem fut (ha már korábban is várt rá üzenet, ez hamarabb jöhet), és NEM kézbesül később -- ne küldd újra, amíg az id státusza pending.`,
       })
       return true
     }
@@ -587,14 +814,19 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
   if (msgUpdateMatch && method === 'GET') {
     const one = getAgentMessage(parseInt(msgUpdateMatch[1], 10))
     if (!one) { json(res, { error: 'Message not found' }, 404); return true }
-    json(res, attachFreshness([one])[0])
+    // HMACINBOUND1125 (Dani 85038, 3): sig_ok says the server wrote and signed this row. The directive-verify recipe
+    // accepts a [SYSTEM-DIREKTIVA] only on sig_ok: from_agent='system' alone can be written by a raw INSERT.
+    // #3117 review 2: a signed row delivered more often than the server allowed (put back to pending and delivered
+    // again) is a replay: sig_ok false, and `replayed` says why, so an old handoff or STOP directive does not verify.
+    const replayed = signedRowOverDelivered(one.id)
+    json(res, { ...attachFreshness([one])[0], sig_ok: rowSigOk(one) && !replayed, replayed })
     return true
   }
   if (msgUpdateMatch && method === 'PUT') {
     const id = parseInt(msgUpdateMatch[1], 10)
     const body = await readBody(req)
-    const { status: newStatus, result, notify } = JSON.parse(body.toString()) as
-      { status: string; result?: string; notify?: boolean }
+    const { status: newStatus, result, notify, federated_receipt: federatedReceiptFlag } = JSON.parse(body.toString()) as
+      { status: string; result?: string; notify?: boolean; federated_receipt?: boolean }
 
     // `notify` lets the CLOSER decide whether the reverse [Eredmény] message is
     // worth an agent turn at the other end. The two cases share this one code
@@ -617,10 +849,62 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       }, 400)
       return true
     }
+    // `federated_receipt` is the closer's explicit consent to send the result to a FEDERATED
+    // sender's system (see federatedReceipt). Same rule as `notify`, for the same reason: a
+    // string "true"/"false" is rejected before the status write, not coerced -- consent to
+    // publish outside the machine must not come from a truthy accident.
+    if (federatedReceiptFlag !== undefined && federatedReceiptFlag !== null && typeof federatedReceiptFlag !== 'boolean') {
+      json(res, {
+        error: 'federated_receipt must be a boolean',
+        hint: 'omit it (no result goes to a federated sender), or send JSON true to send it back over the bridge -- not a string',
+      }, 400)
+      return true
+    }
 
+    // Only an OPEN message is closed here (closeOpenMessage checks and writes in one
+    // UPDATE). A second close of a done/failed row is refused with 409 and changes
+    // nothing: it used to overwrite the stored result and send a second completion
+    // report in the recipient's name, also when the second caller was not the
+    // recipient. A repeated PUT after a client timeout gets the same 409; the first
+    // close already took effect.
     let ok = false
-    if (newStatus === 'done') ok = markMessageDone(id, result)
-    else if (newStatus === 'failed') ok = markMessageFailed(id, result)
+    // A sub-agent's own token (ctx.auth.tokenAgent) may only close a still-open
+    // message addressed to itself, and that is enforced in the UPDATE
+    // (closeMessageAsRecipient), not by the gate's earlier lookup. 0 rows means
+    // no close and no completion report. The shared token is unchanged.
+    const agentCaller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
+    if (agentCaller && (newStatus === 'done' || newStatus === 'failed')) {
+      if (!closeMessageAsRecipient(id, agentCaller, newStatus, result)) {
+        const row = getAgentMessage(id)
+        if (row && row.to_agent === agentCaller) {
+          json(res, {
+            error: 'Message already closed',
+            status: row.status,
+            hint: 'the first close already took effect; nothing was changed and no completion report was sent',
+          }, 409)
+        } else {
+          json(res, {
+            error: `identity binding: message ${id} is not addressed to the calling agent '${agentCaller}'. A sub-agent token closes only its own messages; ask ${MAIN_AGENT_ID} via /api/messages for anything else`,
+            rule: 'agent-identity-binding', agent: agentCaller, main_agent: MAIN_AGENT_ID,
+          }, 403)
+        }
+        return true
+      }
+      ok = true
+    } else if (newStatus === 'done' || newStatus === 'failed') {
+      ok = closeOpenMessage(id, newStatus, result)
+      if (!ok) {
+        const current = getAgentMessage(id)
+        if (current && (current.status === 'done' || current.status === 'failed')) {
+          json(res, {
+            error: 'Message already closed',
+            status: current.status,
+            hint: 'the first close already took effect; nothing was changed and no completion report was sent',
+          }, 409)
+          return true
+        }
+      }
+    }
 
     if (ok) {
       const done = getAgentMessage(id)
@@ -643,7 +927,19 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
           `${COMPLETION_REPORT_PREFIX} msg_id:${id} status:${newStatus}\n\n${summary}`,
         )
       }
-      json(res, { ok: true }); return true
+      // A federated sender: see federatedReceipt (opt-in). The outcome rides on the answer, so
+      // a skipped or withheld receipt is never silent to the closer. A plain notify:false
+      // without the opt-in keeps the plain answer, as before.
+      const receipt = done && (notify !== false || federatedReceiptFlag === true)
+        ? federatedReceipt(done, newStatus, result, { requested: federatedReceiptFlag === true, notify })
+        : null
+      if (done && receipt?.send === true) {
+        createAgentMessage(done.to_agent, done.from_agent, receipt.content)
+        logger.info({ id, to: done.from_agent }, 'Federated completion receipt queued')
+      } else if (receipt?.send === false) {
+        logger.info({ id, to: done?.from_agent, reason: receipt.reason }, 'Federated completion receipt not sent')
+      }
+      json(res, receipt ? { ok: true, federatedReceipt: receipt.send ? 'queued' : receipt.reason } : { ok: true }); return true
     }
     json(res, { error: 'Message not found or invalid status' }, 404)
     return true

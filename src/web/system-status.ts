@@ -29,6 +29,8 @@ import { readConfiguredMainModel } from './channel-monitor.js'
 import { readModelFallbackConfig } from './model-fallback-store.js'
 import { readMarveenTelegramConfig } from './telegram.js'
 import { resolveOwnerChatId } from '../owner-chat.js'
+import { resolveOwnerIdentity, ownerUnsetNotice, readDiscordOwnerSetting } from '../owner-identity.js'
+import { channelStateDir } from '../channel-provider.js'
 import { readGateConfig } from './context-restart-gate-store.js'
 import { readQuotaSnapshot, DEFAULT_MAX_AGE_SEC, type QuotaSnapshot, type QuotaWindow } from './quota.js'
 import { getAgentRunningSince } from './agent-process.js'
@@ -248,17 +250,26 @@ const PLUGIN_PATCHES = [
   { name: 'd4', marker: PLUGIN_PATCH_MARKER, label: '', fallback: 'a /status és a /help a plugin saját válasza' },
   { name: 'fwd', marker: 'MARVEEN-PATCH(elsokor922-fwd)', label: ' (továbbítás-jelölő)', fallback: 'egy továbbított parancs úgy fut, mint a begépelt' },
   { name: 'evid', marker: 'MARVEEN-PATCH(cmd920-evid)', label: ' (bejövő-napló)', fallback: 'az író parancsok (/model, /context clear, saját parancsok) nem futnak, nincs mihez ellenőrizni őket' },
+  { name: 'quote', marker: 'MARVEEN-PATCH(quote1101)', label: ' (idézet-részlet)', fallback: 'egy idézett válasznál az idézett részlet nem jut el az ágenshez' },
+  { name: 'silent', marker: 'MARVEEN-PATCH(tgsilent)', label: ' (hangtalan válasz)', fallback: 'minden válasz hanggal érkezik, a státuszüzenetek is' },
   { name: 'kbd', marker: 'MARVEEN-PATCH(c67f5f34-kbd)', label: ' (válaszgombok)', fallback: 'a kérdések gomb nélkül mennek ki, a válasz betűvel jön' },
+  { name: 'pairtext', marker: 'MARVEEN-PATCH(pairtext)', label: ' (párosítás-szöveg)', fallback: 'a párosításnál a bot Claude Code-ot mond, a jóváhagyás viszont a dashboardon van' },
+  { name: 'invitetext', marker: 'MARVEEN-PATCH(invitetext)', label: ' (meghívó-szöveg)', fallback: 'a meghívó link senkit nem enged be (a monitor csak a saját tokennel érkezőt hagyja jóvá), marad a dashboardos párosító kód' },
+  { name: 'invis', marker: 'MARVEEN-PATCH(invis1024)', label: ' (láthatatlan karakterek)', fallback: 'a bejövő szövegben maradnak a láthatatlan karakterek, a modell látja őket' },
+  { name: 'permapprovers', marker: 'MARVEEN-PATCH(permapprovers-1130)', label: ' (jóváhagyók)', fallback: 'minden párosított felhasználó megkapja és megválaszolhatja az engedélykéréseket' },
 ]
 // Switchable (TELEGRAM_TOPICS_ENABLED): expected only when the last channel
 // start ran with the switch on, which the state file records.
 const TOPICS_PLUGIN_PATCH = { name: 'topics', marker: 'MARVEEN-PATCH(tgtopics)', label: ' (témák)', fallback: 'a válasz és a gépelés-jelzés nem a témába megy, hanem a témán kívülre' }
+// Switchable the same way (TELEGRAM_REACTIONS_ENABLED).
+const REACT_PLUGIN_PATCH = { name: 'react', marker: 'MARVEEN-PATCH(tgreact1119)', label: ' (reakciók)', fallback: 'a reakciók nem jutnak el az ügynökhöz' }
 
 export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-plugin-patch.json')): string {
   if (!existsSync(stateFile)) return 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Telegram csatorna?)'
   const state = JSON.parse(readFileSync(stateFile, 'utf-8')) as {
     root?: string
     topics?: string
+    reactions?: string
     files?: Array<{ version: string; status: string; patches?: Record<string, string> }>
   }
   if (!state.root) return notMeasurable('az állapotfájlban nincs cache-útvonal')
@@ -267,7 +278,8 @@ export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-
   if (versions.length === 0) return `nincs Telegram plugin a cache-ben (${state.root})`
   const texts = new Map(versions.map(v => [v, readFileSync(join(base, v, 'server.ts'), 'utf-8')]))
   const lines: string[] = []
-  const expected = state.topics === 'on' ? [...PLUGIN_PATCHES, TOPICS_PLUGIN_PATCH] : PLUGIN_PATCHES
+  const expected = [...PLUGIN_PATCHES, ...(state.topics === 'on' ? [TOPICS_PLUGIN_PATCH] : []),
+    ...(state.reactions === 'on' ? [REACT_PLUGIN_PATCH] : [])]
   for (const p of expected) {
     const missing: string[] = []
     for (const v of versions) {
@@ -283,6 +295,108 @@ export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-
   }
   if (lines.length === 0) return `rendben (${versions.join(', ')})`
   return lines.join('; ')
+}
+
+// The channel a command came from (CommandContext.channel). Unknown = 'telegram': the CSATORNA block as before.
+export type StatusChannel = 'telegram' | 'discord'
+
+// Discord plugin overlay (scripts/patch-discord-plugin.py, DCEXT1111): the state the last channel start recorded,
+// and each recorded server.ts re-read for the overlay's marker, so a plugin file replaced since then shows up.
+export const DISCORD_OVERLAY_MARKER = 'MARVEEN-EXT'
+
+export function discordPluginPatchStatus(stateFile = join(STORE_DIR, 'discord-plugin-patch.json')): string {
+  if (!existsSync(stateFile)) return 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Discord csatorna?)'
+  const state = JSON.parse(readFileSync(stateFile, 'utf-8')) as {
+    mode?: string
+    slash_commands?: number | null
+    files?: Array<{ version: string; path: string; status: string }>
+  }
+  if (state.mode === 'off') return 'kikapcsolva (DISCORD_PLUGIN_EXT=off): a hivatalos plugin fut'
+  const files = state.files ?? []
+  if (files.length === 0) return 'nincs Discord plugin a cache-ben'
+  const missing: string[] = []
+  for (const f of files) {
+    let text = ''
+    try { text = readFileSync(f.path, 'utf-8') } catch { missing.push(`${f.version} (a fájl nem olvasható)`); continue }
+    if (text.includes(DISCORD_OVERLAY_MARKER)) continue
+    const why = f.status === 'unknown' ? 'ismeretlen plugin-verzió, a hivatalos fut'
+      : f.status === 'overlaid' || f.status === 'upgraded' || f.status === 'already' ? 'a fájl az indítás óta cserélődött'
+      : f.status
+    missing.push(`${f.version} (${why})`)
+  }
+  if (missing.length) return `HIÁNYZIK: ${missing.join(', ')} · a Marveen-kiegészítések (gazda-jóváhagyás, slash-parancsok, pótlás) nem futnak`
+  const slash = typeof state.slash_commands === 'number' ? `slash-parancsok: ${state.slash_commands}` : 'slash-parancsok: nincs lista'
+  return `rendben (${files.map(f => f.version).join(', ')}) · ${slash}`
+}
+
+// A Discord bot token starts with the bot's user id, base64-encoded: the bot is named without a network call.
+export function discordBotIdFromToken(token: string): string | null {
+  const first = token.split('.')[0] ?? ''
+  const id = Buffer.from(first, 'base64').toString('utf-8')
+  return /^[1-9][0-9]{16,19}$/.test(id) ? id : null
+}
+
+function discordToken(): string | null {
+  const envPath = join(channelStateDir('discord'), '.env')
+  if (!existsSync(envPath)) return null
+  const m = readFileSync(envPath, 'utf-8').match(/^DISCORD_BOT_TOKEN=(.+)$/m)
+  return m?.[1]?.trim() || null
+}
+
+function errorLogRow(now: number): BlockSpec['rows'][number] {
+  return {
+    label: 'Hiba-napló (24 óra)', source: 'store/channels.error.log mtime',
+    collect: () => {
+      const f = join(STORE_DIR, 'channels.error.log')
+      if (!existsSync(f)) return 'nincs hiba-napló fájl'
+      const m = statSync(f).mtimeMs
+      return now - m < 24 * 3600_000 ? `új bejegyzés, utolsó ${formatDayClock(m)}` : 'nincs új bejegyzés'
+    },
+  }
+}
+
+// The CSATORNA block for a command that came from Discord: the Discord bot, the Discord owner, the Discord traffic
+// and the Discord plugin overlay, not the Telegram ones.
+export function discordChannelBlock(now: number): BlockSpec {
+  return {
+    title: 'CSATORNA',
+    rows: [
+      {
+        label: 'Párosítás', source: 'channels/discord/.env (a token eleje a bot azonosítója)',
+        collect: () => {
+          const token = discordToken()
+          if (!token) return notMeasurable('nincs bot-token a Discord csatorna .env-jében')
+          const id = discordBotIdFromToken(token)
+          return `Discord-bot ${id ? `(id ${id})` : notMeasurable('a token nem a szokott alakú')} · gazda: ${readDiscordOwnerSetting() ?? notMeasurable('nincs DISCORD_OWNER_USER_ID')}`
+        },
+      },
+      {
+        label: 'Chat-parancsok', source: 'DISCORD_OWNER_USER_ID',
+        collect: () => readDiscordOwnerSetting()
+          ? 'engedélyezve a gazdának, a bot DM-jében (Discordról csak az olvasó parancsok)'
+          : 'kikapcsolva: nincs DISCORD_OWNER_USER_ID (a dashboardon állítható)',
+      },
+      {
+        label: 'Forgalom', source: 'conversation_log (Discord forrás és chatjei)',
+        collect: () => {
+          const db = getDb()
+          const lastIn = (db.prepare(
+            "SELECT MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? AND direction = 'in' AND source = 'plugin:discord:discord'",
+          ).get(MAIN_AGENT_ID) as { last: number | null }).last
+          const lastOut = (db.prepare(
+            "SELECT MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? AND direction = 'out' AND chat_id IN (SELECT chat_id FROM conversation_log WHERE agent_id = ? AND source = 'plugin:discord:discord')",
+          ).get(MAIN_AGENT_ID, MAIN_AGENT_ID) as { last: number | null }).last
+          const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
+          return `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`
+        },
+      },
+      {
+        label: 'Discord plugin-patch', source: 'store/discord-plugin-patch.json, server.ts jelölő',
+        collect: () => discordPluginPatchStatus(),
+      },
+      errorLogRow(now),
+    ],
+  }
 }
 
 function newestTranscript(): string | null {
@@ -326,7 +440,7 @@ function msOf(v: number): number {
   return v > 1e12 ? v : v * 1000
 }
 
-export function liveBlockSpecs(now = Date.now()): BlockSpec[] {
+export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'telegram'): BlockSpec[] {
   return [
     {
       title: 'MARVEEN',
@@ -447,7 +561,7 @@ export function liveBlockSpecs(now = Date.now()): BlockSpec[] {
         },
       ],
     },
-    {
+    channel === 'discord' ? discordChannelBlock(now) : {
       title: 'CSATORNA',
       rows: [
         {
@@ -465,6 +579,15 @@ export function liveBlockSpecs(now = Date.now()): BlockSpec[] {
           },
         },
         {
+          // OWNERAUTHGUESS1106 (Samu 71849): the owner works from the dashboard, so a switched-off command gate is
+          // shown here, with where to set the owner.
+          label: 'Chat-parancsok', source: 'TELEGRAM_OWNER_USER_ID + ALLOWED_CHAT_ID + channels/telegram/access.json',
+          collect: () => {
+            const identity = resolveOwnerIdentity()
+            return ownerUnsetNotice(identity) ?? (identity.chatId ? 'engedélyezve (a gazda azonosítva)' : notMeasurable('nincs párosított gazda'))
+          },
+        },
+        {
           label: 'Forgalom', source: 'conversation_log',
           collect: () => {
             const q = getDb().prepare(
@@ -479,15 +602,7 @@ export function liveBlockSpecs(now = Date.now()): BlockSpec[] {
           label: 'Telegram plugin-patch', source: 'store/telegram-plugin-patch.json, server.ts jelölő',
           collect: () => telegramPluginPatchStatus(),
         },
-        {
-          label: 'Hiba-napló (24 óra)', source: 'store/channels.error.log mtime',
-          collect: () => {
-            const f = join(STORE_DIR, 'channels.error.log')
-            if (!existsSync(f)) return 'nincs hiba-napló fájl'
-            const m = statSync(f).mtimeMs
-            return now - m < 24 * 3600_000 ? `új bejegyzés, utolsó ${formatDayClock(m)}` : 'nincs új bejegyzés'
-          },
-        },
+        errorLogRow(now),
       ],
     },
     {
@@ -516,16 +631,19 @@ export function liveBlockSpecs(now = Date.now()): BlockSpec[] {
 }
 
 const CACHE_MS = 60_000
-let cache: { at: number; value: SystemStatus } | null = null
+// One cache per channel: a Discord /status must not get the Telegram block cached a minute ago, or the other way.
+const cache = new Map<StatusChannel, { at: number; value: SystemStatus }>()
 
-export async function getSystemStatus(opts: { now?: number; specs?: BlockSpec[]; noCache?: boolean } = {}): Promise<SystemStatus> {
+export async function getSystemStatus(opts: { now?: number; specs?: BlockSpec[]; noCache?: boolean; channel?: StatusChannel } = {}): Promise<SystemStatus> {
   const now = opts.now ?? Date.now()
-  if (!opts.noCache && !opts.specs && cache && now - cache.at < CACHE_MS) return cache.value
-  const value = await runCollectors(opts.specs ?? liveBlockSpecs(now), now)
-  if (!opts.specs) cache = { at: now, value }
+  const channel = opts.channel ?? 'telegram'
+  const hit = cache.get(channel)
+  if (!opts.noCache && !opts.specs && hit && now - hit.at < CACHE_MS) return hit.value
+  const value = await runCollectors(opts.specs ?? liveBlockSpecs(now, channel), now)
+  if (!opts.specs) cache.set(channel, { at: now, value })
   return value
 }
 
 export function _resetSystemStatusCacheForTest(): void {
-  cache = null
+  cache.clear()
 }

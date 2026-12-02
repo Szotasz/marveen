@@ -8,10 +8,13 @@ import { tmpdir } from 'node:os'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-claude-plans-probe-test-'))
 
-vi.mock('../config.js', () => ({ PROJECT_ROOT: tmpRoot, MAIN_AGENT_ID: 'agent-a', DEFAULT_AGENT_MODEL: 'claude-opus-5' }))
+vi.mock('../config.js', () => ({ PROJECT_ROOT: tmpRoot, MAIN_AGENT_ID: 'agent-a', DEFAULT_AGENT_MODEL: 'claude-opus-5', APP_TZ: 'Europe/Budapest' }))
+// OWNERGATE2-1104: the route now imports the owner gate (routes/auth.js), whose import chain needs config exports this
+// file's minimal config mock does not have. The gate is measured in owner-gate-round2.test.ts; here the caller is the owner.
+vi.mock('../web/routes/auth.js', () => ({ mayActAsOwner: () => true, refuseOwner: () => {}, OWNER_SESSION_REQUIRED: { error: 'owner', code: 'owner_session_required' } }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: () => '' }))
 vi.mock('../web/channel-monitor.js', () => ({ hardRestartMarveenChannels: () => ({ ok: true }) }))
-vi.mock('../web/agent-process.js', () => ({ restartAgentProcess: async () => ({ ok: true }) }))
+vi.mock('../web/agent-process.js', () => ({ withTmuxBatch: (fn: () => unknown) => fn(),  restartAgentProcess: async () => ({ ok: true }) }))
 
 // Captures every logger call, so a test can assert the plan token never lands
 // in a log line (today the probe route logs only id/ok/error/httpStatus).

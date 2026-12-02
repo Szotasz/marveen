@@ -43,10 +43,15 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 import credential_lib as cl  # noqa: E402
-from email_extract import (collect_email_envelope, collect_mcp_body,  # noqa: E402
-                           collect_mcp_recipients)
+from email_extract import (classify_mail_tool, collect_email_envelope,  # noqa: E402
+                           collect_mcp_body, collect_mcp_recipients)
 
-_SEND_TOOL = re.compile(r"send_email|gmail__(reply|reply_all|send_message|forward)$", re.I)
+# Send-shaped names come from the shared suffix classifier: the pattern that
+# stood here (`send_email|gmail__(reply|reply_all|send_message|forward)$`)
+# missed a prefixed tool name (mcp__gmail__v2_reply_all) and reply_all on a
+# server whose segment is not exactly "gmail", so such a letter was out of
+# scope. The classifier matches every name the old pattern matched.
+_SEND_KINDS = ("send_email", "connector_send")
 _LETTER_TOOL = re.compile(r"manage_email|draft", re.I)
 ALIAS_CATEGORY = "credential_alias"
 CLI = "python3 scripts/credential-gate-cli.py"
@@ -77,10 +82,10 @@ def letter_of(tool: str, tool_input: dict):
         if not is_send_invocation(cmd):
             return None, False
         return collect_email_envelope(tool, tool_input), True
-    if _SEND_TOOL.search(tool):
+    if classify_mail_tool(tool) in _SEND_KINDS:
         return collect_email_envelope(tool, tool_input), True
     if _LETTER_TOOL.search(tool):
-        text = collect_mcp_body(tool_input)
+        text = collect_mcp_body(tool_input, tool)
         to, cc, bcc, reason = collect_mcp_recipients(tool_input)
         if not to and tool_input.get("messageId"):
             to = [f"messageId:{tool_input['messageId']}"]
@@ -170,6 +175,18 @@ def take_ack(data: dict, anchor: str):
 def describe(hits: list) -> str:
     return "\n".join(f"  - \"{h['keyword']}\" {h['line']}. sor, {h['length']} karakter, "
                      f"ujjlenyomat {h['fp'][:8]}" for h in hits)
+
+
+def pass_with_warning(msg: str) -> str:
+    """A non-blocking warning, for BOTH readers. `systemMessage` is shown on
+    the host's terminal only and never enters the model's request; the agent
+    that just made the call learns of it only through
+    `hookSpecificOutput.additionalContext` (measured 2026-11-08 on our own
+    transcripts: systemMessage 0/6, PreToolUse additionalContext 7/7)."""
+    return json.dumps({
+        "systemMessage": msg,
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg},
+    })
 
 
 def deny(msg: str, log: dict = None):
@@ -294,9 +311,9 @@ def main():
         if not warn:
             deny(f"A kapu naploja nem irhato ({exc}): naplozatlan dontes nem mehet ki.")
     if warn:
-        print(json.dumps({"systemMessage": "JELSZO-KAPU (figyelo mod): a level hitelesito adatot "
-                          f"tartalmaz ({len(hits)} talalat), blokkolo modban tiltott lenne "
-                          f"({log['would_deny']})."}, ensure_ascii=False))
+        print(pass_with_warning("JELSZO-KAPU (figyelo mod): a level hitelesito adatot "
+                                f"tartalmaz ({len(hits)} talalat), blokkolo modban tiltott lenne "
+                                f"({log['would_deny']})."))
     sys.exit(0)
 
 

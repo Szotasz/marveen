@@ -1,0 +1,976 @@
+#!/usr/bin/env python3
+"""marveen_api.py -- the dashboard-API calls an agent's CLAUDE.md prescribes, without `$(cat token)`.
+
+WHY (#2232): every recipe in a sub-agent's CLAUDE.md was a `curl ... -H "Authorization: Bearer
+$(cat <token file>)"` line. A strict-profile agent runs under `defaultMode: dontAsk`, where a
+command substitution never matches the allow-list, so each of those calls was auto-denied: the
+agent could not save or search memory, write the daily log, verify a system directive, close a
+message or ask for an approval. This helper reads the token itself, so the allow-listed command
+line carries no substitution, and every payload comes from a FILE, never from shell
+interpolation of the agent's text.
+
+The token never appears in an argv: it is read here and sent in a request header by urllib, so
+`ps` (which shows other users' argv on this host) cannot see it.
+
+Entry point: scripts/marveen-api.sh (the allow-listed command), which runs this file. The
+`message` verb is handled there, by the existing scripts/agent-msg.sh.
+
+Exit codes: 0 = HTTP 2xx; 1 = the server answered with a non-2xx status (the body is printed to
+stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could not be reached or did not answer.
+"""
+import datetime
+import json
+import os
+import posixpath
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CATEGORIES = ('hot', 'warm', 'cold', 'shared')
+NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
+ID_RE = re.compile(r'^[0-9]{1,18}$')
+# DASHUSERGATE1123: a dashboard login name (routes/auth.ts USERNAME_RE).
+DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
+APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
+HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
+# SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
+REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
+# a card id is one path segment: no '/', '.', '?' or '#', so it cannot leave /api/kanban/<id>/
+CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+# the status set belongs to the server; this only keeps the value one plain token
+STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
+PRIORITIES = ('low', 'normal', 'high', 'urgent')
+# memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
+# handful of older rows, not a sweep.
+MAX_SUPERSEDES = 50
+DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+# a card's assignee: an agent name, or the owner's name as the board holds it ("Szabolcs"); letters (any script),
+# digits, space, '.', '-', '_'; a JSON value in the body, never a path or a shell word
+ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
+
+USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
+  message <from> <to> <content-file> [--priority high|normal]
+  message-close <id> [<id> ...] [--result-file <file>] [--no-notify] [--failed]
+                (several ids: one close each, no --result-file; exit 0 only if every id succeeded, else the first failure's code)
+  directive-verify <msg-id> [<msg-id> ...] [--json]
+                (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
+  memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
+  memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--supersedes <id>[,<id>...]]
+                (--supersedes: your own older memories this one replaces; the server retracts them)
+  memory-retract <memory-id> <agent>
+                (takes back your own memory: it leaves the lists and the search, it is not deleted)
+  memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--json]
+                (search and list print one row per memory, the content whole; --json prints the raw answer)
+  memory-get <memory-id>
+                (read only: one memory by its id, the full text)
+  memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
+  memory-update <memory-id> <updated-by> <content-file>
+  daily-log <agent> <content-file>
+  taskstate-save <agent> <json-file>
+  approval-request <agent> <category-key> <timeout-seconds> <description-file> [--content-hash <h>] [--payload-file <json-file>]
+  approval-status <approval-id>
+  approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>]
+  skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
+                (each --ref-file goes as references/<its file name>, markdown only)
+  kanban-list [--json]
+                (one card per row: id status assignee priority title; --json the whole board, description included)
+  schedules-list
+  messages-list <agent> [--status pending|done] [--limit <n>]
+                (read only: the agent's message queue, newest first; --status done filters the last <n> on this side)
+  kanban-create <assignee> <low|normal|high|urgent> <title-file>
+  kanban-move <card-id> <status> [--expected-status <s>] [--evidence-file <file>] [--actor <name>]
+  kanban-claim <card-id> <agent> [--ttl <seconds>]
+  kanban-release <card-id> <agent>
+  kanban-comment <card-id> <author> <content-file> [--json]
+                (prints the answer without the echoed content; --json prints it whole)
+  kanban-archive <card-id> [--actor <name>]
+  vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
+  vault-logins                         (the web logins: id, origin, username, allowed agents; never a password)
+  kanban-assign <card-id> <assignee> [--actor <name>]
+  kanban-project <card-id> <project>
+  note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
+  note-list [--assignee <name>]
+  note-done <note-id> <by> [--reason-file <file>]
+                (the note leaves the list; the server keeps it, soft-deleted, with who and why)
+  kanban-done-since <epoch> [--assignee-team <leader>]
+                (read only: the cards now done whose last status change came at or after <epoch>; JSON with count and ids)
+  agents-list
+  agent-restart <agent> [--fresh]
+                (sub-agents only: the main agent is refused; no force)
+  federation-directory
+  daily-log-read <agent> [--date YYYY-MM-DD]
+                (without --date: today on this machine's clock; the server's own default is the UTC day)
+  memory-backfill
+  password-reset-request [<dashboard-username>]
+                (a forgotten dashboard password, when the owner asked: the server sends a one-time code to the owner's
+                 private chat, and the answer never carries it. Without a name: the only dashboard user)
+A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line."""
+
+
+class UsageError(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib forwards every request header, Authorization included, to a redirect target on any
+    # host. The dashboard never redirects an API call, so a 3xx is answered as a failure instead.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def fail_usage(msg):
+    raise UsageError(msg)
+
+
+LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+TOKEN_FILE_NAME = '.dashboard-token'
+
+
+def env_file_values(*keys):
+    """The install's own .env values for these keys (an agent's environment cannot change them)."""
+    out = {}
+    try:
+        with open(os.path.join(BASE, '.env'), encoding='utf-8') as f:
+            for line in f:
+                k, sep, v = line.partition('=')
+                if sep and k.strip() in keys and k.strip() not in out:
+                    out[k.strip()] = v.strip().strip('"\'')
+    except OSError:
+        pass
+    return out
+
+
+def check_env():
+    """Refuses an environment that would send the token elsewhere; None when it is fine.
+
+    The token goes to MARVEEN_API_BASE and comes from MARVEEN_TOKEN_FILE, and both are plain
+    environment. A base is accepted only on loopback, or when it is exactly this install's own
+    AGENT_API_ORIGIN or DASHBOARD_PUBLIC_URL from its .env (a remote agent's route). The token file
+    must be a .dashboard-token, so the helper cannot send another file's first line as a header."""
+    base = os.environ.get('MARVEEN_API_BASE')
+    if base:
+        b = base.strip().rstrip('/')
+        u = urllib.parse.urlsplit(b)
+        on_loopback = u.scheme in ('http', 'https') and u.hostname in LOOPBACK_HOSTS
+        configured = {v.rstrip('/') for v in env_file_values('AGENT_API_ORIGIN', 'DASHBOARD_PUBLIC_URL').values() if v}
+        if not on_loopback and b not in configured:
+            return (f'MARVEEN_API_BASE={b} is neither loopback nor this install\'s AGENT_API_ORIGIN or '
+                    'DASHBOARD_PUBLIC_URL (.env); nothing was sent.')
+        # VOICETOKENLEAK1101 PR-B (Dani 65495): an ORIGIN only. A base carrying a path, a query or a fragment
+        # (http://127.0.0.1:3420/api/schedules?x=) would turn every verb's own path into a query or a fragment, so the
+        # request would go to that path instead: the schedule-write guard and the agent's own scope would look at the
+        # wrong path.
+        if u.path not in ('', '/') or u.query or u.fragment or '?' in b or '#' in b or not u.netloc:
+            return (f'MARVEEN_API_BASE={b} must be an origin only (scheme://host[:port]), with no path, query or '
+                    'fragment; nothing was sent.')
+    token_file = os.environ.get('MARVEEN_TOKEN_FILE')
+    if token_file and os.path.basename(token_file) != TOKEN_FILE_NAME:
+        return f'MARVEEN_TOKEN_FILE must name a {TOKEN_FILE_NAME} file; nothing was sent.'
+    return None
+
+
+def main_agent_ids():
+    """The main agent's id(s): the install's .env MAIN_AGENT_ID (default 'marveen', as src/config.ts), plus the
+    process environment's value if it names another one. Both are refused by agent-restart."""
+    ids = {env_file_values('MAIN_AGENT_ID').get('MAIN_AGENT_ID') or 'marveen'}
+    if os.environ.get('MAIN_AGENT_ID'):
+        ids.add(os.environ['MAIN_AGENT_ID'].strip())
+    return ids
+
+
+def api_base():
+    base = os.environ.get('MARVEEN_API_BASE')
+    if base:
+        return base.strip().rstrip('/')
+    port = os.environ.get('MARVEEN_WEB_PORT') or os.environ.get('WEB_PORT') or env_file_values('WEB_PORT').get('WEB_PORT')
+    # A literal loopback address, not "localhost": where localhost resolves to ::1 first and the dashboard
+    # listens on IPv4 only (WEB_HOST defaults to 127.0.0.1, src/config.ts), urllib has no fallback to the next
+    # address in time and every call waits for its 30 s timeout. Only an install that binds ::1 gets [::1].
+    host = '[::1]' if env_file_values('WEB_HOST').get('WEB_HOST') == '::1' else '127.0.0.1'
+    return f'http://{host}:{port or 3420}'
+
+
+def read_token():
+    path = os.environ.get('MARVEEN_TOKEN_FILE') or os.path.join(BASE, 'store', '.dashboard-token')
+    try:
+        with open(path, encoding='utf-8') as f:
+            token = f.read().strip()
+    except OSError as e:
+        print(f'FAIL: no readable token file at {path} ({e.strerror}); nothing was sent.', file=sys.stderr)
+        sys.exit(2)
+    if not token:
+        print(f'FAIL: the token file at {path} is empty; nothing was sent.', file=sys.stderr)
+        sys.exit(2)
+    return token
+
+
+# VOICETOKENLEAK1101 PR-A1 (Dani 65157/1, Samu 65160): the generated recipes name ONE fixed payload file per kind
+# (api-uzenet.txt, api-memoria.txt, ...). Two texts prepared in one round would both send the second. So a file with
+# that name is emptied after a successful send, and an empty one stops the call: an old text is never sent again.
+PAYLOAD_NAME_RE = re.compile(r'^api-[a-z]+\.txt$')
+SENT_PAYLOADS = []
+
+
+def is_recipe_payload(path):
+    return path != '-' and PAYLOAD_NAME_RE.fullmatch(os.path.basename(path)) is not None
+
+
+def read_text(path):
+    if path == '-':
+        return sys.stdin.read()
+    try:
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+    except OSError as e:
+        fail_usage(f'cannot read {path}: {e.strerror}')
+    if is_recipe_payload(path):
+        if not text.strip():
+            fail_usage(f'{path} is empty: a recipe payload file is emptied after each send, write the new text first')
+        SENT_PAYLOADS.append(path)
+    return text
+
+
+def empty_sent_payloads():
+    for p in SENT_PAYLOADS:
+        try:
+            with open(p, 'w', encoding='utf-8'):
+                pass
+        except OSError as e:
+            print(f'WARN: sent, but could not empty {p} ({e.strerror}); empty it before the next use.', file=sys.stderr)
+
+
+def take_flag(args, flag):
+    if flag in args:
+        args.remove(flag)
+        return True
+    return False
+
+
+def take_opt(args, opt):
+    if opt in args:
+        i = args.index(opt)
+        if i + 1 >= len(args):
+            fail_usage(f'{opt} needs a value')
+        value = args[i + 1]
+        del args[i:i + 2]
+        return value
+    return None
+
+
+def check(value, rx, what):
+    if not rx.fullmatch(value or ''):
+        fail_usage(f'invalid {what}: {value!r}')
+    return value
+
+
+def parse_id_list(value, what):
+    """'12,34' -> [12, 34]: positive memory ids, comma-separated, no repeats, at most MAX_SUPERSEDES (the server's
+    own limit, src/web/routes/memories.ts)."""
+    parts = value.split(',')
+    if any(not ID_RE.fullmatch(p) for p in parts):
+        fail_usage(f'{what}: expected memory ids separated by commas, got {value!r}')
+    ids = [int(p) for p in parts]
+    if any(i < 1 for i in ids):
+        fail_usage(f'{what}: a memory id is a positive number, got {value!r}')
+    if len(set(ids)) != len(ids):
+        fail_usage(f'{what}: an id is given twice in {value!r}')
+    if len(ids) > MAX_SUPERSEDES:
+        fail_usage(f'{what}: at most {MAX_SUPERSEDES} ids in one save, got {len(ids)}')
+    return ids
+
+
+def check_category(value):
+    if value not in CATEGORIES:
+        fail_usage(f'invalid category: {value!r} (one of {", ".join(CATEGORIES)})')
+    return value
+
+
+def positional(args, n, verb):
+    extra = [a for a in args if a.startswith('--')]
+    if extra:
+        fail_usage(f'{verb}: unknown option(s): {" ".join(extra)}')
+    if len(args) != n:
+        fail_usage(f'{verb}: expected {n} argument(s), got {len(args)}')
+    return args
+
+
+SCHEDULE_ROUTE = '/api/schedules'
+
+
+def schedule_write_refused(method, path):
+    """VOICETOKENLEAK1101 PR-B (Dani 65425): the helper never writes a schedule. The self-pace gate reads the COMMAND
+    text, and a helper call names no route, so the gate cannot see what a verb sends: this is the one place where the
+    path is put together, so the guard sits here, for every verb, before anything is sent. Any method but GET under
+    the schedule route (after normalising the path) is refused."""
+    # The path the request will really go to (Dani 65495): the final URL's, not the verb's alone. Unquoted, leading
+    # slashes collapsed (POSIX normpath keeps a leading //), then normalised.
+    sent = urllib.parse.urlsplit(api_base() + path).path
+    route = posixpath.normpath('/' + urllib.parse.unquote(sent).lstrip('/'))
+    if (route == SCHEDULE_ROUTE or route.startswith(SCHEDULE_ROUTE + '/')) and method.upper() != 'GET':
+        return f'{method} {route}: the helper only reads schedules (writes are the main agent\'s); nothing was sent.'
+    return None
+
+
+def build_request(verb, args):
+    """(method, path, body or None, extra headers, flags) for one verb. Pure: no IO except reading files."""
+    args = list(args)
+    headers = {}
+    if verb == 'message-close':
+        result_file = take_opt(args, '--result-file')
+        no_notify = take_flag(args, '--no-notify')
+        failed = take_flag(args, '--failed')
+        if result_file is not None and len([a for a in args if not a.startswith('--')]) > 1:
+            fail_usage('--result-file takes one id: one file, one send; close the others with their own call')
+        (msg_id,) = positional(args, 1, verb)
+        check(msg_id, ID_RE, 'message id')
+        body = {'status': 'failed' if failed else 'done'}
+        if no_notify:
+            body['notify'] = False
+        if result_file is not None:
+            body['result'] = read_text(result_file)
+        return 'PUT', f'/api/messages/{msg_id}', body, headers, {}
+    if verb == 'directive-verify':
+        as_json = take_flag(args, '--json')
+        (msg_id,) = positional(args, 1, verb)
+        check(msg_id, ID_RE, 'message id')
+        # HMACINBOUND1125: a directive row counts only when the server signed it (sig_ok), see main().
+        # By default only what the acceptance check reads is printed; the content whole.
+        keep = None if as_json else ('id', 'from_agent', 'to_agent', 'status', 'sig_ok', 'content')
+        return 'GET', f'/api/messages/{msg_id}', None, headers, {'require_sig_ok': True, 'keep': keep}
+    if verb == 'memory-search':
+        as_json = take_flag(args, '--json')
+        category = take_opt(args, '--category')
+        strict = take_flag(args, '--strict')
+        date = take_opt(args, '--date')
+        since = take_opt(args, '--since')
+        until = take_opt(args, '--until')
+        limit = take_opt(args, '--limit')
+        agent, query = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        q = {'agent': agent, 'q': query}
+        if category is not None:
+            q['category'] = check_category(category)
+        if strict:
+            q['strict'] = '1'
+        if date is not None:
+            q['date'] = date
+        if since is not None:
+            q['since'] = since
+        if until is not None:
+            q['until'] = until
+        if limit is not None:
+            q['limit'] = check(limit, ID_RE, 'limit')
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
+    if verb == 'memory-save':
+        supersedes = take_opt(args, '--supersedes')
+        agent, category, keywords, content_file = positional(args, 4, verb)
+        check(agent, NAME_RE, 'agent name')
+        replaced = parse_id_list(supersedes, '--supersedes') if supersedes is not None else None
+        body = {'agent_id': agent, 'content': read_text(content_file), 'category': check_category(category), 'keywords': keywords}
+        if not body['content'].strip():
+            fail_usage('memory-save: the content is empty')
+        if replaced is not None:
+            # The server retracts these rows in the same transaction as the insert, and only the author's own.
+            body['supersedes'] = replaced
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/memories', body, headers, {}
+    if verb == 'memory-retract':
+        mem_id, agent = positional(args, 2, verb)
+        check(mem_id, ID_RE, 'memory id')
+        check(agent, NAME_RE, 'agent name')
+        if int(mem_id) < 1:
+            fail_usage(f'invalid memory id: {mem_id!r}')
+        # A retraction, not a delete: the row stays readable (GET /api/memories/<id>), it only leaves the lists
+        # and the search. Only the author can retract (the server answers 403 otherwise).
+        headers['X-Agent-Id'] = agent
+        return 'POST', f'/api/memories/{mem_id}/retract', {'agent_id': agent}, headers, {}
+    if verb == 'memory-list':
+        as_json = take_flag(args, '--json')
+        limit = take_opt(args, '--limit')
+        agent, category = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        q = {'agent': agent, 'category': check_category(category), 'limit': check(limit or '40', ID_RE, 'limit')}
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
+    if verb == 'memory-get':
+        # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
+        (mem_id,) = positional(args, 1, verb)
+        check(mem_id, ID_RE, 'memory id')
+        return 'GET', f'/api/memories/{mem_id}', None, headers, {}
+    if verb == 'memory-move':
+        mem_id, category, updated_by = positional(args, 3, verb)
+        check(mem_id, ID_RE, 'memory id')
+        check(updated_by, NAME_RE, 'updated-by name')
+        headers['X-Agent-Id'] = updated_by
+        # category-only PATCH: no agent_id, which would hand the row to another agent
+        return 'PATCH', f'/api/memories/{mem_id}', {'category': check_category(category), 'updated_by': updated_by}, headers, {}
+    if verb == 'memory-update':
+        mem_id, updated_by, content_file = positional(args, 3, verb)
+        check(mem_id, ID_RE, 'memory id')
+        check(updated_by, NAME_RE, 'updated-by name')
+        content = read_text(content_file)
+        if not content.strip():
+            fail_usage('memory-update: the content is empty')
+        headers['X-Agent-Id'] = updated_by
+        return 'PUT', f'/api/memories/{mem_id}', {'content': content, 'updated_by': updated_by}, headers, {}
+    if verb == 'daily-log':
+        agent, content_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        content = read_text(content_file)
+        if not content.strip():
+            fail_usage('daily-log: the content is empty')
+        return 'POST', '/api/daily-log', {'agent_id': agent, 'content': content}, headers, {}
+    if verb == 'taskstate-save':
+        # #2338: the PreCompact hook's task-state save, the last raw-curl recipe. The record is a
+        # JSON object (summary, doneSteps, alreadyDelegated, nextAction, pendingDecision); it is
+        # parsed here so a broken file fails loudly before anything is sent.
+        agent, json_file = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        try:
+            record = json.loads(read_text(json_file))
+        except ValueError as e:
+            fail_usage(f'taskstate-save: {json_file} is not valid JSON ({e})')
+        if not isinstance(record, dict) or not record:
+            fail_usage('taskstate-save: the file must hold a non-empty JSON object')
+        headers['X-Agent-Id'] = agent
+        return 'POST', f'/api/agent-taskstate/{agent}', record, headers, {}
+    if verb == 'approval-request':
+        content_hash = take_opt(args, '--content-hash')
+        payload_file = take_opt(args, '--payload-file')
+        agent, category, timeout, description_file = positional(args, 4, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(category, CATEGORY_KEY_RE, 'category key')
+        check(timeout, ID_RE, 'timeout seconds')
+        body = {'agent_id': agent, 'category': category, 'action_description': read_text(description_file), 'timeout_seconds': int(timeout)}
+        if content_hash is not None:
+            body['content_hash'] = check(content_hash, HASH_RE, 'content hash')
+        # APPROVALSLACK1030 (2): the letter itself ({"envelope": {...}}), so the server can recompute the anchor and
+        # show the owner what the approval is for; without it the decision stays on the dashboard.
+        if payload_file is not None:
+            try:
+                payload = json.loads(read_text(payload_file))
+            except ValueError as e:
+                fail_usage(f'approval-request: {payload_file} is not valid JSON ({e})')
+            if not isinstance(payload, dict) or not payload:
+                fail_usage('approval-request: the payload file must hold a non-empty JSON object')
+            body['action_payload'] = json.dumps(payload, ensure_ascii=False)
+        return 'POST', '/api/approvals', body, headers, {}
+    if verb == 'approval-status':
+        (approval_id,) = positional(args, 1, verb)
+        check(approval_id, APPROVAL_ID_RE, 'approval id')
+        return 'GET', f'/api/approvals/{approval_id}', None, headers, {}
+    if verb == 'approval-consume':
+        content_hash = take_opt(args, '--content-hash')
+        approval_id, category, consumer = positional(args, 3, verb)
+        check(approval_id, APPROVAL_ID_RE, 'approval id')
+        check(category, CATEGORY_KEY_RE, 'category key')
+        check(consumer, NAME_RE, 'consumer name')
+        body = {'category': category, 'consumer': consumer}
+        if content_hash is not None:
+            body['content_hash'] = check(content_hash, HASH_RE, 'content hash')
+        return 'POST', f'/api/approvals/{approval_id}/consume', body, headers, {}
+    if verb == 'skill-propose':
+        reason_file = take_opt(args, '--reason-file')
+        # SKILLSPLIT1101: a long skill split into SKILL.md + references/*.md; each file under its own name.
+        ref_files = []
+        while True:
+            ref = take_opt(args, '--ref-file')
+            if ref is None:
+                break
+            ref_files.append(ref)
+        name, skill_md_file = positional(args, 2, verb)
+        check(name, NAME_RE, 'skill name')
+        body = {'name': name, 'skill_md': read_text(skill_md_file)}
+        if not body['skill_md'].strip():
+            fail_usage('skill-propose: the SKILL.md is empty')
+        if reason_file is not None:
+            body['reason'] = read_text(reason_file)
+        if ref_files:
+            files = {}
+            for ref in ref_files:
+                base = os.path.basename(ref)
+                check(base, REF_FILE_RE, 'reference file name (lowercase letters, digits, . _ -, ending in .md)')
+                key = f'references/{base}'
+                if key in files:
+                    fail_usage(f'skill-propose: {base} is given twice')
+                files[key] = read_text(ref)
+            body['files'] = files
+        return 'POST', '/api/skills/propose', body, headers, {}
+    if verb == 'kanban-list':
+        as_json = take_flag(args, '--json')
+        positional(args, 0, verb)
+        return 'GET', '/api/kanban', None, headers, {'card_rows': not as_json}
+    if verb == 'schedules-list':
+        # VOICETOKENLEAK1101 PR-B: the schedule list, read only (the self-pace gate keeps every schedule WRITE to the main
+        # agent; schedule_write_refused stops any non-GET under the schedule route before it is sent).
+        positional(args, 0, verb)
+        return 'GET', '/api/schedules', None, headers, {}
+    if verb == 'messages-list':
+        # APIVERBS1123: an agent's own queue, read only. The route filters pending itself; done is filtered here, over
+        # the last <limit> messages the route returns (it has no done filter).
+        status = take_opt(args, '--status')
+        limit = take_opt(args, '--limit')
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        if status is not None and status not in ('pending', 'done'):
+            fail_usage(f'{verb}: --status is pending or done, not {status!r}')
+        q = {'agent': agent, 'limit': check(limit or '50', ID_RE, 'limit')}
+        if status == 'pending':
+            q['status'] = 'pending'
+        flags = {'status_filter': 'done'} if status == 'done' else {}
+        return 'GET', '/api/messages?' + urllib.parse.urlencode(q), None, headers, flags
+    if verb == 'agents-list':
+        positional(args, 0, verb)
+        return 'GET', '/api/agents', None, headers, {}
+    if verb == 'agent-restart':
+        # The main agent's restart of a sub-agent (e.g. after an update). There is deliberately no --force: the
+        # route's pane gate for a busy main agent stays in place, and a forced restart remains a dashboard action.
+        fresh = take_flag(args, '--fresh')
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        # The verb is for restarting a SUB-agent. The main agent's restart restarts the owner's chat channel session,
+        # so a sub-agent must not get a ready-made one-word way to do it (review of #2720). The raw API route is unchanged.
+        if agent in main_agent_ids():
+            fail_usage(f'agent-restart: {agent!r} is the main agent; this verb only restarts sub-agents '
+                       '(restart the main agent from the dashboard)')
+        # A JSON body always goes, {} when there is no option: the route refuses a body that did not arrive in full.
+        return 'POST', f'/api/agents/{agent}/restart', {'fresh': True} if fresh else {}, headers, {}
+    if verb == 'password-reset-request':
+        # DASHUSERGATE1123: the answer says only whether the code went out; the code itself goes to the owner alone.
+        if len(args) > 1:
+            fail_usage(f'{verb}: expected at most 1 argument, got {len(args)}')
+        rest = positional(args, len(args), verb)
+        body = {}
+        if rest:
+            check(rest[0], DASH_USER_RE, 'dashboard username')
+            body['username'] = rest[0]
+        return 'POST', '/api/auth/password-reset/request', body, headers, {}
+    if verb == 'federation-directory':
+        # The catalog the federation block tells the agent to read before any substantive request.
+        positional(args, 0, verb)
+        return 'GET', '/api/federation/directory', None, headers, {}
+    if verb == 'daily-log-read':
+        date = take_opt(args, '--date')
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        if date is None:
+            # The route defaults to the UTC day, which between local midnight and the UTC offset is the wrong day
+            # (a 22:00-24:00 run in Europe/Budapest would read tomorrow). The helper sends the local day instead.
+            date = datetime.date.today().isoformat()
+        check(date, DATE_RE, 'date (YYYY-MM-DD)')
+        return 'GET', '/api/daily-log?' + urllib.parse.urlencode({'agent': agent, 'date': date}), None, headers, {}
+    if verb == 'memory-backfill':
+        # Embeds the memories that have no vector yet. The route answers 502 when rows were pending and none could be
+        # embedded (the embedding backend is down), so that case exits 1 here instead of looking like an empty backlog.
+        positional(args, 0, verb)
+        return 'POST', '/api/memories/backfill', {}, headers, {}
+    if verb == 'kanban-create':
+        assignee, priority, title_file = positional(args, 3, verb)
+        check(assignee, NAME_RE, 'agent name')
+        if priority not in PRIORITIES:
+            fail_usage(f'invalid priority: {priority!r} (one of {", ".join(PRIORITIES)})')
+        title = read_text(title_file).strip()
+        if not title:
+            fail_usage('kanban-create: the title is empty')
+        if len(title) > 300:
+            fail_usage('kanban-create: the title is longer than 300 characters (the board would cut it)')
+        return 'POST', '/api/kanban', {'title': title, 'status': 'planned', 'assignee': assignee, 'priority': priority}, headers, {}
+    if verb == 'kanban-move':
+        expected = take_opt(args, '--expected-status')
+        evidence_file = take_opt(args, '--evidence-file')
+        actor = take_opt(args, '--actor')
+        card, status = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        body = {'status': check(status, STATUS_RE, 'status')}
+        if expected is not None:
+            body['expected_status'] = check(expected, STATUS_RE, 'status')
+        if evidence_file is not None:
+            body['evidence'] = read_text(evidence_file)
+            if not body['evidence'].strip():
+                fail_usage('kanban-move: the evidence is empty')
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'POST', f'/api/kanban/{card}/move', body, headers, {}
+    if verb in ('kanban-claim', 'kanban-release'):
+        ttl = take_opt(args, '--ttl') if verb == 'kanban-claim' else None
+        card, agent = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        body = {'agent': check(agent, NAME_RE, 'agent name')}
+        if ttl is not None:
+            body['ttl_seconds'] = int(check(ttl, ID_RE, 'ttl'))
+        return 'POST', f'/api/kanban/{card}/{verb.split("-")[1]}', body, headers, {}
+    if verb == 'kanban-assign':
+        # VOICETOKENLEAK1101 round 2: the kanban dispatch's hand-back step (PUT /api/kanban/<id> {assignee}).
+        actor = take_opt(args, '--actor')
+        card, assignee = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        body = {'assignee': check(assignee, ASSIGNEE_RE, 'assignee')}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'PUT', f'/api/kanban/{card}', body, headers, {}
+    if verb == 'kanban-done-since':
+        team = take_opt(args, '--assignee-team')
+        (since,) = positional(args, 1, verb)
+        check(since, ID_RE, 'epoch')
+        if int(since) > int(time.time()) + 60:
+            fail_usage('kanban-done-since: the epoch is in the future')
+        if team is not None:
+            check(team, NAME_RE, 'team leader')
+        return 'GET', '/api/kanban?' + urllib.parse.urlencode({
+            'status': 'done', 'includeArchived': '1', 'fields': 'status,assignee,last_status_at'
+        }), None, headers, {'done_since': {'since': int(since), 'team': team}}
+    if verb == 'kanban-comment':
+        as_json = take_flag(args, '--json')
+        card, author, content_file = positional(args, 3, verb)
+        check(card, CARD_ID_RE, 'card id')
+        check(author, NAME_RE, 'agent name')
+        content = read_text(content_file)
+        if not content.strip():
+            fail_usage('kanban-comment: the content is empty')
+        # The answer echoes the whole comment back; the caller wrote it from its own file.
+        return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-project':
+        # The dashboard's Projects page groups cards by this field; PUT /api/kanban/<id> already accepts it.
+        card, project = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        project = project.strip()
+        if not project or len(project) > 100 or any(ord(c) < 32 for c in project):
+            fail_usage('kanban-project: the project name must be 1-100 characters on one line')
+        return 'PUT', f'/api/kanban/{card}', {'project': project}, headers, {}
+    if verb == 'note-add':
+        # POST /api/notes: a token caller names itself in created_by (the route takes no X-Agent-Id).
+        due = take_opt(args, '--due')
+        author, assignee, content_file = positional(args, 3, verb)
+        body = {'created_by': check(author, NAME_RE, 'agent name'),
+                'assignee': check(assignee, ASSIGNEE_RE, 'assignee'), 'content': read_text(content_file).strip()}
+        if not body['content']:
+            fail_usage('note-add: the content is empty')
+        if len(body['content']) > 2000:
+            fail_usage('note-add: the content is longer than 2000 characters (the server refuses it)')
+        if due is not None:
+            body['due_date'] = check(due, DATE_RE, 'date (YYYY-MM-DD)')
+        return 'POST', '/api/notes', body, headers, {}
+    if verb == 'note-list':
+        assignee = take_opt(args, '--assignee')
+        positional(args, 0, verb)
+        q = '?' + urllib.parse.urlencode({'assignee': check(assignee, ASSIGNEE_RE, 'assignee')}) if assignee is not None else ''
+        return 'GET', '/api/notes' + q, None, headers, {}
+    if verb == 'note-done':
+        reason_file = take_opt(args, '--reason-file')
+        note, by = positional(args, 2, verb)
+        body = {'by': check(by, NAME_RE, 'agent name')}
+        check(note, CARD_ID_RE, 'note id')
+        if reason_file is not None:
+            body['reason'] = read_text(reason_file).strip()
+        return 'DELETE', f'/api/notes/{note}', body, headers, {}
+    if verb == 'kanban-archive':
+        # KANBANARCHIVEVERB1122: the audit's archive step (POST /api/kanban/<id>/archive, empty body).
+        # Without a verb the level-3 archive could only go through a raw token curl, so it did not run.
+        # KANBANARCHIVEACTOR1122: --actor names who archived, so the card's field-event row is not anonymous.
+        actor = take_opt(args, '--actor')
+        (card,) = positional(args, 1, verb)
+        check(card, CARD_ID_RE, 'card id')
+        body = {}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'POST', f'/api/kanban/{card}/archive', body, headers, {}
+    if verb == 'vault-login':
+        # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
+        # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
+        agent, entry = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(entry, NAME_RE, 'web login id')
+        return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'vault-logins':
+        positional(args, 0, verb)
+        return 'GET', '/api/vault/web-logins', None, headers, {}
+    fail_usage(f'unknown verb: {verb!r}')
+
+
+# The server's own prefix for the receipt a close sends back (src/db.ts COMPLETION_REPORT_PREFIX).
+COMPLETION_REPORT_PREFIX = '[Eredmény]'
+
+
+def completion_close_refused(path, token):
+    """A reason to refuse a --result-file close of a receipt, else None. Closing an `[Eredmény]` receipt sends
+    nothing back (the server's ping-pong guard), so a result written there never reaches anyone: a task answered
+    inside a receipt was lost this way twice on 2026-11-10. An unreadable row is not refused: the close then fails
+    or succeeds on its own."""
+    req = urllib.request.Request(api_base() + path, method='GET')
+    req.add_header('Authorization', f'Bearer {token}')
+    try:
+        with OPENER.open(req, timeout=30) as resp:
+            row = json.loads(resp.read().decode('utf-8', 'replace'))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    content = row.get('content') if isinstance(row, dict) else None
+    if isinstance(content, str) and content.startswith(COMPLETION_REPORT_PREFIX):
+        return ('this message is an [Eredmény] receipt: closing it sends nothing back, so the result would reach '
+                'no one. Send the result as a new message to the sender (message verb), then close this one with '
+                '--no-notify. Nothing was sent.')
+    return None
+
+
+def get_json(path, token):
+    req = urllib.request.Request(api_base() + path, method='GET')
+    req.add_header('Authorization', f'Bearer {token}')
+    try:
+        with OPENER.open(req, timeout=30) as resp:
+            status, text = resp.status, resp.read().decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode('utf-8', 'replace')
+    except (urllib.error.URLError, OSError) as e:
+        if isinstance(e, TimeoutError) or isinstance(getattr(e, 'reason', None), TimeoutError):
+            print(f'FAIL: the dashboard at {api_base()} did not answer in 30 s; read back before you retry a write.', file=sys.stderr)
+            sys.exit(3)
+        print(f'FAIL: the dashboard at {api_base()} could not be reached ({getattr(e, "reason", e)}).', file=sys.stderr)
+        sys.exit(3)
+    if not 200 <= status < 300:
+        print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
+        sys.exit(1)
+    try:
+        return json.loads(text)
+    except ValueError:
+        print(f'FAIL: kanban-done-since: unexpected JSON from {path}: {text[:200]!r}', file=sys.stderr)
+        sys.exit(1)
+
+
+# DONESINCE1123: last_status_at is the last status event; a comment does not move it (updated_at would).
+# A card created already done counts with its creation time.
+# Archived done cards are included via includeArchived=1.
+# Without a team every assignee counts, including the owner's cards.
+def done_since_report(spec, text, token):
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        print(f'FAIL: kanban-done-since: unexpected card row from /api/kanban: {repr(text)[:200]}', file=sys.stderr)
+        return 1
+    if not isinstance(rows, list):
+        print(f'FAIL: kanban-done-since: unexpected card row from /api/kanban: {repr(rows)[:200]}', file=sys.stderr)
+        return 1
+    kept = []
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get('id'), str)
+                or type(row.get('last_status_at')) is not int):
+            print(f'FAIL: kanban-done-since: unexpected card row from /api/kanban: {repr(row)[:200]}', file=sys.stderr)
+            return 1
+        if row.get('status') == 'done' and row['last_status_at'] >= spec['since']:
+            kept.append(row)
+    members = None
+    if spec['team'] is not None:
+        agents = get_json('/api/agents', token)
+        if not isinstance(agents, list):
+            print(f'FAIL: kanban-done-since: unexpected agents body from /api/agents: {repr(agents)[:200]}', file=sys.stderr)
+            return 1
+        leader = spec['team'].strip().lower()
+        by_name = {agent['name'].strip().lower(): agent for agent in agents}
+        if leader not in by_name:
+            reported_to = {agent['team']['reportsTo'].strip().lower() for agent in agents
+                           if agent['team'].get('reportsTo')}
+            known = {name for name, agent in by_name.items()
+                     if agent['team'].get('role') == 'leader' or name in reported_to}
+            print(f"FAIL: kanban-done-since: unknown team leader '{spec['team']}'; known leaders: {', '.join(sorted(known))}", file=sys.stderr)
+            return 2
+        members = {leader}
+        members.update(agent['name'].strip().lower() for agent in agents
+                       if (agent['team'].get('reportsTo') or '').strip().lower() == leader)
+        members.update(name.strip().lower() for name in by_name[leader]['team'].get('delegatesTo', []))
+        kept = [row for row in kept if isinstance(row.get('assignee'), str)
+                and any(name.strip().lower() in members for name in row['assignee'].split(','))]
+    kept.sort(key=lambda row: (row['last_status_at'], row['id']))
+    empty_sent_payloads()
+    print(json.dumps({'since': spec['since'], 'team': spec['team'],
+                      'members': sorted(members) if members is not None else None,
+                      'count': len(kept), 'ids': [row['id'] for row in kept]}, ensure_ascii=False))
+    return 0
+
+
+def verb_usage(verb):
+    # A failed call prints this verb's usage lines only (its line and its indented notes), not the whole list:
+    # measured on one fleet, 132 failed calls in 3 days printed the ~2.7k-character USAGE each.
+    lines = USAGE.split('\n')
+    for i, line in enumerate(lines):
+        if line == f'  {verb}' or line.startswith(f'  {verb} '):
+            j = i + 1
+            while j < len(lines) and lines[j].startswith('                ('):
+                j += 1
+            return '\n'.join(lines[i:j])
+    return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
+
+
+def card_rows(text):
+    """One card per row: 'id status assignee priority title' (title whole); anything but a JSON list as it came."""
+    try:
+        cards = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(cards, list):
+        return text
+    if not cards:
+        return '(0 cards)'
+    return '\n'.join(f"{c.get('id')} {c.get('status')} {c.get('assignee')} {c.get('priority')} {c.get('title')}" for c in cards)
+
+def memory_rows(text):
+    """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut)."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(rows, list):
+        return text
+    if not rows:
+        return '(0 rows)'
+    when = lambda t: datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M')
+    out = []
+    for r in rows:
+        upd = f" upd {when(r['updated_at'])}" + (f" by {r['updated_by']}" if r.get('updated_by') else '') if r.get('updated_at') else ''
+        out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')} "
+                   f"[{r.get('keywords') or ''}] {r.get('content')}")
+    return '\n'.join(out)
+
+
+# MULTIID1130: a batch close or verify in one call, so no shell loop passes a loop variable to this script (the
+# egress gate denies that shape: 58 of 236 replayed denials, 2026-11-26).
+MULTI_ID_VERBS = ('message-close', 'directive-verify')
+
+
+def run_each_id(verb, ids, opts):
+    """One call per id, every id tried; one line per id, then 'rc: <id>=<code> ...'. Exit: 0 when all succeeded,
+    else the first failure's code. All ids are checked before anything is sent."""
+    bad = [i for i in ids if not ID_RE.fullmatch(i)]
+    if bad:
+        print(f'FAIL: {verb}: invalid message id(s): {" ".join(bad)}; nothing was sent.\n{verb_usage(verb)}', file=sys.stderr)
+        return 2
+    codes = []
+    for i in ids:
+        print(f'{i}:', end=' ', flush=True)
+        rc = main([verb, i, *opts])
+        sys.stdout.flush()
+        codes.append(rc)
+    print('rc: ' + ' '.join(f'{i}={c}' for i, c in zip(ids, codes)))
+    return next((c for c in codes if c), 0)
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help'):
+        print(USAGE)
+        return 0 if argv else 2
+    refused = check_env()
+    if refused:
+        print(f'FAIL: {refused}', file=sys.stderr)
+        return 2
+    if argv[0] == '--check-env':
+        # marveen-api.sh asks this before it hands the message verb to agent-msg.sh, which reads
+        # the same two variables.
+        return 0
+    if argv[0] == '--check-token':
+        # ...and this one too: the token file the way the other verbs read it (missing, unreadable
+        # or empty -> exit 2, nothing sent). agent-msg.sh alone would send an empty Bearer for an
+        # empty file (VOICETOKENLEAK1101 PR-A0).
+        read_token()
+        return 0
+    verb, rest = argv[0], argv[1:]
+    ids = [a for a in rest if not a.startswith('--')] if verb in MULTI_ID_VERBS and '--result-file' not in rest else []
+    if len(ids) > 1:
+        return run_each_id(verb, ids, [a for a in rest if a.startswith('--')])
+    try:
+        method, path, body, headers, flags = build_request(verb, rest)
+    except UsageError as e:
+        print(f'FAIL: {e}\n{verb_usage(verb)}\n(every verb: bash scripts/marveen-api.sh --help)', file=sys.stderr)
+        return 2
+    refused = schedule_write_refused(method, path)
+    if refused:
+        print(f'FAIL: {refused}', file=sys.stderr)
+        return 2
+    token = read_token()
+    if verb == 'message-close' and body is not None and 'result' in body:
+        refused = completion_close_refused(path, token)
+        if refused and body.get('notify') is False:
+            # --no-notify is the close the refusal itself asks for: it wins, and the unread result is dropped,
+            # but its file is kept (not emptied) so the result can still go out as a new message.
+            del body['result']
+            SENT_PAYLOADS.clear()
+            print('NOTE: this message is an [Eredmény] receipt: with --no-notify the --result-file is '
+                  'ignored (a receipt close sends nothing back). Send the result as a new message.', file=sys.stderr)
+        elif refused:
+            print(f'FAIL: {refused}', file=sys.stderr)
+            return 2
+    data = json.dumps(body).encode('utf-8') if body is not None else None
+    req = urllib.request.Request(api_base() + path, data=data, method=method)
+    req.add_header('Authorization', f'Bearer {token}')
+    if data is not None:
+        req.add_header('Content-Type', 'application/json')
+    for k, v in headers.items():
+        req.add_header(k, v)
+    try:
+        with OPENER.open(req, timeout=30) as resp:
+            status, text, resp_headers = resp.status, resp.read().decode('utf-8', 'replace'), resp.headers
+    except urllib.error.HTTPError as e:
+        status, text, resp_headers = e.code, e.read().decode('utf-8', 'replace'), e.headers
+    except (urllib.error.URLError, OSError) as e:
+        if isinstance(e, TimeoutError) or isinstance(getattr(e, 'reason', None), TimeoutError):
+            # The request may have been sent and processed; only the answer is missing.
+            print(f'FAIL: the dashboard at {api_base()} did not answer in 30 s; read back before you retry a write.', file=sys.stderr)
+            return 3
+        print(f'FAIL: the dashboard at {api_base()} could not be reached ({getattr(e, "reason", e)}).', file=sys.stderr)
+        return 3
+    if flags.get('search_header'):
+        # The search answers leniently; the label travels only in this header (#1374). Its ABSENCE
+        # is printed too: a missing header is a request that failed, not an empty result.
+        label = resp_headers.get('X-Memory-Search') if resp_headers else None
+        print(f'X-Memory-Search: {label}' if label else 'X-Memory-Search: MISSING (the search did not run as asked)')
+    if 200 <= status < 300:
+        if flags.get('done_since'):
+            return done_since_report(flags['done_since'], text, token)
+        if flags.get('status_filter'):
+            # APIVERBS1123: messages-list --status done, filtered on this side.
+            try:
+                rows = json.loads(text)
+            except ValueError:
+                rows = None
+            if not isinstance(rows, list):
+                print(f'FAIL: messages-list: unexpected body from /api/messages: {text[:200]!r}', file=sys.stderr)
+                return 1
+            empty_sent_payloads()
+            print(json.dumps([r for r in rows if isinstance(r, dict) and r.get('status') == flags['status_filter']], ensure_ascii=False))
+            return 0
+        empty_sent_payloads()
+        if flags.get('drop_echo'):
+            try:
+                answer = json.loads(text)
+                answer.pop(flags['drop_echo'], None)
+                text = json.dumps(answer, ensure_ascii=False)
+            except (ValueError, AttributeError):
+                pass  # not the JSON object we expected: print it as it came
+        out = card_rows(text) if flags.get('card_rows') else memory_rows(text) if flags.get('rows') else text
+        if flags.get('keep'):
+            try:
+                answer = json.loads(text)
+                out = json.dumps({k: answer.get(k) for k in flags['keep']}, ensure_ascii=False, separators=(',', ':'))
+            except (ValueError, AttributeError):
+                pass  # not the JSON object we expected: print it as it came
+        print(out)
+        if flags.get('require_sig_ok'):
+            # HMACINBOUND1125 (Dani 85038, 3): from_agent='system' alone can be written by a raw INSERT; only a row the
+            # server signed is a directive. An older dashboard sends no sig_ok: that is a refusal too, not a pass.
+            try:
+                sig_ok = json.loads(text).get('sig_ok') is True
+            except (ValueError, AttributeError):
+                sig_ok = False
+            if not sig_ok:
+                print('FAIL: sig_ok is not true: the dashboard did not sign this row, so it is not a verified directive.', file=sys.stderr)
+                return 1
+        return 0
+    print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

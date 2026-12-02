@@ -24,6 +24,7 @@ describe('checkAgentPutFields', () => {
     expect(checkAgentPutFields('laci', { claudePlan: '' }).ok).toBe(true)
     expect(checkAgentPutFields('laci', { authMode: 'shared' }).ok).toBe(true)
     expect(checkAgentPutFields('laci', { memoryIsolation: true }).ok).toBe(true)
+    expect(checkAgentPutFields('laci', { codeMode: true }).ok).toBe(true)
     expect(checkAgentPutFields('laci', {}).ok).toBe(true)
   })
 
@@ -63,9 +64,10 @@ describe('checkAgentPutFields', () => {
     // A field added to this list widens what the endpoint can change, so the
     // list is pinned: growing it should require editing this test too.
     expect([...AGENT_PUT_WRITABLE_FIELDS]).toEqual([
+      'engine', 'codexConfigDir',
       'claudeMd', 'soulMd', 'mcpJson', 'model',
       'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-      'modelProfile', 'customProvider',
+      'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
     ])
     expect(AGENT_PUT_WRITABLE_FIELDS).not.toContain('securityProfile')
   })
@@ -189,6 +191,11 @@ describe('checkConfigPutFields', () => {
       // known set is refused by checkConfigPutFields, which is the mismatch
       // this pin exists to catch.
       'dailyHandoffEnabled', 'dailyHandoffTime',
+      // Heavy-job gate restart hold bound (context-guard).
+      'heavyJobDeferMaxMinutes',
+      // Periodic and task-close tiers (CTXGUARDTIERS1107), same reason as daily.
+      'periodicHandoffEnabled', 'periodicHandoffMinutes', 'periodicHandoffMinTokens',
+      'taskCloseHandoffEnabled',
     ])
   })
 })
@@ -212,8 +219,9 @@ async function putAutoRestart(name: string, body: unknown): Promise<{ status: nu
     ;(req as unknown as EventEmitter).emit('data', Buffer.from(JSON.stringify(body)))
     ;(req as unknown as EventEmitter).emit('end')
   })
+  // The owner's browser login: the auto-restart PUT needs the owner (OWNERGATE3-1104); the gate itself is owner-gate-round3.test.ts.
   const handled = await tryHandleAgents(
-    { req, res, path: url.pathname, method: 'PUT', url } as unknown as RouteContext,
+    { req, res, path: url.pathname, method: 'PUT', url, auth: { kind: 'session' } } as unknown as RouteContext,
     join(PROJECT_ROOT, 'web'),
   )
   expect(handled).toBe(true)

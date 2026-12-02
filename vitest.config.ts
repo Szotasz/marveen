@@ -14,8 +14,9 @@ export default defineConfig({
     // with zero failing tests, just three unloadable files (Marveen, #1224).
     // Running a vendor's suite is a separate workflow with the vendor's own
     // install, never this one.
-    // dist/**: `npm run build` compiles every src/__tests__/*.test.ts into
-    // dist/__tests__/*.test.js, and vitest collects those copies too -- measured
+    // dist/**: `npm run build` compiled every src/__tests__/*.test.ts into
+    // dist/__tests__/*.test.js until it moved to tsconfig.build.json, an existing
+    // install keeps those copies, and vitest collects them too -- measured
     // 2026-09-16: 888 files / 10723 tests instead of 444 / 5633, with 67 files
     // RED and not one real failure in them. The upgrade procedure is exactly
     // build-then-test, so this lands precisely where a red suite is least
@@ -33,11 +34,13 @@ export default defineConfig({
     // run with `claude plugin test plugins/<mod>` (MODSTERMEK1005).
     exclude: [...configDefaults.exclude, 'dist/**', 'tests/smoke/**', 'tests/browser/**', 'vendor/**', 'plugins/*/tests/**'],
     // vitest 4 enforces the 5s default testTimeout on tests that vitest 2 let
-    // run long. Three subprocess-spawning tests (send-honesty-final,
-    // send-honesty-round2) legitimately take 15-30s: they shell out to
-    // watchdog-replay.py and wait for it. Measured 2026-09-04 on the v2->v4
-    // bump: without this line those three red out as timeouts, with it the
-    // suite is green. This is a timeout budget, not a behavioural change.
+    // run long. Measured 2026-09-04 on the v2->v4 bump: three subprocess-spawning
+    // tests (send-honesty-final, send-honesty-round2) took 15-30s, because they
+    // shell out to the watchdog's Python replay script and waited for it; without
+    // this line they red out as timeouts. That script and those three tests are
+    // gone (REPLAYNOENVELOPE1114), but the budget stays: tests added since may
+    // rely on it, and only a full suite run alone can show it is safe to lower.
+    // This is a timeout budget, not a behavioural change.
     testTimeout: 60000,
     // Hard gates, run in every worker before any test module is imported:
     //  - assert-not-live-install: refuse to run inside a live install (see that
@@ -50,10 +53,16 @@ export default defineConfig({
     //    the live-install gate above: that one inspects the CHECKOUT, and ~/.ssh is
     //    HOME-scoped -- a clean worktree run leaked 62 real keys (ENROLL813,
     //    2026-09-15). A seam, not a gate: it sets state, so it lives in its own file.
+    //  - embed-endpoint-seam: any fetch to an /api/embeddings or /api/embed path
+    //    fails like a dead port, so no test run drives the operator's real
+    //    embedding server (EMBEDSEAM1123). A test that stubs fetch itself
+    //    (vi.stubGlobal) still gets its stub; MARVEEN_TEST_REAL_EMBED=1 turns
+    //    the seam off.
     setupFiles: [
       './src/__tests__/setup/assert-not-live-install.ts',
       './src/__tests__/setup/assert-supported-node.ts',
       './src/__tests__/setup/default-ssh-dir-seam.ts',
+      './src/__tests__/setup/embed-endpoint-seam.ts',
     ],
   },
 })

@@ -28,6 +28,10 @@
 set -u
 
 INSTALL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# ISSUE3201: the unit's fixed PATH may lack the dir tmux/claude/node live in
+# (Homebrew on Linux); widen it before the first lookup (scripts/lib/guard-path.sh).
+. "$INSTALL_DIR/scripts/lib/guard-path.sh"
+guard_path_widen
 STORE="$INSTALL_DIR/store"
 KEEPALIVE_FILE="$STORE/.channel-keepalive"
 # ISSUE1891 (b): the probe's OWN stamps. store/.channel-keepalive cannot tell
@@ -59,7 +63,13 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [$LOG_TAG] $*"; }
 # (02:19-13:32). A run takes well under a second; kill it long before the next
 # interval so a hang costs one tick, not a night.
 PROBE_TIMEOUT_S="${PROBE_TIMEOUT_S:-60}"
-( sleep "$PROBE_TIMEOUT_S"
+# The kill is gated on the sleep FINISHING (FLAKEKEEPALIVE1016): the EXIT trap
+# below kills this sleep first and the watchdog second, and a watchdog that gets
+# the CPU between the two used to carry on to the kill -- the probe then died of
+# its own SIGTERM at the end of a normal run (exit 143) and logged a false
+# "exceeded" WARN. Measured with the gap widened to 0.3 s: 20/20 runs died that
+# way; on CI it failed keepalive-loop-breaker.test.ts in 0.6 s, status null.
+( sleep "$PROBE_TIMEOUT_S" || exit 0
   log "WARN probe run exceeded ${PROBE_TIMEOUT_S}s -- killing it so launchd can start the next one (KEEPALIVEHANG923)"
   kill -TERM $$ 2>/dev/null ) 2>/dev/null &
 PROBE_WATCHDOG_PID=$!
@@ -69,22 +79,31 @@ disown "$PROBE_WATCHDOG_PID" 2>/dev/null
 # On a normal exit, stop the watchdog AND its sleep child.
 trap 'pkill -P "$PROBE_WATCHDOG_PID" 2>/dev/null; kill "$PROBE_WATCHDOG_PID" 2>/dev/null' EXIT
 
-# Whether a dedicated channel-watchdog recovery owner is actually installed on
-# THIS host. The probe declines to recover a dead pipe on purpose -- but only a
-# real, installed watchdog legitimately "owns recovery". The systemd
-# channel-watchdog timer has NO launchd twin, so on macOS it is simply absent
-# (CHANWDOG818): claiming an owner that isn't there turns a genuine outage into
-# silence. Fail loud instead when nothing owns recovery.
-channel_watchdog_installed() {
+# Whether a dedicated recovery owner is actually installed on THIS host. The
+# probe declines to recover a dead pipe on purpose -- but only a real, installed
+# unit legitimately "owns recovery". The systemd channel-watchdog timer has NO
+# launchd twin, so on macOS it is simply absent (CHANWDOG818): claiming an owner
+# that isn't there turns a genuine outage into silence. Fail loud instead when
+# nothing owns recovery.
+#
+# More than one unit can hold that role. channel-outage-alarm is the macOS
+# launchd owner (180s timer, one restart per outage plus a direct Bot API alert
+# to the owner); recognising only the systemd name made the probe log a FALSE
+# "no recovery unit" WARN on a host that in fact had one. The label is matched
+# anchored at end of line -- launchctl prints it last -- so a longer name that
+# merely starts with an accepted one cannot pass as a match.
+recovery_owner_installed() {
   if [ "$(uname -s)" = "Darwin" ]; then
-    launchctl list 2>/dev/null | grep -q 'com\.marveen\.channel-watchdog'
+    launchctl list 2>/dev/null \
+      | grep -qE '(com\.marveen\.channel-watchdog|com\.marveen\.channel-outage-alarm)$'
   else
     # The systemd units on a renamed install are agent-prefixed
     # (<agent>-channel-watchdog.timer, the way <agent>-channels.service is);
     # only a stock install has the bare name. Checking the bare name alone
     # reported "no recovery unit installed" on every renamed host that HAD one.
     systemctl --user is-enabled "${MAIN_AGENT_ID}-channel-watchdog.timer" >/dev/null 2>&1 ||
-      systemctl --user is-enabled channel-watchdog.timer >/dev/null 2>&1
+      systemctl --user is-enabled channel-watchdog.timer >/dev/null 2>&1 ||
+      systemctl --user is-enabled channel-outage-alarm.timer >/dev/null 2>&1
   fi
 }
 
@@ -108,6 +127,16 @@ SESSION="${MAIN_AGENT_ID}-channels"
 CHANNEL_PROVIDER="$(grep -E '^CHANNEL_PROVIDER=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
 CHANNEL_PROVIDER="${CHANNEL_PROVIDER:-telegram}"
 CHANNEL_PROVIDER="${CHANNEL_PROVIDER//[^a-zA-Z0-9_-]/}"
+# The plugin cache dir segment the poller runs from: the provider name, except Gromzo, whose plugin dir is
+# gromzo-channel (GROMZONOPROVIDER1108; /gromzo/ would never match it).
+case "$CHANNEL_PROVIDER" in
+  gromzo) PROBE_PLUGIN_SEG="gromzo-channel" ;;
+  # The slack provider's plugin dir is slack-channel: /slack/ never matched, so
+  # the probe saw a healthy Slack plugin as dead (6 keepalive respawns of the
+  # main session on 2026-10-23). Same mapping as PLUGIN_SEG in scripts/channels.sh.
+  slack) PROBE_PLUGIN_SEG="slack-channel" ;;
+  *) PROBE_PLUGIN_SEG="$CHANNEL_PROVIDER" ;;
+esac
 
 TMUX_BIN="$(command -v tmux)"
 if [ -z "$TMUX_BIN" ]; then
@@ -170,15 +199,15 @@ while read -r cand; do
     alive=1
     break
   fi
-done < <(ps -axo pid,command 2>/dev/null | grep -E "$RUNTIME_TOKEN_RX" | grep -F "/${CHANNEL_PROVIDER}/" | grep -v grep | awk '{print $1}')
+done < <(ps -axo pid,command 2>/dev/null | grep -E "$RUNTIME_TOKEN_RX" | grep -F "/${PROBE_PLUGIN_SEG}/" | grep -v grep | awk '{print $1}')
 
 if [ "$alive" -ne 1 ]; then
   # Do NOT advance the keepalive: a dead pipe must stay visibly stale so a real
   # recovery owner can act. But only claim an owner that actually exists here.
-  if channel_watchdog_installed; then
-    log "no live $CHANNEL_PROVIDER poller under $SESSION (pane $pane_pid) -- pipe may be down; not touching (channel-watchdog owns recovery)"
+  if recovery_owner_installed; then
+    log "no live $CHANNEL_PROVIDER poller under $SESSION (pane $pane_pid) -- pipe may be down; not touching (an installed recovery unit owns it)"
   else
-    log "WARN no live $CHANNEL_PROVIDER poller under $SESSION (pane $pane_pid) -- pipe may be down AND no channel-watchdog recovery unit is installed on this host (CHANWDOG818); automatic recovery relies only on process-death KeepAlive + the dashboard channel-monitor, so a FROZEN session while the dashboard is also down is NOT auto-recovered"
+    log "WARN no live $CHANNEL_PROVIDER poller under $SESSION (pane $pane_pid) -- pipe may be down AND no recovery unit (channel-watchdog / channel-outage-alarm) is installed on this host (CHANWDOG818); automatic recovery relies only on process-death KeepAlive + the dashboard channel-monitor, so a FROZEN session while the dashboard is also down is NOT auto-recovered"
   fi
   exit 0
 fi

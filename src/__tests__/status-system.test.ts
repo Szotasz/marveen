@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os'
 
 // The route tests pin the local part so they measure the ROUTE contract; the
 // pure helpers below use the real module.
-const sysMock = vi.hoisted(() => ({ fn: null as null | (() => Promise<unknown>) }))
+const sysMock = vi.hoisted(() => ({ fn: null as null | ((...a: unknown[]) => Promise<unknown>) }))
 vi.mock('../web/system-status.js', async (orig) => {
   const m = await orig<typeof import('../web/system-status.js')>()
   return {
     ...m,
-    getSystemStatus: (...a: Parameters<typeof m.getSystemStatus>) => (sysMock.fn ? sysMock.fn() : m.getSystemStatus(...a)),
+    getSystemStatus: (...a: Parameters<typeof m.getSystemStatus>) => (sysMock.fn ? sysMock.fn(...a) : m.getSystemStatus(...a)),
   }
 })
 
@@ -26,8 +26,14 @@ import {
   getSystemStatus,
   liveBlockSpecs,
   telegramPluginPatchStatus,
+  discordPluginPatchStatus,
+  discordBotIdFromToken,
+  _resetSystemStatusCacheForTest,
   type SystemStatus,
 } from '../web/system-status.js'
+import { clearCommandsForTest, dispatchCommand } from '../web/commands.js'
+import { registerBuiltinCommands } from '../web/builtin-commands.js'
+import { dispatchForChat, dispatchForDiscord } from '../web/routes/commands.js'
 import { tryHandleStatus } from '../web/routes/status.js'
 import { initDatabase } from '../db.js'
 
@@ -277,35 +283,35 @@ describe('Telegram plugin-patch row', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
   it('patched: "rendben" with the version', () => {
-    server('0.0.7', '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(c67f5f34-kbd): w')
+    server('0.0.7', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     writeState([{ version: '0.0.7', status: 'patched' }])
     expect(telegramPluginPatchStatus(state)).toBe('rendben (0.0.7)')
   })
 
   it('the forward patch is measured on its own: d4 in place, fwd missing says what that costs', () => {
-    server('0.0.8', '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(c67f5f34-kbd): w')
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
-      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'anchor-missing:inbound meta user_id', evid: 'patched', kbd: 'patched' } },
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'anchor-missing:inbound meta user_id', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched' } },
     ] }))
     expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (továbbítás-jelölő): 0.0.8 (anchor-missing:inbound meta user_id) · egy továbbított parancs úgy fut, mint a begépelt')
   })
 
   it('topics: not expected while the switch is off, measured like the others while it is on', () => {
-    const fixed = '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(c67f5f34-kbd): w'
+    const fixed = '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i'
     server('0.0.7', fixed)
     const withTopics = (topics: string, patches: Record<string, string>) =>
       writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), topics, files: [{ version: '0.0.7', status: 'patched', patches }] }))
-    withTopics('off', { d4: 'already', fwd: 'already', evid: 'already', kbd: 'already' })
+    withTopics('off', { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', silent: 'already' })
     expect(telegramPluginPatchStatus(state)).toBe('rendben (0.0.7)')
-    withTopics('on', { d4: 'already', fwd: 'already', evid: 'already', kbd: 'already', topics: 'anchor-missing:reply args' })
+    withTopics('on', { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', silent: 'already', topics: 'anchor-missing:reply args' })
     expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (témák): 0.0.7 (anchor-missing:reply args) · a válasz és a gépelés-jelzés nem a témába megy, hanem a témán kívülre')
     server('0.0.7', fixed + '\n  x // MARVEEN-PATCH(tgtopics)')
-    withTopics('on', { d4: 'already', fwd: 'already', evid: 'already', kbd: 'already', topics: 'patched' })
+    withTopics('on', { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', silent: 'already', topics: 'patched' })
     expect(telegramPluginPatchStatus(state)).toBe('rendben (0.0.7)')
   })
 
   it('anchor-missing / unwritable at start: one line naming the version, the reason and the fallback', () => {
-    server('0.0.8', 'plugin code\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(c67f5f34-kbd): w')
+    server('0.0.8', 'plugin code\n// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     writeState([{ version: '0.0.8', status: 'anchor-missing:status handler' }])
     expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK: 0.0.8 (anchor-missing:status handler) · a /status és a /help a plugin saját válasza')
     writeState([{ version: '0.0.8', status: 'unwritable' }])
@@ -315,27 +321,112 @@ describe('Telegram plugin-patch row', () => {
   // #1530 review: without the inbound log no owner write command can run, so
   // a missing `evid` patch must say exactly that.
   it('the evidence patch is measured on its own: missing says the write commands will not run', () => {
-    server('0.0.8', '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(c67f5f34-kbd): w')
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
-      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'anchor-missing:channel notification', kbd: 'patched' } },
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'anchor-missing:channel notification', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched' } },
     ] }))
     expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (bejövő-napló): 0.0.8 (anchor-missing:channel notification) · az író parancsok (/model, /context clear, saját parancsok) nem futnak, nincs mihez ellenőrizni őket')
   })
 
+  // quote1101: without the quote patch a reply still arrives, only without the quoted excerpt.
+  it('the quote patch is measured on its own: missing says the quoted excerpt does not reach the agent', () => {
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
+    writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'anchor-missing:inbound meta ts', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (idézet-részlet): 0.0.8 (anchor-missing:inbound meta ts) · egy idézett válasznál az idézett részlet nem jut el az ágenshez')
+  })
+
   // c67f5f34: without the reply-keyboard patch the staff questions still go out, only without buttons.
   it('the reply-keyboard patch is measured on its own: missing says the questions go out without buttons', () => {
-    server('0.0.8', '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z')
+    // the silent patch shares the send-options anchor, so it is missing with kbd
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
-      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'anchor-missing:reply send options' } },
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'anchor-missing:reply send options', kbd: 'anchor-missing:reply send options', invis: 'patched', pairtext: 'patched' } },
     ] }))
-    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (válaszgombok): 0.0.8 (anchor-missing:reply send options) · a kérdések gomb nélkül mennek ki, a válasz betűvel jön')
+    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (hangtalan válasz): 0.0.8 (anchor-missing:reply send options) · minden válasz hanggal érkezik, a státuszüzenetek is; HIÁNYZIK (válaszgombok): 0.0.8 (anchor-missing:reply send options) · a kérdések gomb nélkül mennek ki, a válasz betűvel jön')
+  })
+
+  // Without the silent-reply patch every reply still goes out, only with the notification sound.
+  it('the silent-reply patch is measured on its own: missing says every reply rings', () => {
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
+    writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'anchor-missing:reply file branch', kbd: 'patched', invis: 'patched', pairtext: 'patched' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (hangtalan válasz): 0.0.8 (anchor-missing:reply file branch) · minden válasz hanggal érkezik, a státuszüzenetek is')
+  })
+
+  it('the pairtext patch is measured on its own: missing says the bot names Claude Code (TGPAIRTEXT1108)', () => {
+    // A plugin update moved its pairing wording: the patcher left pairtext out (all-or-nothing), the others are in.
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
+    writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'anchor-missing:pair reply' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (párosítás-szöveg): 0.0.8 (anchor-missing:pair reply) · a párosításnál a bot Claude Code-ot mond, a jóváhagyás viszont a dashboardon van')
+  })
+
+  it('the invitetext patch is measured on its own: missing says an invitee gets a code the invite makes useless (INVITEPAIRCODE1120)', () => {
+    server('0.0.8', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v')
+    writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
+      { version: '0.0.8', status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched', pairtext: 'patched', invitetext: 'anchor-missing:approvals function' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (meghívó-szöveg): 0.0.8 (anchor-missing:approvals function) · a meghívó link senkit nem enged be (a monitor csak a saját tokennel érkezőt hagyja jóvá), marad a dashboardos párosító kód')
   })
 
   it('a plugin version that arrived after the start is measured now, not taken from the state file', () => {
-    server('0.0.7', '// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(c67f5f34-kbd): w')
+    server('0.0.7', '// MARVEEN-PATCH(permapprovers-1130): a\n// MARVEEN-PATCH(elsokor922-d4): x\n// MARVEEN-PATCH(elsokor922-fwd): y\n// MARVEEN-PATCH(cmd920-evid): z\n// MARVEEN-PATCH(quote1101): q\n// MARVEEN-PATCH(tgsilent): s\n// MARVEEN-PATCH(c67f5f34-kbd): w\n// MARVEEN-PATCH(pairtext): p\n// MARVEEN-PATCH(invis1024): v\n// MARVEEN-PATCH(invitetext): i')
     server('0.0.9', 'fresh plugin code')
     writeState([{ version: '0.0.7', status: 'already' }])
     expect(telegramPluginPatchStatus(state)).toMatch(/^HIÁNYZIK: 0\.0\.9 \(új verzió/)
+  })
+
+  // Own marker-only fixtures: no third-party plugin implementation is needed.
+  const pairedPermissionFallback = 'minden párosított felhasználó megkapja és megválaszolhatja az engedélykéréseket'
+  const permissionMarkers = [
+    'elsokor922-d4', 'elsokor922-fwd', 'cmd920-evid', 'quote1101',
+    'tgsilent', 'c67f5f34-kbd', 'pairtext', 'invitetext', 'invis1024',
+  ].map(marker => `// MARVEEN-PATCH(${marker})`).join('\n')
+  const permissionComplete = `${permissionMarkers}\n// MARVEEN-PATCH(permapprovers-1130)`
+
+  it('missing approver patch reports its recorded anchor failure and permission fallback', () => {
+    server('synthetic', permissionMarkers)
+    writeFileSync(state, JSON.stringify({ root: join(dir, 'cache'), files: [
+      { version: 'synthetic', status: 'patched', patches: { permapprovers: 'anchor-missing:permission callback guard' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe(`HIÁNYZIK (jóváhagyók): synthetic (anchor-missing:permission callback guard) · ${pairedPermissionFallback}`)
+  })
+
+  it.each(['patched', 'already'])('a recorded approver %s cannot hide a missing live marker', recorded => {
+    server('synthetic', permissionMarkers)
+    writeFileSync(state, JSON.stringify({ root: join(dir, 'cache'), files: [
+      { version: 'synthetic', status: 'patched', patches: { permapprovers: recorded } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe(`HIÁNYZIK (jóváhagyók): synthetic (a fájl az indítás óta cserélődött) · ${pairedPermissionFallback}`)
+  })
+
+  it('a new version missing only approvers warns while the recorded version stays healthy', () => {
+    server('recorded', permissionComplete)
+    server('new-version', permissionMarkers)
+    writeState([{ version: 'recorded', status: 'patched' }])
+    expect(telegramPluginPatchStatus(state)).toBe(`HIÁNYZIK (jóváhagyók): new-version (új verzió, a következő csatorna-indításkor kerül rá) · ${pairedPermissionFallback}`)
+  })
+
+  it('rereads the approver marker after a healthy cached plugin is replaced', () => {
+    server('synthetic', permissionComplete)
+    writeState([{ version: 'synthetic', status: 'patched' }])
+    expect(telegramPluginPatchStatus(state)).toBe('rendben (synthetic)')
+    server('synthetic', permissionMarkers)
+    expect(telegramPluginPatchStatus(state)).toBe(`HIÁNYZIK (jóváhagyók): synthetic (a fájl az indítás óta cserélődött) · ${pairedPermissionFallback}`)
+    server('synthetic', permissionComplete)
+    expect(telegramPluginPatchStatus(state)).toBe('rendben (synthetic)')
+  })
+
+  it('the actual approver marker wins over an obsolete failure record', () => {
+    server('synthetic', permissionComplete)
+    writeFileSync(state, JSON.stringify({ root: join(dir, 'cache'), files: [
+      { version: 'synthetic', status: 'anchor-missing:old', patches: { permapprovers: 'anchor-missing:old' } },
+    ] }))
+    expect(telegramPluginPatchStatus(state)).toBe('rendben (synthetic)')
   })
 
   it('no state file: says so instead of vanishing', () => {
@@ -345,5 +436,91 @@ describe('Telegram plugin-patch row', () => {
   it('is a CSATORNA row of the live /status', () => {
     const csatorna = liveBlockSpecs().find(b => b.title === 'CSATORNA')!
     expect(csatorna.rows.map(r => r.label)).toContain('Telegram plugin-patch')
+  })
+})
+
+// Zoli 2026-11-15: a /status sent from Discord showed the Telegram bot and the Telegram plugin patch in CSATORNA.
+// The block follows the channel the command came from; an unknown source keeps the Telegram block.
+describe('/status CSATORNA follows the command\'s channel', () => {
+  const labels = (channel?: 'telegram' | 'discord') => liveBlockSpecs(Date.now(), channel).find(b => b.title === 'CSATORNA')!.rows.map(r => r.label)
+
+  it('from Discord: the Discord rows, none of the Telegram ones; default and Telegram: unchanged', () => {
+    expect(labels('discord')).toEqual(['Párosítás', 'Chat-parancsok', 'Forgalom', 'Discord plugin-patch', 'Hiba-napló (24 óra)'])
+    expect(labels('discord').join()).not.toContain('Telegram')
+    expect(labels()).toEqual(['Párosítás', 'Chat-parancsok', 'Forgalom', 'Telegram plugin-patch', 'Hiba-napló (24 óra)'])
+    expect(labels('telegram')).toEqual(labels())
+    const discordPair = liveBlockSpecs(Date.now(), 'discord').find(b => b.title === 'CSATORNA')!.rows[0]!
+    expect(discordPair.source).toContain('channels/discord/')
+  })
+
+  it('the /status command asks for the channel it came from (Discord dispatch -> discord, Telegram -> unset)', async () => {
+    const asked: unknown[] = []
+    sysMock.fn = async (...a: unknown[]) => { asked.push(a[0]); return { blocks: [] } }
+    try {
+      clearCommandsForTest()
+      registerBuiltinCommands()
+      await dispatchForDiscord('/status', '290903699524550656', '290903699524550656')
+      await dispatchForChat('/status', '42', '42')
+      await dispatchCommand('/status', { reply: async () => {}, ownerId: 1, now: Date.now() })
+    } finally {
+      sysMock.fn = null
+      clearCommandsForTest()
+    }
+    expect(asked).toEqual([{ channel: 'discord' }, { channel: undefined }, { channel: undefined }])
+  })
+
+  it('one cache per channel: a Discord /status right after a Telegram one gets the Discord block', async () => {
+    initDatabase(':memory:')
+    _resetSystemStatusCacheForTest()
+    const now = Date.now()
+    const tg = await getSystemStatus({ now })
+    const dc = await getSystemStatus({ now: now + 1000, channel: 'discord' })
+    const rowsOf = (st: SystemStatus) => st.blocks.find(b => b.title === 'CSATORNA')!.rows.map(r => r.label)
+    expect(rowsOf(tg)).toContain('Telegram plugin-patch')
+    expect(rowsOf(dc)).toContain('Discord plugin-patch')
+    expect(await getSystemStatus({ now: now + 2000 })).toBe(tg) // the Telegram cache is still its own
+    _resetSystemStatusCacheForTest()
+  }, 30_000)
+
+  it('discordBotIdFromToken: the id from the token\'s first part, nothing for anything else', () => {
+    const tok = `${Buffer.from('1438000000000000123').toString('base64')}.abc.def`
+    expect(discordBotIdFromToken(tok)).toBe('1438000000000000123')
+    expect(discordBotIdFromToken('nem-token')).toBeNull()
+    expect(discordBotIdFromToken('')).toBeNull()
+  })
+
+  describe('discordPluginPatchStatus', () => {
+    let dir = ''
+    beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'dc-patch-status-')) })
+    afterEach(() => rmSync(dir, { recursive: true, force: true }))
+    const write = (state: unknown, server?: string) => {
+      const srv = join(dir, 'server.ts')
+      if (server !== undefined) writeFileSync(srv, server)
+      const f = join(dir, 'state.json')
+      writeFileSync(f, JSON.stringify(typeof state === 'function' ? (state as (p: string) => unknown)(srv) : state))
+      return f
+    }
+
+    it('ours on disk -> rendben, with the slash count', () => {
+      const f = write((srv: string) => ({ mode: 'on', slash_commands: 15, files: [{ version: '0.0.4', path: srv, status: 'upgraded' }] }), '// MARVEEN-EXT')
+      expect(discordPluginPatchStatus(f)).toBe('rendben (0.0.4) · slash-parancsok: 15')
+      const g = write((srv: string) => ({ mode: 'on', slash_commands: null, files: [{ version: '0.0.4', path: srv, status: 'already' }] }), '// MARVEEN-EXT')
+      expect(discordPluginPatchStatus(g)).toBe('rendben (0.0.4) · slash-parancsok: nincs lista')
+    })
+
+    it('replaced since the start, an unknown plugin version, an unreadable file -> HIÁNYZIK with the reason', () => {
+      const replaced = write((srv: string) => ({ mode: 'on', files: [{ version: '0.0.4', path: srv, status: 'upgraded' }] }), 'upstream')
+      expect(discordPluginPatchStatus(replaced)).toMatch(/^HIÁNYZIK: 0\.0\.4 \(a fájl az indítás óta cserélődött\)/)
+      const unknown = write((srv: string) => ({ mode: 'on', files: [{ version: '0.0.5', path: srv, status: 'unknown' }] }), 'upstream')
+      expect(discordPluginPatchStatus(unknown)).toMatch(/^HIÁNYZIK: 0\.0\.5 \(ismeretlen plugin-verzió, a hivatalos fut\)/)
+      const gone = write({ mode: 'on', files: [{ version: '0.0.4', path: join(dir, 'nincs.ts'), status: 'upgraded' }] })
+      expect(discordPluginPatchStatus(gone)).toMatch(/^HIÁNYZIK: 0\.0\.4 \(a fájl nem olvasható\)/)
+    })
+
+    it('switched off, no file, no plugin', () => {
+      expect(discordPluginPatchStatus(write({ mode: 'off', files: [] }))).toBe('kikapcsolva (DISCORD_PLUGIN_EXT=off): a hivatalos plugin fut')
+      expect(discordPluginPatchStatus(join(dir, 'nincs.json'))).toMatch(/^nincs adat/)
+      expect(discordPluginPatchStatus(write({ mode: 'on', files: [] }))).toBe('nincs Discord plugin a cache-ben')
+    })
   })
 })

@@ -1,22 +1,27 @@
 {
   "name": "marveen",
-  "version": "1.43.0",
+  "version": "1.54.0",
+  "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc && node scripts/write-built-commit.cjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "setup": "tsx scripts/setup.ts",
     "status": "tsx scripts/status.ts",
+    "hook-failures": "tsx scripts/hook-failures.ts",
     "remote-enroll": "tsx scripts/remote-access-enroll.ts",
+    "bridge-device-key": "tsx scripts/bridge-device-key.ts",
     "dashboard-user": "tsx scripts/dashboard-user.ts",
+    "colleague-account": "tsx scripts/colleague-account.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "syntax-check": "node --check web/app.js web/sw.js",
     "smoke": "playwright test --config=playwright.config.ts",
     "skill": "tsx scripts/skill.ts",
-    "browser-verify": "playwright test --config=playwright.browser.config.ts"
+    "browser-verify": "playwright test --config=playwright.browser.config.ts",
+    "test:affected": "node scripts/test-affected.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -26,12 +31,15 @@
     "better-sqlite3": "^13.0.3",
     "cron-parser": "^5.0.0",
     "pino": "^9.6.0",
-    "pino-pretty": "^13.0.0"
+    "pino-pretty": "^13.0.0",
+    "playwright-core": "1.61.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.0",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.0",
+    "esbuild": "0.27.3",
+    "parse5": "8.0.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^4.1.11"

@@ -1,7 +1,7 @@
 {
   "id": "developer-junior",
   "label": "Fejlesztő (junior)",
-  "description": "Feature-fejlesztésre saját branch-en. A main/master-re tiltott push, sudo tiltott, SSH/AWS kulcsok elrejtve. Csak a saját munkakönyvtárába írhat.",
+  "description": "Feature-fejlesztésre saját branch-en. A main/master-re tiltott push, sudo tiltott, SSH/AWS kulcsok elrejtve. Csak a saját munkakönyvtárába írhat. A marveen-api.sh engedély a kanban-író igéket is megadja (kanban-create, kanban-move, kanban-claim, kanban-release, kanban-comment), tehát ez a profil a táblára is írhat.",
   "permissionMode": "strict",
   "filesystem": {
     "allow": [
@@ -16,8 +16,19 @@
       "Bash(cat:*)",
       "Bash(pwd:*)",
       "Bash(curl:*)",
+      "Bash(bash ${PROJECT_ROOT}/scripts/marveen-api.sh:*)",
+      "Bash(bash ${PROJECT_ROOT}/scripts/agent-msg.sh:*)",
       "WebFetch(*)",
-      "WebSearch(*)"
+      "WebSearch(*)",
+      "mcp__plugin_telegram_telegram__reply",
+      "mcp__plugin_telegram_telegram__react",
+      "mcp__plugin_telegram_telegram__edit_message",
+      "mcp__plugin_telegram_telegram__download_attachment",
+      "mcp__plugin_slack-channel_slack__reply",
+      "mcp__plugin_slack-channel_slack__react",
+      "mcp__plugin_slack-channel_slack__edit_message",
+      "mcp__plugin_slack-channel_slack__fetch_messages",
+      "mcp__plugin_slack-channel_slack__download_attachment"
     ],
     "deny": [
       "Read(${HOME}/.ssh/**)",

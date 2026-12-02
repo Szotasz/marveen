@@ -1,7 +1,8 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, userInfo } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { PROJECT_ROOT, STORE_DIR, CHANNEL_PROVIDER, MAIN_AGENT_ID } from '../../config.js'
 import { logger } from '../../logger.js'
 import { resolveFromPath } from '../../platform.js'
@@ -16,9 +17,40 @@ import {
   createMainChannelsSession,
 } from '../channel-monitor.js'
 import { liveProbeAuth, stampTokenVerified } from '../claude-credentials-guard.js'
-import { json, readBody } from '../http-helpers.js'
+import { json, readBodyOrRefuse } from '../http-helpers.js'
 import { isManagedSettingsReady, getManagedSettingsSudoCommand } from './agents.js'
+import { mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { assertEnvEntry } from '../../env.js'
+import { mainGromzoPrimaryReady } from '../main-gromzo-launch.js'
+import { teamsAllowlistIds, TEAMS_ALLOWLIST_FILE } from '../../owner-chat.js'
 import type { RouteContext } from './types.js'
+import { deployment } from '../deployment.js'
+import { installLang, switchInstallLanguage, type RunResult } from '../install-lang-switch.js'
+import {
+  applyMainRouter, checkRouterKey, HOSTINGER_ROUTER_DEFAULT_MODEL, HOSTINGER_ROUTER_MODELS, resolveRouterModel, routerAuthPresent,
+  routerAvailable,
+} from '../hostinger-router.js'
+import { writeAgentAuthMode } from '../agent-config.js'
+import { deleteSecret } from '../vault.js'
+import { isFleetTokenSwap, restartFleetAfterTokenSwap, UNVERIFIED_SWAP_NOTICE } from '../fleet-token-swap-restart.js'
+import { notifyOwner } from '../../notify.js'
+
+// DOCKERUX1118: one language switch at a time.
+let langSwitchBusy = false
+// HOSTINGERI18N1122: a switch over the running setup session that failed after its first write (env, .lang, persona
+// already in the new language), did not read back, or whose restart failed, owes the session its restart: the retry finds the language
+// already switched (nothing to render) and pays it then.
+let langRestartOwed = false
+/** A program without a shell, with exactly the given environment; never rejects (a failure is a code). */
+function runNoShell(file: string, args: readonly string[], env: Record<string, string>): Promise<RunResult> {
+  return new Promise((resolve) => {
+    execFile(file, [...args], { env, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+      resolve({ code: err === null ? 0 : typeof err.code === 'number' ? err.code : null, stdout: stdout ?? '' })
+    })
+  })
+}
+
+const execFileAsync = promisify(execFile)
 
 // First-run onboarding for the "pre-install now, configure later" flow: the
 // dashboard boots without Claude auth / channels, and the operator finishes
@@ -28,6 +60,10 @@ import type { RouteContext } from './types.js'
 const ENV_FILE = join(PROJECT_ROOT, '.env')
 const HOME_CREDENTIALS = join(homedir(), '.claude', '.credentials.json')
 const FLEET_TOKEN_FILE = join(STORE_DIR, '.claude-oauth-token')
+
+function readFleetTokenFile(): string | null {
+  try { return readFileSync(FLEET_TOKEN_FILE, 'utf-8') } catch { return null }
+}
 
 function readEnvValue(key: string): string | null {
   try {
@@ -53,14 +89,16 @@ function readEnvValue(key: string): string | null {
 // enters this process just to answer a yes/no question. It fails closed (false
 // off macOS / on any lookup error), so a Keychain ACL that refused `security`
 // just falls back to the previous behaviour.
-function keychainHasClaudeCredentials(): boolean {
+async function keychainHasClaudeCredentials(): Promise<boolean> {
   if (process.platform !== 'darwin') return false
   try {
-    execFileSync(
+    const pending = execFileAsync(
       '/usr/bin/security',
       ['find-generic-password', '-s', 'Claude Code-credentials', '-a', userInfo().username],
-      { timeout: 3000, stdio: 'ignore' },
+      { timeout: 3000 },
     )
+    pending.child.stdin?.end()
+    await pending
     return true
   } catch { return false }
 }
@@ -103,17 +141,40 @@ function fleetTokenPresent(): boolean {
 // signal, or gating on a fresh successful-auth log line) is deferred to a
 // separate hardening card, NOT bolted on here. The token value is matched with a
 // regex only -- never captured, returned, or logged.
-function runningSessionAuthenticated(): boolean {
+async function runningSessionAuthenticated(): Promise<boolean> {
   try {
     if (!sessionExistsOnHost(null, MAIN_CHANNELS_SESSION)) return false
-    const out = execFileSync(resolveFromPath('tmux'), ['show-environment', '-g'], {
+    const pending = execFileAsync(resolveFromPath('tmux'), ['show-environment', '-g'], {
       timeout: 3000, encoding: 'utf-8',
     })
+    pending.child.stdin?.end()
+    const { stdout: out } = await pending
     return /^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.+/m.test(out)
   } catch { return false }
 }
 
-function claudeAuthPresent(): boolean {
+// OWNERGATE4-1104 (review, Samu 69637): the condition of the 'onboarding-claude-auth' first-run pass. True only when
+// claudeAuthPresent finds no credential (no CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY in .env, no fleet token file,
+// no credential in ~/.claude/.credentials.json, no Keychain entry, no token in the running session) AND none of the
+// three files it reads exists while being unreadable (or, for credentials.json, not JSON). claudeAuthPresent treats
+// such a file as absent; here it counts as a stored credential (fail closed: the strict gate applies).
+async function noClaudeCredentialYet(): Promise<boolean> {
+  for (const file of [ENV_FILE, FLEET_TOKEN_FILE, HOME_CREDENTIALS]) {
+    let raw: string
+    try {
+      raw = readFileSync(file, 'utf-8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+      return false
+    }
+    if (file === HOME_CREDENTIALS && raw.trim()) {
+      try { JSON.parse(raw) } catch { return false }
+    }
+  }
+  return !(await claudeAuthPresent())
+}
+
+async function claudeAuthPresent(): Promise<boolean> {
   if (readEnvValue('CLAUDE_CODE_OAUTH_TOKEN')) return true
   if (readEnvValue('ANTHROPIC_API_KEY')) return true
   try {
@@ -124,7 +185,10 @@ function claudeAuthPresent(): boolean {
     if (d?.apiKey) return true
   } catch { /* no / unreadable credentials.json */ }
   if (fleetTokenPresent()) return true
-  if (keychainHasClaudeCredentials()) return true
+  // HOSTINGERROUTER1122 (Geri 82904): a router install has no Claude credential, but the main agent can run: its
+  // customProvider is the router, the record exists and the key is in the vault. Otherwise the wizard sticks here.
+  if (routerAuthPresent(MAIN_AGENT_ID)) return true
+  if (await keychainHasClaudeCredentials()) return true
   return runningSessionAuthenticated()
 }
 
@@ -138,7 +202,15 @@ function claudeAuthPresent(): boolean {
 // must NOT read as "configured" -- otherwise step 3 skips straight to Pairing, the wizard never re-surfaces the 
 // sudo-command prompt (it only fires from the step-3 save handler), and the operator is left staring at
 // an empty pairing list with no explanation for why Slack never connects.
+// GROMZONOPROVIDER1108: a gromzo install has no token and no access.json. Its channel is "configured" and "paired" once
+// the main agent is enrolled in mxd (mainGromzoPrimaryReady: socket usable and its token file present): mxd issues that
+// token only for an agent it runs, which needs the owner's consent in the Gromzo app, so the owner is the paired one.
+function gromzoEnrolled(): boolean {
+  return mainGromzoPrimaryReady(MAIN_AGENT_ID)
+}
+
 function channelConfigured(): boolean {
+  if (CHANNEL_PROVIDER === 'gromzo') return gromzoEnrolled()
   const hasToken = readChannelToken(CHANNEL_PROVIDER, join(channelStateDir(CHANNEL_PROVIDER), '.env')) != null
   if (!hasToken) return false
   if (CHANNEL_PROVIDER === 'slack') return isManagedSettingsReady()
@@ -169,7 +241,19 @@ function existingChannelTokens(): { botToken: string | null; appToken: string | 
   return { botToken, appToken }
 }
 
+// TEAMSPAIRED1115: the Teams plugin (claude-channel-teams 0.3.0, src/pairing/allowlist.ts) keeps its paired users
+// in <stateDir>/allowlist.json as {"version":1,"entries":[{"aad_object_id":"<uuid>",...}]} and writes no access.json.
+// Paired = at least one entry with an object id; any other shape the plugin itself treats as empty.
+// The parser is owner-chat.ts teamsAllowlistIds, shared with the owner-alert target (TEAMSAPPROVECARD1118).
+function teamsPaired(): boolean {
+  try {
+    return teamsAllowlistIds(JSON.parse(readFileSync(join(channelStateDir('teams'), TEAMS_ALLOWLIST_FILE), 'utf-8'))).length > 0
+  } catch { return false }
+}
+
 function paired(): boolean {
+  if (CHANNEL_PROVIDER === 'gromzo') return gromzoEnrolled()
+  if (CHANNEL_PROVIDER === 'teams') return teamsPaired()
   try {
     const a = JSON.parse(readFileSync(join(channelStateDir(CHANNEL_PROVIDER), 'access.json'), 'utf-8')) as {
       allowFrom?: unknown[]; groups?: Record<string, unknown>
@@ -187,6 +271,7 @@ function agentsRunning(): boolean {
 // Atomic, idempotent .env update for one key: drop any prior line for the key,
 // keep every other line verbatim, append the new value, chmod 600. Never sed.
 function setEnvKey(key: string, value: string): void {
+  assertEnvEntry(key, value)
   let lines: string[] = []
   try { lines = readFileSync(ENV_FILE, 'utf-8').split('\n') } catch { /* fresh .env */ }
   const kept = lines.filter((l) => l.length > 0 && !l.startsWith(key + '='))
@@ -204,6 +289,16 @@ function renameInPersonaFile(file: string, from: string, to: string): void {
   try { content = readFileSync(file, 'utf-8') } catch { return }
   if (!content.includes(from)) return
   atomicWriteFileSync(file, content.split(from).join(to))
+}
+
+// ONBOARDNOTG1108 (b): the wizard's close ("x") is remembered on the machine, not in the browser. The dashboard used to
+// keep it in localStorage, which is bound to the origin, and the Bridge opens the dashboard on a fresh local tunnel port
+// on every connect (a new origin each time), so the wizard came back on every Bridge open. One flag file in the store:
+// present = the owner closed the wizard. Only the owner sets or clears it (the routes below); the status reports it.
+const ONBOARDING_DISMISSED_FILE = join(STORE_DIR, '.onboarding-dismissed')
+
+export function onboardingDismissedOnServer(): boolean {
+  try { return existsSync(ONBOARDING_DISMISSED_FILE) } catch { return false }
 }
 
 function identityConfirmed(): boolean {
@@ -238,13 +333,15 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
 
   // Onboarding state so the frontend knows which step to show.
   if (path === '/api/onboarding/status' && method === 'GET') {
-    const claude = claudeAuthPresent()
+    const claude = await claudeAuthPresent()
     const running = agentsRunning()
     const ch = channelConfigured()
     const pr = paired()
     // Only surface an already-saved token while step 3 (channel setup) is the one still pending --  once the
     // channel is configured there is nothing to pre-fill and no reason to hand the value back over the wire.
-    const existingTokens = !ch ? existingChannelTokens() : { botToken: null, appToken: null }
+    // DOCKERHTTPS1119 Dani n2 (81264): a setup session (the public listener before the first login) never gets a saved
+    // channel token back; the wizard reaches the channel step only after the password, on the owner session.
+    const existingTokens = !ch && ctx.auth?.kind !== 'setup' ? existingChannelTokens() : { botToken: null, appToken: null }
     // Slack pre-flight, surfaced passively (GET, no probe/write/restart): when  a token is already on disk
     // but the managed-settings.json plugin allowlist isn't, the wizard can show the sudo command immediately
     // instead of making the operator hit Save just to learn it's needed. Kept null whenever there's nothing to
@@ -287,7 +384,138 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       // The identity step never re-opens the wizard on an already-configured
       // install: it only participates while first-run setup is incomplete.
       needsOnboarding: !claude || !running || !ch || !pr,
+      // ONBOARDNOTG1108 (b): the owner closed the wizard (the machine's flag, whatever origin the dashboard is on).
+      dismissed: onboardingDismissedOnServer(),
+      // DOCKERUX1118: the wizard shows its language switch in the container only, and compares with the install's.
+      deployment: deployment(),
+      installLang: installLang(readEnvValue),
+      // HOSTINGERROUTER1122: the router choice in the Claude step, only on a Hostinger install (never preselected).
+      router: routerAvailable(PROJECT_ROOT)
+        ? { available: true, models: [...HOSTINGER_ROUTER_MODELS], defaultModel: HOSTINGER_ROUTER_DEFAULT_MODEL }
+        : { available: false },
     })
+    return true
+  }
+
+  // ONBOARDNOTG1108 (b): the wizard's close, remembered on the machine. POST sets the flag, DELETE clears it (the auth
+  // banner's "finish the setup" reopens the wizard). Owner-only: it hides the owner's setup wizard on every origin, so
+  // a bare device key, an operator key or a sub-agent token may not set it. A refused caller keeps the browser-local
+  // close (the dashboard still writes localStorage), which is the behaviour before this flag.
+  if (path === '/api/onboarding/dismiss' && (method === 'POST' || method === 'DELETE')) {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Remembering the closed setup wizard on this machine needs the dashboard login (an owner session).' }, 403)
+      return true
+    }
+    try {
+      if (method === 'POST') {
+        mkdirSync(STORE_DIR, { recursive: true })
+        atomicWriteFileSync(ONBOARDING_DISMISSED_FILE, JSON.stringify({ dismissedAt: new Date().toISOString() }) + '\n', { mode: 0o600 })
+      } else {
+        rmSync(ONBOARDING_DISMISSED_FILE, { force: true })
+      }
+    } catch (err) {
+      logger.warn({ err: (err as Error).message, method }, 'onboarding: the wizard close flag could not be written')
+      json(res, { error: 'The setup wizard state could not be saved.', reason: 'write-failed' }, 500)
+      return true
+    }
+    json(res, { ok: true, dismissed: onboardingDismissedOnServer() })
+    return true
+  }
+
+  // DOCKERUX1118 (owner 33327/33329, Samu 80886/80891): the wizard's language switch. Docker only (a native install's
+  // language is the installer's question); the owner session only, never the bare first-run token; only while the
+  // setup is unfinished. A main agent already running is restarted after the switch (HOSTINGERI18N1122, below). What it
+  // rewrites, and the untouched-only rule: src/web/install-lang-switch.ts.
+  if (path === '/api/onboarding/language' && method === 'POST') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Changing the install language needs the dashboard login (an owner session).' }, 403)
+      return true
+    }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    let lang: unknown
+    try { lang = (JSON.parse(raw.toString()) as { lang?: unknown }).lang } catch { /* empty */ }
+    if (lang !== 'en' && lang !== 'hu') { json(res, { error: 'lang must be "en" or "hu".', reason: 'bad-lang' }, 400); return true }
+    if (deployment() !== 'docker') {
+      json(res, { error: 'The install language is switched here only in the Docker container. This install chose its language when it was installed.', reason: 'not_docker' }, 409)
+      return true
+    }
+    if (channelConfigured() && paired() && (await claudeAuthPresent())) {
+      json(res, { error: 'The setup is finished: the install language can only be switched during the setup.', reason: 'onboarding_done' }, 409)
+      return true
+    }
+    // HOSTINGERI18N1122 (measured on the develop image): in the container supervisor starts channels.sh at boot, so the
+    // main agent runs from the first second, logged out, and refusing a running agent failed the wizard's switch on
+    // every Docker install. A running session whose channel is not paired yet cannot act on anyone's message (the
+    // claude-auth step's rule: fresh setup state, a bounce loses nothing), so for it the switch writes, reads back, then
+    // restarts it. A stop before the switch does not work: supervisor and the keep-alive bring the session back in ~5 s,
+    // before the renders end. Any other running agent (a paired channel, e.g. a router install whose Claude check
+    // never passes) keeps the refusal, and is never restarted by this switch.
+    const running = agentsRunning()
+    const setupSession = running && !paired()
+    if (running && !setupSession) {
+      json(res, { error: 'The main agent is already running, so its files are in use: the install language can only be switched before it starts.', reason: 'agent_running' }, 409)
+      return true
+    }
+    if (langSwitchBusy) { json(res, { error: 'A language switch is already running.', reason: 'busy' }, 409); return true }
+    langSwitchBusy = true
+    try {
+      // The n2 re-check (an agent that starts during the switch) is skipped ONLY for the unpaired setup session, which
+      // runs already and is restarted below; said in the log.
+      if (setupSession) logger.info('onboarding: language switch over the running, unpaired setup session: the n2 re-check is skipped, the session is restarted after the switch')
+      const result = await switchInstallLanguage(lang, {
+        root: PROJECT_ROOT,
+        dockerDir: process.env.MARVEEN_DOCKER_DIR || '/opt/marveen-docker',
+        home: homedir(),
+        readEnv: readEnvValue,
+        setEnv: setEnvKey,
+        readFile: (p) => { try { return readFileSync(p, 'utf-8') } catch { return null } },
+        writeFile: (p, text) => atomicWriteFileSync(p, text),
+        exists: (p) => existsSync(p),
+        run: runNoShell,
+        agentRunning: setupSession ? () => false : agentsRunning,
+      })
+      logger.info({ lang, ok: result.ok, files: result.files.length }, 'onboarding: install language switched')
+      if (!result.ok && result.error === 'agent_running') {
+        json(res, { error: 'The main agent started while the language was being switched: nothing was changed. The install language can only be switched before it starts.', reason: 'agent_running' }, 409)
+      } else if (!result.ok && setupSession) {
+        langRestartOwed = true
+        json(res, result, 500)
+      } else if (result.ok && setupSession && (result.lang !== result.previous || langRestartOwed)) {
+        // Read back what the agent loads its language from before the restart.
+        let langFile: string | null = null
+        try { langFile = readFileSync(join(PROJECT_ROOT, '.lang'), 'utf-8').trim() } catch { /* checked below */ }
+        if (langFile !== lang || readEnvValue('AGENT_TEXT_LANG') !== lang) {
+          langRestartOwed = true
+          logger.error({ lang, langFile }, 'onboarding: the switched language did not read back; the session is not restarted')
+          json(res, { ...result, ok: false, restarted: false, error: 'The install language did not read back after the switch, so the main agent was not restarted.', reason: 'readback-failed' }, 500)
+        } else if (paired()) {
+          // Dani 82930: the channel was paired during the switch (it takes seconds), so the session may act on messages
+          // now: not restarted. The files are switched; the restart stays owed.
+          langRestartOwed = true
+          logger.warn('onboarding: the channel was paired during the language switch; the main agent is not restarted')
+          json(res, { ...result, ok: false, restarted: false, error: 'The install language was switched, but the channel was paired meanwhile, so the main agent was not restarted. Restart it to load the new language.', reason: 'paired_during_switch' }, 409)
+        } else {
+          const r = hardRestartMarveenChannels()
+          if (r.ok) {
+            langRestartOwed = false
+            logger.info('onboarding: channels restarted so the main agent loads the switched language')
+            json(res, { ...result, restarted: true })
+          } else {
+            langRestartOwed = true
+            logger.error({ error: r.error }, 'onboarding: channels restart after the language switch FAILED')
+            json(res, { ...result, ok: false, restarted: false, error: `The install language was switched, but the main agent could not be restarted (${r.error || 'restart failed'}). Restart it with: ${channelsRestartCommand()}`, reason: 'restart-failed', restartCommand: channelsRestartCommand() }, 500)
+          }
+        }
+      } else {
+        json(res, result, result.ok ? 200 : 500)
+      }
+    } catch (err) {
+      logger.error({ err: (err as Error).message }, 'onboarding: the install language switch failed')
+      json(res, { error: 'The install language could not be switched.', reason: 'write-failed' }, 500)
+    } finally {
+      langSwitchBusy = false
+    }
     return true
   }
 
@@ -307,8 +535,19 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // no-implicit-restart-of-a-working-fleet behaviour and reports
   // restartNeeded instead.
   if (path === '/api/onboarding/identity' && method === 'POST') {
+    // OWNERGATE3-1104: writes OWNER_NAME / BOT_NAME / BRAND_NAME into .env and renames the owner and the agent inside
+    // the main agent's CLAUDE.md and SOUL.md (who the agent believes its owner is), and may restart the channels
+    // session; owner-only, before the body is read. The first-run wizard runs before the first dashboard login
+    // exists, and there the bare token still passes (the first-run setup, OWNERGATE4-1104, FIRST_RUN_PATHS
+    // 'onboarding-identity'), as for claude-auth below.
+    if (!mayActAsOwnerOrFirstRun(ctx.auth, req, 'onboarding-identity')) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Changing the owner and agent names needs the dashboard login (an owner session).' }, 403)
+      return true
+    }
     let body: { agentName?: string; ownerName?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
     const agentName = (body.agentName ?? '').trim()
     const ownerName = (body.ownerName ?? '').trim()
     if (!agentName || !ownerName) { json(res, { error: 'agentName es ownerName szukseges.', reason: 'missing' }, 400); return true }
@@ -321,7 +560,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     // Genuine first-run-setup signal: the same probes the wizard gates on.
     // NOT the IDENTITY_CONFIRMED flag -- a pre-wizard-era install lacks that
     // flag while its running session is a live working agent (#758 review).
-    const freshSetup = !claudeAuthPresent() || !channelConfigured() || !paired()
+    const freshSetup = !(await claudeAuthPresent()) || !channelConfigured() || !paired()
     const prevAgentName = readEnvValue('BOT_NAME') || 'Marveen'
     const prevOwnerName = readEnvValue('OWNER_NAME') || ''
     const nameChanged = agentName !== prevAgentName
@@ -378,20 +617,76 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // Store a Claude setup-token (OAuth) or API key. The value is NEVER logged or
   // echoed back -- only { ok, verified }. Zero owner/access-config clobber.
   if (path === '/api/onboarding/claude-auth' && method === 'POST') {
-    let body: { token?: string; apiKey?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    // It replaces the credential the whole fleet runs on, so the shared
+    // dashboard token alone is not enough once a dashboard login exists
+    // (the first-run wizard runs before that, and is unaffected: OWNERGATE4-1104, FIRST_RUN_PATHS
+    // 'onboarding-claude-auth').
+    // OWNERGATE4-1104 (review, Samu 69637): the first-run pass only while no Claude credential is stored yet
+    // (noClaudeCredentialYet: none of the places claudeAuthPresent reads, and none of them unreadable). Once one
+    // exists, replacing it is the owner gate: the bare shared token cannot swap the credential the fleet runs on.
+    const firstCredential = await noClaudeCredentialYet()
+    if (!(firstCredential ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'onboarding-claude-auth') : mayActAsOwner(ctx.auth, req))) {
+      refuseOwner(res, OWNER_SESSION_REQUIRED.error)
+      return true
+    }
+    let body: { token?: string; apiKey?: string; routerKey?: string; routerModel?: string } = {}
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
+
+    // HOSTINGERROUTER1122 (Samu 83036): the Hostinger AI Router, this step's second choice, offered on a Hostinger
+    // install only and never preselected. Same gate as the subscription token above; the same rules and the same write
+    // as the main agent card's switch (hostinger-router.ts). No live probe: every router call is billed in the owner's
+    // credits, so the key is stored unverified and the next launch tells.
+    if (body.routerKey !== undefined) {
+      if (body.token || body.apiKey) { json(res, { error: 'Either the Claude token or the Hostinger AI Router key, not both.', reason: 'mixed' }, 400); return true }
+      if (!routerAvailable(PROJECT_ROOT)) { json(res, { error: 'The Hostinger AI Router is offered only on a Hostinger install.', reason: 'router-unavailable' }, 409); return true }
+      const routerKey = String(body.routerKey ?? '').trim()
+      const bad = checkRouterKey(routerKey)
+      if (bad) { json(res, { error: bad, reason: 'bad-key' }, 400); return true }
+      const model = resolveRouterModel(body.routerModel)
+      if (!model) { json(res, { error: 'Unknown Hostinger AI Router model.', reason: 'bad-model' }, 400); return true }
+      const hadAuthBeforeRouter = await claudeAuthPresent()
+      try {
+        applyMainRouter(MAIN_AGENT_ID, routerKey, model)
+        // an "api" left next to a custom provider is a launch conflict (main-auth.ts)
+        writeAgentAuthMode(MAIN_AGENT_ID, 'shared')
+        // as the main agent card's router switch does (agents.ts): an API key stored earlier leaves the vault
+        // (HOSTINGERROUTERFU1122, Geri N1)
+        deleteSecret(`agent-${MAIN_AGENT_ID}-api-key`)
+      } catch (err) {
+        logger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding: failed to save the Hostinger AI Router')
+        json(res, { error: 'Could not save the Hostinger AI Router setting.', reason: 'write-failed' }, 500)
+        return true
+      }
+      // The same restart rule as below: only when the install had no auth, so the running session is a fresh setup one.
+      let routerRestarted = false
+      let routerRestartError: string | null = null
+      if (!hadAuthBeforeRouter && agentsRunning()) {
+        const r = hardRestartMarveenChannels()
+        routerRestarted = r.ok
+        if (!r.ok) routerRestartError = r.error || 'restart failed'
+      }
+      logger.info({ model, restarted: routerRestarted }, 'onboarding: Hostinger AI Router stored for the main agent')
+      json(res, routerRestartError
+        ? { ok: true, router: true, model, verified: false, restarted: false, restartError: routerRestartError, restartCommand: channelsRestartCommand() }
+        : { ok: true, router: true, model, verified: false, restarted: routerRestarted })
+      return true
+    }
     const token = (body.token ?? '').trim()
     const apiKey = (body.apiKey ?? '').trim()
     if (!token && !apiKey) { json(res, { error: 'token vagy apiKey szukseges.', reason: 'missing' }, 400); return true }
     if (token && !/^sk-ant-oat/.test(token)) { json(res, { error: 'A setup-token formatuma nem stimmel (sk-ant-oat...).', reason: 'bad-token' }, 400); return true }
     if (apiKey && !/^sk-ant-/.test(apiKey)) { json(res, { error: 'Az API-kulcs formatuma nem stimmel (sk-ant-...).', reason: 'bad-key' }, 400); return true }
+    // One line only: .env is line-based (ENVINJECT1028). Refused before the live probe and any write.
+    if (/[\r\n\0]/.test(token + apiKey)) { json(res, { error: 'A token/kulcs nem tartalmazhat sortorest.', reason: token ? 'bad-token' : 'bad-key' }, 400); return true }
 
     // Read BEFORE persisting: on a fresh install the channels session is
     // booted by the installer/service unit with NO credentials, so if the
     // install had no auth at this point, a running session is unauthenticated
     // by construction. That is the one case where this endpoint must restart
     // it after the save -- a running process never picks up new env.
-    const hadAuthBefore = claudeAuthPresent()
+    const hadAuthBefore = await claudeAuthPresent()
 
     // Verify BEFORE persisting, with a REAL probe. 2026-07-15 bootcamp bug 3:
     // the old persist-then-verify order stored a mistyped/revoked token into
@@ -412,6 +707,8 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const verified = probe === 'ok'
+    // TOKENSWAPRESTART1123 (b): the fleet token BEFORE this save, to tell a swap from a first save or a re-paste.
+    const previousFleetToken = readFleetTokenFile()
 
     try {
       if (token) {
@@ -435,7 +732,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     // needed and safe: the install had NO auth before this save, so the
     // running session cannot be an authenticated live agent -- bouncing it
     // loses nothing. Re-pasting a token on an already-authenticated install
-    // keeps today's behaviour (no implicit restart of a working fleet).
+    // keeps this restart out; a DIFFERENT fleet token restarts the shared-token sub-agents (below), not the main session.
     let restarted = false
     let restartError: string | null = null
     if (!hadAuthBefore && agentsRunning()) {
@@ -445,15 +742,31 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       if (r.ok) logger.info('onboarding: channels restarted so the fresh auth is picked up')
       else logger.error({ error: restartError }, 'onboarding: channels restart after first auth FAILED')
     }
-    logger.info({ verified, restarted, mode: token ? 'oauth' : 'apikey' }, 'onboarding: Claude auth stored')
-    json(res, restartError ? { ok: true, verified, restarted, restartError, restartCommand: channelsRestartCommand() } : { ok: true, verified, restarted })
+    // TOKENSWAPRESTART1123 (b), owner decision 2026-11-23 ("Magától indítsa újra"): a NEW fleet token on an
+    // install that already had auth is a swap. The sub-agents on the shared fleet token keep the old token in their
+    // running process, so they are restarted one at a time, in the background (the answer does not wait), and the
+    // owner is told how many. Only when the file really holds the new token: a failed write must not bounce anyone.
+    // Only a token the live probe PROVED good restarts the fleet (Dani #3077 F1): an inconclusive probe (no claude
+    // binary, a network error) saves the token unverified, and bouncing every shared-token agent onto a possibly
+    // mistyped token would take the whole fleet to 401 at once. Then the owner is told instead.
+    let fleetRestart = false
+    if (token && hadAuthBefore && isFleetTokenSwap(previousFleetToken, token) && readFleetTokenFile()?.trim() === token.trim()) {
+      if (verified) {
+        fleetRestart = true
+        void restartFleetAfterTokenSwap()
+      } else {
+        void notifyOwner(UNVERIFIED_SWAP_NOTICE).catch(() => undefined)
+      }
+    }
+    logger.info({ verified, restarted, fleetRestart, mode: token ? 'oauth' : 'apikey' }, 'onboarding: Claude auth stored')
+    json(res, restartError ? { ok: true, verified, restarted, fleetRestart, restartError, restartCommand: channelsRestartCommand() } : { ok: true, verified, restarted, fleetRestart })
     return true
   }
 
   // Launch the fleet (main-agent channels session). Idempotent: no double-spawn.
   if (path === '/api/onboarding/launch' && method === 'POST') {
     if (agentsRunning()) { json(res, { ok: true, alreadyRunning: true }); return true }
-    if (!claudeAuthPresent()) { json(res, { error: 'Eloszor allitsd be a Claude-autentikaciot.', reason: 'no-auth' }, 409); return true }
+    if (!(await claudeAuthPresent())) { json(res, { error: 'Eloszor allitsd be a Claude-autentikaciot.', reason: 'no-auth' }, 409); return true }
     // ONBTMUX1: on a fresh install the channels session does NOT exist yet, and
     // `tmux respawn-pane` (what hardRestartMarveenChannels does on Linux) cannot
     // bring back a session that was never there -- it fails with "respawn-pane

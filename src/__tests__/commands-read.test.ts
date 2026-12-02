@@ -52,19 +52,26 @@ afterEach(() => {
 
 describe('/approvals (CMD920 test 19)', () => {
   it('lists only pending items, marks the expired window, shows recipients', () => {
-    const nowSec = Math.floor(Date.now() / 1000)
+    // One clock reading for the fixture AND the render. The window is floored to
+    // whole minutes, so with two readings a second boundary between them printed
+    // "még 19 perc" (measured 2026-11-25: 1 failed of 30714 in a full run, this
+    // file alone 10/10 green; APPROVALSCLOCK1125).
+    const now = Date.now()
+    const nowSec = Math.floor(now / 1000)
     createApproval({ id: 'aaaaaaaa-1', agent_id: 'marveen', category: 'email', action_description: 'Ajánlat küldése', action_payload: JSON.stringify({ to: ['ugyfel@example.com'], cc: 'fonok@example.com' }), timeout_at: nowSec + 1200 })
     createApproval({ id: 'bbbbbbbb-2', agent_id: 'marveen', category: 'email', action_description: 'Régi levél', timeout_at: nowSec - 60 })
     createApproval({ id: 'cccccccc-3', agent_id: 'marveen', category: 'email', action_description: 'Már elbírálva' })
     resolveApproval('cccccccc-3', 'approved', 'owner')
 
-    const text = approvalsListText()
+    const text = approvalsListText(now)
     expect(text).toContain('Ajánlat küldése')
     expect(text).toContain('to: ugyfel@example.com · cc: fonok@example.com')
     expect(text).toContain('Régi levél')
     expect(text).toMatch(/Régi levél.*LEJÁRT/)
     expect(text).toMatch(/Ajánlat küldése.*még 20 perc/)
     expect(text).not.toContain('Már elbírálva')
+    // The floor that made it visible: one second later the same window reads 19.
+    expect(approvalsListText(now + 1000)).toMatch(/Ajánlat küldése.*még 19 perc/)
   })
 
   it('the detail view shows content, hash and window, and changes no state', () => {
@@ -79,7 +86,7 @@ describe('/approvals (CMD920 test 19)', () => {
   })
 
   it('recipients: missing or non-JSON payload is said out loud', () => {
-    const base = { id: 'x', agent_id: 'a', category: 'c', action_description: 'd', status: 'pending', timeout_at: null, telegram_message_id: null, requested_at: 0, resolved_at: null, resolved_by: null, content_hash: null, consumed_at: null } as const
+    const base = { id: 'x', agent_id: 'a', category: 'c', action_description: 'd', status: 'pending', timeout_at: null, telegram_message_id: null, requested_at: 0, resolved_at: null, resolved_by: null, content_hash: null, consumed_at: null, notified_at: null } as const
     expect(approvalRecipients({ ...base, action_payload: null })).toMatch(/nincs payload/)
     expect(approvalRecipients({ ...base, action_payload: 'nem json' })).toMatch(/nem JSON/)
     expect(approvalRecipients({ ...base, action_payload: '{"text":"x"}' })).toMatch(/nincs to\/cc/)
@@ -155,7 +162,7 @@ describe('/board (read only)', () => {
     const cards = listKanbanCards()
     const seq = (id: string) => cards.find(c => c.id === id)!.seq
     const text = boardText(cards, 'András')
-    expect(text).toContain(`${seq('p0000001')}) Emanuel Swedenborg munkái · Marveen\n    └ 2 alfeladat`)
+    expect(text).toContain(`${seq('p0000001')}) Emanuel Swedenborg munkái · Marveen\n    └ 2 részfeladat`)
     expect(text).toContain(`${seq('k0000001')}) Könyvtárstruktúra és YAML front matter k… ↑${seq('p0000001')}`)
   })
 
@@ -196,7 +203,7 @@ describe('/board (read only)', () => {
     expect(child).toContain('marveen: első komment')
     expect(child).toMatch(/azonosító: c0ffee01$/)
     const parent = cardDetailText(findCard('p0ffee01')!, cards, 'András')
-    expect(parent).toContain(`Alfeladatok (1 nyitott, 1 kész):\n${seq('c0ffee01')}) Kártya · testing`)
+    expect(parent).toContain(`Részfeladatok (1 nyitott, 1 kész):\n${seq('c0ffee01')}) Kártya · testing`)
     expect(findCard('nincsilyen')).toBeUndefined()
   })
 })

@@ -49,12 +49,14 @@ vi.mock('../web/agent-config.js', () => ({
   readAgentRemoteHost: () => null,
   readAgentVoiceConfig: () => ({ responseMode: 'text' }),
   readAgentWorksourceChannel: () => false,
+  readAgentPullDelivery: () => false,
   // The wrap step reads the sender's registration and channel for the area-agent label (e349287f); no test sender
   // here is a registered fleet agent.
   isKnownAgent: () => false,
   readAgentChannelProvider: () => null,
 }))
 vi.mock('../web/agent-process.js', () => ({
+  withTmuxBatch: (fn: () => unknown) => fn(),
   clearFeedbackModalAndRecheck: () => false,
   agentSessionName: (name: string) => `agent-${name}`,
   isSessionReadyForPrompt: vi.fn(async () => true),
@@ -71,7 +73,7 @@ vi.mock('../web/agent-message-wrap.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../web/agent-message-wrap.js')>()
   return {
     ...real,
-    classifyAgentMessage: (from: string) => {
+    classifyAgentMessage: ({ from_agent: from }: { from_agent: string }) => {
       if (from === 'telegram-coordinator') return { category: 'channel-inbound', safeFrom: from }
       if (from === 'stranger') return { category: 'untrusted', safeFrom: from }
       return { category: 'trusted-peer', safeFrom: from }

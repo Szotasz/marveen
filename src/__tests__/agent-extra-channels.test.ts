@@ -25,7 +25,7 @@ vi.mock('../web/agent-config.js', async (orig) => {
   return { ...actual, agentDir: (name: string) => join(SANDBOX, 'agents', name) }
 })
 
-const { parseExtraChannels, buildExtraChannelLaunch, enableExtraPlugins } = await import('../web/agent-extra-channels.js')
+const { parseExtraChannels, buildExtraChannelLaunch, enableExtraPlugins, wantsGromzo, mxdAgentSockUsable, GROMZO_PLUGIN_ID, gromzoTokenFile, gromzoTokenExport } = await import('../web/agent-extra-channels.js')
 const { ensureIsolatedChannelConfigDir, scopeChannelPlugins, CHANNEL_PLUGIN_IDS } = await import('../web/agent-process.js')
 const { decideContinueFlag } = await import('../web/channel-continue-policy.js')
 const { pluginInTree, combineLiveness } = await import('../web/extra-channel-liveness.js')
@@ -75,12 +75,94 @@ describe('buildExtraChannelLaunch', () => {
 
   it('an extra equal to the primary is ignored', () => {
     const l = buildExtraChannelLaunch(['telegram'], 'telegram', AGENT, () => true)
-    expect(l).toEqual({ providers: [], skipped: [], pluginIds: [], channelArgs: '', envExports: '' })
+    expect(l).toEqual({ gromzo: 'off', providers: [], skipped: [], pluginIds: [], channelArgs: '', envExports: '' })
   })
 
   it('no extras -> every launch piece is empty (the launch is byte-identical to before)', () => {
     expect(buildExtraChannelLaunch([], 'telegram', AGENT, () => true))
-      .toEqual({ providers: [], skipped: [], pluginIds: [], channelArgs: '', envExports: '' })
+      .toEqual({ gromzo: 'off', providers: [], skipped: [], pluginIds: [], channelArgs: '', envExports: '' })
+  })
+})
+
+describe('GROMZOAGENTS1028: the Gromzo channel rides the extra-channel launch', () => {
+  const none = () => false
+  it('on: the plugin id, its --channels arg, and MXD_AGENT/MXD_SCOPE, never a provider', () => {
+    const l = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'samu', sockUsable: true })
+    expect(l.gromzo).toBe('on')
+    expect(l.providers).toEqual([])
+    expect(l.pluginIds).toEqual([GROMZO_PLUGIN_ID])
+    expect(l.channelArgs).toBe(` plugin:${GROMZO_PLUGIN_ID}`)
+    expect(l.envExports).toBe('export MXD_AGENT="samu" && export MXD_SCOPE="both" && ')
+    expect(GROMZO_PLUGIN_ID).toBe('gromzo-channel@gromzo-local')
+  })
+  it('GROMZOSCOPEBOTH1031: every gromzo agent gets the team (both), no narrowing against the other channels (owner 2026-10-31)', () => {
+    const l = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'zara', sockUsable: true })
+    expect(l.gromzo).toBe('on')
+    expect(l.gromzoScope).toBe('both')
+    expect(l.envExports).toBe('export MXD_AGENT="zara" && export MXD_SCOPE="both" && ')
+    expect(l.envExports).not.toContain('owner')
+  })
+  it('next to a tokened slack extra: both, slack first', () => {
+    const l = buildExtraChannelLaunch(['slack'], 'telegram', AGENT, () => true, { slug: 'zara', sockUsable: true })
+    expect(l.providers).toEqual(['slack'])
+    expect(l.pluginIds).toEqual([SL, GROMZO_PLUGIN_ID])
+    expect(l.envExports).toContain('export SLACK_STATE_DIR=')
+    expect(l.envExports.endsWith('export MXD_AGENT="zara" && export MXD_SCOPE="both" && ')).toBe(true)
+  })
+  it('MXDAGENTSOCKID1106: the token path goes in after MXD_AGENT when mxd has one, and only then', () => {
+    const on = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'samu', sockUsable: true, tokenFile: '/run/marveen-mxd/tokens/samu.token' })
+    expect(on.envExports).toBe('export MXD_AGENT="samu" && export MXD_SCOPE="both" && export MXD_AGENT_TOKEN_FILE="/run/marveen-mxd/tokens/samu.token" && ')
+    for (const tokenFile of [null, undefined]) {
+      expect(buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'samu', sockUsable: true, tokenFile }).envExports).not.toContain('MXD_AGENT_TOKEN_FILE')
+    }
+    // A path the shell could misread never reaches the export.
+    for (const bad of ['/x/"y/samu.token', '/x/$y/samu.token', '/x/`y`/samu.token', '/x\\y/samu.token']) {
+      expect(gromzoTokenExport(bad), bad).toBe('')
+    }
+  })
+  it('MXDAGENTSOCKID1106: gromzoTokenFile is <agent.sock dir>/tokens/<slug>.token, only when the tokens dir exists', () => {
+    const d = mkdtempSync(join(tmpdir(), 'gz-tok-'))
+    try {
+      const sock = join(d, 'agent.sock')
+      expect(gromzoTokenFile('samu', sock)).toBeNull()
+      writeFileSync(join(d, 'tokens'), '')
+      expect(gromzoTokenFile('samu', sock), 'a file named tokens is not the dir').toBeNull()
+      rmSync(join(d, 'tokens'))
+      mkdirSync(join(d, 'tokens'))
+      expect(gromzoTokenFile('samu', sock)).toBe(join(d, 'tokens', 'samu.token'))
+      expect(gromzoTokenFile('Samu', sock), 'a slug mxd refuses').toBeNull()
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+  it('no usable agent.sock: skipped, contributing nothing (fail-safe, like a tokenless extra)', () => {
+    const l = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'samu', sockUsable: false })
+    expect(l).toMatchObject({ gromzo: 'skipped-no-socket', pluginIds: [], channelArgs: '', envExports: '' })
+  })
+  it('a name mxd would refuse never reaches the shell export', () => {
+    for (const slug of ['Samu', 'sa mu', 'x"; rm -rf ~; "', '', 'a'.repeat(33), 'samu$(id)']) {
+      const l = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug, sockUsable: true })
+      expect(l).toMatchObject({ gromzo: 'skipped-bad-name', pluginIds: [], envExports: '' })
+    }
+  })
+  it('not asked for: off, and the launch is byte-identical to before', () => {
+    const l = buildExtraChannelLaunch([], 'slack', AGENT, none)
+    expect(l).toEqual({ gromzo: 'off', providers: [], skipped: [], pluginIds: [], channelArgs: '', envExports: '' })
+  })
+  it('only a real true opts in', () => {
+    expect(wantsGromzo(true)).toBe(true)
+    for (const v of ['true', 1, 'yes', {}, null, undefined, false]) expect(wantsGromzo(v)).toBe(false)
+  })
+  it('the socket check: a path this user can read and write passes, a missing one does not', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mxdsock-'))
+    try {
+      const f = join(dir, 'agent.sock')
+      writeFileSync(f, '')
+      expect(mxdAgentSockUsable(f)).toBe(true)
+      expect(mxdAgentSockUsable(join(dir, 'nope.sock'))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -167,6 +249,13 @@ describe('isolated config dir keeps the extra plugin enabled (executed)', () => 
     expect(s.enabledPlugins[DI]).toBe(false)
   })
 
+  it('GROMZOAGENTS1028: slack primary + gromzo: the gromzo plugin stays enabled next to slack', () => {
+    const cfg = ensureIsolatedChannelConfigDir('demo', 'slack', [GROMZO_PLUGIN_ID])!
+    const s = JSON.parse(readFileSync(join(cfg, 'settings.json'), 'utf-8'))
+    expect(s.enabledPlugins[SL]).toBe(true)
+    expect(s.enabledPlugins[GROMZO_PLUGIN_ID]).toBe(true)
+  })
+
   it('without extras the slack plugin stays OFF (negative control: the scope step still works)', () => {
     const cfg = ensureIsolatedChannelConfigDir('demo', 'telegram')!
     const s = JSON.parse(readFileSync(join(cfg, 'settings.json'), 'utf-8'))
@@ -179,7 +268,15 @@ describe('launcher binding (agent-process.ts startAgentProcess)', () => {
   const FN = SRC.slice(SRC.indexOf('export async function startAgentProcess('))
 
   it('reads the extras once, from agent-config, against the resolved primary', () => {
-    expect(FN).toContain('const extraLaunch = buildExtraChannelLaunch(readAgentExtraChannels(name), agentProvider, dir)')
+    expect(FN).toContain('const extraLaunch = buildExtraChannelLaunch(readAgentExtraChannels(name), agentProvider, dir, undefined,\n    readAgentGromzo(name)\n      ? { slug: name, sockUsable: mxdAgentSockUsable(), tokenFile: gromzoTokenFile(name) }\n      : undefined)')
+  })
+  it('GROMZOSCOPEBOTH1031: the gromzo scope reads no sender-role gate, and no owner-only warning is left', () => {
+    expect(SRC).not.toContain('readAgentSenderRoleGateClosesTools')
+    expect(SRC).not.toContain("gromzoScope === 'owner'")
+  })
+  it('GROMZOAGENTS1028: a gromzo-only launch still counts as having a channel, and a skipped one is logged', () => {
+    expect(FN).toContain("const hasExtraChannels = extraLaunch.providers.length > 0 || extraLaunch.gromzo === 'on'")
+    expect(FN).toContain("if (extraLaunch.gromzo === 'skipped-no-socket' || extraLaunch.gromzo === 'skipped-bad-name') {")
   })
   it('the --channels list carries the primary AND the extras', () => {
     expect(FN).toContain('const channelList = (primaryChannel + extraLaunch.channelArgs).trim()')
@@ -199,7 +296,7 @@ describe('launcher binding (agent-process.ts startAgentProcess)', () => {
   })
   it('every isolation provisioner call passes the extras', () => {
     const calls = FN.match(/ensureIsolatedChannelConfigDir\([^)]*\)/g) ?? []
-    expect(calls.length).toBe(3)
+    expect(calls.length).toBe(5) // APIKEYSCOPE1107: the authMode=api isolation is the 4th; SUBPLANTOKEN1110: the token-plan one the 5th
     for (const c of calls) expect(c).toContain('extraLaunch.pluginIds')
   })
   it('a resumed launch with extras is verified, primary AND extras, with the fresh fallback', () => {
@@ -234,7 +331,8 @@ describe('channel setup route binding (routes/agents.ts)', () => {
     expect(branch).not.toBeNull()
   })
   it('extra:true is refused for the main agent and for the primary provider itself', () => {
-    expect(SRC).toContain("if (isMain) { json(res, { error: 'The main agent co-listens through CHANNEL_PLUGINS_EXTRA in .env, not through extraChannels' }, 400); return true }")
+    // AGENTCREATEPR2-1119: the setup body is setupAgentChannel (same file), which returns the answer instead of writing it.
+    expect(SRC).toContain("if (isMain) { return { status: 400, body: { error: 'The main agent co-listens through CHANNEL_PLUGINS_EXTRA in .env, not through extraChannels' } } }")
     expect(SRC).toContain('if (resolveAgentProvider(name) === provider) {')
   })
   it('DELETE of a co-listen provider removes only that extra, never the primary', () => {

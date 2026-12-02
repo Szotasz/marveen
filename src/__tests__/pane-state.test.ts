@@ -23,6 +23,8 @@ import {
   mcpTrustAcceptKeys,
   detectsFirstRunGate,
   detectsModelConsentDialog,
+  paneTurnInFlight,
+  type StuckInputState,
 } from '../pane-state.js'
 
 // Realistic pane fixtures modelled on actual `tmux capture-pane -p`
@@ -66,6 +68,12 @@ const IDLE_MANUAL_MODE = modeFooter('  ⏵ manual mode on (shift+tab to cycle)')
 const IDLE_BYPASS_FLEETVIEW = modeFooter('  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents')
 // No shift+tab hint at all: the tail alone has to carry it.
 const IDLE_ACCEPT_EDITS_TAIL_ONLY = modeFooter('  ⏵⏵ accept edits on · 1 monitor · ← for agents')
+
+// A STRICT-PROFILE AGENT RENDERS THE MODE WITH NO TAIL AT ALL (measured
+// 2026-10-24 on agent-helga, live pane). No shift+tab hint, no `·` action:
+// just the glyph and the mode. Before the glyph anchor this read 'unknown' and
+// the router silently refused every message to her for nine days.
+const IDLE_MANUAL_NO_TAIL = modeFooter('  ⏸ manual mode on')
 
 // The tail is what keeps prose out. Scrollback quoting a footer phrase without
 // the UI chrome must NOT read as idle -- otherwise a pasted log line parks the
@@ -420,6 +428,7 @@ describe('detectPermissionMode', () => {
     ['auto mode', IDLE_AUTO_MODE],
     ['manual mode', IDLE_MANUAL_MODE],
     ['accept edits', IDLE_ACCEPT_EDITS_TAIL_ONLY],
+    ['manual mode', IDLE_MANUAL_NO_TAIL],
   ])('reads %s off the footer', (expected, pane) => {
     expect(detectPermissionMode(pane)).toBe(expected)
   })
@@ -461,6 +470,7 @@ describe('detectPaneState', () => {
     ['manual mode', IDLE_MANUAL_MODE],
     ['bypass with the FleetView tail', IDLE_BYPASS_FLEETVIEW],
     ['accept edits with no shift+tab hint', IDLE_ACCEPT_EDITS_TAIL_ONLY],
+    ['manual mode with no tail at all (strict profile)', IDLE_MANUAL_NO_TAIL],
   ])('detects idle on the %s footer', (_label, pane) => {
     expect(detectPaneState(pane)).toBe('idle')
     expect(isReadyForPrompt(pane)).toBe(true)
@@ -2729,4 +2739,253 @@ describe('idle footer that ends in a background-shell count (VAGTECHIDLE1009)', 
     expect(isReadyForPrompt(pane)).toBe(false)
     expect(detectsPermissionDialog(pane)).toBe(true)
   })
+})
+
+describe('idle footer whose background-task tail joins the counts with a comma (COMMATAIL1022)', () => {
+  // Measured on our own fleet 2026-10-22: current Claude Code builds join the
+  // background counts with a comma, `· 1 shell, 1 monitor`, not with ` · `.
+  // FOOTER_SHELL_TAIL_RX only knew `· N shells · N monitors`, so these panes
+  // read 'unknown' and delivery waited 10 to 35 minutes on idle agents.
+  const COMMA_TAIL = '  ⏵⏵ bypass permissions on · 1 shell, 1 monitor'
+  const IDLE_COMMA_TAIL = modeFooter(COMMA_TAIL)
+
+  it('reads the measured "· 1 shell, 1 monitor" footer as idle', () => {
+    expect(detectPaneState(IDLE_COMMA_TAIL)).toBe('idle')
+    expect(isReadyForPrompt(IDLE_COMMA_TAIL)).toBe(true)
+  })
+
+  it('reads every singular/plural combination of the comma tail as idle', () => {
+    for (const tail of ['1 shell, 1 monitor', '2 shells, 1 monitor', '1 shell, 3 monitors', '2 shells, 2 monitors']) {
+      expect(detectPaneState(modeFooter(`  ⏵⏵ bypass permissions on · ${tail}`)), tail).toBe('idle')
+    }
+  })
+
+  it('reads the comma tail as idle in a non-bypass mode and with the shift+tab hint', () => {
+    expect(detectPaneState(modeFooter('  ⏵⏵ accept edits on · 2 shells, 1 monitor'))).toBe('idle')
+    expect(detectPaneState(modeFooter('  ⏵⏵ bypass permissions on (shift+tab to cycle) · 1 shell, 1 monitor'))).toBe('idle')
+  })
+
+  it('reads idle when blank rows follow the comma-tail footer', () => {
+    expect(detectPaneState(IDLE_COMMA_TAIL + '\n\n\n')).toBe('idle')
+  })
+
+  it('keeps the " · " separated tail idle', () => {
+    expect(detectPaneState(modeFooter('  ⏵⏵ accept edits on · 3 shells · 1 monitor'))).toBe('idle')
+  })
+
+  it('keeps the comma tail with a known idle action idle', () => {
+    expect(detectPaneState(modeFooter('  ⏵⏵ bypass permissions on · 1 shell, 1 monitor · ↓ to manage'))).toBe('idle')
+  })
+
+  it('does not let the comma tail override a busy spinner', () => {
+    const busy = IDLE_COMMA_TAIL + '\n✻ Accomplishing… (3m 8s · ↓ 9.3k tokens · esc to interrupt)'
+    expect(detectPaneState(busy)).toBe('busy')
+    expect(isReadyForPrompt(busy)).toBe(false)
+  })
+
+  it('does not count the comma tail when it is not the last line (a log line in the scrollback)', () => {
+    const above = ['2026-10-22 log: bypass permissions on · 1 shell, 1 monitor', '', SEP, '❯ ', SEP, '  some status line'].join('\n')
+    expect(detectPaneState(above)).toBe('unknown')
+  })
+
+  it('refuses a line that only looks like it (missing count, text after it, unknown kind, no space)', () => {
+    for (const tail of [
+      '  ⏵⏵ bypass permissions on · 1 shell, monitor',
+      '  the toggle was turned on · 1 shell, 1 monitor later it broke',
+      '  ⏵⏵ bypass permissions on · 1 shell, 1 agent',
+      '  ⏵⏵ bypass permissions on · 1 shell,1 monitor',
+    ]) {
+      expect(detectPaneState(modeFooter(tail)), tail).toBe('unknown')
+    }
+  })
+
+  it('refuses a prose or log line in the footer slot that ends in the same counts', () => {
+    // The live footer starts with the mode glyph (⏵⏵, ⏵, ⏸); a log line, a list
+    // item or a sentence that ends in the same words does not, and must not make
+    // an empty box read idle.
+    for (const tail of [
+      'log: turned on · 1 shell, 1 monitor',
+      '- turned on · 1 shell, 1 monitor',
+      'log: bypass permissions on · 1 shell',
+      'bypass permissions on · 1 shell, 1 monitor',
+      '─ turned on · 1 shell, 1 monitor',
+      '→ turned on · 1 shell, 1 monitor',
+    ]) {
+      expect(detectPaneState(modeFooter(tail)), tail).toBe('unknown')
+      expect(isReadyForPrompt(modeFooter(tail)), tail).toBe(false)
+    }
+  })
+
+  it('leaves an unknown count with a known idle action to the full footer rule, as before', () => {
+    expect(detectPaneState(modeFooter('  ⏵⏵ bypass permissions on · 1 shell, 1 agent · ↓ to manage'))).toBe('idle')
+  })
+
+  it('a comma-tail line above a command-permission prompt does not hide the prompt', () => {
+    const pane = [
+      COMMA_TAIL,
+      ' Bash command',
+      '   rm -rf ./build',
+      '   Remove the build directory',
+      '',
+      ' Do you want to proceed?',
+      ' ❯ 1. Yes',
+      '   2. No, and tell Claude what to do differently (esc)',
+      '',
+      ' Esc to cancel',
+    ].join('\n')
+    expect(isReadyForPrompt(pane)).toBe(false)
+    expect(detectsPermissionDialog(pane)).toBe(true)
+  })
+})
+
+describe('idle footer whose background-task tail is a monitor alone or first (MONITORTAIL1025)', () => {
+  // Measured on two builder panes 2026-10-25: a Monitor waiting on a long run leaves the footer
+  // `⏵⏵ bypass permissions on · 1 monitor` (no shell count, no hint) over an empty prompt. It read 'unknown',
+  // so the router held the bus and the not-ready path raised [session-stuck] every 10 minutes.
+  const MONITOR_TAIL = '  ⏵⏵ bypass permissions on · 1 monitor'
+
+  it('reads the measured "· 1 monitor" footer as idle and ready', () => {
+    expect(detectPaneState(modeFooter(MONITOR_TAIL))).toBe('idle')
+    expect(isReadyForPrompt(modeFooter(MONITOR_TAIL))).toBe(true)
+  })
+
+  it('reads the plural, a monitor first and the shift+tab hint as idle', () => {
+    for (const tail of ['  ⏵⏵ bypass permissions on · 2 monitors', '  ⏵⏵ bypass permissions on · 1 monitor · 1 shell',
+      '  ⏵⏵ bypass permissions on · 1 monitor, 2 shells', '  ⏵⏵ accept edits on · 1 monitor',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle) · 1 monitor']) {
+      expect(detectPaneState(modeFooter(tail)), tail).toBe('idle')
+    }
+  })
+
+  it('reads idle when blank rows follow the monitor-tail footer', () => {
+    expect(detectPaneState(modeFooter(MONITOR_TAIL) + '\n\n\n')).toBe('idle')
+  })
+
+  it('still refuses a monitor tail that only looks like the footer', () => {
+    for (const tail of ['  ⏵⏵ bypass permissions on · monitor', '  ⏵⏵ bypass permissions on · 1 monitor later it broke',
+      '  ⏵⏵ bypass permissions on · 1 monitor, 1 agent', '  ⏵⏵ bypass permissions on · 1 monitor,1 shell',
+      'log: bypass permissions on · 1 monitor', 'bypass permissions on · 1 monitor']) {
+      expect(detectPaneState(modeFooter(tail)), tail).toBe('unknown')
+      expect(isReadyForPrompt(modeFooter(tail)), tail).toBe(false)
+    }
+  })
+
+  it('keeps a working pane busy under the monitor-tail footer (the spinner wins, no delivery)', () => {
+    for (const spinner of ['✶ (4s · ↓ 120 tokens)', '✢ Combobulating… (12s · ↓ 480 tokens)']) {
+      const busy = [spinner, '', SEP, '❯ ', SEP, MONITOR_TAIL].join('\n')
+      expect(detectPaneState(busy), spinner).toBe('busy')
+      expect(isReadyForPrompt(busy), spinner).toBe(false)
+    }
+  })
+
+  it('does not count the monitor tail when it is not the last line (a log line in the scrollback)', () => {
+    const above = ['  ⏵⏵ bypass permissions on · 1 monitor', '', SEP, '❯ ', SEP, '  some status line'].join('\n')
+    expect(detectPaneState(above)).toBe('unknown')
+  })
+})
+
+// --- paneTurnInFlight: a tall parked box must not hide a live turn ---
+// Measured 2026-09-11 on agent-cortex-router: a working pane whose turn
+// counter sat 13 lines above the bottom -- pushed there by a multi-row parked
+// message -- classified 'typing', so the stuck-input watchers treated a
+// working agent as a wedged one.
+
+const TURN_COUNTER = '✢ Combobulating… (1m 16s · ↓ 4.0k tokens · thinking some more)'
+const IDLE_FOOTER_LINE = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+
+function parkedBox(rows: number): string[] {
+  return [
+    SEP,
+    '❯ <inter-agent notice> első sor',
+    ...Array.from({ length: rows - 1 }, (_, i) => `  folytatás, ${i + 2}. sor`),
+    SEP,
+    IDLE_FOOTER_LINE,
+  ]
+}
+
+const WORKING_BEHIND_TALL_BOX = ['korábbi kimenet', TURN_COUNTER, '', ...parkedBox(10)].join('\n')
+const IDLE_TALL_BOX = ['korábbi kimenet', '⏺ Kész, elküldtem.', '', ...parkedBox(10)].join('\n')
+const STALE_COUNTER_ABOVE_OUTPUT = [
+  '✻ Accomplishing… (3m 8s · ↓ 9.3k tokens)',
+  ...Array.from({ length: 14 }, (_, i) => `kimenet ${i + 1}`),
+  '',
+  ...parkedBox(10),
+].join('\n')
+
+describe('paneTurnInFlight', () => {
+  it('the blind spot it exists for: detectPaneState reads a working pane behind a tall box as typing', () => {
+    expect(detectPaneState(WORKING_BEHIND_TALL_BOX)).toBe('typing')
+    expect(paneTurnInFlight(WORKING_BEHIND_TALL_BOX)).toBe(true)
+  })
+
+  it('the same geometry with a one-row box is already busy for detectPaneState', () => {
+    const oneRow = ['korábbi kimenet', TURN_COUNTER, '', ...parkedBox(1)].join('\n')
+    expect(detectPaneState(oneRow)).toBe('busy')
+    expect(paneTurnInFlight(oneRow)).toBe(true)
+  })
+
+  it('a busy pane is in flight', () => {
+    expect(paneTurnInFlight(BUSY_FULL_FOOTER)).toBe(true)
+  })
+
+  it('a tall parked box at an idle pane is not in flight (the genuine wedge stays visible)', () => {
+    expect(detectPaneState(IDLE_TALL_BOX)).toBe('typing')
+    expect(paneTurnInFlight(IDLE_TALL_BOX)).toBe(false)
+  })
+
+  it('a stale counter scrolled above real output stays outside the window', () => {
+    expect(paneTurnInFlight(STALE_COUNTER_ABOVE_OUTPUT)).toBe(false)
+  })
+
+  it('idle, single-row parked and empty panes are not in flight', () => {
+    expect(paneTurnInFlight(IDLE_BYPASS)).toBe(false)
+    expect(paneTurnInFlight(TYPING_PARKED)).toBe(false)
+    expect(paneTurnInFlight('')).toBe(false)
+  })
+})
+
+describe('decideStuckInputRecovery: parked behind a live turn', () => {
+  const TH = { confirmMs: 10_000, dedupMs: 12_000, maxAttempts: 3 }
+  const NONE = { parkedSig: null, firstSeenAt: null, lastRecoverAt: null, attempts: 0 }
+  const held = { parkedSig: 'msg-A', firstSeenAt: 0, lastRecoverAt: null, attempts: 0 }
+
+  it('holds without acting and without spending an attempt', () => {
+    const d = decideStuckInputRecovery('msg-A', held, 600_000, TH, { turnInFlight: true })
+    expect(d.recover).toBe(false)
+    expect(d.next).toEqual(held)
+  })
+
+  it('keeps the spell start, so the wait stays measurable', () => {
+    let state: StuckInputState = held
+    for (let now = 60_000; now <= 1_800_000; now += 60_000) {
+      state = decideStuckInputRecovery('msg-A', state, now, TH, { turnInFlight: true }).next
+    }
+    expect(state.firstSeenAt).toBe(0)
+    expect(state.attempts).toBe(0)
+  })
+
+  it('a new parked text still opens a spell (record only)', () => {
+    const d = decideStuckInputRecovery('msg-A', NONE, 5_000, TH, { turnInFlight: true })
+    expect(d.recover).toBe(false)
+    expect(d.next).toEqual({ parkedSig: 'msg-A', firstSeenAt: 5_000, lastRecoverAt: null, attempts: 0 })
+  })
+
+  it('recovery resumes on the first tick after the turn ends', () => {
+    const d = decideStuckInputRecovery('msg-A', held, 600_000, TH, { turnInFlight: false })
+    expect(d.recover).toBe(true)
+    expect(d.next.attempts).toBe(1)
+  })
+})
+
+it('T12 ignores stale Codex quotes above non-idle Claude panes and accepts trailing blank lines', () => {
+  // NOT_A_FOOTER_QUOTED reaches terminalPrompt and is unknown; the busy
+  // fixture also pins the earlier busy detection path.
+  for (const pane of [NOT_A_FOOTER_QUOTED, BUSY_FULL_FOOTER]) {
+    expect(detectPaneState(pane)).not.toBe('idle')
+    expect(detectPaneState('› quoted\n\n  default · 42% context left\n' + pane)).toBe(detectPaneState(pane))
+  }
+  for (const trailing of ['', '\n\n']) {
+    expect(detectPaneState('› \n\n  default · 100% context left' + trailing)).toBe('idle')
+    expect(detectPaneState('› Draft a response\n\n  default · 100% context left' + trailing)).toBe('typing')
+  }
 })

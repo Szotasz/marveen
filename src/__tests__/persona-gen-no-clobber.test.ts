@@ -91,10 +91,12 @@ describe('persona write guard: hand-edited files are never overwritten', () => {
 // handler awaits real Claude CLI calls and writes into the live agents dir, so
 // what is pinned is that BOTH completion paths go through the guard.
 describe('POST /api/agents routes both personality writes through the guard', () => {
-  const code = readFileSync(join(import.meta.dirname, '..', 'web/routes/agents.ts'), 'utf8')
+  // AGENTCREATEPR2-1119: the handler's body is createAgentFromSpec in agent-create.ts.
+  const code = readFileSync(join(import.meta.dirname, '..', 'web/agent-create.ts'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-  const start = code.indexOf('scaffoldAgentDir(name)')
-  const body = code.slice(start, code.indexOf('json(res, { ok: true, name })', start))
+  // The base writes (the scaffold among them) are one call since MIOAGENTINSTALL1114 PR-I0: writeAgentBase, agent-create.ts.
+  const start = code.indexOf('writeAgentBase(name')
+  const body = code.slice(start, code.indexOf('return { status: 200, body: { ok: true, name } }', start))
 
   it('no unguarded write of CLAUDE.md / SOUL.md in the create handler', () => {
     expect(start).toBeGreaterThan(-1)
@@ -107,7 +109,8 @@ describe('POST /api/agents routes both personality writes through the guard', ()
     const gen = body.indexOf('generateClaudeMd(')
     expect(snap).toBeGreaterThan(-1)
     expect(snap).toBeLessThan(gen)
-    const catchIdx = body.indexOf('} catch (err) {')
+    // The generation's own catch: since #2652 the codex preflight (a refusal before writeAgentBase is called) has an earlier catch in the body.
+    const catchIdx = body.indexOf('} catch (err) {', gen)
     expect(body.slice(gen, catchIdx)).toMatch(/writePersonaFileIfUnchanged\([\s\S]*saveSidecarOnSkip: true/)
     expect(body.slice(catchIdx)).toMatch(/writePersonaFileIfUnchanged\([\s\S]*saveSidecarOnSkip: false/)
   })

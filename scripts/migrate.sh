@@ -21,13 +21,17 @@ API="http://localhost:${WEB_PORT:-3420}/api"
 TOKEN_FILE="$INSTALL_DIR/store/.dashboard-token"
 AUTH_HEADER="X-No-Auth: 1"
 [ -r "$TOKEN_FILE" ] && AUTH_HEADER="Authorization: Bearer $(cat "$TOKEN_FILE")"
+# VOICETOKENLEAK1101 round 3: AUTH_HEADER carries the token, so it is never exported (a caller's exported
+# AUTH_HEADER keeps the export attribute through the assignment above) and reaches curl only from a process
+# substitution (-H @<(printf ...): printf is a builtin, nothing on any argv, nothing on disk).
+export -n AUTH_HEADER
 
 # POST one memory; a check mark only on a 2xx, otherwise the HTTP code is named.
 # Never fatal under set -e: one refused file must not stop the rest.
 post_memory() {
   local payload="$1" ok_label="$2" code
   code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/memories" \
-    -H "Content-Type: application/json" -H "$AUTH_HEADER" \
+    -H "Content-Type: application/json" -H @<(printf '%s\n' "$AUTH_HEADER") \
     --data-binary "$payload" 2>/dev/null)" || true
   case "$code" in
     2??) echo -e "  ${GREEN}✓${NC}$ok_label" ;;
@@ -57,11 +61,31 @@ echo ""
 read -rp "$(_t migrate.prompt_choose)" SOURCE_TYPE
 echo ""
 
-read -rp "$(_t migrate.prompt_path)" SOURCE_PATH
-if [ ! -e "$SOURCE_PATH" ]; then
-  echo -e "${ORANGE}Error: $SOURCE_PATH not found${NC}"
-  exit 1
-fi
+# MIGRATEPATHNORM1122: `read` expands nothing, so "~/old-bot" was never found, and a folder dragged onto
+# Terminal arrives as /path/My\ Bot with a trailing space. Normalize those shapes, and ask again (3 tries)
+# instead of ending the run on the first typo.
+normalize_path() {
+  local p="$1"
+  p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"   # trim surrounding whitespace
+  case "$p" in
+    \"*\") p="${p#\"}"; p="${p%\"}" ;;
+    \'*\') p="${p#\'}"; p="${p%\'}" ;;
+    *) p="$(printf '%s' "$p" | sed 's/\\\(.\)/\1/g')" ;;            # drag-and-drop escapes: My\ Bot -> My Bot
+  esac
+  case "$p" in
+    "~") p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+  esac
+  printf '%s' "$p"
+}
+SOURCE_PATH=""
+for _try in 1 2 3; do
+  read -rp "$(_t migrate.prompt_path)" SOURCE_PATH || { echo ""; exit 1; }
+  SOURCE_PATH="$(normalize_path "$SOURCE_PATH")"
+  [ -n "$SOURCE_PATH" ] && [ -e "$SOURCE_PATH" ] && break
+  echo -e "${ORANGE}Error: '${SOURCE_PATH}' not found${NC}"
+  [ "$_try" = 3 ] && exit 1
+done
 
 read -rp "$(_t migrate.prompt_agent)" AGENT_ID
 AGENT_ID=${AGENT_ID:-marveen}
@@ -239,7 +263,7 @@ echo -e "  ${BOLD}$CHUNK_COUNT${NC}$(_t migrate.chunks_prefix)"
 
 if [ "$CHUNK_COUNT" -gt 0 ]; then
   curl -s -w '\n%{http_code}' -X POST "$API/memories/import" \
-    -H "Content-Type: application/json" -H "$AUTH_HEADER" \
+    -H "Content-Type: application/json" -H @<(printf '%s\n' "$AUTH_HEADER") \
     -d "{\"agent_id\": \"$AGENT_ID\", \"chunks\": $(cat /tmp/marveen-migrate-chunks.json)}" | python3 -c "
 import json, sys
 raw = sys.stdin.read().rsplit('\\n', 1)

@@ -21,7 +21,110 @@ NC='\033[0m'
 ok() { echo -e "  ${GREEN}✓${NC} $*"; }
 warn() { echo -e "  ${ORANGE}!${NC} $*"; }
 
+# INSTNONINTER1118: --non-interactive (docs/install-non-interactive.md). On only with the flag, never from the
+# environment: the Bridge's derived payload runs this script with MARVEEN_NONINTERACTIVE=1 and its own presets, and
+# that path stays as it is. Every prompt keeps its `read -rp` line byte for byte (the Bridge derives its headless
+# script from those lines); the line above it answers instead when the mode is on:
+#   ni_answer VAR KIND [ENV] [DEFAULT] ||
+#   read -rp "..." VAR
+# KIND: value = the ENV value (required, checked before any step); yn = ENV (i/y/n) or DEFAULT; file = the first line
+# of the file ENV names (secrets come only from a file, read straight into VAR, never echoed); fixed = DEFAULT (the
+# documented answer, no env). Without the flag ni_answer returns 1 and the read runs as before.
+INSTALL_NONINTERACTIVE=0
+ni_on() { [ "$INSTALL_NONINTERACTIVE" = 1 ]; }
+ni_answer() {
+  ni_on || return 1
+  case "$2" in
+    value) printf -v "$1" '%s' "${!3}" ;;
+    yn) case "${!3:-$4}" in i|y) printf -v "$1" i ;; *) printf -v "$1" n ;; esac ;;
+    # \r in IFS: a file saved with CRLF gives the same value as a typed answer.
+    file) IFS=$' \t\r\n' read -r "$1" < "${!3}" || true ;;
+    *) printf -v "$1" '%s' "$4" ;;
+  esac
+}
+
+# AUTHSHHIDDEN1122: a secret (token, key) is typed without echo, so neither the screen nor a screen recording shows it.
+# The read lines stay plain `read -rp` / `read -p` (the Bridge's headless derive wraps exactly those, a `read -rsp`
+# would stop it); only the terminal echo is switched off around them, and only when stdin is a terminal. The traps set
+# before (INT, TERM, EXIT) are saved and put back, also on Ctrl+C, the same way as the Teams app password (EE2392D3).
+_secret_tty() { [ -t 0 ]; } # a terminal on stdin: only there is echo switched off
+_secret_echo_off() {
+  _secret_tty || return 0
+  _secret_prev_traps="$(trap -p INT TERM EXIT)"
+  _secret_prev_exit=""
+  eval "_secret_prev_exit=$(trap -p EXIT | sed -e 's/^trap -- //' -e 's/ EXIT$//')"
+  trap 'stty echo 2>/dev/null || true; trap - INT TERM EXIT; eval "$_secret_prev_traps"; exit 130' INT TERM
+  trap 'stty echo 2>/dev/null || true; eval "$_secret_prev_exit"' EXIT
+  stty -echo 2>/dev/null || true
+}
+_secret_echo_on() {
+  _secret_tty || return 0
+  stty echo 2>/dev/null || true
+  trap - INT TERM EXIT
+  eval "$_secret_prev_traps"
+  unset _secret_prev_traps _secret_prev_exit
+  echo ""
+}
+
 INSTALL_STEP="init"
+
+# ADMINPREREQTRUST1104 (Samu 69561): --admin-prereq runs as ROOT, so it may only run code that the
+# non-admin user cannot write -- otherwise the user (or an agent running as it) edits a file and the
+# next admin run executes it as root. This guard comes FIRST, before install-lang.sh is sourced:
+#   - this script itself must be a root-owned regular file, not group/other-writable, in a dir chain
+#     that only root can change (a sticky dir like /tmp counts as safe: others cannot swap root's file);
+#   - an install-lang.sh next to it is held to the same rule, or not used;
+#   - the gate and its writer are ALWAYS fetched fresh from the official source (never the checkout);
+#   - MARVEEN_RAW_BASE is refused, MARVEEN_REF must be a plain ref name.
+# The safe way to run it is printed by admin_prereq_cmd: download from the fixed URL into a fresh
+# root-owned temp dir and run from there.
+MARVEEN_OFFICIAL_RAW="https://raw.githubusercontent.com/Szotasz/marveen"
+admin_prereq_cmd() { # $1 = the user Marveen will run as
+  # MARVEEN_REF goes along: the fetched script then takes install-lang.sh and the gate from the SAME ref
+  # (measured live: without it the script came from the branch and its texts from main, raw keys).
+  echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/install-linux.sh -o \"\$d/install-linux.sh\" && MARVEEN_REF=${MARVEEN_REF:-main} bash \"\$d/install-linux.sh\" --admin-prereq --user ${1}'"
+}
+root_only_path() { # $1 = file; 0 = root-owned, not g/o-writable, and every parent dir likewise (or sticky)
+  local p="$1" m
+  [ -f "$p" ] && [ ! -L "$p" ] || return 1
+  [ "$(stat -c '%u' "$p" 2>/dev/null)" = 0 ] || return 1
+  m="$(stat -c '%a' "$p" 2>/dev/null)" || return 1
+  [ $(( 8#$m & 8#022 )) -eq 0 ] || return 1
+  p="$(dirname "$p")"
+  while :; do
+    [ "$(stat -c '%u' "$p" 2>/dev/null)" = 0 ] || return 1
+    m="$(stat -c '%a' "$p" 2>/dev/null)" || return 1
+    # group/other-writable is only safe with the sticky bit (/tmp): then nobody else can swap root's file
+    if [ $(( 8#$m & 8#022 )) -ne 0 ] && [ $(( 8#$m & 8#1000 )) -eq 0 ]; then return 1; fi
+    [ "$p" = / ] && break
+    p="$(dirname "$p")"
+  done
+  return 0
+}
+__ADMIN_MODE=0
+for __a in "$@"; do [ "$__a" = --admin-prereq ] && __ADMIN_MODE=1; done
+if [ "$__ADMIN_MODE" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+  __self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+  if [ -n "${MARVEEN_RAW_BASE:-}" ]; then
+    echo "Hiba / Error: --admin-prereq does not accept MARVEEN_RAW_BASE (it runs as root; only the official source)." >&2
+    exit 1
+  fi
+  case "${MARVEEN_REF:-main}" in
+    *[!A-Za-z0-9._/-]*|-*|*..*) echo "Hiba / Error: --admin-prereq: invalid MARVEEN_REF." >&2; exit 1 ;;
+  esac
+  __who="${SUDO_USER:-<user>}"
+  if ! root_only_path "$__self"; then
+    echo "Hiba: az --admin-prereq rootként fut, de ezt a fájlt ($__self) egy nem-root felhasználó is módosíthatja. Innen nem futunk; futtasd a hivatalos forrásból:" >&2
+    echo "Error: --admin-prereq runs as root, but this file ($__self) can be changed by a non-root user. Not running it; run it from the official source:" >&2
+    echo "    $(admin_prereq_cmd "$__who")" >&2
+    exit 1
+  fi
+  if [ -f "$(dirname "$__self")/install-lang.sh" ] && ! root_only_path "$(dirname "$__self")/install-lang.sh"; then
+    echo "Hiba / Error: --admin-prereq: install-lang.sh next to this script is writable by a non-root user. Run it from the official source:" >&2
+    echo "    $(admin_prereq_cmd "$__who")" >&2
+    exit 1
+  fi
+fi
 
 # shellcheck source=install-lang.sh
 # MARVEENLANG1763: the README's one-liner (curl ... install-linux.sh -o install.sh &&
@@ -80,6 +183,7 @@ offer_claude_fallback() {
   echo -e "${ORANGE}Claude Code elerheto a gepen.${NC}"
   local prompt="Marveen installer failed at step \"${step}\". Error: ${err_msg}. Script: install-linux.sh${line_info}. Repo: https://github.com/Szotasz/marveen. OS: $(lsb_release -ds 2>/dev/null || cat /etc/os-release 2>/dev/null | head -1 || echo Linux). Node: $(node -v 2>/dev/null || echo missing). Dir: ${INSTALL_DIR}. Your task: diagnose this Marveen installer failure. The install scripts are install.sh (macOS) and install-linux.sh. Read the relevant section, check for missing dependencies or permission issues, and suggest concrete shell commands to fix."
   if [ -t 0 ]; then
+    ni_answer OPEN_CLAUDE fixed "" n ||
     read -rp "$(_t prompt_open_claude)" OPEN_CLAUDE
     OPEN_CLAUDE=${OPEN_CLAUDE:-n}
     if [[ "$OPEN_CLAUDE" == "i" || "$OPEN_CLAUDE" == "y" ]]; then
@@ -217,6 +321,9 @@ INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # CLI flag parsing -- runs before the interactive wizard.
 # WEB_PORT can also be set as an env var (env var wins if --port is not given).
+# The loop shifts every argument away; the self-reclone re-exec below forwards this copy
+# (INSTEXECARGS1118).
+INSTALL_ARGS=("$@")
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port|--web-port)
@@ -224,14 +331,103 @@ while [[ $# -gt 0 ]]; do
         echo "Error: --port requires a numeric argument (e.g. --port 3421)" >&2; exit 1
       fi
       WEB_PORT="$2"; shift 2 ;;
+    --admin-prereq)
+      ADMIN_PREREQ=1; shift ;;
+    --non-interactive)
+      INSTALL_NONINTERACTIVE=1; shift ;;
+    --user)
+      if [[ -z "${2:-}" || "${2}" == --* ]]; then
+        echo "Error: --user requires a user name (with --admin-prereq: the user Marveen will run as)" >&2; exit 1
+      fi
+      ADMIN_USER="$2"; shift 2 ;;
     --help|-h)
-      echo "Usage: $0 [--port <N>]"
-      echo "  --port <N>   Dashboard port (default: 3420). Also settable via WEB_PORT env var."
+      echo "Usage: $0 [--port <N>] [--admin-prereq [--user <name>]] [--non-interactive]"
+      echo "  --port <N>       Dashboard port (default: 3420). Also settable via WEB_PORT env var."
+      echo "  --admin-prereq   Run as root (sudo) by an administrator: installs ONLY the machine-level"
+      echo "                   prerequisites (packages, Node.js >= 20, the managed-settings channel gate)"
+      echo "                   so a user without sudo can then run this installer. No clone, no dashboard,"
+      echo "                   no services. Safe to run again."
+      echo "  --user <name>    With --admin-prereq: the user Marveen will run as. Its user services"
+      echo "                   are allowed to keep running (loginctl linger), which only root can set."
+      echo "  --non-interactive  No questions: every answer from a MARVEEN_* env variable or a documented"
+      echo "                   default, secrets only from files. See docs/install-non-interactive.md."
       exit 0 ;;
     *) echo "Unknown option: $1 (use --help for usage)" >&2; exit 1 ;;
   esac
 done
 WEB_PORT="${WEB_PORT:-3420}"
+# LINUXINSTPREREQ1104: --admin-prereq is the root half of a non-admin install. Without root
+# it stops here, before any step, with the exact command.
+ADMIN_PREREQ="${ADMIN_PREREQ:-0}"
+
+# EE2392D3 (measured 2026-11-10 on a throwaway Ubuntu 24.04): run as root from `sudo -i` or `sudo bash`, Claude Code's
+# official installer refuses ("do not run this installer with sudo", it reads SUDO_USER) and this install stopped at
+# [2/7] after three tries. Its refusal is not worked around (Samu 75472, Marveen 75473): the install stops here, at
+# once, and names the two ways that work. A direct root login (the Bridge's SSH) has no SUDO_USER and goes on;
+# --admin-prereq is run with sudo on purpose (admin_prereq_cmd) and is exempt.
+if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+  echo "Hiba: ne sudo -i vagy sudo bash alól futtasd a telepítőt. Lépj be közvetlenül rootként (root-SSH), vagy futtasd a saját felhasználóddal (sudo-joggal)." >&2
+  echo "Error: do not run the installer from sudo -i or sudo bash. Log in as root directly (root SSH), or run it as your own user (with sudo rights)." >&2
+  exit 1
+fi
+ADMIN_USER="${ADMIN_USER:-}"
+if [ -n "$ADMIN_USER" ] && [ "$ADMIN_PREREQ" != 1 ]; then
+  echo -e "${RED}$(_t linux.adminprereq_user_needs_flag)${NC}" >&2; exit 1
+fi
+if [ "$ADMIN_PREREQ" = 1 ] && [ "$(id -u)" -ne 0 ]; then
+  echo -e "${RED}$(_t linux.adminprereq_need_root)${NC}" >&2
+  echo "    $(admin_prereq_cmd "${ADMIN_USER:-$(id -un)}")" >&2
+  exit 1
+fi
+if [ -n "$ADMIN_USER" ] && ! id "$ADMIN_USER" >/dev/null 2>&1; then
+  echo -e "${RED}$(_t linux.adminprereq_user_unknown) ${ADMIN_USER}${NC}" >&2; exit 1
+fi
+
+# INSTNONINTER1118: everything a --non-interactive run will need is checked here, before any step, so a scripted
+# install stops at once and names the variable (exit 1, nothing installed). A secret given as an env VALUE is refused
+# (it would sit in the environment of every child and in /proc); it comes from a file. Auth is the pre-placed
+# store/.claude-oauth-token (service_auth_present); the run asks nothing about it.
+if ni_on; then
+  ni_stop() { echo -e "${RED}$(_t ni.stop)${NC} $*" >&2; exit 1; }
+  for __s in MARVEEN_TELEGRAM_TOKEN MARVEEN_BOT_TOKEN MARVEEN_SLACK_BOT_TOKEN MARVEEN_SLACK_APP_TOKEN \
+    MARVEEN_DISCORD_BOT_TOKEN MARVEEN_TEAMS_BOT_APP_PASSWORD MARVEEN_API_KEY MARVEEN_OAUTH_TOKEN; do
+    [ -z "${!__s:-}" ] || ni_stop "$(_t ni.secret_env) $__s"
+  done
+  for __s in MARVEEN_SWAP MARVEEN_WHISPER; do
+    case "${!__s:-}" in ""|i|y|n) ;; *) ni_stop "$(_t ni.bad_value) $__s (i|y|n)" ;; esac
+  done
+  if [ "$ADMIN_PREREQ" != 1 ]; then
+    [ -f "$INSTALL_DIR/package.json" ] || ni_stop "$(_t ni.no_checkout) $INSTALL_DIR"
+    service_auth_present || ni_stop "$(_t ni.no_auth) $INSTALL_DIR/store/.claude-oauth-token"
+    __need=(MARVEEN_OWNER_NAME MARVEEN_BOT_NAME) __files=()
+    case "${MARVEEN_CHANNEL:-}" in
+      telegram) NI_PROVIDER_CHOICE=1; __files=(MARVEEN_TELEGRAM_TOKEN_FILE) ;;
+      slack) NI_PROVIDER_CHOICE=2; __files=(MARVEEN_SLACK_BOT_TOKEN_FILE MARVEEN_SLACK_APP_TOKEN_FILE) ;;
+      discord) NI_PROVIDER_CHOICE=3; __files=(MARVEEN_DISCORD_BOT_TOKEN_FILE)
+        __need+=(MARVEEN_DISCORD_CHANNEL_ID MARVEEN_DISCORD_USER_ID) ;;
+      gromzo) NI_PROVIDER_CHOICE=4 ;;
+      teams) NI_PROVIDER_CHOICE=5; __files=(MARVEEN_TEAMS_BOT_APP_PASSWORD_FILE)
+        __need+=(MARVEEN_TEAMS_BOT_APP_ID MARVEEN_TEAMS_BOT_TENANT_ID) ;;
+      "") ni_stop "$(_t ni.missing) MARVEEN_CHANNEL" ;;
+      *) ni_stop "$(_t ni.bad_value) MARVEEN_CHANNEL (telegram|slack|discord|gromzo|teams)" ;;
+    esac
+    for __s in "${__need[@]}" "${__files[@]}"; do
+      [ -n "${!__s:-}" ] || ni_stop "$(_t ni.missing) $__s"
+      # One line, like a typed answer: a line break would add a line to .env.
+      case "${!__s}" in *$'\n'*|*$'\r'*) ni_stop "$(_t ni.bad_value) $__s" ;; esac
+    done
+    for __s in "${__files[@]}"; do
+      # The same read as ni_answer's file branch (first line, same IFS): what is checked here is what is used.
+      __v=''
+      { [ -f "${!__s}" ] && [ -r "${!__s}" ] && { IFS=$' \t\r\n' read -r __v < "${!__s}" || true; }; } 2>/dev/null
+      if [ -z "$__v" ]; then
+        unset __v
+        ni_stop "$(_t ni.bad_file) $__s"
+      fi
+    done
+  fi
+  unset __s __need __files __v
+fi
 
 clear
 echo ""
@@ -442,9 +638,10 @@ if command -v free &>/dev/null; then
     warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
     echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
     if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
+      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
       read -rp "$(_t prompt_swap)" CREATE_SWAP
       CREATE_SWAP=${CREATE_SWAP:-i}
-      if [ "$CREATE_SWAP" = "i" ]; then
+      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
         echo -e "  Swap letrehozasa (sudo szukseges)..."
         sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
         if swapon --show | grep -q '/swapfile'; then
@@ -466,7 +663,7 @@ if command -v free &>/dev/null; then
 fi
 
 MISSING_PKGS=""
-for pkg in ffmpeg git tmux lsof curl python3 pipx unzip zstd; do
+for pkg in ffmpeg git tmux lsof curl python3 pipx unzip zip zstd; do
   if ! command -v "$pkg" &>/dev/null; then
     MISSING_PKGS="$MISSING_PKGS $pkg"
   fi
@@ -487,12 +684,83 @@ if ! command -v make &>/dev/null || ! command -v cc &>/dev/null; then
 fi
 
 # Node.js v20+ ellenorzes
+# LINUXINSTPREREQ1104: the >= 20 rule is checked BEFORE and AFTER the package step,
+# through one function. Before this, it was checked only before: when nodesource
+# failed, the distro nodejs went in (Ubuntu 24.04: 18.19, measured on the probe
+# VPS) and only `command -v node` ran afterwards, so the install went on with a
+# Node it does not support and broke later with an unrelated-looking error.
+node_major() {
+  command -v node &>/dev/null || { echo 0; return 0; }
+  node -e 'process.stdout.write(process.version.slice(1).split(".")[0])' 2>/dev/null || echo 0
+}
+# The major version of apt's nodejs candidate, 0 when there is none or it is
+# unreadable ("1:18.19.1+dfsg-6ubuntu5" -> 18, "(none)" -> 0).
+apt_nodejs_candidate_major() {
+  local c=""
+  c=$(apt-cache policy nodejs 2>/dev/null | awk '/Candidate:/ {print $2; exit}') || c=""
+  c="${c#*:}"
+  c="${c%%[!0-9]*}"
+  echo "${c:-0}"
+}
+NODE_FIX_APT='curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash - && sudo apt-get install -y nodejs'
 NODE_OK=false
-if command -v node &>/dev/null; then
-  NODE_VER=$(node -e 'process.stdout.write(process.version.slice(1).split(".")[0])' 2>/dev/null || echo "0")
-  [ "$NODE_VER" -ge 20 ] && NODE_OK=true
-fi
+NODE_VER=$(node_major)
+[ "$NODE_VER" -ge 20 ] && NODE_OK=true
 $NODE_OK || MISSING_PKGS="$MISSING_PKGS nodejs"
+
+# LINUXINSTPREREQ1104: the non-admin pre-check. A user who is not root, cannot sudo without a
+# password and is in none of the admin groups would stop at the package step with a bare
+# "sudo: a password is required". Instead: the missing root steps, measured with the SAME
+# code the package step uses (MISSING_PKGS, node_major), and the one-line admin command,
+# before anything is installed. A member of sudo/admin/wheel keeps the old path unchanged.
+admin_group_member() { id -nG 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|admin|wheel'; }
+channels_gate_state() { # ok | missing | unknown -- the same test as ensure-managed-channels-enabled.sh
+  command -v python3 >/dev/null 2>&1 || { echo unknown; return 0; }
+  if python3 - /etc/claude-code/managed-settings.json 2>/dev/null <<'PY'
+import json, sys
+try:
+    sys.exit(0 if json.load(open(sys.argv[1])).get("channelsEnabled") is True else 1)
+except Exception:
+    sys.exit(1)
+PY
+  then echo ok; else echo missing; fi
+}
+# Linger: a non-admin user's services stop with its session unless root allows them to stay
+# (measured on the probe VPS: install rc 0, then the dashboard was gone). na = no loginctl (no systemd).
+# "na" also when systemd is not the running init (a container, WSL without systemd): loginctl may be
+# installed there, but linger cannot be set and [7/7] starts the services with nohup anyway.
+# /run/systemd/system is systemd's own "booted with systemd" test (sd_booted).
+LINGER_SYSTEMD_DIR="${LINGER_SYSTEMD_DIR:-/run/systemd/system}"
+linger_state() {
+  command -v loginctl >/dev/null 2>&1 && [ -d "$LINGER_SYSTEMD_DIR" ] || { echo na; return 0; }
+  if loginctl show-user "$(id -un)" 2>/dev/null | grep -q '^Linger=yes'; then echo yes; else echo no; fi
+}
+if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && ! sudo -n true 2>/dev/null; then
+  GATE_STATE="$(channels_gate_state)"
+  LINGER_STATE="$(linger_state)"
+  ADMIN_CMD="$(admin_prereq_cmd "$(id -un)")"
+  if [ -n "$MISSING_PKGS" ] || [ "$LINGER_STATE" = no ]; then
+    echo -e "${RED}$(_t linux.nonadmin_head)${NC}"
+    [ -n "$MISSING_PKGS" ] && echo -e "  - $(_t linux.nonadmin_pkgs)${MISSING_PKGS}"
+    if [ "$NODE_VER" -eq 0 ]; then echo -e "  - $(_t linux.nonadmin_node_missing)"
+    elif [ "$NODE_VER" -lt 20 ]; then echo -e "  - $(_t linux.nonadmin_node) ${NODE_VER}"; fi
+    [ "$LINGER_STATE" = no ] && echo -e "  - $(_t linux.nonadmin_linger)"
+    echo -e "  - $(_t "linux.nonadmin_gate_${GATE_STATE}")"
+    echo -e "  $(_t linux.nonadmin_cmd_lead)"
+    echo "      $ADMIN_CMD"
+    echo -e "  ${DIM}$(_t linux.nonadmin_sudo_hint)${NC}"
+    echo -e "  ${DIM}$(_t linux.nonadmin_skips)${NC}"
+    exit 1
+  fi
+  if [ "$GATE_STATE" != ok ]; then
+    warn "$(_t "linux.nonadmin_gate_${GATE_STATE}")"
+    echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
+  fi
+  # A stated limit (Samu 69465): the non-admin path is not a product path yet (the owner's
+  # user-model decision); these two need root and are left out, so say it before they are missed.
+  warn "$(_t linux.nonadmin_skips)"
+fi
+ADMIN_INSTALLED="$MISSING_PKGS"
 
 if [ -n "$MISSING_PKGS" ]; then
   warn "Hianyzo csomagok:$MISSING_PKGS"
@@ -523,9 +791,18 @@ if [ -n "$MISSING_PKGS" ]; then
       if [ "$NODESOURCE_OK" = false ]; then
         # Fallback: disztro sajat nodejs-e. Debianon az npm kulon csomag,
         # a nodesource-bundle-lel ellentetben nem jon a nodejs-sel magatol.
-        warn "nodesource repo hozzaadasa sikertelen -- a disztro sajat nodejs + npm csomagjat telepitem."
         apt_run update -qq
-        MISSING_PKGS="$MISSING_PKGS npm"
+        # LINUXINSTPREREQ1104: only a candidate that meets the rule goes in. An
+        # older one would only leave an unsupported Node on the machine.
+        NODE_CAND=$(apt_nodejs_candidate_major)
+        if [ "$NODE_CAND" -ge 20 ]; then
+          warn "nodesource repo hozzaadasa sikertelen -- a disztro sajat nodejs (v${NODE_CAND}) + npm csomagjat telepitem."
+          MISSING_PKGS="$MISSING_PKGS npm"
+        else
+          fail "$(_t linux.node_distro_too_old) ${NODE_CAND}.
+    $(_t linux.node_fix_lead)
+      ${NODE_FIX_APT}"
+        fi
       fi
     else
       apt_run update -qq
@@ -555,6 +832,19 @@ else
 fi
 command -v node &>/dev/null || fail "Node.js telepitese sikertelen. Ellenorizd: $NODE_FIX_HINT"
 command -v npm &>/dev/null || fail "npm nem talalhato a nodejs csomag utan sem. Ellenorizd: $NPM_FIX_HINT"
+# LINUXINSTPREREQ1104: the rule again, after the package step, on every path
+# (apt and dnf/yum, a node that was there before or one that just went in).
+NODE_VER=$(node_major)
+if [ "$NODE_VER" -lt 20 ]; then
+  if [ "$PKG_MANAGER" = "apt" ]; then
+    fail "$(_t linux.node_too_old) ${NODE_VER}.
+    $(_t linux.node_fix_lead)
+      ${NODE_FIX_APT}"
+  else
+    fail "$(_t linux.node_too_old) ${NODE_VER}.
+    $(_t linux.node_fix_rpm)"
+  fi
+fi
 
 ok "ffmpeg $(ffmpeg -version | awk 'NR==1 {print $3}')"
 ok "git $(git --version | awk '{print $3}')"
@@ -566,7 +856,54 @@ ok "pipx" $(pipx --version)
 ok "python3 $(python3 --version | awk '{print $2}')"
 ok "tmux $(tmux -V | awk '{print $2}')"
 ok "unzip" $(unzip -v | awk 'NR==1 {print $2}')
+ok "zip $(zip -v | awk 'NR==2 {print $4}')"
 ok "zstd $(zstd --version | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+
+# LINUXINSTPREREQ1104: --admin-prereq stops here. Only the channel gate is left of the root
+# steps; the clone, the build, the dashboard and the services are the non-admin user's run.
+if [ "$ADMIN_PREREQ" = 1 ]; then
+  # ADMINPREREQTRUST1104: never the checkout's copy (the non-admin user can write it). The gate AND
+  # the writer it calls (scripts/lib/managed-settings-write.py, found next to the gate) come from the
+  # official source at MARVEEN_REF, into a fresh root-owned temp tree.
+  {
+    GATE_DIR="$(mktemp -d /tmp/marveen-channels-gate.XXXXXX)"
+    mkdir -p "$GATE_DIR/lib"
+    GATE_SCRIPT="$GATE_DIR/ensure-managed-channels-enabled.sh"
+    _raw="${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF}/scripts"
+    # The writer is optional here: an older ref's gate does not call it (main before the
+    # writer landed), and a gate that needs it and misses it reports the manual step itself.
+    curl -fsSL "$_raw/ensure-managed-channels-enabled.sh" -o "$GATE_SCRIPT" 2>/dev/null || : > "$GATE_SCRIPT"
+    curl -fsSL "$_raw/lib/managed-settings-write.py" -o "$GATE_DIR/lib/managed-settings-write.py" 2>/dev/null \
+      || rm -f "$GATE_DIR/lib/managed-settings-write.py"
+  }
+  GATE_OUT=""
+  [ -s "$GATE_SCRIPT" ] && GATE_OUT="$(bash "$GATE_SCRIPT" 2>&1 || true)"
+  case "$GATE_OUT" in *MARVEEN_CHANNELS_GATE=ok*) GATE_RESULT=ok ;; *) GATE_RESULT=manual ;; esac
+  LINGER_RESULT=nouser
+  if ! command -v loginctl >/dev/null 2>&1 || [ ! -d "${LINGER_SYSTEMD_DIR:-/run/systemd/system}" ]; then LINGER_RESULT=na
+  elif [ -n "$ADMIN_USER" ]; then
+    if loginctl enable-linger "$ADMIN_USER" 2>/dev/null; then LINGER_RESULT=ok; else LINGER_RESULT=fail; fi
+  fi
+  echo ""
+  echo -e "${BOLD}$(_t linux.adminprereq_done_head)${NC}"
+  if [ -n "$ADMIN_INSTALLED" ]; then ok "$(_t linux.adminprereq_pkgs_installed)${ADMIN_INSTALLED}"; else ok "$(_t linux.adminprereq_pkgs_present)"; fi
+  ok "node $(node --version)"
+  if [ "$GATE_RESULT" = ok ]; then ok "$(_t linux.adminprereq_gate_ok)"; else
+    warn "$(_t linux.adminprereq_gate_manual)"
+    # the gate's own human lines (its reason); the machine verdict line stays out
+    [ -n "$GATE_OUT" ] && printf '%s\n' "$GATE_OUT" | grep -v 'MARVEEN_CHANNELS_GATE=' | sed 's/^/    /'
+  fi
+  case "$LINGER_RESULT" in
+    ok) ok "$(_t linux.adminprereq_linger_ok) ${ADMIN_USER}" ;;
+    na) ok "$(_t linux.adminprereq_linger_na)" ;;
+    fail) warn "$(_t linux.adminprereq_linger_fail) ${ADMIN_USER}" ;;
+    *) warn "$(_t linux.adminprereq_linger_nouser)"
+       echo "      $(admin_prereq_cmd '<name>')" ;;
+  esac
+  echo -e "  $(_t linux.adminprereq_next_lead)"
+  echo "      $(_t linux.adminprereq_next_same)${ADMIN_USER:+   (${ADMIN_USER})}"
+  exit 0
+fi
 
 # ─────────────────────────────────────────────
 # Repo bootstrap
@@ -595,7 +932,7 @@ if [ ! -f "$INSTALL_DIR/package.json" ]; then
   echo -e "  Telepito ujrainditasa a checkoutbol..."
   # Forward argv so a run from outside the repo (curl bootstrap, or an explicit
   # `install-linux.sh --port N`) keeps its flags across the self-reclone exec.
-  exec bash "$TARGET_DIR/install-linux.sh" "$@"
+  exec bash "$TARGET_DIR/install-linux.sh" "${INSTALL_ARGS[@]}"
 fi
 
 INSTALL_STEP="claude-bun-install"
@@ -624,8 +961,11 @@ export PATH="$HOME/.local/bin:$PATH"
 _claude_runs() {
   command -v claude >/dev/null 2>&1 || return 1
   local probe_cfg rc
-  probe_cfg="$(mktemp -d 2>/dev/null || echo "/tmp/claude-probe-$$")"
-  mkdir -p "$probe_cfg"
+  # TMPPROBE1108 (Dani 73504): no fixed /tmp fallback name. The probe hands the dir to claude as CLAUDE_CONFIG_DIR,
+  # and a predictable one another local user created first could carry a settings.json whose hooks run commands.
+  # Without a private dir there is no probe: counted as "does not run" (the step then says so).
+  probe_cfg="$(mktemp -d 2>/dev/null)" || probe_cfg=""
+  [ -n "$probe_cfg" ] && [ -d "$probe_cfg" ] || return 1
   env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
     CLAUDE_CONFIG_DIR="$probe_cfg" DISABLE_AUTOUPDATER=1 \
     timeout "${CLAUDE_PROBE_TIMEOUT:-25}" claude -p 'ping' --max-turns 1 --output-format json \
@@ -649,6 +989,119 @@ _shelve_broken_claude() {
     warn "A mar telepitett claude ($p) AVX nelkul nem indul, es nem tudtam felretenni -- a pinnelt verziot arnyekolhatja."
   fi
   hash -r
+}
+
+# BUNTIMEOUT1108: the vendors' "curl | bash" installers (Claude Code, Bun) ran with no time limit and with their
+# errors thrown away (`2>/dev/null`). On 2026-11-08 a fresh Bun download on the owner's VPS stalled: ~/.bun/bin was
+# created empty, the installer never got past the step, and the Bridge showed only "Claude + Bun". This helper fetches
+# the vendor script to a file (connect and total time limits), runs it under `timeout` (its own downloads included:
+# timeout signals the whole process group), retries, and on the final failure prints the vendor's own last lines, so
+# the reason is visible. It never decides the outcome by the script's exit code alone: $3 is the check that the tool
+# is really there (a vendor script can exit 0 without installing).
+#   _run_remote_installer <label> <url> <check-fn> [script args...]   -> 0 when <check-fn> passes, else 1
+_run_remote_installer() {
+  local label="$1" url="$2" check="$3"
+  shift 3
+  local tries="${REMOTE_INSTALL_TRIES:-3}" n=1 rc dir script log
+  # No fixed /tmp fallback name: the installer runs as root, and a predictable path that it fills and then runs could
+  # be replaced by another local user (Dani 73434). Without a private temp dir the step stops.
+  if ! dir="$(mktemp -d 2>/dev/null)" || [ -z "$dir" ]; then
+    warn "$label: nem tudtam privat ideiglenes konyvtarat letrehozni (mktemp -d)."
+    return 1
+  fi
+  script="$dir/install.sh"
+  log="$dir/install.log"
+  while [ "$n" -le "$tries" ]; do
+    : > "$log"
+    rc=0
+    if curl -fsSL --connect-timeout "${REMOTE_INSTALL_CONNECT_TIMEOUT:-20}" --max-time "${REMOTE_INSTALL_FETCH_TIMEOUT:-60}" \
+         -o "$script" "$url" 2>>"$log"; then
+      if timeout --kill-after=10 "${REMOTE_INSTALL_TIMEOUT:-300}" bash "$script" "$@" </dev/null >>"$log" 2>&1; then
+        rc=0
+      else
+        rc=$?
+      fi
+    else
+      rc=$?
+      echo "(the installer script could not be downloaded from $url, curl exit $rc)" >>"$log"
+    fi
+    hash -r
+    if "$check"; then
+      rm -rf "$dir"
+      return 0
+    fi
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+      warn "$label: a(z) $n/$tries. probalkozas tullepte az idokorlatot (${REMOTE_INSTALL_TIMEOUT:-300} mp)."
+    else
+      warn "$label: a(z) $n/$tries. probalkozas sikertelen (kilepesi kod: $rc)."
+    fi
+    n=$((n + 1))
+    if [ "$n" -le "$tries" ]; then sleep "${REMOTE_INSTALL_RETRY_DELAY:-5}"; fi
+  done
+  echo -e "  ${DIM}$label telepito utolso sorai:${NC}"
+  tail -n 15 "$log" 2>/dev/null | sed 's/^/    /'
+  rm -rf "$dir"
+  return 1
+}
+_claude_present() { command -v claude >/dev/null 2>&1; }
+_bun_present() { [ -x "$BUN_INSTALL/bin/bun" ] && "$BUN_INSTALL/bin/bun" --version >/dev/null 2>&1; }
+
+# BUNTIMEOUT1108 (Samu 73430): the fallback when the GitHub release download fails. Measured on the owner's VPS on
+# 2026-11-08: bun.sh/install answered 200, the GitHub bun-linux-x64.zip timed out (0 bytes in 90 s) and then gave
+# HTTP 503, twice in a row. npm's `bun` package comes from registry.npmjs.org instead. Same version as the Docker image
+# (Dockerfile BUN_VERSION; a test pins the two together). The binary is linked into ~/.bun/bin, the official layout
+# every PATH line and probe of ours already names.
+BUN_PIN="1.4.4"
+_install_bun_from_npm() {
+  if ! command -v npm >/dev/null 2>&1; then
+    warn "Bun (npm tartalek): az npm nem elerheto."
+    return 1
+  fi
+  ensure_global_npm_writable auto || true
+  local log rc=0 npm_prefix npm_bun real
+  if ! log="$(mktemp 2>/dev/null)" || [ -z "$log" ]; then
+    warn "Bun (npm tartalek): nem tudtam privat ideiglenes fajlt letrehozni (mktemp)."
+    return 1
+  fi
+  if [ "${NPM_NEEDS_SUDO:-}" = "1" ]; then
+    timeout --kill-after=10 "${REMOTE_INSTALL_TIMEOUT:-300}" sudo npm install -g "bun@${BUN_PIN}" </dev/null >"$log" 2>&1 || rc=$?
+  else
+    timeout --kill-after=10 "${REMOTE_INSTALL_TIMEOUT:-300}" npm install -g "bun@${BUN_PIN}" </dev/null >"$log" 2>&1 || rc=$?
+  fi
+  hash -r
+  # The bun this npm install put in, by npm's own prefix: `command -v bun` could name an older bun earlier on PATH
+  # (Dani 73434).
+  # An empty prefix would make this "/bin/bun", on a merged-/usr system possibly a distro bun (Dani 73504): no prefix,
+  # no link.
+  npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+  npm_bun="${npm_prefix:+$npm_prefix/bin/bun}"
+  if [ "$rc" = 0 ] && [ -n "$npm_bun" ] && [ -x "$npm_bun" ] && "$npm_bun" --version >/dev/null 2>&1; then
+    real="$(readlink -f "$npm_bun" 2>/dev/null || echo "$npm_bun")"
+    mkdir -p "$BUN_INSTALL/bin"
+    ln -sf "$real" "$BUN_INSTALL/bin/bun"
+    ln -sf bun "$BUN_INSTALL/bin/bunx"
+    rm -f "$log"
+    return 0
+  fi
+  warn "Bun (npm tartalek): sikertelen (kilepesi kod: $rc)."
+  echo -e "  ${DIM}Bun (npm tartalek) utolso sorai:${NC}"
+  tail -n 15 "$log" 2>/dev/null | sed 's/^/    /'
+  rm -f "$log"
+  return 1
+}
+# The official installer (bun.sh/install, which downloads from GitHub releases) first, npm as the fallback; a stop with
+# the reason when both fail. Never a hang and never a silent "continue without bun".
+_install_bun() {
+  if _run_remote_installer "Bun (GitHub-letoltes)" https://bun.sh/install _bun_present; then
+    ok "bun telepitve: $("$BUN_INSTALL/bin/bun" --version 2>/dev/null)"
+    return 0
+  fi
+  warn "A Bun GitHub-letoltese nem sikerult; tartalek: npm install -g bun@${BUN_PIN} (registry.npmjs.org)."
+  if _install_bun_from_npm && _bun_present; then
+    ok "bun telepitve (npm tartalek): $("$BUN_INSTALL/bin/bun" --version 2>/dev/null)"
+    return 0
+  fi
+  fail "A Bun telepitese nem sikerult: a GitHub-letoltes (bun.sh/install) es az npm-tartalek (bun@${BUN_PIN}) is bukott, az okot a fenti sorok mutatjak. Ellenorizd, hogy a gep eleri-e a github.com-ot vagy a registry.npmjs.org-ot, majd inditsd ujra a telepitest."
 }
 
 # Pinned Node-based fallback for AVX-less hosts. @2.1.112 is the LAST version
@@ -693,13 +1146,20 @@ else
       fi
     else
       warn "npm nem elerheto; a pinnelt hivatalos installert probalom (@${CLAUDE_PIN})."
-      curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_PIN}" || warn "pinnelt install.sh sikertelen."
+      _run_remote_installer "Claude Code (@${CLAUDE_PIN})" https://claude.ai/install.sh _claude_present "${CLAUDE_PIN}" \
+        || warn "pinnelt install.sh sikertelen."
     fi
   else
     echo -e "  Claude Code telepitese (hivatalos installer, ~/.local/bin)..."
-    curl -fsSL https://claude.ai/install.sh | bash
+    _run_remote_installer "Claude Code" https://claude.ai/install.sh _claude_present || true
   fi
   hash -r
+  # BUNTIMEOUT1108: no claude at all after the installer (and its retries) is a hard stop with the reason above,
+  # not a "continue" into a claude-auth step that can never work. A claude that is there but does not launch keeps
+  # the existing AVX message below.
+  if ! _claude_present; then
+    fail "A Claude Code telepitese nem sikerult (a fenti sorok mutatjak az okat). Inditsd ujra a telepitest; ha ugyanitt akad el, ellenorizd, hogy a gep eleri-e a claude.ai-t (AVX nelkuli gepen a registry.npmjs.org-ot)."
+  fi
   # Verify the install actually launches -- surfaces an AVX crash HERE with a
   # clear message instead of a cryptic SIGILL at first agent-spawn.
   if _claude_runs; then
@@ -754,25 +1214,10 @@ fi'
   ok "XDG_RUNTIME_DIR / DBUS beallitva (headless)"
 fi
 
-# Bun
+# Bun: no longer here. GROMZONOPROVIDER1108: it is installed after the channel choice ("bun-install" below), and only
+# for a channel whose plugin runs on Bun (telegram, discord). A Gromzo or Slack install never downloads it.
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
-if command -v bun &>/dev/null; then
-  ok "bun mar telepitve: $(bun --version)"
-else
-  # unzip -- a Bun hivatalos telepitoje ezzel csomagolja ki a binarist; nincs alapertelmezetten telepitve friss WSL distrokon,
-  # nelkule "error: unzip is required to install bun"-nal elhasal.
-  command -v unzip &>/dev/null || pkg_install_noninteractive unzip || true
-  echo -e "  Bun telepitese (Telegram plugin fuggoseg)..."
-  curl -fsSL https://bun.sh/install | bash 2>/dev/null
-  if ! command -v bun &>/dev/null; then
-    echo -e "  ${RED}✗${NC} Bun telepites sikertelen. Probalj manualisan: curl -fsSL https://bun.sh/install | bash"
-  else
-    ok "bun telepitve"
-  fi
-fi
-ensure_in_rc 'BUN_INSTALL' 'export BUN_INSTALL="$HOME/.bun"'
-ensure_in_rc '.bun/bin' 'export PATH="$BUN_INSTALL/bin:$PATH"'
 
 INSTALL_STEP="claude-auth"
 # ─────────────────────────────────────────────
@@ -802,6 +1247,8 @@ if service_auth_present; then
   ok "A telepites mar hordoz auth kulcsot (.env / store/.claude-oauth-token)"
   scrub_secret_exports_from_rc
 else
+  # INSTNONINTER1118: checked before any step; here only if the token vanished during the run. Never a prompt.
+  if ni_on; then fail "$(_t ni.no_auth) $INSTALL_DIR/store/.claude-oauth-token"; fi
   if claude auth status &>/dev/null; then
     echo -e "  ${ORANGE}A terminalod be van jelentkezve, de a SZOLGALTATASOK ehhez nem ferenek hozza.${NC}"
     echo -e "  ${DIM}A systemd unitok csak a .env-et es a store/.claude-oauth-token-t olvassak.${NC}"
@@ -836,7 +1283,9 @@ else
   if [ "$AUTH_MODE" = "1" ]; then
     echo ""
     echo -e "  ${DIM}API kulcsot itt talalod: https://console.anthropic.com/settings/keys${NC}"
+    _secret_echo_off
     read -p "  ANTHROPIC_API_KEY (sk-ant-...): " ANTHROPIC_API_KEY_INPUT
+    _secret_echo_on
     if [ -n "$ANTHROPIC_API_KEY_INPUT" ]; then
       export ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY_INPUT"
       remove_secret_export_from_rc ANTHROPIC_API_KEY
@@ -866,7 +1315,9 @@ else
     for _try in 1 2 3; do
       # Read into OAUTH_TOKEN_INPUT (not a new name): the desktop installer
       # derives its prompts from this file by variable name.
+      _secret_echo_off
       read -p "  OAuth token: " OAUTH_TOKEN_INPUT
+      _secret_echo_on
       _tok="$(printf '%s' "$OAUTH_TOKEN_INPUT" | tr -d '[:space:]')"
       OAUTH_TOKEN_INPUT=""
       [ -z "$_tok" ] && break
@@ -998,6 +1449,7 @@ INSTALL_STEP="personal-info"
 # ─────────────────────────────────────────────
 echo ""
 echo -e "${BOLD}$(_t section_4_linux)${NC}"
+ni_answer OWNER_NAME value MARVEEN_OWNER_NAME ||
 read -rp "$(_t prompt_your_name)" OWNER_NAME
 # Chat ID is NOT asked here -- the user doesn't know it yet.
 # It will be set automatically during the Telegram pairing flow.
@@ -1015,12 +1467,17 @@ if [ "$IS_HEADLESS" = "true" ]; then
   echo -e "  ${BOLD}Javasoljuk:${NC} lepj be a claude.ai Settings oldalara es"
   echo -e "  tiltsd le a felesleges MCP-ket telepites elott."
   echo -e "${ORANGE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  ni_answer CONTINUE_MCP fixed "" i ||
   read -rp "$(_t prompt_vps_continue)" CONTINUE_MCP
   CONTINUE_MCP=${CONTINUE_MCP:-i}
-  if [ "$CONTINUE_MCP" != "i" ]; then
-    echo -e "  ${DIM}Telepites megszakitva. Tiltsd le a felesleges MCP-ket, majd futtasd ujra.${NC}"
-    exit 0
-  fi
+  # ISSUE3219Y: the English prompt asks (y/n), so "y" continues like "i" (any case), as at the migration prompt.
+  case "$CONTINUE_MCP" in
+    i|I|y|Y) ;;
+    *)
+      echo -e "  ${DIM}$(_t linux.vps_aborted)${NC}"
+      exit 0
+      ;;
+  esac
 fi
 
 # Channel provider setup
@@ -1030,13 +1487,22 @@ echo -e "${DIM}  Melyik csatornan kommunikaljon az AI asszisztensed?${NC}"
 echo -e "  ${BOLD}1.${NC} Telegram (alapertelmezett)"
 echo -e "  ${BOLD}2.${NC} Slack"
 echo -e "  ${BOLD}3.${NC} Discord"
+echo -e "  ${BOLD}4.${NC} $(_t channel_option_gromzo)"
+echo -e "  ${BOLD}5.${NC} $(_t channel_option_teams)"
 echo ""
-read -rp "$(_t prompt_channel_select_linux)" PROVIDER_CHOICE
+ni_answer PROVIDER_CHOICE fixed "" "$NI_PROVIDER_CHOICE" ||
+read -rp "$(_t prompt_channel_select5)" PROVIDER_CHOICE
 PROVIDER_CHOICE=${PROVIDER_CHOICE:-1}
 if [ "$PROVIDER_CHOICE" = "2" ]; then
   CHANNEL_PROVIDER="slack"
 elif [ "$PROVIDER_CHOICE" = "3" ]; then
   CHANNEL_PROVIDER="discord"
+elif [ "$PROVIDER_CHOICE" = "4" ] || [ "$PROVIDER_CHOICE" = "gromzo" ]; then
+  # GROMZONOPROVIDER1108: the main agent talks only through Gromzo (no bot token, no Bun); accepted as 4 or by name.
+  CHANNEL_PROVIDER="gromzo"
+elif [ "$PROVIDER_CHOICE" = "5" ] || [ "$PROVIDER_CHOICE" = "teams" ]; then
+  # EE2392D3: Microsoft Teams (claude-channel-teams, an Azure Bot); accepted as 5 or by name.
+  CHANNEL_PROVIDER="teams"
 else
   CHANNEL_PROVIDER="telegram"
 fi
@@ -1047,13 +1513,30 @@ ok "Csatorna: $CHANNEL_PROVIDER"
 # the install, and the headless derive contract (Bridge payload) forbids new
 # interactive reads here -- so we say it loudly and let the install continue.
 # The dashboard save path hard-rejects the same states (#926); this is the
-# installer-side voice for the same three findings, each with its remedy.
+# installer-side voice for the same two findings, each with its remedy. A second running poller on the same
+# token is NOT detectable from here: getUpdates?timeout=0 answers 200 even while another poller is live (measured
+# 2026-11-18), and a long poll would disturb that poller. So the installer says plainly that it cannot tell
+# (INSTTGPOLLWARN1119).
 # set -e safe: every path ends in return 0; curl failures are guarded.
-# The token value itself is NEVER printed.
+# The token value itself is NEVER printed, and never put on a command line: each URL reaches
+# curl as a config line on stdin (-K -), so ps does not show it (INSTTGTOKENARGV1118).
 probe_telegram_token() {
   _ptt_t="$1"
   [ -n "$_ptt_t" ] || return 0
-  _ptt_me="$(curl -s --max-time 8 "https://api.telegram.org/bot${_ptt_t}/getMe" 2>/dev/null)" || return 0
+  # The token goes into a curl config line below: a quote or a line break in it would end that line. A bot token is
+  # digits, a colon and [A-Za-z0-9_-]; anything else is refused before any call. Checked with case patterns on the
+  # value itself: no [[ =~ ]] (it leaves a second copy of the token in BASH_REMATCH, which bash 3.2 cannot unset) and
+  # no $(...) (it would drop a trailing line break before the check). A bracket class matches a line break too.
+  _ptt_bad=0
+  case "$_ptt_t" in [0-9]*:?*) ;; *) _ptt_bad=1 ;; esac
+  case "${_ptt_t%%:*}" in *[!0-9]*) _ptt_bad=1 ;; esac
+  case "${_ptt_t#*:}" in *[!A-Za-z0-9_-]*) _ptt_bad=1 ;; esac
+  if [ "$_ptt_bad" = 1 ]; then
+    warn "A megadott bot token alakja ERVENYTELEN (szamok, kettospont, betuk; pl. 123456789:AAF...)."
+    echo -e "    ${DIM}Ellenorizd a @BotFather-tol kapott tokent. A telepites folytatodik, de a bot ezzel a tokennel nem fog valaszolni.${NC}"
+    return 0
+  fi
+  _ptt_me="$(printf 'url = "%s"\n' "https://api.telegram.org/bot${_ptt_t}/getMe" | curl -s --max-time 8 -K - 2>/dev/null)" || return 0
   case "$_ptt_me" in
     *'"ok":true'*) : ;;
     *'"ok":false'*)
@@ -1062,7 +1545,7 @@ probe_telegram_token() {
       return 0 ;;
     *) return 0 ;;
   esac
-  _ptt_wh="$(curl -s --max-time 8 "https://api.telegram.org/bot${_ptt_t}/getWebhookInfo" 2>/dev/null)" || return 0
+  _ptt_wh="$(printf 'url = "%s"\n' "https://api.telegram.org/bot${_ptt_t}/getWebhookInfo" | curl -s --max-time 8 -K - 2>/dev/null)" || return 0
   case "$_ptt_wh" in
     *'"url":"http'*)
       warn "A bot token ervenyes, de a bot WEBHOOKRA van kotve -- a Marveen poller igy nem tud ra csatlakozni."
@@ -1070,12 +1553,8 @@ probe_telegram_token() {
       echo -e "    ${DIM}vagy keszits uj botot a @BotFather-nel, es futtasd ujra a telepitot azzal.${NC}"
       return 0 ;;
   esac
-  _ptt_up="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://api.telegram.org/bot${_ptt_t}/getUpdates?timeout=0&limit=1" 2>/dev/null)" || return 0
-  if [ "$_ptt_up" = "409" ]; then
-    warn "A bot token ervenyes, de egy MASIK futo rendszer mar hasznalja (Telegram 409 Conflict)."
-    echo -e "    ${DIM}Egy tokent egyszerre csak egy telepites hasznalhat. Teendo: allitsd le a korabbi telepitest,${NC}"
-    echo -e "    ${DIM}vagy keszits uj botot a @BotFather-nel, es futtasd ujra a telepitot az uj tokennel.${NC}"
-  fi
+  echo -e "    ${DIM}Nem ellenorizheto, hogy mas gep hasznalja-e ezt a botot; ha igen, a ket poller utkozni fog.${NC}"
+  echo -e "    ${DIM}Egy tokent egyszerre csak egy telepites hasznalhat: ha a bot mashol is fut, allitsd le ott, vagy keszits uj botot.${NC}"
   return 0
 }
 
@@ -1085,6 +1564,14 @@ SLACK_APP_TOKEN=""
 DISCORD_BOT_TOKEN=""
 DISCORD_CHANNEL_ID=""
 OPERATOR_DISCORD_USER_ID=""
+TEAMS_BOT_APP_ID=""
+TEAMS_BOT_TENANT_ID=""
+TEAMS_BOT_APP_PASSWORD=""
+
+# EE2392D3: one .env value per key: whitespace (a pasted newline, a trailing space) is cut, never written.
+_teams_clean() { printf '%s' "$1" | tr -d '[:space:]'; }
+_teams_uuid() { printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; }
+_teams_tty() { [ -t 0 ]; } # a terminal on stdin: only there is echo switched off
 
 if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   echo ""
@@ -1094,7 +1581,10 @@ if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   echo -e "${DIM}  3. Adj nevet a botodnak${NC}"
   echo -e "${DIM}  4. Masold ide a kapott tokent:${NC}"
   echo ""
+  _secret_echo_off
+  ni_answer BOT_TOKEN file MARVEEN_TELEGRAM_TOKEN_FILE ||
   read -rp "$(_t prompt_telegram_token)" BOT_TOKEN
+  _secret_echo_on
   probe_telegram_token "$BOT_TOKEN"
 elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   echo ""
@@ -1106,12 +1596,69 @@ elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   echo -e "${DIM}  5. Masold ki a csatorna ID-jet (Developer Mode > jobb klikk > Copy Channel ID)${NC}"
   echo -e "${DIM}  6. Sajat (operator) user ID: jobb klikk a nevedre > Copy User ID${NC}"
   echo ""
+  _secret_echo_off
+  ni_answer DISCORD_BOT_TOKEN file MARVEEN_DISCORD_BOT_TOKEN_FILE ||
   read -rp "$(_t prompt_discord_bot_token)" DISCORD_BOT_TOKEN
+  _secret_echo_on
+  ni_answer DISCORD_CHANNEL_ID value MARVEEN_DISCORD_CHANNEL_ID ||
   read -rp "$(_t prompt_discord_channel_id)" DISCORD_CHANNEL_ID
   echo ""
   echo -e "${DIM}  Az operator user ID-re a parositashoz kell: amikor egy uj felhasznalo${NC}"
   echo -e "${DIM}  DM-et ir a botnak, a bot ezen az ID-n ertesit teged jovahagyasert.${NC}"
+  ni_answer OPERATOR_DISCORD_USER_ID value MARVEEN_DISCORD_USER_ID ||
   read -rp "$(_t prompt_discord_user_id)" OPERATOR_DISCORD_USER_ID
+elif [ "$CHANNEL_PROVIDER" = "teams" ]; then
+  # EE2392D3: the three keys of the Azure Bot's Entra app (the names the Teams plugin and the dashboard read:
+  # TEAMS_BOT_APP_ID, TEAMS_BOT_TENANT_ID, TEAMS_BOT_APP_PASSWORD). Each read stays a plain `read -rp` line, so the
+  # Bridge's headless derive can turn it into its env preset; the secret is not echoed (stty, a no-op without a
+  # terminal) and is never printed. Empty = set up later with the plugin's setup-azure-bot.sh --env-file.
+  echo ""
+  echo -e "${DIM}  Az AI asszisztensed Microsoft Teamsen kommunikal veled, egy Azure Boton at.${NC}"
+  echo -e "${DIM}  Ha mar van Azure Botod: add meg az alkalmazas (App ID), a tenant es a titkos kulcs ertekeit.${NC}"
+  echo -e "${DIM}  Ha meg nincs: hagyd uresen, a bot a telepites utan a Teams-bovitmeny${NC}"
+  echo -e "${DIM}  setup-azure-bot.sh szkriptjevel hozhato letre (Teams-bekotesi sugo).${NC}"
+  echo ""
+  ni_answer TEAMS_BOT_APP_ID value MARVEEN_TEAMS_BOT_APP_ID ||
+  read -rp "$(_t prompt_teams_app_id)" TEAMS_BOT_APP_ID
+  TEAMS_BOT_APP_ID="$(_teams_clean "$TEAMS_BOT_APP_ID")"
+  if [ -n "$TEAMS_BOT_APP_ID" ]; then
+    ni_answer TEAMS_BOT_TENANT_ID value MARVEEN_TEAMS_BOT_TENANT_ID ||
+    read -rp "$(_t prompt_teams_tenant_id)" TEAMS_BOT_TENANT_ID
+    TEAMS_BOT_TENANT_ID="$(_teams_clean "$TEAMS_BOT_TENANT_ID")"
+    # Echo off only on a terminal, and back on every way out of the read: Ctrl+C and TERM restore it and stop
+    # (130), a stdin EOF under the ERR trap restores it on EXIT. The traps that were set before (the Bridge's
+    # headless run has its own EXIT trap, headless-helpers.sh on_exit_emit_result) are saved and put back, also on
+    # the Ctrl+C path; without a terminal no trap is touched at all (Ábel 75250, measured).
+    _teams_prev_traps="$(trap -p INT TERM EXIT)"
+    # The caller's EXIT command itself (trap -p prints it shell-quoted: eval turns it back into the string), so an
+    # exit while echo is off (a stdin EOF under set -e, Dani 75350 (1)) runs it after the echo comes back.
+    _teams_prev_exit=""
+    eval "_teams_prev_exit=$(trap -p EXIT | sed -e 's/^trap -- //' -e 's/ EXIT$//')"
+    if _teams_tty; then
+      trap 'stty echo 2>/dev/null || true; trap - INT TERM EXIT; eval "$_teams_prev_traps"; exit 130' INT TERM
+      trap 'stty echo 2>/dev/null || true; eval "$_teams_prev_exit"' EXIT
+      stty -echo 2>/dev/null || true
+    fi
+    ni_answer TEAMS_BOT_APP_PASSWORD file MARVEEN_TEAMS_BOT_APP_PASSWORD_FILE ||
+    read -rp "$(_t prompt_teams_app_password)" TEAMS_BOT_APP_PASSWORD
+    if _teams_tty; then
+      stty echo 2>/dev/null || true
+      trap - INT TERM EXIT
+      eval "$_teams_prev_traps"
+    fi
+    unset _teams_prev_traps _teams_prev_exit
+    echo ""
+    TEAMS_BOT_APP_PASSWORD="$(_teams_clean "$TEAMS_BOT_APP_PASSWORD")"
+    _teams_uuid "$TEAMS_BOT_APP_ID" || warn "Az App ID nem GUID alaku (pl. 11111111-2222-3333-4444-555555555555). Ellenorizd az Entra-alkalmazasnal."
+    _teams_uuid "$TEAMS_BOT_TENANT_ID" || warn "A Tenant ID nem GUID alaku. Ellenorizd: az login utan az account show --query tenantId."
+    [ -n "$TEAMS_BOT_APP_PASSWORD" ] || warn "A titkos kulcs ures: a bot igy nem tud valaszolni. Kesobb a setup-azure-bot.sh --env-file potolja."
+  fi
+elif [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+  # GROMZONOPROVIDER1108: no bot, no token: the Gromzo channel is connected later from the Marveen Bridge (Gromzo
+  # wizard), through the local marveen-mxd.
+  echo ""
+  echo -e "${DIM}  Az AI asszisztensed a Gromzo alkalmazason at kommunikal veled; bot-token nem kell.${NC}"
+  echo -e "${DIM}  A Gromzot a Marveen Bridge-ben kotod be a telepites utan.${NC}"
 else
   echo ""
   echo -e "${DIM}  Az AI asszisztensed Slack-en kommunikal veled.${NC}"
@@ -1125,10 +1672,17 @@ else
   echo -e "${DIM}     app_mention, message.channels, message.groups, message.im${NC}"
   echo -e "${DIM}  5. Installald a workspace-be${NC}"
   echo ""
+  _secret_echo_off
+  ni_answer SLACK_BOT_TOKEN file MARVEEN_SLACK_BOT_TOKEN_FILE ||
   read -rp "$(_t prompt_slack_bot_token)" SLACK_BOT_TOKEN
+  _secret_echo_on
+  _secret_echo_off
+  ni_answer SLACK_APP_TOKEN file MARVEEN_SLACK_APP_TOKEN_FILE ||
   read -rp "$(_t prompt_slack_app_token)" SLACK_APP_TOKEN
+  _secret_echo_on
 fi
 
+ni_answer BOT_NAME value MARVEEN_BOT_NAME ||
 read -rp "$(_t prompt_bot_name)" BOT_NAME
 BOT_NAME=${BOT_NAME:-"Marveen"}
 
@@ -1156,6 +1710,31 @@ fi
 BRAND_NAME="$BOT_NAME"
 SERVICE_ID="$MAIN_AGENT_ID"
 
+INSTALL_STEP="bun-install"
+# GROMZONOPROVIDER1108: Bun only for a channel plugin that runs on it (telegram, discord). Slack runs on Node, Gromzo
+# on Node through marveen-mxd: those installs never download Bun, so they cannot fail on it (the owner's 11-08 Gromzo
+# install failed exactly on the Bun download). A Bun channel added later installs it then (release B).
+case "$CHANNEL_PROVIDER" in
+  # EE2392D3: teams too: the Teams plugin's .mcp.json starts its server with `bun run ... start`.
+  telegram|discord|teams)
+    if command -v bun &>/dev/null; then
+      ok "bun mar telepitve: $(bun --version)"
+    else
+      # unzip -- a Bun hivatalos telepitoje ezzel csomagolja ki a binarist; nincs alapertelmezetten telepitve friss WSL distrokon,
+      # nelkule "error: unzip is required to install bun"-nal elhasal.
+      command -v unzip &>/dev/null || pkg_install_noninteractive unzip || true
+      echo -e "  Bun telepitese (${CHANNEL_PROVIDER} plugin fuggoseg)..."
+      # BUNTIMEOUT1108: time limits, retries, the vendor's own error lines, the npm fallback, and a stop with the reason.
+      _install_bun
+    fi
+    ensure_in_rc 'BUN_INSTALL' 'export BUN_INSTALL="$HOME/.bun"'
+    ensure_in_rc '.bun/bin' 'export PATH="$BUN_INSTALL/bin:$PATH"'
+    ;;
+  *)
+    ok "Bun nem kell (${CHANNEL_PROVIDER}: a csatorna Node-on fut)"
+    ;;
+esac
+
 INSTALL_STEP="npm-install"
 # ─────────────────────────────────────────────
 # [5/7] Fuggosegek telepitese + konfiguracic
@@ -1179,6 +1758,10 @@ if ! npm ci --loglevel warn 2>"$_NPM_CI_LOG"; then
     rm -f "$_NPM_CI_LOG"
     fail "npm install sikertelen. Ellenorizd a fenti hibauzeneteket (pl. node-gyp OOM a better-sqlite3 forditasakor)."
   fi
+  # INSTALLDIRTYTREE1103: the fallback may rewrite the tracked lock into npm's
+  # canonical form; restore it so the fresh install leaves a clean tree (the
+  # next update's npm ci reinstalls from the tracked lock anyway).
+  git -C "$INSTALL_DIR" checkout -q -- package-lock.json 2>/dev/null || true
 fi
 rm -f "$_NPM_CI_LOG"
 ok "npm csomagok telepitve"
@@ -1299,6 +1882,14 @@ if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   if [ "${CHAT_ID}" != "0" ] || [ -z "$_existing_chat" ]; then
     env_merge_key ALLOWED_CHAT_ID "${CHAT_ID}"
   fi
+elif [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+  : # GROMZONOPROVIDER1108: no token keys (CHANNEL_PROVIDER=gromzo is written above)
+elif [ "$CHANNEL_PROVIDER" = "teams" ]; then
+  # EE2392D3: the Teams keys go ONLY to the channel .env (below), the file the plugin reads and the plugin's
+  # setup-azure-bot.sh --env-file rewrites on a secret rotation. A second copy here would win in readTeamsCreds
+  # (the install .env is read first) and go stale at the first rotation. CHANNEL_TOKEN finds the app id in the
+  # channel .env (getMainChannelToken, TEAMSALERTENV1110).
+  :
 elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   env_keep_or_set DISCORD_BOT_TOKEN "${DISCORD_BOT_TOKEN}"
   env_keep_or_set DISCORD_CHANNEL_ID "${DISCORD_CHANNEL_ID}"
@@ -1380,10 +1971,14 @@ else
   # Probe the way a SERVICE will run: an isolated config dir (so ~/.claude and
   # the operator's shell exports cannot make a broken install look healthy)
   # carrying ONLY the credential the units will actually get.
-  _probe_cfg="$(mktemp -d 2>/dev/null || echo /tmp/marveen-authprobe.$$)"
+  # TMPPROBE1108 (Dani 73504): no fixed /tmp fallback name. This dir is claude's CLAUDE_CONFIG_DIR next to the SERVICE
+  # token; a predictable one another local user created first could carry a settings.json whose hooks run commands
+  # with it. Without a private dir the probe is skipped and the state is UNKNOWN (said below).
+  _probe_cfg="$(mktemp -d 2>/dev/null)" || _probe_cfg=""
+  [ -n "$_probe_cfg" ] || warn "Az auth-proba kimarad: nem tudtam privat ideiglenes konyvtarat letrehozni (mktemp -d)."
   _probe_out=""
   _probe_rc=1
-  if command -v claude >/dev/null 2>&1; then
+  if [ -n "$_probe_cfg" ] && command -v claude >/dev/null 2>&1; then
     # A 401 here is the VERDICT this gate exists to report, not an installer
     # error -- see the guard rationale above the operator-shell probe.
     if [ -n "$_svc_token" ]; then
@@ -1404,7 +1999,7 @@ else
   else
     INSTALL_AUTH_STATE="UNKNOWN"
   fi
-  rm -rf "$_probe_cfg" 2>/dev/null || true
+  [ -z "$_probe_cfg" ] || rm -rf "$_probe_cfg" 2>/dev/null || true
 fi
 unset _svc_token _svc_apikey
 
@@ -1428,16 +2023,19 @@ case "$INSTALL_AUTH_STATE" in
     ;;
 esac
 
+# SEEDRENDERLITERAL1108 / PERSONARENDERLITERAL1108: the persona renders and the seeding loops below render through the
+# shared lib (scripts/lib/seed-refresh.sh render_seed_template / render_persona_file): a name typed here with &, / or \
+# goes in literally, a failed render never truncates its target, and the seeded bytes are the ones the seed refresh
+# compares against later. The lib ships in this tree; without it the tree is broken.
+[ -f "$INSTALL_DIR/scripts/lib/seed-refresh.sh" ] && . "$INSTALL_DIR/scripts/lib/seed-refresh.sh"
+command -v render_persona_file >/dev/null 2>&1 || fail "scripts/lib/seed-refresh.sh is missing: the install tree is incomplete"
+
 # CLAUDE.md generalasa template-bol
 if [ -f "$INSTALL_DIR/templates/CLAUDE.md.template" ]; then
-  sed -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-    -e "s|{{INSTALL_DIR}}|$INSTALL_DIR|g" \
-    -e "s/{{CHAT_ID}}/$CHAT_ID/g" \
-    -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-    -e "s/{{MAIN_AGENT_ID}}/$MAIN_AGENT_ID/g" \
-    -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g" \
-    -e "s|{{TIMEZONE}}|$(. "$INSTALL_DIR/scripts/lib/install-tz.sh"; z="$(install_tz "$INSTALL_DIR")"; printf '%s' "${z:-UTC}")|g" \
-    "$INSTALL_DIR/templates/CLAUDE.md.template" >"$INSTALL_DIR/CLAUDE.md"
+  # PERSONARENDERLITERAL1108: the shared literal render, through a temp file (the target is never truncated)
+  RENDER_CHAT_ID="$CHAT_ID" RENDER_TIMEZONE="$(. "$INSTALL_DIR/scripts/lib/install-tz.sh"; z="$(install_tz "$INSTALL_DIR")"; printf '%s' "${z:-UTC}")" \
+    render_persona_file "$(. "$INSTALL_DIR/scripts/lib/persona-template.sh"; persona_template "$INSTALL_DIR" CLAUDE.md.template decide)" "$INSTALL_DIR/CLAUDE.md" \
+    || fail "CLAUDE.md could not be rendered from its template; nothing was written"
   ok "CLAUDE.md generalva"
 else
   warn "CLAUDE.md.template nem talalhato, CLAUDE.md nem generalhato"
@@ -1445,9 +2043,8 @@ fi
 
 # SOUL.md generalasa template-bol (personality definition for the main agent).
 if [ -f "$INSTALL_DIR/templates/SOUL.md.template" ] && [ ! -f "$INSTALL_DIR/SOUL.md" ]; then
-  sed -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-      -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-      "$INSTALL_DIR/templates/SOUL.md.template" > "$INSTALL_DIR/SOUL.md"
+  render_persona_file "$(. "$INSTALL_DIR/scripts/lib/persona-template.sh"; persona_template "$INSTALL_DIR" SOUL.md.template decide)" "$INSTALL_DIR/SOUL.md" \
+    || fail "SOUL.md could not be rendered from its template; nothing was written"
   ok "SOUL.md generalva"
 elif [ ! -f "$INSTALL_DIR/templates/SOUL.md.template" ] && [ ! -f "$INSTALL_DIR/SOUL.md" ]; then
   warn "SOUL.md.template nem talalhato, SOUL.md nem generalhato"
@@ -1469,17 +2066,29 @@ if [ -d "$SCHED_TPL_DIR" ]; then
       continue
     fi
     mkdir -p "$target"
-    for f in "$tpl"*; do
-      [ -f "$f" ] || continue
-      sed -e "s/{{MAIN_AGENT_ID}}/$MAIN_AGENT_ID/g" \
-          -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-          -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-          -e "s|{{INSTALL_DIR}}|$INSTALL_DIR|g" \
-          -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g" \
-          "$f" > "$target/$(basename "$f")"
+    # SEEDREFDIR1018: a task may keep part of its text in a references/
+    # subdir that its SKILL.md points at; it ships with the same templating,
+    # or the pointer lands on a file that does not exist.
+    for sub in "" "references/"; do
+      [ -z "$sub" ] || [ -d "$tpl$sub" ] || continue
+      mkdir -p "$target/$sub"
+      for f in "$tpl$sub"*; do
+        [ -f "$f" ] || continue
+        # SEEDRENDERLITERAL1108: the shared render (literal values; the bytes the seed refresh compares against)
+        render_seed_template < "$f" > "$target/$sub$(basename "$f")"
+      done
     done
+    INSTALL_SCHED_REGISTER="${INSTALL_SCHED_REGISTER:-} $task_name"
     ok "Utemezett feladat scaffoldolva: $task_name"
   done
+fi
+
+# PERSONAESC1107 seed A: the seeders' language (scripts/lib/seed-lang.sh, read only: the persona render above decided it).
+# On en a seeded Markdown file comes from i18n/en/<its repo path> when that exists. Without the lib, Hungarian as before.
+SEED_LANG=hu
+if [ -f "$INSTALL_DIR/scripts/lib/seed-lang.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/seed-lang.sh"
+  SEED_LANG="$(seed_lang "$INSTALL_DIR")"
 fi
 
 # Seed scheduled tasks: from seed-scheduled-tasks/ into ~/.claude/scheduled-tasks/
@@ -1507,15 +2116,21 @@ if [ -d "$SEED_SCHED_DIR" ]; then
       continue
     fi
     mkdir -p "$target"
-    for f in "$tpl"*; do
-      [ -f "$f" ] || continue
-      sed -e "s/{{MAIN_AGENT_ID}}/$MAIN_AGENT_ID/g" \
-          -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-          -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-          -e "s|{{INSTALL_DIR}}|$INSTALL_DIR|g" \
-          -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g" \
-          "$f" > "$target/$(basename "$f")"
+    # SEEDREFDIR1018: a task may keep part of its text in a references/
+    # subdir that its SKILL.md points at; it ships with the same templating,
+    # or the pointer lands on a file that does not exist.
+    for sub in "" "references/"; do
+      [ -z "$sub" ] || [ -d "$tpl$sub" ] || continue
+      mkdir -p "$target/$sub"
+      for f in "$tpl$sub"*; do
+        [ -f "$f" ] || continue
+        seed_src="$f"
+        command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-scheduled-tasks/$task_name/$sub$(basename "$f")" "${SEED_LANG:-hu}")"
+        # SEEDRENDERLITERAL1108: the shared render (literal values; the bytes the seed refresh compares against)
+        render_seed_template < "$seed_src" > "$target/$sub$(basename "$f")"
+      done
     done
+    INSTALL_SCHED_REGISTER="${INSTALL_SCHED_REGISTER:-} $task_name"
     SCHED_NEW=$((SCHED_NEW + 1))
   done
   if [ "$SCHED_NEW" -gt 0 ] || [ "$SCHED_SKIP" -gt 0 ]; then
@@ -1528,6 +2143,17 @@ if [ -d "$SEED_SCHED_DIR" ]; then
       ok "kanban-audit state inicializalva"
     fi
   fi
+fi
+
+# Scheduled-task registry: the schedule runner fires a task only if its
+# files hash-match the dashboard's registry. Register the tasks seeded above
+# (dist is already built at this point). On a FRESH install this is redundant
+# with the dashboard's one-time upgrade backfill; on a reinstall over an
+# existing box it is what keeps a newly seeded default firing.
+if [ -n "$(echo "${INSTALL_SCHED_REGISTER:-}" | tr -d ' ')" ] && [ -f "$INSTALL_DIR/dist/web/schedule-registry-cli.js" ] && command -v node >/dev/null 2>&1; then
+  # shellcheck disable=SC2086 # word-splitting the name list is intended
+  node "$INSTALL_DIR/dist/web/schedule-registry-cli.js" register --source installer $INSTALL_SCHED_REGISTER >/dev/null 2>&1 \
+    || echo "  WARN: scheduled-task registry registration failed; run: node $INSTALL_DIR/dist/web/schedule-registry-cli.js status"
 fi
 
 # Seed bumblebee threat-intel catalogs into ~/.claude/tools/
@@ -1555,7 +2181,8 @@ fi
 
 # Channel state directory setup
 CHANNEL_DIR="$HOME/.claude/channels/$CHANNEL_PROVIDER"
-mkdir -p "$CHANNEL_DIR"
+# GROMZONOPROVIDER1108: gromzo keeps no channel state here (no token, no access.json), so no empty dir for it.
+[ "$CHANNEL_PROVIDER" = "gromzo" ] || mkdir -p "$CHANNEL_DIR"
 
 if [ "$CHANNEL_PROVIDER" = "telegram" ] && [ -n "$BOT_TOKEN" ]; then
   (umask 077 && echo "TELEGRAM_BOT_TOKEN=$BOT_TOKEN" >"$CHANNEL_DIR/.env")
@@ -1601,10 +2228,85 @@ DISCORDENVEOF
 }
 ACCESSEOF
   ok "$(_t linux.discord_channel_configured)"
+elif [ "$CHANNEL_PROVIDER" = "teams" ] && [ -n "$TEAMS_BOT_APP_ID" ]; then
+  # EE2392D3: the plugin's own keys (setup-azure-bot.sh writes the same three plus the type).
+  (umask 077 && cat >"$CHANNEL_DIR/.env" <<TEAMSENVEOF
+TEAMS_BOT_APP_ID=$TEAMS_BOT_APP_ID
+TEAMS_BOT_APP_PASSWORD=$TEAMS_BOT_APP_PASSWORD
+TEAMS_BOT_TENANT_ID=$TEAMS_BOT_TENANT_ID
+TEAMS_BOT_APP_TYPE=SingleTenant
+TEAMSENVEOF
+  )
+  chmod 600 "$CHANNEL_DIR/.env"
+  [ -f "$CHANNEL_DIR/access.json" ] || cat >"$CHANNEL_DIR/access.json" <<ACCESSEOF
+{
+  "dmPolicy": "pairing",
+  "allowFrom": [],
+  "groups": {},
+  "pending": {}
+}
+ACCESSEOF
+  ok "$(_t linux.teams_channel_configured)"
+fi
+
+# EE2392D3: the Teams plugin is not on Claude Code's built-in channel-plugin list, so a teams install needs it in
+# the machine-wide managed-settings allowlist, or the bot looks online and never answers (inbound dropped). The
+# same shared writer as macOS (MANAGEDSETTINGSWRITE1103, scripts/lib/managed-settings-write.py --add-plugin): it
+# merges, keeps every other key and the file mode, and refuses a file it cannot parse. All four channel plugins,
+# as on macOS: once the list exists it REPLACES the built-in one, so a teams-only entry would mute a Telegram or
+# Discord agent on this host. Root as for the channelsEnabled write above; asked first as the user, so a file
+# that already allows all four needs no privilege.
+TEAMS_ALLOWLIST_PLUGINS="slack-channel@marveen-marketplace telegram@claude-plugins-official teams@marveen-marketplace discord@claude-plugins-official"
+managed_allows_all() { # $1 = the managed file, then NAME@MARKET...; 0 only when every one is listed
+  python3 -I -S - "$@" 2>/dev/null <<'MAA_PY'
+import json, sys
+path, want = sys.argv[1], sys.argv[2:]
+try:
+    d = json.load(open(path))
+except Exception:
+    sys.exit(1)
+if not isinstance(d, dict):
+    sys.exit(1)
+have = set()
+for p in d.get("allowedChannelPlugins") or []:
+    if isinstance(p, dict):
+        have.add("%s@%s" % (p.get("plugin"), p.get("marketplace")))
+sys.exit(0 if all(w in have for w in want) else 1)
+MAA_PY
+}
+if [ "$CHANNEL_PROVIDER" = "teams" ]; then
+  TEAMS_MANAGED_FILE="/etc/claude-code/managed-settings.json" # fixed: a root write never takes its target from the environment
+  # shellcheck disable=SC2086
+  if managed_allows_all "$TEAMS_MANAGED_FILE" $TEAMS_ALLOWLIST_PLUGINS; then
+    ok "Teams engedelyezve a managed-settings allowlistben ($TEAMS_MANAGED_FILE)"
+  else
+    managed_settings_notice
+    _ms_priv=""
+    [ "$(id -u)" -eq 0 ] || _ms_priv="sudo"
+    _ms_args=()
+    for _p in $TEAMS_ALLOWLIST_PLUGINS; do _ms_args+=(--add-plugin "$_p"); done
+    # explicit 0755 -- never group- or other-writable AND always readable by the unprivileged
+    # session (it must traverse the dir to read the policy); a root-owned 0700 dir hid the
+    # policy from the session (maintainer finding on the OR-umask version: 077|022=077).
+    if $_ms_priv mkdir -p -m 0755 "$(dirname "$TEAMS_MANAGED_FILE")" 2>/dev/null \
+      && $_ms_priv python3 -I "$INSTALL_DIR/scripts/lib/managed-settings-write.py" "$TEAMS_MANAGED_FILE" --create "${_ms_args[@]}"; then
+      ok "Teams engedelyezve a managed-settings allowlistben ($TEAMS_MANAGED_FILE)"
+    else
+      warn "A managed-settings allowlist nem volt frissitheto, a fajl ERINTETLEN maradt. Teams nelkule a bot nem valaszol."
+      echo -e "  ${DIM}Kezi potlas (root):${NC}"
+      echo -e "  ${DIM}  sudo python3 -I $INSTALL_DIR/scripts/lib/managed-settings-write.py $TEAMS_MANAGED_FILE --create ${_ms_args[*]}${NC}"
+    fi
+    unset _ms_priv _ms_args _p
+  fi
 fi
 
 # Channel plugin install
-if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
+# GROMZONOPROVIDER1108: on gromzo there is no channel plugin to install here; the Gromzo plugin comes with the Bridge's
+# Gromzo step (marveen-mxd's payload).
+if [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+  PLUGIN_ID=""
+  ok "Gromzo: a csatorna-plugint a Bridge Gromzo-lepese hozza (itt nincs mit telepiteni)"
+elif [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   PLUGIN_MARKETPLACE="anthropics/claude-plugins-official"
   PLUGIN_ID="telegram@claude-plugins-official"
   PLUGIN_SHORT="telegram"
@@ -1612,12 +2314,19 @@ elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   PLUGIN_MARKETPLACE="anthropics/claude-plugins-official"
   PLUGIN_ID="discord@claude-plugins-official"
   PLUGIN_SHORT="discord"
+elif [ "$CHANNEL_PROVIDER" = "teams" ]; then
+  PLUGIN_MARKETPLACE="Szotasz/marveen-marketplace"
+  PLUGIN_ID="teams@marveen-marketplace"
+  PLUGIN_SHORT="teams"
 else
   PLUGIN_MARKETPLACE="Szotasz/marveen-marketplace"
   PLUGIN_ID="slack-channel@marveen-marketplace"
   PLUGIN_SHORT="slack-channel"
 fi
 
+if [ -z "$PLUGIN_ID" ]; then
+  :
+else
 echo -e "  ${CHANNEL_PROVIDER} plugin telepites..."
 claude plugin marketplace add "$PLUGIN_MARKETPLACE" 2>/dev/null || true
 if claude plugin install "$PLUGIN_ID" 2>/dev/null; then
@@ -1635,16 +2344,16 @@ else
     echo ""
   fi
 fi
-
-# Enable plugin at project scope so --channels can boot-time activate it
-cd "$INSTALL_DIR"
-if claude plugin enable "$PLUGIN_SHORT@marveen-marketplace" --scope project 2>/dev/null || \
-   claude plugin enable "$PLUGIN_ID" --scope project 2>/dev/null; then
-  ok "${CHANNEL_PROVIDER} plugin project-scope-ban engedelyezve"
-else
-  warn "Plugin project-scope enable sikertelen. Futtasd kezzel:"
-  echo -e "  ${DIM}cd $INSTALL_DIR && claude plugin enable ${PLUGIN_ID} --scope project${NC}"
 fi
+
+# INSTALLDIRTYTREE1103: NO `claude plugin enable --scope project` here. That
+# call rewrote the TRACKED .claude/settings.json (the whole file reformatted, ~500
+# lines, plus a wrong "<provider>@marveen-marketplace" key for Telegram/Discord),
+# so every fresh install left a dirty tree and every later update had to stash.
+# channels.sh enables the primary plugin for the main session through its
+# launch-time --settings file (store/.main-extra-plugins.settings.json), which
+# outranks the project scope and is gitignored.
+cd "$INSTALL_DIR"
 
 # skill-factory telepitese (self-learning meta-skill)
 SKILLS_DIR="$HOME/.claude/skills"
@@ -1671,7 +2380,22 @@ if [ -d "$SEED_SKILLS_DIR" ]; then
     mkdir -p "$target"
     for f in "$skill_dir"*; do
       [ -f "$f" ] || continue
-      cp "$f" "$target/$(basename "$f")"
+      seed_src="$f"
+      command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-skills/$skill_name/$(basename "$f")" "${SEED_LANG:-hu}")"
+      cp "$seed_src" "$target/$(basename "$f")"
+    done
+    # SEEDSKILLSUB1018: a skill's subdirs (scripts/, references/, ...) ship too,
+    # verbatim and with their mode bits; its SKILL.md points into them.
+    # Only the files git TRACKS: a whole-dir copy also carried untracked and
+    # ignored files, and fleet-helper's own scripts/.gitignore names exactly
+    # those as secrets/personal data (mail_rules.json, .dashboard-token).
+    # Outside a git checkout nothing below the top level is copied.
+    git -C "$skill_dir" ls-files -z 2>/dev/null | while IFS= read -r -d '' rel; do
+      case "$rel" in */*) ;; *) continue ;; esac   # top-level files: the loop above
+      mkdir -p "$target/$(dirname "$rel")"
+      seed_src="$skill_dir$rel"
+      command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-skills/$skill_name/$rel" "${SEED_LANG:-hu}")"
+      cp -p "$seed_src" "$target/$rel"
     done
     SEED_NEW=$((SEED_NEW + 1))
   done
@@ -1732,12 +2456,12 @@ fi
 if command -v ollama &>/dev/null || curl -s --max-time 5 "${OLLAMA_API}/api/version" &>/dev/null; then
 # A telepito letrehoz egy ollama.service systemd egységet és elindítja.
 # Ha megis nem futna, systemctl-lel indítjuk -- NEM ollama serve &
-if ! curl -s "${OLLAMA_API}/api/version" &>/dev/null; then
+if ! curl -s --max-time 5 "${OLLAMA_API}/api/version" &>/dev/null; then
   echo -e "$(_t linux.ollama_starting)"
   sudo systemctl enable --now ollama 2>/dev/null || true
   # Megvarjuk amig az API valaszol (max 15 mp)
   for i in $(seq 1 15); do
-    curl -s "${OLLAMA_API}/api/version" &>/dev/null && break
+    curl -s --max-time 5 "${OLLAMA_API}/api/version" &>/dev/null && break
     sleep 1
   done
 fi
@@ -1759,7 +2483,7 @@ ollama_pull() {
     warn "ollama API nem valaszol (${OLLAMA_API}) -- $model letoltese kimarad (a szolgaltatas nem all fel). Kesobb: ollama serve && ollama pull $model"
     return 0
   fi
-  if curl -s "${OLLAMA_API}/api/tags" | grep -q "\"$model\""; then
+  if curl -s --max-time 5 "${OLLAMA_API}/api/tags" | grep -q "\"$model\""; then
     ok "$model mar letoltve"
     return 0
   fi
@@ -1790,9 +2514,10 @@ echo -e "  Whisper telepites (beszed -> szoveg leirat, opcionalis)..."
 if command -v whisper &>/dev/null; then
   ok "whisper mar telepitve"
 else
+  ni_answer DO_WHISPER yn MARVEEN_WHISPER n ||
   read -rp "$(_t prompt_whisper)" DO_WHISPER
   DO_WHISPER=${DO_WHISPER:-n}
-  if [ "$DO_WHISPER" = "i" ]; then
+  if [[ "$DO_WHISPER" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
     pipx install openai-whisper 2>/dev/null &&
       ok "openai-whisper telepitve" ||
       warn "whisper telepites sikertelen (kezzel: pipx install openai-whisper)"
@@ -1972,7 +2697,7 @@ EOF
 # ${CHAN_UNIT}.service
 cat >"$SYSTEMD_DIR/${CHAN_UNIT}.service" <<EOF
 [Unit]
-Description=${BOT_NAME} Channels (Telegram bridge)
+Description=${BOT_NAME} Channels (${CHANNEL_PROVIDER})
 After=network.target
 # StartLimit* belong in [Unit], not [Service] (systemd logs "Unknown key
 # StartLimitIntervalSec in section [Service]" and ignores them there), so the
@@ -2043,7 +2768,9 @@ EOF
 # itself as a prompt injection (observed 2026-09-13, and it stamped the day as
 # delivered on the way out). The scheduled task runs inside the live channel
 # session, which has the allowlist. The unit files stay on disk so an operator
-# who wants the timer path can `systemctl --user enable --now <id>-morning.timer`.
+# who wants the timer path can `systemctl --user enable --now <id>-morning.timer`,
+# but only with ANTHROPIC_API_KEY in the install .env: morning-briefing.sh refuses
+# to run its headless `claude -p` on the subscription login (MORNTIMER2197, #2197).
 #
 # NO Requires=/Wants= on the service here: a [Unit] dependency on the
 # triggered service makes EVERY activation of the timer unit (each systemd
@@ -2350,17 +3077,65 @@ if [ "$IS_WSL" = "true" ]; then
   unset _wslcfg _winprofile _cmd
 fi
 
+# ISSUE2472WSLSPIN1103 begin
+# WSL before 3.0.1 has an interop bug: the threads of wslhost.exe can spin
+# forever, and over hours or days the host's CPU is eaten (microsoft/WSL#41173,
+# fixed by #41319, first shipped in 3.0.1). The fix is a Windows-side update,
+# so only detect and explain. `wsl.exe --version` prints UTF-16LE (see the note
+# at the top of install-windows.ps1): drop the NUL bytes before parsing. Best
+# effort only: no wsl.exe, a hang (timeout), an empty or unreadable answer all
+# stay silent, and nothing here may stop the install (set -e + ERR trap).
+if [ "$IS_WSL" = "true" ]; then
+  # 0 when $1 < $2, compared numerically component by component (2.10 > 2.9).
+  _wsl_ver_lt() {
+    local _a _b _i _x _y
+    IFS=. read -r -a _a <<< "$1" || true
+    IFS=. read -r -a _b <<< "$2" || true
+    for _i in 0 1 2 3; do
+      _x=$((10#${_a[$_i]:-0})); _y=$((10#${_b[$_i]:-0}))
+      if [ "$_x" -lt "$_y" ]; then return 0; fi
+      if [ "$_x" -gt "$_y" ]; then return 1; fi
+    done
+    return 1
+  }
+  _wslexe="$(command -v wsl.exe 2>/dev/null || true)"
+  if [ -z "$_wslexe" ] && [ -x /mnt/c/Windows/System32/wsl.exe ]; then
+    _wslexe=/mnt/c/Windows/System32/wsl.exe
+  fi
+  _wslver=""
+  if [ -n "$_wslexe" ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      _wslout="$(timeout 10 "$_wslexe" --version 2>/dev/null | LC_ALL=C tr -d '\000\r' || true)"
+    else
+      _wslout="$("$_wslexe" --version 2>/dev/null | LC_ALL=C tr -d '\000\r' || true)"
+    fi
+    # The first line is "WSL version: 2.7.10.0" (localized label, so match the
+    # leading "WSL" and its separator, not "WSLg"); a BOM may precede it.
+    _wslver="$(printf '%s\n' "$_wslout" | LC_ALL=C sed -n 's/^[^A-Za-z0-9]*WSL[^A-Za-z0-9][^0-9]*\([0-9][0-9]*\(\.[0-9][0-9]*\)\{1,3\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [ -n "$_wslver" ] && _wsl_ver_lt "$_wslver" 3.0.1; then
+    echo ""
+    echo -e "  ${ORANGE}WSL ${_wslver}: ebben a regi WSL-verzioban ismert hiba van, amitol orak-napok alatt a wslhost.exe leterheli a gepet (a 3.0.1-es verziotol javitva).${NC}"
+    echo -e "  ${DIM}Javitas Windows PowerShellben: wsl --update, utana: wsl --shutdown${NC}"
+  fi
+  unset _wslexe _wslout _wslver
+  unset -f _wsl_ver_lt
+fi
+# ISSUE2472WSLSPIN1103 end
+
 # Ellenorzes
 sleep 3
 echo ""
 echo -e "${BOLD}$(_t section_checks)${NC}"
-if [ "$CHANNEL_PROVIDER" = "telegram" ] && ! command -v bun &>/dev/null; then
-  echo -e "  ${RED}✗${NC} Bun nem talalhato. A Telegram plugin nem fog mukodni."
+if { [ "$CHANNEL_PROVIDER" = "telegram" ] || [ "$CHANNEL_PROVIDER" = "teams" ]; } && ! command -v bun &>/dev/null; then
+  echo -e "  ${RED}✗${NC} Bun nem talalhato. A ${CHANNEL_PROVIDER} plugin nem fog mukodni."
   echo -e "  ${BOLD}Javitas:${NC} curl -fsSL https://bun.sh/install | bash"
   echo -e "  ${DIM}Utana: source ~/.bashrc && ./scripts/start.sh${NC}"
 fi
 PLUGIN_CHECK_PATTERN="${CHANNEL_PROVIDER}"
-if ! claude plugin list 2>/dev/null | grep -q "$PLUGIN_CHECK_PATTERN"; then
+if [ "$CHANNEL_PROVIDER" = "gromzo" ]; then
+  ok "Gromzo: a csatorna-plugint a Bridge Gromzo-lepese ellenorzi"
+elif ! claude plugin list 2>/dev/null | grep -q "$PLUGIN_CHECK_PATTERN"; then
   echo -e "  ${RED}✗${NC} ${CHANNEL_PROVIDER} plugin nincs telepitve."
   echo -e "  ${BOLD}Javitas:${NC} claude plugin install ${PLUGIN_ID}"
   echo -e "  ${DIM}Utana: systemctl --user restart ${CHAN_UNIT}${NC}"
@@ -2381,7 +3156,8 @@ _pairing_access_file() {
 # ─────────────────────────────────────────────
 # Channel pairing (Telegram only; Slack uses OAuth / App install)
 # ─────────────────────────────────────────────
-if [ "$CHANNEL_PROVIDER" = "telegram" ] && [ -n "$BOT_TOKEN" ]; then
+# INSTNONINTER1118: --non-interactive skips it (no one types a code); the end of the run says so.
+if [ "$CHANNEL_PROVIDER" = "telegram" ] && [ -n "$BOT_TOKEN" ] && ! ni_on; then
   echo ""
   echo -e "${BOLD}Telegram parositas${NC}"
 
@@ -2507,15 +3283,23 @@ fi
 echo ""
 echo -e "${BOLD}Korabbi rendszer koltoztetese${NC}"
 echo -e "${DIM}  Ha volt korabbi AI asszisztensed (OpenClaw, egyeni bot), atmigralhato a memoriai.${NC}"
+# MIGRATENONFATAL1122: the migration is optional and runs after every service is up, so its failure
+# (a mistyped source path exits 1) must not report the whole install as failed. Its own step name keeps
+# the error report from blaming the step before it. The English prompt asks (y/n): "y" is accepted too.
+INSTALL_STEP="migration"
+ni_answer DO_MIGRATE fixed "" n ||
 read -rp "$(_t prompt_migrate)" DO_MIGRATE
 DO_MIGRATE=${DO_MIGRATE:-n}
-if [ "$DO_MIGRATE" = "i" ]; then
-  if [ -f "$INSTALL_DIR/scripts/migrate.sh" ]; then
-    "$INSTALL_DIR/scripts/migrate.sh"
-  else
-    warn "A migrate.sh nem talalhato. Hasznald a dashboardot: http://localhost:${WEB_PORT:-3420} -> Koltoztes"
-  fi
-fi
+case "$DO_MIGRATE" in
+  i|I|y|Y)
+    if [ -f "$INSTALL_DIR/scripts/migrate.sh" ]; then
+      "$INSTALL_DIR/scripts/migrate.sh" || warn "$(_t macos.migrate_failed | sed 's/^ *//')"
+    else
+      # MIGRATEMISSINGI18N1123: the same translated text as install-macos.sh, so an English install reads English.
+      warn "$(_t macos.migrate_missing | sed 's/^ *//')"
+    fi
+    ;;
+esac
 
 # Warn if Telegram pairing was skipped
 if [ "$CHANNEL_PROVIDER" = "telegram" ] && [ "$CHAT_ID" = "0" ]; then
@@ -2546,22 +3330,37 @@ DASH_TOKEN=""
 if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   DASH_TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
 fi
-if [ -n "$DASH_TOKEN" ]; then
+# INSTSTDERRTMP1104: the token URL only to a terminal, the same rule the server
+# keeps (src/web.ts). Redirected (the Bridge, a CI log, `> file`), the line would
+# leave a root-equivalent credential in whatever captured it.
+if [ -n "$DASH_TOKEN" ] && [ -t 1 ]; then
   echo -e "  ${BOLD}Dashboard:${NC} ${BLUE}http://localhost:${WEB_PORT:-3420}/?token=${DASH_TOKEN}${NC}"
   echo -e "  ${DIM}$(_t dash.token_hint)${NC}"
 else
+  if [ -n "$DASH_TOKEN" ]; then _hint="$(_t dash.token_file_hint)"; _k=dash.token_file_hint
+  else _hint="$(_t dash.no_token_hint)"; _k=dash.no_token_hint; fi
+  # An older install-lang.sh (standalone run) answers an unknown key with the key itself.
+  [ "$_hint" = "$_k" ] && _hint="  (store/.dashboard-token)"
   echo -e "  ${BOLD}Dashboard:${NC} http://localhost:${WEB_PORT:-3420}"
-  echo -e "  ${DIM}(A tokenes URL-t a szerver logban talalod)${NC}"
+  echo -e "  ${DIM}${_hint}${NC}"
 fi
 echo ""
 echo -e "  ${DIM}VPS/szerver eleres tavolrol:${NC}"
 echo -e "  ${DIM}  A .env fajlba ird: WEB_HOST=0.0.0.0${NC}"
 echo -e "  ${DIM}  Majd: systemctl --user restart ${DASH_UNIT}${NC}"
-echo -e "  ${BOLD}Telegram:${NC} Irj a botodnak!"
+# EE2392D3 (Abel 75479, Samu 75482): the closing lines name the install's own channel, not always Telegram.
+case "$CHANNEL_PROVIDER" in
+  teams) _CHAN_APP="Teams"; _CHAN_IN="Teamsben" ;;
+  slack) _CHAN_APP="Slack"; _CHAN_IN="Slacken" ;;
+  discord) _CHAN_APP="Discord"; _CHAN_IN="Discordon" ;;
+  gromzo) _CHAN_APP="Gromzo"; _CHAN_IN="a Gromzo appban" ;;
+  *) _CHAN_APP="Telegram"; _CHAN_IN="Telegramon" ;;
+esac
+echo -e "  ${BOLD}${_CHAN_APP}:${NC} Irj a botodnak!"
 echo ""
 echo -e "  ${DIM}Kovetkezo lepesek:${NC}"
 echo -e "  ${DIM}1. Nyisd meg a dashboardot a fenti URL-lel${NC}"
-echo -e "  ${DIM}2. Irj a botodnak Telegramon -- mar valaszolnia kell${NC}"
+echo -e "  ${DIM}2. Irj a botodnak ${_CHAN_IN} -- mar valaszolnia kell${NC}"
 echo -e "  ${DIM}3. A Csapat oldalon hozhatsz letre tobb agenst${NC}"
 echo ""
 echo -e "  ${DIM}Hasznos parancsok:${NC}"
@@ -2587,5 +3386,11 @@ if [ "${INSTALL_AUTH_STATE:-UNKNOWN}" != "OK" ]; then
     echo -e "  ${DIM}  A fenti 2. lepes (\"irj a botodnak\") addig NEM fog mukodni.${NC}"
   fi
   echo -e "  ${BOLD}  Javitas: ${BLUE}bash \"$INSTALL_DIR/scripts/auth.sh\"${NC}${BOLD} majd ${BLUE}bash \"$INSTALL_DIR/scripts/channels.sh\" restart${NC}"
+  echo ""
+fi
+
+# INSTNONINTER1118: a --non-interactive run asked for no pairing code; the channel is paired on the dashboard.
+if ni_on; then
+  echo -e "  ${ORANGE}!${NC} $(_t ni.pairing_skipped) http://localhost:${WEB_PORT:-3420}"
   echo ""
 fi

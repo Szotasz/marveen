@@ -1,0 +1,510 @@
+{
+  "version": 1,
+  "_comment": "Sidecar for the hooks block of settings.json (HOOKDRIFT926). One entry per matcher group, same event and index. After editing hooks run: python3 scripts/hook-metadata.py --update, review the printed diff, fix any TODO purpose, commit both files. Optional top-level 'non_disableable': extra hook names (this install's own gates / audit ledgers) that MARVEEN_DISABLED_HOOKS may never switch off; it can only add to the built-in list in scripts/hooks/hook_switches.py.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "index": 0,
+        "id": "user-prompt-submit/ledger-capture",
+        "hook": "ledger-capture",
+        "gate": true,
+        "purpose": "Records every inbound channel message into the conversation ledger before the agent processes it.",
+        "fingerprint": "14d597e48f1e5b144dce859d62a98a1396aa8e023dfb80c88c349aae4cbc11fa"
+      },
+      {
+        "index": 1,
+        "id": "user-prompt-submit/inbox-drain",
+        "hook": "inbox-drain",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: PULL the MAIN agent's inter-agent inbox into context.",
+        "fingerprint": "cae3bfedd5d14031470dff81b197c5e033698913052009c79c29ea2b1ba771ea"
+      },
+      {
+        "index": 2,
+        "id": "user-prompt-submit/telegram-reply-directive",
+        "hook": "telegram-reply-directive",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: inject a reply-tool directive whenever an inbound Telegram TEXT message arrives.",
+        "fingerprint": "61889545e21db54a1b9da6cecb2344443700dd45b5d6ac53199eeb12c53f7ee1"
+      },
+      {
+        "index": 3,
+        "id": "user-prompt-submit/provenance-gate",
+        "hook": "provenance-gate",
+        "gate": true,
+        "purpose": "Blocks a prompt that carries no provenance envelope (channel, scheduled task, peer), i.e. text injected straight into the pane.",
+        "fingerprint": "682fe777ea9db098c346b9990c0b472e0d45c5a9975b9cb368d933f8f551b1d7"
+      },
+      {
+        "index": 4,
+        "id": "user-prompt-submit/staleness-guard",
+        "hook": "staleness-guard",
+        "gate": true,
+        "purpose": "Warns when an inbound channel message is processed long after it was sent (lagging poller, re-delivery after restart).",
+        "fingerprint": "d4dc155274071971c8b399e78da0abfb538388ece5255af74a7f30648c5d2168"
+      },
+      {
+        "index": 5,
+        "id": "user-prompt-submit/memory-lookup-nudge",
+        "hook": "memory-lookup-nudge",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: on a human message, remind the agent to look in its memory.",
+        "fingerprint": "65d80343e524a2ece861720f187afceae34673ed2373247a5cd7f9335084c3f4"
+      },
+      {
+        "index": 6,
+        "id": "user-prompt-submit/channel-inbox-drain",
+        "hook": "channel-inbox-drain",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: drain sub-agent Telegram channel notifications.",
+        "fingerprint": "101c6c0ed43cc506bb96cc596a5cddf48fa546ffb1db8cced759f516f1eb3fab"
+      },
+      {
+        "index": 7,
+        "id": "user-prompt-submit/voice-reply-directive",
+        "hook": "voice-reply-directive",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: voice-reply directive injection + server-side STT.",
+        "fingerprint": "d08c8b922be426b706504f48fd419f56bb502a07c9a0913dbb6d678fca2cf78c"
+      },
+      {
+        "index": 8,
+        "id": "user-prompt-submit/telegram_progress",
+        "hook": "telegram_progress",
+        "gate": false,
+        "purpose": "Posts the Telegram \"processing\" indicator when an inbound message starts a turn.",
+        "fingerprint": "0e5787c1583a0ee01711c54924d3468e5cb978d350b3dfa47340a01b15c7e9c1"
+      },
+      {
+        "index": 9,
+        "id": "user-prompt-submit/slack_progress",
+        "hook": "slack_progress",
+        "gate": false,
+        "purpose": "Posts the Slack \"processing\" indicator when an inbound message starts a turn.",
+        "fingerprint": "39155d23e69be104a79e48a9f2663781385623b7283436460bdcc36dc7f717ea"
+      },
+      {
+        "index": 10,
+        "id": "user-prompt-submit/googlechat-thread-guard",
+        "hook": "googlechat-thread-guard",
+        "gate": true,
+        "purpose": "UserPromptSubmit half of the Google Chat thread guard (PELENKAGCHAT1113): records which message arrived in which thread, identifiers only, for the PreToolUse half to judge a reply by.",
+        "fingerprint": "9c97b8ab521de58f707156b64bbade9848e5edc4d14f55f9f363fc2350ffa19e"
+      },
+      {
+        "index": 11,
+        "id": "user-prompt-submit/marveen-commands",
+        "hook": "marveen-commands",
+        "gate": false,
+        "purpose": "Answers the owner's slash commands without a model turn.",
+        "fingerprint": "dba408c7acf29f1656b7bb66ba03372a85df5748297fd90a171ed71453384c80"
+      },
+      {
+        "index": 12,
+        "id": "user-prompt-submit/taskstate-stub",
+        "hook": "taskstate-stub",
+        "gate": false,
+        "purpose": "UserPromptSubmit hook: write a minimal task-state stub when a prompt arrives and no live record exists for the agent.",
+        "fingerprint": "bac7c2446270ae6907f471751350d5e8557b7edf031649a73eedfa0ab3eda175"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "index": 0,
+        "id": "post-tool-use/ledger-outbound",
+        "hook": "ledger-outbound",
+        "gate": true,
+        "purpose": "Records the text of every outbound channel reply into the conversation ledger.",
+        "fingerprint": "8922bb63ef70215210a4fb2806f1ee0f1ef05066284d4d2c586013f50b053d4b"
+      },
+      {
+        "index": 1,
+        "id": "post-tool-use/tool-log-capture",
+        "hook": "tool-log-capture",
+        "gate": false,
+        "purpose": "PostToolUse + PostToolUseFailure hook: log every tool call to /api/tool-log for the activity dashboard.",
+        "fingerprint": "3638e3aeaa06782ebaf0e1cc2a586713df5c56cb7b3230a742599f2fff9937b1"
+      },
+      {
+        "index": 2,
+        "id": "post-tool-use/persona-change-notify",
+        "hook": "persona-change-notify",
+        "gate": false,
+        "purpose": "Notifies the owner when an agent's persona file (CLAUDE.md / SOUL.md) is changed.",
+        "fingerprint": "454c0990824713d1e6295a6053aedc56c98331a231fa7afe8d2c13fae0d52d74"
+      },
+      {
+        "index": 3,
+        "id": "post-tool-use/telegram_progress_reply_clear",
+        "hook": "telegram_progress_reply_clear",
+        "gate": false,
+        "purpose": "Clears the Telegram progress placeholder as soon as a reply is actually sent.",
+        "fingerprint": "1b600ddbac67bbe9ee36cde1419a2415d277ce977995dcfe42861700b38ce13d"
+      },
+      {
+        "index": 4,
+        "id": "post-tool-use/browser-content-notice",
+        "hook": "browser-content-notice",
+        "gate": false,
+        "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
+        "fingerprint": "74c8d80111ef1f89ac14e26067480bb102122d5964f2acc092e14e70bdb03669"
+      },
+      {
+        "index": 5,
+        "id": "post-tool-use/slack_progress_reply_clear",
+        "hook": "slack_progress_reply_clear",
+        "gate": false,
+        "purpose": "Clears the Slack progress placeholder as soon as a reply is actually sent.",
+        "fingerprint": "b9923c7d15679fb40e63cf5647313ce4ed8585bbe052a134dad122a714c52ad4"
+      },
+      {
+        "index": 6,
+        "id": "post-tool-use/skill-usage-capture",
+        "hook": "skill-usage-capture",
+        "gate": false,
+        "purpose": "PostToolUse hook: log skill usage to the persistent skill_usage table.",
+        "fingerprint": "43cdce9efa393106fecba1c91a85ba24ca600bb43317245aadec143d0a31ff16"
+      },
+      {
+        "index": 7,
+        "id": "post-tool-use/memory-frontmatter-bash-gate",
+        "hook": "memory-frontmatter-bash-gate",
+        "gate": true,
+        "purpose": "Memory frontmatter check for memory files written from Bash (after the write).",
+        "fingerprint": "7bb88c96028a0d078155dd0ef529dca815923337be6e394dfbb0f31c5f525902"
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "index": 0,
+        "id": "post-tool-use-failure/tool-log-capture",
+        "hook": "tool-log-capture",
+        "gate": false,
+        "purpose": "PostToolUse + PostToolUseFailure hook: log every tool call to /api/tool-log for the activity dashboard.",
+        "fingerprint": "7c55d3ad34a0088526d1ccd1caf5cc3079104f5e4767daaf25f48521f34e041c"
+      },
+      {
+        "index": 1,
+        "id": "post-tool-use-failure/memory-frontmatter-bash-gate",
+        "hook": "memory-frontmatter-bash-gate",
+        "gate": true,
+        "purpose": "Memory frontmatter check for memory files written from Bash (failed tool call).",
+        "fingerprint": "5795b567d165fd55fd03431d80f6412e30cba1fadd6a4f4b362e2537c1826e8a"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "index": 0,
+        "id": "pre-tool-use/fleet-freeze-gate",
+        "hook": "fleet-freeze-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook (matcher \"*\"), KILLSWITCH1022: while the fleet is frozen (store/fleet-freeze.json exists), every tool call is denied with exit 2.",
+        "fingerprint": "c7cb1909406764a7a8601e52431853a40ed4aad78e4b50d4f0ba1c4987f4e207"
+      },
+      {
+        "index": 1,
+        "id": "pre-tool-use/outgoing-copy-gate",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email sent from Bash.",
+        "fingerprint": "df60ce8b81e26bd19b648558151d51be65ac0d5b557baf02c1ce78db9fee5897"
+      },
+      {
+        "index": 2,
+        "id": "pre-tool-use/outgoing-copy-gate/send-email",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email (send_email tools).",
+        "fingerprint": "96a9df05780fa01f75727281a7be40349d253f63ae11c91b271036aecda4cf20"
+      },
+      {
+        "index": 3,
+        "id": "pre-tool-use/outgoing-copy-gate/manage-email",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email (manage_email tools).",
+        "fingerprint": "3ef9450d6077579d766d1b0d2fb487c67c48aa5d07eedac0940267aef4c92186"
+      },
+      {
+        "index": 4,
+        "id": "pre-tool-use/outgoing-copy-gate/messages",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email (email server's messages multiplexer).",
+        "fingerprint": "12af96faf51332058029a2f90bd98fbba362e184b98c3af4180bc84d119e1522"
+      },
+      {
+        "index": 5,
+        "id": "pre-tool-use/outgoing-copy-gate/gmail",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email (Gmail connector tools).",
+        "fingerprint": "bfd15b918d5e861888b5a8cf08e877ccc373346c7478f3d9a6b0b0b14a7b3a21"
+      },
+      {
+        "index": 6,
+        "id": "pre-tool-use/outgoing-copy-gate/draft-email",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email drafts (draft_email tools).",
+        "fingerprint": "e156cb7d9b451c809c788b772ce36b966734081613bf8115b50455c9845f1659"
+      },
+      {
+        "index": 7,
+        "id": "pre-tool-use/outgoing-copy-gate/mail-tool-family",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing email (send / draft / reply / forward tool family).",
+        "fingerprint": "362b3427f238891d000b57df9828b521fe575edd077612f741e09f36d6050d6b"
+      },
+      {
+        "index": 8,
+        "id": "pre-tool-use/outgoing-copy-gate/telegram-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Telegram reply / edit_message text.",
+        "fingerprint": "d292582ae1adda412acdb544c6c36f8191759ce2fe0562cf92e788bc9fdac45d"
+      },
+      {
+        "index": 9,
+        "id": "pre-tool-use/outgoing-copy-gate/slack-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Slack reply / edit_message text.",
+        "fingerprint": "dad094bd0127b676c055cef732a58d566e7d04a0226e194210ec6e7c79afea98"
+      },
+      {
+        "index": 10,
+        "id": "pre-tool-use/outgoing-copy-gate/discord-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Discord reply / edit_message text.",
+        "fingerprint": "b7b26a4c86cbfb0828a2512939acabdf370fa08adbd5436587d4f74c2391ea0f"
+      },
+      {
+        "index": 11,
+        "id": "pre-tool-use/email-approval-gate",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email sent from Bash (EMAILKAPU901).",
+        "fingerprint": "496e1328b3acf0ff757f4a7452d7b75ee9cad1a940e1f2f8b2dca5748eee616a"
+      },
+      {
+        "index": 12,
+        "id": "pre-tool-use/email-approval-gate/send-email",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email (send_email tools).",
+        "fingerprint": "332cecf4c440ff24467225484aea39feaeb628acebe3a9fb390694c72a2d93c8"
+      },
+      {
+        "index": 13,
+        "id": "pre-tool-use/email-approval-gate/manage-email",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email (manage_email tools).",
+        "fingerprint": "a094e7338342de4d36ccb2674dfa262254094e270f939ad212c997dffdb65b0d"
+      },
+      {
+        "index": 14,
+        "id": "pre-tool-use/email-approval-gate/messages",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email (email server's messages multiplexer).",
+        "fingerprint": "90eff86c2ad3c3e82c793b3eff03db362d50a473a681a3e8f6bc35952f771848"
+      },
+      {
+        "index": 15,
+        "id": "pre-tool-use/email-approval-gate/gmail",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email (Gmail connector tools).",
+        "fingerprint": "507c77e3d360bdffb86fba1fbffa397bc63a711dac267ca95523a8b83d29a2c5"
+      },
+      {
+        "index": 16,
+        "id": "pre-tool-use/email-approval-gate/draft-email",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email drafts (draft_email tools).",
+        "fingerprint": "fe8c00c608779013364e333420bcb12baed860dfdfae8e67033d6d45f3c012a1"
+      },
+      {
+        "index": 17,
+        "id": "pre-tool-use/email-approval-gate/mail-tool-family",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware approval gate on outgoing email (send / draft / reply / forward tool family).",
+        "fingerprint": "cc5f44ad15278d23f0bf433820840f7048886b012bfe268a8fc57be0175bbd3f"
+      },
+      {
+        "index": 18,
+        "id": "pre-tool-use/channel-image-resize",
+        "hook": "channel-image-resize",
+        "gate": false,
+        "purpose": "PreToolUse hook: auto-resize channel-received large images before Read.",
+        "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
+      },
+      {
+        "index": 19,
+        "id": "pre-tool-use/egress-gate",
+        "hook": "egress-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook: WebFetch egress allowlist enforcement.",
+        "fingerprint": "94368f91e67d77d3cef978d63541bd2dcb5824dd82d2cc90404763644b622b87"
+      },
+      {
+        "index": 20,
+        "id": "pre-tool-use/memory-frontmatter-gate",
+        "hook": "memory-frontmatter-gate",
+        "gate": true,
+        "purpose": "Blocks Write/Edit/MultiEdit on memory files whose frontmatter is missing or malformed.",
+        "fingerprint": "8fb3c47be81f397747a88bbf892cea7df2cd92b0cfd1fadf90a0a9a8e9f5379b"
+      },
+      {
+        "index": 21,
+        "id": "pre-tool-use/memory-frontmatter-bash-gate",
+        "hook": "memory-frontmatter-bash-gate",
+        "gate": true,
+        "purpose": "Memory frontmatter check for memory files written from Bash (before the write).",
+        "fingerprint": "4c2cc281846835bbf1614c13aeabd202f7e9f8f51b0d054b0611c5e791c088c6"
+      },
+      {
+        "index": 22,
+        "id": "pre-tool-use/db-write-gate",
+        "hook": "db-write-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate: agent writes to the dashboard's SECURITY surface (APPROVALDBGATE1030), for EVERY agent, the main agent included.",
+        "fingerprint": "38f20fadd64d70a1adb20d98e52f82cc8add436d5d68fde932e5d52eebeae94d"
+      },
+      {
+        "index": 23,
+        "id": "pre-tool-use/shell-rescan-guard",
+        "hook": "shell-rescan-guard",
+        "gate": true,
+        "purpose": "PreToolUse gate: refuse a Bash command whose own TEXT will be re-scanned by the shell, because that is how prose becomes an executed command.",
+        "fingerprint": "c57da1ed93fdc70ed0ede7bf1eb03c19d7a9de601178c97f0a5f4ce777c54342"
+      },
+      {
+        "index": 24,
+        "id": "pre-tool-use/googlechat-thread-guard",
+        "hook": "googlechat-thread-guard",
+        "gate": true,
+        "purpose": "PreToolUse half of the Google Chat thread guard (PELENKAGCHAT1113): stops a reply that would not land in the thread of the question it answers, and names the thread to use.",
+        "fingerprint": "d226afbb836e3ae6011082173f34c2f2746906a8aabed55bfce8305373379e8b"
+      },
+      {
+        "index": 25,
+        "id": "pre-tool-use/woo-webhook-egress-gate",
+        "hook": "woo-webhook-egress-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
+        "fingerprint": "b177d8b74184f7b53e9c4c5f0926ef9ed1dbea8a6ea9b240862192aeb2d58718"
+      }
+    ],
+    "Stop": [
+      {
+        "index": 0,
+        "id": "stop/telegram-reply-guard",
+        "hook": "telegram-reply-guard",
+        "gate": true,
+        "purpose": "Stop hook: ENFORCE that an inbound Telegram message is answered through the reply tool before the turn ends.",
+        "fingerprint": "b2324389301b2d389cc42ffce69ea72bdd1f0ecf9ce3314e76b572f28d79f925"
+      },
+      {
+        "index": 1,
+        "id": "stop/telegram_progress_clear",
+        "hook": "telegram_progress_clear",
+        "gate": false,
+        "purpose": "At turn end: clears the Telegram progress placeholder and owns the per-session progress state.",
+        "fingerprint": "19ad51202dbeeee7749404f13f596ead6d0134a553e27d59822e02dff88dcccd"
+      },
+      {
+        "index": 2,
+        "id": "stop/slack_progress_clear",
+        "hook": "slack_progress_clear",
+        "gate": false,
+        "purpose": "At turn end: clears the Slack progress placeholder and owns the per-session progress state.",
+        "fingerprint": "245f394107f1b4328877fdcb77f13b1a6469a71adc9ce2a418f9fb28aadd7dda"
+      },
+      {
+        "index": 3,
+        "id": "stop/marveen-commands",
+        "hook": "marveen-commands",
+        "gate": false,
+        "purpose": "Slash-command bookkeeping at turn end (--stop).",
+        "fingerprint": "aa25f7fe40defbe59ed2604249a067c1ba4bfeabbe4f4b5adf9cfcd0208138e4"
+      },
+      {
+        "index": 4,
+        "id": "stop/login-lost-alert",
+        "hook": "login-lost-alert",
+        "gate": false,
+        "purpose": "Stop / StopFailure hook: tell the owner at once when an agent's Claude login is gone (LOGINKIESES1119).",
+        "fingerprint": "606eca0eac2b1f07146ac316c8750ded2aa4a14e3cd73649b9849b5dc3525702"
+      }
+    ],
+    "StopFailure": [
+      {
+        "index": 0,
+        "id": "stop-failure/ledger-turn-failure",
+        "hook": "ledger-turn-failure",
+        "gate": true,
+        "purpose": "StopFailure hook: leave a trace when a turn that owed a channel reply died on an API error.",
+        "fingerprint": "72c49e0bbe60a63c975bd34ed2470088d575555d8bc7e823ad9e3fc631b14e73"
+      },
+      {
+        "index": 1,
+        "id": "stop-failure/login-lost-alert",
+        "hook": "login-lost-alert",
+        "gate": false,
+        "purpose": "Stop / StopFailure hook: tell the owner at once when an agent's Claude login is gone (LOGINKIESES1119).",
+        "fingerprint": "8d939560a312db181c7c68b70f658790c28739d7a9ee275da30466c17a4a67fb"
+      }
+    ],
+    "SessionStart": [
+      {
+        "index": 0,
+        "id": "session-start/ledger-replay",
+        "hook": "ledger-replay",
+        "gate": false,
+        "purpose": "Replays the recent conversation ledger into a fresh, resumed or cleared session.",
+        "fingerprint": "d415fc95b3e1cfdd7b10fedfd9499087a7edd77adb32938b429cef2fffe4f697"
+      },
+      {
+        "index": 1,
+        "id": "session-start/taskstate-replay",
+        "hook": "taskstate-replay",
+        "gate": false,
+        "purpose": "Re-injects a sub-agent's in-flight TASK-STATE after a compact, resume or respawn.",
+        "fingerprint": "5e462b9d17109093c6a7c44cd0d62ca4d5a15348a6878722c52557f177a0bd05"
+      },
+      {
+        "index": 2,
+        "id": "session-start/clear-replay",
+        "hook": "clear-replay",
+        "gate": false,
+        "purpose": "SessionStart hook: hand the cleared thread to the fresh session.",
+        "fingerprint": "2a18bcf1d550e3ae03afb1310f934c65dfaf78abd682e211e042f1cc2a55b3d4"
+      },
+      {
+        "index": 3,
+        "id": "session-start/marveen-commands",
+        "hook": "marveen-commands",
+        "gate": false,
+        "purpose": "Slash-command bookkeeping at session start (--session-start).",
+        "fingerprint": "ab108fcd2404449a0de080ca4ee9fb942afcd33b63419c36763fd80b0e51f08d"
+      }
+    ],
+    "SessionEnd": [
+      {
+        "index": 0,
+        "id": "session-end/clear-capture",
+        "hook": "clear-capture",
+        "gate": false,
+        "purpose": "SessionEnd hook: save the thread a /clear is about to erase.",
+        "fingerprint": "e9f4f70eb75010f9f86b91ae2b6394302dd937161256cdc180f04479e6fb39c3"
+      }
+    ]
+  }
+}

@@ -1,4 +1,5 @@
 import { statSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync, readdirSync, lstatSync, rmSync } from 'node:fs'
+import { writeMcpJsonFile } from './web/atomic-write.js'
 import { join } from 'node:path'
 import { homedir, userInfo } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -107,7 +108,7 @@ function ensureHeartbeatWorkerCwd(): void {
     // gates are the enabledPlugins override + CLAUDE_CONFIG_DIR).
     const mcpPath = join(HEARTBEAT_AGENT_CWD, '.mcp.json')
     if (!existsSync(mcpPath)) {
-      writeFileSync(mcpPath, '{"mcpServers":{}}\n')
+      writeMcpJsonFile(mcpPath, '{"mcpServers":{}}\n')
     }
 
     // Build the isolated CLAUDE_CONFIG_DIR. Symlink every top-level entry
@@ -601,8 +602,10 @@ async function executeHeartbeat(): Promise<void> {
       CLAUDE_CONFIG_DIR: HEARTBEAT_CONFIG_DIR,
     })
     if (text) {
-      await notifyOwner(text)
-      logger.info('Heartbeat ertesites elkuldve')
+      // notifyOwner resolves false when the digest was skipped or lost; the
+      // line used to say "sent" either way.
+      if (await notifyOwner(text)) logger.info('Heartbeat ertesites elkuldve')
+      else logger.warn('Heartbeat ertesites NEM ment ki (kihagyva vagy sikertelen kuldes)')
     }
   } catch (err) {
     logger.error({ err }, 'Heartbeat agent hiba')

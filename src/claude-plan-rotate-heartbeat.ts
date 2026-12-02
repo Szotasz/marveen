@@ -5,6 +5,7 @@
 // entry point) so it unit-tests under tsc's rootDir=src, the same reason
 // quota-gate.ts's decision logic lives under src/ instead of inside a script.
 import { parseQuotaSnapshot } from './quota-snapshot.js'
+import { oneLineField } from './heartbeat-line.js'
 import { decideRotationAction, candidateFromObservation, effectiveUsedPct, IDLE_PROBE_GATE, type RotationCandidate, type ObservedWindow } from './claude-plan-rotation.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
@@ -86,6 +87,52 @@ export function activeReadingFromProbe(
   }
 }
 
+/** PLANROTATEDEADLOCK1115 P4: a header-less 429 whose retry-after is longer than this is a spent quota, not a burst. */
+export const RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC = 300
+
+/** P4: the previous header-less 429 counts toward "twice in a row" only when it is at most this old (Samu, #2821). */
+export const HEADERLESS_429_FRESH_MS = 30 * 60_000
+
+/** P4: a retry-after longer than the weekly window parks a plan no further than the weekly window (Dani N2, #2821). */
+export const RETRY_AFTER_CAP_SEC = 7 * 24 * 3600
+
+/**
+ * PLANROTATEDEADLOCK1115 P4 (Samu 79317): the reading for an active-plan probe that answered 429 and that
+ * activeReadingFromProbe could not read (no 5h window). Measured on the chain: such a 429 used to read as "no data"
+ * and the decision stayed silent on exactly the exhausted plan.
+ * - unified headers present and any window or the overall status "rejected": exhausted;
+ * - no unified headers: exhausted when retry-after > 300 s, or when the previous probe of this plan, at most
+ *   HEADERLESS_429_FRESH_MS ago, was a header-less 429 too (a burst limit clears within a tick); otherwise null.
+ * Exhausted = a 5h window at 100% "rejected" until the weekly reset (when known) or retry-after (else an hour).
+ * retry-after is capped at RETRY_AFTER_CAP_SEC.
+ */
+export function exhaustedReadingFrom429(input: {
+  usage: { fiveHour: unknown; sevenDay: { usedPercent: number; resetsAt: number; status: string | null } | null; overallStatus: string | null } | null
+  retryAfterSec?: number
+  previous?: { at?: number; error?: string; headerless?: boolean }
+  nowMs: number
+  source: string
+}): ActiveReading | null {
+  const { usage, previous, nowMs, source } = input
+  const retryAfterSec = input.retryAfterSec === undefined ? undefined : Math.min(input.retryAfterSec, RETRY_AFTER_CAP_SEC)
+  const nowSec = Math.floor(nowMs / 1000)
+  if (usage) {
+    const rejected = usage.overallStatus === 'rejected' || usage.sevenDay?.status === 'rejected'
+    if (!rejected) return null
+    const resetsAt = usage.sevenDay?.status === 'rejected' ? usage.sevenDay.resetsAt : nowSec + (retryAfterSec ?? 3600)
+    return {
+      source,
+      fiveHour: { usedPercent: 100, resetsAt, status: 'rejected' },
+      ...(usage.sevenDay ? { sevenDay: { usedPercent: usage.sevenDay.usedPercent, resetsAt: usage.sevenDay.resetsAt, ...(usage.sevenDay.status ? { status: usage.sevenDay.status } : {}) } } : {}),
+    }
+  }
+  const longWait = (retryAfterSec ?? 0) > RATE_LIMIT_EXHAUSTED_RETRY_AFTER_SEC
+  const twice = previous?.error === 'rate_limited' && previous.headerless === true
+    && typeof previous.at === 'number' && nowMs - previous.at <= HEADERLESS_429_FRESH_MS
+  if (!longWait && !twice) return null
+  return { source, fiveHour: { usedPercent: 100, resetsAt: nowSec + (longWait ? retryAfterSec! : 3600), status: 'rejected' } }
+}
+
 /**
  * Is the active plan close enough to a limit that the idle plans are worth a
  * live probe this tick (IDLE_PROBE_GATE, a little below ROTATION_GATE)? False
@@ -118,8 +165,13 @@ export function decideAndRecord(input: {
    *  is present -- even as null -- usageCollectRaw is not looked at at all. */
   activeReading?: ActiveReading | null
   nowMs: number
+  /** SUBPLANTOKEN1110: plan ids a SUB-agent is running on (a token plan in its claudePlan field). Never a
+   *  rotation target for `agentId`: rotating onto one would share that sub-agent's quota, and the fleet leg
+   *  would make its token the fleet token. Absent = none reserved. */
+  reservedPlanIds?: ReadonlySet<string>
 }): RotateCheckResult {
   const { agentId, plans, state, usageCollectRaw, nowMs } = input
+  const reserved = input.reservedPlanIds ?? new Set<string>()
 
   // Design 6.2 precondition: rotation only means anything with 2+ registered
   // plans. Below that, strict no-op -- existing single-plan installs must see
@@ -168,7 +220,7 @@ export function decideAndRecord(input: {
   // week is spent, or whose token was last rejected as invalid, is not a
   // landing spot however fresh its 5h window looks.
   const candidates: RotationCandidate[] = plans
-    .filter((p) => p.id !== activePlanId && p.channelsAllowed)
+    .filter((p) => p.id !== activePlanId && p.channelsAllowed && !reserved.has(p.id))
     .map((p) => candidateFromObservation(p.id, stateWithObservation.plans[p.id], nowMs))
     .filter((c): c is RotationCandidate => c !== null)
 
@@ -193,13 +245,13 @@ export function decideAndRecord(input: {
   if (decision.action === 'rotate') {
     const target = plans.find((p) => p.id === decision.targetPlanId)
     return {
-      printLine: `ROTATE agent=${agentId} target=${decision.targetPlanId} targetLabel=${target?.label ?? decision.targetPlanId} currentLabel=${activePlan.label} currentPct=${pct} resetsInMin=${resetsInMin} trigger=${decision.trigger}${weekly}`,
+      printLine: `ROTATE agent=${agentId} target=${decision.targetPlanId} targetLabel=${oneLineField(target?.label ?? decision.targetPlanId)} currentLabel=${oneLineField(activePlan.label)} currentPct=${pct} resetsInMin=${resetsInMin} trigger=${decision.trigger}${weekly}`,
       nextState: stateWithObservation,
     }
   }
   if (decision.action === 'no-alternative') {
     return {
-      printLine: `NO_ALTERNATIVE agent=${agentId} currentLabel=${activePlan.label} currentPct=${pct} resetsInMin=${resetsInMin} trigger=${decision.trigger}${weekly}`,
+      printLine: `NO_ALTERNATIVE agent=${agentId} currentLabel=${oneLineField(activePlan.label)} currentPct=${pct} resetsInMin=${resetsInMin} trigger=${decision.trigger}${weekly}`,
       nextState: stateWithObservation,
     }
   }
