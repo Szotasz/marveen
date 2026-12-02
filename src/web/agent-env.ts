@@ -47,6 +47,8 @@ export const RESERVED_ENV_PREFIXES: readonly string[] = [
   'AWS_', 'VERTEX_', 'CLOUD_ML_', 'OPENAI_', 'OPENROUTER_', 'OLLAMA_', 'CODEX_', 'GH_', 'GITHUB_', 'VAULT_',
   // The locale (it changes how hooks match text).
   'LC_',
+  // Build and container tools that load code, credentials or a remote target from the environment.
+  'CARGO_', 'RUSTUP_', 'DOCKER_', 'HOMEBREW_', 'PYENV_', 'NVM_',
 ]
 
 /** Exact names (upper case) beyond the prefixes and the generated list. */
@@ -57,6 +59,9 @@ export const RESERVED_ENV_NAMES: readonly string[] = [
   'TERM', 'TERMINFO', 'LANG', 'LANGUAGE', 'TZ', 'SUDO_ASKPASS', 'HISTFILE',
   // Programs other programs start from the environment.
   'EDITOR', 'VISUAL', 'PAGER', 'MANPAGER', 'LESSOPEN', 'LESSCLOSE', 'BROWSER',
+  // Shell and tool startup and options read from the environment (zsh reads its startup files from ZDOTDIR).
+  'ZDOTDIR', 'GREP_OPTIONS', 'LESS', 'MAKEFLAGS', 'MFLAGS', 'GOFLAGS', 'GOPATH', 'GOROOT', 'RUSTC_WRAPPER', 'RUSTFLAGS',
+  'KUBECONFIG',
   // TLS trust and name resolution.
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'CURL_HOME', 'WGETRC', 'HOSTALIASES',
   'RES_OPTIONS', 'LOCALDOMAIN',

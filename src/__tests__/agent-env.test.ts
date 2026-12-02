@@ -34,6 +34,8 @@ describe('the reserved names, fail-closed', () => {
     'this install': ['MARVEEN_TELEGRAM_REACTION', 'MARVEEN_ANYTHING_NEW', 'DASHBOARD_TOKEN', 'MAIN_AGENT_ID', 'DB_WRITE_GATE_DEADLINE_MS', 'SELF_PACE_GATE_DEADLINE_MS', 'BASH_EGRESS_VENDOR_HOSTS', 'HOOK_ERRLOG_PATH'],
     'channels': ['TELEGRAM_STATE_DIR', 'SLACK_BOT_TOKEN', 'DISCORD_STATE_DIR'],
     'TLS trust and git': ['SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL'],
+    'shell and tool startup': ['ZDOTDIR', 'zdotdir', 'GREP_OPTIONS', 'LESS', 'MAKEFLAGS', 'GOFLAGS', 'RUSTC_WRAPPER', 'CARGO_HOME',
+      'DOCKER_HOST', 'DOCKER_CONFIG', 'KUBECONFIG', 'HOMEBREW_PREFIX', 'NVM_DIR', 'PYENV_ROOT'],
   }
   for (const [cls, names] of Object.entries(classes)) {
     it(`refuses ${cls}`, () => {

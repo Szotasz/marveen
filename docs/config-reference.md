@@ -677,6 +677,7 @@ Az `env` mező (opcionális) az ügynök saját, NEM titkos környezeti változ�
 - Titok NEM ide való: az érték nyílt szövegként áll az `agent-config.json`-ban, és az ügynök olvashatja. A titok a Vaultba kerül (egy MCP-szerver env-jébe `vault:<id>` hivatkozással).
 - Csak a helyi Claude-ügynök indítása exportálja: Codex- és távoli ügynökre a mentés elutasítva, a fő ügynökre nem vonatkozik.
 - Az indító parancs ezeket közvetlenül a csatorna-állapot kerítése után, a többi fix exportja ELŐTT exportálja, így ütközésnél a dashboard értéke nyer. Indításkor újra ellenőrzi őket, és ami nem felel meg, azt kihagyja; a naplóban csak a neve áll.
+- Nem titkos, és nem is rejtett: a mentett map a `GET /api/agents` válaszában is áll, tehát minden flotta-tokenes ügynök látja minden ügynök env-jét.
 - Új indításkor lép életbe.
 
 ---

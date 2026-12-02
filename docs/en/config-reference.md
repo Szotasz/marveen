@@ -607,6 +607,7 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 - A secret does NOT belong here: the value sits in plain text in `agent-config.json` and the agent can read it. Secrets go into the Vault (an MCP server's env with a `vault:<id>` reference).
 - Only a local Claude agent's launch exports it: a Codex or remote agent's save is refused, and it does not apply to the main agent.
 - The launch command exports these right after the channel-state fence and BEFORE its other fixed exports, so the dashboard's value wins on a clash. They are checked again at launch, and an entry that fails is left out; the log names it, never its value.
+- Not secret, and not hidden either: the stored map is part of the `GET /api/agents` answer, so every agent holding the fleet token can read every agent's env.
 - It takes effect at the next start.
 
 ---
