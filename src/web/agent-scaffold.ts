@@ -4817,27 +4817,45 @@ const SOUL_BLOCK_RE = new RegExp(
 /** The most SOUL.md text copied into the context; longer text is cut, and the cut is said in the block. */
 export const SOUL_MAX_CHARS = 16_000
 
-/** The block body for a SOUL.md text, or null when there is nothing to load (empty or whitespace only). */
-export function buildSoulBody(soul: string): string | null {
+/** The SOUL.md text cut to SOUL_MAX_CHARS: at the last line break inside the limit, or (one long line) never between
+ *  the two halves of a surrogate pair. */
+export function cutSoulText(text: string): { kept: string; cut: boolean } {
+  if (text.length <= SOUL_MAX_CHARS) return { kept: text, cut: false }
+  let kept = text.slice(0, SOUL_MAX_CHARS)
+  const nl = kept.lastIndexOf('\n')
+  if (nl > 0) kept = kept.slice(0, nl)
+  else if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1)
+  return { kept: kept.trimEnd(), cut: true }
+}
+
+/** The block body for a SOUL.md text, or null when there is nothing to load (empty or whitespace only). The main
+ *  agent's block sits in the install root's CLAUDE.md, which every sub-agent under the root loads as well (by design,
+ *  unless ROOT_CLAUDEMD_EXCLUDE_AGENTS): so it names whose personality it is (Samu, #3276 review). */
+export function buildSoulBody(soul: string, forMain = false): string | null {
   const text = soul.replace(/\r\n?/g, '\n').trim()
   if (!text) return null
   const en = agentTextLang() === 'en'
-  const cut = text.length > SOUL_MAX_CHARS
-  const kept = cut ? text.slice(0, SOUL_MAX_CHARS) : text
+  const { kept, cut } = cutSoulText(text)
   const safe = neutralizeAtMentions(kept.replace(/<!--/g, '<!- -'))
-  const lines = en
-    ? ['## Personality (from SOUL.md)', '',
-        'This is a copy of your SOUL.md, refreshed at every start: an edit reaches you at your next start. A backslash before an at-sign is not part of the original.']
-    : ['## Személyiség (a SOUL.md-ből)', '',
-        'Ez a SOUL.md-d másolata, minden induláskor frissül: a szerkesztés a következő indulásodkor ér ide. A kukac előtti fordított perjel nem része az eredetinek.']
+  const lines = forMain
+    ? (en
+        ? [`## Personality of the main agent (${MAIN_AGENT_ID}, from the root SOUL.md)`, '',
+            `This is a copy of the main agent's (${MAIN_AGENT_ID}) SOUL.md, refreshed at every start. It describes the main agent only: an agent with its own CLAUDE.md follows the personality block in that file, not this one. A backslash before an at-sign is not part of the original.`]
+        : [`## A fő ügynök személyisége (${MAIN_AGENT_ID}, a gyökér SOUL.md-ből)`, '',
+            `Ez a fő ügynök (${MAIN_AGENT_ID}) SOUL.md-jének másolata, minden induláskor frissül. Csak a fő ügynököt írja le: akinek saját CLAUDE.md-je van, az a saját fájljában álló személyiség-blokkot követi, nem ezt. A kukac előtti fordított perjel nem része az eredetinek.`])
+    : (en
+        ? ['## Personality (from SOUL.md)', '',
+            'This is a copy of your SOUL.md, refreshed at every start: an edit reaches you at your next start. A backslash before an at-sign is not part of the original.']
+        : ['## Személyiség (a SOUL.md-ből)', '',
+            'Ez a SOUL.md-d másolata, minden induláskor frissül: a szerkesztés a következő indulásodkor ér ide. A kukac előtti fordított perjel nem része az eredetinek.'])
   lines.push('', safe)
   if (cut) lines.push('', en ? `[SOUL.md is longer than ${SOUL_MAX_CHARS} characters: the rest is not loaded.]` : `[A SOUL.md hosszabb ${SOUL_MAX_CHARS} karakternél: a többi nem töltődik be.]`)
   return lines.join('\n')
 }
 
 /** The CLAUDE.md text with the soul block put in, replaced or taken out (pure; ensureSoulSection writes it). */
-export function withSoulBlock(claudeMd: string, soul: string | null): string {
-  const body = soul === null ? null : buildSoulBody(soul)
+export function withSoulBlock(claudeMd: string, soul: string | null, forMain = false): string {
+  const body = soul === null ? null : buildSoulBody(soul, forMain)
   const has = SOUL_BLOCK_RE.test(claudeMd)
   if (body === null) return has ? claudeMd.replace(SOUL_BLOCK_RE, '\n\n').trimEnd() + '\n' : claudeMd
   const block = `${SOUL_BEGIN}\n${body}\n${SOUL_END}`
@@ -4866,7 +4884,7 @@ export function ensureSoulSection(name: string): void {
   } catch (err) {
     logger.warn({ err, name }, 'SOUL.md unreadable: the soul block is left out')
   }
-  const updated = withSoulBlock(existing, soul)
+  const updated = withSoulBlock(existing, soul, name === MAIN_AGENT_ID)
   if (updated === existing) return
   atomicWriteFileSync(claudeMdPath, updated)
 }

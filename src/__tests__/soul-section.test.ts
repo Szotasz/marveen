@@ -46,7 +46,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureSoulSection, buildSoulBody, withSoulBlock, SOUL_MAX_CHARS } = await import('../web/agent-scaffold.js')
+const { ensureSoulSection, buildSoulBody, withSoulBlock, cutSoulText, SOUL_MAX_CHARS } = await import('../web/agent-scaffold.js')
 
 const AT = String.fromCharCode(64)
 const BEGIN = '<!-- BEGIN GENERATED: soul (copied from SOUL.md on every start, edit SOUL.md instead) -->'
@@ -109,6 +109,7 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
       `mail: someone${AT}example.com`,
       `(${AT}paren.txt) and note:${AT}colon.txt`,
       `one;${AT}semi.txt`,
+      `nbsp\u00A0${AT}nbsp.txt`,
       '```',
       `${AT}fenced.txt`,
       '```',
@@ -119,6 +120,8 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
     expect(body).toContain(`\t\\${AT}~/.ssh/id_rsa`)
     // The same rule as the pane delivery (neutralizeAtMentions): after a semicolon, and inside a code block too.
     expect(body).toContain(`one;\\${AT}semi.txt`)
+    // A no-break space is whitespace to the rule too (the pane rule was measured with it; Samu's #3276 ask).
+    expect(body).toContain(`nbsp\u00A0\\${AT}nbsp.txt`)
     expect(body).toContain('```\n\\' + `${AT}fenced.txt\n` + '```')
     expect(body).toContain(`someone${AT}example.com`)
     expect(body).toContain(`(${AT}paren.txt) and note:${AT}colon.txt`)
@@ -195,12 +198,54 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
     expect(block).toContain(`[A SOUL.md hosszabb ${SOUL_MAX_CHARS} karakternél: a többi nem töltődik be.]`)
   })
 
-  it('the main agent: the project root SOUL.md into the project root CLAUDE.md', () => {
+  it('the main agent: the root SOUL.md into the root CLAUDE.md, and the block says whose it is', () => {
     const rootMd = join(tmpRoot, 'CLAUDE.md')
     writeFileSync(rootMd, '# Main\n', 'utf-8')
     writeFileSync(join(tmpRoot, 'SOUL.md'), 'Main soul.\n', 'utf-8')
     ensureSoulSection('agent-a')
-    expect(blockOf(readFileSync(rootMd, 'utf-8'))).toContain('Main soul.')
+    const block = blockOf(readFileSync(rootMd, 'utf-8'))
+    expect(block).toContain('Main soul.')
+    // Every sub-agent under the root loads this file too: the heading and the first sentence name the main agent.
+    expect(block).toContain('## A fő ügynök személyisége (agent-a, a gyökér SOUL.md-ből)')
+    expect(block).toContain('Ez a fő ügynök (agent-a) SOUL.md-jének másolata, minden induláskor frissül. Csak a fő ügynököt írja le: akinek saját CLAUDE.md-je van, az a saját fájljában álló személyiség-blokkot követi, nem ezt.')
+    expect(block).not.toContain('SOUL.md-d másolata')
+    rmSync(join(tmpRoot, 'SOUL.md'))
+    ensureSoulSection('agent-a')
+    expect(readFileSync(rootMd, 'utf-8')).toBe('# Main\n')
+  })
+
+  it('a sub-agent\'s own block speaks to the agent itself, not about the main agent', () => {
+    writeFileSync(soulMd, 'Sub soul.\n', 'utf-8')
+    ensureSoulSection(AGENT)
+    const block = blockOf(readFileSync(claudeMd, 'utf-8'))
+    expect(block).toContain('## Személyiség (a SOUL.md-ből)')
+    expect(block).toContain('Ez a SOUL.md-d másolata, minden induláskor frissül')
+    expect(block).not.toContain('fő ügynök')
+  })
+
+  it('English: both texts', () => {
+    setLang('en')
+    expect(buildSoulBody('S.', true)).toContain("## Personality of the main agent (agent-a, from the root SOUL.md)\n\nThis is a copy of the main agent's (agent-a) SOUL.md, refreshed at every start. It describes the main agent only: an agent with its own CLAUDE.md follows the personality block in that file, not this one.")
+    expect(buildSoulBody('S.', false)).toContain('## Personality (from SOUL.md)\n\nThis is a copy of your SOUL.md')
+  })
+
+  it('the cap cuts at the last line break inside it', () => {
+    // 98-character lines: the limit falls in the middle of a line, so a plain slice would leave half a line.
+    const line = 'y'.repeat(97) + '\n'
+    const text = line.repeat(Math.ceil(SOUL_MAX_CHARS / line.length) + 3)
+    const { kept, cut } = cutSoulText(text)
+    expect(cut).toBe(true)
+    expect(kept.length).toBeLessThanOrEqual(SOUL_MAX_CHARS)
+    expect(kept.split('\n').every((l) => l === 'y'.repeat(97))).toBe(true)
+  })
+
+  it('one long line: the cut never splits a surrogate pair', () => {
+    const emoji = String.fromCodePoint(0x1F600)
+    const text = 'z' + emoji.repeat(SOUL_MAX_CHARS)
+    const { kept, cut } = cutSoulText(text)
+    expect(cut).toBe(true)
+    expect(/[\uD800-\uDBFF]$/.test(kept)).toBe(false)
+    expect(kept.length).toBeLessThanOrEqual(SOUL_MAX_CHARS)
   })
 
   it('English install: the English heading and note', () => {
