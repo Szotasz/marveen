@@ -465,16 +465,17 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       // script-side --include=dev fix and can only receive it through a run
       // this spawn starts.
       const updateEnv: NodeJS.ProcessEnv = { ...process.env, AUTO_STASH: autoStash ? '1' : '0' }
+      // The updater hop (scripts/lib/updater-hop.sh) is a hand-over between two update.sh runs in ONE process; a run the
+      // dashboard starts is never a hop, so nothing in the dashboard's own environment may claim to be one.
+      // (Kept above the NODE_ENV delete: update-npm-ci-include-dev.test.ts looks for that one right before the spawn.)
+      delete updateEnv['MARVEEN_UPDATE_HOP_FROM']
+      delete updateEnv['MARVEEN_UPDATE_HOP_STASHED']
+      delete updateEnv['MARVEEN_UPDATE_HOP_PID']
       delete updateEnv['NODE_ENV']
       // Dani F1: nothing from the dashboard's own environment steers the rebase. The approval id is the only
       // input, and only from this request; the consume itself runs in update.sh's env -i process.
       delete updateEnv['UPDATE_AUTO_REBASE']
       delete updateEnv['UPDATE_REBASE_APPROVAL']
-      // The updater hop (scripts/lib/updater-hop.sh) is a hand-over between two update.sh runs in ONE process; a run the
-      // dashboard starts is never a hop, so nothing in the dashboard's own environment may claim to be one.
-      delete updateEnv['MARVEEN_UPDATE_HOP_FROM']
-      delete updateEnv['MARVEEN_UPDATE_HOP_STASHED']
-      delete updateEnv['MARVEEN_UPDATE_HOP_PID']
       if (typeof rebaseApproval === 'string') updateEnv['UPDATE_REBASE_APPROVAL'] = rebaseApproval
       const child = spawn('/bin/bash', [join(PROJECT_ROOT, 'update.sh')], {
         cwd: PROJECT_ROOT,

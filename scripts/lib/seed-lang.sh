@@ -24,19 +24,25 @@
 # variable, no file, no process. Do not move it below the definitions, and do not drop it while installs from before
 # the hop may still update.
 # ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-if [ "${BASH_SOURCE[1]##*/}" = update.sh ] && [ -z "${MARVEEN_UPDATER_HOP:-}" ] && [ -z "${MARVEEN_UPDATE_HOP_FROM:-}" ] \
-   && [ -n "${OLD_VERSION_FULL:-}" ] && [ -z "${REBASE_OUTCOME:-}" ] && [ -f "${BASH_SOURCE[0]%/*}/updater-hop.sh" ]; then
-  # shellcheck source=updater-hop.sh
-  . "${BASH_SOURCE[0]%/*}/updater-hop.sh"
-  marveen_updater_hop "$OLD_VERSION_FULL" "${STASHED_AUTO:-0}" "$@" || {
-    # The pulled update.sh does not parse: back to the tree this update started from, its stash restored, a failure.
-    marveen_updater_hop_refuse "$OLD_VERSION_FULL"
-    if declare -F restore_stash_before_exit >/dev/null; then restore_stash_before_exit; fi
-    RESULT_STATUS="failed"; RESULT_PHASE="updater-hop"
-    RESULT_MSG="A letoltott update.sh nem ertelmezheto (bash -n); a frissites megallt, a korabbi verzio maradt."
-    exit 1
-  }
-fi
+# The caller test is a `case` on "${BASH_SOURCE[1]:-}", never "${BASH_SOURCE[1]##*/}": a caller that runs under set -u
+# and sources this file from its top level has no BASH_SOURCE[1], and the bare form aborts it ("unbound variable").
+case "${BASH_SOURCE[1]:-}" in
+  update.sh|*/update.sh)
+    if [ -z "${MARVEEN_UPDATER_HOP:-}" ] && [ -z "${MARVEEN_UPDATE_HOP_FROM:-}" ] && [ -n "${OLD_VERSION_FULL:-}" ] \
+       && [ -z "${REBASE_OUTCOME:-}" ] && [ -f "${BASH_SOURCE[0]%/*}/updater-hop.sh" ]; then
+      # shellcheck source=updater-hop.sh
+      . "${BASH_SOURCE[0]%/*}/updater-hop.sh"
+      marveen_updater_hop "$OLD_VERSION_FULL" "${STASHED_AUTO:-0}" "$@" || {
+        # The pulled update.sh does not parse: back to the tree this update started from, its stash restored, a failure.
+        marveen_updater_hop_refuse "$OLD_VERSION_FULL"
+        if declare -F restore_stash_before_exit >/dev/null; then restore_stash_before_exit; fi
+        RESULT_STATUS="failed"; RESULT_PHASE="updater-hop"
+        RESULT_MSG="A letoltott update.sh nem ertelmezheto (bash -n); a frissites megallt, a korabbi verzio maradt."
+        exit 1
+      }
+    fi
+    ;;
+esac
 
 _seed_lang_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=persona-template.sh

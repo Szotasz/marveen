@@ -109,6 +109,40 @@ check "5 a received hop counts only when its pid is this process's" \
 check "5 the general hop runs only when this run did not come in by a hop" \
   "$(grep -q '^if \[ -z "\$UPDATE_HOPPED_FROM" \] && \[ "\$OLD_VERSION_FULL" != "\$NEW_VERSION_FULL" \]' "$U" && echo 0 || echo 1)"
 
+# 6. updater_hop_failed_restore (a hopped run that fails): the function sliced out of update.sh, run on a toy repo with
+#    two commits (OLD = the start commit, NEW = the pulled one). The dist marker says how far the run got:
+#    - marker OLD or none: the failure came before the build: the tree goes back to OLD;
+#    - marker NEW (and HEAD on NEW): the failure came after the build: tree and dist stay on NEW together, the marker
+#      goes, so the next plain run takes the stale-dist branch and rebuilds and restarts;
+#    and the auto-stash comes back exactly once on both branches (never when the run had already put it back).
+FN="$(sed -n '/^updater_hop_failed_restore() {$/,/^}$/p' "$U")"
+check "6 updater_hop_failed_restore is in update.sh" "$([ -n "$FN" ] && echo 0 || echo 1)"
+restore_case() { # restore_case <marker: old|new|none> <stash: none|stashed|popped> -> "head=.. marker=.. mods=.. stashes=.. phase=.."
+  local d="$T/rr-$1-$2" OLD NEW S=""
+  rm -rf "$d"; mkdir -p "$d/dist"
+  git -C "$d" init -q; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+  echo dist/ > "$d/.gitignore"; echo v1 > "$d/a.txt"; echo keep > "$d/local.txt"; git -C "$d" add -A; git -C "$d" commit -qm old
+  OLD="$(git -C "$d" rev-parse HEAD)"; echo v2 > "$d/a.txt"; git -C "$d" commit -qam new; NEW="$(git -C "$d" rev-parse HEAD)"
+  case "$2" in
+    stashed) git -C "$d" checkout -q "$OLD"; echo mine >> "$d/local.txt"; git -C "$d" stash -q; git -C "$d" checkout -q "$NEW"; S=1 ;;
+    popped) echo mine >> "$d/local.txt"; S=0 ;;
+  esac
+  case "$1" in old) echo "$OLD" > "$d/dist/.built-commit" ;; new) echo "$NEW" > "$d/dist/.built-commit" ;; esac
+  ( INSTALL_DIR="$d"; UPDATE_HOPPED_FROM="$OLD"; UPDATE_HOP_STASHED=0; [ "$2" = none ] || UPDATE_HOP_STASHED=1
+    [ -n "$S" ] && STASHED_AUTO="$S"; RESULT_MSG=""; RESULT_PHASE=init
+    eval "$FN"; updater_hop_failed_restore >/dev/null 2>&1
+    local h m
+    h="$(git -C "$d" rev-parse HEAD)"; [ "$h" = "$OLD" ] && h=OLD || { [ "$h" = "$NEW" ] && h=NEW; }
+    if [ -f "$d/dist/.built-commit" ]; then m="$(cat "$d/dist/.built-commit")"; [ "$m" = "$OLD" ] && m=OLD || { [ "$m" = "$NEW" ] && m=NEW; }; else m=gone; fi
+    echo "head=$h marker=$m mods=$(grep -c mine "$d/local.txt") stashes=$(git -C "$d" stash list | wc -l | tr -d ' ') phase=$RESULT_PHASE" )
+}
+r="$(restore_case old none)";    check "6A before the build, no stash: back to OLD, marker kept" "$([ "$r" = "head=OLD marker=OLD mods=0 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+r="$(restore_case old stashed)"; check "6B before the build, stash pending: back to OLD, the stash back once" "$([ "$r" = "head=OLD marker=OLD mods=1 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+r="$(restore_case new none)";    check "6C after the build, no stash: tree stays on NEW, the marker goes" "$([ "$r" = "head=NEW marker=gone mods=0 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+r="$(restore_case new stashed)"; check "6D after the build, stash pending: NEW, marker gone, the stash back once" "$([ "$r" = "head=NEW marker=gone mods=1 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+r="$(restore_case new popped)";  check "6E after the build, stash already back: NEW, marker gone, nothing popped twice" "$([ "$r" = "head=NEW marker=gone mods=1 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+r="$(restore_case none stashed)"; check "6F no marker at all, stash pending: back to OLD, the stash back once" "$([ "$r" = "head=OLD marker=gone mods=1 stashes=0 phase=updater-hop" ] && echo 0 || echo 1)" "$r"
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS FAILED of $N" >&2; exit 1; fi
 echo "OK: $N checks passed."
