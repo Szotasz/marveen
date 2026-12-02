@@ -451,16 +451,29 @@ export async function savePdfDownload(downloadDir: string, sourcePath: string, b
   }
   const temp = resolve(dir, `.graph-files-pdf-${randomBytes(12).toString('hex')}.tmp`)
   const handle = await open(temp, 'wx', 0o600)
+  // The handle is closed BEFORE the rename, so its failure (or the write's)
+  // still happens while only the temp file is at stake and the destination is
+  // untouched. `closed` is set only after a close that resolved: the cleanup
+  // path then skips it, and after a failed close it tries again with the
+  // rejection suppressed, so a repeated close failure can neither hide the
+  // original error nor stop the temp file from being removed. A successful
+  // rename leaves nothing that can reject afterwards.
+  let closed = false
   try {
     await handle.writeFile(bytes)
+    await handle.close()
+    closed = true
     await rename(temp, finalPath)
   } catch (e) {
+    if (!closed) {
+      await handle.close().catch(() => {
+        /* best-effort; the original failure is the one reported */
+      })
+    }
     await unlink(temp).catch(() => {
       /* only this invocation's temp file is eligible */
     })
     throw e
-  } finally {
-    await handle.close()
   }
   return finalPath
 }
@@ -518,7 +531,7 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }
   }
   if (authorized) {
-    return graphFetch<{ res: Response; body: Buffer | null }>(url, {
+    const got = await graphFetch<{ res: Response; body: Buffer | null }>(url, {
       prefix: PREFIX,
       redirect: 'manual',
       headers: { Accept: 'application/pdf' },
@@ -526,11 +539,20 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
       signal,
       consumeResponse: async (r) => ({
         res: r,
-        body: REDIRECT_STATUSES.has(r.status) ? null : await readBody(r),
+        // Only a 200 body is ever read. Every other status is reported by
+        // status alone (downloadPdf -> pdfHttpError); its error body is never
+        // consumed, so a throwing or stalled body cannot turn a plain HTTP 403
+        // into a transport failure or leak body text.
+        body: r.status === 200 ? await readBody(r) : null,
       }),
     }).catch((e: unknown) => {
       throw pdfTransportError(e)
     })
+    // consumeResponse cannot know whether a non-redirect status is final, so
+    // the unused body is released here, as on the storage hop. Redirects pass
+    // on untouched.
+    if (got.body === null && !REDIRECT_STATUSES.has(got.res.status)) discardUnusedBody(got.res)
+    return got
   }
   const controller = new AbortController()
   const onAbort = () => controller.abort()
@@ -546,12 +568,29 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }).catch((e: unknown) => {
       throw pdfTransportError(e)
     })
+    // Only a 200 body is ever read, same as the Graph hop; see discardUnusedBody.
     if (REDIRECT_STATUSES.has(r.status)) return { res: r, body: null as Buffer | null }
+    if (r.status !== 200) {
+      discardUnusedBody(r)
+      return { res: r, body: null as Buffer | null }
+    }
     return { res: r, body: await readBody(r) }
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
   }
+}
+
+/**
+ * Release the unread body of a non-redirect, non-200 response. Best-effort and
+ * NOT awaited: the caller already has everything it needs (the status), and a
+ * body that throws or never settles must not delay or replace the fixed
+ * status-only error.
+ */
+function discardUnusedBody(res: Response): void {
+  void res.body?.cancel().catch(() => {
+    /* unused error body; nothing depends on its release */
+  })
 }
 
 /**
