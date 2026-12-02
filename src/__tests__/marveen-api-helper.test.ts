@@ -242,6 +242,30 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(seen[0].body).supersedes).toHaveLength(50)
   })
 
+  // MEMKWFILE1202: the keywords from a file too, so a check that reads the call's files sees them as well.
+  it('memory-save --keywords-file: the keywords come from a file, one per line joined; <keywords> is left out', async () => {
+    const r = await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw.txt', 'első kulcsszó\n  második  \n\n'), file('kc.txt', 'tartalom')])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].url).toBe('/api/memories')
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
+    expect(JSON.parse(seen[0].body)).toEqual({ agent_id: 'dani', content: 'tartalom', category: 'warm', keywords: 'első kulcsszó, második' })
+    // one line stays as written (its newline gone); the option may stand anywhere and goes with --supersedes
+    const r2 = await run(['memory-save', '--keywords-file', file('kw1.txt', 'k1, k2\n'), 'dani', 'cold', file('kc1.txt', 'x'), '--supersedes', '7'])
+    expect(r2.code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ agent_id: 'dani', content: 'x', category: 'cold', keywords: 'k1, k2', supersedes: [7] })
+  })
+
+  it('memory-save --keywords-file: both keyword sources, an empty or missing file, or stdin twice exits 2 and sends nothing', async () => {
+    expect((await run(['memory-save', 'dani', 'warm', 'k', '--keywords-file', file('kw2.txt', 'k'), file('kc2.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw3.txt', ' \n\n'), file('kc3.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', join(dir, 'nincs-ilyen.txt'), file('kc4.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', '-', '-'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', file('kc5.txt', 'x'), '--keywords-file'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw6.txt', 'k')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
   it('memory-retract: POST /api/memories/<id>/retract with the author in the body and in X-Agent-Id', async () => {
     reply = { status: 200, body: '{"ok":true,"id":42,"outcome":"retracted"}' }
     const r = await run(['memory-retract', '42', 'dani'])
@@ -427,6 +451,15 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(again.code).toBe(2)
     expect(again.stderr).toMatch(/is empty: a recipe payload file is emptied after each send/)
     expect(seen).toHaveLength(1)
+  })
+
+  it('a keywords file with a recipe name is emptied after the send as well (MEMKWFILE1202)', async () => {
+    const kw = file('api-kulcsszo.txt', 'k1, k2')
+    const p = file('api-memoria.txt', 'egyszer')
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', kw, p])).code).toBe(0)
+    expect(JSON.parse(seen[0].body).keywords).toBe('k1, k2')
+    expect(content(kw)).toBe('')
+    expect(content(p)).toBe('')
   })
 
   it('a non-2xx answer keeps the text (the retry can send it); a whitespace-only file counts as empty', async () => {
