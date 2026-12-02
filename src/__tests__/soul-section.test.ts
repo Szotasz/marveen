@@ -101,7 +101,7 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
     expect(readFileSync(claudeMd, 'utf-8')).not.toContain(AT + 'SOUL.md')
   })
 
-  it('every at-sign at a line start or after whitespace gets a backslash; after a letter, a paren or a colon it stays', () => {
+  it('every at-sign gets a backslash unless it follows a letter, a digit or a backslash (fail-closed, Dani #3276)', () => {
     const soul = [
       `${AT}canary.txt`,
       `see ${AT}../outside.txt here`,
@@ -123,8 +123,18 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
     // A no-break space is whitespace to the rule too (the pane rule was measured with it; Samu's #3276 ask).
     expect(body).toContain(`nbsp\u00A0\\${AT}nbsp.txt`)
     expect(body).toContain('```\n\\' + `${AT}fenced.txt\n` + '```')
+    // Fail-closed beyond the measured rule: after a parenthesis, a colon, a quote, a backtick, brackets, braces, '<', a
+    // comma, '|' and another at-sign as well. After a letter (an email address, accented too) or a digit it stays.
+    expect(body).toContain(`(\\${AT}paren.txt) and note:\\${AT}colon.txt`)
+    for (const c of ['"', '`', '[', '{', '<', ',', '|']) expect(buildSoulBody(`x ${c}${AT}p.txt`)).toContain(`x ${c}\\${AT}p.txt`)
+    expect(buildSoulBody(`${AT}${AT}p.txt`)).toContain(`\\${AT}\\${AT}p.txt`)
     expect(body).toContain(`someone${AT}example.com`)
-    expect(body).toContain(`(${AT}paren.txt) and note:${AT}colon.txt`)
+    expect(buildSoulBody(`Péteré${AT}example.hu and v2${AT}x`)).toContain(`Péteré${AT}example.hu and v2${AT}x`)
+    // An at-sign the text already escapes is not escaped twice.
+    expect(buildSoulBody(`x \\${AT}p.txt`)).toContain(`x \\${AT}p.txt`)
+    expect(buildSoulBody(`x \\${AT}p.txt`)).not.toContain(`\\\\${AT}`)
+    // Nothing left that is not after a letter, a digit or a backslash.
+    expect(new RegExp(`(?<![\\p{L}\\p{N}\\\\])${AT}`, 'u').test(body)).toBe(false)
     // The rule measured in a CLAUDE.md: nothing expandable is left (an at-sign at a line start or after whitespace).
     expect(new RegExp(`(^|\\s)${AT}`, 'm').test(body)).toBe(false)
   })

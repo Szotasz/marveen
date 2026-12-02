@@ -53,7 +53,8 @@ const write = (p: string, opts: Opts = {}) => file('Write', p, opts)
 const bash = (command: string, opts: Opts = {}) => gateDecision('Bash', { command }, o(opts))
 
 // Relative to an agent directory, the install root or an ancestor: every surface Claude Code loads at a session start.
-const SURFACES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', '.claude/rules/style.md', '.claude/skills/x/SKILL.md',
+// SOUL.md: copied into the CLAUDE.md on every start (SOULNOLOAD1114), so it is a surface too (Dani, #3276).
+const SURFACES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'SOUL.md', '.claude/rules/style.md', '.claude/skills/x/SKILL.md',
   '.claude/commands/x.md', '.claude/agents/x.md', '.claude/output-styles/x.md']
 // ...and the isolated config dir's own (user-level) ones; its skills/agents entries are links into ~/.claude
 const CONFIG_SURFACES = ['.claude-config/CLAUDE.md', '.claude-config/rules/style.md', '.claude-config/commands/x.md',

@@ -4814,6 +4814,8 @@ const SOUL_END = '<!-- END GENERATED: soul -->'
 const SOUL_BLOCK_RE = new RegExp(
   `\\n*${SOUL_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${SOUL_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n*`,
 )
+/** An at-sign not after a letter, a digit or a backslash: the soul copy escapes it (fail-closed, Dani #3276). */
+const SOUL_AT_FAILCLOSED_RX = new RegExp('(?<![\\p{L}\\p{N}\\\\])' + String.fromCharCode(64), 'gu')
 /** The most SOUL.md text copied into the context; longer text is cut, and the cut is said in the block. */
 export const SOUL_MAX_CHARS = 16_000
 
@@ -4836,7 +4838,11 @@ export function buildSoulBody(soul: string, forMain = false): string | null {
   if (!text) return null
   const en = agentTextLang() === 'en'
   const { kept, cut } = cutSoulText(text)
-  const safe = neutralizeAtMentions(kept.replace(/<!--/g, '<!- -'))
+  // The shared, measured rule first (neutralizeAtMentions: line start, whitespace, ';'), then fail-closed for this copy
+  // (Dani, #3276): a backslash before EVERY at-sign that does not follow a letter, a digit or a backslash. The forms
+  // after a quote, a backtick, a bracket, a brace, '<', a comma or '|' were never measured, and an email address
+  // (after a letter) keeps its shape.
+  const safe = neutralizeAtMentions(kept.replace(/<!--/g, '<!- -')).replace(SOUL_AT_FAILCLOSED_RX, '\\$&')
   const lines = forMain
     ? (en
         ? [`## Personality of the main agent (${MAIN_AGENT_ID}, from the root SOUL.md)`, '',
