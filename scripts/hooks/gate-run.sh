@@ -107,6 +107,13 @@ esac
 
 d=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/gate-run.XXXXXXXX" 2>/dev/null) || d=
 [ -n "$d" ] && [ -d "$d" ] && : >"$d/verdict" || d=
+# A one-time nonce the gate writes into its mark (Dani, HOOKVERDICT1202 2.): a mark without this run's nonce does not count.
+nonce=
+[ -n "$d" ] && nonce=$(/usr/bin/od -An -N16 -tx1 /dev/urandom 2>/dev/null | /usr/bin/tr -d ' \n')
+case $nonce in
+  ????????????????????????????????) ;;
+  *) [ -n "$d" ] && /bin/rm -rf "$d"; d= ;;
+esac
 if [ -z "$d" ] || [ ! -d "$d" ]; then
   log "fail-closed: no temp dir"
   echo "governance-kapu (fail-closed): $label: a kapu nem indithato (nincs ideiglenes mappa, betelt lemez?). A KAPU hibazott, nem a parancs tiltott; a hivas ezert TILTVA." >&2
@@ -122,7 +129,7 @@ set -m 2>/dev/null
 case $- in *m*) jc=1 ;; *) jc=0 ;; esac
 exec 9<&0
 /usr/bin/env -i \
-  "GATE_VERDICT_FILE=$d/verdict" \
+  "GATE_VERDICT_FILE=$d/verdict" "GATE_VERDICT_NONCE=$nonce" \
   ${PATH+"PATH=$PATH"} ${CDPATH+"CDPATH=$CDPATH"} ${HOME+"HOME=$HOME"} ${USER+"USER=$USER"} \
   ${LOGNAME+"LOGNAME=$LOGNAME"} ${PWD+"PWD=$PWD"} ${OLDPWD+"OLDPWD=$OLDPWD"} ${TMPDIR+"TMPDIR=$TMPDIR"} \
   ${LANG+"LANG=$LANG"} ${LC_ALL+"LC_ALL=$LC_ALL"} ${LC_CTYPE+"LC_CTYPE=$LC_CTYPE"} ${TZ+"TZ=$TZ"} \
@@ -154,7 +161,8 @@ exec 9<&-
   kill -KILL -- -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
 ) </dev/null >/dev/null 2>&1 &
 set +m 2>/dev/null
-wait "$p"
+# The braces take the shell's own "Terminated" job notice off stderr (Dani #3277 (2)); the status is kept.
+{ wait "$p"; } 2>/dev/null
 rc=$?
 why=
 if [ -f "$d/t" ]; then
@@ -169,14 +177,17 @@ case $out in
   *'"permissionDecision":"deny"'*|*'"permissionDecision": "deny"'*) denied=1 ;;
 esac
 marked=0
-[ "$(/bin/cat "$d/verdict" 2>/dev/null)" = entered ] && marked=1
+[ "$(/bin/cat "$d/verdict" 2>/dev/null)" = "entered $nonce" ] && marked=1
 /bin/cat "$d/e" >&2
-/bin/cat "$d/o"
 /bin/rm -rf "$d"
+# The gate's stdout goes out ONLY with a decision that stands (exit 2, or an accepted exit 0). On every failure path it
+# is dropped: a failed gate's partial "allow" must never reach Claude Code, not even through the emergency switch
+# (Dani #3277 (1)).
+emit() { [ -n "$out" ] && printf '%s\n' "$out"; return 0; }
 
 if [ -z "$why" ]; then
   case $rc in
-    2) exit 2 ;;
+    2) emit; exit 2 ;;
     0)
       case $out in
         ''|'{'*'}') ;;
@@ -185,7 +196,7 @@ if [ -z "$why" ]; then
       if [ -z "$why" ] && [ "$need_mark" = 1 ] && [ "$denied" = 0 ] && [ "$marked" = 0 ]; then
         why="nincs verdikt-jel: a kapu fo aga nem futott le"
       fi
-      [ -z "$why" ] && exit 0
+      [ -z "$why" ] && { emit; exit 0; }
       ;;
     *) why="rc=$rc" ;;
   esac

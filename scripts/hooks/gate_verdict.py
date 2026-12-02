@@ -12,6 +12,8 @@ import os
 import stat
 
 GATE_VERDICT_ENV = "GATE_VERDICT_FILE"
+# The launcher's one-time nonce, written into the mark: a mark without this run's nonce does not count.
+GATE_VERDICT_NONCE_ENV = "GATE_VERDICT_NONCE"
 
 
 def mark_entered(environ=None):
@@ -26,7 +28,7 @@ def mark_entered(environ=None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
             return False
-        os.write(fd, b"entered\n")
+        os.write(fd, ("entered %s\n" % (env.get(GATE_VERDICT_NONCE_ENV) or "")).encode("ascii", "replace"))
         return True
     except Exception:
         return False

@@ -13,6 +13,8 @@ import { closeSync, constants, fstatSync, openSync, writeSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 
 export const GATE_VERDICT_ENV = 'GATE_VERDICT_FILE'
+// The launcher's one-time nonce, written into the mark: a mark without this run's nonce does not count.
+export const GATE_VERDICT_NONCE_ENV = 'GATE_VERDICT_NONCE'
 
 /** Mark that the gate's main branch started. Never throws; a gate must not fail because of its mark. */
 export function markGateEntered(env = process.env) {
@@ -24,7 +26,7 @@ export function markGateEntered(env = process.env) {
     fd = openSync(f, constants.O_WRONLY | constants.O_NOFOLLOW)
     const st = fstatSync(fd)
     if (!st.isFile() || st.size !== 0) return false
-    writeSync(fd, 'entered\n')
+    writeSync(fd, `entered ${env[GATE_VERDICT_NONCE_ENV] ?? ''}\n`)
     return true
   } catch {
     return false
