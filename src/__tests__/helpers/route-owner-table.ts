@@ -18,6 +18,7 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "agents.ts POST <drainMatch>", cls: "agent", why: "agent lifecycle: drain" },
   { key: "agents.ts POST <redeliverMatch>", cls: "agent", why: "agent lifecycle: the watchdog asks the server to put a restarted sub-agent's delivered, not closed rows back for the router; takes only the name" },
   { key: "agents.ts POST <restartMatch>", cls: "agent", why: "agent lifecycle: the main agent restarts agents" },
+  { key: "agents.ts POST <modeMatch>", cls: "agent", why: "the main agent applies an owner-defined mode preset enabled for this agent (presets are owner-only via PUT /api/mode-presets); per-agent tokens get 403" },
   { key: "approvals.ts POST <consumeMatch>", cls: "agent", why: "an agent consumes its own approved request (single use, bound to the grantee)" },
   { key: "approvals.ts POST /api/schedule-proposals", cls: "agent", why: "an agent proposes a scheduled-task change (SCHEDPROPOSAL1126): nothing is written to the task; the change is validated and stored, and only the owner's approval through the decision core, with the hash shown, applies it" },
   { key: "approvals.ts POST /api/agent-specs", cls: "agent", why: "an agent files an agent_create REQUEST (AGENTCREATEPR2-1119): nothing is created; the spec is validated and stored, and only the owner's approval through the decision core, with the hash shown, makes the agent. Off unless AGENT_CREATE_VIA_APPROVAL=on" },
