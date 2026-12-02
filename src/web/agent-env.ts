@@ -48,7 +48,9 @@ export const RESERVED_ENV_PREFIXES: readonly string[] = [
   // The locale (it changes how hooks match text).
   'LC_',
   // Build and container tools that load code, credentials or a remote target from the environment.
-  'CARGO_', 'RUSTUP_', 'DOCKER_', 'HOMEBREW_', 'PYENV_', 'NVM_',
+  'CARGO_', 'RUSTUP_', 'DOCKER_', 'HOMEBREW_', 'PYENV_', 'NVM_', 'GRADLE_', 'DOTNET_', 'YARN_', 'COREPACK_',
+  // Read by a runtime at process start, before any code of ours: OpenSSL and Electron.
+  'OPENSSL_', 'ELECTRON_',
 ]
 
 /** Exact names (upper case) beyond the prefixes and the generated list. */
@@ -61,7 +63,9 @@ export const RESERVED_ENV_NAMES: readonly string[] = [
   'EDITOR', 'VISUAL', 'PAGER', 'MANPAGER', 'LESSOPEN', 'LESSCLOSE', 'BROWSER',
   // Shell and tool startup and options read from the environment (zsh reads its startup files from ZDOTDIR).
   'ZDOTDIR', 'GREP_OPTIONS', 'LESS', 'MAKEFLAGS', 'MFLAGS', 'GOFLAGS', 'GOPATH', 'GOROOT', 'RUSTC_WRAPPER', 'RUSTFLAGS',
-  'KUBECONFIG',
+  'KUBECONFIG', 'MAVEN_OPTS', 'GOPROXY', 'GOTOOLCHAIN',
+  // The C library: character-set and message modules loaded from a path, and its tunables; a TLS key log file.
+  'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'GLIBC_TUNABLES', 'SSLKEYLOGFILE',
   // TLS trust and name resolution.
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'CURL_HOME', 'WGETRC', 'HOSTALIASES',
   'RES_OPTIONS', 'LOCALDOMAIN',
