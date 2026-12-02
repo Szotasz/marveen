@@ -5,7 +5,6 @@ import {
   UPLOAD_TIMEOUT,
   graphError,
   graphFetch,
-  getToken,
   loadCredentials,
   userPath,
   withTimeout,
@@ -478,33 +477,21 @@ export const PDF_TRANSPORT_MESSAGE = `${PREFIX}: a PDF letoltes szallitasa vagy 
  * errno code, only whether it is an abort/timeout BY NAME. An abort or
  * timeout becomes the fixed timeout message, everything else the fixed
  * generic one. Own diagnostics (status, invalid redirect, non-PDF body,
- * token, credentials) are thrown OUTSIDE pdfHop and never pass through here.
+ * credentials) are thrown OUTSIDE pdfHop and never pass through here. The
+ * token is minted INSIDE pdfHop by graphFetch's own getToken, so every token
+ * request failure reaching it -- transport, timeout, unparsable body, or an
+ * error status, whatever string its body carried -- is reduced the same way;
+ * an API error-body string is never matched to decide what to pass through.
  * The original is never logged.
  */
 export function pdfTransportError(e: unknown): Error {
   const name = (e as { name?: unknown } | null)?.name
-  if (name === 'AbortError' || name === 'TimeoutError') return new Error(PDF_TIMEOUT_MESSAGE)
-  return new Error(PDF_TRANSPORT_MESSAGE)
-}
-
-/** The one own token diagnostic getToken can throw across the network. */
-const PDF_TOKEN_FAILURE = /^graph-files: token request failed \(\d{3} [A-Za-z0-9_.-]+\)$/
-
-/**
- * Mint the token for the authorized hop. Credentials are loaded first, so
- * their diagnostics (own, local, no network) surface unchanged; inside
- * getToken only its status-only "token request failed" is passed through, and
- * a token-endpoint transport failure, timeout or unparsable body becomes the
- * same fixed message as any other transport failure.
- */
-async function pdfToken(): Promise<void> {
-  loadCredentials(PREFIX)
-  try {
-    await getToken(PREFIX)
-  } catch (e) {
-    if (e instanceof Error && PDF_TOKEN_FAILURE.test(e.message)) throw e
-    throw pdfTransportError(e)
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    const error = new Error(PDF_TIMEOUT_MESSAGE)
+    error.name = 'TimeoutError'
+    return error
   }
+  return new Error(PDF_TRANSPORT_MESSAGE)
 }
 
 /**
@@ -519,10 +506,8 @@ async function pdfToken(): Promise<void> {
  * when the hop ends). Both hops reduce every transport/body error to a fixed
  * message.
  *
- * On the authorized hop the token is minted by pdfToken first: its own
- * diagnostics (credentials, status-only token failure) surface unchanged,
- * and everything the fetches and the body reads can throw is reduced to a
- * fixed message.
+ * On the authorized hop graphFetch mints the token with the shared getToken,
+ * exactly as every other graph-files operation does; no separate token flow.
  */
 async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSignal) {
   const readBody = async (res: Response): Promise<Buffer> => {
@@ -533,7 +518,6 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }
   }
   if (authorized) {
-    await pdfToken()
     return graphFetch<{ res: Response; body: Buffer | null }>(url, {
       prefix: PREFIX,
       redirect: 'manual',
@@ -590,7 +574,9 @@ export async function downloadPdf(
     const folders = folderMode(target)
     if (folders && !matchFolder(folders, path)) throw outsideFoldersError(path, folders)
   }
-  const url = await itemUrl(target, path, '/content?format=pdf')
+  const url = await itemUrl(target, path, '/content?format=pdf').catch((error: unknown) => {
+    throw pdfTransportError(error)
+  })
   let current = url
   let authorized = true
   let hops = 0

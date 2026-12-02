@@ -397,7 +397,8 @@ describe('downloadPdf: transport errors become FIXED messages (no message, code 
   // An Error's message and code are writable by anyone, and a low-level error
   // can carry the signed URL: neither may survive, not even when the message
   // is dressed up as one of this module's own diagnostics.
-  const LEAKS = [SIGNED, SECRET, BEARER, 'synthetic-signed-value']
+  const TOKEN_SECRET_SENTINEL = 'synthetic_token_secret_9f3a'
+  const LEAKS = [SIGNED, SECRET, BEARER, 'synthetic-signed-value', TOKEN_SECRET_SENTINEL]
   const withCode = (e: Error, code: string) => {
     Object.assign(e, { code })
     return e
@@ -415,7 +416,7 @@ describe('downloadPdf: transport errors become FIXED messages (no message, code 
       const e = new Error(`${SIGNED} ${SECRET}`)
       e.name = `graph-files: ${BEARER}`
       return e
-    },
+    }],
     ['a non-Error throw carrying the sentinels', () => ({ message: `graph-files: ${SIGNED}`, code: SECRET })],
   ]
 
@@ -508,22 +509,21 @@ describe('downloadPdf: transport errors become FIXED messages (no message, code 
     })
   }
 
-  it('own diagnostics made outside the transport boundary are unchanged (token failure stays status-only)', async () => {
-    queue(new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 }))
-    const caught: unknown = await m.downloadPdf('riport.docx').catch((e: unknown) => e)
-    expect((caught as Error).message).toBe('graph-files: token request failed (401 invalid_client)')
-    expect(calls).toHaveLength(1)
-  })
+  // No separate token flow: graphFetch's own getToken mints inside pdfHop, so
+  // even the plain invalid_client status is reduced (never passed through).
 
-  // The token mint shares the boundary: only its status-only own diagnostic
-  // (an ordinary short error code) passes; anything a token-endpoint fetch or
-  // body can carry is reduced the same way.
+  // The token mint shares the boundary: NOTHING a token-endpoint fetch, body
+  // or status can carry passes through; all of it is reduced the same way,
+  // whatever the error-body string looks like.
   const tokenSteps: Array<[string, () => Promise<Response>, 'generic' | 'timeout']> = [
+    ['plain invalid_client status', async () => new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 }), 'generic'],
     ['fetch error dressed as an own diagnostic', async () => { throw new Error(`graph-files: ${SIGNED} ${SECRET}`) }, 'generic'],
     ['fetch error whose errno code carries the sentinels', async () => { throw withCode(new Error('fetch failed'), `${SIGNED} ${BEARER}`) }, 'generic'],
     ['token-endpoint timeout', async () => { throw new DOMException(`aborted ${SIGNED}`, 'AbortError') }, 'timeout'],
     ['unparsable token body', async () => new Response(`${SIGNED} not json`, { status: 200 }), 'generic'],
     ['error body whose code field echoes a signed URL', async () => new Response(JSON.stringify({ error: `invalid_client ${SIGNED}` }), { status: 401 }), 'generic'],
+    ['error body whose code field is a plain secret sentinel', async () => new Response(JSON.stringify({ error: TOKEN_SECRET_SENTINEL }), { status: 401 }), 'generic'],
+    ['status-only own diagnostic dressed as a token failure', async () => { throw new Error('graph-files: token request failed (401 invalid_client)') }, 'generic'],
   ]
   it.each(tokenSteps)('token mint: %s becomes a fixed message', async (_label, step, expected) => {
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init: RequestInit = {}) => {
@@ -531,10 +531,18 @@ describe('downloadPdf: transport errors become FIXED messages (no message, code 
       if (!isTokenUrl(url)) throw new Error(`unexpected request: ${url}`)
       return step()
     }))
+    // Control: this step really does put the plain secret sentinel on the
+    // wire in the token endpoint's JSON error, where a pass-through regex
+    // would have accepted it as a "short error code" and leaked it.
+    const wire = await step().catch(() => null)
+    if (_label === 'error body whose code field is a plain secret sentinel') {
+      expect(wire).not.toBeNull()
+      expect(await wire!.text()).toContain(TOKEN_SECRET_SENTINEL)
+    }
     await catchFixed(m.downloadPdf('riport.docx'), expected)
     expect(calls).toHaveLength(1)
   })
-}
+})
 
 describe('downloadPdf: folder mode', () => {
   const FOLDER_CREDS = `${readFileSync(credsFile, 'utf-8')}\nSHAREPOINT_DRIVE_ID=b!drive\nSHAREPOINT_FOLDERS=Beszerzes:01AAA\n`
@@ -569,6 +577,19 @@ describe('downloadPdf: folder mode', () => {
   it('refuses a dot-segment path locally before any request', async () => {
     await expect(m.downloadPdf('Beszerzes/../01CCC', 'sharepoint')).rejects.toThrowError(/"\.\."/)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('downloadPdf: SharePoint resolution failures', () => {
+  it('does not expose metadata error bodies before the conversion hop', async () => {
+    const original = readFileSync(credsFile)
+    try {
+      writeFileSync(credsFile, original + '\nSHAREPOINT_SITE=example.sharepoint.com:/sites/Synthetic\n')
+      client.resetGraphCaches()
+      queue(tokenResponse(), new Response(SECRET + SIGNED, { status: 403 }))
+      await expect(m.downloadPdf('report.docx', 'sharepoint')).rejects.toThrow(m.PDF_TRANSPORT_MESSAGE)
+      expect(calls).toHaveLength(2)
+    } finally { writeFileSync(credsFile, original); client.resetGraphCaches() }
   })
 })
 
@@ -632,7 +653,7 @@ describe('savePdfDownload (atomic local output)', () => {
     const prevEnv = process.env[envName]
     const credsDir = mkdtempSync(join(tmpdir(), 'graph-pdf-creds-'))
     const credsPdf = join(credsDir, 'creds.pdf')
-    writeFileSync(credsPdf, CREDS_PDF_BYTES)
+    writeFileSync(credsPdf, CREDS_PDF_BYTES, { mode: 0o600 })
     try {
       process.env[envName] = credsPdf
       vi.resetModules()
