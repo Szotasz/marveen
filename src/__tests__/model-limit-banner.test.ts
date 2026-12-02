@@ -14,7 +14,7 @@ const NOW = new Date(2026, 11, 2, 16, 50).getTime()
 describe('parseModelLimitLine', () => {
   it('reads the measured banner', () => {
     expect(parseModelLimitLine("  ⎿  You've hit your Fable limit · resets 10pm")).toEqual({
-      model: 'Fable', resetsText: '10pm', line: "You've hit your Fable limit · resets 10pm",
+      model: 'Fable', resetsText: '10pm', line: "You've hit your Fable limit · resets 10pm", source: 'banner',
     })
   })
   it('takes the curly apostrophe, a two-word model and a zone tail', () => {
@@ -117,6 +117,44 @@ describe('sweepModelLimits', () => {
     const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'a', banner: FABLE, planId: 'p' }], NOW, ZONE)
     expect(liveModelLimits(f, NOW)).toHaveLength(1)
     expect(liveModelLimits(f, new Date(2026, 11, 2, 22, 1).getTime())).toHaveLength(0)
+  })
+})
+
+// Revizor P1 (measured 2026-12-02 16:58): an Opus agent's Fable sub-agent ran out; the parent session got a
+// task notification. Built from parts so no full banner sits on one source line of this file.
+const W = ['You', "'ve hit your ", 'Fable', ' limit'].join('')
+const NOTE = 'Agent "x" failed: Agent terminated early due to an API error: ' + W +
+  ' · resets 10pm (Europe/Budapest) (error type rate_limit, HTTP 429, request id req_x, model sent to the API: claude-fable-5-2)'
+
+describe('sub-agent limit (Revizor P1)', () => {
+  it('A1: the notification line is read, with reset and model id', () => {
+    const b = findModelLimitBanner(NOTE)
+    expect(b).toMatchObject({ model: 'Fable', resetsText: '10pm (Europe/Budapest)', source: 'subagent', modelId: 'claude-fable-5-2' })
+  })
+  it('A2: at the bottom of a pane', () => {
+    expect(findModelLimitBanner('x\n' + NOTE + '\n> ')?.source).toBe('subagent')
+  })
+  it('wrapped over three indented pane lines', () => {
+    const wrapped = '  ⎿  Agent "x" failed: Agent terminated early due to an API error:\n     ' + W + ' · resets\n     10pm (Europe/Budapest) (error type rate_limit, HTTP 429)\n❯ '
+    expect(findModelLimitBanner(wrapped)).toMatchObject({ model: 'Fable', resetsText: '10pm (Europe/Budapest)', source: 'subagent' })
+  })
+  it('A3: own line with the error trailer: the reset time is still read', () => {
+    const b = parseModelLimitLine(W + ' · resets 10pm (Europe/Budapest) (error type rate_limit, HTTP 429)')
+    expect(b?.resetsText).toBe('10pm (Europe/Budapest)')
+    expect(resetsAtFrom(b!.resetsText, NOW, ZONE)).toBe(new Date(2026, 11, 2, 22, 0).getTime())
+  })
+  it('the sweep records a sub-agent limit in an Opus agent, but still drops a bare quoted banner there', () => {
+    const sub = findModelLimitBanner(NOTE)!
+    const bare = parseModelLimitLine(W + ' · resets 10pm (Europe/Budapest)')!
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [
+      { agent: 'revizor', banner: sub, planId: null, model: 'claude-opus-5-5' },
+      { agent: 'marveen', banner: bare, planId: 'max', model: 'claude-opus-5-5' },
+    ], NOW, ZONE)
+    expect(f.entries.map((e) => [e.agent, e.model])).toEqual([['revizor', 'Fable']])
+    expect(f.entries[0].resetsAt).toBe(new Date(2026, 11, 2, 22, 0).getTime())
+  })
+  it('a plan-wide wording in a notification is not a model', () => {
+    expect(findModelLimitBanner('Agent terminated early due to an API error: You have hit your session limit · resets 6am')).toBeNull()
   })
 })
 

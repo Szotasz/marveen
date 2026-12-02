@@ -32,13 +32,31 @@ const NOT_A_MODEL = new Set(['session', 'usage', 'weekly', 'daily', 'monthly', '
 export interface ModelLimitBanner {
   /** The model name as the banner prints it ("Fable"). */
   model: string
+  /**
+   * 'banner': the session's own limit line. 'subagent': a sub-agent of this session ran out, reported in the
+   * parent session's task notification ("Agent terminated early due to an API error: You've hit your Fable
+   * limit · resets 10pm (...) (error type rate_limit, HTTP 429, ..., model sent to the API: claude-fable-5-2)").
+   * Measured 2026-12-02: an Opus agent's Fable sub-agent hit the limit this way at 16:58.
+   */
+  source?: 'banner' | 'subagent'
+  /** The model id the API was asked for, when the line names it ("claude-fable-5-2"). */
+  modelId?: string | null
   /** The reset tail verbatim ("10pm", "Dec 3, 6am (Europe/Budapest)"), or null. */
   resetsText: string | null
   /** The matched line, glyphs stripped. */
   line: string
 }
 
+// The "(error type rate_limit, HTTP 429, ...)" trailer some reports append; not part of the reset time.
+const ERROR_TRAILER_RX = /[ \t]*\(error type [^)]*\)[ \t]*$/
+
+// A sub-agent's limit in the parent session: the notification prefix, then the same wording. Searched in the
+// live region joined into one line, because a long notification wraps over several pane lines.
+const SUBAGENT_LIMIT_RX =
+  /Agent terminated early due to an API error:\s*[Yy]ou(?:['’]ve| have) hit your ([A-Z][A-Za-z0-9.]*(?: [0-9][A-Za-z0-9.]*)?) limit(?:\s*[·∙•]\s*resets?\s+((?:[A-Za-z]{3}[a-z]*\.? \d{1,2},? )?\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s*\([A-Za-z_]+\/[A-Za-z_]+\))?))?(?:\s*\(error type ([^)]*)\))?/gi
+
 export function parseModelLimitLine(line: string): ModelLimitBanner | null {
+  line = line.replace(ERROR_TRAILER_RX, '')
   const m = MODEL_LIMIT_RX.exec(line)
   if (!m) return null
   if (NOT_A_MODEL.has(m[1].toLowerCase())) return null
@@ -46,6 +64,24 @@ export function parseModelLimitLine(line: string): ModelLimitBanner | null {
     model: m[1],
     resetsText: m[2] ? m[2].trim() || null : null,
     line: line.replace(/^[\s⎿●>⚠]+/, '').trim(),
+    source: 'banner',
+  }
+}
+
+/** The newest sub-agent limit notification in a text (the live region joined into one line), or null. */
+export function findSubagentLimit(text: string): ModelLimitBanner | null {
+  let last: RegExpExecArray | null = null
+  SUBAGENT_LIMIT_RX.lastIndex = 0
+  for (let m = SUBAGENT_LIMIT_RX.exec(text); m; m = SUBAGENT_LIMIT_RX.exec(text)) last = m
+  if (!last || NOT_A_MODEL.has(last[1].toLowerCase())) return null
+  const idm = last[3] ? /model sent to the API:\s*([A-Za-z0-9.\-\[\]]+)/.exec(last[3]) : null
+  const resets = last[2] ? last[2].trim() || null : null
+  return {
+    model: last[1],
+    resetsText: resets,
+    line: ("You've hit your " + last[1] + ' limit' + (resets ? ' · resets ' + resets : '')),
+    source: 'subagent',
+    modelId: idm ? idm[1] : null,
   }
 }
 
@@ -57,7 +93,8 @@ export function findModelLimitBanner(pane: string | null): ModelLimitBanner | nu
     const hit = parseModelLimitLine(lines[i])
     if (hit) return hit
   }
-  return null
+  // A wrapped sub-agent notification: join the region's lines (a wrap breaks inside words too, so no space).
+  return findSubagentLimit(lines.map((l) => l.replace(/^\s+/, ' ')).join('').replace(/[ \t]+/g, ' '))
 }
 
 const MONTHS: Record<string, number> = {

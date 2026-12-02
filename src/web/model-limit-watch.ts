@@ -77,7 +77,9 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
       continue
     }
     if (expiredLines[r.agent] === b.line) continue
-    if (!bannerFitsModel(b.model, r.model)) continue
+    // A sub-agent's own notification belongs to this session whatever the parent's model is (Revizor P1);
+    // only a bare banner has to name the model the agent runs (the quoted-banner case).
+    if (b.source !== 'subagent' && !bannerFitsModel(b.model, r.model)) continue
     const key = r.agent + '\u0000' + b.model
     const cur = byKey.get(key)
     if (cur && cur.line === b.line) {
