@@ -470,6 +470,11 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       // input, and only from this request; the consume itself runs in update.sh's env -i process.
       delete updateEnv['UPDATE_AUTO_REBASE']
       delete updateEnv['UPDATE_REBASE_APPROVAL']
+      // The updater hop (scripts/lib/updater-hop.sh) is a hand-over between two update.sh runs in ONE process; a run the
+      // dashboard starts is never a hop, so nothing in the dashboard's own environment may claim to be one.
+      delete updateEnv['MARVEEN_UPDATE_HOP_FROM']
+      delete updateEnv['MARVEEN_UPDATE_HOP_STASHED']
+      delete updateEnv['MARVEEN_UPDATE_HOP_PID']
       if (typeof rebaseApproval === 'string') updateEnv['UPDATE_REBASE_APPROVAL'] = rebaseApproval
       const child = spawn('/bin/bash', [join(PROJECT_ROOT, 'update.sh')], {
         cwd: PROJECT_ROOT,
