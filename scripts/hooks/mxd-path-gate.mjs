@@ -37,7 +37,6 @@ import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bas
 import {
   expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
-import { markGateEntered } from './gate-verdict.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
 export const RUN_DIRS = Object.freeze([
@@ -720,8 +719,9 @@ function isInvokedDirectly() {
 }
 
 if (isInvokedDirectly()) {
-  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
-  markGateEntered()
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   let payload = null
   try {

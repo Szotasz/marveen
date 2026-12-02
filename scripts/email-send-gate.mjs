@@ -37,7 +37,6 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { markGateEntered } from './hooks/gate-verdict.mjs'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -4667,8 +4666,9 @@ function isInvokedDirectly() {
   }
 }
 if (isInvokedDirectly()) {
-  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
-  markGateEntered()
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let payload
   try {
     payload = JSON.parse(readFileSync(0, 'utf-8'))

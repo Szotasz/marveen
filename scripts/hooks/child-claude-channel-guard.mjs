@@ -55,7 +55,6 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { markGateEntered } from './gate-verdict.mjs'
 
 const SAFE_FIRST_ARGS = new Set(['--version', '-v', '-V', '--help', '-h', 'install', 'update', 'auth'])
 // Subcommands that only edit configuration and start no MCP or plugin server.
@@ -287,7 +286,8 @@ function isEntryPoint() {
 }
 
 if (isEntryPoint()) {
-  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
-  markGateEntered()
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   main()
 }

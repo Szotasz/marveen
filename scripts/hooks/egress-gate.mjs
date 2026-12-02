@@ -49,7 +49,6 @@ import { readFileSync, appendFileSync, mkdirSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { markGateEntered } from './gate-verdict.mjs'
 
 // Derive repo root from this script's location (scripts/hooks/egress-gate.mjs).
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -507,8 +506,9 @@ function isInvokedDirectly() {
 }
 
 if (isInvokedDirectly()) {
-  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
-  markGateEntered()
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let payload
   try {
     payload = JSON.parse(readFileSync(0, 'utf-8'))

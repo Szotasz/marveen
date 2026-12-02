@@ -34,7 +34,6 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { splitSegments, stripDataPayloads } from './self-pace-gate.mjs'
-import { markGateEntered } from './hooks/gate-verdict.mjs'
 
 // SQL-shaped write patterns anchored on the kanban tables. Anchoring on the
 // verb+table pair (not on the binary name) is what catches heredoc bodies and
@@ -135,8 +134,9 @@ function isInvokedDirectly() {
 }
 
 if (isInvokedDirectly()) {
-  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
-  markGateEntered()
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let payload
   try {
     payload = JSON.parse(readFileSync(0, 'utf-8'))
