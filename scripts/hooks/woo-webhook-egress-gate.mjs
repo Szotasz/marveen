@@ -38,6 +38,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { markGateEntered } from './gate-verdict.mjs'
 
 const TOOL_RE = /__(create|update)_webhook$/
 const INSTALL_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -124,4 +125,8 @@ export function isInvokedDirectly(argv1 = process.argv[1]) {
   }
 }
 
-if (isInvokedDirectly()) main()
+if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
+  markGateEntered()
+  main()
+}

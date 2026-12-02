@@ -55,6 +55,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { markGateEntered } from './gate-verdict.mjs'
 
 const SAFE_FIRST_ARGS = new Set(['--version', '-v', '-V', '--help', '-h', 'install', 'update', 'auth'])
 // Subcommands that only edit configuration and start no MCP or plugin server.
@@ -285,4 +286,8 @@ function isEntryPoint() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
 }
 
-if (isEntryPoint()) main()
+if (isEntryPoint()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
+  markGateEntered()
+  main()
+}

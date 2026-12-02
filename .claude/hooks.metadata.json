@@ -199,7 +199,7 @@
         "hook": "fleet-freeze-gate",
         "gate": true,
         "purpose": "PreToolUse hook (matcher \"*\"), KILLSWITCH1022: while the fleet is frozen (store/fleet-freeze.json exists), every tool call is denied with exit 2.",
-        "fingerprint": "6415c41dc61eef7bfd3e72084b650cf5d94bd79cedef3303a37b039d157e8542"
+        "fingerprint": "b9e2597553ef0e098d7b4784def1974821b27822505c0d83581031fd2bb51010"
       },
       {
         "index": 1,
@@ -207,7 +207,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email sent from Bash.",
-        "fingerprint": "e776efb16254782dbd766925ff18b40b916be054468af44f40c1209fb9811ee7"
+        "fingerprint": "a740df63d2861b024ec9c4500de686307ef5c5b9a82a30b7b57450d102762f78"
       },
       {
         "index": 2,
@@ -215,7 +215,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (send_email tools).",
-        "fingerprint": "8e39692d26563ad7882ca6b6168203b4358544a0084319d76fbddc06d97e2389"
+        "fingerprint": "5a8d59ff4586e375be8a105fc7dab3740e484f559bb88e263d087f78aa0b2b4f"
       },
       {
         "index": 3,
@@ -223,7 +223,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (manage_email tools).",
-        "fingerprint": "d28f7090f07b35d406bafae851bbe76e7a84418f455b2650a41a4d0306ae3af6"
+        "fingerprint": "74d807386cd70a1d2d1a7d1b16ce0f011d595d4bdb1a4031a0beab0a67bdbf90"
       },
       {
         "index": 4,
@@ -231,7 +231,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (email server's messages multiplexer).",
-        "fingerprint": "72803da44326e6e920ddc620b9461237dc28ac494b763084c0cbce31b216f123"
+        "fingerprint": "5dbc6235de6a35f2c34aa2693c4037905f2f53904d2b00793ce0e67a202b7108"
       },
       {
         "index": 5,
@@ -239,7 +239,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (Gmail connector tools).",
-        "fingerprint": "5220ebfc9f3b5493c9e949d142180f6458d04c8d7eea651f85d674f5d2a154ea"
+        "fingerprint": "3fcd6c0f370dbf6159ea57a8141c3981b24feb99153e87759d308950fc27b269"
       },
       {
         "index": 6,
@@ -247,7 +247,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email drafts (draft_email tools).",
-        "fingerprint": "6e7287465ca5602a658cbda42f71af37a2c2adc60e86a71b167f9517468fee61"
+        "fingerprint": "acf7f8ac0f9e4569d5f9795b00e82c2919189fb64ed76abb7274aa97159e773f"
       },
       {
         "index": 7,
@@ -255,7 +255,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "a63063d86da110ed687f3c04bdc24b81ad9abb3e2ed5ee9c6f2f785e094cd8f5"
+        "fingerprint": "85a58de435a599bb61b1e9ab87b9e6eab9bb64486bec4e06ee1e69f464b2932d"
       },
       {
         "index": 8,
@@ -263,7 +263,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing Telegram reply / edit_message text.",
-        "fingerprint": "575350f3b4a45a448d2f751c91560a7715baeaac8df4d3f5e084419f0d627796"
+        "fingerprint": "4880afad90b1f9e931c3f01dffd4cd77035f9eaafe5afa302f2fc6d5efd06d63"
       },
       {
         "index": 9,
@@ -271,7 +271,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing Slack reply / edit_message text.",
-        "fingerprint": "56357a43fe05067a80306f4ee53a59e7a0d6129e964af83dca62d1d3b8c528be"
+        "fingerprint": "6d0d804e51f19e5d5f25c070a8d2a54b50c1f7298c8628fe57f2b1af9e3e1e4e"
       },
       {
         "index": 10,
@@ -279,7 +279,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing Discord reply / edit_message text.",
-        "fingerprint": "1936499482858873d9753de86f05e78294ff5e87e6c14052a92bc8b25f9a44af"
+        "fingerprint": "6613bd8b8a342602f8a016f9015e50994bbb25c36810fb5cc8e6fa496ac4e778"
       },
       {
         "index": 11,
@@ -287,7 +287,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email sent from Bash (EMAILKAPU901).",
-        "fingerprint": "22ca6b90a97a195f4c0c29f3523f1ba659ef5c59823b78fe5e6465e8f4ea6036"
+        "fingerprint": "e0d2d23d6e00bf3229b97bef0cef9f29ed6a612aafcd6b6a1eda07fb8dd18a3f"
       },
       {
         "index": 12,
@@ -295,7 +295,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (send_email tools).",
-        "fingerprint": "082494100284d9aaa499143377c95f3b06067052066808a5038cb191c493bffc"
+        "fingerprint": "0bceb7060e12572d9fc8d42462e683b9b0f21f3db00262bebf02cd58647c1936"
       },
       {
         "index": 13,
@@ -303,7 +303,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (manage_email tools).",
-        "fingerprint": "c5c45587ef73a466528afa7195833cc2f8a08410ca668259294fe632c2ae7c1f"
+        "fingerprint": "34820ee0424b6c57b5568fe354da86d2caf6f1333b3fee67a3903df3f393e402"
       },
       {
         "index": 14,
@@ -311,7 +311,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (email server's messages multiplexer).",
-        "fingerprint": "1e395afb2bc569c4827a20e6b27f0a55dfd983ce6c76a7ea88f76be81c1177e7"
+        "fingerprint": "e641bf0ebc30d6abe7a0fc521306dee3b2fccece25d6cdf4cfbed6ce0785aa5e"
       },
       {
         "index": 15,
@@ -319,7 +319,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (Gmail connector tools).",
-        "fingerprint": "cae1f1c4a94ce07731c39a50155bfe84f6638efeae71e70ebc973298e67a2058"
+        "fingerprint": "9177dab0d9490b22fb4fae102cbcf54c77edd70aed8d2a11aa7c9418630c75e3"
       },
       {
         "index": 16,
@@ -327,7 +327,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email drafts (draft_email tools).",
-        "fingerprint": "fd1dc7d7890c3aa50f39e155862496f24cb76e9c471906f6f288de130ea11d72"
+        "fingerprint": "a26aef3122b6b05cd000f7304118770f79afce02d3c36139e1969352171eec2d"
       },
       {
         "index": 17,
@@ -335,7 +335,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "cc33fc033e8a2b23427712b460362b2f0b3d5fd35d7227a0546fd6064688f05e"
+        "fingerprint": "5461116c9be98e62c88c69caf43c6def8b6644bdaf0d4260ea9dd32fc2a642ea"
       },
       {
         "index": 18,
@@ -351,7 +351,7 @@
         "hook": "egress-gate",
         "gate": true,
         "purpose": "PreToolUse hook: WebFetch egress allowlist enforcement.",
-        "fingerprint": "31bca13293070c612176fd02ff4d75c34cac727e4f2376806bfe8619f5ced81f"
+        "fingerprint": "b3ac4d69ce38b3b984e910d8d64abce453716f74eb4d713844d8f4c094c448f8"
       },
       {
         "index": 20,
@@ -375,7 +375,7 @@
         "hook": "db-write-gate",
         "gate": true,
         "purpose": "PreToolUse gate: agent writes to the dashboard's SECURITY surface (APPROVALDBGATE1030), for EVERY agent, the main agent included.",
-        "fingerprint": "15748936d630235411225fc994b6da9209eec6198f141e5766041794bd647b15"
+        "fingerprint": "7cc7cbda3a758d7d94abffffb55f8534e27d700ced76ba2fdde34da7ab5bd3a0"
       },
       {
         "index": 23,
@@ -383,7 +383,7 @@
         "hook": "shell-rescan-guard",
         "gate": true,
         "purpose": "PreToolUse gate: refuse a Bash command whose own TEXT will be re-scanned by the shell, because that is how prose becomes an executed command.",
-        "fingerprint": "6bbb15cd18e567d94863c8a05e89b985d19c46e43d2ec54feb855746bb7c28ac"
+        "fingerprint": "6987fa859ea6187a1518c16d72f8331a276c182006994e68df5f2777b77b32be"
       },
       {
         "index": 24,
@@ -399,7 +399,7 @@
         "hook": "woo-webhook-egress-gate",
         "gate": true,
         "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
-        "fingerprint": "ec3570cc2977f8a745bd5e4a6971a14b75d8c85ee3b4f9b7770a1d42db066227"
+        "fingerprint": "299779eee9a2b4797d5792bf3b76d061b45400143239a687f8d585f8b78a29e6"
       }
     ],
     "Stop": [

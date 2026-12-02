@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { markGateEntered } from './hooks/gate-verdict.mjs'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -146,7 +147,7 @@ export function readAgentSendExceptions() {
 // EXACTAPPROVALBIND (card 90a639ef): the approval hook command exactly as the
 // scaffold writes it. Keep this byte-identical to EMAIL_APPROVAL_COMMAND in
 // src/web/agent-scaffold.ts; the approval command drift test pins the equality.
-export const EMAIL_APPROVAL_GATE_COMMAND = 'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"'
+export const EMAIL_APPROVAL_GATE_COMMAND = 'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"'
 
 // SENDAPPROVALBIND (card f2ccb0bb, round 2): is the py approval gate actually
 // BOUND for this agent? The exception config above is read live, but the
@@ -4666,6 +4667,8 @@ function isInvokedDirectly() {
   }
 }
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
+  markGateEntered()
   let payload
   try {
     payload = JSON.parse(readFileSync(0, 'utf-8'))

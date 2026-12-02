@@ -338,4 +338,10 @@ def main():
 
 
 if __name__ == "__main__":
+    # HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. The own (protected)
+    # hooks dir goes to the END of sys.path, so it shadows nothing the gate imports.
+    import os as _gv_os, sys as _gv_sys
+    _gv_sys.path.append(_gv_os.path.dirname(_gv_os.path.realpath(__file__)))
+    import gate_verdict
+    gate_verdict.mark_entered()
     main()

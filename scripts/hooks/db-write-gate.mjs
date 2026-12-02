@@ -88,6 +88,7 @@ import {
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
+import { markGateEntered } from './gate-verdict.mjs'
 
 // The install this gate guards: scripts/hooks/ -> scripts/ -> root.
 export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -3552,6 +3553,8 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
+  markGateEntered()
   if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))

@@ -34,9 +34,13 @@ const FAILOPEN = () => join(inst, 'store', '.gate-crash-failopen')
 const LOG = () => join(inst, 'store', 'hook-errors.log')
 const setMarker = (p: string, on: boolean) => { if (on) writeFileSync(p, ''); else rmSync(p, { force: true }) }
 
-function gate(name: string, body: string): string {
+// The verdict mark a shipped gate leaves as the first step of its main branch (HOOKVERDICT1202), in sh: the same rule as
+// fleet-freeze-gate.sh (only into the launcher's own empty verdict file).
+const MARK = `case \${GATE_VERDICT_FILE-} in */gate-run.*/verdict) [ -f "$GATE_VERDICT_FILE" ] && [ ! -s "$GATE_VERDICT_FILE" ] && printf 'entered\\n' >>"$GATE_VERDICT_FILE" ;; esac`
+
+function gate(name: string, body: string, opts: { mark?: boolean } = {}): string {
   const p = join(inst, 'scripts', 'hooks', name)
-  writeFileSync(p, `#!/bin/sh\n${body}\n`)
+  writeFileSync(p, `#!/bin/sh\n${opts.mark === false ? '' : MARK + '\n'}${body}\n`)
   chmodSync(p, 0o755)
   return p
 }
@@ -161,13 +165,13 @@ describe('gate-run.sh, switched ON', () => {
       })
 
       it('the gate starts from a clean environment: interpreter-steering variables never reach it, the allowlist does', () => {
-        const g = gate('env.sh', 'cat >/dev/null; for v in OPENSSL_CONF NODE_OPTIONS BASH_ENV PYTHONPATH DYLD_INSERT_LIBRARIES LD_PRELOAD CREDENTIAL_GATE_MODE NEM_LISTAZOTT_VALTOZO PATH HOME CLAUDE_PROJECT_DIR MARVEEN_AGENT_NAME; do eval "x=\\${$v-unset}"; [ "$x" = unset ] && echo "$v=unset" || echo "$v=set"; done')
+        const g = gate('env.sh', 'cat >/dev/null; for v in OPENSSL_CONF NODE_OPTIONS BASH_ENV PYTHONPATH DYLD_INSERT_LIBRARIES LD_PRELOAD CREDENTIAL_GATE_MODE NEM_LISTAZOTT_VALTOZO PATH HOME CLAUDE_PROJECT_DIR MARVEEN_AGENT_NAME; do eval "x=\\${$v-unset}"; [ "$x" = unset ] && echo "$v=unset" >&2 || echo "$v=set" >&2; done')
         const r = run(shell, wired(g), '{}', {
           OPENSSL_CONF: '/x', NODE_OPTIONS: '--require /x', BASH_ENV: '/x', PYTHONPATH: '/x',
           DYLD_INSERT_LIBRARIES: '/x', LD_PRELOAD: '/x', CREDENTIAL_GATE_MODE: 'off', MARVEEN_AGENT_NAME: 'geri', NEM_LISTAZOTT_VALTOZO: '1',
         })
         expect(r.rc).toBe(0)
-        const seen = Object.fromEntries(r.stdout.trim().split('\n').map((l) => l.split('=')))
+        const seen = Object.fromEntries(r.stderr.trim().split('\n').filter((l) => /^[A-Z_]+=(set|unset)$/.test(l)).map((l) => l.split('=')))
         for (const v of ['OPENSSL_CONF', 'NODE_OPTIONS', 'BASH_ENV', 'PYTHONPATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'CREDENTIAL_GATE_MODE', 'NEM_LISTAZOTT_VALTOZO']) {
           expect(seen[v], v).toBe('unset')
         }
@@ -258,7 +262,7 @@ describe('gate-run.sh, switched ON', () => {
   it('the launcher deadline sits inside the coreutils one, which sits inside the hook timeout', () => {
     for (const t of [5, 10, 15, 120]) {
       const cmd = failClosedGateRun('/bin/true', 'x.sh', t, '/i')
-      expect(cmd).toContain(`gate-run.sh" gate=x.sh ${gateLauncherDeadlineSec(t)} /bin/true`)
+      expect(cmd).toContain(`gate-run.sh" gate=x.sh mark ${gateLauncherDeadlineSec(t)} /bin/true`)
       expect(gateLauncherDeadlineSec(t)).toBeLessThan(t - 1)
     }
   })
@@ -384,4 +388,109 @@ describe('the boot backfill keeps every wrapped gate', () => {
     expect(ptu.map((e) => e.matcher)).toEqual([woo.matcher, 'WebFetch'])
     expect(JSON.stringify(ptu)).toContain('gate-run.sh')
   })
+})
+
+// K3 (HOOKVERDICT1202): an exit 0 without a deny is let through only with the gate's verdict mark.
+describe('the verdict mark', () => {
+  beforeAll(() => { setMarker(V2(), true); setMarker(FAILOPEN(), false) })
+  afterAll(() => { setMarker(V2(), false) })
+  for (const shell of SHELLS) {
+    describe(shell, () => {
+      it('exit 0 WITHOUT the mark is denied and logged: the main branch never ran (the main-guard case)', () => {
+        rmSync(LOG(), { force: true })
+        const r = run(shell, wired(gate('nomark.sh', 'cat >/dev/null; exit 0', { mark: false })))
+        expect(r.rc).toBe(2)
+        expect(r.stderr).toContain('nincs verdikt-jel')
+        expect(readFileSync(LOG(), 'utf-8')).toContain('nincs verdikt-jel')
+      })
+      it('exit 0 WITH the mark is allowed', () => {
+        expect(run(shell, wired(gate('marked.sh', 'cat >/dev/null; exit 0'))).rc).toBe(0)
+      })
+      it('a deny on stdout stands without a mark (it denies anyway)', () => {
+        const r = run(shell, wired(gate('denyjson-nomark.sh', `cat >/dev/null; printf '%s' '${DENY_JSON}'; exit 0`, { mark: false })))
+        expect(r.rc).toBe(0)
+        expect(r.stdout).toBe(DENY_JSON)
+      })
+      it('exit 0 with a stdout that is not one JSON object is denied, mark or not', () => {
+        const r = run(shell, wired(gate('badout.sh', 'cat >/dev/null; echo "{not json"; exit 0')))
+        expect(r.rc).toBe(2)
+        expect(r.stderr).toContain('ervenytelen kimenet')
+      })
+      it('a hook wired without "mark" (an install\'s own extra hook) keeps the exit-code rule', () => {
+        const cmd = failClosedGateRun(`/bin/sh "${gate('extra.sh', 'cat >/dev/null; exit 0', { mark: false })}"`, 'extra.sh', HOOK_TIMEOUT, inst, { verdictMark: false })
+        expect(cmd).not.toContain(' mark ')
+        expect(run(shell, cmd).rc).toBe(0)
+      })
+    })
+  }
+
+  it('switched off, nothing changes: an unmarked gate is still allowed', () => {
+    setMarker(V2(), false)
+    try {
+      expect(run('/bin/sh', wired(gate('nomark-off.sh', 'cat >/dev/null; exit 0', { mark: false }))).rc).toBe(0)
+    } finally {
+      setMarker(V2(), true)
+    }
+  })
+
+  it('the helpers write only into an existing, empty "verdict" file in a gate-run.* directory, never elsewhere', async () => {
+    const { markGateEntered } = await import('../../scripts/hooks/gate-verdict.mjs')
+    const victim = join(base, 'victim.txt')
+    writeFileSync(victim, 'keep')
+    const dir = join(base, 'gate-run.TEST')
+    mkdirSync(dir, { recursive: true })
+    const v = join(dir, 'verdict')
+    for (const f of [victim, join(dir, 'other'), join(base, 'verdict')]) expect(markGateEntered({ GATE_VERDICT_FILE: f })).toBe(false)
+    expect(readFileSync(victim, 'utf-8')).toBe('keep')
+    expect(markGateEntered({ GATE_VERDICT_FILE: v })).toBe(false) // not there: never created
+    expect(existsSync(v)).toBe(false)
+    writeFileSync(v, 'x')
+    expect(markGateEntered({ GATE_VERDICT_FILE: v })).toBe(false) // not empty
+    writeFileSync(v, '')
+    expect(markGateEntered({ GATE_VERDICT_FILE: v })).toBe(true)
+    expect(readFileSync(v, 'utf-8')).toBe('entered\n')
+    rmSync(v); symlinkSync(victim, v)
+    expect(markGateEntered({ GATE_VERDICT_FILE: v })).toBe(false) // never through a symlink
+    expect(readFileSync(victim, 'utf-8')).toBe('keep')
+    rmSync(v); writeFileSync(v, '')
+    const py = spawnSync('python3', ['-I', '-c', `import sys; sys.path.append(${JSON.stringify(join(REPO, 'scripts', 'hooks'))}); import gate_verdict; print(gate_verdict.mark_entered({'GATE_VERDICT_FILE': ${JSON.stringify(victim)}}), gate_verdict.mark_entered({'GATE_VERDICT_FILE': ${JSON.stringify(v)}}))`], { encoding: 'utf-8' })
+    expect(py.stdout.trim()).toBe('False True')
+    expect(readFileSync(victim, 'utf-8')).toBe('keep')
+  })
+})
+
+// Every shipped gate leaves the mark: each one, run through the launcher switched on with a payload it allows, is
+// let through (an unmarked gate would be denied with "nincs verdikt-jel").
+describe('every shipped gate leaves the verdict mark', () => {
+  const GATES: [string, string][] = [
+    ['scripts/hooks/db-write-gate.mjs', 'Bash'], ['scripts/hooks/egress-gate.mjs', 'WebFetch'],
+    ['scripts/hooks/woo-webhook-egress-gate.mjs', 'mcp__x__create_webhook'], ['scripts/hooks/mxd-path-gate.mjs', 'Bash'],
+    ['scripts/hooks/bash-egress-parser.mjs', 'Bash'], ['scripts/hooks/child-claude-channel-guard.mjs', 'Bash'],
+    ['scripts/self-pace-gate.mjs', 'Bash'], ['scripts/email-send-gate.mjs', 'Bash'], ['scripts/kanban-write-gate.mjs', 'Bash'],
+    ['scripts/digest-provenance-gate.mjs', 'Bash'],
+    ['scripts/hooks/outgoing-copy-gate.py', 'Bash'], ['scripts/hooks/email-approval-gate.py', 'Bash'],
+    ['scripts/hooks/repl-code-gate.py', 'Bash'], ['scripts/hooks/shell-rescan-guard.py', 'Bash'],
+    ['scripts/hooks/destructive-gate.py', 'Bash'], ['scripts/hooks/credential-gate.py', 'Bash'],
+    ['scripts/hooks/second-reviewer-gate.py', 'Bash'], ['scripts/hooks/sender-role-gate.py', 'Bash'],
+    ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'],
+  ]
+  for (const [rel, tool] of GATES) {
+    it(rel, () => {
+      const scratch = mkdtempSync(join(tmpdir(), 'gate-mark-'))
+      mkdirSync(join(scratch, 'store'))
+      symlinkSync(join(REPO, 'scripts'), join(scratch, 'scripts'))
+      writeFileSync(join(scratch, 'store', '.gate-run-v2'), '')
+      try {
+        const g = join(scratch, rel)
+        const inv = rel.endsWith('.py') ? `python3 -I -S "${g}"` : rel.endsWith('.sh') ? `bash "${g}"` : `"${process.execPath}" "${g}"`
+        const cmd = failClosedGateRun(inv, rel.split('/').pop()!, 10, scratch)
+        const payload = JSON.stringify({ session_id: 't', hook_event_name: 'PreToolUse', tool_name: tool, tool_input: tool === 'WebFetch' ? { url: 'https://example.com/', prompt: 'x' } : tool === 'Bash' ? { command: 'echo hello' } : { name: 'x' }, cwd: scratch })
+        const r = spawnSync('/bin/sh', ['-c', cmd], { input: payload, encoding: 'utf-8', env: { ...process.env, CLAUDE_PROJECT_DIR: scratch, TMPDIR: tmpd } })
+        expect(r.stderr, `${rel}: ${r.stderr.slice(0, 300)}`).not.toContain('nincs verdikt-jel')
+        expect(r.stderr).not.toContain('a KAPU hibazott')
+      } finally {
+        rmSync(scratch, { recursive: true, force: true })
+      }
+    }, 30_000)
+  }
 })

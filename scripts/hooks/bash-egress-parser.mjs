@@ -387,6 +387,7 @@ function pythonUsesNetwork(text) {
 // those PASS, as before this rule: it reads what is plainly there and is not a fence around the rest
 // (a script written by the same command, an imported module, a path computed at run time).
 import { statSync as fileStat } from 'node:fs'
+import { markGateEntered } from './gate-verdict.mjs'
 const PY_VALUE_FLAG = new Set(['-W', '-X', '--check-hash-based-pycs'])
 const PY_FILE_MAX = 1024 * 1024
 // The directory a command at offset `at` runs in: the hook's cwd moved by every plain `cd DIR` before
@@ -2366,6 +2367,8 @@ export function mainScopeAppliesTo(env = process.env, home = homedir()) {
   return real(dir) !== real(join(home, '.claude'))
 }
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark.
+  markGateEntered()
   if (process.argv.includes('--main-scope') && !mainScopeAppliesTo()) process.exit(0)
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf-8')) } catch { process.exit(0) }
