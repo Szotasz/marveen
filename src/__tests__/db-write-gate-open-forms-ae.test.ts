@@ -120,6 +120,23 @@ describe('(e) its text as code beyond a substitution in place', () => {
     ['read a line, then eval', `read -r L < ${F}; eval "$L"`],
     ['mapfile, then eval of the array', `mapfile -t L < ${F}; eval "\${L[@]}"`],
   ])('%s is denied', (_, tail) => { expect(bash(H(F) + tail)).toEqual(DENY) })
+  // The shared parser reads `<<<` as one operator since 7d03a5e26, so these no longer fall to the fail-closed reading:
+  // the gate decides them itself. Each feeds the file's text to a program that runs its stdin as code.
+  it.each([
+    ['sh -s', `sh -s <<< "$(cat ${F})"`],
+    ['an interpreter', `python3 <<< "$(cat ${F})"`],
+    ['$(<f)', `bash <<< "$(<${F})"`],
+    ['no space after the operator', `bash <<<"$(cat ${F})"`],
+    ['an unquoted substitution', `bash <<< $(cat ${F})`],
+    ['bash -s --', `bash -s -- <<< "$(cat ${F})"`],
+    ['behind env', `env bash <<< "$(cat ${F})"`],
+    ['on an explicit fd 0', `bash 0<<< "$(cat ${F})"`],
+    ['through a pipe into a shell', `cat <<< "$(cat ${F})" | bash`],
+    ['to an argument-runner with a shell', `xargs -0 sh -c <<< "$(cat ${F})"`],
+  ])('a here-string, %s, is denied', (_, tail) => { expect(bash(H(F) + tail)).toEqual(DENY) })
+  it('a here-string of the file to a program that only reads it passes', () => {
+    expect(bash(H(F) + `wc -l <<< "$(cat ${F})"`)).toEqual(ALLOW)
+  })
 })
 
 describe('the same, with the path in a variable the command assigns itself', () => {

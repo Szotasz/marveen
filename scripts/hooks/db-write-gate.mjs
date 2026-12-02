@@ -1719,9 +1719,27 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if (rest.length && wrapperRunsItsArgs(segs, j, rest, names)) return true
     if (rest.length && assigns.some((a) => names.some((t) => wordNamesFile(a.value, t)))) return true
     if (subsName && substAsCode(rest, name)) return true
-    // (e) a here-string to a shell holding a substitution that reads the file (bash <<< "$(cat f)") needs no rule here:
-    // the gate denies it without one (on develop too); a dedicated check here survived as a mutant every gate test and
-    // five probe forms (sh -s, zsh with a backtick, python3, $(<f), the path in a variable).
+    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)", <<<$(<f), cat <<< ... | sh),
+    // when it reaches a program that runs its stdin as code. This used to need no rule: the shared parser could not
+    // read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<` as one operator
+    // (self-pace-gate, 7d03a5e26) the command is readable, so the rule has to be here.
+    if (subsName && s.own.includes('<<<') && hereStringReachesRunner(segs, j)) return true
+  }
+  return false
+}
+
+// A program that runs the text on its stdin (or the lines it reads) as code: a shell, an interpreter, source / . of
+// /dev/stdin, or an argument-runner. Any word of the segment counts, so env, sudo or nice before it count too; the
+// segments a pipe takes the stdin on to count as well (cat <<< "$x" | sh). A reader such as wc or grep does not.
+const STDIN_RUNNER_WORDS = new Set(['source', '.', 'xargs', 'parallel', 'eval'])
+function hereStringReachesRunner(segs, j) {
+  for (let m = j; m < segs.length; m++) {
+    if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
+    const words = wordsOf(segs[m].own) ?? []
+    if (words.some((w) => {
+      const b = String(w.value ?? '').split('/').pop()
+      return CODE_RUNNER_RX.test(b) || RESHELL_NAMES.has(b) || STDIN_RUNNER_WORDS.has(b)
+    })) return true
   }
   return false
 }
