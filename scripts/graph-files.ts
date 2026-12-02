@@ -135,14 +135,17 @@ async function main(): Promise<void> {
       break
     }
     case 'get': {
-      const { path, pdf } = parseGetArgs(process.argv.slice(3))
+      const { path, pdf, sharepoint } = parseGetArgs(process.argv.slice(3))
+      // Only --sharepoint BEFORE -- switches the target: target() scans all of
+      // argv and would misread a literal `--sharepoint` filename.
+      const getTarget: DriveTarget = sharepoint ? 'sharepoint' : 'onedrive'
       if (pdf) {
-        const bytes = await downloadPdf(path, target())
+        const bytes = await downloadPdf(path, getTarget)
         const out = await savePdfDownload(DOWNLOAD_DIR, path, bytes)
         console.log(`letoltve: ${out} (${human(bytes.byteLength)})`)
         break
       }
-      const bytes = await downloadFile(path, target())
+      const bytes = await downloadFile(path, getTarget)
       mkdirSync(DOWNLOAD_DIR, { recursive: true })
       const out = resolve(DOWNLOAD_DIR, basename(path))
       writeFileSync(out, bytes)

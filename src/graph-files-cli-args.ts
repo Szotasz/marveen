@@ -6,6 +6,8 @@
 export interface GetArgs {
   path: string
   pdf: boolean
+  /** `--sharepoint` given BEFORE `--`; a literal `--sharepoint` path is not a target switch. */
+  sharepoint: boolean
 }
 
 /**
@@ -20,6 +22,7 @@ export interface GetArgs {
 export function parseGetArgs(args: string[]): GetArgs {
   let path: string | undefined
   let pdf = false
+  let sharepoint = false
   let endOfOptions = false
   for (const a of args) {
     if (!endOfOptions && a === '--') {
@@ -27,7 +30,7 @@ export function parseGetArgs(args: string[]): GetArgs {
     } else if (!endOfOptions && a === '--pdf') {
       pdf = true
     } else if (!endOfOptions && a === '--sharepoint') {
-      // Boolean, consumed by target().
+      sharepoint = true
     } else if (!endOfOptions && a.startsWith('--')) {
       throw new Error(`graph-files: ismeretlen kapcsolo a get-hez: ${a}`)
     } else {
@@ -36,5 +39,5 @@ export function parseGetArgs(args: string[]): GetArgs {
     }
   }
   if (path === undefined || !path.trim()) throw new Error('graph-files: get requires a remote path')
-  return { path, pdf }
+  return { path, pdf, sharepoint }
 }

@@ -725,22 +725,39 @@ describe('savePdfDownload (atomic local output)', () => {
 
 describe('parseGetArgs (src/graph-files-cli-args.ts, used by scripts/graph-files.ts)', () => {
   it('parses the plain path', () => {
-    expect(cliArgs.parseGetArgs(['mappa/riport.docx'])).toEqual({ path: 'mappa/riport.docx', pdf: false })
+    expect(cliArgs.parseGetArgs(['mappa/riport.docx'])).toEqual({ path: 'mappa/riport.docx', pdf: false, sharepoint: false })
   })
 
   it('treats --pdf and --sharepoint as booleans that never eat a filename', () => {
     expect(cliArgs.parseGetArgs(['--pdf', 'riport.docx', '--sharepoint'])).toEqual({
       path: 'riport.docx',
       pdf: true,
+      sharepoint: true,
     })
-    expect(cliArgs.parseGetArgs(['riport.docx', '--pdf'])).toEqual({ path: 'riport.docx', pdf: true })
+    expect(cliArgs.parseGetArgs(['riport.docx', '--pdf'])).toEqual({ path: 'riport.docx', pdf: true, sharepoint: false })
   })
 
   it('supports -- for a filename starting with a dash', () => {
-    expect(cliArgs.parseGetArgs(['--pdf', '--', '-weird.docx'])).toEqual({ path: '-weird.docx', pdf: true })
-    expect(cliArgs.parseGetArgs(['--', '--double-dash'])).toEqual({ path: '--double-dash', pdf: false })
+    expect(cliArgs.parseGetArgs(['--pdf', '--', '-weird.docx'])).toEqual({ path: '-weird.docx', pdf: true, sharepoint: false })
+    expect(cliArgs.parseGetArgs(['--', '--double-dash'])).toEqual({ path: '--double-dash', pdf: false, sharepoint: false })
     // After --, every argument is literal: a second one is still too many paths.
     expect(() => cliArgs.parseGetArgs(['--pdf', '--', '-x', '--pdf'])).toThrowError(/egy tavoli/)
+  })
+
+  it('a literal --sharepoint filename after -- is a path, never the target switch', () => {
+    expect(cliArgs.parseGetArgs(['--pdf', '--', '--sharepoint'])).toEqual({
+      path: '--sharepoint',
+      pdf: true,
+      sharepoint: false,
+    })
+    // The flag before -- still counts; the identically spelled path after -- does not.
+    expect(cliArgs.parseGetArgs(['--sharepoint', '--pdf', '--', '--sharepoint'])).toEqual({
+      path: '--sharepoint',
+      pdf: true,
+      sharepoint: true,
+    })
+    // Without -- the spelling is the flag, and then the path is missing.
+    expect(() => cliArgs.parseGetArgs(['--sharepoint'])).toThrowError(/remote path/)
   })
 
   it('refuses unknown options, duplicate paths and a missing path', () => {
@@ -749,4 +766,5 @@ describe('parseGetArgs (src/graph-files-cli-args.ts, used by scripts/graph-files
     expect(() => cliArgs.parseGetArgs(['--pdf'])).toThrowError(/remote path/)
     expect(() => cliArgs.parseGetArgs(['   '])).toThrowError(/remote path/)
   })
+
 })
