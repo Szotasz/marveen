@@ -77,17 +77,21 @@ describe('/approvals (CMD920 test 19)', () => {
   // IDLATHATO1118: the list asked for "az id első jegyei" but never printed
   // them anywhere, so the owner could not type the decision without first
   // getting a confirm round -- and a confirm round that is lost leaves nothing.
-  // Every row must carry its own ready-to-paste command.
-  it('every row prints the ready decision command, id prefix included', () => {
+  // ONETAP1202: and the command must be ONE WORD, because a tap on a linked
+  // command sends only the token -- `/approvals 1 reject 8dfb` lost its
+  // arguments on the owner's phone and just re-listed.
+  it('every row prints a one-word, tappable decision command with its id prefix', () => {
     const nowSec = Math.floor(Date.now() / 1000)
     createApproval({ id: '8dfbe63a-aaaa', agent_id: 'mike', category: 'email_send', action_description: 'Teszt2', timeout_at: nowSec + 1200 })
     createApproval({ id: '77c1beef-bbbb', agent_id: 'mike', category: 'email_send', action_description: 'Másik', timeout_at: nowSec + 1200 })
 
     const text = approvalsListText()
     // Order-independent on purpose: what matters is that each row's command
-    // carries THAT row's number and THAT row's id prefix, never a neighbour's.
-    expect(text).toMatch(/(\d+)\. .*Teszt2.*\n\s+jóváhagy: \/approvals \1 approve 8dfb {2}· {2}elutasít: \/approvals \1 reject 8dfb/)
-    expect(text).toMatch(/(\d+)\. .*Másik.*\n\s+jóváhagy: \/approvals \1 approve 77c1/)
+    // carries THAT row's id prefix, never a neighbour's.
+    expect(text).toMatch(/Teszt2.*\n\s+jóváhagy: \/approve_8dfbe6 {2}· {2}elutasít: \/reject_8dfbe6/)
+    expect(text).toMatch(/Másik.*\n\s+jóváhagy: \/approve_77c1be/)
+    // nothing that a tap would drop: no argument after the command word
+    expect(text).not.toMatch(/\/approvals \d+ (approve|reject)/)
     // no instruction that names an argument the output never shows
     expect(text).not.toContain('<az id első jegyei>')
   })

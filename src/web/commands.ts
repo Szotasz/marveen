@@ -120,6 +120,18 @@ export interface ParsedCommand {
   raw: string
 }
 
+// ONETAP1202: a decision carried in the command TOKEN, because Telegram sends
+// only the token when the owner TAPS a linked command -- the arguments of
+// `/approvals 1 reject 9ab6` are dropped, and the tap just re-lists (measured
+// on the owner's phone, 2026-12-02 11:37: two taps, two fresh lists). So the
+// list prints `/approve_<id eleje>` and `/reject_<id eleje>`, which carry the
+// action and the request in one word, and this maps them onto the SAME
+// registered write command. Nothing is widened by it: resolution still runs
+// through `approvals` (kind: 'write'), so the inbound-evidence check and the
+// owner gate are exactly the ones the typed form passes, and the id prefix
+// still pins the decision to one request.
+const ONE_TAP_DECISION = /^(approve|reject)_([0-9a-z]{4,16})$/
+
 // `/Name@SomeBot arg1  arg2` -> { name: 'name', args: ['arg1', 'arg2'] }.
 // Returns null for anything that is not a slash command.
 export function parseCommand(text: string): ParsedCommand | null {
@@ -128,6 +140,11 @@ export function parseCommand(text: string): ParsedCommand | null {
   const parts = trimmed.split(/\s+/)
   const head = parts[0].slice(1).split('@')[0].toLowerCase()
   if (!head) return null
+  const tap = ONE_TAP_DECISION.exec(head)
+  // The sentinel first argument says "find the request by id prefix, not by
+  // list position": a tap carries no list, and a stale position could hit a
+  // neighbour.
+  if (tap && parts.length === 1) return { name: 'approvals', args: [`id:${tap[2]}`, tap[1]], raw: trimmed }
   return { name: head, args: parts.slice(1), raw: trimmed }
 }
 
