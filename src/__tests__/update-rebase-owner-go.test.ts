@@ -475,7 +475,8 @@ REBASE_OUTCOME=''; printf '[%s]' "$(rebase_json)"`
 // VERBATIM and run in the order update.sh has them; the last lines stand for the normal restore point further
 // down in update.sh (the same `pop_auto_stash` call, without the rebuild around it).
 function extractStashGuard(): string {
-  const start = UPDATE_SH.indexOf('STASHED_AUTO=0\n# INSTALLDIRTYTREE1103')
+  // The first bare `STASHED_AUTO=0` line, as update.sh's own note says; the updater-hop claim (#3271) follows it.
+  const start = UPDATE_SH.indexOf('STASHED_AUTO=0\n')
   expect(start, 'stash guard not found in update.sh').toBeGreaterThan(-1)
   const end = UPDATE_SH.indexOf('\n# A failed build names the untracked', start)
   expect(end, 'stash guard end marker not found').toBeGreaterThan(start)
@@ -491,6 +492,7 @@ INSTALL_DIR="${inst}"
 CURRENT_BRANCH="main"
 RED=''; NC=''; ORANGE=''; GREEN=''
 RESULT_MSG=""; RESULT_STATUS="failed"
+UPDATE_HOP_STASHED=0
 ${extractStashGuard()}
 echo "STASHED_AUTO_AFTER_GUARD=$STASHED_AUTO"
 ${extractBlock()}
