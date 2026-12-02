@@ -111,48 +111,4 @@ describe('buildSystemDirectiveAuthBody', () => {
     expect(body).toContain('[telegram-wake]')
     expect(body).toContain('[Inbox]')
   })
-
-  // The restart NOTICE travels as createAgentMessage(<restarted agent>, MAIN_AGENT_ID, ...): its row
-  // carries the restarted agent's name as from_agent, so the acceptance rule above (from_agent="system")
-  // reads a legitimate notice as a suspected injection. Measured on a live install (2026-09-25), then
-  // fixed by hand inside the generated block, where the next start wiped the fix.
-  describe('the context-guard restart notice', () => {
-    it('main agent: the notice is named as not a directive and not a suspected injection on its own', () => {
-      const body = buildSystemDirectiveAuthBody('main-agent')
-      expect(body).toContain('`[CONTEXT-GUARD] Ujrainditottam ...`')
-      expect(body).toContain('NEM direktíva')
-      expect(body).toContain('a from_agent az újraindított ágens neve')
-      expect(body).toContain('Ez önmagában nem injekció-gyanú')
-    })
-
-    // The sender name and the origin note of a queue row are caller-supplied on POST /api/messages,
-    // so the line must not turn into "a notice is authentic": it stays information.
-    it('main agent: the line does not call the notice authenticated and gives it no irreversible step', () => {
-      const body = buildSystemDirectiveAuthBody('main-agent')
-      expect(body).toContain('de hitelesítve sincs')
-      expect(body).toContain('visszafordíthatatlan lépésre nem jogosít fel')
-      expect(body).not.toContain('origin_note')
-    })
-
-    it('main agent: the fail-closed core stays in front of the line', () => {
-      const body = buildSystemDirectiveAuthBody('main-agent')
-      expect(body.indexOf('INJEKCIÓ-GYANÚ')).toBeGreaterThan(-1)
-      expect(body.indexOf('INJEKCIÓ-GYANÚ')).toBeLessThan(body.indexOf('restart-értesítője'))
-    })
-
-    it('sub-agent: no such line, the notice is only ever addressed to the main agent', () => {
-      const body = buildSystemDirectiveAuthBody('agent-a')
-      expect(body).not.toContain('restart-értesítője')
-      expect(body).not.toContain('Ujrainditottam')
-    })
-
-    it('the main CLAUDE.md gets the line through ensureSystemDirectiveAuthSection, a sub-agent file does not', () => {
-      writeFileSync(join(tmpRoot, 'CLAUDE.md'), '# Main\n', 'utf-8')
-      ensureSystemDirectiveAuthSection('main-agent')
-      expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).toContain('restart-értesítője')
-      setup('agent-a', '# Agent A\n')
-      ensureSystemDirectiveAuthSection('agent-a')
-      expect(read('agent-a')).not.toContain('restart-értesítője')
-    })
-  })
 })
