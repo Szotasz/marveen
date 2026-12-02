@@ -77,6 +77,7 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "telegram-reply-guard",
     "channel-reply-guard",
     "googlechat-thread-guard",       # a Google Chat reply that would open a new thread (PELENKAGCHAT1113)
+    "owner-action-gate",             # a channel reply that hands the owner a step the agent could take (OWNERSTEP1202)
     "channel-process-gate",
     "child-claude-channel-guard",
     # fleet control (KILLSWITCH1022): the red button must not be env-disabled

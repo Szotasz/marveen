@@ -400,6 +400,14 @@
         "gate": true,
         "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
         "fingerprint": "b177d8b74184f7b53e9c4c5f0926ef9ed1dbea8a6ea9b240862192aeb2d58718"
+      },
+      {
+        "index": 26,
+        "id": "pre-tool-use/owner-action-gate",
+        "hook": "owner-action-gate",
+        "gate": true,
+        "purpose": "Stops a Telegram, Slack or Discord reply that hands the owner a UI step the agent could take itself, unless the message marks it as owner-only with a permission proposal (OWNERSTEP1202).",
+        "fingerprint": "0a88d052a5424d907f87bf8a1a9b440be945dea33ee28ff976726545e1c8ea73"
       }
     ],
     "Stop": [

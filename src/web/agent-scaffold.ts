@@ -1487,6 +1487,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsOwnerActionGate(name)) injectOwnerActionGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
   if (senderRolePolicy) {
     injectSenderRoleGate(existing, senderRolePolicy)
@@ -3251,6 +3252,53 @@ export function ensureSlackCopyGate(name: string): boolean {
   })
   if (wiredHere && hookCommandWired(JSON.stringify(ptu), command)) return false
   injectSlackCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// OWNERSTEP1202. The owner-step gate (scripts/hooks/owner-action-gate.py) on every channel reply tool: a message to
+// the owner must not hand over a UI step (click, open, log in, turn on, type in, paste) the agent could take itself,
+// unless it marks the step as owner-only with a permission proposal. One matcher for the three channels, because the
+// rule is about the recipient, not the channel.
+export const OWNER_ACTION_GATE_MATCHER = [
+  'mcp__plugin_telegram_telegram__reply', 'mcp__plugin_telegram_telegram__edit_message',
+  'mcp__plugin_slack-channel_slack__reply', 'mcp__plugin_slack-channel_slack__edit_message',
+  'mcp__plugin_discord_discord__reply', 'mcp__plugin_discord_discord__edit_message',
+].join('|')
+const OWNER_ACTION_GATE_SCRIPT = 'owner-action-gate.py'
+
+// Every sub-agent. The main agent carries the same group in its committed project settings (.claude/settings.json).
+export function agentGetsOwnerActionGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID
+}
+
+// Idempotent; replaces only this script's own entries, so nothing else on the same tools is touched.
+export function injectOwnerActionGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', OWNER_ACTION_GATE_SCRIPT))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = { matcher: OWNER_ACTION_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [...prev.filter((e) => !JSON.stringify(e).includes(OWNER_ACTION_GATE_SCRIPT)), entry]
+}
+
+// Boot migration for agents scaffolded before the gate existed. Returns true if written.
+export function ensureOwnerActionGate(name: string): boolean {
+  if (!agentGetsOwnerActionGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', OWNER_ACTION_GATE_SCRIPT))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object') ? settings.hooks as Record<string, unknown> : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  const wiredHere = ptu.some((e) => JSON.stringify(e).includes(OWNER_ACTION_GATE_SCRIPT)
+    && (e as { matcher?: unknown })?.matcher === OWNER_ACTION_GATE_MATCHER)
+  if (wiredHere && hookCommandWired(JSON.stringify(ptu), command)) return false
+  injectOwnerActionGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
