@@ -118,7 +118,7 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
     expect(body).toContain(`\\${AT}canary.txt`)
     expect(body).toContain(`see \\${AT}../outside.txt here`)
     expect(body).toContain(`\t\\${AT}~/.ssh/id_rsa`)
-    // The same rule as the pane delivery (neutralizeAtMentions): after a semicolon, and inside a code block too.
+    // The pane delivery's measured rule is covered too: after a semicolon, and inside a code block.
     expect(body).toContain(`one;\\${AT}semi.txt`)
     // A no-break space is whitespace to the rule too (the pane rule was measured with it; Samu's #3276 ask).
     expect(body).toContain(`nbsp\u00A0\\${AT}nbsp.txt`)

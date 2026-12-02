@@ -10,7 +10,6 @@ import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
-import { neutralizeAtMentions } from './pane-text.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '../config-registry.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
@@ -4800,10 +4799,11 @@ export function ensurePaneAtEscapeSection(name: string): void {
 // 2.1.333 (claude -p, no tools, canary files), a SOUL.md imported from the CLAUDE.md put the file named on one of
 // its own at-sign lines into the context, with no tool call. A SOUL.md is written from the dashboard and travels in
 // agent packages, so an import would make it a way to attach any file next to the agent. Instead its TEXT is
-// copied into this generated block on every start, with a backslash before every at-sign that stands at the start
-// of a line or after whitespace or a semicolon (neutralizeAtMentions, the ENVATLEAK1114 rule). Measured the same
-// day inside a CLAUDE.md: an at-sign at the line start or after a space is expanded; after a backslash, a letter,
-// a parenthesis or a colon it is not. Every "<!--" in the text is broken up, so the text can never close this
+// copied into this generated block on every start, with a backslash before every at-sign that does not follow a
+// letter, a digit or a backslash (fail-closed, Dani #3276; a superset of the ENVATLEAK1114 pane rule in pane-text.ts).
+// Measured the same day inside a CLAUDE.md: an at-sign at the line start or after a space or a no-break space is
+// expanded; after a backslash, a letter, a parenthesis or a colon it is not. The other forms were not measured,
+// hence fail-closed. Every "<!--" in the text is broken up, so the text can never close this
 // block or forge another generated block's marker.
 //
 // A missing, unreadable or empty SOUL.md removes the block, so an agent without one starts exactly as before. The
@@ -4838,11 +4838,10 @@ export function buildSoulBody(soul: string, forMain = false): string | null {
   if (!text) return null
   const en = agentTextLang() === 'en'
   const { kept, cut } = cutSoulText(text)
-  // The shared, measured rule first (neutralizeAtMentions: line start, whitespace, ';'), then fail-closed for this copy
-  // (Dani, #3276): a backslash before EVERY at-sign that does not follow a letter, a digit or a backslash. The forms
-  // after a quote, a backtick, a bracket, a brace, '<', a comma or '|' were never measured, and an email address
-  // (after a letter) keeps its shape.
-  const safe = neutralizeAtMentions(kept.replace(/<!--/g, '<!- -')).replace(SOUL_AT_FAILCLOSED_RX, '\\$&')
+  // A backslash before EVERY at-sign that does not follow a letter, a digit or a backslash (fail-closed, Dani #3276).
+  // It covers the measured pane rule (line start, whitespace, ';') and the forms that were never measured (after a
+  // quote, a backtick, a bracket, a brace, '<', a comma or '|'); an email address (after a letter) keeps its shape.
+  const safe = kept.replace(/<!--/g, '<!- -').replace(SOUL_AT_FAILCLOSED_RX, '\\$&')
   const lines = forMain
     ? (en
         ? [`## Personality of the main agent (${MAIN_AGENT_ID}, from the root SOUL.md)`, '',
