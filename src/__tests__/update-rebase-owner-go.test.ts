@@ -475,8 +475,10 @@ REBASE_OUTCOME=''; printf '[%s]' "$(rebase_json)"`
 // VERBATIM and run in the order update.sh has them; the last lines stand for the normal restore point further
 // down in update.sh (the same `pop_auto_stash` call, without the rebuild around it).
 function extractStashGuard(): string {
-  const start = UPDATE_SH.indexOf('STASHED_AUTO=0\n# INSTALLDIRTYTREE1103')
-  expect(start, 'stash guard not found in update.sh').toBeGreaterThan(-1)
+  // The guard starts at the line that resets STASHED_AUTO. The lines right after it changed once already (the updater
+  // hop of #3271 claims an earlier stash there), so the anchor is that one whole line, not its neighbour.
+  const start = UPDATE_SH.indexOf('\nSTASHED_AUTO=0\n') + 1
+  expect(start, 'stash guard not found in update.sh').toBeGreaterThan(0)
   const end = UPDATE_SH.indexOf('\n# A failed build names the untracked', start)
   expect(end, 'stash guard end marker not found').toBeGreaterThan(start)
   // The order the fix relies on: the stash guard comes before the divergence block.
@@ -491,6 +493,7 @@ INSTALL_DIR="${inst}"
 CURRENT_BRANCH="main"
 RED=''; NC=''; ORANGE=''; GREEN=''
 RESULT_MSG=""; RESULT_STATUS="failed"
+UPDATE_HOP_STASHED="\${UPDATE_HOP_STASHED:-0}"
 ${extractStashGuard()}
 echo "STASHED_AUTO_AFTER_GUARD=$STASHED_AUTO"
 ${extractBlock()}
@@ -575,5 +578,39 @@ describe('STASHREBASE1201: a dirty AND diverged install, AUTO_STASH=1 with the o
     expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
     expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
     expect(getApproval(id)!.consumed_at).toBeNull()
+  })
+
+  // After an updater hop the previous update.sh stashed before its pull, and this run starts on a clean tree with
+  // UPDATE_HOP_STASHED=1. The guard claims that stash, so the pop after the rebase still puts the change back.
+  it('after an updater hop (UPDATE_HOP_STASHED=1): the earlier auto-stash is claimed and popped after the rebase', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    g(inst, 'stash', 'push', '-m', 'marveen-update-auto-stash 20261202-180000')
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { UPDATE_HOP_STASHED: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).not.toContain('Lokalis valtozasok stash-elve')
+    const at = (s: string) => r.out.indexOf(s)
+    expect(at('STASHED_AUTO_AFTER_GUARD=1')).toBeGreaterThan(-1)
+    expect(at('Rebase kesz: 1 helyi modositas atrakva')).toBeGreaterThan(at('STASHED_AUTO_AFTER_GUARD=1'))
+    expect(at('POPPED_AT_RESTORE_POINT')).toBeGreaterThan(at('Rebase kesz: 1 helyi modositas atrakva'))
+    expect(g(inst, 'log', '-1', '--format=%s')).toBe('local-fix')
+    expect(g(inst, 'rev-parse', 'HEAD~1')).toBe(target)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('UPDATE_HOP_STASHED=1 with a stash the updater did not make: not claimed, the stash stays untouched', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    g(inst, 'stash', 'push', '-m', 'owner work in progress')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { UPDATE_HOP_STASHED: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).toContain('STASHED_AUTO_AFTER_GUARD=0')
+    expect(r.out).not.toContain('POPPED_AT_RESTORE_POINT')
+    expect(stashList(inst)).toContain('owner work in progress')
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('')
   })
 })
