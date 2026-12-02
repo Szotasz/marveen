@@ -1705,11 +1705,10 @@ describe('A9: another bot\'s message, only on an explicit mention, within the lo
     expect(ext.explicitlyAddressed(`<@${SELF}>`, undefined)).toBe(false)
   })
 
-  it('botSenderAllowed: named in allowFrom or holding a channel role; an empty allowFrom never lets a bot in', () => {
-    expect(ext.botSenderAllowed([BOT], undefined, BOT, [])).toBe(true)
-    expect(ext.botSenderAllowed([], [ROLE], BOT, [ROLE])).toBe(true)
-    expect(ext.botSenderAllowed([], undefined, BOT, [])).toBe(false) // humans: anyone; bots: nobody
-    expect(ext.botSenderAllowed([OWNER], [ROLE], BOT, [])).toBe(false)
+  it('botSenderAllowed: only its id in allowFrom; an empty allowFrom never lets a bot in', () => {
+    expect(ext.botSenderAllowed([BOT], BOT)).toBe(true)
+    expect(ext.botSenderAllowed([], BOT)).toBe(false) // humans: anyone; bots: nobody
+    expect(ext.botSenderAllowed([OWNER], BOT)).toBe(false)
   })
 
   it('the loop constants are pinned', () => {
@@ -1793,9 +1792,11 @@ describe('A9: another bot\'s message, only on an explicit mention, within the lo
     ] as Array<[unknown, string]>) expect(h.pass(m), why).toBe(false)
   })
 
-  it('the overlay\'s gate, run: a channel role lets a bot in; an empty allowFrom does not; a thread counts with its parent', () => {
+  it('the overlay\'s gate, run: a channel role does not let a bot in (#3208 security review); an empty allowFrom does not; a thread counts with its parent', () => {
     const r = botGate({ groups: { [CH]: { allowFrom: [] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
-    expect(r.pass(r.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(true)
+    expect(r.pass(r.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(false)
+    const named = botGate({ groups: { [CH]: { allowFrom: [BOT] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
+    expect(named.pass(named.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(true) // control: the same bot, named in allowFrom
     const e = botGate({ groups: { [CH]: { allowFrom: [] } } })
     expect(e.pass(e.msg(`<@${SELF}> x`))).toBe(false)
     const t = botGate()

@@ -707,11 +707,11 @@ export function explicitlyAddressed(content: string, selfId: string | null | und
   return !!selfId && (content.includes(`<@${selfId}>`) || content.includes(`<@!${selfId}>`))
 }
 
-// A bot must be named for the channel: in its allowFrom, or holding one of its roles (B1). An empty allowFrom,
-// which lets anyone human speak, never lets a bot in.
-export function botSenderAllowed(groupAllowFrom: readonly string[], allowRoles: readonly string[] | undefined, botId: string, memberRoleIds: readonly string[]): boolean {
-  if (groupAllowFrom.includes(botId)) return true
-  return !!allowRoles && allowRoles.length > 0 && memberRoleIds.some(r => allowRoles.includes(r))
+// A bot must be named for the channel: its id in the channel's allowFrom. An empty allowFrom, which lets anyone human
+// speak, never lets a bot in. A channel role (B1) does not either: those roles were set up for people, and a bot holding
+// one may repost text that others wrote (#3208 security review).
+export function botSenderAllowed(groupAllowFrom: readonly string[], botId: string): boolean {
+  return groupAllowFrom.includes(botId)
 }
 
 // The loop guard, per channel (a thread counts with its parent). Pinned by tests.

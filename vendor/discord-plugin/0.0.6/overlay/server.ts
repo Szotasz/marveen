@@ -1616,7 +1616,7 @@ async function livenessTick(): Promise<void> { // MARVEEN-EXT
 setInterval(() => { void livenessTick() }, LIVENESS.probeIntervalMs).unref() // MARVEEN-EXT
 
 // DCEXT1111 A9: another bot's message passes only when it names this bot in its text, in an allowed server channel // MARVEEN-EXT
-// that lists that bot (allowFrom, or one of its roles), and within the loop guard. Never our own, never in a DM. // MARVEEN-EXT
+// that names that bot in its allowFrom (a channel role does not count), and within the loop guard. Never our own, never in a DM. // MARVEEN-EXT
 const botLoop = new BotLoopGuard(m => process.stderr.write(`${m}\n`)) // MARVEEN-EXT
 function botMessageMayPass(msg: Message): boolean { // MARVEEN-EXT
   if (msg.author.id === client.user?.id || msg.channel.type === ChannelType.DM || !msg.guild) return false // MARVEEN-EXT
@@ -1624,7 +1624,7 @@ function botMessageMayPass(msg: Message): boolean { // MARVEEN-EXT
   const key = msg.channel.isThread() ? msg.channel.parentId ?? msg.channelId : msg.channelId // MARVEEN-EXT
   const policy = loadAccess().groups[key] // MARVEEN-EXT
   if (!policy) return false // MARVEEN-EXT
-  if (!botSenderAllowed(policy.allowFrom ?? [], EXT.channelPolicy[key]?.allowRoles, msg.author.id, memberRoleIds(msg.member))) return false // MARVEEN-EXT
+  if (!botSenderAllowed(policy.allowFrom ?? [], msg.author.id)) return false // MARVEEN-EXT
   return botLoop.allow(key, Date.now()) // MARVEEN-EXT
 } // MARVEEN-EXT
 
