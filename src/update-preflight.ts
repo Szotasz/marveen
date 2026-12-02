@@ -164,7 +164,13 @@ export function checkNoConcurrentUpdate(pf: PidfileRunner): ConcurrencyResult {
   }
 }
 
-export async function checkUpdatePreflight(git: GitRunner): Promise<PreflightResult> {
+export interface PreflightOptions {
+  // The caller already agreed to the managed stash (update.sh AUTO_STASH=1):
+  // a dirty tree is then no refusal, and the checks AFTER it still run.
+  autoStash?: boolean
+}
+
+export async function checkUpdatePreflight(git: GitRunner, opts: PreflightOptions = {}): Promise<PreflightResult> {
   const branch = (await git.currentBranch()).trim()
 
   // `git rev-parse --abbrev-ref HEAD` prints "HEAD" on a detached
@@ -215,7 +221,13 @@ export async function checkUpdatePreflight(git: GitRunner): Promise<PreflightRes
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
     .filter((l) => !/\sHEARTBEAT\.md$/.test(l))
-  if (dirty.length > 0) {
+  // STASHREBASE1201: with autoStash the dirty tree is update.sh's to stash, so
+  // it must not end the preflight here. Returning 'dirty-tree' first hid a
+  // diverged history behind it: the apply route skipped the refusal for the
+  // stash, update.sh stashed, found the divergence with no approval, and died
+  // at exit 5 (measured 2026-12-01, 23 dirty paths, 35 ahead / 63 behind,
+  // three runs). The rebase-approval dialog was never reached.
+  if (dirty.length > 0 && opts.autoStash !== true) {
     return {
       ok: false,
       reason: 'dirty-tree',
@@ -230,9 +242,10 @@ export async function checkUpdatePreflight(git: GitRunner): Promise<PreflightRes
   // invisible (the update looks "started" then reloads to the same commit
   // list). Catch it here with an actionable message instead of that silent
   // death. A running agent committing to its own tracked CLAUDE.md/SOUL.md/
-  // task-config is the usual cause. The tree is clean (changes are
-  // committed), so the dirty-tree stash cannot help; reconciliation is a
-  // separate, explicit step.
+  // task-config is the usual cause. The stash cannot help with it (those
+  // changes are committed); reconciliation is a separate, explicit step. The
+  // tree is clean here, or dirty with the stash already agreed (autoStash):
+  // update.sh then stashes first, replays with the owner's approval, and pops.
   // Ahead ALONE is deliberately NOT blocked: update.sh stopped refusing on
   // it (the operator's checkout sat 53 ahead / 0 behind on 2026-08-30 and
   // was locked out of its own updater), but this copy of the rule was never
