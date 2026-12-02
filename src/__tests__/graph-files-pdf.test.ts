@@ -238,7 +238,14 @@ describe('downloadPdf: addressing and the shared credential path', () => {
   it('aborts a hung first Graph request deterministically under fake timers', async () => {
     vi.useFakeTimers()
     const seen: Array<AbortSignal | null | undefined> = []
+    const graphUrls: string[] = []
     const hangRequest = (url: string | URL, init: RequestInit) => {
+      if (isTokenUrl(url)) {
+        tokenCalls++
+        return Promise.resolve(tokenResponse())
+      }
+      graphUrls.push(String(url))
+      expect(String(url).includes(client.GRAPH_BASE)).toBe(true)
       seen.push(init.signal)
       return new Promise<Response>((_, reject) => {
         init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
@@ -247,10 +254,13 @@ describe('downloadPdf: addressing and the shared credential path', () => {
     vi.stubGlobal('fetch', vi.fn(hangRequest))
     const hungAssert = expect(m.downloadPdf('riport.docx')).rejects.toThrowError(/timeout/)
     await vi.advanceTimersByTimeAsync(client.UPLOAD_TIMEOUT + 1000)
+    // The hung hop must be the Graph request, not the token mint.
+    expect(tokenCalls).toBe(1)
+    expect(graphUrls).toEqual([expect.stringContaining(client.GRAPH_BASE)])
+    expect(seen.length).toBe(1)
+    expect(seen[0]).toBeInstanceOf(AbortSignal)
+    expect(seen[0]?.aborted).toBe(true)
     await hungAssert
-    expect(seen.length).toBeGreaterThan(0)
-    expect(seen.every((s) => s instanceof AbortSignal)).toBe(true)
-    expect(seen.every((s) => s?.aborted)).toBe(true)
   })
 
   it('aborts a stalled first Graph body after the headers resolved', async () => {
