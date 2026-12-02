@@ -30,7 +30,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { recordApprovalTeamsCard, getApprovalTeamsCard, decideApprovalFromTeams, getApproval, getDb, type Approval } from '../db.js'
 import { renderAgentSpec, type AgentSpec } from './agent-create-spec.js'
 import { logger } from '../logger.js'
-import { verifiedEnvelope, type MailEnvelope } from '../approval-envelope.js'
+import { verifiedEnvelope, connectorFacts, type MailEnvelope } from '../approval-envelope.js'
 import { createChannelTokenVerifier, type ChannelTokenVerifier } from '../bot-channel-token.js'
 import { resolveTeamsTarget, type TeamsCreds, type sendTeamsMessage } from '../teams-send.js'
 import { formatDecisionTime, type ApprovalLang } from './approval-texts.js'
@@ -175,6 +175,7 @@ export function renderApprovalCard(approval: Approval, env: MailEnvelope | null,
   if (env.bcc && env.bcc.length > 0) facts.push({ title: t.bcc, value: env.bcc.join(', ') })
   if (env.account) facts.push({ title: t.account, value: String(env.account) })
   if (env.reply_to && env.reply_to.length > 0) facts.push({ title: t.replyTo, value: env.reply_to.join(' / ') })
+  facts.push(...connectorFacts(env, lang))
   if (env.render) facts.push({ title: t.render, value: env.render })
   if (env.body_format) facts.push({ title: t.format, value: env.body_format })
   if (env.html_sha256) facts.push({ title: 'HTML sha256', value: env.html_sha256 })

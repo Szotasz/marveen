@@ -85,7 +85,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
-  memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--supersedes <id>[,<id>...]]
+  memory-save <agent> <hot|warm|cold|shared> {<keywords> | --keywords-file <file>} <content-file> [--supersedes <id>[,<id>...]]
+                (--keywords-file: the keywords from a file, one line or one keyword per line, in place of <keywords>)
                 (--supersedes: your own older memories this one replaces; the server retracts them)
   memory-retract <memory-id> <agent>
                 (takes back your own memory: it leaves the lists and the search, it is not deleted)
@@ -140,7 +141,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   password-reset-request [<dashboard-username>]
                 (a forgotten dashboard password, when the owner asked: the server sends a one-time code to the owner's
                  private chat, and the answer never carries it. Without a name: the only dashboard user)
-A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line."""
+A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
+The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 
 
 class UsageError(Exception):
@@ -318,6 +320,14 @@ def parse_id_list(value, what):
     return ids
 
 
+def keywords_from_file(path):
+    """memory-save --keywords-file: the keywords as one string, the file's non-empty lines joined with ', '."""
+    lines = [line.strip() for line in read_text(path).splitlines() if line.strip()]
+    if not lines:
+        fail_usage(f'memory-save: the keywords file {path} is empty')
+    return ', '.join(lines)
+
+
 def check_category(value):
     if value not in CATEGORIES:
         fail_usage(f'invalid category: {value!r} (one of {", ".join(CATEGORIES)})')
@@ -439,9 +449,23 @@ def build_request(verb, args):
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
     if verb == 'memory-save':
         supersedes = take_opt(args, '--supersedes')
-        agent, category, keywords, content_file = positional(args, 4, verb)
+        # MEMKWFILE1202: the keywords are the agent's own text, as the content is, but only the content came from a
+        # file. A check that reads a call's file arguments before it runs (a hook, a homoglyph or secret scan) saw the
+        # content and never the keywords, and a keyword that is off by one look-alike letter is invisible to the
+        # search that should find it. --keywords-file brings the keywords from a file too; <keywords> is then left out.
+        keywords_file = take_opt(args, '--keywords-file')
+        if keywords_file is None:
+            agent, category, keywords, content_file = positional(args, 4, verb)
+        else:
+            if len([a for a in args if not a.startswith('--')]) == 4:
+                fail_usage('memory-save: --keywords-file takes the place of <keywords>, give one of the two')
+            agent, category, content_file = positional(args, 3, verb)
+            if keywords_file == '-' and content_file == '-':
+                fail_usage('memory-save: the keywords and the content cannot both come from stdin')
         check(agent, NAME_RE, 'agent name')
         replaced = parse_id_list(supersedes, '--supersedes') if supersedes is not None else None
+        if keywords_file is not None:
+            keywords = keywords_from_file(keywords_file)
         body = {'agent_id': agent, 'content': read_text(content_file), 'category': check_category(category), 'keywords': keywords}
         if not body['content'].strip():
             fail_usage('memory-save: the content is empty')

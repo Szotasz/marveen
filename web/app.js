@@ -17211,7 +17211,10 @@ document.getElementById('updatesCheckBtn').addEventListener('click', async () =>
 // replayed and the upstream commit. The owner approves exactly that plan: its hash goes back, and the server
 // refuses when the plan changed meanwhile. Then the update runs with that approval. Every text goes in through
 // textContent (commit subjects are free text from the install).
-async function offerRebaseUpdate() {
+// STASHREBASE1201: autoStash is the stash the owner already agreed to in the dirty-tree dialog; it rides along
+// into the approved run. Dropping it here sent a dirty AND diverged install back to 'dirty-tree' with the
+// approval id lost, so the update could never start from the dashboard.
+async function offerRebaseUpdate(autoStash) {
   let plan
   try {
     const r = await fetch('/api/updates/rebase-plan')
@@ -17276,7 +17279,7 @@ async function offerRebaseUpdate() {
     showToast(t('updates.rebase.approve_failed', { msg: approval.error || ('HTTP ' + a.status) }), { kind: 'error', duration: 12000 })
     return
   }
-  await runUpdate(false, approval.id)
+  await runUpdate(autoStash === true, approval.id)
 }
 
 async function runUpdate(autoStash, rebaseApproval) {
@@ -17313,12 +17316,14 @@ async function runUpdate(autoStash, rebaseApproval) {
           okLabel: t('updates.confirm.stash_ok'),
           danger: true,
         })
-        if (stash) await runUpdate(true)
+        // An approval already in hand (the tree turned dirty after it was given) stays with the retry.
+        if (stash) await runUpdate(true, rebaseApproval)
         return
       }
-      // A diverged install: not a dead end, the approval dialog opens (AUTOUPDATEDIVERG1110).
+      // A diverged install: not a dead end, the approval dialog opens (AUTOUPDATEDIVERG1110). The stash the
+      // owner agreed to above is carried on (STASHREBASE1201).
       if (data.reason === 'local-commits' && typeof rebaseApproval !== 'string') {
-        await offerRebaseUpdate()
+        await offerRebaseUpdate(autoStash === true)
         return
       }
       showToast(t('updates.toast.not_started', { msg: data.error || ('HTTP ' + res.status) }), 'error')
@@ -17384,6 +17389,12 @@ async function pollUpdateOutcome(resetBtn) {
         if (resetBtn) resetBtn()
         showToast(t('updates.toast.rolled_back', { old: result.old || '', msg: result.message || '' }), 'error')
         renderDiagnoseOffer()
+        return
+      }
+      if (st === 'unknown') {
+        // The finalizer stopped without a verdict; neither a success nor a known failure.
+        if (resetBtn) resetBtn()
+        showToast(t('updates.toast.unknown'), { kind: 'warn', duration: 30000 })
         return
       }
       // failed

@@ -2228,6 +2228,10 @@ export const FLEET_BASELINE_DENY = [
   'Read(${HOME}/.gnupg/**)',
   'Read(${HOME}/.env)',
   'Read(**/.env)',
+  // READDENYROOT1119 (Geri, measured on Claude Code 2.1.326): 'Read(**/.env)' only matches BELOW the session's cwd.
+  // A sub-agent runs in agents/<name>, so the install root's .env (one level up) was readable with the Read tool.
+  // The '//' form is anchored at the filesystem root and matches a .env at any depth, the install root included.
+  'Read(//**/.env)',
   'Bash(sudo:*)',
   'Bash(*/sudo *)',
   'Bash(rm -rf ${HOME}:*)',
@@ -4492,6 +4496,8 @@ export function buildEvidenceBody(isMainAgent = false, mainLedger = mainAgentRec
     '',
     '- Nem találsz ki magyarázatot arra, miért romlott el valami. Ha nem nézted meg, akkor nem tudod, miért.',
     '- Nem jelented ki, hogy valami lehetetlen, nem elérhető, lejárt vagy leállt, amíg meg nem nézted. A "nincs rá út" a legdrágább mondatod, mert lezár egy irányt.',
+    '- Nem veszel egy sikertelen lekérést (403, 404, időtúllépés) megnézésnek: abból, hogy nem érted el, nem következik, hogy a tartalom vagy a funkció nincs. Próbáld más úton, és mondd meg, mit néztél meg (weboldal, alkalmazás, API), mert ezek nem ugyanaz a termék.',
+    '- Nem mondod egy ütemezett feladatra, hogy nem futott le, amíg meg nem nézted, mikorra van ütemezve (a `task-config.json` fájlja vagy az ütemezések listája). Kimaradás csak az, ha egy esedékes időpont után is hiányzik a futás nyoma.',
     '- Nem becsülsz dátumot, időtartamot vagy számot emlékezetből. Nézd meg a git logot, a fájl dátumát, a naplót.',
     '- Nem építesz tervet, levelet vagy külső kérést ellenőrizetlen állításra. Ha valami RÁÉPÜL egy állításra, azt az állítást KÖTELEZŐ előtte ellenőrizni.',
     '',
@@ -4508,6 +4514,7 @@ export function buildEvidenceBody(isMainAgent = false, mainLedger = mainAgentRec
     '- **Email cím**: a tőlük kapott levél From fejléce, az élő oldaluk, a rendelés, a szerződés. SOHA nem a `support@`, `info@`, `hello@` szokásból, és soha nem névből összerakva.',
     '- **URL, ügyszám, azonosító, számlaszám**: onnan, ahol le van írva. Ha fejből idézed, az tipp, és jelöld annak.',
     '- **Ár, verzió, határidő**: az élő forrásból, nem a múltkori beszélgetésből.',
+    '- **Menü- és műveletnév, amit a gazdának megadsz** (alkalmazás, telefon, webes felület): képernyőképről vagy a hivatalos dokumentációból. A lefordított felületen a név más, mint az angol eredeti; ha fejből írod, az tipp, és jelöld annak.',
     '',
     'Ha nem találsz forrást, ez a válasz: "ezt a címet/számot nem találom sehol". Ez teljes értékű, és sokkal olcsóbb, mint egy jó levél, ami senkihez nem ér el.',
     '',

@@ -2490,6 +2490,7 @@ window._i18n.en = {
   'updates.toast.rolled_back':   'Update failed, rolled back to the previous version ({old}). {msg}',
   'updates.toast.failed':        'Update failed ({phase}): {msg}',
   'updates.toast.status_timeout':'Update status did not arrive in time. Check store/update.log.',
+  'updates.toast.unknown':       'The update outcome is unknown: the process that restarts the services stopped without a verdict, so it is not known whether the update stayed or was rolled back. Check store/update-finalize.log.',
 
   // --- Onboarding wizard ---
   'onboarding.identity.tab':     'Name',

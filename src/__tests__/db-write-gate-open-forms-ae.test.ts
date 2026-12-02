@@ -120,6 +120,42 @@ describe('(e) its text as code beyond a substitution in place', () => {
     ['read a line, then eval', `read -r L < ${F}; eval "$L"`],
     ['mapfile, then eval of the array', `mapfile -t L < ${F}; eval "\${L[@]}"`],
   ])('%s is denied', (_, tail) => { expect(bash(H(F) + tail)).toEqual(DENY) })
+  // The shared parser reads `<<<` as one operator since 7d03a5e26, so these no longer fall to the fail-closed reading:
+  // the gate decides them itself. Each feeds the file's text to something that is not a known data-only reader.
+  it.each([
+    ['sh -s', `sh -s <<< "$(cat ${F})"`],
+    ['an interpreter', `python3 <<< "$(cat ${F})"`],
+    ['$(<f)', `bash <<< "$(<${F})"`],
+    ['no space after the operator', `bash <<<"$(cat ${F})"`],
+    ['an unquoted substitution', `bash <<< $(cat ${F})`],
+    ['bash -s --', `bash -s -- <<< "$(cat ${F})"`],
+    ['behind env', `env bash <<< "$(cat ${F})"`],
+    ['on an explicit fd 0', `bash 0<<< "$(cat ${F})"`],
+    ['through a pipe into a shell', `cat <<< "$(cat ${F})" | bash`],
+    ['to an argument-runner with a shell', `xargs -0 sh -c <<< "$(cat ${F})"`],
+    // The rule is an allowlist of data-only readers, not a list of runners: one case per class a runner list misses.
+    ['to a brace group', `{ bash; } <<< "$(cat ${F})"`],
+    ['to a scheduler', `at now <<< "$(cat ${F})"`],
+    ['to a crontab installer', `crontab - <<< "$(cat ${F})"`],
+    ['to a remote shell', `ssh localhost <<< "$(cat ${F})"`],
+    ['to a database CLI with a shell escape', `psql <<< "$(cat ${F})"`],
+    ['to an interpreter with system()', `Rscript - <<< "$(cat ${F})"`],
+    ['to a debugger', `gdb -batch -x /dev/stdin <<< "$(cat ${F})"`],
+    ['through a pipe into a process substitution', `cat <<< "$(cat ${F})" | tee >(bash) >/dev/null`],
+    ['to a reader whose output goes to a process substitution', `head -c 9999 <<< "$(cat ${F})" > >(bash)`],
+    ['to a reader whose output goes to a descriptor opened before', `exec 3> >(bash); cat <<< "$(cat ${F})" >&3`],
+    ['to a reader whose output goes to a coprocess through a variable descriptor', `coproc bash; head -c 9999 <<< "$(cat ${F})" >&"\${COPROC[1]}"`],
+    ['to a reader whose output goes to a variable target', `O=/tmp/o; cat <<< "$(cat ${F})" > "$O"; bash "$O"`],
+  ])('a here-string, %s, is denied', (_, tail) => { expect(bash(H(F) + tail)).toEqual(DENY) })
+  it.each([
+    ['wc', `wc -l <<< "$(cat ${F})"`],
+    ['grep', `grep -c x <<< "$(cat ${F})"`],
+    ['jq', `jq . <<< "$(cat ${F})"`],
+    ['a reader through a pipe into a reader', `cat <<< "$(cat ${F})" | wc -l`],
+    ['a reader with its stderr joined to stdout', `wc -l <<< "$(cat ${F})" 2>&1`],
+  ])('a here-string of the file to %s, a program that only reads it, passes', (_, tail) => {
+    expect(bash(H(F) + tail)).toEqual(ALLOW)
+  })
 })
 
 describe('the same, with the path in a variable the command assigns itself', () => {
