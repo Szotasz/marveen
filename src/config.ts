@@ -283,6 +283,10 @@ export function mainAgentRecipientLedgerEnabled(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(v)
 }
 
+// MAIN_AGENT_GENERATED_SECTIONS: defined in env.ts (next to readEnvFile) so the
+// section writers in agent-scaffold.ts read it without importing config.js.
+export { mainAgentGeneratedSectionsEnabled } from './env.js'
+
 // Pure derivation of the OS service id from a brand slug and the agent id:
 // the brand slug names the service units when it differs from the agent id,
 // otherwise the agent id is used. Mirrors the installer's SERVICE_ID choice so
