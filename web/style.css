@@ -19,6 +19,9 @@
   --accent: #d97757;
   --accent-hover: #c46849;
   --accent-soft: rgba(217, 119, 87, 0.1);
+  /* Text and icons drawn ON an --accent background. White in both shipped
+     themes; a custom theme with a light accent sets a dark value (GH #2868). */
+  --on-accent: #fff;
   --danger: #bf4d43;
   --danger-soft: rgba(191, 77, 67, 0.12);
   --danger-hover: #a8413a;
@@ -547,6 +550,10 @@ nav { display: flex; gap: 4px; }
 
 [data-theme="light"] .icon-moon { display: none; }
 [data-theme="dark"] .icon-sun { display: none; }
+/* Third toggle state, only reachable when store/custom-theme.css exists (GH #2868). */
+.theme-toggle .icon-custom { display: none; }
+[data-theme="custom"] .icon-sun, [data-theme="custom"] .icon-moon { display: none; }
+[data-theme="custom"] .theme-toggle .icon-custom { display: inline; }
 
 /* === Main === */
 main {
@@ -1245,7 +1252,7 @@ main {
   color: white;
   flex-shrink: 0;
 }
-.assignee-dot.owner { background: var(--accent); }
+.assignee-dot.owner { background: var(--accent); color: var(--on-accent); }
 .assignee-dot.bot { background: var(--info); }
 .assignee-dot.agent { background: var(--success); }
 .assignee-dot.unknown { background: var(--text-muted); }
@@ -1496,12 +1503,12 @@ main {
   color: #fff;
   flex-shrink: 0;
 }
-.kanban-swimlane-avatar.owner { background: var(--accent); }
+.kanban-swimlane-avatar.owner { background: var(--accent); color: var(--on-accent); }
 .kanban-swimlane-avatar.bot { background: var(--info); }
 .kanban-swimlane-avatar.agent { background: var(--success); }
 .kanban-swimlane-avatar.unknown { background: var(--text-muted); }
 .kanban-swimlane-avatar.priority-urgent { background: var(--danger); }
-.kanban-swimlane-avatar.priority-high { background: var(--accent); }
+.kanban-swimlane-avatar.priority-high { background: var(--accent); color: var(--on-accent); }
 .kanban-swimlane-avatar.priority-normal { background: var(--text-muted); }
 .kanban-swimlane-avatar.priority-low { background: var(--border); }
 
@@ -1542,7 +1549,7 @@ main {
   min-width: 0;
 }
 .kanban-owner-strip-avatar { width: 34px; height: 34px; font-size: 14px; }
-.kanban-team-avatar.owner { background: var(--accent); }
+.kanban-team-avatar.owner { background: var(--accent); color: var(--on-accent); }
 .kanban-team-avatar.bot { background: var(--info); }
 .kanban-team-avatar.agent { background: var(--success); }
 .kanban-team-avatar.unknown { background: var(--text-muted); }
@@ -2710,7 +2717,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-radius: 50%;
   border: 2px solid var(--bg-modal);
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4024,7 +4031,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .expand-option.selected {
   background: var(--accent);
   border-color: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 .expand-apply-row {
   display: flex;
@@ -4512,7 +4519,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-radius: 12px;
   white-space: nowrap;
 }
-.recall-badge-agent { background: var(--accent); }
+.recall-badge-agent { background: var(--accent); color: var(--on-accent); }
 .recall-badge-cat { background: var(--text-muted); }
 .recall-badge-cat[data-cat="hot"]    { background: #ef4444; }
 .recall-badge-cat[data-cat="warm"]   { background: #f59e0b; }
@@ -4869,7 +4876,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
   padding: 1px 6px;
   border-radius: 8px;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   vertical-align: middle;
   margin-left: 6px;
 }
@@ -5661,7 +5668,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .catalog-filter-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 /* === Catalog Grid === */
@@ -6117,7 +6124,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .skills-filter-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .skill-health-dot {
@@ -6737,6 +6744,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .autonomy-level-btn.active[data-level="2"] {
   background: var(--accent);
+  color: var(--on-accent);
 }
 .autonomy-level-btn.active[data-level="3"] {
   background: var(--success);
@@ -7274,7 +7282,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .auth-mode-card.selected .auth-mode-card-icon {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .auth-mode-card-body { flex: 1; min-width: 0; }
 .auth-mode-card-title {
@@ -7487,7 +7495,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .chat-bubble { max-width: 72%; display: flex; flex-direction: column; gap: 4px; }
 .bubble-out {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-radius: 16px 4px 16px 16px;
   padding: 10px 14px;
   align-self: flex-end;
@@ -8123,7 +8131,7 @@ body {
 .onboarding-step.active { color: var(--text); border-color: var(--accent); }
 .onboarding-step.done { opacity: 0.55; }
 .onboarding-step .onb-num { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; background: var(--border); font-size: 11px; }
-.onboarding-step.active .onb-num { background: var(--accent); color: #fff; }
+.onboarding-step.active .onb-num { background: var(--accent); color: var(--on-accent); }
 .onboarding-body p { font-size: 14px; line-height: 1.6; }
 .onb-input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text); font-size: 13px; margin: 4px 0; }
 .onb-hint { font-size: 12px; color: var(--text-muted); margin: 4px 0 12px; }
@@ -8210,7 +8218,7 @@ body {
   border: 0;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
@@ -8528,7 +8536,7 @@ body {
 .notes-row-overdue td { background: var(--danger-soft); }
 .notes-row-today td { background: var(--accent-soft); }
 .notes-due-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 0.8em; font-weight: 600; background: var(--danger); color: #fff; }
-.notes-row-today .notes-due-tag { background: var(--accent); }
+.notes-row-today .notes-due-tag { background: var(--accent); color: var(--on-accent); }
 .notes-deleted > summary { cursor: pointer; color: var(--text-muted, #888); margin-bottom: 8px; }
 @media (max-width: 768px) {
   .notes-table thead { display: none; }
