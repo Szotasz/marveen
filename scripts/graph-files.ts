@@ -4,7 +4,7 @@
 //
 //   tsx scripts/graph-files.ts verify [--sharepoint]
 //   tsx scripts/graph-files.ts ls [path] [--sharepoint]
-//   tsx scripts/graph-files.ts get <remote path> [--sharepoint]        -> store/graph-downloads/
+//   tsx scripts/graph-files.ts get <remote path> [--pdf] [--sharepoint]  -> store/graph-downloads/
 //   tsx scripts/graph-files.ts put <file in drop dir> --to <remote path> [--sharepoint]
 //   tsx scripts/graph-files.ts mkdir <remote path> [--sharepoint]
 //   tsx scripts/graph-files.ts rm <remote path> --yes [--sharepoint]
@@ -32,12 +32,15 @@ import {
   createFolder,
   deleteItem,
   downloadFile,
+  downloadPdf,
   listChildren,
+  savePdfDownload,
   search,
   uploadFile,
   verifyFilesAccess,
   type DriveTarget,
 } from '../src/graph-files.js'
+import { parseGetArgs } from '../src/graph-files-cli-args.js'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +73,9 @@ function positional(): string | undefined {
   }
   return undefined
 }
+
+// parseGetArgs lives in src/graph-files-cli-args.ts: one parser, imported by
+// this CLI and by the src test suite (which cannot reach outside src/).
 
 /**
  * Resolve a local upload path inside the drop directory and refuse anything
@@ -129,12 +135,17 @@ async function main(): Promise<void> {
       break
     }
     case 'get': {
-      const path = positional()
-      if (!path) {
-        console.error('get requires a remote path')
-        process.exit(2)
+      const { path, pdf, sharepoint } = parseGetArgs(process.argv.slice(3))
+      // Only --sharepoint BEFORE -- switches the target: target() scans all of
+      // argv and would misread a literal `--sharepoint` filename.
+      const getTarget: DriveTarget = sharepoint ? 'sharepoint' : 'onedrive'
+      if (pdf) {
+        const bytes = await downloadPdf(path, getTarget)
+        const out = await savePdfDownload(DOWNLOAD_DIR, path, bytes)
+        console.log(`letoltve: ${out} (${human(bytes.byteLength)})`)
+        break
       }
-      const bytes = await downloadFile(path, target())
+      const bytes = await downloadFile(path, getTarget)
       mkdirSync(DOWNLOAD_DIR, { recursive: true })
       const out = resolve(DOWNLOAD_DIR, basename(path))
       writeFileSync(out, bytes)
@@ -202,7 +213,19 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err))
-  process.exit(1)
-})
+// Run the CLI only when this file is the entry point, so tests can import the
+// pure argument parser without triggering a Graph call.
+function invokedDirectly(): boolean {
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return false
+  }
+}
+
+if (invokedDirectly()) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  })
+}
