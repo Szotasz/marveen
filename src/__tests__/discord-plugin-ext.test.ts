@@ -1731,6 +1731,20 @@ describe('A9: another bot\'s message, only on an explicit mention, within the lo
     expect(g.allow(CH, t0 + 600_001)).toBe(true) // the first left the window
   })
 
+  it('BotLoopGuard: a second over-limit stretch, after a free window, logs again (#3208 review)', () => {
+    const logs: string[] = []
+    const g = new ext.BotLoopGuard((m: string) => logs.push(m))
+    const burst = (t: number) => {
+      for (const d of [0, 30_000, 60_000]) expect(g.allow(CH, t + d)).toBe(true)
+      expect(g.allow(CH, t + 90_000)).toBe(false)
+    }
+    const t0 = 1_800_000_000_000
+    burst(t0)
+    expect(logs).toHaveLength(1)
+    burst(t0 + 2 * ext.BOT_LOOP.windowMs)
+    expect(logs).toHaveLength(2)
+  })
+
   it('loop simulation: two bots name each other every second for a minute -> at most 3 deliveries per channel', () => {
     const g = new ext.BotLoopGuard()
     const t0 = 1_800_000_000_000
