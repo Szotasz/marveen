@@ -548,10 +548,9 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
     }).catch((e: unknown) => {
       throw pdfTransportError(e)
     })
-    // consumeResponse cannot know whether a non-redirect status is final, so
-    // the unused body is released here, as on the storage hop. Redirects pass
-    // on untouched.
-    if (got.body === null && !REDIRECT_STATUSES.has(got.res.status)) discardUnusedBody(got.res)
+    // Release every unused body, including redirects; their status and
+    // Location headers remain available without consuming the body.
+    if (got.body === null) discardUnusedBody(got.res)
     return got
   }
   const controller = new AbortController()
@@ -569,7 +568,6 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
       throw pdfTransportError(e)
     })
     // Only a 200 body is ever read, same as the Graph hop; see discardUnusedBody.
-    if (REDIRECT_STATUSES.has(r.status)) return { res: r, body: null as Buffer | null }
     if (r.status !== 200) {
       discardUnusedBody(r)
       return { res: r, body: null as Buffer | null }
@@ -582,14 +580,14 @@ async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSigna
 }
 
 /**
- * Release the unread body of a non-redirect, non-200 response. Best-effort and
- * NOT awaited: the caller already has everything it needs (the status), and a
- * body that throws or never settles must not delay or replace the fixed
- * status-only error.
+ * Release the unread body of any non-200 response, redirects included.
+ * Best-effort and NOT awaited: the caller already has everything it needs (the
+ * status), and a body that throws or never settles must not delay or replace
+ * the fixed status-only error.
  */
 function discardUnusedBody(res: Response): void {
   void res.body?.cancel().catch(() => {
-    /* unused error body; nothing depends on its release */
+    /* unused body; nothing depends on its release */
   })
 }
 
