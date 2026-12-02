@@ -337,3 +337,22 @@ describe('recordHookPython (the python3 the launcher runs python gates with)', (
     expect(resolveDashboardPython({ PATH: '/nonexistent' })).toBeNull()
   })
 })
+
+// The launcher is named first in every gate command. A hook is identified by its gate, never by the launcher:
+// otherwise every wrapped gate looks like the same hook, and the boot-time template upgrade writes one gate's command
+// over another's (caught by the googlechat wiring and hook-anchor suites on the first full run).
+describe('hook identity skips the launcher', () => {
+  it('upgradeLegacyHookCommands upgrades only the same gate, never another wrapped gate', async () => {
+    const { upgradeLegacyHookCommands, failClosedGateRun: wrap } = await import('../web/agent-scaffold.js')
+    // real files: the upgrade skips a template command whose script does not exist
+    const a = join(REPO, 'scripts', 'hooks', 'shell-rescan-guard.py'), b = join(REPO, 'scripts', 'hooks', 'repl-code-gate.py')
+    const cmdA = wrap(`python3 -I -S "${a}"`, 'shell-rescan-guard.py', 10, REPO)
+    const cmdB = wrap(`python3 -I -S "${b}"`, 'repl-code-gate.py', 10, REPO)
+    const newA = wrap(`python3 -I -S -B "${a}"`, 'shell-rescan-guard.py', 10, REPO)
+    const existing = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: cmdA }, { type: 'command', command: cmdB }] }] }
+    const tpl = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: newA }] }] }
+    upgradeLegacyHookCommands(existing as Record<string, unknown>, tpl as Record<string, unknown>)
+    const cmds = existing.PreToolUse[0].hooks.map((h) => h.command)
+    expect(cmds).toEqual([newA, cmdB])
+  })
+})

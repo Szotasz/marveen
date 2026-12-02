@@ -128,7 +128,8 @@ function commands(event: string): string[] {
   return (hooks[event] ?? []).flatMap((e) => e.hooks ?? []).map((h) => h.command ?? '')
 }
 
-const scriptOf = (command: string) => command.match(/scripts\/hooks\/([^/\s'"]+?\.(?:py|sh|mjs))/)?.[1] ?? ''
+// The gate's own script: a gate command names the launcher (gate-run.sh) first and the gate after it (HOOKFAILCLOSED1202).
+const scriptOf = (command: string) => command.match(/scripts\/hooks\/(?!gate-run\.sh)([^/\s'"]+?\.(?:py|sh|mjs))/)?.[1] ?? ''
 
 function scriptNames(event: string): Set<string> {
   return new Set(commands(event).map(scriptOf).filter(Boolean))

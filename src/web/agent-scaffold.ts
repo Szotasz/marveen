@@ -591,14 +591,18 @@ type HookEntry = { matcher?: string; hooks?: Array<{ command?: string; timeout?:
  */
 export function isUnsafeHookCommand(command: string): boolean {
   if (_TMP_PREFIXES.some((p) => command.includes(p))) return true
-  const m = command.match(/\/[^\s'"]+\.(?:py|mjs|js|sh)\b/)
+  // The gate's own script, not the launcher every gate now runs through (HOOKFAILCLOSED1202).
+  const m = [...command.matchAll(/\/[^\s'"]+\.(?:py|mjs|js|sh)\b/g)].find((x) => !x[0].endsWith(`/${basename(GATE_LAUNCHER_REL)}`))
   if (m && !existsSync(m[0])) return true
   return false
 }
 
 /** Extracts the script file basename from a hook command string (e.g. "staleness-guard.py"). */
+// The script a hook command runs. A gate command names the launcher (gate-run.sh) first and the gate after it
+// (HOOKFAILCLOSED1202): the gate is the identity, or every wrapped gate would look like the same hook and the
+// template upgrade below would write one gate's command over another's.
 function _hookScriptBasename(command: string): string | null {
-  const m = command.match(/\/([^/\s'"]+\.(?:py|mjs|js|sh))\b/)
+  const m = command.match(/\/(?!gate-run\.sh\b)([^/\s'"]+\.(?:py|mjs|js|sh))\b/)
   return m ? m[1] : null
 }
 

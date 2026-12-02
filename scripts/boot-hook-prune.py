@@ -45,7 +45,9 @@ def _is_stale_command(command, project_dir=None):
     if _TMP_RE.search(command):
         return True
     # Extract the first file path that looks like a script (.py / .mjs / .js / .sh).
-    m = re.search(r'/[^\s\'"`;&|()<>=]+\.(?:py|mjs|js|sh)\b', command)
+    # The gate's own script, not the launcher every gate runs through (HOOKFAILCLOSED1202).
+    m = next((x for x in re.finditer(r'/[^\s\'"`;&|()<>=]+\.(?:py|mjs|js|sh)\b', command)
+              if not x.group(0).endswith('/gate-run.sh')), None)
     if m:
         script_path = m.group(0)
         # The match is only an absolute path when nothing is glued in front of
