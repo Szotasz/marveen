@@ -59,6 +59,7 @@ import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
 import { startAutoRestartRunner } from './web/auto-restart-runner.js'
 import { startModelFallbackRunner } from './web/model-fallback-runner.js'
+import { startModelLimitWatch } from './web/model-limit-watch.js'
 import { startKanbanArchiveRunner } from './web/kanban-archive-runner.js'
 import { startContextGuardRunner } from './web/context-guard-runner.js'
 import { startContextRestartGateRunner, setMainSweepHook } from './web/context-restart-gate-runner.js'
@@ -681,6 +682,9 @@ export function startWebServer(port = 3420): http.Server {
   const modelFallbackInterval = servicesOff ? undefined : startModelFallbackRunner()
   if (!servicesOff) logger.info('Model-fallback runner started (60s poll, 50s offset)')
 
+  const modelLimitInterval = servicesOff ? undefined : startModelLimitWatch()
+  if (!servicesOff) logger.info('Model-limit watch started (120s poll, 40s offset)')
+
   // The kanban archive sweep used to ride along on every listKanbanCards() call (measured on
   // our install), so reading the board wrote to it. It is a scheduled job now -- and it MUST
   // be started here, or KANBAN_ARCHIVE_DONE_DAYS silently stops doing anything. Same caveat as
@@ -1001,6 +1005,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (reauthHealerInterval) clearInterval(reauthHealerInterval)
     clearInterval(autoRestartInterval)
     clearInterval(modelFallbackInterval)
+    clearInterval(modelLimitInterval)
     clearInterval(kanbanArchiveInterval)
     clearInterval(contextGuardInterval)
     clearInterval(approvalTimeoutInterval)

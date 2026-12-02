@@ -124,7 +124,7 @@ function writeMainModel(model: string): void {
   atomicWriteFileSync(MAIN_SETTINGS_PATH, JSON.stringify(cfg, null, 2))
 }
 
-function readModelFor(name: string): string {
+export function readModelFor(name: string): string {
   return name === MAIN_AGENT_ID ? readMainModel() : readAgentModel(name)
 }
 

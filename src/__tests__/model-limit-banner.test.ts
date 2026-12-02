@@ -1,0 +1,149 @@
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('../web/agent-process.js', () => ({ agentRunState: () => 'running', agentSessionName: (n: string) => 'agent-' + n, capturePane: () => null }))
+vi.mock('../web/claude-plan-fleet-wiring.js', () => ({ usesFleetToken: () => true }))
+vi.mock('../web/model-fallback-runner.js', () => ({ readModelFor: () => 'claude-fable-5-2' }))
+
+import { findModelLimitBanner, parseModelLimitLine, resetsAtFrom } from '../model-limit-banner.js'
+import { sweepModelLimits, planForAgent, bannerFitsModel, liveModelLimits, EMPTY_MODEL_LIMITS, UNKNOWN_RESET_KEEP_MS } from '../web/model-limit-watch.js'
+
+const ZONE = 'Europe/Budapest'
+// 2026-12-02 16:50 local
+const NOW = new Date(2026, 11, 2, 16, 50).getTime()
+
+describe('parseModelLimitLine', () => {
+  it('reads the measured banner', () => {
+    expect(parseModelLimitLine("  ⎿  You've hit your Fable limit · resets 10pm")).toEqual({
+      model: 'Fable', resetsText: '10pm', line: "You've hit your Fable limit · resets 10pm",
+    })
+  })
+  it('takes the curly apostrophe, a two-word model and a zone tail', () => {
+    const b = parseModelLimitLine('You’ve hit your Sonnet 5 limit · resets Dec 3, 6am (Europe/Budapest)')
+    expect(b?.model).toBe('Sonnet 5')
+    expect(b?.resetsText).toBe('Dec 3, 6am (Europe/Budapest)')
+  })
+  it('accepts a banner without a reset tail', () => {
+    expect(parseModelLimitLine("You've hit your Opus limit")?.resetsText).toBeNull()
+  })
+  it('ignores the plan-wide wordings (session/usage), they are not a model', () => {
+    expect(parseModelLimitLine("You've hit your session limit · resets 6am")).toBeNull()
+    expect(parseModelLimitLine("You've hit your usage limit")).toBeNull()
+  })
+  it('ignores a sentence that quotes the banner mid-line or continues past it', () => {
+    expect(parseModelLimitLine("Revizor said: You've hit your Fable limit · resets 10pm")).toBeNull()
+    expect(parseModelLimitLine("You've hit your Fable limit, so I switched")).toBeNull()
+  })
+})
+
+describe('findModelLimitBanner', () => {
+  it('only reads the live bottom region, newest first', () => {
+    const old = "You've hit your Opus limit · resets 6am\n" + 'x\n'.repeat(30)
+    expect(findModelLimitBanner(old)).toBeNull()
+    const pane = "You've hit your Opus limit · resets 6am\nfoo\nYou've hit your Fable limit · resets 10pm\n❯ \n"
+    expect(findModelLimitBanner(pane)?.model).toBe('Fable')
+  })
+  it('null on an empty pane', () => {
+    expect(findModelLimitBanner('')).toBeNull()
+    expect(findModelLimitBanner(null)).toBeNull()
+  })
+})
+
+describe('resetsAtFrom', () => {
+  it('a bare time later today', () => {
+    expect(resetsAtFrom('10pm', NOW, ZONE)).toBe(new Date(2026, 11, 2, 22, 0).getTime())
+  })
+  it('a bare time already past means tomorrow', () => {
+    expect(resetsAtFrom('6:30am', NOW, ZONE)).toBe(new Date(2026, 11, 3, 6, 30).getTime())
+  })
+  it('12am and 12pm', () => {
+    expect(resetsAtFrom('12pm', NOW, ZONE)).toBe(new Date(2026, 11, 3, 12, 0).getTime())
+    expect(resetsAtFrom('12am', NOW, ZONE)).toBe(new Date(2026, 11, 3, 0, 0).getTime())
+  })
+  it('a dated tail, with the local zone', () => {
+    expect(resetsAtFrom('Dec 3, 6am (Europe/Budapest)', NOW, ZONE)).toBe(new Date(2026, 11, 3, 6, 0).getTime())
+  })
+  it('a dated tail across the year end', () => {
+    expect(resetsAtFrom('Jan 2, 9am', NOW, ZONE)).toBe(new Date(2027, 0, 2, 9, 0).getTime())
+  })
+  it('refuses a foreign zone and junk instead of guessing', () => {
+    expect(resetsAtFrom('10pm (America/New_York)', NOW, ZONE)).toBeNull()
+    expect(resetsAtFrom('soon', NOW, ZONE)).toBeNull()
+    expect(resetsAtFrom(null, NOW, ZONE)).toBeNull()
+  })
+})
+
+const FABLE = { model: 'Fable', resetsText: '10pm', line: "You've hit your Fable limit · resets 10pm" }
+
+describe('sweepModelLimits', () => {
+  it('records a new banner with its plan and the reset read at first sight', () => {
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], NOW, ZONE)
+    expect(f.entries).toHaveLength(1)
+    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', planId: 'team', firstSeenAt: NOW,
+      resetsAt: new Date(2026, 11, 2, 22, 0).getTime() })
+  })
+  it('keeps the entry after the banner left the pane (agent moved to another model)', () => {
+    let f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], NOW, ZONE)
+    f = sweepModelLimits(f, [{ agent: 'revizor', banner: null, planId: 'team' }], NOW + 600_000, ZONE)
+    expect(f.entries).toHaveLength(1)
+  })
+  it('does not re-read "10pm" as tomorrow when the stale banner is still there after the reset', () => {
+    let f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], NOW, ZONE)
+    const after = new Date(2026, 11, 2, 22, 30).getTime()
+    f = sweepModelLimits(f, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], after, ZONE)
+    expect(f.entries).toHaveLength(0)
+    f = sweepModelLimits(f, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], after + 120_000, ZONE)
+    expect(f.entries).toHaveLength(0)
+    // the banner left the pane, then a NEW one comes the next day
+    f = sweepModelLimits(f, [{ agent: 'revizor', banner: null, planId: 'team' }], after + 240_000, ZONE)
+    const nextDay = new Date(2026, 11, 3, 15, 0).getTime()
+    f = sweepModelLimits(f, [{ agent: 'revizor', banner: FABLE, planId: 'team' }], nextDay, ZONE)
+    expect(f.entries[0].resetsAt).toBe(new Date(2026, 11, 3, 22, 0).getTime())
+  })
+  it('an unreadable reset is kept while seen, then UNKNOWN_RESET_KEEP_MS after the last sighting', () => {
+    const b = { ...FABLE, resetsText: 'soon', line: "You've hit your Fable limit · resets soon" }
+    let f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'a', banner: b, planId: null }], NOW, ZONE)
+    expect(f.entries[0].resetsAt).toBeNull()
+    f = sweepModelLimits(f, [{ agent: 'a', banner: null, planId: null }], NOW + UNKNOWN_RESET_KEEP_MS - 1000, ZONE)
+    expect(f.entries).toHaveLength(1)
+    f = sweepModelLimits(f, [{ agent: 'a', banner: null, planId: null }], NOW + UNKNOWN_RESET_KEEP_MS + 1000, ZONE)
+    expect(f.entries).toHaveLength(0)
+  })
+  it('an agent not read this round keeps its entry untouched', () => {
+    let f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'a', banner: FABLE, planId: 'p' }], NOW, ZONE)
+    f = sweepModelLimits(f, [{ agent: 'a', banner: undefined, planId: null }], NOW + 1000, ZONE)
+    expect(f.entries[0]).toMatchObject({ planId: 'p', lastSeenAt: NOW })
+  })
+  it('liveModelLimits hides an expired entry before the next sweep', () => {
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'a', banner: FABLE, planId: 'p' }], NOW, ZONE)
+    expect(liveModelLimits(f, NOW)).toHaveLength(1)
+    expect(liveModelLimits(f, new Date(2026, 11, 2, 22, 1).getTime())).toHaveLength(0)
+  })
+})
+
+describe('bannerFitsModel', () => {
+  it('a banner counts only for an agent on that model (the measured quoted-banner case)', () => {
+    expect(bannerFitsModel('Fable', 'claude-fable-5-2')).toBe(true)
+    expect(bannerFitsModel('Fable', 'claude-opus-5-5')).toBe(false)
+    expect(bannerFitsModel('Sonnet 5', 'claude-sonnet-5-5')).toBe(true)
+    expect(bannerFitsModel('Fable', null)).toBe(true)
+  })
+  it('the sweep drops a banner quoted in another agent\'s pane', () => {
+    const quoted = { model: 'Fable', resetsText: '10pm (Europe/Budapest)', line: "You've hit your Fable limit · resets 10pm (Europe/Budapest)" }
+    const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [
+      { agent: 'marveen', banner: quoted, planId: 'max', model: 'claude-opus-5-5' },
+      { agent: 'revizor', banner: quoted, planId: 'team', model: 'claude-fable-5-2' },
+    ], NOW, ZONE)
+    expect(f.entries.map((e) => e.agent)).toEqual(['revizor'])
+    expect(f.entries[0].resetsAt).toBe(new Date(2026, 11, 2, 22, 0).getTime())
+  })
+})
+
+describe('planForAgent', () => {
+  const state = { activePlanByAgent: { marveen: 'max' }, plans: {}, fleet: { fleetPlanId: 'team' } } as never
+  it('the recorded plan first, then the fleet plan for a fleet-token agent, else null', () => {
+    expect(planForAgent('marveen', state, false)).toBe('max')
+    expect(planForAgent('revizor', state, true)).toBe('team')
+    expect(planForAgent('own', state, false)).toBeNull()
+    expect(planForAgent('revizor', { activePlanByAgent: {}, plans: {} }, true)).toBeNull()
+  })
+})

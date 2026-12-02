@@ -116,6 +116,7 @@ Session limit reached, resets at 2am
 API Error: 429 Too Many Requests
 rate_limit_error
 Out of credits
+You've hit your Fable limit · resets 10pm
 LINES
 
 echo "(b) noise that must stay quiet"
