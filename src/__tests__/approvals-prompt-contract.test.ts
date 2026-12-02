@@ -71,6 +71,8 @@ describe('agent-scaffold.ts buildAutonomyBody: approval wiring content', () => {
     expect(level2Block).toContain('Csak HTTP 200 után végezd el a műveletet')
     expect(level2Block).toMatch(/409[^\n]*NE csináld/)
     expect(level2Block).toMatch(/email_send és data_delete kategóriánál NE hívd/)
+    // The calendar/sharing gate consumes its own rows at the call: consumed in advance, it denies.
+    expect(level2Block).toMatch(/calendar_invite és a permission_change sorra se hívd/)
     // The old unconditional "approved -> do it" line is gone.
     expect(level2Block).not.toMatch(/status=approved -> végezd el/)
   })
