@@ -161,7 +161,8 @@ describe('gate-run.sh, switched ON', () => {
       it('the log line never carries the payload', () => {
         rmSync(LOG(), { force: true })
         const secret = 'PAYLOAD-MARKER-ne-keruljon-a-naploba-7c1e'
-        run(shell, wired(gate('crash-secret.sh', 'cat >/dev/null; exit 1')), JSON.stringify({ tool_input: { command: secret } }))
+        // the gate echoes the payload on both streams before it fails, so only the launcher's own discipline keeps it out
+        run(shell, wired(gate('crash-secret.sh', 'p=$(cat); echo "$p"; echo "$p" >&2; exit 1')), JSON.stringify({ tool_input: { command: secret } }))
         expect(readFileSync(LOG(), 'utf-8')).not.toContain(secret)
       })
 
