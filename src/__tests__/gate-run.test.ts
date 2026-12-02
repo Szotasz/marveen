@@ -356,3 +356,27 @@ describe('hook identity skips the launcher', () => {
     expect(cmds).toEqual([newA, cmdB])
   })
 })
+
+// Two ways the dashboard's boot backfill dropped a wrapped gate (found on copies of the live settings).
+describe('the boot backfill keeps every wrapped gate', () => {
+  it('the stale-hook prune keeps a wrapped gate whose files exist (the launcher label is not read as a script)', async () => {
+    const { pruneStaleHookEntries } = await import('../web/hook-registration-guard.js')
+    const gate = join(REPO, 'scripts', 'hooks', 'shell-rescan-guard.py')
+    const command = failClosedGateRun(`python3 -I -S "${gate}"`, 'shell-rescan-guard.py', 10, REPO)
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } }
+    const r = pruneStaleHookEntries(settings as Record<string, unknown>, { fileExists: (p) => existsSync(p) })
+    expect(r.removed).toEqual([])
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe(command)
+  })
+
+  it('rewriting the egress gate keeps the woo-webhook egress gate', async () => {
+    const { injectEgressGate } = await import('../web/agent-scaffold.js')
+    const woo = { matcher: '^mcp__.*__(create|update)_webhook$', hooks: [{ type: 'command', command: `node "${join(REPO, 'scripts', 'hooks', 'woo-webhook-egress-gate.mjs')}"` }] }
+    const old = { matcher: 'WebFetch', hooks: [{ type: 'command', command: `node "${join(REPO, 'scripts', 'hooks', 'egress-gate.mjs')}"` }] }
+    const settings: Record<string, unknown> = { hooks: { PreToolUse: [woo, old] } }
+    injectEgressGate(settings)
+    const ptu = (settings.hooks as { PreToolUse: { matcher: string }[] }).PreToolUse
+    expect(ptu.map((e) => e.matcher)).toEqual([woo.matcher, 'WebFetch'])
+    expect(JSON.stringify(ptu)).toContain('gate-run.sh')
+  })
+})
