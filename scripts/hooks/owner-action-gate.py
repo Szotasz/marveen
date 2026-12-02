@@ -37,6 +37,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# An install may run a copy of this gate from <install>/local-hooks/ (store/extra-hooks.json, docs/config-reference.md)
+# until the shipped one arrives; from there the shared helper sits in ../scripts/hooks (review 6390, J2).
+sys.path.insert(1, os.path.join(HERE, "..", "scripts", "hooks"))
 try:
     import hook_errlog  # noqa: E402
 except Exception:  # pragma: no cover - the helper is optional, the gate must still run
@@ -57,8 +60,10 @@ QUOTED = re.compile(r"\u201e[^\u201d\u201c\n]{0,400}[\u201d\u201c]"      # „..
 URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 
 # --- the markers ---
-MARK_ONLY = re.compile(r"(?i)\b(?:csak\s+n[aá]lad|only\s+you)[ \t]*[*_]*[ \t]*:[ \t]*[*_]*[ \t]*(\S[^\n]{2,})")
-MARK_PROPOSAL = re.compile(r"(?im)^[\W_]*(?:enged[eé]ly-javaslat|permission\s+proposal)[ \t]*[*_]*[ \t]*:[ \t]*[*_]*[ \t]*(\S[^\n]{2,})")
+# One character class on each side of the colon, not several optional runs in a row: a long run of spaces must not
+# make the search backtrack (review 6390 measured 8.7 s on 60 000 spaces with the earlier form).
+MARK_ONLY = re.compile(r"(?i)\b(?:csak\s+n[aá]lad|only\s+you)[ \t*_]*:[ \t*_]*([^\s*_][^\n]{2,})")
+MARK_PROPOSAL = re.compile(r"(?im)^[^\w\n]*(?:enged[eé]ly-javaslat|permission\s+proposal)[ \t*_]*:[ \t*_]*([^\s*_][^\n]{2,})")
 
 # --- Hungarian: imperative (informal and formal) of UI-step verbs ---
 _HU = [
@@ -71,13 +76,15 @@ _HU = [
     r"(?:töltsd|töltse)\s+(?:le|fel)", r"telepítsd|telepítse", r"futtasd|futtassa",
     r"(?:nyomd|nyomja)\s+(?:meg|le)", r"nyomj(?:on)?\s+rá",
     r"engedélyezd|engedélyezze", r"(?:állítsd|állítsa)\s+(?:be|át)", r"frissítsd|frissítse",
-    r"(?:indítsd|indítsa)\s+(?:újra|el)", r"(?:jelöld|jelölje)\s+(?:be|ki)", r"pipáld\s+be",
+    r"(?:indítsd|indítsa)\s+(?:újra|el)", r"pipáld\s+be",
+    r"(?:jelöld|jelölje)\s+(?:be|ki|meg|[^\s?!.]{0,40}?r[ae])",       # "jelöld be", "jelöld Yes-re" (review 6390)
+    r"(?:kösd|kösse)\s+(?:össze|be)", r"csatlakoztasd|csatlakoztassa", r"(?:add|adja)\s+hozzá",
     r"menj(?:en)?\s+(?:a|az|be|rá|fel|át)",
 ]
 # "be kell lépned", "rá kell kattintanod", "meg kellene nyitnod": kell + second-person infinitive of the same verbs
-_HU_KELL = (r"kell(?:ene)?\s+(?:majd\s+|még\s+)?(?:(?:be|ki|meg|rá|le|fel|át|el|újra)\s*)?"
+_HU_KELL = (r"kell(?:ene)?\s+(?:majd\s+|még\s+)?(?:(?:be|ki|meg|rá|le|fel|át|el|újra|össze|hozzá)\s*)?"
             r"(?:kattinta|klikkel|koppinta|nyit|lép|jelentkez|kapcsol|ír|gépel|másol|illeszte|tölte|telepíte|futtat|"
-            r"nyom|engedélyez|állíta|frissíte|indíta|jelöl)\w{0,3}(?:nod|ned)")
+            r"nyom|engedélyez|állíta|frissíte|indíta|jelöl|köt|csatlakoztat)\w{0,3}(?:nod|ned|nöd)")
 HU_STEP = re.compile(r"(?i)\b(?:" + "|".join(_HU) + r"|" + _HU_KELL + r")\b")
 
 # --- English: an imperative at the start of a sentence, or "you need to / please" + the verb anywhere ---
@@ -90,7 +97,16 @@ EN_START = re.compile(r"(?i)" + _LEAD + _EN_VERB + r"\b(?=\s+[\w\"'\u201e\u201c]
 EN_ANY = re.compile(r"(?i)\b(?:you(?:'ll| will)?\s+(?:need|have)\s+to|you\s+must|you\s+should|please)\s+" + _EN_VERB + r"\b")
 
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
-TRAILING = re.compile(r"[\s)\]}\"'*_~\u201d\u00bb\U0001F300-\U0001FAFF\u2600-\u27BF]+$")
+_TRAILING_CHARS = set(")]}\"'*_~\u201d\u00bb")
+
+
+def _strip_trailing(s):
+    """Drop closing marks, spaces and emoji at the end. A loop, not a "+$" regex: that one backtracks on long runs."""
+    i = len(s)
+    while i and (s[i - 1].isspace() or s[i - 1] in _TRAILING_CHARS
+                 or 0x1F300 <= ord(s[i - 1]) <= 0x1FAFF or 0x2600 <= ord(s[i - 1]) <= 0x27BF):
+        i -= 1
+    return s[:i]
 
 TEXTS = {
     "hu": ("GAZDA-LÉPÉS KAPU ({label}): TILTVA. Az üzenet olyan lépést ad a gazdának, amit lehet, hogy te is meg tudsz "
@@ -116,13 +132,15 @@ def lang():
     v = (os.environ.get("MARVEEN_LANG") or "").strip().lower()
     if v in TEXTS:
         return v
-    try:
-        with open(os.path.join(HERE, "..", "..", ".lang"), encoding="utf-8") as fh:
-            v = fh.read().strip().lower()
-        if v in TEXTS:
-            return v
-    except OSError:
-        pass
+    # scripts/hooks/ -> the install root is two levels up; a local-hooks/ copy -> one level up (review 6390, J3).
+    for root in (os.path.join(HERE, "..", ".."), os.path.join(HERE, "..")):
+        try:
+            with open(os.path.join(root, ".lang"), encoding="utf-8") as fh:
+                v = fh.read().strip().lower()
+            if v in TEXTS:
+                return v
+        except OSError:
+            pass
     return "hu"
 
 
@@ -193,7 +211,7 @@ def instructions(text):
         s = raw.strip()
         if not s:
             continue
-        if TRAILING.sub("", s).endswith("?"):
+        if _strip_trailing(s).endswith("?"):
             continue
         if _hu_owner_step(s) or _en_owner_step(s):
             found.append(s)

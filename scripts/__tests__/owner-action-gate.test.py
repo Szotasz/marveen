@@ -9,9 +9,11 @@ Run:  python3 <thisfile>      Exit 0 = all pass; non-zero = a failure.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(os.path.dirname(HERE), "hooks", "owner-action-gate.py")
@@ -117,6 +119,14 @@ passes("név + harmadik személy", "Ha megírod, vagy azt, hogy Anna maga írja 
 passes("név + magázó alak", "Béla írja be a kulcsot a gépén.")
 blocks("magázó alak udvariassági szó után", "Kérem, lépjen be a fiókjába. Most írja be a kódot.")
 blocks("magázó alak a mondat elején", "Lépjen be a fiókjába, majd kattintson a Mentés gombra.")
+blocks("kösd össze (review 6390)", "A Claude-ban kösd össze a Google Naptáradat.")
+blocks("jelöld ...-re (review 6390)", "A meghívóban jelöld Yes-re a részvételt.")
+blocks("jelöld idézett válaszra", "A meghívóban jelöld „Yes”-re a részvételt.")
+blocks("csatlakoztasd", "Csatlakoztasd a gépet kábellel a routerhez.")
+blocks("add hozzá", "Add hozzá az appot a csatornához.")
+blocks("össze kell kötnöd", "Ehhez össze kell kötnöd a két fiókot.")
+passes("összekötöttem (beszámoló)", "Összekötöttem a naptárat, és hozzáadtam az appot.")
+passes("jelöltem (beszámoló)", "A meghívót Yes-re jelöltem, és csatlakoztattam a hívást.")
 passes("nem csatorna-eszköz", "Kattints a gombra.", tool="mcp__claude_ai_Gmail__create_draft")
 rc, _ = run(TG, {"chat_id": "1", "text": "Mehet?", "buttons": ["Kattints ide", "Nem"]})
 check("ÁTMEGY: válaszgomb felirata nem lépés", rc == 0)
@@ -125,6 +135,35 @@ print("Hibairány: belső hiba esetén átmegy, és naplóz")
 rc, _ = run(TG, None, raw="{ez nem json")
 check("ÁTMEGY: rossz bemenet (fail-open)", rc == 0)
 check("hibanapló-sor keletkezett", os.path.isfile(ERRLOG) and "owner-action-gate" in open(ERRLOG, encoding="utf-8").read())
+
+print("Futásidő: hosszú szóközsor nem lassítja (review 6390: 8,7 mp volt)")
+for name, txt in (("szóközök a jelölő után", "Kattints ide. CSAK NÁLAD" + " " * 60000 + "x"),
+                  ("szóközök a mondat végén", "Megnyissam" + " " * 60000 + "?"),
+                  ("szóközök a javaslat-jelölő előtt", "Kattints ide.\n" + " " * 60000 + "ENGEDÉLY-JAVASLAT x")):
+    t0 = time.time()
+    rc, _ = run(TG, {"chat_id": "1", "text": txt})
+    check(f"{name}: 2 mp alatt (rc={rc})", time.time() - t0 < 2.0, f"{time.time() - t0:.2f} s")
+
+# An install may run a copy of the gate from a folder one level under its root (the install-local extras) until the
+# shipped one arrives. From there the error-log helper and the .lang file sit elsewhere (review 6390, J2 and J3).
+print("Telepítés-helyi másolat: a gyökér alatti mappából is megtalálja a hibanaplózót és a .lang fájlt")
+inst = tempfile.mkdtemp()
+os.makedirs(os.path.join(inst, "copydir"))
+os.makedirs(os.path.join(inst, "scripts", "hooks"))
+shutil.copy(HOOK, os.path.join(inst, "copydir", "gate-copy.py"))
+shutil.copy(os.path.join(os.path.dirname(HOOK), "hook_errlog.py"), os.path.join(inst, "scripts", "hooks", "hook_errlog.py"))
+with open(os.path.join(inst, ".lang"), "w", encoding="utf-8") as fh:
+    fh.write("en\n")
+copy = os.path.join(inst, "copydir", "gate-copy.py")
+env = {"PATH": os.environ["PATH"], "HOME": TMP}
+p = subprocess.run([sys.executable, "-I", "-S", copy], input=b"{nem json", capture_output=True, env=env)
+log = os.path.join(inst, "store", "hook-errors.log")
+check("másolat, rossz bemenet: átenged", p.returncode == 0)
+check("másolat: a hibanapló a telepítés store/ mappájába ír",
+      os.path.isfile(log) and "owner-action-gate" in open(log, encoding="utf-8").read())
+p = subprocess.run([sys.executable, "-I", "-S", copy], capture_output=True, env=env,
+                   input=json.dumps({"tool_name": TG, "tool_input": {"text": "Kattints a gombra."}}).encode())
+check("másolat: a telepítés .lang fájlja szerint angolul tilt", p.returncode == 2 and b"OWNER-STEP GATE" in p.stderr)
 
 print("Üzenet tartalma")
 err = blocks("a tiltó üzenet megnevezi a mondatot és a jelölőket", "Kattints a Mentés gombra.")

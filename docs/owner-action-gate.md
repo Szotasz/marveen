@@ -26,8 +26,9 @@ The block message names the sentences it found and tells the agent to try the st
 
 - Hungarian: the imperative of a closed verb list, in the informal and the formal form: kattints, nyisd meg,
   lépj be, jelentkezz be, kapcsold be/ki, írd be, másold be, illeszd be, töltsd le/fel, telepítsd, futtasd,
-  nyomd meg, engedélyezd, állítsd be, frissítsd, indítsd újra, jelöld be, menj a ... It also counts "kell" plus
-  the second person of the same verbs ("be kell lépned", "rá kell kattintanod").
+  nyomd meg, engedélyezd, állítsd be, frissítsd, indítsd újra, jelöld be, jelöld ...-ra/-re, kösd össze,
+  csatlakoztasd, add hozzá, menj a ... It also counts "kell" plus the second person of the same verbs ("be kell
+  lépned", "rá kell kattintanod", "össze kell kötnöd").
 - English: one of the same verbs at the start of a sentence (after a bullet, a number, "please", "then", "now"), or
   after "you need to", "you have to", "you must", "you should" or "please" anywhere in the sentence.
 
@@ -47,14 +48,26 @@ The block message names the sentences it found and tells the agent to try the st
 
 ## Failure direction
 
-A found step blocks. An internal error lets the reply through (exit 0) and writes one line to
-`store/hook-errors.log`. The owner channel is the owner's only view of the fleet, and a crashed gate must not silence
-it. The settings wrapper is the same as for the copy gate: a load failure (missing file, wrong exit code) blocks.
+Only a step the gate found blocks (its own exit 2). Everything else lets the reply through. The owner channel is the
+owner's only view of the fleet, and the gate's own failure must never silence it:
+- an internal error: exit 0, and one line in `store/hook-errors.log`;
+- a load error (a syntax error, a missing import): Python exits 1, which Claude Code treats as a non-blocking error;
+- a missing script: the `[ -f ]` guard in the command exits 0, because python3 itself would exit 2 and read as a
+  block;
+- a timeout: Claude Code's own hook timeout, not a wrapper that turns it into a block.
+
+That is why the command is a plain `bash -c '[ -f <gate> ] && exec python3 -I -S <gate>; exit 0'`, both in
+`.claude/settings.json` and in `ownerActionGateCommand()`, and not the fail-closed wrapper of the other gates.
+
+The gate also runs as an install-local copy one level under the install root (the install-local extras of
+`docs/config-reference.md`) until the shipped one arrives. From there it still finds `scripts/hooks/hook_errlog.py`
+and the install's `.lang`.
 
 ## Measured on real traffic
 
 Before the PR, the gate's decision ran offline over the last 7 days of real channel replies on one install (main
-agent and sub-agents). It blocked 76 of 753 replies. Almost all were real UI steps handed to the owner ("Nyisd meg a
+agent and sub-agents). It blocked 76 of 753 replies; after review 6390 extended the verb list, 78 of 762 (the same 7 days, a few hours
+later). Almost all were real UI steps handed to the owner ("Nyisd meg a
 Terminált", "Kattints a fiókra", "Lépj be a dashboardra"). Three were debatable:
 - a draft text for an end customer that was not quoted;
 - two notes on why the owner had to press a button that only the owner can press.
@@ -68,6 +81,8 @@ Each of these passes once it is quoted or marked.
 - A draft written for a third party (a customer how-to) counts as a step unless it is quoted or in a code block.
 - The markers are trusted as written: the hook checks that a reason and a proposal are there, not that they are
   true.
+- The markers cover the whole message: once one step is marked, any other step in the same message passes as well.
+- One flagged sentence blocks the whole message, however long it is.
 
 ## Wiring
 

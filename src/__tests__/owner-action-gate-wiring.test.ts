@@ -12,6 +12,7 @@ import {
   injectOwnerActionGate,
   injectTelegramCopyGate,
   ensureOwnerActionGate,
+  ownerActionGateCommand,
   writeAgentSettingsFromProfile,
   agentSettingsPath,
   OWNER_ACTION_GATE_MATCHER,
@@ -68,6 +69,31 @@ describe('scope', () => {
     const settings = JSON.parse(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8'))
     const groups = (settings.hooks.PreToolUse as Entry[]).filter((e) => JSON.stringify(e).includes('owner-action-gate.py'))
     expect(groups.map((e) => e.matcher)).toEqual([OWNER_ACTION_GATE_MATCHER])
+  })
+})
+
+describe('failure direction (review 6390, J1)', () => {
+  // The owner channel must never go silent because of the gate itself: no fail-closed wrapper (which turns a load
+  // error, a missing file or a timeout into a block), and a file guard, since python3 exits 2 on a missing script.
+  const commandsOf = (s: Record<string, unknown>) => gateEntries(s)
+    .flatMap((e) => (e.hooks as Array<{ command?: string }>).map((h) => String(h.command)))
+
+  it('the sub-agent command is fail-open', () => {
+    const s: Record<string, unknown> = {}
+    injectOwnerActionGate(s)
+    const [cmd] = commandsOf(s)
+    expect(cmd).toBe(ownerActionGateCommand())
+    expect(cmd.startsWith("bash -c '[ -f ")).toBe(true)
+    expect(cmd.endsWith("; exit 0'")).toBe(true)
+    expect(cmd).not.toContain('governance-kapu')
+  })
+
+  it('the main agent command in the committed project settings is fail-open too', () => {
+    const settings = JSON.parse(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8'))
+    const [cmd] = commandsOf(settings)
+    expect(cmd.startsWith("bash -c '[ -f ")).toBe(true)
+    expect(cmd.endsWith("; exit 0'")).toBe(true)
+    expect(cmd).not.toContain('governance-kapu')
   })
 })
 

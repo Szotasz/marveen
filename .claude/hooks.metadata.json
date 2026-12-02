@@ -407,7 +407,7 @@
         "hook": "owner-action-gate",
         "gate": true,
         "purpose": "Stops a Telegram, Slack or Discord reply that hands the owner a UI step the agent could take itself, unless the message marks it as owner-only with a permission proposal (OWNERSTEP1202).",
-        "fingerprint": "0a88d052a5424d907f87bf8a1a9b440be945dea33ee28ff976726545e1c8ea73"
+        "fingerprint": "2060d8962ec34f31391debd2c1b8f20517f089d3bbf935cb8180d13ea9fdb2d5"
       }
     ],
     "Stop": [

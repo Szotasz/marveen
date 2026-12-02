@@ -3267,6 +3267,15 @@ export const OWNER_ACTION_GATE_MATCHER = [
 ].join('|')
 const OWNER_ACTION_GATE_SCRIPT = 'owner-action-gate.py'
 
+// FAIL-OPEN on purpose (review 6390, J1): a plain command, NOT pythonHookCommand(), whose wrapper turns every exit code
+// other than 0 and 2 into a block. This gate sits on the owner's only supervision channels, and a missing file, a load
+// error or a timeout must never silence them; only a step the gate actually found blocks (its own exit 2). The `[ -f ]`
+// guard matters too: python3 itself exits 2 on a missing script, which would read as a block.
+export function ownerActionGateCommand(): string {
+  const scriptPath = join(PROJECT_ROOT, 'scripts', 'hooks', OWNER_ACTION_GATE_SCRIPT)
+  return `bash -c '[ -f "${scriptPath}" ] && exec python3 -I -S "${scriptPath}"; exit 0'`
+}
+
 // Every sub-agent. The main agent carries the same group in its committed project settings (.claude/settings.json).
 export function agentGetsOwnerActionGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
@@ -3277,7 +3286,7 @@ export function injectOwnerActionGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
     : (existing.hooks = {})) as Record<string, unknown>
-  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', OWNER_ACTION_GATE_SCRIPT))
+  const command = ownerActionGateCommand()
   // Registration guard: a /tmp or missing path must never enter shared settings.
   if (isUnsafeHookCommand(command)) return
   const entry = { matcher: OWNER_ACTION_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
@@ -3292,7 +3301,7 @@ export function ensureOwnerActionGate(name: string): boolean {
   if (!existsSync(settingsPath)) return false
   let settings: Record<string, unknown> = {}
   try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
-  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', OWNER_ACTION_GATE_SCRIPT))
+  const command = ownerActionGateCommand()
   const hooks = (settings.hooks && typeof settings.hooks === 'object') ? settings.hooks as Record<string, unknown> : {}
   const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
   const wiredHere = ptu.some((e) => JSON.stringify(e).includes(OWNER_ACTION_GATE_SCRIPT)
