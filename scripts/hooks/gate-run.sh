@@ -59,6 +59,41 @@ log() {
   printf '%s [gate-run] %s: %s\n' "$(/bin/date '+%Y-%m-%dT%H:%M:%S%z')" "$label" "$1" >>"$root/store/hook-errors.log" 2>/dev/null
 }
 
+# While the owner's emergency switch is on, every gate run says so in the log, not only a failed one, so the
+# switch cannot stay on unnoticed (the heartbeat reports it as well).
+[ -f "$root/store/.gate-crash-failopen" ] && log "VESZ-KAPCSOLO BE (store/.gate-crash-failopen): egy hibazo kapu hivasa atmegy"
+
+# A bare interpreter name is resolved here, never on the agent's PATH: a "python3" planted in a writable
+# directory early on that PATH would otherwise run instead of the gate, exit 0 and allow. The dashboard records
+# its own node (store/.dashboard-node) and the python3 it found (store/.hook-python) at start, both protected;
+# without a usable record the usual system locations are tried, and with none the call is denied.
+interp() { # $1 = python3 | node -> prints an absolute path or nothing
+  r=
+  case $1 in
+    python3) f="$root/store/.hook-python"; set -- /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 ;;
+    node) f="$root/store/.dashboard-node"; set -- /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node ;;
+    *) return 0 ;;
+  esac
+  [ -f "$f" ] && IFS= read -r r <"$f"
+  case $r in /*) [ -x "$r" ] || r= ;; *) r= ;; esac
+  if [ -z "$r" ]; then
+    for c in "$@"; do [ -x "$c" ] && { r=$c; break; }; done
+  fi
+  printf '%s' "$r"
+}
+case $1 in
+  python3|node)
+    abs=$(interp "$1")
+    if [ -z "$abs" ]; then
+      log "fail-closed: no $1 interpreter"
+      echo "governance-kapu (fail-closed): $label: a kapu interpretere ($1) nem talalhato a rogzitett helyen. A KAPU hibazott, nem a parancs tiltott; a hivas ezert TILTVA. Javitas: inditsd ujra a dashboardot." >&2
+      exit 2
+    fi
+    shift
+    set -- "$abs" "$@"
+    ;;
+esac
+
 d=$(/usr/bin/mktemp -d 2>/dev/null) || d=
 if [ -z "$d" ] || [ ! -d "$d" ]; then
   log "fail-closed: no temp dir"
@@ -72,6 +107,7 @@ fi
 # also ends the gate's children; dash cannot, and there only the gate process is ended. Its stdout and
 # stderr go to files, so a surviving child never holds Claude Code's pipe open.
 set -m 2>/dev/null
+case $- in *m*) jc=1 ;; *) jc=0 ;; esac
 exec 9<&0
 /usr/bin/env -i \
   ${PATH+"PATH=$PATH"} ${CDPATH+"CDPATH=$CDPATH"} ${HOME+"HOME=$HOME"} ${USER+"USER=$USER"} \
@@ -108,7 +144,10 @@ set +m 2>/dev/null
 wait "$p"
 rc=$?
 why=
-[ -f "$d/t" ] && why="hatarido (${deadline} s)"
+if [ -f "$d/t" ]; then
+  why="hatarido (${deadline} s)"
+  [ "$jc" = 1 ] || why="$why; job control nelkul csak a kapu folyamata allt le, egy gyerekfolyamata eletben maradhatott"
+fi
 /bin/cat "$d/e" >&2
 /bin/cat "$d/o"
 /bin/rm -rf "$d"

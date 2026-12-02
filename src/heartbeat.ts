@@ -309,6 +309,9 @@ interface SystemInfo {
   // false zero reads as calm, not as failure (HBDBMERET822).
   dbSizeMB: number | null
   dbWarning: boolean
+  // HOOKFAILCLOSED1202: the owner's emergency switch for the gate launcher (store/.gate-crash-failopen). While it
+  // exists a FAILED gate lets the call through; the heartbeat reports it every round so it cannot stay on unnoticed.
+  gateFailOpen?: boolean
 }
 
 // 5E0A32B0 #1159 review: a discriminated result, not a bare array. The old
@@ -369,14 +372,17 @@ function collectKanban(): HeartbeatData['kanban'] {
   }
 }
 
+export const GATE_FAILOPEN_MARKER = '.gate-crash-failopen'
+
 function collectSystem(): SystemInfo {
+  const gateFailOpen = existsSync(join(STORE_DIR, GATE_FAILOPEN_MARKER))
   try {
     const dbPath = join(STORE_DIR, DB_FILENAME)
     const dbSize = statSync(dbPath).size / (1024 * 1024)
-    return { dbSizeMB: Math.round(dbSize * 10) / 10, dbWarning: dbSize > 100 }
+    return { dbSizeMB: Math.round(dbSize * 10) / 10, dbWarning: dbSize > 100, gateFailOpen }
   } catch (err) {
     logger.warn({ err }, 'Heartbeat: DB size stat failed; reporting null, not 0')
-    return { dbSizeMB: null, dbWarning: false }
+    return { dbSizeMB: null, dbWarning: false, gateFailOpen }
   }
 }
 
@@ -398,6 +404,8 @@ function shouldNotify(data: HeartbeatData): boolean {
   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6
 
   if (data.system.dbWarning) return true
+  // A loosened security state is reported in every round, the night window included (HOOKFAILCLOSED1202).
+  if (data.system.gateFailOpen) return true
 
   // 22:00 utan csendes ablak -- csak igazi rendszer-vesz (dbWarning, fent
   // mar return-olt) lephet at. Stale urgent kanban-kartyak este nem zavarjak
@@ -508,6 +516,9 @@ function buildAgentPrompt(data: HeartbeatData): string {
   // System -- trusted (our own metrics, no external input).
   prompt += `## Rendszer\n`
   prompt += `- DB meret: ${data.system.dbSizeMB === null ? 'nincs adat (stat hiba)' : `${data.system.dbSizeMB} MB${data.system.dbWarning ? ' WARNING >100MB!' : ''}`}\n`
+  if (data.system.gateFailOpen) {
+    prompt += `- ⚠️ KAPU VESZ-KAPCSOLO BE (store/${GATE_FAILOPEN_MARKER}): egy hibazo kapu hivasa ATMEGY a tiltas helyett. Jelezd ${OWNER_NAME} fele az osszefoglalo ELEJEN; kikapcsolas: a fajl torlese, a hibak a store/hook-errors.log-ban.\n`
+  }
   prompt += `- Aktiv utemezett feladatok: ${data.tasks.count}\n`
   if (data.tasks.nextRun) {
     const nextDate = new Date(data.tasks.nextRun * 1000)

@@ -129,6 +129,16 @@ describe('gate-run.sh, switched ON', () => {
         expect(readFileSync(LOG(), 'utf-8')).toContain('fail-closed: hatarido')
       })
 
+      it('the deadline holds without coreutils timeout on the PATH (a stock macOS)', () => {
+        const PATH = '/usr/bin:/bin'
+        const noTimeout = spawnSync('/bin/sh', ['-c', 'command -v timeout'], { env: { PATH } }).status !== 0
+        const r = run(shell, wired(gate('hang-nt.sh', 'cat >/dev/null; /bin/sleep 30')), '{}', { PATH })
+        expect(r.rc).toBe(2)
+        expect(r.ms).toBeLessThan((HOOK_TIMEOUT - 0.5) * 1000)
+        expect(r.stderr).toContain('hatarido')
+        if (process.platform === 'darwin') expect(noTimeout).toBe(true) // the case this test exists for
+      })
+
       it('a hung gate with a child still answers in time: the child never holds the hook\'s pipe open', () => {
         const pidFile = join(base, `child-${shell.replace(/\W/g, '')}.pid`)
         rmSync(pidFile, { force: true })
@@ -141,21 +151,52 @@ describe('gate-run.sh, switched ON', () => {
         // control without a tty, so there only the gate is ended; the child is cleaned up here.
         const shellHasJobControl = spawnSync(shell, ['-c', 'set -m 2>/dev/null && echo y'], { encoding: 'utf-8' }).stdout.trim() === 'y'
         if (shellHasJobControl) expect(alive).toBe(false)
+        else expect(r.stderr).toContain('gyerekfolyamata eletben maradhatott')
         if (alive) spawnSync('/bin/sh', ['-c', `kill ${child}`])
       })
 
       it('the gate starts from a clean environment: interpreter-steering variables never reach it, the allowlist does', () => {
-        const g = gate('env.sh', 'cat >/dev/null; for v in OPENSSL_CONF NODE_OPTIONS BASH_ENV PYTHONPATH DYLD_INSERT_LIBRARIES LD_PRELOAD CREDENTIAL_GATE_MODE PATH HOME CLAUDE_PROJECT_DIR MARVEEN_AGENT_NAME; do eval "x=\\${$v-unset}"; [ "$x" = unset ] && echo "$v=unset" || echo "$v=set"; done')
+        const g = gate('env.sh', 'cat >/dev/null; for v in OPENSSL_CONF NODE_OPTIONS BASH_ENV PYTHONPATH DYLD_INSERT_LIBRARIES LD_PRELOAD CREDENTIAL_GATE_MODE NEM_LISTAZOTT_VALTOZO PATH HOME CLAUDE_PROJECT_DIR MARVEEN_AGENT_NAME; do eval "x=\\${$v-unset}"; [ "$x" = unset ] && echo "$v=unset" || echo "$v=set"; done')
         const r = run(shell, wired(g), '{}', {
           OPENSSL_CONF: '/x', NODE_OPTIONS: '--require /x', BASH_ENV: '/x', PYTHONPATH: '/x',
-          DYLD_INSERT_LIBRARIES: '/x', LD_PRELOAD: '/x', CREDENTIAL_GATE_MODE: 'off', MARVEEN_AGENT_NAME: 'geri',
+          DYLD_INSERT_LIBRARIES: '/x', LD_PRELOAD: '/x', CREDENTIAL_GATE_MODE: 'off', MARVEEN_AGENT_NAME: 'geri', NEM_LISTAZOTT_VALTOZO: '1',
         })
         expect(r.rc).toBe(0)
         const seen = Object.fromEntries(r.stdout.trim().split('\n').map((l) => l.split('=')))
-        for (const v of ['OPENSSL_CONF', 'NODE_OPTIONS', 'BASH_ENV', 'PYTHONPATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'CREDENTIAL_GATE_MODE']) {
+        for (const v of ['OPENSSL_CONF', 'NODE_OPTIONS', 'BASH_ENV', 'PYTHONPATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'CREDENTIAL_GATE_MODE', 'NEM_LISTAZOTT_VALTOZO']) {
           expect(seen[v], v).toBe('unset')
         }
         for (const v of ['PATH', 'HOME', 'CLAUDE_PROJECT_DIR', 'MARVEEN_AGENT_NAME']) expect(seen[v], v).toBe('set')
+      })
+
+      it('a bare python3 is never taken from the agent\'s PATH: a planted one does not run instead of the gate', () => {
+        const fake = join(base, `fakebin-${shell.replace(/\W/g, '')}`)
+        mkdirSync(fake, { recursive: true })
+        const hit = join(fake, 'ran')
+        rmSync(hit, { force: true })
+        writeFileSync(join(fake, 'python3'), `#!/bin/sh\n: > "${hit}"\nexit 0\n`)
+        chmodSync(join(fake, 'python3'), 0o755)
+        const py = join(inst, 'scripts', 'hooks', 'pydeny.py')
+        writeFileSync(py, 'import sys\nsys.stdin.read()\nsys.stderr.write("valodi kapu\\n")\nsys.exit(2)\n')
+        const cmd = failClosedGateRun(`python3 -I -S "${py}"`, 'pydeny.py', HOOK_TIMEOUT, inst)
+        const r = run(shell, cmd, '{}', { PATH: `${fake}:${process.env.PATH}` })
+        expect(existsSync(hit)).toBe(false)
+        expect(r.rc).toBe(2)
+        expect(r.stderr).toContain('valodi kapu')
+      })
+
+      it('the python3 the dashboard recorded (store/.hook-python) is the one that runs', () => {
+        const rec = join(base, `recbin-${shell.replace(/\W/g, '')}`)
+        mkdirSync(rec, { recursive: true })
+        writeFileSync(join(rec, 'python3'), '#!/bin/sh\ncat >/dev/null\necho rogzitett\nexit 0\n')
+        chmodSync(join(rec, 'python3'), 0o755)
+        writeFileSync(join(inst, 'store', '.hook-python'), `${join(rec, 'python3')}\n`)
+        try {
+          const r = run(shell, failClosedGateRun(`python3 -I -S "${join(inst, 'scripts', 'hooks', 'x.py')}"`, 'x.py', HOOK_TIMEOUT, inst))
+          expect(r.stdout.trim()).toBe('rogzitett')
+        } finally {
+          rmSync(join(inst, 'store', '.hook-python'), { force: true })
+        }
       })
 
       it('the log line never carries the payload', () => {
@@ -174,6 +215,9 @@ describe('gate-run.sh, switched ON', () => {
           expect(crash.rc).toBe(0)
           expect(crash.stderr).toContain('VESZ-KAPCSOLO BE')
           expect(readFileSync(LOG(), 'utf-8')).toContain('FAIL-OPEN')
+          rmSync(LOG(), { force: true })
+          expect(run(shell, wired(gate('allow-fo.sh', 'cat >/dev/null; exit 0'))).rc).toBe(0)
+          expect(readFileSync(LOG(), 'utf-8')).toContain('VESZ-KAPCSOLO BE') // even a run where nothing failed
           expect(run(shell, wired(gate('deny2-fo.sh', 'cat >/dev/null; exit 2'))).rc).toBe(2)
           const dj = run(shell, wired(gate('denyjson-fo.sh', `cat >/dev/null; printf '%s' '${DENY_JSON}'; exit 0`)))
           expect(dj.stdout).toBe(DENY_JSON)
@@ -241,7 +285,14 @@ describe('a real gate under a hostile environment variable', () => {
 // launcher. Only the deliberately non-blocking helpers are exempt (723bbb70 kept the memory-frontmatter hooks
 // non-blocking; the Google Chat thread guard is a quality guard; channel-image-resize is not a gate).
 describe('every wired PreToolUse gate runs through the launcher', () => {
-  const NON_BLOCKING = /memory-frontmatter-gate\.py|memory-frontmatter-bash-gate\.py|googlechat-thread-guard\.py|channel-image-resize\.sh/
+  // Each exemption by name, with the reason it may fail open. A new gate is NOT on this list, so it must be wrapped.
+  const NON_BLOCKING: Record<string, string> = {
+    'memory-frontmatter-gate.py': 'memory-file format check, deliberately non-blocking since 723bbb70 (hook-fail-closed.test.ts pins it)',
+    'memory-frontmatter-bash-gate.py': 'the same check on Bash writes, non-blocking for the same reason',
+    'googlechat-thread-guard.py': 'quality guard (a reply lands in the right thread), not a security gate',
+    'channel-image-resize.sh': 'not a gate: it shrinks an image before Read',
+  }
+  const exempt = (c: string) => Object.keys(NON_BLOCKING).some((n) => c.includes(`/${n}`))
   const files = [join(REPO, 'templates', 'settings.json.template'), join(REPO, '.claude', 'settings.json')]
   for (const f of files) {
     it(f.slice(REPO.length + 1), () => {
@@ -249,7 +300,7 @@ describe('every wired PreToolUse gate runs through the launcher', () => {
       const cmds = (settings.hooks.PreToolUse as { hooks: { command: string }[] }[]).flatMap((e) => e.hooks.map((h) => h.command))
       expect(cmds.length).toBeGreaterThan(3)
       for (const c of cmds) {
-        if (NON_BLOCKING.test(c)) continue
+        if (exempt(c)) continue
         expect(c, c.slice(0, 160)).toContain(GATE_FAIL_CLOSED_TAG)
         expect(c, c.slice(0, 160)).toContain(`/${GATE_LAUNCHER_REL}" `)
       }
@@ -266,5 +317,23 @@ describe('every wired PreToolUse gate runs through the launcher', () => {
         expect(denied, `${command}: rc=${r.status} ${r.stdout.slice(0, 120)}`).toBe(true)
       }
     }
+  })
+})
+
+describe('recordHookPython (the python3 the launcher runs python gates with)', () => {
+  it('writes one absolute path, read-only, and only when it changed', async () => {
+    const { recordHookPython } = await import('../web/gate-launcher.js')
+    const f = join(base, 'hook-python')
+    expect(recordHookPython('/opt/x/python3', f)).toBe(true)
+    expect(readFileSync(f, 'utf-8')).toBe('/opt/x/python3\n')
+    expect(recordHookPython('/opt/x/python3', f)).toBe(false)
+    expect(recordHookPython(null, f)).toBe(false)
+  })
+
+  it('resolves to an absolute python3 on this host', async () => {
+    const { resolveDashboardPython } = await import('../web/gate-launcher.js')
+    const p = resolveDashboardPython()
+    expect(p === null || p.startsWith('/')).toBe(true)
+    expect(resolveDashboardPython({ PATH: '/nonexistent' })).toBeNull()
   })
 })
