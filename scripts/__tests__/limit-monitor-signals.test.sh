@@ -132,6 +132,8 @@ done <<'LINES'
 API Error: 529 Overloaded. This is a server-side issue, usually temporary
 Mailjet free tier: 200 email/nap limit
 limit-monitor: signal unchanged, already alerted
+  ⎿  $ cd /Users/alice/wt-modellimit && grep -n 'grep -iE "usage limit reached' scripts/limit-monitor.sh
+$ grep -iE "usage limit reached|hit your" store/channels.log
 LINES
 
 echo "(c) the measured path: rate_limits from the status line"
