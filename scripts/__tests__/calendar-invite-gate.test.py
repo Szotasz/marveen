@@ -356,6 +356,20 @@ with tempfile.TemporaryDirectory() as td:
     check("s2-k2: revoked between the SELECT and the UPDATE -> race, the row is not consumed",
           verdict == "race" and consumed is None, f"verdict={verdict} consumed_at={consumed}")
 
+    # #3260 review: the settings matcher routes every tool name the gate classifies, whatever the server prefix.
+    with open(os.path.join(os.path.dirname(SCRIPTS), ".claude", "settings.json")) as f:
+        pre = json.load(f)["hooks"]["PreToolUse"]
+    matchers = [g["matcher"] for g in pre if any("calendar-invite-gate" in h.get("command", "") for h in g["hooks"])]
+    rx = re.compile(matchers[0]) if len(matchers) == 1 else None
+    missed = [f"mcp__{srv}__{t}" for srv in ("server-google-calendar-mcp", "x")
+              for t in sorted(set(cig.WRITE_TOOLS) | cig.DENIED_TOOLS) if not (rx and rx.search(f"mcp__{srv}__{t}"))]
+    check("settings matcher: every classified write/denied tool under any server name is routed",
+          len(matchers) == 1 and not missed, f"matchers={len(matchers)} missed={missed[:4]}")
+    kept = [t for t in ("mcp__google-calendar__list-events", "mcp__claude_ai_calendar-google__anything")
+            if not (rx and rx.search(t))]
+    check("settings matcher: a known calendar server's other tools still reach the gate (unknown write -> deny)",
+          not kept, f"not routed={kept}")
+
     # Fail-closed.
     nodb = make_root(os.path.join(td, "nodb"), db=False)
     code, _, err = run(nodb, call(NEW_CREATE, INVITE))
