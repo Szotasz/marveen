@@ -62,10 +62,26 @@ if os.environ.get("SUPPORT_OWNER_CC") and os.environ.get("SUPPORT_OWNER_CC") != 
 
 def html_to_text(html_body):
     """Readable plain text from an --html body (rows and paragraphs on their own lines,
-    table cells separated by two spaces). Used as the text/plain alternative."""
+    table cells separated by two spaces). Used as the text/plain alternative.
+
+    What a reader never sees in the HTML stays out of the text too: <head> (title,
+    meta), <style> and <script> are dropped with their content, otherwise a full
+    document puts its CSS into the text part. A link keeps its target as
+    "text (url)" when the href is not already the visible text, so a plain-text
+    reader can still reach it."""
     import re as _re
     import html as _html
-    txt = _re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6])>", "\n", html_body)
+    txt = _re.sub(r"(?is)<(head|style|script)\b[^>]*>.*?</\1\s*>", "", html_body)
+
+    def _link(m):
+        href, label = _html.unescape(m.group(2)).strip(), m.group(3)
+        shown = _html.unescape(_re.sub(r"<[^>]+>", "", label)).strip()
+        bare = href[len("mailto:"):] if href.lower().startswith("mailto:") else href
+        if not href or href.startswith("#") or shown in (href, bare):
+            return label
+        return f"{label} ({href})"
+    txt = _re.sub(r"(?is)<a\b[^>]*?\bhref\s*=\s*([\"'])(.*?)\1[^>]*>(.*?)</a\s*>", _link, txt)
+    txt = _re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6])>", "\n", txt)
     txt = _re.sub(r"(?i)</t[dh]>", "  ", txt)
     txt = _html.unescape(_re.sub(r"<[^>]+>", "", txt))
     return "\n".join(line.strip() for line in txt.splitlines() if line.strip())

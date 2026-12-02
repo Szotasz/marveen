@@ -47,6 +47,24 @@ def main():
     check('no empty lines', all(l.strip() for l in lines), txt)
     check('empty HTML gives empty text (the stub then stays the fallback)', html_to_text('<div></div>') == '')
 
+    # A full document: <head>, <style> and <script> content never reaches the text part.
+    doc = ('<html><head><title>Számla</title><style>body{font-family:Arial}</style></head>'
+           '<body><script type="text/javascript">var x = 1;</script><p>Szia!</p>'
+           '<STYLE media="all">\n p { color: red }\n</STYLE></body></html>')
+    dtxt = html_to_text(doc)
+    check('head, style and script content is dropped', dtxt == 'Szia!', repr(dtxt))
+
+    # Links keep their target when the visible text is something else.
+    ltxt = html_to_text('<p>A számla <a class="btn" href="https://example.com/dl?a=1&amp;b=2">'
+                        '<b>ide kattintva</b></a> tölthető le.</p>')
+    check('a link keeps its target as "text (url)"',
+          ltxt == 'A számla ide kattintva (https://example.com/dl?a=1&b=2) tölthető le.', repr(ltxt))
+    check('a link whose text is its url is not doubled',
+          html_to_text('<a href="https://example.com">https://example.com</a>') == 'https://example.com')
+    check('a mailto link showing the address is not doubled',
+          html_to_text("<a href='mailto:info@example.com'>info@example.com</a>") == 'info@example.com')
+    check('an in-page anchor adds nothing', html_to_text('<a href="#top">Fel</a>') == 'Fel')
+
     # The --html branch uses it, with the old stub only as a fallback.
     check('the --html branch sets the text part from html_to_text',
           'msg.set_content(html_to_text(body) or ' in src)
