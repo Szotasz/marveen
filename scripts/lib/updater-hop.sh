@@ -8,9 +8,11 @@
 # install), that next update never comes: each run brings the fix, rolls it back, and starts over from the old text.
 #
 # HOW. The running update.sh hands over to the pulled one with `exec` (same process, same pid, so the update.pid lock
-# and the log pipe stay valid), passing two facts the new script cannot see from the tree:
+# and the log pipe stay valid), passing what the new script cannot see from the tree:
 #   MARVEEN_UPDATE_HOP_FROM     the commit this update started from (the rollback target, the npm-ci diff base)
 #   MARVEEN_UPDATE_HOP_STASHED  1 when the running update.sh auto-stashed local changes before the pull
+#   MARVEEN_UPDATE_HOP_PID      this process's pid: exec keeps it, so the new script can tell a real hop from a stray
+#                               variable in a manual shell
 # The new update.sh takes them over at its top, unsets them, and runs the whole update from there; it never hops
 # again (its own MARVEEN_UPDATER_HOP marks it, and a received hop disables the general one).
 #
@@ -30,7 +32,7 @@ marveen_updater_hop() {
     return 2
   fi
   echo "  Updater hop: the pulled update.sh continues this update (from ${from:0:8})"
-  export MARVEEN_UPDATE_HOP_FROM="$from" MARVEEN_UPDATE_HOP_STASHED="$stashed"
+  export MARVEEN_UPDATE_HOP_FROM="$from" MARVEEN_UPDATE_HOP_STASHED="$stashed" MARVEEN_UPDATE_HOP_PID="$$"
   exec bash "$new" "$@"
 }
 

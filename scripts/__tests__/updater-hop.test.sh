@@ -28,7 +28,7 @@ INST="$T/inst"; mkdir -p "$INST/scripts/lib"
 cp "$ROOT/scripts/lib/seed-lang.sh" "$ROOT/scripts/lib/updater-hop.sh" "$ROOT/scripts/lib/persona-template.sh" "$INST/scripts/lib/"
 cat > "$INST/update.sh" <<'STUB'
 #!/bin/bash
-{ echo "pid=$$"; echo "from=${MARVEEN_UPDATE_HOP_FROM:-}"; echo "stashed=${MARVEEN_UPDATE_HOP_STASHED:-}"; echo "args=$*"; } > "$HOP_RECORD"
+{ echo "pid=$$"; echo "from=${MARVEEN_UPDATE_HOP_FROM:-}"; echo "stashed=${MARVEEN_UPDATE_HOP_STASHED:-}"; echo "hop-pid=${MARVEEN_UPDATE_HOP_PID:-}"; echo "args=$*"; } > "$HOP_RECORD"
 STUB
 
 # A caller: the file name decides whether seed-lang.sh sees an update.sh. It prints its own pid, sources seed-lang.sh
@@ -81,6 +81,7 @@ out="$(run "$T/old/update.sh" CALLER_OLD=0123456789abcdef0123456789abcdef0123456
 cpid="$(sed -n 's/^caller-pid=//p' <<<"$out")"
 check "3 an older update.sh: the source does not return (exec)" "$(grep -q '^returned$' <<<"$out" && echo 1 || echo 0)" "$out"
 check "3 ... the pulled update.sh ran in the SAME process" "$(grep -qx "pid=$cpid" "$T/rec" 2>/dev/null && echo 0 || echo 1)" "$(cat "$T/rec" 2>/dev/null)"
+check "3 ... and it is told that pid, so a stray variable in another shell is not a hop" "$(grep -qx "hop-pid=$cpid" "$T/rec" 2>/dev/null && echo 0 || echo 1)" "$(cat "$T/rec" 2>/dev/null)"
 check "3 ... with the start commit, the stash flag and the arguments" \
   "$(grep -qx 'from=0123456789abcdef0123456789abcdef01234567' "$T/rec" && grep -qx 'stashed=1' "$T/rec" && grep -qx 'args=--rebuild' "$T/rec" && echo 0 || echo 1)" "$(cat "$T/rec" 2>/dev/null)"
 
@@ -102,7 +103,9 @@ first_seed="$(grep -n 'scripts/lib/seed-lang.sh"' "$U" | head -1 | cut -d: -f1)"
 check "5 update.sh sets MARVEEN_UPDATER_HOP before it sources seed-lang.sh" \
   "$([ -n "$marker" ] && [ -n "$first_seed" ] && [ "$marker" -lt "$first_seed" ] && echo 0 || echo 1)" "marker=$marker seed-lang=$first_seed"
 check "5 the received hop variables are unset right after they are read" \
-  "$(grep -q '^unset MARVEEN_UPDATE_HOP_FROM MARVEEN_UPDATE_HOP_STASHED$' "$U" && echo 0 || echo 1)"
+  "$(grep -q '^unset MARVEEN_UPDATE_HOP_FROM MARVEEN_UPDATE_HOP_STASHED MARVEEN_UPDATE_HOP_PID$' "$U" && echo 0 || echo 1)"
+check "5 a received hop counts only when its pid is this process's" \
+  "$(grep -q 'if \[ -n "\$UPDATE_HOPPED_FROM" \] && \[ "\${MARVEEN_UPDATE_HOP_PID:-}" != "\$\$" \]; then' "$U" && echo 0 || echo 1)"
 check "5 the general hop runs only when this run did not come in by a hop" \
   "$(grep -q '^if \[ -z "\$UPDATE_HOPPED_FROM" \] && \[ "\$OLD_VERSION_FULL" != "\$NEW_VERSION_FULL" \]' "$U" && echo 0 || echo 1)"
 
