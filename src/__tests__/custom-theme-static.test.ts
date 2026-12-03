@@ -184,3 +184,48 @@ describe('only a regular, bounded file counts', () => {
     expect((await get('/')).body).not.toContain('custom-theme')
   })
 })
+
+describe('swap race: a hard link renamed over the path and back', () => {
+  // Security review on #3283 (head 5fe846cc): a second process keeps renaming a
+  // hard link to a secret over the theme path and a benign file back over it. The
+  // open can land on the secret while it has two names, and the benign rename drops
+  // it back to nlink === 1 before the fstat; only the post-read check (the path still
+  // names this inode, and it is still its only name) closes that.
+  it('never serves the secret while the path is being swapped', async () => {
+    const secret = join(root, 'secret.txt')
+    writeFileSync(secret, 'TOP-SECRET-VALUE\n')
+    writeFileSync(join(storeDir, 'custom-theme.css'), THEME)
+    const swapper = `
+      const fs = require('node:fs'), p = require('node:path')
+      const [store, secret, theme, ms] = process.argv.slice(1)
+      const target = p.join(store, 'custom-theme.css'), a = p.join(store, 'a.tmp'), b = p.join(store, 'b.tmp')
+      const end = Date.now() + Number(ms)
+      while (Date.now() < end) {
+        try { fs.unlinkSync(a) } catch {}
+        fs.linkSync(secret, a); fs.renameSync(a, target)
+        fs.writeFileSync(b, theme); fs.renameSync(b, target)
+      }`
+    const { spawn } = await import('node:child_process')
+    const child = spawn(process.execPath, ['-e', swapper, storeDir, secret, THEME, '2500'], { stdio: 'ignore' })
+    const done = new Promise<void>((resolve) => child.on('exit', () => resolve()))
+    let exited = false
+    void done.then(() => { exited = true })
+    let leaks = 0
+    let served = 0
+    let answers = 0
+    // get() is synchronous underneath, so the loop must yield now and then, or the
+    // child's exit event never runs; the deadline is a backstop for the same reason.
+    const deadline = Date.now() + 10_000
+    while (!exited && Date.now() < deadline) {
+      if (answers % 200 === 0) await new Promise((r) => setImmediate(r))
+      const r = await get('/custom-theme.css')
+      answers++
+      if (r.body.includes('TOP-SECRET')) leaks++
+      else if (r.status === 200) served++
+    }
+    await done
+    expect(answers).toBeGreaterThan(1000)
+    expect(served).toBeGreaterThan(0)
+    expect(leaks).toBe(0)
+  }, 20_000)
+})

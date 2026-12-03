@@ -45,8 +45,9 @@ function assetVersion(webDir: string, fileName: string): string {
 //   - the checks run on that descriptor (fstat), not on the path: a regular
 //     file, nlink === 1 (a hard link to a secret is a regular file to lstat,
 //     security review on #3283), 1..MAX bytes;
-//   - the body is read from the same descriptor, so nothing can be swapped in
-//     between the check and the read.
+//   - the body is read from the same descriptor, and after the read the path must
+//     still name that inode with nlink === 1 (closes a rename swap race), so nothing
+//     can be swapped in between the check and the read.
 // index.html links the theme only when the same checks pass. It is served with
 // the .css MIME type only. Its CONTENT is not sanitised: it is the owner's own
 // file in the install's private store/ (see docs/en/custom-theme.md for what a
@@ -68,15 +69,26 @@ function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | nul
     fd = openSync(file, THEME_OPEN_FLAGS)
     const st = fstatSync(fd)
     if (!st.isFile() || st.nlink !== 1 || st.size < 1 || st.size > CUSTOM_THEME_MAX_BYTES) return null
-    if (!withBody) return { stat: st, body: null }
-    const buf = Buffer.alloc(st.size)
-    let off = 0
-    while (off < buf.length) {
-      const n = readSync(fd, buf, off, buf.length - off, off)
-      if (n === 0) break
-      off += n
+    let body: Buffer | null = null
+    if (withBody) {
+      const buf = Buffer.alloc(st.size)
+      let off = 0
+      while (off < buf.length) {
+        const n = readSync(fd, buf, off, buf.length - off, off)
+        if (n === 0) break
+        off += n
+      }
+      body = buf.subarray(0, off)
     }
-    return { stat: st, body: buf.subarray(0, off) }
+    // nlink belongs to the inode, not to the moment of the open: a file opened while
+    // it had a second name (a hard link swapped in by rename) can drop back to
+    // nlink === 1 before the fstat above. So after the read, the path must still name
+    // this descriptor's file, and that must still be its only name (security review
+    // on #3283, swap race measured at ~2.5% leaks without this check, 0 with it).
+    const after = fstatSync(fd)
+    const now = lstatSync(file)
+    if (after.nlink !== 1 || now.ino !== st.ino || now.dev !== st.dev) return null
+    return { stat: st, body }
   } catch {
     return null
   } finally {
