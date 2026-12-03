@@ -196,6 +196,84 @@ describe('wait-reason routes', () => {
     expect(getKanbanCard('a')).toMatchObject({ status: 'planned', wait_kind: null })
   })
 
+  // KANBANWAITBIDI1203: a bidi control would reorder the note on the owner's board; a control character has
+  // no place in a one-line note. Both entry points refuse them and keep what was stored.
+  const BAD_NOTES: Array<[string, string]> = [
+    ['RLO', 'Vendor ‮redro'], ['LRE', 'a‪b'], ['PDF', 'a‬b'], ['RLI', 'a⁧b'], ['PDI', 'a⁩b'],
+    ['LRM', 'a‎b'], ['RLM', 'a‏b'], ['ALM', 'a؜b'],
+    ['NUL', 'a\u0000b'], ['ESC', 'a\u001b[31mb'], ['inner newline', 'line1\nline2'], ['DEL', 'a\u007Fb'], ['C1 CSI', 'a\u009Bb'],
+  ]
+  it.each(BAD_NOTES)('the validator refuses a note with %s', (_name, note) => {
+    const parsed = validateKanbanWaitReason({ kind: 'external', note })
+    expect(parsed.ok).toBe(false)
+    if (!parsed.ok) expect(parsed.error).toMatch(/bidi/)
+  })
+
+  it('the validator keeps ordinary text: accents, emoji with a joiner, a surrounding blank trimmed', () => {
+    for (const note of ['Árvíztűrő tükörfúrógép', 'Kovács 👩‍💻 csapat', 'עברית text', '  Vendor\n']) {
+      expect(validateKanbanWaitReason({ kind: 'external', note })).toMatchObject({ ok: true })
+    }
+  })
+
+  it.each(BAD_NOTES)('PUT /wait with a %s note is 400 and keeps the stored reason', async (_name, note) => {
+    createKanbanCard({ id: 'a', title: 'A', status: 'waiting' })
+    setKanbanWaitReason('a', { kind: 'external', note: 'Vendor' })
+    const { ctx, out } = route('PUT', '/api/kanban/a/wait', { kind: 'external', note })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(getKanbanCard('a')).toMatchObject({ wait_kind: 'external', wait_note: 'Vendor' })
+  })
+
+  it('a move to waiting with an RLO note is 400 and leaves the card where it was', async () => {
+    createKanbanCard({ id: 'a', title: 'A', status: 'planned' })
+    const { ctx, out } = route('POST', '/api/kanban/a/move', { status: 'waiting', wait: { kind: 'external', note: 'x‮y' } })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(getKanbanCard('a')).toMatchObject({ status: 'planned', wait_kind: null, wait_note: null })
+  })
+
+  // KANBANWAITBIDI1203 (Samu 89122): a label name is on the owner's board too, same rule on both label routes.
+  it.each(BAD_NOTES)('POST /labels with a %s name is 400 and creates nothing', async (_name, name) => {
+    const before = listLabels().length
+    const { ctx, out } = route('POST', '/api/kanban/labels', { name })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(out.body.error).toMatch(/bidi/)
+    expect(listLabels()).toHaveLength(before)
+  })
+
+  it.each(BAD_NOTES)('PUT /labels/:id with a %s name is 400 and changes nothing', async (_name, name) => {
+    createLabel({ id: 'L', name: 'Sürgős', color: '#fff' })
+    const { ctx, out } = route('PUT', '/api/kanban/labels/L', { name, color: '#000' })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(listLabels().find((l) => l.id === 'L')).toMatchObject({ name: 'Sürgős', color: '#fff' })
+  })
+
+  it('label names with accents, Hebrew letters or a ZWJ emoji pass on POST and PUT', async () => {
+    for (const name of ['Árvíztűrő', 'עברית', 'Csapat 👩‍💻']) {
+      const post = route('POST', '/api/kanban/labels', { name })
+      await tryHandleKanban(post.ctx)
+      expect(post.out.status).toBe(200)
+      expect(post.out.body.name).toBe(name)
+      const put = route('PUT', `/api/kanban/labels/${post.out.body.id}`, { name: `${name} 2` })
+      await tryHandleKanban(put.ctx)
+      expect(put.out.status).toBe(200)
+      expect(listLabels().find((l) => l.id === post.out.body.id)!.name).toBe(`${name} 2`)
+    }
+  })
+
+  it('a label stored with a bidi name before the rule can still be recoloured and renamed to a clean name', async () => {
+    createLabel({ id: 'old', name: 'x‮y', color: '#fff' })
+    const recolour = route('PUT', '/api/kanban/labels/old', { color: '#fff' })
+    await tryHandleKanban(recolour.ctx)
+    expect(recolour.out.status).toBe(200)
+    const rename = route('PUT', '/api/kanban/labels/old', { name: 'Tiszta' })
+    await tryHandleKanban(rename.ctx)
+    expect(rename.out.status).toBe(200)
+    expect(listLabels().find((l) => l.id === 'old')!.name).toBe('Tiszta')
+  })
+
   it('PUT /wait on a non-waiting card is 409 and stores nothing', async () => {
     createKanbanCard({ id: 'a', title: 'A', status: 'planned' })
     const { ctx, out } = route('PUT', '/api/kanban/a/wait', { kind: 'date', until: 123 })

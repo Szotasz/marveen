@@ -27,6 +27,7 @@ import {
   getBoardSummary,
   type TokenPruneLag,
 } from '../../db.js'
+import { hasControlOrBidiChar } from '../../board-text.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, KANBAN_LABEL_COLORS, KANBAN_LABEL_COLORS_REJECTED, KANBAN_LABEL_COLORS_OVERFLOW, DB_FILENAME } from '../../config.js'
 import { agentDir, listAgentNames, readAgentDisplayName } from '../agent-config.js'
@@ -928,10 +929,14 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // KANBANWAITBIDI1203: a label name is shown on the owner's board like a wait note, same rule. Only a NEW name is
+  // checked, so a colour-only PUT, or renaming a stored name to a clean one, always goes through.
+  const LABEL_NAME_BAD_CHAR = 'A címke neve nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert'
   if (path === '/api/kanban/labels' && method === 'POST') {
     const body = await readBody(req)
     const { name, color } = JSON.parse(body.toString()) as { name?: string; color?: string }
     if (!name || !name.trim()) { json(res, { error: 'Címke neve kötelező' }, 400); return true }
+    if (hasControlOrBidiChar(name.trim())) { json(res, { error: LABEL_NAME_BAD_CHAR }, 400); return true }
     // Colour is validated against the configured palette (KANBAN_LABEL_COLORS)
     // rather than accepted as free-text, so every label's colour traces back
     // to the single configurable source instead of an arbitrary per-request value.
@@ -952,6 +957,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const fields: { name?: string; color?: string } = {}
     if (name !== undefined) {
       if (!name.trim()) { json(res, { error: 'Címke neve kötelező' }, 400); return true }
+      if (hasControlOrBidiChar(name.trim())) { json(res, { error: LABEL_NAME_BAD_CHAR }, 400); return true }
       fields.name = name.trim()
     }
     if (color !== undefined) {
