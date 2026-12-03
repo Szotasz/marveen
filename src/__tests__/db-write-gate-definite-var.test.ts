@@ -329,11 +329,18 @@ describe('VARDEFDB1121 B1: special parameters of zsh and bash are not definite l
 
   // The embedded zsh list is compared with the running zsh's own list (the reviewer's recipe). Where there is no zsh the
   // test is SKIPPED; a newer zsh that adds a special parameter makes it red on a machine that has one.
-  const ZSH_RECIPE = 'for k in ${(ko)parameters}; do [[ ${parameters[$k]} == *special* ]] && print -r -- $k; done'
+  // The if-form, not `[[ ... ]] && print`: with `&&` the loop's exit code is that of the LAST parameter's test, so it
+  // was 1 whenever the last name in (ko) order is not special (hu_HU.UTF-8 sorts ZSH_VERSION last, a plain scalar),
+  // although the list printed in full. Errors are caught from stderr instead.
+  const ZSH_RECIPE = 'for k in ${(ko)parameters}; do if [[ ${parameters[$k]} == *special* ]]; then print -r -- $k; fi; done'
   const hasZsh = (() => { const r = spawnSync('zsh', ['--version'], { encoding: 'utf8' }); return !r.error && r.status === 0 })()
   it.skipIf(!hasZsh)('B1e the embedded zsh special-parameter list equals the running zsh list', () => {
-    const r = spawnSync('zsh', ['-f', '-c', ZSH_RECIPE], { encoding: 'utf8' })
+    // A pinned environment: zsh lists some special parameters only when the variable is set (measured on zsh 5.9: LANG,
+    // TERM, TERMINFO, TERMINFO_DIRS and the LC_* names), so the inherited environment made the live list differ per
+    // machine (hu_HU.UTF-8 with LANG: 113 names; env -i: 111). TERM is set because the embedded list was generated with it.
+    const r = spawnSync('zsh', ['-f', '-c', ZSH_RECIPE], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', TERM: 'dumb' } })
     expect(r.status, r.stderr).toBe(0)
+    expect(r.stderr).toBe('')
     const live = r.stdout.split('\n').filter(Boolean).sort()
     expect([...(spg.ZSH_SPECIAL_NAMES ?? [])].sort()).toEqual(live)
   })
