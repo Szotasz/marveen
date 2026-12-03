@@ -18,12 +18,14 @@
 //   above the cards instead of guessing a plan.
 import { logger } from '../logger.js'
 import { join } from 'node:path'
-import { readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs'
+import { readdirSync, statSync, openSync, readSync, closeSync, readFileSync, realpathSync } from 'node:fs'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { transcriptDirsFor } from './channel-intake-monitor.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { listAgentNames, readAgentRemoteHost } from './agent-config.js'
-import { agentRunState, agentSessionName, capturePane } from './agent-process.js'
+import { agentRunState, agentSessionName, capturePane, FLEET_OAUTH_TOKEN_PATH } from './agent-process.js'
+import { readClaudePlans } from './claude-plans.js'
+import { resolveOauthTokenFileSetting } from './agent-oauth-token-file.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { readClaudePlansState, type ClaudePlansState } from './claude-plans-state.js'
 import { usesFleetToken } from './claude-plan-fleet-wiring.js'
@@ -39,11 +41,28 @@ const INITIAL_DELAY_MS = 40_000
 const INTERVAL_MS = 120_000
 export const UNKNOWN_RESET_KEEP_MS = 6 * 3_600_000
 
-export function planForAgent(agent: string, state: ClaudePlansState, fleetAgent: boolean): string | null {
+/**
+ * The plan an agent's limit belongs to: its recorded plan (activePlanByAgent), then the fleet plan of the last
+ * fleet rotation for a fleet-token agent, then the plan whose owner-set `tokenFile` is the token file the agent
+ * runs with (its own oauthTokenFile, or the fleet token file). Paths are compared, never token contents.
+ */
+export function planForAgent(
+  agent: string, state: ClaudePlansState, fleetAgent: boolean,
+  tokenFile: string | null = null, plans: Array<{ id: string; tokenFile?: string }> = [],
+): string | null {
   const direct = state.activePlanByAgent?.[agent]
   if (direct) return direct
   if (fleetAgent && state.fleet?.fleetPlanId) return state.fleet.fleetPlanId
+  if (tokenFile) {
+    const hits = plans.filter((p) => p.tokenFile && samePath(p.tokenFile, tokenFile))
+    if (hits.length === 1) return hits[0].id               // two plans claiming one file: no guess
+  }
   return null
+}
+
+function samePath(a: string, b: string): boolean {
+  if (a === b) return true
+  try { return realpathSync(a) === realpathSync(b) } catch { return false }
 }
 
 /** A limit the agent's own transcript recorded, with the record's time (Revizor P3). */
@@ -238,9 +257,22 @@ export function transcriptLimits(agent: string, nowMs: number): TranscriptLimit[
   return out.sort((a, b) => a.atMs - b.atMs)
 }
 
+/** The token file an agent's session runs with: its own oauthTokenFile, else the fleet token file; null if unknown. */
+function agentTokenFile(agent: string, fleet: boolean): string | null {
+  if (agent === MAIN_AGENT_ID) return null
+  try {
+    const setting = resolveOauthTokenFileSetting(readFileSync(join(PROJECT_ROOT, 'agents', agent, 'agent-config.json'), 'utf-8'))
+    if (setting.state === 'set') return setting.path
+    if (setting.state === 'invalid') return null
+  } catch { /* no config: treated as unset */ }
+  return fleet ? FLEET_OAUTH_TOKEN_PATH : null
+}
+
 function readAll(): PaneReading[] {
   let state: ClaudePlansState
   try { state = readClaudePlansState() } catch { state = { activePlanByAgent: {}, plans: {} } }
+  let plans: Array<{ id: string; tokenFile?: string }> = []
+  try { plans = readClaudePlans() } catch { plans = [] }
   const out: PaneReading[] = []
   for (const agent of [MAIN_AGENT_ID, ...listAgentNames().filter((n) => n !== MAIN_AGENT_ID)]) {
     let banner: ModelLimitBanner | null | undefined
@@ -262,7 +294,7 @@ function readAll(): PaneReading[] {
     }
     let events: TranscriptLimit[] = []
     try { events = transcriptLimits(agent, Date.now()) } catch (err) { logger.debug({ err, agent }, 'model-limit-watch: transcript read failed') }
-    out.push({ agent, banner, planId: planForAgent(agent, state, fleet), model, events })
+    out.push({ agent, banner, planId: planForAgent(agent, state, fleet, agentTokenFile(agent, fleet), plans), model, events })
   }
   return out
 }

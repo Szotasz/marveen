@@ -317,6 +317,26 @@ describe('bannerFitsModel', () => {
   })
 })
 
+describe('planForAgent by the plan\'s tokenFile (38bc426b)', () => {
+  const empty = { activePlanByAgent: {}, plans: {} } as never
+  const plans = [
+    { id: 'team', tokenFile: '/x/store/.claude-oauth-token-team' },
+    { id: 'max', tokenFile: '/x/store/.claude-oauth-token' },
+    { id: 'none' },
+  ]
+  it('an agent\'s own token file, or the fleet file, picks the plan that names it', () => {
+    expect(planForAgent('revizor', empty, false, '/x/store/.claude-oauth-token-team', plans)).toBe('team')
+    expect(planForAgent('gyula', empty, true, '/x/store/.claude-oauth-token', plans)).toBe('max')
+  })
+  it('the recorded plan and the fleet rotation still win; no file, no match or two claimants: null', () => {
+    expect(planForAgent('revizor', { activePlanByAgent: { revizor: 'other' }, plans: {} } as never, false, '/x/store/.claude-oauth-token-team', plans)).toBe('other')
+    expect(planForAgent('gyula', { activePlanByAgent: {}, plans: {}, fleet: { fleetPlanId: 'rot' } } as never, true, '/x/store/.claude-oauth-token', plans)).toBe('rot')
+    expect(planForAgent('a', empty, false, null, plans)).toBeNull()
+    expect(planForAgent('a', empty, false, '/x/elsewhere', plans)).toBeNull()
+    expect(planForAgent('a', empty, false, '/x/dup', [{ id: 'p1', tokenFile: '/x/dup' }, { id: 'p2', tokenFile: '/x/dup' }])).toBeNull()
+  })
+})
+
 describe('planForAgent', () => {
   const state = { activePlanByAgent: { marveen: 'max' }, plans: {}, fleet: { fleetPlanId: 'team' } } as never
   it('the recorded plan first, then the fleet plan for a fleet-token agent, else null', () => {

@@ -564,6 +564,8 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
       json(res, { error: 'Invalid plan: token cannot be combined with configDir or tokenSecretId' }, 400)
       return true
     }
+    // The edit form does not carry tokenFile (an owner-set card mapping): keep the stored one unless the body names it.
+    if (!Object.prototype.hasOwnProperty.call(rawBody, 'tokenFile') && current[idx].tokenFile) rawBody.tokenFile = current[idx].tokenFile
     // K1: the same single-line rule as a new plan (commitNewPlan).
     if (typeof rawBody.label === 'string' && breaksLine(rawBody.label)) {
       json(res, { error: 'Invalid plan: the label must be a single line, without control characters' }, 400)
