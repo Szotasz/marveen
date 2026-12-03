@@ -5,7 +5,7 @@
 // extra request. Driven through tryHandleStatic with a temp web dir and a temp
 // store dir, so nothing under the checkout's own store/ is read.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, linkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { tryHandleStatic, CUSTOM_THEME_MAX_BYTES } from '../web/routes/static.js'
@@ -90,6 +90,16 @@ describe('store/custom-theme.css present', () => {
     expect(r.body).toBe(THEME)
   })
 
+  it('keeps the static-asset caching shape: mtime-size ETag, versioned max-age, 304 on a match', async () => {
+    const st = statSync(join(storeDir, 'custom-theme.css'))
+    const r = await get('/custom-theme.css')
+    expect(r.headers.ETag).toBe(`"${st.mtimeMs}-${st.size}"`)
+    expect(r.headers['Cache-Control']).toBe('private, max-age=86400')
+    const again = await get('/custom-theme.css', { 'if-none-match': r.headers.ETag })
+    expect(again.status).toBe(304)
+    expect(again.body).toBe('')
+  })
+
   it('index.html links it right after style.css, versioned, with a stable id', async () => {
     const r = await get('/')
     expect(r.status).toBe(200)
@@ -133,6 +143,25 @@ describe('no path parameter, no traversal', () => {
 describe('only a regular, bounded file counts', () => {
   it('a symlink at the fixed path is ignored (404, not linked)', async () => {
     symlinkSync(join(root, 'other.css'), join(storeDir, 'custom-theme.css'))
+    expect((await get('/custom-theme.css')).status).toBe(404)
+    expect((await get('/')).body).not.toContain('custom-theme')
+  })
+
+  // Security review on #3283: lstat sees a hard link as a plain regular file,
+  // so a hard link to a secret made the public route serve the secret. The
+  // file must be the ONLY name of its inode (nlink === 1).
+  it('a hard link at the fixed path is ignored (404, not linked), the target is never served', async () => {
+    writeFileSync(join(storeDir, '.dashboard-token'), 'SECRET-TOKEN-VALUE')
+    linkSync(join(storeDir, '.dashboard-token'), join(storeDir, 'custom-theme.css'))
+    const r = await get('/custom-theme.css')
+    expect(r.status).toBe(404)
+    expect(r.body).not.toContain('SECRET-TOKEN-VALUE')
+    expect((await get('/')).body).not.toContain('custom-theme')
+  })
+
+  it('a theme file that is itself hard-linked elsewhere is ignored too', async () => {
+    writeFileSync(join(storeDir, 'custom-theme.css'), THEME)
+    linkSync(join(storeDir, 'custom-theme.css'), join(root, 'second-name.css'))
     expect((await get('/custom-theme.css')).status).toBe(404)
     expect((await get('/')).body).not.toContain('custom-theme')
   })

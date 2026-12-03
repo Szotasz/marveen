@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, readFileSync, statSync, type Stats } from 'node:fs'
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, statSync, type Stats } from 'node:fs'
+import type http from 'node:http'
 import { join, basename } from 'node:path'
-import { serveFile, MIME } from '../http-helpers.js'
+import { serveFile, etagMatches, MIME } from '../http-helpers.js'
 import { serveContainedFile } from '../safe-file.js'
 import { PROJECT_ROOT, BRAND_NAME, STORE_DIR } from '../../config.js'
 import type { RouteContext } from './types.js'
@@ -37,22 +38,70 @@ function assetVersion(webDir: string, fileName: string): string {
 //
 // Security shape: the file is read from ONE fixed path (STORE_DIR + a constant
 // name), never from anything in the request, so there is no path parameter to
-// traverse. It counts only as a regular file (lstat: a symlink at the path is
-// ignored, so the route cannot be pointed at another file) of 1..MAX bytes, and
-// it is served with the .css MIME type only. Its CONTENT is not sanitised: it is
-// the owner's own file in the install's private store/, the same trust level as
-// web/style.css, which the owner can edit anyway. See docs/en/custom-theme.md.
+// traverse. The route is public (the login screen is themed too), so the file
+// must not be a way to point it at another file:
+//   - it is opened ONCE with O_NOFOLLOW (a symlink at the path fails the open),
+//     non-blocking (a FIFO cannot hang the request);
+//   - the checks run on that descriptor (fstat), not on the path: a regular
+//     file, nlink === 1 (a hard link to a secret is a regular file to lstat,
+//     security review on #3283), 1..MAX bytes;
+//   - the body is read from the same descriptor, so nothing can be swapped in
+//     between the check and the read.
+// index.html links the theme only when the same checks pass. It is served with
+// the .css MIME type only. Its CONTENT is not sanitised: it is the owner's own
+// file in the install's private store/ (see docs/en/custom-theme.md for what a
+// stylesheet can do without a CSP).
 export const CUSTOM_THEME_FILE = 'custom-theme.css'
 export const CUSTOM_THEME_MAX_BYTES = 256 * 1024
 
-function customThemeStat(storeDir: string): Stats | null {
+interface CustomTheme { stat: Stats; body: Buffer | null }
+
+// O_NOFOLLOW / O_NONBLOCK are POSIX; on a platform without them the lstat
+// pre-check below still refuses a symlink, and fstat still refuses the rest.
+const THEME_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+
+function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | null {
+  const file = join(storeDir, CUSTOM_THEME_FILE)
+  let fd: number | undefined
   try {
-    const s = lstatSync(join(storeDir, CUSTOM_THEME_FILE))
-    if (!s.isFile() || s.size === 0 || s.size > CUSTOM_THEME_MAX_BYTES) return null
-    return s
+    if (!lstatSync(file).isFile()) return null
+    fd = openSync(file, THEME_OPEN_FLAGS)
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.nlink !== 1 || st.size < 1 || st.size > CUSTOM_THEME_MAX_BYTES) return null
+    if (!withBody) return { stat: st, body: null }
+    const buf = Buffer.alloc(st.size)
+    let off = 0
+    while (off < buf.length) {
+      const n = readSync(fd, buf, off, buf.length - off, off)
+      if (n === 0) break
+      off += n
+    }
+    return { stat: st, body: buf.subarray(0, off) }
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd) } catch { /* already closed */ } }
   }
+}
+
+// The theme's own sender (serveFile takes a path, which would be a second,
+// unchecked lookup). Same ETag shape and Cache-Control as serveFile gives a
+// versioned asset; no gzip (the file is at most 256 KiB and loaded once per
+// ?v= version).
+function sendCustomTheme(req: http.IncomingMessage, res: http.ServerResponse, theme: CustomTheme): void {
+  const etag = `"${theme.stat.mtimeMs}-${theme.stat.size}"`
+  const headers = {
+    ETag: etag,
+    'Last-Modified': theme.stat.mtime.toUTCString(),
+    'Cache-Control': 'private, max-age=86400',
+  }
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, headers)
+    res.end()
+    return
+  }
+  res.writeHead(200, { ...headers, 'Content-Type': MIME['.css'], 'X-Content-Type-Options': 'nosniff' })
+  res.end(theme.body)
 }
 
 function customThemeVersion(s: Stats): string {
@@ -69,7 +118,7 @@ function serveIndexHtml(ctx: RouteContext, webDir: string, storeDir: string): vo
     // An install without a custom theme keeps exactly the four-part ETag it had
     // before the hook; with one, its version is appended so editing the theme
     // file invalidates a cached index.html (whose link carries the new ?v=).
-    const theme = customThemeStat(storeDir)
+    const theme = openCustomTheme(storeDir, false)?.stat ?? null
     const themeTag = theme ? `-${customThemeVersion(theme)}` : ''
     const etag = `"${s.mtimeMs}-${s.size}-${assetVersion(webDir, 'app.js')}-${assetVersion(webDir, 'style.css')}${themeTag}"`
     const ifNoneMatch = req.headers['if-none-match']
@@ -150,7 +199,8 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string, storeDi
   if (path === '/custom-theme.css') {
     // Exact path only; the URL's ?v= is not part of `path`. Versioned like
     // style.css, so the same long max-age is safe.
-    if (customThemeStat(storeDir)) serveFile(req, res, join(storeDir, CUSTOM_THEME_FILE), { cacheSeconds: 86400 })
+    const theme = openCustomTheme(storeDir, true)
+    if (theme) sendCustomTheme(req, res, theme)
     else { res.writeHead(404); res.end() }
     return true
   }
