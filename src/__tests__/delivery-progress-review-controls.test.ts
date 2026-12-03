@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { classifyDeliveryProgress } from '../web/delivery-progress-evidence.js'
-import { checkDeliveryProgress, type DeliveryProgressDeps } from '../web/delivery-progress-watch.js'
+import { checkDeliveryProgress, DeliveryProgressWatcher, type DeliveryProgressDeps } from '../web/delivery-progress-watch.js'
 
 const req = { agent: 'alpha', msgId: 42, sentAtMs: 1000, local: true }
 const config = { graceMs: 1000, cooldownMs: 10000, pollMs: 1000, maxAgeMs: 60000, maxAgents: 4, maxMessages: 4 }
@@ -55,5 +55,45 @@ describe('R1 acceptance controls', () => {
     expect(result.outcome).not.toBe('alerted')
     expect(result.lastAlertAtMs).toBeNull()
     expect(result.terminal).toBe(true)
+  })
+
+  it('resumes observing after a temporary invalid clock at the end of a check', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(10000)
+    let badClock = false
+    let reads = 0
+    const deps: DeliveryProgressDeps = {
+      now: () => { if (badClock) throw new Error('synthetic clock unavailable'); return Date.now() },
+      read: async () => { reads++; badClock = true; return { pending: null, ownAlert: false, progress: 'unknown', lastTurnActivityMs: null } },
+      pane: async () => ({ state: 'unknown', text: null, turnInFlight: null }),
+      children: async () => null, leader: () => 'leader', notify: () => {},
+    }
+    const watcher = new DeliveryProgressWatcher(deps, config)
+    try {
+      watcher.schedule({ ...req, sentAtMs: 9000 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(reads).toBe(1)
+      badClock = false
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(reads).toBeGreaterThan(1)
+    } finally { watcher.dispose(); vi.useRealTimers() }
+  })
+
+  it('continues checking a newer eligible message while an older one stays unknown', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(10000)
+    const readIds: number[] = []
+    const deps: DeliveryProgressDeps = {
+      now: () => Date.now(),
+      read: async req => { readIds.push(req.msgId); return { pending: null, ownAlert: false, progress: 'unknown', lastTurnActivityMs: null } },
+      pane: async () => ({ state: 'unknown', text: null, turnInFlight: null }),
+      children: async () => null, leader: () => 'leader', notify: () => {},
+    }
+    const watcher = new DeliveryProgressWatcher(deps, config)
+    try {
+      watcher.schedule({ ...req, sentAtMs: 9000 })
+      watcher.schedule({ ...req, msgId: 43, sentAtMs: 9001 })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(readIds[0]).toBe(42)
+      expect(readIds).toContain(43)
+    } finally { watcher.dispose(); vi.useRealTimers() }
   })
 })
