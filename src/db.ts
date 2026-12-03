@@ -1700,6 +1700,25 @@ export function initDatabase(dbPathOverride?: string): void {
   `)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_config_change_log_key ON config_change_log(key, created_at)`)
 
+  // --- Action log (#2838) ---
+  // Append-only, typed record of what was DONE (a schedule changed, main moved), written by the system of record
+  // (the route that made the change, a reflog sweep), not by an agent's tool hook. No code path updates or deletes a
+  // row and no purge touches it. keys is a JSON object of lookup keys (schedule, sha, ...). dedup is NULL for a live
+  // write; a sweep that may see the same event twice sets it, and the unique index makes the second insert a no-op.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS action_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at INTEGER NOT NULL,
+      type TEXT NOT NULL,
+      agent_id TEXT,
+      keys TEXT NOT NULL DEFAULT '{}',
+      summary TEXT NOT NULL,
+      dedup TEXT
+    )
+  `)
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_action_log_ts ON action_log(created_at)`)
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_action_log_dedup ON action_log(dedup)`)
+
   // --- Support access (SUPPORTKULCS1109, PR1b 2b-2) ---
   // One row per enabling of support standby (terv-v7 3.7). Never a token, a code
   // or an address: the grant id, the consent the owner gave, the key names.
@@ -8111,6 +8130,32 @@ export function logConfigChange(
   db.prepare(
     'INSERT INTO config_change_log (key, old_value, new_value, actor, created_at) VALUES (?, ?, ?, ?, ?)',
   ).run(key, oldValue === null ? null : String(oldValue), newValue === null ? null : String(newValue), actor, now)
+}
+
+// --- Action log (#2838) ---
+export interface ActionLogRow {
+  id: number
+  created_at: number
+  type: string
+  agent_id: string | null
+  keys: string
+  summary: string
+  dedup: string | null
+}
+
+/** Append one action row. Returns false when `dedup` is set and a row with it already exists. */
+export function insertActionLog(row: {
+  type: string; summary: string; keys?: Record<string, string>; agentId?: string | null; createdAt?: number; dedup?: string | null
+}): boolean {
+  const r = db.prepare(
+    'INSERT OR IGNORE INTO action_log (created_at, type, agent_id, keys, summary, dedup) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(row.createdAt ?? Math.floor(Date.now() / 1000), row.type, row.agentId ?? null, JSON.stringify(row.keys ?? {}),
+    row.summary, row.dedup ?? null)
+  return r.changes > 0
+}
+
+export function listActionLog(limit = 100): ActionLogRow[] {
+  return db.prepare('SELECT * FROM action_log ORDER BY created_at DESC, id DESC LIMIT ?').all(limit) as ActionLogRow[]
 }
 
 /** DASHUSERGATE1123: how many audit rows of `key` with this new_value were written since `sinceSec` (unix seconds). */

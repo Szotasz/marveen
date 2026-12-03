@@ -25,6 +25,7 @@ import {
 import { runScheduledTaskNow } from '../schedule-runner.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { recordAction } from '../../action-log.js'
 
 // OWNEREXEC1109: the fields that decide WHAT a scheduled task executes, WHERE its prompt is typed, and WHERE its output
 // goes, rather than what it says or when it runs. A 'command' task is a shell command the runner starts with
@@ -158,12 +159,22 @@ export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; e
 
 /** The PUT's write of an existing task, after its owner gate and value checks: refused on foreign files (409), else
  *  written and registered (500 when the registration failed). The schedule_change consumer applies through it too. */
-export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string } = {}): { status: number; body: Record<string, unknown> } {
+export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string; actor?: string | null } = {}): { status: number; body: Record<string, unknown> } {
   const foreign = foreignTaskBody(name)
   if (foreign) return { status: 409, body: foreign }
   const written = writeScheduledTask(name, data)
   if (!registerWritten(name, source, written, opts)) return { status: 500, body: NOT_REGISTERED }
+  recordAction('schedule', `update ${name} (${source}): ${Object.keys(data).sort().join(', ')}`, { schedule: name, action: 'update' }, opts.actor ?? null)
   return { status: 200, body: { ok: true } }
+}
+
+/** Who made a route's change, for the action log: the self-asserted agent id, else the user, else the auth kind. */
+function actorOf(ctx: RouteContext): string | null {
+  return ctx.auth?.agent ?? ctx.auth?.user ?? ctx.auth?.kind ?? null
+}
+
+function recordScheduleAction(ctx: RouteContext, action: string, name: string, detail = ''): void {
+  recordAction('schedule', `${action} ${name}${detail ? `: ${detail}` : ''}`, { schedule: name, action }, actorOf(ctx))
 }
 
 // The list form of a task: everything but the prompt, which is replaced by its length and
@@ -341,6 +352,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     })
     if (!registerAfterWrite(res, name, 'api:create', written, { noUnwrittenDirFiles: true })) return true
     logger.info({ name, schedule: data.schedule, once: data.once === true }, 'Scheduled task created')
+    recordScheduleAction(ctx, 'create', name, `cron ${data.schedule.trim()}, agent ${data.agent || MAIN_AGENT_ID}`)
     json(res, { ok: true, name })
     return true
   }
@@ -373,7 +385,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     }
     const problem = scheduleUpdateProblem(data)
     if (problem) { json(res, { error: problem.error }, problem.status); return true }
-    const applied = applyScheduleUpdate(name, data, 'api:update')
+    const applied = applyScheduleUpdate(name, data, 'api:update', { actor: actorOf(ctx) })
     if (applied.status !== 200) { json(res, applied.body, applied.status); return true }
     logger.info({ name }, 'Scheduled task updated')
     json(res, { ok: true })
@@ -401,6 +413,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // ever revisit shipped names); a later re-create with this name clears it.
     markDefaultTaskRemoved(name)
     logger.info({ name }, 'Scheduled task deleted')
+    recordScheduleAction(ctx, 'delete', name)
     json(res, { ok: true })
     return true
   }
@@ -427,6 +440,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     atomicWriteFileSync(configPath, configContent)
     if (!registerAfterWrite(res, name, 'api:toggle', { skill: skillBytes, config: configContent })) return true
     logger.info({ name, enabled: newEnabled }, 'Scheduled task toggled')
+    recordScheduleAction(ctx, newEnabled ? 'enable' : 'disable', name)
     json(res, { ok: true, enabled: newEnabled })
     return true
   }
