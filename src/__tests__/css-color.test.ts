@@ -314,6 +314,7 @@ describe('importedLabelColor (fleet import)', () => {
     const src = readFileSync(join(root, 'web', 'fleet-transfer.ts'), 'utf8')
     expect(src).toContain('const imported = importedLabelColor(l.color)')
     expect(src).toMatch(/if \(imported\.replaced\) logger\.warn\(/)
-    expect(src).toMatch(/\.run\(l\.id, l\.name, imported\.color, l\.created_at\)/)
+    // FLEETIMPORTBIDI1203: the name may be the cleaned one, the colour is still the imported one
+    expect(src).toMatch(/\.run\(l\.id, boardPlan\.labelNames\.get\(String\(l\.id\)\) \?\? l\.name, imported\.color, l\.created_at\)/)
   })
 })

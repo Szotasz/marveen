@@ -8,7 +8,7 @@ import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
 import { TOOL_TIMEOUTS } from './tool-timeouts.js'
 import { triggerLikeClause } from './homoglyph.js'
-import { hasControlOrBidiChar } from './board-text.js'
+import type { KanbanWaitReason } from './board-text.js'
 import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql, rankedSenders } from './delivery-order.js'
 import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
@@ -4759,54 +4759,9 @@ export function getLabelsForAllCards(): Map<string, Label[]> {
 
 export const KANBAN_OWNER_WAIT_LABEL = 'Rád vár'
 
-export type KanbanWaitReason = {
-  kind: 'owner' | 'external' | 'card' | 'date'
-  note?: string
-  until?: number
-  blockerId?: string
-}
-
-export type KanbanWaitReasonValidation =
-  | { ok: true; reason: KanbanWaitReason | null }
-  | { ok: false; error: string }
-
-export function validateKanbanWaitReason(raw: unknown): KanbanWaitReasonValidation {
-  if (raw === null) return { ok: true, reason: null }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ok: false, error: 'A várakozás oka objektum kell legyen' }
-  }
-  const obj = raw as Record<string, unknown>
-  const allowed = new Set(['kind', 'note', 'until', 'blockerId'])
-  const unknown = Object.keys(obj).filter((key) => !allowed.has(key))
-  if (unknown.length) return { ok: false, error: `Ismeretlen mező(k): ${unknown.join(', ')}` }
-  if (!['owner', 'external', 'card', 'date'].includes(String(obj.kind))) {
-    return { ok: false, error: 'Ismeretlen várakozási ok' }
-  }
-  if (obj.note !== undefined && typeof obj.note !== 'string') {
-    return { ok: false, error: 'A megjegyzés szöveg kell legyen' }
-  }
-  const note = typeof obj.note === 'string' ? obj.note.trim() : ''
-  if (note.length > 200) return { ok: false, error: 'A megjegyzés legfeljebb 200 karakter lehet' }
-  // KANBANWAITBIDI1203: the note is shown escaped on the owner's board, but a bidi control (U+202E and the
-  // like) still reorders it there, and a control character has no business in a one-line note. Refused,
-  // not stripped, so what is stored is what the caller sent and saw.
-  if (hasControlOrBidiChar(note)) {
-    return { ok: false, error: 'A megjegyzés nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert' }
-  }
-  const kind = obj.kind as KanbanWaitReason['kind']
-  if (kind === 'external' && !note) return { ok: false, error: 'Külső fél esetén a „Ki?” mező kötelező' }
-  if (kind === 'date' && (!Number.isInteger(obj.until) || (obj.until as number) < 0)) {
-    return { ok: false, error: 'Dátum esetén egész unix időbélyeg kötelező' }
-  }
-  if (kind === 'card' && (typeof obj.blockerId !== 'string' || !obj.blockerId.trim())) {
-    return { ok: false, error: 'Másik kártya esetén a blockerId kötelező' }
-  }
-  const reason: KanbanWaitReason = { kind }
-  if (note) reason.note = note
-  if (kind === 'date') reason.until = obj.until as number
-  if (kind === 'card') reason.blockerId = (obj.blockerId as string).trim()
-  return { ok: true, reason }
-}
+// The wait-reason shape and its validator live in board-text.ts (pure, no database): the fleet import runs the
+// same rules, and several tests mock this module with a fixed export list (FLEETIMPORTBIDI1203).
+export { validateKanbanWaitReason, type KanbanWaitReason, type KanbanWaitReasonValidation } from './board-text.js'
 
 // Matched by name with accents and case folded, like the owner strip does.
 function normalizeKanbanLabelName(value: unknown): string {
