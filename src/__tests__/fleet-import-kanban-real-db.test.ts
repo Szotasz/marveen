@@ -54,8 +54,9 @@ vi.mock('../env.js', async (importOriginal) => ({
   updateEnvFile: () => { throw new Error('fleet-import-kanban-real-db: unexpected .env write') },
 }))
 
+const logged = vi.hoisted(() => ({ warns: [] as unknown[][] }))
 vi.mock('../logger.js', () => ({
-  logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+  logger: { info: () => {}, warn: (...a: unknown[]) => { logged.warns.push(a) }, error: () => {}, debug: () => {} },
 }))
 
 import { initDatabase, getDb } from '../db.js'
@@ -160,7 +161,7 @@ describe('fleet import: control and bidi characters in label names and wait note
     initDatabase(':memory:')
     const warnings = run(fleetOf({
       cards: [card('c1'), card('c2')],
-      labels: [label('L1', 'Sür‮gős'), label('L2', '‮⁦\u0007')],
+      labels: [label('L1', 'Sür\u202Egős'), label('L2', '\u202E\u2066\u0007')],
       cardLabels: [link('c1', 'L1'), link('c2', 'L2')],
     }))
     expect(labelName('L1')).toBe('Sürgős')
@@ -176,7 +177,7 @@ describe('fleet import: control and bidi characters in label names and wait note
     run(fleetOf({
       cards: [card('c1'), card('c2'), card('c3')],
       // A and B clean to the local label's name; LOCAL itself is in the export too (INSERT OR IGNORE keeps the local row)
-      labels: [label('A', 'Sür‮gős'), label('B', 'Sürgős‎'), label('LOCAL', 'Sürgős‮')],
+      labels: [label('A', 'Sür\u202Egős'), label('B', 'Sürgős\u200E'), label('LOCAL', 'Sürgős\u202E')],
       cardLabels: [link('c1', 'A'), link('c2', 'B'), link('c3', 'LOCAL')],
     }))
     expect([labelName('A'), labelName('B'), labelName('LOCAL')]).toEqual(['Sürgős', 'Sürgős', 'Sürgős'])
@@ -198,10 +199,10 @@ describe('fleet import: control and bidi characters in label names and wait note
   it('a wait note is cleaned, then held to the route rules: what a route would refuse is not stored', () => {
     initDatabase(':memory:')
     const warnings = run(fleetOf({ cards: [
-      card('cleaned', { wait_kind: 'external', wait_note: 'Ven‮dor' }),
-      card('external-emptied', { wait_kind: 'external', wait_note: '‮\u0000' }),
-      card('too-long', { wait_kind: 'owner', wait_note: `${'x'.repeat(201)}‮` }),
-      card('date-kept', { wait_kind: 'date', wait_note: 'review⁧', wait_until: 1_900_000_000 }),
+      card('cleaned', { wait_kind: 'external', wait_note: 'Ven\u202Edor' }),
+      card('external-emptied', { wait_kind: 'external', wait_note: '\u202E\u0000' }),
+      card('too-long', { wait_kind: 'owner', wait_note: `${'x'.repeat(201)}\u202E` }),
+      card('date-kept', { wait_kind: 'date', wait_note: 'review\u2067', wait_until: 1_900_000_000 }),
       card('date-broken', { wait_kind: 'date', wait_until: -5 }),
       card('unknown-kind', { wait_kind: 'mystery', wait_note: 'x' }),
     ] }))
@@ -226,5 +227,64 @@ describe('fleet import: control and bidi characters in label names and wait note
     expect(waitOf('c1')).toEqual({ wait_kind: 'external', wait_note: 'Kovács 👩‍💻 עברית', wait_until: null })
     expect(waitOf('c2')).toEqual({ wait_kind: 'card', wait_note: null, wait_until: null })
     expect(getDb().prepare('SELECT label_id FROM kanban_card_labels').all()).toEqual([{ label_id: 'L1' }])
+  })
+})
+
+// KANBANTEXTBIDI1203: the card's own text and the comments are cleaned the multi-line way (newline, tab and
+// carriage return kept); the cards that lost their wait reason are named in the log, without any text.
+describe('fleet import: control and bidi characters in card text and comments (KANBANTEXTBIDI1203)', () => {
+  const B = String.fromCodePoint
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, title: `Card ${id}`, status: 'planned', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1, ...extra,
+  })
+  const run = (body: string) => {
+    const dry = importFleet(body, { apply: false }) as { warnings: string[] }
+    const applied = importFleet(body, { apply: true }) as { warnings?: string[]; errors?: string[] }
+    expect(applied.errors ?? []).toEqual([])
+    const pick = (ws: string[] | undefined) => (ws ?? []).filter((w) => w.startsWith('Kanban:'))
+    expect(pick(applied.warnings)).toEqual(pick(dry.warnings))
+    return pick(applied.warnings)
+  }
+  const row = (id: string) => getDb().prepare('SELECT title, description, test_steps FROM kanban_cards WHERE id = ?').get(id)
+
+  it('title, description and test steps are cleaned, layout characters kept; an emptied title falls back to the id', () => {
+    initDatabase(':memory:')
+    const warnings = run(fleetOf({ cards: [
+      card('c1', { title: `Cím${B(0x202e)} egy`, description: `sor1${B(0x1b)}[31m\n\tsor2\r\n`, test_steps: `1. x${B(0x2067)}` }),
+      card('c2', { title: `${B(0x202e)}${B(0x7)}` }),
+      card('c3', { title: 'Tiszta\nkétsoros', description: 'a\n\tb' }),
+    ] }))
+    expect(row('c1')).toEqual({ title: 'Cím egy', description: 'sor1[31m\n\tsor2\r\n', test_steps: '1. x' })
+    expect(row('c2')).toEqual({ title: 'c2', description: null, test_steps: null })
+    expect(row('c3')).toEqual({ title: 'Tiszta\nkétsoros', description: 'a\n\tb', test_steps: null })
+    expect(warnings).toEqual(['Kanban: 2 kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki.'])
+  })
+
+  it('a comment is cleaned; one left empty is skipped; a clean one is stored as is', () => {
+    initDatabase(':memory:')
+    const comment = (content: string) => ({ card_id: 'c1', author: 'Geri', content, created_at: 1 })
+    const warnings = run(fleetOf({
+      cards: [card('c1')],
+      comments: [comment(`ok${B(0x202e)} szöveg\n\tsor`), comment(`${B(0x2066)}${B(0x0)}`), comment('tiszta\nkomment')],
+    }))
+    expect(getDb().prepare("SELECT content FROM kanban_comments WHERE card_id = 'c1' ORDER BY id").all())
+      .toEqual([{ content: 'ok szöveg\n\tsor' }, { content: 'tiszta\nkomment' }])
+    expect(warnings).toEqual(['Kanban: 2 kommentből vezérlő- vagy irányváltó karakter került ki.'])
+  })
+
+  it('the cards whose wait reason was dropped are named in the log, ids only', () => {
+    initDatabase(':memory:')
+    logged.warns.length = 0
+    run(fleetOf({ cards: [
+      card('w1', { status: 'waiting', wait_kind: 'external', wait_note: `${B(0x202e)}` }),
+      card('w2', { status: 'waiting', wait_kind: 'mystery' }),
+      card('w3', { status: 'waiting', wait_kind: 'owner' }),
+    ] }))
+    const line = logged.warns.find((a) => String(a[1]).includes('wait reasons dropped'))
+    expect(line?.[0]).toEqual({ cardIds: ['w1', 'w2'] })
+    expect(JSON.stringify(line)).not.toContain(B(0x202e))
   })
 })

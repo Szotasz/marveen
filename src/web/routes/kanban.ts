@@ -27,7 +27,7 @@ import {
   getBoardSummary,
   type TokenPruneLag,
 } from '../../db.js'
-import { hasControlOrBidiChar } from '../../board-text.js'
+import { hasControlOrBidiChar, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../../board-text.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, KANBAN_LABEL_COLORS, KANBAN_LABEL_COLORS_REJECTED, KANBAN_LABEL_COLORS_OVERFLOW, DB_FILENAME } from '../../config.js'
 import { agentDir, listAgentNames, readAgentDisplayName } from '../agent-config.js'
@@ -1129,6 +1129,18 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // KANBANTEXTBIDI1203: the card's own text fields (src/board-text.ts). Only a NEW value is checked: the dashboard
+  // PUTs the whole card back on an assignee or parent edit, and a value stored before this rule must not block an
+  // unrelated edit (no migration: stored rows are left as they are).
+  const boardTextRefusal = (fields: Record<string, unknown>, before: Record<string, unknown> | null): string | null => {
+    for (const f of ['title', 'description', 'test_steps']) {
+      const v = fields[f]
+      if (typeof v !== 'string' || (before && before[f] === v)) continue
+      const cp = firstDisallowedBoardTextChar(v)
+      if (cp) return `A(z) ${f} mező nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})`
+    }
+    return null
+  }
   if (path === '/api/kanban' && method === 'POST') {
     const body = await readBody(req)
     const data = JSON.parse(body.toString())
@@ -1176,6 +1188,8 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     if (unknownKeys.length > 0) {
       logger.warn({ id, keys: unknownKeys }, 'POST /api/kanban: ismeretlen mező(k), csendben eldobva')
     }
+    const createTextRefusal = boardTextRefusal(data, null)
+    if (createTextRefusal) { json(res, { error: createTextRefusal }, 400); return true }
     try {
       createKanbanCard({ ...data, id })
     } catch (err) {
@@ -1253,6 +1267,8 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }, 400)
       return true
     }
+    const putTextRefusal = boardTextRefusal(data, (getKanbanCard(id) as unknown as Record<string, unknown> | undefined) ?? null)
+    if (putTextRefusal) { json(res, { error: putTextRefusal }, 400); return true }
     // A re-parent is refused rather than stored if it would close a loop, same reasoning as
     // the blocker check above: a parent chain that loops back on itself is not a hierarchy,
     // and touchAncestorChain (db.ts) only detects one after it already exists -- it cannot
@@ -1625,6 +1641,10 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { author, content, automated } = JSON.parse(body.toString())
     if (!author || !content) { json(res, { error: 'Szerző és tartalom kötelező' }, 400); return true }
+    if (typeof content === 'string') {
+      const cp = firstDisallowedBoardTextChar(content)
+      if (cp) { json(res, { error: `A komment nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})` }, 400); return true }
+    }
     // KANBANSYSCOMMENT1130: `system` is the author of the server's own notes (the unblock note an agent reads as
     // "continue", the dispatch-failure notes), and the unblock dedupe trusts it. An API caller cannot claim it.
     if (typeof author === 'string' && claimsSystemAuthor(author)) {
@@ -1708,8 +1728,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
         const id = randomUUID().slice(0, 8).toUpperCase()
         createKanbanCard({
           id,
-          title: st.title,
-          description: st.description,
+          // KANBANTEXTBIDI1203: the subtasks are model output nobody retypes: cleaned, not refused
+          title: typeof st.title === 'string' ? stripDisallowedBoardTextChars(st.title) : st.title,
+          description: typeof st.description === 'string' ? stripDisallowedBoardTextChars(st.description) : st.description,
           // The breakdown prompt allows a null assignee, and an ownerless child
           // is easy to lose on the board; the parent's owner is almost always
           // right for a piece of the same work, and is one click to change.

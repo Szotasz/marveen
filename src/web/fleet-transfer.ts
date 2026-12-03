@@ -23,7 +23,7 @@ import { AGENTS_BASE_DIR, agentDir, listAgentNames, readJsonObjectForWrite } fro
 import { isPackageAgentDir } from './agent-package/marker.js'
 import { safeJoin, sanitizeAgentName } from './sanitize.js'
 import { importedLabelColor } from '../css-color.js'
-import { hasControlOrBidiChar, stripControlOrBidiChars, validateKanbanWaitReason } from '../board-text.js'
+import { hasControlOrBidiChar, stripControlOrBidiChars, validateKanbanWaitReason, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../board-text.js'
 import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-tasks-io.js'
 import { registerScheduledTask } from './schedule-registry.js'
 import { getBindings } from './vault-bindings.js'
@@ -953,11 +953,22 @@ type BoardTextPlan = {
   skippedLabelIds: Set<string>
   waitReasons: Map<string, { kind: string | null; note: string | null; until: number | null }>
   keepCardLabel: (labelId: unknown) => boolean
-  counts: { labelsCleaned: number; labelsSkipped: number; notesCleaned: number; reasonsDropped: number; linksDropped: number }
+  // KANBANTEXTBIDI1203: a card's title, description and test steps, and a comment, cleaned the multi-line way
+  // (newline, tab and carriage return kept). A title left empty falls back to the card's id, so the card and
+  // everything that hangs on it (comments, links, events) still arrives.
+  cardText: Map<string, { title: string; description: string | null; test_steps: string | null }>
+  cleanComment: (content: unknown) => unknown
+  droppedReasonCardIds: string[]
+  counts: {
+    labelsCleaned: number; labelsSkipped: number; notesCleaned: number; reasonsDropped: number; linksDropped: number
+    cardsCleaned: number; commentsCleaned: number
+  }
 }
 
 export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string) => boolean): BoardTextPlan {
-  const counts = { labelsCleaned: 0, labelsSkipped: 0, notesCleaned: 0, reasonsDropped: 0, linksDropped: 0 }
+  const counts = { labelsCleaned: 0, labelsSkipped: 0, notesCleaned: 0, reasonsDropped: 0, linksDropped: 0, cardsCleaned: 0, commentsCleaned: 0 }
+  const droppedReasonCardIds: string[] = []
+  const cardText = new Map<string, { title: string; description: string | null; test_steps: string | null }>()
   const labelNames = new Map<string, string>()
   const skippedLabelIds = new Set<string>()
   const importable = new Set<string>()
@@ -976,10 +987,21 @@ export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string
   for (const card of fleet.kanban?.cards ?? []) {
     const c = card as any
     if (!c.id) continue
+    const texts = [c.title, c.description, c.test_steps]
+    if (texts.some((t) => typeof t === 'string' && firstDisallowedBoardTextChar(t) !== null)) {
+      const clean = (t: unknown) => (typeof t === 'string' ? stripDisallowedBoardTextChars(t) : (t ?? null))
+      const title = clean(c.title)
+      cardText.set(String(c.id), {
+        title: typeof title === 'string' && title.trim() ? title : String(c.id),
+        description: clean(c.description) as string | null,
+        test_steps: clean(c.test_steps) as string | null,
+      })
+      counts.cardsCleaned++
+    }
     const raw = { kind: c.wait_kind ?? null, note: c.wait_note ?? null, until: c.wait_until ?? null }
     if (raw.kind === null) {
       // no reason: nothing to store; stray note/until fields cannot come from a route
-      if (raw.note !== null || raw.until !== null) counts.reasonsDropped++
+      if (raw.note !== null || raw.until !== null) { counts.reasonsDropped++; droppedReasonCardIds.push(String(c.id)) }
       waitReasons.set(String(c.id), { kind: null, note: null, until: null })
       continue
     }
@@ -994,6 +1016,7 @@ export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string
     })
     if (!parsed.ok || parsed.reason === null) {
       counts.reasonsDropped++
+      droppedReasonCardIds.push(String(c.id))
       waitReasons.set(String(c.id), { kind: null, note: null, until: null })
       continue
     }
@@ -1008,7 +1031,12 @@ export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string
     const c = cl as any
     if (c.card_id && c.label_id && !keepCardLabel(c.label_id)) counts.linksDropped++
   }
-  return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, counts }
+  const cleanComment = (content: unknown) => (typeof content === 'string' ? stripDisallowedBoardTextChars(content) : content)
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (c.card_id && typeof c.content === 'string' && firstDisallowedBoardTextChar(c.content) !== null) counts.commentsCleaned++
+  }
+  return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, cardText, cleanComment, droppedReasonCardIds, counts }
 }
 
 /** The owner's one line about the cleaning, counts only (never the text itself); null when nothing was touched. */
@@ -1019,6 +1047,8 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
   if (counts.linksDropped) parts.push(`${counts.linksDropped} kártya-címke kapcsolat kimaradt, mert a címkéje nem kerül be`)
   if (counts.notesCleaned) parts.push(`${counts.notesCleaned} várakozási megjegyzésből vezérlő- vagy irányváltó karakter került ki`)
   if (counts.reasonsDropped) parts.push(`${counts.reasonsDropped} kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes`)
+  if (counts.cardsCleaned) parts.push(`${counts.cardsCleaned} kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.commentsCleaned) parts.push(`${counts.commentsCleaned} kommentből vezérlő- vagy irányváltó karakter került ki`)
   return parts.length ? `Kanban: ${parts.join('; ')}.` : null
 }
 
@@ -1366,7 +1396,11 @@ export function importFleet(
             claimed_by, claimed_at, claim_expires_at, version, done_evidence,
             wait_kind, wait_note, wait_until)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(c.id, c.title, c.description ?? null, c.test_steps ?? null, c.status, c.assignee ?? null,
+        ).run(c.id, ...(() => {
+          // KANBANTEXTBIDI1203: the cleaned text, when the plan had to clean it
+          const t = boardPlan.cardText.get(String(c.id))
+          return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
+        })(), c.status, c.assignee ?? null,
           c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
           c.created_at, c.updated_at, c.archived_at ?? null, c.parent_id ?? null, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
@@ -1386,10 +1420,12 @@ export function importFleet(
       // kanban comments (idempotent: card_id + content)
       for (const comment of fleet.kanban?.comments ?? []) {
         const c = comment as any
-        if (!c.card_id || !c.content) continue
-        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, c.content)) {
+        // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
+        const content = boardPlan.cleanComment(c.content)
+        if (!c.card_id || !content) continue
+        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
-            .run(c.card_id, c.author, c.content, c.created_at)
+            .run(c.card_id, c.author, content, c.created_at)
         }
       }
 
@@ -1505,6 +1541,10 @@ export function importFleet(
     applyWarnings.push(...identityWarnings)
     const boardWarning = boardTextWarning(boardPlan.counts)
     if (boardWarning) applyWarnings.push(boardWarning)
+    // KANBANTEXTBIDI1203 (Samu, on #3292): which cards lost their wait reason, for the log only; never the text
+    if (boardPlan.droppedReasonCardIds.length > 0) {
+      logger.warn({ cardIds: boardPlan.droppedReasonCardIds }, 'Fleet import: wait reasons dropped (not valid after cleaning)')
+    }
     if (sourceAgentId) {
       const overridesPath = join(STORE_DIR, 'config-overrides.json')
       // JSONCLOBBER926B: a corrupt config-overrides.json is refused, not
