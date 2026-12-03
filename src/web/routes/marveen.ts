@@ -64,10 +64,11 @@ export function buildMarveenIdentityCore(
   }
 }
 
-// CORPAVATAR1024 (owner decision 2026-10-18): the bot's and the owner's portraits stay
-// public (auth-gate exempts these two GETs), but no other website may embed them. The
-// dashboard and the Bridge webview load them by a relative URL, from the dashboard's own
-// origin, which same-origin allows; another site's <img> is refused by the browser.
+// CORPAVATAR1024 (owner decision 2026-10-18): no other website may embed the bot's or the
+// owner's portrait. The bot's stays public (auth-gate exempts that GET); the owner's needs a
+// login since AVATARSROUTE1203. The dashboard and the Bridge webview load them by a relative
+// URL, from the dashboard's own origin, which same-origin allows; another site's <img> is
+// refused by the browser.
 const AVATAR_CORP = 'same-origin'
 
 export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promise<boolean> {

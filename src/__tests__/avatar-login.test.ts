@@ -67,8 +67,9 @@ describe('avatar routes behind the login (AVATARSROUTE1203)', () => {
     const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../web/app.js'), 'utf-8')
     const fallback = ' onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">'
     for (const start of [
-      '<img src="/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}" alt="${escapeHtml(label)}"',
-      '<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar" alt="${escapeHtml(detailLabel)}"',
+      // AVATARTOKEN1203: the src comes from avatarSrcAttr (a blob: URL in token mode, avatar-token-mode.test.ts).
+      '<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}`)} alt="${escapeHtml(label)}"',
+      '<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(currentAgent.name)}/avatar`)} alt="${escapeHtml(detailLabel)}"',
     ]) {
       expect(app.split(start).length - 1).toBe(1)
       expect(app.includes(start + fallback)).toBe(true)
