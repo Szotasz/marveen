@@ -11,7 +11,8 @@ Usage:
 Sources (all opened read-only):
   - store/claudeclaw.db (sqlite, mode=ro): agent_messages (content, result),
     approvals (action_description), kanban_comments (content),
-    kanban_cards (title), daily_logs (content), memories (content)
+    kanban_cards (title), daily_logs (content), memories (content),
+    action_log (summary, keys) when the table exists
   - git log --all + reflog of the install root and, with --projects, of every
     git repo directly under that dir
 
@@ -172,6 +173,7 @@ def search_db(db_path, hits):
         ("kanban_cards", "id", ["created_at", "updated_at"], ["title"], ["status", "assignee"]),
         ("daily_logs", "id", ["created_at"], ["content"], ["agent_id"]),
         ("memories", "id", ["created_at"], ["content"], ["agent_id", "category"]),
+        ("action_log", "id", ["created_at"], ["summary", "keys"], ["type", "agent_id"]),
     ]
     try:
         for table, idcol, tcands, tcols, lcols in specs:

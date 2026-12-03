@@ -50,6 +50,8 @@ def build_db(path):
         created_at INTEGER);
     CREATE TABLE memories (id INTEGER PRIMARY KEY, agent_id TEXT, category TEXT, content TEXT,
         created_at INTEGER);
+    CREATE TABLE action_log (id INTEGER PRIMARY KEY, created_at INTEGER, type TEXT, agent_id TEXT,
+        keys TEXT, summary TEXT, dedup TEXT);
     CREATE TABLE vault_ssh_keys (id INTEGER PRIMARY KEY, name TEXT, private_key TEXT,
         created_at INTEGER);
     """)
@@ -68,6 +70,10 @@ def build_db(path):
     con.execute("INSERT INTO kanban_cards VALUES ('c1','Card 99a09ce','done','main',?,?)", (T_APPROVE - 80, T_APPROVE - 80))
     con.execute("INSERT INTO daily_logs VALUES (1,'main','2026-09-24','log 99a09ce',?)", (T_APPROVE - 70,))
     con.execute("INSERT INTO memories VALUES (1,'main','hot','memory 99a09ce',?)", (T_APPROVE - 60,))
+    con.execute("INSERT INTO action_log VALUES (1,?,'git_main',NULL,'{\"sha\": \"99a09ce\"}','merge feat: 99a09ce','r1')",
+                (T_APPROVE - 50,))
+    con.execute("INSERT INTO action_log VALUES (2,?,'mail_sent','main','{\"message_id\": \"<m-77@example.com>\"}',"
+                "'mail to a@example.com: Hello',NULL)", (T_APPROVE - 40,))
     con.execute("INSERT INTO vault_ssh_keys VALUES (1,'k','99a09ce-VAULTSECRET',?)", (T_APPROVE,))
     con.commit()
     con.close()
@@ -115,8 +121,13 @@ class ActionLookupTest(unittest.TestCase):
         self.assertIn("#1310 main->web", out)
         self.assertIn("#1311 web->main", out)
         for src in ("approvals", "kanban_comments", "kanban_cards", "daily_logs",
-                    "memories", "agent_messages.result"):
+                    "memories", "agent_messages.result", "action_log"):
             self.assertIn("| %s |" % src, out, src)
+
+    def test_action_log_key_only_hit(self):
+        code, out, _ = self.run_cli("m-77@example.com", "--until", UNTIL)
+        self.assertEqual(code, 0)
+        self.assertIn("| action_log.keys | #2 mail_sent main |", out)
 
     def test_output_format_sorted_and_marked(self):
         _, out, _ = self.run_cli("99a09ce", "--until", UNTIL)
