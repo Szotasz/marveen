@@ -22,6 +22,7 @@ Minden lap két szemszögből mutatja be a funkciót:
 | [Printing-press CLI-k](printing-press-cli.md) | API nélküli oldalakhoz is agent-natív CLI generálás |
 | [CLI-nyilvántartás](cli-inventory.md) | A flotta parancssori eszközei a Kapcsolatok > CLI oldalon: parancsok, hitelesítés, hivatkozó skillek; a talált binárist leíró hívással futtatja ([EN](en/cli-inventory.md)) |
 | [Skool CLI](skool-cli.md) | Közösségi platform kezelése parancssorból (API nélkül) |
+| [Isolated coding worker](glm-worker.md) | Linux/bubblewrap coding jobs with protected tests and one explicit continuation |
 | [connectors.hu](connectors-hu.md) | Üzleti API-átjáró (NAV, Billingo, Wise, fal.ai) MCP-n |
 | [Egy Google-jóváhagyás minden fogyasztónak](google-consent.md) | Egy telefonos jóváhagyás, egy refresh token a Gmail/Calendar/Drive MCP-knek és az API-szkripteknek, mindegyik a saját fájlformátumában; scope-hiány és 7 napos "Testing" token hangos jelzése ([EN](en/google-consent.md)) |
 | [Vault & titkosítás](vault.md) | Titkosított titok-tár (AES-256-GCM) OS-kulcstárral |
