@@ -161,7 +161,7 @@ window._i18n.en = {
   'agentCatalog.err.lost': "The install answer did not arrive, and the agent does not show as installed yet. The install may still be running: reload the page in a minute.",
   'agentCatalog.err.bad_request': "The request was not valid. Reload the page.",
   'agentCatalog.err.invalid_display_name': "This name cannot be used. Try a shorter name without an at sign (@).",
-  'agentCatalog.err.invalid_code': "This code is not valid or has expired. Get a new code.",
+  'agentCatalog.err.invalid_code': "This code is not valid or has expired. Check the code you typed, or get a new one.",
   'agentCatalog.err.token_limit': "Your account already has 5 machines connected; no more can be added.",
   'agentCatalog.err.redeem_failed': "Could not reach marveen.io. Try again later.",
   'agentCatalog.err.credential_store_failed': "Could not save the link on this machine.",
