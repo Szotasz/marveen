@@ -520,6 +520,19 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // answer 200 for a launch that failed. Written by the dashboard and by the launched shell's resolve-plan-token-env.mjs
   // (neither is a tool call), never by a sub-agent: the whole directory, as a directory.
   { rel: 'store/plan-token-launch', dir: true },
+  // WEBASSETWRITE1203 (Dani's #3283 delta review, Marveen 89266): the files the dashboard SERVES from the running
+  // install, the owner's own interface. A sub-agent that wrote one (Write, Edit, a redirect, cp/mv/ln) would change what
+  // the owner reads and approves on (a CSS rule can hide or rewrite text, a script runs in the owner's session), and a
+  // served store/ file is readable at its URL, so a secret copied there would be out. The set is what the routes serve,
+  // measured on develop 2b3a3be0 (static.ts, colleague.ts, operator.ts, video-review.ts, marveen.ts), not the whole
+  // web/ directory: web/marketing/ is not served, and a skill writes generated scenes there. Writers: the updater (git,
+  // no tool call), the dashboard's avatar upload routes, and the main agent; a sub-agent develops in its own worktree,
+  // another root, which stays free. store/custom-theme.css is listed before it exists (#3283): creating it is a write.
+  ...['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.json', 'colleague.html', 'colleague.js', 'operator.html',
+    'operator.js', 'video-review.html', 'video-review.js'].map((f) => ({ rel: `web/${f}` })),
+  ...['lang', 'avatars', 'icons'].map((d) => ({ rel: `web/${d}`, dir: true })),
+  { rel: 'store/custom-theme.css' },
+  ...['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => ({ rel: `store/${n}${e}` }))),
   // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
   ...instructionSurfaceTargets(),
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).

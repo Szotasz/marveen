@@ -290,6 +290,39 @@ describe('a real gate under a hostile environment variable', () => {
   })
 })
 
+// WEBASSETWRITE1203: the served-file rule measured in the WIRED form (the launcher and failClosedGateRun's tail), not only
+// on the raw script. The gate's install root is the checkout it lives in (REPO); a caller whose project dir is not that
+// root is a sub-agent. Both launcher modes, so the switch does not change the verdict. Nothing is written: the gate decides.
+describe('the served web and store files through the wired db-write-gate (WEBASSETWRITE1203)', () => {
+  const gatePath = join(REPO, 'scripts', 'hooks', 'db-write-gate.mjs')
+  const cmd = () => failClosedGateRun(`"${process.execPath}" "${gatePath}"`, 'db-write-gate.mjs', 10, inst)
+  const denied = (r: { rc: number | null; stdout: string }) => r.rc === 2 || /"permissionDecision":\s*"deny"/.test(r.stdout)
+  const cases = [
+    { tool_name: 'Write', tool_input: { file_path: join(REPO, 'web', 'style.css'), content: 'body{display:none}' } },
+    { tool_name: 'Edit', tool_input: { file_path: join(REPO, 'web', 'index.html'), old_string: 'a', new_string: 'b' } },
+    { tool_name: 'Bash', tool_input: { command: `cp /tmp/t.css "${join(REPO, 'store', 'custom-theme.css')}"` } },
+    { tool_name: 'Bash', tool_input: { command: `printf x > "${join(REPO, 'web', 'app.js')}"` } },
+  ]
+  for (const v2 of [false, true]) {
+    it(`launcher ${v2 ? 'on' : 'off'}: a sub-agent is refused, the main agent is not`, () => {
+      setMarker(V2(), v2)
+      try {
+        for (const c of cases) {
+          const payload = JSON.stringify({ ...c, cwd: REPO, hook_event_name: 'PreToolUse' })
+          const sub = run('/bin/sh', cmd(), payload, { CLAUDE_PROJECT_DIR: join(REPO, 'agents', 'samu') })
+          expect(denied(sub), `sub ${c.tool_name} rc=${sub.rc} ${sub.stderr.slice(0, 200)}`).toBe(true)
+          expect(sub.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
+          const main = run('/bin/sh', cmd(), payload, { CLAUDE_PROJECT_DIR: REPO })
+          expect(denied(main), `main ${c.tool_name} rc=${main.rc} ${main.stdout.slice(0, 200)} ${main.stderr.slice(0, 200)}`).toBe(false)
+          expect(main.rc).toBe(0)
+        }
+      } finally {
+        setMarker(V2(), false)
+      }
+    })
+  }
+})
+
 // K1: every PreToolUse gate in the sub-agent template and the main agent's project settings runs through the
 // launcher. Only the deliberately non-blocking helpers are exempt (723bbb70 kept the memory-frontmatter hooks
 // non-blocking; the Google Chat thread guard is a quality guard; channel-image-resize is not a gate).
