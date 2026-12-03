@@ -718,15 +718,17 @@ const COMPOUND_WORDS = new Set(['if', 'then', 'elif', 'else', 'fi', 'for', 'whil
 // The list is NOT grown name by name: every name either shell treats as special stays unresolved. Some zsh special
 // parameters accept an assignment, keep running and hold ANOTHER value (KEYBOARD_HACK keeps one character, HISTCHARS /
 // histchars three, USERNAME its old value), so the gate would read `$NAME<install>` as a place the shell never writes to.
-// zsh: the special parameters of zsh 5.9 (112 names), generated with
-//   for k in ${(ko)parameters}; do [[ ${parameters[$k]} == *special* ]] && print -r -- $k; done
+// zsh: the special parameters of zsh 5.9 (115 names), generated with
+//   for k in ${(ko)parameters}; do if [[ ${parameters[$k]} == *special* ]]; then print -r -- $k; fi; done
+// zsh lists LANG, TERM, TERMINFO, TERMINFO_DIRS and the LC_* names only when the variable is set, so the list is
+// generated with all of them set; the LC_* names are excluded by prefix below, the other four are listed here.
 // A test compares this list with the running zsh's own list (skipped where there is no zsh), so a newer zsh that adds
 // a special parameter turns it red on a machine that has one.
 export const ZSH_SPECIAL_NAMES = Object.freeze([
   '!', '#', '$', '*', '-', '0', '?', '@', 'ARGC', 'CDPATH', 'COLUMNS', 'EGID', 'EUID', 'FIGNORE', 'FPATH', 'FUNCNEST', 'GID',
-  'HISTCHARS', 'HISTCMD', 'HISTSIZE', 'HOME', 'IFS', 'KEYBOARD_HACK', 'LINENO', 'LINES', 'MAILPATH', 'MANPATH', 'MODULE_PATH',
+  'HISTCHARS', 'HISTCMD', 'HISTSIZE', 'HOME', 'IFS', 'KEYBOARD_HACK', 'LANG', 'LINENO', 'LINES', 'MAILPATH', 'MANPATH', 'MODULE_PATH',
   'NULLCMD', 'OPTARG', 'OPTIND', 'PATH', 'PPID', 'PROMPT', 'PROMPT2', 'PROMPT3', 'PROMPT4', 'PS1', 'PS2', 'PS3', 'PS4',
-  'PSVAR', 'RANDOM', 'READNULLCMD', 'SAVEHIST', 'SECONDS', 'SHLVL', 'SPROMPT', 'TERM', 'TRY_BLOCK_ERROR',
+  'PSVAR', 'RANDOM', 'READNULLCMD', 'SAVEHIST', 'SECONDS', 'SHLVL', 'SPROMPT', 'TERM', 'TERMINFO', 'TERMINFO_DIRS', 'TRY_BLOCK_ERROR',
   'TRY_BLOCK_INTERRUPT', 'TTYIDLE', 'UID', 'USERNAME', 'WATCH', 'WORDCHARS', 'ZSH_EVAL_CONTEXT', 'ZSH_SUBSHELL', '_',
   'aliases', 'argv', 'builtins', 'cdpath', 'commands', 'dirstack', 'dis_aliases', 'dis_builtins', 'dis_functions',
   'dis_functions_source', 'dis_galiases', 'dis_patchars', 'dis_reswords', 'dis_saliases', 'fignore', 'fpath', 'funcfiletrace',
