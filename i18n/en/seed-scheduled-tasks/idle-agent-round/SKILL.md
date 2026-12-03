@@ -13,9 +13,13 @@ The preCheck (`{{INSTALL_DIR}}/scripts/prechecks/idle-agent-precheck.sh`) has al
 You only get this turn when at least one sub-agent is idle (no `assistant` entry in its newest transcript for
 25+ minutes) or could not be measured, the last round is at least 10 minutes old, and the situation (idle set,
 open cards of the idle agents) differs from the last round you got, or that round is over 2 hours old.
+An agent whose pane shows a turn at work or a running background sub-agent is already left out.
 
-The `[Pre-check]` block lists the agents with their idle minutes. Do not measure again. A "not measurable" line
-does NOT mean nobody is idle: look at those agents by hand.
+The `[Pre-check]` block lists the agents with their idle minutes. Do not re-measure the idle time, but look at the
+agent's pane before you hand out work: a background shell or a Monitor is not in the measurement, and an agent
+waiting on one looks idle. A "not measurable" line does NOT mean nobody is idle: look at those agents by hand.
+The same measurement failure reaches you once per 2 hours; when measuring works again you get one
+"measurable again" line.
 
 ## What to do
 
@@ -28,22 +32,16 @@ inter-agent message (on its own card, with a deadline and where the result goes)
 
 ## Parking an agent
 
-An agent that waits on outside input (a reply, a login, a review) should not count as idle. Park it until a time,
-in epoch seconds:
+An agent that waits on outside input (a reply, a login, a review) should not count as idle. Park it for a number
+of minutes (`--minutes 0` unparks it):
 
 ```bash
-python3 - <<'PY'
-import json, os, time
-p = '{{INSTALL_DIR}}/store/precheck/idle-agent-round.parked.json'
-os.makedirs(os.path.dirname(p), exist_ok=True)
-try: d = json.load(open(p))
-except Exception: d = {}
-d['AGENT_NAME'] = int(time.time()) + 4 * 3600
-json.dump(d, open(p, 'w'))
-PY
+python3 {{INSTALL_DIR}}/scripts/prechecks/idle_agent_precheck.py --park AGENT_NAME --minutes 240
 ```
 
-An entry whose time has passed is ignored; the agent counts again.
+It writes `{{INSTALL_DIR}}/store/precheck/idle-agent-round.parked.json` in one step (a temporary file, then a
+rename), so the check never reads a half-written list. An entry whose time has passed is ignored; the agent
+counts again.
 
 ## Settings
 
