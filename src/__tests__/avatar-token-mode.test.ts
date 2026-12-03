@@ -66,6 +66,9 @@ describe('which pictures need the login', () => {
     expect(avatarNeedsLogin(MAIN)).toBe(false)
     expect(avatarNeedsLogin('/avatars/01_robot.png')).toBe(false)
     expect(avatarNeedsLogin('/api/agents/samu/avatarx')).toBe(false)
+    // Only a same-origin path: an absolute or protocol-relative URL never goes through the token fetch.
+    expect(avatarNeedsLogin('https://evil.example/api/agents/samu/avatar')).toBe(false)
+    expect(avatarNeedsLogin('//evil.example/api/marveen/owner-avatar')).toBe(false)
   })
 })
 
