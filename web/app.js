@@ -8,6 +8,64 @@ let _avatarEpoch = 0
 function bumpAvatarEpoch() { _avatarEpoch = Date.now() }
 function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
 
+// AVATARTOKEN1203: the agents' and the owner's pictures are behind the login (AVATARSROUTE1203). With the session
+// cookie a plain <img src> carries the login. In token mode (the dashboard opened with ?token=) only fetch() carries
+// it, as the Bearer header the fetch shim adds; an <img> sends none, so there the picture is fetched and shown from a
+// blob: URL. Never the token in the picture's URL: it would reach the access log, caches and the Referer. The main
+// agent's picture (/api/marveen/avatar) is public and keeps its plain src.
+function avatarNeedsLogin(url) {
+  return /^\/api\/agents\/[^/?]+\/avatar(\?|$)/.test(url) || /^\/api\/marveen\/owner-avatar(\?|$)/.test(url)
+}
+function avatarByToken(url) {
+  return avatarNeedsLogin(url) && window.__marveenTokenMode?.() === true
+}
+// One fetch per URL (the bust is part of it, so a new upload is fetched again); a newer picture of the same path frees
+// the blob of the older one.
+const _authImgCache = new Map()
+const _authImgLatest = new Map()
+function authImgBlobUrl(url) {
+  let kesz = _authImgCache.get(url)
+  if (kesz) return kesz
+  kesz = fetch(url).then(async (res) => {
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const blobUrl = URL.createObjectURL(await res.blob())
+    const path = url.split('?')[0]
+    const elozo = _authImgLatest.get(path)
+    if (elozo && elozo !== url) {
+      const regi = _authImgCache.get(elozo)
+      _authImgCache.delete(elozo)
+      if (regi) regi.then((u) => URL.revokeObjectURL(u), () => {})
+    }
+    _authImgLatest.set(path, url)
+    return blobUrl
+  })
+  _authImgCache.set(url, kesz)
+  return kesz
+}
+// For an <img> built in code. A failed fetch fires the img's own error handling (the initial, or hiding it).
+function setAvatarSrc(img, url) {
+  if (!avatarByToken(url)) { img.src = url; return }
+  authImgBlobUrl(url).then((u) => { img.src = u }, () => img.dispatchEvent(new Event('error')))
+}
+// For an <img> in an HTML template: the attribute that loads it. In token mode no src (so no request without the
+// login and no early error); the observer below sets the picture once the img is in the page.
+function avatarSrcAttr(url) {
+  return avatarByToken(url) ? `data-auth-src="${escapeHtml(url)}"` : `src="${escapeHtml(url)}"`
+}
+new MutationObserver((valtozasok) => {
+  for (const v of valtozasok) {
+    for (const n of v.addedNodes) {
+      if (n.nodeType !== 1) continue
+      const imgs = n.matches('img[data-auth-src]') ? [n] : n.querySelectorAll('img[data-auth-src]')
+      for (const img of imgs) {
+        const url = img.getAttribute('data-auth-src')
+        img.removeAttribute('data-auth-src')
+        setAvatarSrc(img, url)
+      }
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true })
+
 // === i18n runtime ===
 // Priority: localStorage['marveen.lang'] > DASHBOARD_LANG (server default, read
 // from the public /api/auth/status on init, so the sign-in page has it too) > 'hu' (hardcoded fallback).
@@ -122,6 +180,12 @@ function mainAgentId() {
     window.history.replaceState({}, '', clean)
   } else {
     try { sessionToken = localStorage.getItem(TOKEN_KEY) || '' } catch { /* storage blocked */ }
+  }
+
+  // AVATARTOKEN1203: whether this page signs its API calls with the token (setAvatarSrc).
+  window.__marveenTokenMode = () => {
+    if (sessionToken) return true
+    try { return !!localStorage.getItem(TOKEN_KEY) } catch { return false }
   }
 
   const originalFetch = window.fetch.bind(window)
@@ -2112,7 +2176,7 @@ function kanbanDecorateAvatar(spanEl, key) {
   img.className = 'kanban-avatar-img'
   img.alt = ''
   img.addEventListener('error', () => img.remove())
-  img.src = url
+  setAvatarSrc(img, url)
   spanEl.appendChild(img)
 }
 
@@ -5097,7 +5161,7 @@ function renderAgents() {
     const initial = escapeHtml(label.charAt(0).toUpperCase())
     const gradientClass = getAvatarGradient(agent.name)
     const avatarHtml = (agent.hasImage || agent.hasAvatar)
-      ? `<img src="/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}" alt="${escapeHtml(label)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
+      ? `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}`)} alt="${escapeHtml(label)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
       : initial
 
     const modelClass = agent.model && agent.model !== 'inherit' ? agent.model : ''
@@ -5343,7 +5407,7 @@ async function openAgentDetail(agentName) {
   const avatar = document.getElementById('agentDetailAvatar')
   avatar.className = 'detail-avatar ' + gradientClass
   avatar.innerHTML = (currentAgent.hasImage || currentAgent.hasAvatar)
-    ? `<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar" alt="${escapeHtml(detailLabel)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
+    ? `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(currentAgent.name)}/avatar`)} alt="${escapeHtml(detailLabel)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
     : initial
   document.getElementById('agentDetailName').textContent = detailLabel
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
@@ -5536,7 +5600,7 @@ function populateDetailAvatarGrid() {
         showToast(t('agents.toast.avatar_updated'), 'success')
         bumpAvatarEpoch()
         // Update the detail avatar display
-        document.getElementById('agentDetailAvatar').innerHTML = `<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}" alt="">`
+        document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`)} alt="">`
         document.getElementById('detailAvatarGallery').hidden = true
         loadAgents()
       } catch {
@@ -5641,7 +5705,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
           showToast(t('agents.toast.avatar_updated'), 'success')
           bumpAvatarEpoch()
           const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
-          document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
+          document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(imgUrl)} alt="">`
           gallery.hidden = true
           loadAgents()
         } catch {
@@ -5716,7 +5780,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
       showToast(t('agents.toast.avatar_uploaded'), 'success')
       bumpAvatarEpoch()
       const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
-      document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
+      document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(imgUrl)} alt="">`
       document.getElementById('detailAvatarGallery').hidden = true
       resetAvatarUpload()
       loadAgents()
@@ -9219,7 +9283,7 @@ function makeScheduleRow(task) {
 
     row.innerHTML = `
       <div class="schedule-agent-avatar">
-        <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+        <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
       </div>
       <div class="schedule-info">
         <div class="schedule-title">
@@ -9445,7 +9509,7 @@ function renderTimeline(tasks) {
     row.innerHTML = `
       <div class="timeline-agent">
         <div class="timeline-agent-avatar">
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
         </div>
         <span class="timeline-agent-name">${escapeHtml(agent.label || agent.name)}</span>
       </div>
@@ -9465,7 +9529,7 @@ function renderTimeline(tasks) {
         marker.className = 'timeline-marker' + (task.enabled ? '' : ' disabled')
         marker.style.left = `calc(${pct}% - 16px)`
         marker.innerHTML = `
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
           <div class="timeline-marker-tooltip">${escapeHtml(task.description || task.name)} - ${h.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}</div>
         `
         marker.addEventListener('click', () => openEditSchedule(task))
@@ -9599,7 +9663,7 @@ function renderWeekView(data) {
         }
 
         card.innerHTML = `
-          <div class="week-task-avatar"><img src="${agent.avatar}${avatarBust()}" alt=""></div>
+          <div class="week-task-avatar"><img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt=""></div>
           <div class="week-task-info">
             <div class="week-task-time">${timeLabel}</div>
             <div class="week-task-name">${escapeHtml(task.description || task.name)}</div>
@@ -15546,7 +15610,7 @@ function renderTeamGraph(container, data, opts = {}) {
       ? `/api/marveen/avatar${avatarBust()}`
       : `/api/agents/${encodeURIComponent(node.id)}/avatar${avatarBust()}`
     div.innerHTML = `
-      <div class="team-node-avatar"><img src="${avatarUrl}" alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
+      <div class="team-node-avatar"><img ${avatarSrcAttr(avatarUrl)} alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
       <div class="team-node-name">${escapeHtml(node.label || node.id)}</div>
       <div class="team-node-meta${tagline ? ' team-node-tagline' : ''}">${escapeHtml(tagline || roleLabel)}</div>
       <div class="team-node-meta team-node-status"><span class="process-dot ${runDotClass}"></span>${escapeHtml(runLabel)}</div>
@@ -15764,7 +15828,7 @@ function chatAvatarHtml(agentName, size = 32) {
   const src = lower === mainAgentId().toLowerCase()
     ? `/api/marveen/avatar${avatarBust()}`
     : `/api/agents/${encodeURIComponent(lower)}/avatar${avatarBust()}`
-  return `<img class="chat-avatar" src="${src}" width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}" onerror="chatImgError(this)">`
+  return `<img class="chat-avatar" ${avatarSrcAttr(src)} width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}" onerror="chatImgError(this)">`
 }
 
 // Guard against the boot race: the Messages page can be opened before the
