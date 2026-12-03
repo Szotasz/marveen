@@ -39,6 +39,7 @@ import {
   readFileOr,
   extractDescriptionFromClaudeMd,
   findAvatarForAgent,
+  AGENTS_BASE_DIR,
   readAgentModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
@@ -191,6 +192,7 @@ import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
 import { readBody, readBodyOrRefuse, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { serveContainedFile } from '../safe-file.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import {
   exportAgentBundle,
@@ -1603,7 +1605,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // Public route: a traversal name gets the plain 404 below, not a thrown 500 from agentDir().
     const avatarPath = AGENT_NAME_RE.test(name) ? findAvatarForAgent(name) : null
     // 1h client cache: see /api/marveen/avatar for the staleness trade-off.
-    if (avatarPath) { serveFile(req, res, avatarPath, { cacheSeconds: 3600 }); return true }
+    // AVATARSROUTE1203: a public route, and the agent writes its own folder: only a real image file under agents/ goes
+    // out (the base is the agents directory, so a symlinked agents/<name> is refused too)
+    if (avatarPath) { serveContainedFile(req, res, AGENTS_BASE_DIR, avatarPath, 'image', { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
     return true
   }
