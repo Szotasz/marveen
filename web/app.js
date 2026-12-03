@@ -6533,9 +6533,32 @@ function agentCatalogCard(pkg, view, installed) {
   } else if (state.kind === 'locked_old') {
     foot.append(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_old')))
   } else {
+    // MIOAGENTGOMB1203: installing this one is the account's trial pick (see agentCatalogLockOtherCardsForTrial).
+    if (state.trialPick) card.dataset.trialPick = '1'
     foot.append(acBtn('btn-primary', t('agentCatalog.install'), () => agentCatalogConfirm(pkg, state, panel)))
   }
   return card
+}
+
+/**
+ * MIOAGENTGOMB1203: on a trial account the first install is the trial pick, and from then on the publishing side
+ * refuses every other package. A reload shows those cards locked (agentPkgCardState: locked_trial); without one their
+ * Install button stayed active. Lock them the same way now, and close a confirm panel left open on them.
+ * Returns how many cards it locked.
+ */
+function agentCatalogLockOtherCardsForTrial(card, slug) {
+  const list = card && card.parentElement
+  if (!list) return 0
+  let locked = 0
+  for (const other of list.querySelectorAll('.ac-card')) {
+    if (other === card || other.dataset.state !== 'install') continue
+    other.dataset.state = 'locked_trial'
+    delete other.dataset.trialPick
+    other.querySelector('.ac-foot')?.replaceChildren(acEl('span', 'ac-state ac-locked', t('agentCatalog.locked_trial', { pick: slug })))
+    other.querySelector('.ac-panel-slot')?.replaceChildren()
+    locked++
+  }
+  return locked
 }
 
 function agentCatalogConfirm(pkg, state, panel) {
@@ -6627,7 +6650,9 @@ async function agentCatalogInstall(pkg, panel, btn, displayName = '') {
     if (r) name = r.body.name
     for (let i = 0; i < 4; i++) mark(i, 'ac-done')
     // Installed: the card's Install button goes (a failed install keeps it, to try again).
-    panel.closest('.ac-card')?.querySelector('.ac-foot')?.replaceChildren(acEl('span', 'ac-state', t('agentCatalog.installed_now')))
+    const card = panel.closest('.ac-card')
+    card?.querySelector('.ac-foot')?.replaceChildren(acEl('span', 'ac-state', t('agentCatalog.installed_now')))
+    if (card && card.dataset.trialPick === '1') agentCatalogLockOtherCardsForTrial(card, pkg.slug)
     if (r && r.body.skillReport && r.body.skillReport.findings && Object.keys(r.body.skillReport.findings).length) {
       box.append(acEl('p', 'ac-warn', t('agentCatalog.skill_findings')))
     }
