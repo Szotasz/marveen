@@ -344,6 +344,29 @@ describe('/api/board routes', () => {
     expect(getKanbanComments('c-alice').map((c) => [c.author, c.content])).toEqual([['Alice', 'done soon']])
   })
 
+  // KANBANTEXTBIDI1203: the colleague board takes the same rule as /api/kanban (src/board-text.ts)
+  it('a card title or description with a bidi or control character is refused, naming the field and code point', async () => {
+    const before = getDb().prepare('SELECT COUNT(1) AS n FROM kanban_cards').get() as { n: number }
+    const t = await call('POST', '/api/board/cards', { agent: 'alice-bot', body: { title: 'Fizet\u202Ees' } })
+    expect(t.status).toBe(400)
+    expect(t.body.error).toMatch(/title.*U\+202E/)
+    const d = await call('POST', '/api/board/cards', { agent: 'alice-bot', body: { title: 'Rendben', description: 'a\u001bb' } })
+    expect(d.status).toBe(400)
+    expect(d.body.error).toMatch(/description.*U\+001B/)
+    expect(getDb().prepare('SELECT COUNT(1) AS n FROM kanban_cards').get()).toEqual(before)
+    const ok = await call('POST', '/api/board/cards', { agent: 'alice-bot', body: { title: 'Rendben', description: 'sor1\n\tsor2\r\n' } })
+    expect(ok.status).toBe(200)
+  })
+
+  it('a comment with a bidi or control character is refused and not stored; newline and tab pass', async () => {
+    const bad = await call('POST', '/api/board/cards/c-alice/comments', { agent: 'alice-bot', body: { content: 'x\u2067y' } })
+    expect(bad.status).toBe(400)
+    expect(bad.body.error).toMatch(/U\+2067/)
+    expect(getKanbanComments('c-alice')).toEqual([])
+    const ok = await call('POST', '/api/board/cards/c-alice/comments', { agent: 'alice-bot', body: { content: 'egy\n\tketto' } })
+    expect(ok.status).toBe(200)
+  })
+
   it('moves a visible card (audited with the person as actor); strict body', async () => {
     expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'in_progress', sort_order: 1 } })).status).toBe(400)
     expect((await call('POST', '/api/board/cards/c-dave/move', { agent: 'team-bot', headers: { 'x-board-person': 'bob' }, body: { status: 'bogus' } })).status).toBe(400)

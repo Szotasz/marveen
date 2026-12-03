@@ -13,6 +13,25 @@ export function stripControlOrBidiChars(text: string): string {
   return text.replace(CONTROL_OR_BIDI_CHAR_G, '')
 }
 
+// KANBANTEXTBIDI1203: a card's title, description, test steps and its comments are multi-line text on the owner's
+// board. A bidi control reorders it there, and a control character other than the layout ones (newline, tab, carriage
+// return) has no business in it. The routes and scripts/kartya-es-ertesites.py refuse such a character (the Python
+// copy of this set is checked against this one over every code point); writers that carry text nobody can retype
+// (the auto-breakdown's model output, an idea turned into a card, the fleet import) strip it instead.
+const BOARD_TEXT_DISALLOWED = /\p{Bidi_Control}|(?![\n\t\r])\p{Cc}/u
+const BOARD_TEXT_DISALLOWED_G = /\p{Bidi_Control}|(?![\n\t\r])\p{Cc}/gu
+
+/** The first disallowed character as "U+XXXX", or null when the text is clean. */
+export function firstDisallowedBoardTextChar(text: string): string | null {
+  const m = BOARD_TEXT_DISALLOWED.exec(text)
+  return m ? `U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}` : null
+}
+
+/** The same characters removed; newline, tab and carriage return are kept. */
+export function stripDisallowedBoardTextChars(text: string): string {
+  return text.replace(BOARD_TEXT_DISALLOWED_G, '')
+}
+
 // Why a card in the waiting column waits (moved here from db.ts unchanged, FLEETIMPORTBIDI1203: the fleet import
 // runs the same rules, and db.ts is mocked with a fixed export list in several tests).
 

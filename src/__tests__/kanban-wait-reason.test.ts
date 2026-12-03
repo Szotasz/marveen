@@ -199,8 +199,8 @@ describe('wait-reason routes', () => {
   // KANBANWAITBIDI1203: a bidi control would reorder the note on the owner's board; a control character has
   // no place in a one-line note. Both entry points refuse them and keep what was stored.
   const BAD_NOTES: Array<[string, string]> = [
-    ['RLO', 'Vendor ‮redro'], ['LRE', 'a‪b'], ['PDF', 'a‬b'], ['RLI', 'a⁧b'], ['PDI', 'a⁩b'],
-    ['LRM', 'a‎b'], ['RLM', 'a‏b'], ['ALM', 'a؜b'],
+    ['RLO', 'Vendor \u202Eredro'], ['LRE', 'a\u202Ab'], ['PDF', 'a\u202Cb'], ['RLI', 'a\u2067b'], ['PDI', 'a\u2069b'],
+    ['LRM', 'a\u200Eb'], ['RLM', 'a\u200Fb'], ['ALM', 'a\u061Cb'],
     ['NUL', 'a\u0000b'], ['ESC', 'a\u001b[31mb'], ['inner newline', 'line1\nline2'], ['DEL', 'a\u007Fb'], ['C1 CSI', 'a\u009Bb'],
   ]
   it.each(BAD_NOTES)('the validator refuses a note with %s', (_name, note) => {
@@ -226,7 +226,7 @@ describe('wait-reason routes', () => {
 
   it('a move to waiting with an RLO note is 400 and leaves the card where it was', async () => {
     createKanbanCard({ id: 'a', title: 'A', status: 'planned' })
-    const { ctx, out } = route('POST', '/api/kanban/a/move', { status: 'waiting', wait: { kind: 'external', note: 'x‮y' } })
+    const { ctx, out } = route('POST', '/api/kanban/a/move', { status: 'waiting', wait: { kind: 'external', note: 'x\u202Ey' } })
     await tryHandleKanban(ctx)
     expect(out.status).toBe(400)
     expect(getKanbanCard('a')).toMatchObject({ status: 'planned', wait_kind: null, wait_note: null })
@@ -264,7 +264,7 @@ describe('wait-reason routes', () => {
   })
 
   it('a label stored with a bidi name before the rule can still be recoloured and renamed to a clean name', async () => {
-    createLabel({ id: 'old', name: 'x‮y', color: '#fff' })
+    createLabel({ id: 'old', name: 'x\u202Ey', color: '#fff' })
     const recolour = route('PUT', '/api/kanban/labels/old', { color: '#fff' })
     await tryHandleKanban(recolour.ctx)
     expect(recolour.out.status).toBe(200)
