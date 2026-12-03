@@ -56,6 +56,10 @@ const REGISTRATION_SURFACES = [...SEEDING_SURFACES, ...CHECKOUT_SURFACES]
 // name -> why it is allowed to be unregistered. Keep every reason concrete;
 // "misc" entries defeat the lint.
 const EXEMPT: Record<string, string> = {
+  'gate-verdict.mjs':
+    'shared library (HOOKVERDICT1202): the verdict mark the node gates leave for the launcher, loaded by the main branch of each gate; not itself a hook',
+  'gate_verdict.py':
+    'shared library (HOOKVERDICT1202): the python twin of gate-verdict.mjs, imported by the main branch of each python gate; not itself a hook',
   'mcp-file-targets.mjs':
     'shared library (MCPWRITEGATE1104): names the local paths of an MCP tool call, imported by db-write-gate.mjs and self-pace-gate.mjs; not itself a hook',
   'py-inline-data.py':

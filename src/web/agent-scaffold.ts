@@ -361,7 +361,7 @@ export const HOOK_NODE_BIN = resolveHookNodeBin(process.execPath)
 // space -- exit 127, silently non-enforcing, the exact failure this file
 // exists to close. A single builder also keeps the injectors and every
 // wired-already comparison byte-identical, so they cannot drift.
-export function hookCommand(scriptPath: string, args: readonly string[] = [], hookTimeoutSec = 10): string {
+export function hookCommand(scriptPath: string, args: readonly string[] = [], hookTimeoutSec = 10, opts: { verdictMark?: boolean } = {}): string {
   // The interpreter is checked before it is used, and a missing one BLOCKS.
   //
   // HOOK_NODE_BIN can still go dangling: an nvm version is removed, a node is
@@ -383,7 +383,7 @@ export function hookCommand(scriptPath: string, args: readonly string[] = [], ho
   // stated way out is worse than a loud error.
   const miss = `governance-kapu: a hook interpretere nem talalhato (${HOOK_NODE_BIN}). A kapu ezert BLOKKOL. Javitas: inditsd ujra a dashboardot, az ujrairja a hook-utakat.`
   const invocation = gateInvocation(`"${HOOK_NODE_BIN}"`, scriptPath, args)
-  return `test -x "${HOOK_NODE_BIN}" || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath))}`
+  return `test -x "${HOOK_NODE_BIN}" || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath), opts)}`
 }
 
 // The python twin of hookCommand(). The outgoing-copy-gate is a .py script, so
@@ -395,7 +395,7 @@ export function hookCommand(scriptPath: string, args: readonly string[] = [], ho
 // is the 127 exit, because Claude Code treats 127 as NON-blocking and lets the
 // tool call through -- a gate that silently stops enforcing. So the interpreter
 // is probed first and a miss exits 2, which blocks.
-export function pythonHookCommand(scriptPath: string, args: readonly string[] = [], hookTimeoutSec = 10, opts: { noBytecode?: boolean } = {}): string {
+export function pythonHookCommand(scriptPath: string, args: readonly string[] = [], hookTimeoutSec = 10, opts: { noBytecode?: boolean, verdictMark?: boolean } = {}): string {
   const miss = 'governance-kapu: a hook interpretere nem talalhato (python3 nincs a PATH-on). A kapu ezert BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.'
   // SITEPKGPLANT1104 (1): -I -S, so no start-up code the gate did not ship runs inside it (a .pth line or
   // sitecustomize in a writable site-packages, a user site, PYTHON* settings). The hooks import only the standard
@@ -404,7 +404,7 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
   // whose digest hashes compiled Python like any other file). A flag, not PYTHONDONTWRITEBYTECODE: -I ignores every
   // PYTHON* variable. Off (every built-in gate), the command is byte-identical to before.
   const invocation = gateInvocation(opts.noBytecode ? 'python3 -I -S -B' : 'python3 -I -S', scriptPath, args)
-  return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath))}`
+  return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath), opts)}`
 }
 
 // Card 723bbb70: the gate command's exit status is made FAIL-CLOSED here, in one place for every gate
@@ -462,13 +462,16 @@ export function gateLauncherDeadlineSec(hookTimeoutSec: number): number {
  * the install the launcher is taken from: PROJECT_ROOT for every generated command, the literal
  * `$CLAUDE_PROJECT_DIR` in the main agent's project settings.
  */
-export function failClosedGateRun(invocation: string, label: string, hookTimeoutSec: number, launcherRoot: string = PROJECT_ROOT): string {
+export function failClosedGateRun(invocation: string, label: string, hookTimeoutSec: number, launcherRoot: string = PROJECT_ROOT, opts: { verdictMark?: boolean } = {}): string {
   if (!/^[A-Za-z0-9_.-]+$/.test(label)) throw new Error(`gate label must be a plain file name, got: ${label}`)
   if (/["\\`]/.test(launcherRoot)) throw new Error(`launcher root must need no escaping inside double quotes, got: ${launcherRoot}`)
   const t = gateDeadlineSec(hookTimeoutSec)
   // gate=<name>, never the bare name: a bare script name is a token the stale-hook prune reads as a relative (and
   // so missing) script path, and it removed the whole gate (measured on a copy of the live settings).
-  const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" gate=${label} ${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
+  // HOOKVERDICT1202: "mark" = the gate leaves a verdict mark as the first step of its main branch, and the launcher lets
+  // an exit 0 through only with it. Every shipped gate does; an install's own extra hooks (verdictMark: false) do not.
+  const mark = opts.verdictMark === false ? '' : 'mark '
+  const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" gate=${label} ${mark}${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
   return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${run}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
@@ -1675,8 +1678,9 @@ function extraHookDeps(): ExtraHookDeps {
     projectRoot: PROJECT_ROOT,
     shippedScriptsDir: join(PROJECT_ROOT, 'scripts'),
     nodeBin: HOOK_NODE_BIN,
-    nodeGateCommand: (p, t) => hookCommand(p, [], t),
-    pythonGateCommand: (p, t) => pythonHookCommand(p, [], t, { noBytecode: true }),
+    // An install's own hooks leave no verdict mark (HOOKVERDICT1202): the launcher keeps the exit-code rule for them.
+    nodeGateCommand: (p, t) => hookCommand(p, [], t, { verdictMark: false }),
+    pythonGateCommand: (p, t) => pythonHookCommand(p, [], t, { noBytecode: true, verdictMark: false }),
     isUnsafe: isUnsafeHookCommand,
     agentWritable: extraHooksMainAgentWriteOn(),
   }
@@ -2028,6 +2032,8 @@ export const EMAIL_APPROVAL_COMMAND = failClosedGateRun(
 // approval hook, so an upgrade replaces the old entries instead of leaving them beside the new ones.
 export const LEGACY_EMAIL_APPROVAL_COMMANDS: readonly string[] = [
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
+  // HOOKFAILCLOSED1202 (the launcher without the verdict mark)
+  'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
 ]
 
 /** Is `command` the approval hook, in the current or an earlier exact form? */

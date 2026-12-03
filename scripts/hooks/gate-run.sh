@@ -1,7 +1,10 @@
 #!/bin/sh
 # gate-run.sh -- the launcher every PreToolUse gate runs through (HOOKFAILCLOSED1202).
 #
-# usage: /bin/sh <install>/scripts/hooks/gate-run.sh gate=LABEL DEADLINE_SEC INTERPRETER [ARGS...]
+# usage: /bin/sh <install>/scripts/hooks/gate-run.sh gate=LABEL [mark] DEADLINE_SEC INTERPRETER [ARGS...]
+#   mark: the gate leaves a verdict mark (gate-verdict.mjs / gate_verdict.py) as the first step of its main branch, and
+#         an exit 0 without a deny on stdout is let through only with that mark (HOOKVERDICT1202). Every shipped gate
+#         passes it; an install's own extra hooks do not, and keep the exit-code rule.
 # (gate=LABEL, not a bare script name: a bare name is read as a relative script path by the stale-hook prune)
 #
 # WHY. Claude Code blocks a tool call only on exit 2 or on exit 0 with a deny on stdout. Every other
@@ -35,8 +38,15 @@ if [ "$#" -lt 3 ]; then
   exit 2
 fi
 label=${1#gate=}
-deadline=$2
-shift 2
+shift
+need_mark=0
+if [ "$1" = mark ]; then need_mark=1; shift; fi
+deadline=$1
+shift
+if [ "$#" -lt 1 ]; then
+  echo "governance-kapu (fail-closed): gate-run.sh: hianyzo kapu-parancs. A hivas TILTVA." >&2
+  exit 2
+fi
 case $0 in
   /*) ;;
   *) echo "governance-kapu (fail-closed): gate-run.sh: nem abszolut uton hivva ($0). A hivas TILTVA." >&2; exit 2 ;;
@@ -95,7 +105,15 @@ case $1 in
     ;;
 esac
 
-d=$(/usr/bin/mktemp -d 2>/dev/null) || d=
+d=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/gate-run.XXXXXXXX" 2>/dev/null) || d=
+[ -n "$d" ] && [ -d "$d" ] && : >"$d/verdict" || d=
+# A one-time nonce the gate writes into its mark (Dani, HOOKVERDICT1202 2.): a mark without this run's nonce does not count.
+nonce=
+[ -n "$d" ] && nonce=$(/usr/bin/od -An -N16 -tx1 /dev/urandom 2>/dev/null | /usr/bin/tr -d ' \n')
+case $nonce in
+  ????????????????????????????????) ;;
+  *) [ -n "$d" ] && /bin/rm -rf "$d"; d= ;;
+esac
 if [ -z "$d" ] || [ ! -d "$d" ]; then
   log "fail-closed: no temp dir"
   echo "governance-kapu (fail-closed): $label: a kapu nem indithato (nincs ideiglenes mappa, betelt lemez?). A KAPU hibazott, nem a parancs tiltott; a hivas ezert TILTVA." >&2
@@ -111,6 +129,7 @@ set -m 2>/dev/null
 case $- in *m*) jc=1 ;; *) jc=0 ;; esac
 exec 9<&0
 /usr/bin/env -i \
+  "GATE_VERDICT_FILE=$d/verdict" "GATE_VERDICT_NONCE=$nonce" \
   ${PATH+"PATH=$PATH"} ${CDPATH+"CDPATH=$CDPATH"} ${HOME+"HOME=$HOME"} ${USER+"USER=$USER"} \
   ${LOGNAME+"LOGNAME=$LOGNAME"} ${PWD+"PWD=$PWD"} ${OLDPWD+"OLDPWD=$OLDPWD"} ${TMPDIR+"TMPDIR=$TMPDIR"} \
   ${LANG+"LANG=$LANG"} ${LC_ALL+"LC_ALL=$LC_ALL"} ${LC_CTYPE+"LC_CTYPE=$LC_CTYPE"} ${TZ+"TZ=$TZ"} \
@@ -142,22 +161,45 @@ exec 9<&-
   kill -KILL -- -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
 ) </dev/null >/dev/null 2>&1 &
 set +m 2>/dev/null
-wait "$p"
+# The braces take the shell's own "Terminated" job notice off stderr (Dani #3277 (2)); the status is kept.
+{ wait "$p"; } 2>/dev/null
 rc=$?
 why=
 if [ -f "$d/t" ]; then
   why="hatarido (${deadline} s)"
   [ "$jc" = 1 ] || why="$why; job control nelkul csak a kapu folyamata allt le, egy gyerekfolyamata eletben maradhatott"
 fi
+# What an exit 0 is worth: a deny on stdout stands as it is; otherwise stdout must be empty or one JSON object, and a
+# gate that passed "mark" must have left its verdict mark (its main branch ran). $(...) drops trailing newlines.
+out=$(/bin/cat "$d/o")
+denied=0
+case $out in
+  *'"permissionDecision":"deny"'*|*'"permissionDecision": "deny"'*) denied=1 ;;
+esac
+marked=0
+[ "$(/bin/cat "$d/verdict" 2>/dev/null)" = "entered $nonce" ] && marked=1
 /bin/cat "$d/e" >&2
-/bin/cat "$d/o"
 /bin/rm -rf "$d"
+# The gate's stdout goes out ONLY with a decision that stands (exit 2, or an accepted exit 0). On every failure path it
+# is dropped: a failed gate's partial "allow" must never reach Claude Code, not even through the emergency switch
+# (Dani #3277 (1)).
+emit() { [ -n "$out" ] && printf '%s\n' "$out"; return 0; }
 
 if [ -z "$why" ]; then
   case $rc in
-    0|2) exit "$rc" ;;
+    2) emit; exit 2 ;;
+    0)
+      case $out in
+        ''|'{'*'}') ;;
+        *) why="ervenytelen kimenet (nem egy JSON-objektum)" ;;
+      esac
+      if [ -z "$why" ] && [ "$need_mark" = 1 ] && [ "$denied" = 0 ] && [ "$marked" = 0 ]; then
+        why="nincs verdikt-jel: a kapu fo aga nem futott le"
+      fi
+      [ -z "$why" ] && { emit; exit 0; }
+      ;;
+    *) why="rc=$rc" ;;
   esac
-  why="rc=$rc"
 fi
 
 if [ -f "$root/store/.gate-crash-failopen" ]; then
