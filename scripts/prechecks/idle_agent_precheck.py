@@ -19,20 +19,33 @@ Decision, in this order:
      transcript cannot be found, or holds no assistant entry, is "not
      measurable" and counts like an idle one (fail open).
   3. Agents in PARKED_PATH ({"<agent>": <until epoch seconds>}, until still in
-     the future) are left out: the lead parks an agent that waits on outside input.
-  4. Nobody idle and nobody unmeasurable -> SKIP.
-  5. Cooldown: the last forwarded round is younger than cooldownMinutes -> SKIP.
-  6. Fingerprint: sha256 over the idle set, the unmeasurable set and the open
+     the future) are left out: the lead parks an agent that waits on outside
+     input, with `--park <agent> --minutes N` (written atomically). A parked
+     list that is there but does not parse is said in the output, not ignored.
+  4. Agents whose pane shows a turn at work, or a background sub-agent with a
+     live clock (GET /api/agents/activity: state, bgAgents.running), are left
+     out: they are waiting on their own work. Background shells and Monitors are
+     not in that answer, so such an agent still counts as idle.
+  5. Nobody idle and nobody unmeasurable -> SKIP.
+  6. Cooldown: the last forwarded round is younger than cooldownMinutes -> SKIP.
+  7. Fingerprint: sha256 over the idle set, the unmeasurable set and the open
      (not done) cards of the idle agents with their status and updated_at. The
      same fingerprint as the last forwarded round, younger than
      fingerprintWindowMinutes -> SKIP.
-  7. Otherwise the state (last_run, fingerprint) is written and the agents are
+  8. Otherwise the state (last_run, fingerprint) is written and the agents are
      printed with their idle minutes.
 
-FAILS OPEN: when the agent list cannot be read, or anything raises, the script
-prints a "not measurable" line and exits 0, so the model runs and is told the
-measurement failed, never "nobody is idle". A card list that cannot be read
-gives no fingerprint, and no fingerprint never matches: the round runs.
+FAILS OPEN, ONCE: when the agent list cannot be read, or anything raises, the
+script prints a "not measurable" line and exits 0, so the model runs and is told
+the measurement failed, never "nobody is idle". The failure is kept in the state
+(its error class and time): the same class again within fingerprintWindowMinutes
+is SKIP, so a cause that does not go away by itself (a bad token, a dashboard
+answering 500) wakes the model once, not every tick. A different class runs at
+once. The wrapper keeps its own "python could not start" line the same way in
+WRAPPER_FAILURE_PATH. The first good measurement after either failure (the
+recovery) runs at once, past cooldown and fingerprint, and clears both.
+A card list that cannot be read gives no fingerprint, and no fingerprint never
+matches: the round runs.
 
 Config (CONFIG_PATH, JSON, every key optional, a missing or invalid value takes
 the default): idleMinutes (25), cooldownMinutes (10), fingerprintWindowMinutes (120).
@@ -43,6 +56,7 @@ freshness rules live in src/web/quota.ts. Copying them here is not cheap.
 
 IAP_ROOT and IAP_NOW are for the tests only.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -56,6 +70,8 @@ ROOT = os.environ.get('IAP_ROOT') or os.path.dirname(os.path.dirname(os.path.dir
 CONFIG_PATH = f'{ROOT}/store/precheck/idle-agent-round.config.json'
 PARKED_PATH = f'{ROOT}/store/precheck/idle-agent-round.parked.json'
 STATE_PATH = f'{ROOT}/store/precheck/idle-agent-round.state.json'
+# Written by idle-agent-precheck.sh when python cannot start: the epoch of its last forwarded line.
+WRAPPER_FAILURE_PATH = f'{ROOT}/store/precheck/idle-agent-round.wrapper-failure'
 DEFAULTS = {'idleMinutes': 25, 'cooldownMinutes': 10, 'fingerprintWindowMinutes': 120}
 HTTP_TIMEOUT_S = 3
 CHUNK = 1 << 20
@@ -92,6 +108,44 @@ def read_json(path, default):
     except (OSError, ValueError):
         return default
     return value if isinstance(value, dict) else default
+
+
+def is_num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def write_json(path, value):
+    """temp + os.replace: a reader never sees a half-written file."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(value, fh)
+    os.replace(tmp, path)
+
+
+def save_state(value):
+    try:
+        write_json(STATE_PATH, value)
+        if os.path.exists(WRAPPER_FAILURE_PATH):
+            os.remove(WRAPPER_FAILURE_PATH)
+    except OSError as err:
+        # The round runs anyway; without the state the next tick runs again too.
+        print(f'idle-agent precheck: state not written: {err}', file=sys.stderr)
+
+
+def read_parked():
+    """(parked map, note). A file that is there but does not parse is named in the output, not silently ignored."""
+    try:
+        with open(PARKED_PATH, encoding='utf-8') as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError) as err:
+        value = err
+    if isinstance(value, dict):
+        return value, None
+    why = type(value).__name__ if isinstance(value, Exception) else 'not a JSON object'
+    return {}, f'The parked list could not be read ({why}): parked agents are counted too.'
 
 
 def read_config():
@@ -196,7 +250,8 @@ def decide(now):
     agents = api_get('/api/agents')
     if not isinstance(agents, list):
         raise ValueError('the agents API did not answer a list')
-    parked = read_json(PARKED_PATH, {})
+    parked, parked_note = read_parked()
+    notes = [parked_note] if parked_note else []
     idle, unmeasurable = {}, {}
     for agent in agents:
         if not isinstance(agent, dict) or not isinstance(agent.get('name'), str):
@@ -205,7 +260,7 @@ def decide(now):
         if agent.get('running') is False or agent.get('remoteHost'):
             continue
         until = parked.get(name)
-        if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now:
+        if is_num(until) and until > now:
             continue
         try:
             ts, why = last_action(name)
@@ -215,34 +270,42 @@ def decide(now):
             unmeasurable[name] = why
         elif now - ts >= cfg['idleMinutes'] * 60:
             idle[name] = int((now - ts) // 60)
-    if not idle and not unmeasurable:
-        return 'SKIP'
+    if idle or unmeasurable:
+        try:
+            for row in api_get('/api/agents/activity'):
+                bg = row.get('bgAgents') if isinstance(row, dict) else None
+                if isinstance(row, dict) and (row.get('state') == 'working'
+                                              or (isinstance(bg, dict) and is_num(bg.get('running')) and bg['running'] > 0)):
+                    idle.pop(row.get('name'), None)
+                    unmeasurable.pop(row.get('name'), None)
+        except Exception as err:
+            notes.append(f'The pane activity could not be read ({type(err).__name__}): agents waiting on their own work are listed too.')
 
     state = read_json(STATE_PATH, {})
+    # The lead was told "not measurable, check by hand": the first good measurement after that runs at once.
+    recovered = 'failure' in state or os.path.exists(WRAPPER_FAILURE_PATH)
+    if not idle and not unmeasurable:
+        if not recovered:
+            return 'SKIP'
+        save_state({k: v for k, v in state.items() if k != 'failure'})
+        return 'Idle-agent precheck: measurable again, nobody is idle.'
+
     last_run = state.get('last_run')
-    age = now - last_run if isinstance(last_run, (int, float)) and not isinstance(last_run, bool) else None
-    if age is not None and 0 <= age < cfg['cooldownMinutes'] * 60:
+    age = now - last_run if is_num(last_run) else None
+    if not recovered and age is not None and 0 <= age < cfg['cooldownMinutes'] * 60:
         return 'SKIP'
     try:
         cards = api_get('/api/kanban?fields=assignee,status,updated_at')
         fp = fingerprint(idle, unmeasurable, cards) if isinstance(cards, list) else None
     except Exception:
         fp = None
-    if (fp is not None and fp == state.get('fingerprint')
+    if (not recovered and fp is not None and fp == state.get('fingerprint')
             and age is not None and 0 <= age < cfg['fingerprintWindowMinutes'] * 60):
         return 'SKIP'
 
-    try:
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump({'last_run': int(now), 'fingerprint': fp}, fh)
-        os.replace(tmp, STATE_PATH)
-    except OSError as err:
-        # The round runs anyway; without the state the next tick runs again too.
-        print(f'idle-agent precheck: state not written: {err}', file=sys.stderr)
+    save_state({'last_run': int(now), 'fingerprint': fp})
 
-    out = []
+    out = ['Idle-agent precheck: measurable again.'] if recovered else []
     if idle:
         out.append(f"Idle agents (no assistant entry for {cfg['idleMinutes']}+ min, parked ones left out):")
         out += [f'- {name}: {mins} min' for name, mins in sorted(idle.items(), key=lambda kv: -kv[1])]
@@ -251,17 +314,52 @@ def decide(now):
         out += [f'- {name}: {why}' for name, why in sorted(unmeasurable.items())]
     if fp is None:
         out.append('The card list could not be read: the change check was skipped.')
-    return '\n'.join(out)
+    return '\n'.join(out + notes)
+
+
+def report_failure(now, err):
+    """Fail open, once per fingerprintWindowMinutes for the same error class (see the docstring)."""
+    fp = type(err).__name__
+    state = read_json(STATE_PATH, {})
+    last = state.get('failure') if isinstance(state.get('failure'), dict) else {}
+    age = now - last['at'] if is_num(last.get('at')) else None
+    if last.get('fp') == fp and age is not None and 0 <= age < read_config()['fingerprintWindowMinutes'] * 60:
+        return 'SKIP'
+    try:
+        write_json(STATE_PATH, {**state, 'failure': {'fp': fp, 'at': int(now)}})
+    except OSError as werr:
+        # The line goes out anyway; the next tick says it again.
+        print(f'idle-agent precheck: failure not recorded: {werr}', file=sys.stderr)
+    return (f'Idle-agent precheck: not measurable ({fp}: {err}). '
+            'This does not mean nobody is idle: check the agents by hand.')
+
+
+def park(name, minutes, now):
+    """The lead's way to park an agent. --minutes 0 unparks."""
+    parked, _ = read_parked()  # an unreadable list is replaced: it parked nobody anyway
+    parked[name] = int(now) + minutes * 60
+    # shortcut: two parks at the same instant can lose one entry (read-modify-write, no lock); add a lock if leads park in parallel.
+    write_json(PARKED_PATH, parked)
+    until = datetime.fromtimestamp(parked[name], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    return f'{name} parked until {until}.'
 
 
 def main():
     raw_now = os.environ.get('IAP_NOW')
     now = float(raw_now) if raw_now else time.time()
+    if len(sys.argv) > 1:
+        ap = argparse.ArgumentParser(description='Park an agent: the idle-agent round leaves it out until then.')
+        ap.add_argument('--park', required=True, metavar='AGENT')
+        ap.add_argument('--minutes', required=True, type=int)
+        args = ap.parse_args()
+        if not NAME_RE.match(args.park) or args.minutes < 0:
+            ap.error('AGENT must be an agent name and --minutes a whole number >= 0')
+        print(park(args.park, args.minutes, now))
+        return 0
     try:
         print(decide(now))
     except Exception as err:  # fail open: the round runs, and says why
-        print(f'Idle-agent precheck: not measurable ({type(err).__name__}: {err}). '
-              'This does not mean nobody is idle: check the agents by hand.')
+        print(report_failure(now, err))
     return 0
 
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,7 +28,7 @@ const NOW = 1_800_000_000
 const MIN = 60
 
 type Agent = { name: string; running?: boolean; remoteHost?: string | null }
-const stub: { agents: Agent[] | null; cards: unknown[] | null; seenAuth: string[] } = { agents: [], cards: [], seenAuth: [] }
+const stub: { agents: Agent[] | null; cards: unknown[] | null; activity: unknown[] | null; seenAuth: string[] } = { agents: [], cards: [], activity: [], seenAuth: [] }
 let server: Server
 let port = 0
 let install = ''
@@ -39,6 +39,7 @@ beforeAll(async () => {
     stub.seenAuth.push(String(req.headers.authorization))
     if (req.headers.authorization !== `Bearer ${TOKEN}`) { res.writeHead(401).end('{}'); return }
     const body = req.url === '/api/agents' ? stub.agents
+      : req.url === '/api/agents/activity' ? stub.activity
       : req.url === '/api/kanban?fields=assignee,status,updated_at' ? stub.cards : undefined
     if (body === undefined) { res.writeHead(404).end('{}'); return }
     if (body === null) { res.writeHead(500).end('{"error":"down"}'); return }
@@ -64,6 +65,7 @@ beforeEach(() => {
   writeFileSync(join(install, 'store', '.dashboard-token'), TOKEN + '\n')
   stub.agents = []
   stub.cards = []
+  stub.activity = []
   stub.seenAuth = []
 })
 
@@ -90,12 +92,27 @@ function writeStore(file: string, value: unknown) {
   writeFileSync(join(install, 'store', 'precheck', file), JSON.stringify(value))
 }
 
-async function precheck(now = NOW): Promise<string> {
+function testEnv(now: number): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, IAP_ROOT: install, IAP_NOW: String(now), HOME: home }
   delete env.WEB_PORT
-  const { stdout } = await run('bash', [WRAPPER], { env, timeout: 15_000 })
+  return env
+}
+
+async function precheck(now = NOW): Promise<string> {
+  const { stdout } = await run('bash', [WRAPPER], { env: testEnv(now), timeout: 15_000 })
   return stdout.trim()
 }
+
+// The wrapper with no python3 on PATH, only the tools its fallback uses.
+async function precheckWithoutPython(now: number): Promise<string> {
+  const bin = join(home, 'bin')
+  mkdirSync(bin, { recursive: true })
+  for (const tool of ['date', 'mkdir', 'mv']) if (!existsSync(join(bin, tool))) symlinkSync(`/bin/${tool}`, join(bin, tool))
+  const { stdout } = await run('/bin/bash', [WRAPPER], { env: { PATH: bin, IAP_ROOT: install, IAP_NOW: String(now) }, timeout: 15_000 })
+  return stdout.trim()
+}
+
+const parkedFile = () => join(install, 'store', 'precheck', 'idle-agent-round.parked.json')
 
 describe('idle-agent-round seed wiring', () => {
   it('is disabled by default and gated on the shipped preCheck, through the placeholder the runner resolves', () => {
@@ -202,16 +219,64 @@ describe('idle-agent preCheck decision table', () => {
   })
 
   it('measurement failure fails open: the agents API down, unreachable or refusing the token runs the round, "not measurable"', async () => {
+    // each on a fresh state: the repeat rules have their own test below
+    const forget = () => rmSync(join(install, 'store', 'precheck'), { recursive: true, force: true })
     stub.agents = null
     let out = await precheck()
     expect(out).not.toBe('SKIP')
     expect(out).toContain('not measurable')
+    forget()
     stub.agents = [{ name: 'alpha', running: true }]
     writeFileSync(join(install, 'store', '.dashboard-token'), 'wrong\n')
     out = await precheck()
     expect(out).toContain('not measurable')
+    forget()
     writeFileSync(join(install, '.env'), 'WEB_PORT=1\n')
     expect(await precheck()).toContain('not measurable')
+  })
+
+  it('a failure is forwarded once: the same class again is SKIP within the window, runs after it; a different one runs at once', async () => {
+    stub.agents = null // HTTPError
+    expect(await precheck(NOW)).toContain('not measurable (HTTPError')
+    expect(await precheck(NOW + 5 * MIN)).toBe('SKIP')
+    expect(await precheck(NOW + 119 * MIN)).toBe('SKIP')
+    expect(await precheck(NOW + 120 * MIN)).toContain('not measurable (HTTPError')
+    expect(await precheck(NOW + 125 * MIN)).toBe('SKIP')
+    rmSync(join(install, 'store', '.dashboard-token'))
+    expect(await precheck(NOW + 130 * MIN)).toContain('not measurable (FileNotFoundError')
+    expect(await precheck(NOW + 135 * MIN)).toBe('SKIP')
+  })
+
+  it('the failure window is the fingerprint window from the config', async () => {
+    writeStore('idle-agent-round.config.json', { fingerprintWindowMinutes: 30 })
+    stub.agents = null
+    expect(await precheck(NOW)).toContain('not measurable')
+    expect(await precheck(NOW + 29 * MIN)).toBe('SKIP')
+    expect(await precheck(NOW + 30 * MIN)).toContain('not measurable')
+  })
+
+  it('a recovery runs at once: "measurable again" with nobody idle, once; with an idle agent past the cooldown', async () => {
+    stub.agents = null
+    expect(await precheck(NOW)).toContain('not measurable')
+    stub.agents = []
+    expect(await precheck(NOW + 5 * MIN)).toBe('Idle-agent precheck: measurable again, nobody is idle.')
+    expect(await precheck(NOW + 10 * MIN)).toBe('SKIP')
+    // the same failure after the recovery is news again
+    stub.agents = null
+    expect(await precheck(NOW + 15 * MIN)).toContain('not measurable')
+
+    // a forwarded round, a failure two minutes later, the recovery inside the cooldown and the same fingerprint
+    rmSync(join(install, 'store', 'precheck'), { recursive: true, force: true })
+    stub.agents = [{ name: 'alpha', running: true }]
+    transcript('alpha', 40)
+    expect(await precheck(NOW)).toContain('- alpha: 40 min')
+    stub.agents = null
+    expect(await precheck(NOW + 2 * MIN)).toContain('not measurable')
+    stub.agents = [{ name: 'alpha', running: true }]
+    const out = await precheck(NOW + 4 * MIN)
+    expect(out).toContain('measurable again')
+    expect(out).toContain('- alpha: 44 min')
+    expect(await precheck(NOW + 6 * MIN)).toBe('SKIP')
   })
 
   it('an agent without a transcript or without an assistant entry is listed as not measurable and runs the round', async () => {
@@ -233,8 +298,74 @@ describe('idle-agent preCheck decision table', () => {
     expect(out).toContain('card list could not be read')
   })
 
-  it('the wrapper still runs the round when python cannot start', async () => {
-    const { stdout } = await run('/bin/bash', [WRAPPER], { env: { PATH: '/nonexistent' }, timeout: 15_000 })
-    expect(stdout.trim()).toContain('not measurable')
+  it('the wrapper runs the round when python cannot start, once per window, and the next good run is the recovery', async () => {
+    const marker = join(install, 'store', 'precheck', 'idle-agent-round.wrapper-failure')
+    expect(await precheckWithoutPython(NOW)).toContain('not measurable (the check did not run)')
+    expect(readFileSync(marker, 'utf-8').trim()).toBe(String(NOW))
+    expect(readdirSync(join(install, 'store', 'precheck'))).toEqual(['idle-agent-round.wrapper-failure'])
+    expect(await precheckWithoutPython(NOW + 5 * MIN)).toBe('SKIP')
+    const inode = statSync(marker).ino
+    expect(await precheckWithoutPython(NOW + 120 * MIN)).toContain('not measurable')
+    expect(statSync(marker).ino, 'the marker is replaced (temp + mv), not rewritten in place').not.toBe(inode)
+    writeStore('idle-agent-round.config.json', { fingerprintWindowMinutes: 30 })
+    expect(await precheckWithoutPython(NOW + 149 * MIN)).toBe('SKIP')
+    expect(await precheckWithoutPython(NOW + 150 * MIN)).toContain('not measurable')
+    // python is back, nobody is idle: told once, and the marker is gone
+    expect(await precheck(NOW + 155 * MIN)).toBe('Idle-agent precheck: measurable again, nobody is idle.')
+    expect(existsSync(marker)).toBe(false)
+    expect(await precheck(NOW + 160 * MIN)).toBe('SKIP')
+    expect(await precheckWithoutPython(NOW + 165 * MIN)).toContain('not measurable')
+  })
+
+  it('an agent waiting on its own work (a turn at work, a live background sub-agent) is not idle', async () => {
+    stub.agents = ['alpha', 'beta', 'gamma', 'delta'].map((name) => ({ name, running: true }))
+    for (const name of ['alpha', 'beta', 'gamma']) transcript(name, 40)
+    stub.activity = [
+      { name: 'alpha', state: 'idle', bgAgents: { total: 1, running: 1, queued: 0 } },
+      { name: 'beta', state: 'working', bgAgents: null },
+      { name: 'gamma', state: 'idle', bgAgents: { total: 1, running: 0, queued: 0 } },
+      { name: 'delta', state: 'working', bgAgents: null }, // no transcript: not measurable, but at work
+    ]
+    let out = await precheck(NOW)
+    expect(out).toContain('- gamma: 40 min')
+    expect(out).not.toMatch(/alpha|beta|delta/)
+    stub.activity = [stub.activity[0], stub.activity[1]]
+    stub.agents = stub.agents.slice(0, 2)
+    expect(await precheck(NOW + 30 * MIN)).toBe('SKIP')
+    // the activity cannot be read: fail open, everybody counts, and it says so
+    stub.activity = null
+    out = await precheck(NOW + 60 * MIN)
+    expect(out).toContain('- alpha: 100 min')
+    expect(out).toContain('- beta: 100 min')
+    expect(out).toContain('pane activity could not be read')
+  })
+
+  it('--park writes the parked list atomically (a new file, no temp left) and keeps the other entries', async () => {
+    stub.agents = [{ name: 'alpha', running: true }, { name: 'beta', running: true }]
+    transcript('alpha', 40)
+    transcript('beta', 40)
+    writeStore('idle-agent-round.parked.json', { beta: NOW + 3600 })
+    const inode = statSync(parkedFile()).ino
+    const { stdout } = await run('python3', [LOGIC, '--park', 'alpha', '--minutes', '90'], { env: testEnv(NOW), timeout: 15_000 })
+    expect(stdout).toContain('alpha parked until')
+    expect(JSON.parse(readFileSync(parkedFile(), 'utf-8'))).toEqual({ beta: NOW + 3600, alpha: NOW + 90 * MIN })
+    expect(statSync(parkedFile()).ino).not.toBe(inode)
+    expect(readdirSync(join(install, 'store', 'precheck'))).toEqual(['idle-agent-round.parked.json'])
+    expect(await precheck(NOW)).toBe('SKIP')
+    await run('python3', [LOGIC, '--park', 'alpha', '--minutes', '0'], { env: testEnv(NOW), timeout: 15_000 })
+    expect(await precheck(NOW)).toContain('- alpha: 40 min')
+    for (const bad of [['--park', '../x', '--minutes', '5'], ['--park', 'alpha', '--minutes', '-1'], ['--park', 'alpha']]) {
+      await expect(run('python3', [LOGIC, ...bad], { env: testEnv(NOW), timeout: 15_000 })).rejects.toThrow()
+    }
+  })
+
+  it('a parked list that does not parse is said in the output, not silently ignored', async () => {
+    stub.agents = [{ name: 'alpha', running: true }]
+    transcript('alpha', 40)
+    mkdirSync(join(install, 'store', 'precheck'), { recursive: true })
+    writeFileSync(parkedFile(), '{"alpha": 18000')
+    const out = await precheck(NOW)
+    expect(out).toContain('- alpha: 40 min')
+    expect(out).toContain('The parked list could not be read (JSONDecodeError)')
   })
 })
