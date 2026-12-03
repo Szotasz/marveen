@@ -13,14 +13,16 @@ import { tmpdir } from 'node:os'
 import { tryHandleStatic } from '../web/routes/static.js'
 
 let webDir: string
+// AVATARSROUTE1203: the routes check the content too, so a legit asset starts with a real PNG signature
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest')])
 
 beforeAll(() => {
   webDir = mkdtempSync(join(tmpdir(), 'static-allowlist-'))
   mkdirSync(join(webDir, 'avatars'))
   mkdirSync(join(webDir, 'icons'))
   // Legit assets.
-  writeFileSync(join(webDir, 'avatars', '01_robot.png'), 'PNG')
-  writeFileSync(join(webDir, 'icons', 'icon-192.png'), 'PNG')
+  writeFileSync(join(webDir, 'avatars', '01_robot.png'), PNG)
+  writeFileSync(join(webDir, 'icons', 'icon-192.png'), PNG)
   writeFileSync(join(webDir, 'avatars', 'gallery.html'), '<html>')
   // A real bad-extension file INSIDE the served dir: without the guard
   // existsSync() would serve it (200); the guard must 404 it.
@@ -59,8 +61,10 @@ describe('LOW-1: /avatars/ and /icons/ filename allowlist', () => {
     expect(await get('/icons/icon-192.png')).toBe(200)
   })
 
-  it('still serves the shipped gallery.html (200) -- behaviour preserved', async () => {
-    expect(await get('/avatars/gallery.html')).toBe(200)
+  // AVATARSROUTE1203: gallery.html is no longer shipped, and an HTML page in the picture directory is not served
+  // (it would run on the owner's origin): image names only.
+  it('an HTML page in web/avatars is a 404 (AVATARSROUTE1203)', async () => {
+    expect(await get('/avatars/gallery.html')).toBe(404)
   })
 
   // Mutant-detecting: secret.txt is reachable via `..` from the avatars dir.
