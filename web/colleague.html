@@ -64,6 +64,10 @@
   .cb-comment .cb-muted { margin-right: 6px; }
   .cb-new textarea { width: 100%; min-height: 60px; }
   .cb-new .cb-title { flex: 1 1 260px; }
+  .cb-vault #cb-vault-name { flex: 1 1 240px; }
+  .cb-vault #cb-vault-value { flex: 2 1 260px; }
+  .cb-vault h3 { font-size: 0.85rem; margin: 12px 0 4px; }
+  .cb-vault-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 0.85rem; }
 </style>
 </head>
 <body>
@@ -114,7 +118,7 @@
       <form id="cb-vault-form" autocomplete="off">
         <div class="cb-row">
           <input class="cb-input" id="cb-vault-name" maxlength="64" required autocomplete="off" spellcheck="false" data-i18n-placeholder="colleague.vault.name" data-i18n-aria="colleague.vault.name">
-          <input class="cb-input cb-title" id="cb-vault-value" type="password" maxlength="8192" required autocomplete="new-password" spellcheck="false" data-i18n-placeholder="colleague.vault.value" data-i18n-aria="colleague.vault.value">
+          <input class="cb-input" id="cb-vault-value" type="password" maxlength="8192" required autocomplete="new-password" spellcheck="false" data-i18n-placeholder="colleague.vault.value" data-i18n-aria="colleague.vault.value">
           <button class="cb-btn primary" type="submit" data-i18n="colleague.vault.submit">Mentés</button>
         </div>
       </form>
