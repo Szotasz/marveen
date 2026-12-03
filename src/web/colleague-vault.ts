@@ -3,7 +3,7 @@
 // "Colleague login" -> "Vault keys for the colleague's agent").
 //
 // Write only. A colleague can add a key and replace a key they added themselves; nothing reads a value
-// back: the answers carry metadata only (name, agent, times, length, and a short prefix for a long key).
+// back: the answers carry metadata only (name, agent, times, length).
 // Every other vault entry -- the owner's, another colleague's -- is out of reach: an id that exists in the
 // vault but is not recorded here as this colleague's own is refused, never overwritten.
 //
@@ -11,9 +11,14 @@
 // allowlist (store/vault-acl.json) gets [<agent>, <main agent>]; a replaced key keeps whatever list the owner
 // has set since. The owner changes who may read it the usual way (the ACL file).
 //
+// Only with per-agent tokens (Revizor 6638 S1): the shared dashboard token reads any vault id (owner lane), so a
+// colleague key is confined to its agent only when agents read with their OWN token (AGENT_TOKENS on, and the
+// agent has agents/<name>/.dashboard-token). Until then the feature is off for that agent (409 agent-tokens-off)
+// and the page says so, rather than promising a confinement that does not hold.
+//
 // Failure is closed: an ownership file or an ACL file that exists but cannot be read refuses the write, so a
 // broken file is never overwritten with a fresh one that forgets the owner's entries.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
@@ -24,9 +29,6 @@ export const COLLEAGUE_VAULT_PATH = join(STORE_DIR, 'colleague-vault-keys.json')
 /** What the colleague types as the key's name: env-var-like, short. */
 export const COLLEAGUE_KEY_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 export const COLLEAGUE_KEY_VALUE_MAX = 8192
-/** A prefix is shown only for a long value, and only this many characters of it. */
-export const PREFIX_MIN_VALUE_LENGTH = 16
-export const PREFIX_LENGTH = 4
 
 export interface ColleagueVaultRecord {
   username: string
@@ -36,7 +38,6 @@ export interface ColleagueVaultRecord {
   createdAt: string
   updatedAt: string
   length: number
-  prefix: string | null
 }
 
 export type ColleagueVaultFile = Record<string, ColleagueVaultRecord>
@@ -48,7 +49,6 @@ export interface ColleagueKeyView {
   createdAt: string
   updatedAt: string
   length: number
-  prefix: string | null
 }
 
 export class ColleagueVaultError extends Error {
@@ -78,7 +78,7 @@ export function readColleagueVault(path = COLLEAGUE_VAULT_PATH): ColleagueVaultF
     out[id] = {
       username: x.username, person: typeof x.person === 'string' ? x.person : '', agent: x.agent, name: x.name,
       createdAt: typeof x.createdAt === 'string' ? x.createdAt : '', updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
-      length: typeof x.length === 'number' ? x.length : 0, prefix: typeof x.prefix === 'string' ? x.prefix : null,
+      length: typeof x.length === 'number' ? x.length : 0,
     }
   }
   return out
@@ -102,7 +102,7 @@ export function listOwnKeys(username: string, path = COLLEAGUE_VAULT_PATH): Coll
   const file = readColleagueVault(path)
   return Object.entries(file)
     .filter(([, r]) => r.username === username)
-    .map(([id, r]) => ({ id, name: r.name, agent: r.agent, createdAt: r.createdAt, updatedAt: r.updatedAt, length: r.length, prefix: r.prefix }))
+    .map(([id, r]) => ({ id, name: r.name, agent: r.agent, createdAt: r.createdAt, updatedAt: r.updatedAt, length: r.length }))
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -113,6 +113,8 @@ export interface SaveDeps {
   setSecret: (id: string, label: string, value: string) => void
   /** Agents that exist on this install. */
   agentExists: (agent: string) => boolean
+  /** Per-agent tokens are on and this agent has its own token (colleagueVaultReady). */
+  agentReady: (agent: string) => boolean
   mainAgent: string
   ownershipPath?: string
   aclPath?: string
@@ -133,6 +135,9 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
   const aclPath = deps.aclPath ?? VAULT_ACL_PATH
   if (!input.agent) throw new ColleagueVaultError(403, 'no-agent', 'no agent is assigned to this person')
   if (!deps.agentExists(input.agent)) throw new ColleagueVaultError(409, 'agent-missing', 'the assigned agent does not exist on this install')
+  if (!deps.agentReady(input.agent)) {
+    throw new ColleagueVaultError(409, 'agent-tokens-off', 'key upload is not switched on for this agent yet (per-agent tokens)')
+  }
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (!COLLEAGUE_KEY_NAME_RE.test(name)) {
     throw new ColleagueVaultError(400, 'bad-name', 'name: letters, digits, _ . - (at most 64, starts with a letter or digit)')
@@ -167,7 +172,6 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
     username: input.username, person: input.person, agent: input.agent, name,
     createdAt: prior?.createdAt || now, updatedAt: now,
     length: value.length,
-    prefix: value.length >= PREFIX_MIN_VALUE_LENGTH ? value.slice(0, PREFIX_LENGTH) : null,
   }
   own[id] = record
   atomicWriteFileSync(ownershipPath, JSON.stringify(own, null, 2) + '\n', { mode: 0o600 })
@@ -181,7 +185,21 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
   }
 
   return {
-    key: { id, name, agent: input.agent, createdAt: record.createdAt, updatedAt: record.updatedAt, length: record.length, prefix: record.prefix },
+    key: { id, name, agent: input.agent, createdAt: record.createdAt, updatedAt: record.updatedAt, length: record.length },
     created: !prior,
+  }
+}
+
+/**
+ * Whether a colleague may add keys for this agent: per-agent tokens are on (AGENT_TOKENS) and the agent has its
+ * own token file (a regular file, not a link to the shared token). Only metadata is read, never the token.
+ */
+export function colleagueVaultReady(agent: string | null, deps: { agentTokensOn: () => boolean; tokenPath: (a: string) => string }): boolean {
+  if (!agent || !deps.agentTokensOn()) return false
+  try {
+    const st = lstatSync(deps.tokenPath(agent))
+    return st.isFile() && st.size > 0
+  } catch {
+    return false
   }
 }

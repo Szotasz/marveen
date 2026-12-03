@@ -101,8 +101,13 @@
     // Vault keys for the person's own agent (write-only; the server never sends a value back).
     $('cb-vault').hidden = !data.vault_agent
     if (data.vault_agent) {
-      $('cb-vault-intro').textContent = t('colleague.vault.intro', { agent: data.vault_agent })
-      loadVault()
+      // Off until the agent reads with its own token: say so instead of promising a confinement that does not hold.
+      const on = !!data.vault_enabled
+      $('cb-vault-intro').textContent = on ? t('colleague.vault.intro', { agent: data.vault_agent }) : t('colleague.vault.disabled')
+      $('cb-vault-form').hidden = !on
+      $('cb-vault-mine').hidden = !on
+      $('cb-vault-list').hidden = !on
+      if (on) loadVault()
     }
   }
 
@@ -121,10 +126,7 @@
     for (const k of keys) {
       const li = el('li', '')
       const name = el('strong', k.name)
-      const meta = el('span', ' ' + t('colleague.vault.meta', {
-        agent: k.agent, when: fmtTime(k.updatedAt), length: k.length,
-        prefix: k.prefix ? t('colleague.vault.prefix', { prefix: k.prefix }) : '',
-      }))
+      const meta = el('span', ' ' + t('colleague.vault.meta', { agent: k.agent, when: fmtTime(k.updatedAt), length: k.length }))
       meta.className = 'cb-muted'
       li.append(name, meta)
       list.append(li)

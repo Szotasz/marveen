@@ -317,10 +317,19 @@ add a key; they can never read one back.
 - **The vault id** is `<agent>.<name>`, for example `gyula.OPENAI_API_KEY`. `name` may hold letters, digits
   and `_ . -`, up to 64 characters, and must start with a letter or a digit. The value is at most 8192
   characters. An id that no agent could read anyway (the SSH or web-login floor) is refused.
-- **Write only.** The value is never sent back, never logged and never put in the ownership file.
-  - The list shows the name, the agent, the save time, the length, and the first 4 characters of a value that
-    is at least 16 characters long.
+- **Write only.** The value is never sent back, never logged and never put in the ownership file, not even a
+  prefix of it.
+  - The list shows the name, the agent, the save time and the length.
   - The vault API itself (`/api/vault*`) stays 403 for a colleague session.
+- **Only with per-agent tokens.** The shared dashboard token reads any vault id (the owner lane), whatever the
+  allowlist says. So the feature is on for an agent only when the `AGENT_TOKENS` setting is on AND the agent
+  has its own token file, `agents/<name>/.dashboard-token` (a regular file, not a link).
+  - While that does not hold, `/api/colleague/me` returns `vault_enabled: false`, and the page shows only
+    "A kulcsfeltöltés még nincs bekapcsolva ennél az ügynöknél.".
+  - In that state `POST /api/colleague/vault` is `409 agent-tokens-off`.
+  - Once it holds, the agent's own token is held to the allowlist (`VAULT_ACL_AGENT_MODE`, `enforce` by
+    default). Any caller that still holds the shared token reads in the owner lane, and the shared token's
+    file is readable by the same OS user, so this is an access rule, not isolation.
 - **Own keys only.**
   - `store/colleague-vault-keys.json` records who added which id. It holds no value, is written `0600`, and is on
     the db-write gate's protected list.
@@ -331,7 +340,9 @@ add a key; they can never read one back.
 - **Who may read it.**
   - On a NEW key the reader allowlist `store/vault-acl.json` gets `[<agent>, <main agent>]` (for example
     `["gyula", "marveen"]`).
-  - With `VAULT_ACL_MODE=enforce`, and for an agent's own token always, only those agents receive the key.
+  - Through its own token, an agent not on the list is refused (`VAULT_ACL_AGENT_MODE`, `enforce` by default).
+    A self-asserted `X-Agent-Id` under the shared token is filtered only with `VAULT_ACL_MODE=enforce`, and a
+    caller with the shared token and no `X-Agent-Id` reads everything.
   - The owner changes the list the usual way, by editing the file. A replaced key keeps the list the owner set
     since.
 - **Fail closed.** If `store/vault-acl.json` or `store/colleague-vault-keys.json` exists but cannot be read, the

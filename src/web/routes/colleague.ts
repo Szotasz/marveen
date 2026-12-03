@@ -55,7 +55,8 @@ import { MAIN_AGENT_ID } from '../../config.js'
 import { listAgentNames } from '../agent-config.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
-import { ColleagueVaultError, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
+import { ColleagueVaultError, colleagueVaultReady, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
+import { agentTokenPath, agentTokensEnabled } from '../agent-tokens.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
 const ADMIN_BODY_MAX_BYTES = 8 * 1024
@@ -74,6 +75,8 @@ function noStore(res: http.ServerResponse, status: number, body: unknown, extra:
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', ...extra })
   res.end(JSON.stringify(body))
 }
+
+const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), tokenPath: (a: string) => agentTokenPath(a) }
 
 async function jsonBody(req: http.IncomingMessage, maxBytes: number): Promise<Record<string, unknown> | null> {
   try {
@@ -266,6 +269,8 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
       statuses: [...KANBAN_STATUSES],
       // The agent this person may add vault keys for (people.<id>.vaultAgent), or null: no vault section.
       vault_agent: person && !cfg.broken ? person.vaultAgent : null,
+      // false: the section shows only "not switched on yet" (per-agent tokens off, or the agent has no own token).
+      vault_enabled: person && !cfg.broken ? colleagueVaultReady(person.vaultAgent, VAULT_READY_DEPS) : false,
     })
     return true
   }
@@ -278,7 +283,7 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
     const agent = person && !cfg.broken ? person.vaultAgent : null
     if (method === 'GET') {
       try {
-        noStore(res, 200, { agent, keys: agent ? listOwnKeys(ctx.auth.colleague) : [] })
+        noStore(res, 200, { agent, enabled: colleagueVaultReady(agent, VAULT_READY_DEPS), keys: agent ? listOwnKeys(ctx.auth.colleague) : [] })
       } catch (err) {
         if (err instanceof ColleagueVaultError) { noStore(res, err.status, { error: err.message, code: err.code }); return true }
         throw err
@@ -295,6 +300,7 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
             vaultIds: () => new Set(listSecrets().map((s) => s.id)),
             setSecret,
             agentExists: (a) => listAgentNames().includes(a),
+            agentReady: (a) => colleagueVaultReady(a, VAULT_READY_DEPS),
             mainAgent: MAIN_AGENT_ID,
           },
         )
