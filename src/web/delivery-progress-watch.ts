@@ -19,7 +19,7 @@ export interface DeliveryProgressDeps {
   pane(agent: string): Promise<DeliveryPaneSnapshot>
   children(agent: string): Promise<boolean | null>
   leader(agent: string): string | null
-  notify(leader: string, content: string): Promise<void> | void
+  notify(leader: string, content: string): Promise<boolean | void> | boolean | void
 }
 export interface DeliveryProgressConfig {
   graceMs: number
@@ -37,6 +37,7 @@ const MARKER = '[DELIVERY-PROGRESS]'
 const MIN_POLL_MS = 1000
 const MAX_AGE_CAP_MS = 24 * 60 * 60 * 1000
 const MAX_TIMER_MS = 0x7fffffff
+const MAX_QUEUE_SCAN = 32
 
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -47,13 +48,19 @@ const isAgent = (value: unknown): value is string =>
 const result = (outcome: string, terminal: boolean, lastAlertAtMs: number | null) =>
   ({ outcome, terminal, lastAlertAtMs })
 const retryUnknown = (lastAlertAtMs: number | null) => result('unknown', false, lastAlertAtMs)
+const freshTime = (deps: DeliveryProgressDeps): number | null => {
+  try {
+    const value = deps.now()
+    return isTime(value) ? value : null
+  } catch {
+    return null
+  }
+}
 
 async function attemptAlert(
   req: DeliveryProgressRequest,
   deps: DeliveryProgressDeps,
   cooldownMs: number,
-  now: number,
-  ageMs: number,
   lastAlertAtMs: number | null,
   reason: string,
 ): Promise<DeliveryProgressCheckResult> {
@@ -65,17 +72,28 @@ async function attemptAlert(
   }
   // Injected leader only: never self, never an owner fallback.
   if (!isAgent(leader) || leader === req.agent) return result('no-leader', false, lastAlertAtMs)
-  if (lastAlertAtMs !== null && isTime(lastAlertAtMs) && now - lastAlertAtMs < cooldownMs) {
+  // Observation may have waited on a shared reader slot: evaluate cooldown
+  // with a fresh valid clock immediately before sending.
+  const sendNow = freshTime(deps)
+  if (sendNow === null) return retryUnknown(lastAlertAtMs)
+  if (lastAlertAtMs !== null && isTime(lastAlertAtMs) && sendNow - lastAlertAtMs < cooldownMs) {
     return result('cooldown', false, lastAlertAtMs)
   }
   const safeReason = REASON_RE.test(reason) ? reason : 'stalled'
+  const ageMs = sendNow - req.sentAtMs
   const content = `${MARKER} agent=${req.agent} msgId=${req.msgId} reason=${safeReason} age=${Math.max(0, Math.floor(ageMs / 1000))}`
+  let notified: boolean | void
   try {
-    await deps.notify(leader, content)
+    notified = await deps.notify(leader, content)
   } catch {
     return retryUnknown(lastAlertAtMs)
   }
-  return result('alerted', false, now)
+  // Explicit false means the runtime rechecked the mutable row and skipped.
+  if (notified === false) return result('skipped', true, lastAlertAtMs)
+  // Cooldown starts when delivery actually completed, not when the check began.
+  const deliveredAt = freshTime(deps)
+  if (deliveredAt === null) return retryUnknown(lastAlertAtMs)
+  return result('alerted', false, deliveredAt)
 }
 
 export async function checkDeliveryProgress(
@@ -122,7 +140,7 @@ export async function checkDeliveryProgress(
     // Independent diagnostic: no child-process or activity proof required.
     if (progress === 'model-refusal' || paneRefusal) {
       return await attemptAlert(
-        req, deps, config.cooldownMs, now, ageMs, lastAlertAtMs,
+        req, deps, config.cooldownMs, lastAlertAtMs,
         progress === 'model-refusal' ? 'model-refusal' : 'pane-refusal',
       )
     }
@@ -145,7 +163,7 @@ export async function checkDeliveryProgress(
       paneRefusal,
     })
     if (assessment.kind !== 'stalled') return result(assessment.kind, false, lastAlertAtMs)
-    return await attemptAlert(req, deps, config.cooldownMs, now, ageMs, lastAlertAtMs, assessment.reason)
+    return await attemptAlert(req, deps, config.cooldownMs, lastAlertAtMs, assessment.reason)
   } catch {
     return retryUnknown(lastAlertAtMs)
   }
@@ -266,21 +284,42 @@ export class DeliveryProgressWatcher {
     }
   }
 
+  /**
+   * Earliest next-eligible entry in the bounded queue. A checked entry whose
+   * retry time could not be recorded because the clock was unavailable gets a
+   * finite retry at least one poll away once valid time returns.
+   */
+  private selectNext(state: AgentState, now: number): { entry: QueueEntry; eligibleAt: number } | null {
+    let best: QueueEntry | null = null
+    let bestAt = 0
+    const limit = Math.min(state.queue.length, MAX_QUEUE_SCAN)
+    for (let i = 0; i < limit; i++) {
+      const entry = state.queue[i]
+      let eligibleAt: number
+      if (!entry.checked) {
+        eligibleAt = entry.req.sentAtMs + this.config.graceMs
+      } else {
+        if (entry.retryAt === null) entry.retryAt = now + this.config.pollMs
+        eligibleAt = entry.retryAt
+      }
+      // Strict comparison keeps original queue (send) order for ties.
+      if (best === null || eligibleAt < bestAt) {
+        best = entry
+        bestAt = eligibleAt
+      }
+    }
+    return best === null ? null : { entry: best, eligibleAt: bestAt }
+  }
+
   private armNext(state: AgentState): void {
-    const next = state.queue[0]
-    if (!next) return
     const now = this.now()
     if (now === null) {
       this.arm(state, this.config.pollMs)
       return
     }
-    if (!next.checked) {
-      this.arm(state, next.req.sentAtMs + this.config.graceMs - now)
-    } else if (next.retryAt === null) {
-      this.arm(state, this.config.pollMs)
-    } else {
-      this.arm(state, next.retryAt - now)
-    }
+    const next = this.selectNext(state, now)
+    if (!next) return
+    this.arm(state, next.eligibleAt - now)
   }
 
   private arm(state: AgentState, delayMs: number): void {
@@ -294,6 +333,9 @@ export class DeliveryProgressWatcher {
     } else {
       const expiresIn = state.queue[0].req.sentAtMs + this.config.maxAgeMs - now
       delay = Math.min(delay, Math.max(0, Math.floor(expiresIn)))
+      // Re-evaluate the bounded queue at poll cadence so a long retry/cooldown
+      // on one row cannot hide a newer row that becomes eligible meanwhile.
+      delay = Math.min(delay, this.config.pollMs)
     }
     const timer = setTimeout(() => {
       state.timer = null
@@ -324,27 +366,25 @@ export class DeliveryProgressWatcher {
   private async tick(state: AgentState): Promise<void> {
     if (this.disposed || state.checking || this.agents.get(state.agent) !== state) return
     const now = this.now()
-    if (now !== null) {
-      state.queue = state.queue.filter(entry => now - entry.req.sentAtMs < this.config.maxAgeMs)
-      if (state.queue.length === 0) {
-        this.releaseIfIdle(state, now)
-        return
-      }
+    if (now === null) {
+      // Unknown time cannot establish eligibility or authorize an alert.
+      this.arm(state, this.config.pollMs)
+      return
+    }
+    state.queue = state.queue.filter(entry => now - entry.req.sentAtMs < this.config.maxAgeMs)
+    if (state.queue.length === 0) {
+      this.releaseIfIdle(state, now)
+      return
     }
 
-    const entry = state.queue[0]
-    if (now !== null) {
-      if (entry.checked && entry.retryAt === null) {
-        this.arm(state, this.config.pollMs)
-        return
-      }
-      const eligibleAt = entry.checked ? entry.retryAt : entry.req.sentAtMs + this.config.graceMs
-      if (eligibleAt !== null && now < eligibleAt) {
-        this.arm(state, eligibleAt - now)
-        return
-      }
+    const next = this.selectNext(state, now)
+    if (!next) return
+    if (now < next.eligibleAt) {
+      this.arm(state, next.eligibleAt - now)
+      return
     }
 
+    const entry = next.entry
     entry.checked = true
     state.checking = true
     let checked: DeliveryProgressCheckResult

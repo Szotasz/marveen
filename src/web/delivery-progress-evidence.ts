@@ -1,6 +1,8 @@
 // Classify how far one outbound message progressed within a single session's
 // chronological JSONL transcript, using only in-band evidence.
 
+import { classifyDeliveryPaneRefusal } from './delivery-refusal-banner.js'
+
 export type DeliveryProgressClassification =
   | 'unknown'
   | 'unseen'
@@ -18,17 +20,79 @@ const CODEX_ACTIVITY_TYPES = new Set([
   'reasoning',
 ]);
 
-// Exact phrases the respective models emit when they withhold output.
-const REFUSAL_PHRASES: readonly string[] = [
-  "This content can't be shown",
-  'This content cannot be shown',
-  'extra care with some cybersecurity requests',
-];
-
-// "explicit refusal to comply due to safety policy": a first-person refusal
-// shortly followed by a policy/safety justification.
+// A first-person refusal only counts at the start of genuine unquoted prose.
+// Quoted fixtures, blockquotes, fenced code and wrapper contents are evidence
+// of successful processing, not a model refusal.
 const REFUSAL_POLICY_RE =
-  /\b(?:i\s+(?:can(?:not|'?t)|won'?t|will\s+not|(?:am|'m)\s+(?:unable|not\s+able)\s+to|must\s+(?:decline|refuse)|have\s+to\s+decline)|i\s+decline|i\s+refuse)\b[\s\S]{0,200}\b(?:safety|policies|policy|guidelines)\b/i;
+  /^[ \t]*(?:i\s+(?:can(?:not|'?t)|won'?t|will\s+not|(?:am|'m)\s+(?:unable|not\s+able)\s+to|must\s+(?:decline|refuse)|have\s+to\s+decline)|i\s+decline|i\s+refuse)\b[\s\S]{0,200}?\b(?:safety|policies|policy|guidelines)\b/im;
+
+const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
+const WRAPPER_RE = /<\s*(\/?)\s*((?:untrusted|trusted[-_]peer|scheduled[-_]task)(?:[-_][a-z0-9-]+)*)/gi;
+const QUOTED_LINE_RE = /^\s*(?:[>"'`“”‘’»«]|```)/;
+
+type WrapperTag = { name: string; closing: boolean; complete: boolean };
+
+function wrapperTags(line: string): WrapperTag[] {
+  const tags: WrapperTag[] = [];
+  WRAPPER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WRAPPER_RE.exec(line)) !== null) {
+    tags.push({
+      name: match[2].toLowerCase(),
+      closing: match[1] === '/',
+      complete: /^[^<>]*>/.test(line.slice(WRAPPER_RE.lastIndex)),
+    });
+  }
+  return tags;
+}
+
+function applyWrapperTags(wrappers: string[], tags: WrapperTag[]): void {
+  for (const tag of tags) {
+    if (!tag.closing) {
+      wrappers.push(tag.name);
+    } else if (tag.complete && tag.name === wrappers[wrappers.length - 1]) {
+      wrappers.pop();
+    }
+  }
+}
+
+// Blank out fences, wrapper-tag regions and quoted/blockquote lines while
+// preserving line starts, so the anchored policy rule only sees real prose.
+function unquotedProse(text: string): string {
+  const out: string[] = [];
+  let wrappers: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  for (const rawLine of text.split(/\r\n|\r|\n/)) {
+    const line = rawLine.replace(ANSI_RE, '');
+    if (wrappers.length > 0) {
+      applyWrapperTags(wrappers, wrapperTags(line));
+      out.push('');
+      continue;
+    }
+    if (fence !== null) {
+      const close = FENCE_CLOSE_RE.exec(line);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      out.push('');
+      continue;
+    }
+    const tags = wrapperTags(line);
+    if (tags.length > 0) {
+      applyWrapperTags(wrappers, tags);
+      out.push('');
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open) {
+      fence = { char: open[1][0], length: open[1].length };
+      out.push('');
+      continue;
+    }
+    out.push(QUOTED_LINE_RE.test(line) ? '' : line);
+  }
+  return out.join('\n');
+}
 
 const isObj = (v: unknown): v is Rec =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -127,14 +191,8 @@ const codexAssistantText = (payload: Rec): string | null => {
   return out.length > 0 ? out.join('\n') : null;
 };
 
-const REFUSAL_PHRASES_LOWER = REFUSAL_PHRASES.map((p) => p.toLowerCase());
-
-const signalsRefusal = (text: string): boolean => {
-  const lower = text.toLowerCase();
-  return (
-    REFUSAL_PHRASES_LOWER.some((p) => lower.includes(p)) || REFUSAL_POLICY_RE.test(text)
-  );
-};
+const signalsRefusal = (text: string): boolean =>
+  classifyDeliveryPaneRefusal(text) || REFUSAL_POLICY_RE.test(unquotedProse(text));
 
 export function classifyDeliveryProgress(
   lines: Iterable<string>,

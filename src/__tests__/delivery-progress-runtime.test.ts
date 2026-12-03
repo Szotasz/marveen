@@ -61,7 +61,7 @@ it('connects actual pending evidence and refusal diagnosis only to the leader', 
   expect(JSON.stringify(h.notifications)).not.toMatch(/PRIVATE_FIXTURE|PANE_FIXTURE/)
 })
 it('rejects wrong recipients and prevents recursively watching its own alerts', async () => {
-  h.messages.get(42)!.to_agent = 'other'; expect((await deps.read(req())).pending).toBeNull()
+  h.messages.get(42)!.to_agent = 'other'; expect((await deps.read(req())).pending).toBe(false)
   Object.assign(h.messages.get(42)!, { to_agent: 'alpha', from_agent: 'system', content: '[DELIVERY-PROGRESS] diagnostic' })
   expect((await deps.read(req())).ownAlert).toBe(true)
 })

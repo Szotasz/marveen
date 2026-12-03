@@ -51,11 +51,19 @@ export const deliveryProgressRuntimeDeps: DeliveryProgressDeps = {
       return unknown()
     }
     const message = getAgentMessage(req.msgId)
-    if (!message || message.to_agent !== req.agent) return unknown()
+    // Immutable identity/closure evidence: a missing row or a row addressed
+    // elsewhere can never become an alert, so it is terminal, not unknown.
+    if (!message || message.to_agent !== req.agent) return { ...unknown(), pending: false }
     if (message.status === 'done' || message.status === 'failed') return { ...unknown(), pending: false }
     if (message.from_agent === 'system' && message.content.startsWith(MARKER)) return { ...unknown(), ownAlert: true }
     if (message.status !== 'delivered') return unknown()
     return withReadSlot(async () => {
+      // A queued read must not begin discovery after the guard was disabled
+      // while it waited for a shared reader slot.
+      if (readEnvFile(KEYS).DELIVERY_PROGRESS_GUARD_ENABLED === '0') {
+        resetDeliveryProgressRuntime()
+        return unknown()
+      }
       const engine = readAgentEngineConfigSafe(req.agent).engine
       let paths: string[]
       if (engine === 'codex') {
@@ -99,9 +107,10 @@ export const deliveryProgressRuntimeDeps: DeliveryProgressDeps = {
     if (!fields) throw new Error('invalid delivery observation')
     const message = getAgentMessage(Number(fields[2]))
     // Recheck the mutable row and leader after asynchronous observations.
-    if (!message || message.status !== 'delivered' || message.to_agent !== fields[1]) return
+    if (!message || message.status !== 'delivered' || message.to_agent !== fields[1]) return false
     if (leaderFor(fields[1]) !== leader) throw new Error('delivery leader changed')
     createAgentMessage('system', leader, content)
+    return true
   },
 }
 
