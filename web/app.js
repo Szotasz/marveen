@@ -40,6 +40,8 @@ function authImgBlobUrl(url) {
     return blobUrl
   })
   _authImgCache.set(url, kesz)
+  // A failed fetch is not kept: after a passing failure (e.g. the dashboard restarting) the next draw tries again.
+  kesz.catch(() => { if (_authImgCache.get(url) === kesz) _authImgCache.delete(url) })
   return kesz
 }
 // For an <img> built in code. A failed fetch fires the img's own error handling (the initial, or hiding it).

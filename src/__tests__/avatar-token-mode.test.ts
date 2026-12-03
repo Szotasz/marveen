@@ -135,6 +135,17 @@ describe('token mode', () => {
     expect(env(false).avatarSrcAttr(AGENT + '?a=1&b="')).toBe(`src="${AGENT}?a=1&amp;b=&quot;"`)
   })
 
+  it('a failed fetch is not cached: the next draw of the same URL tries again and gets the picture', async () => {
+    const status: Record<string, number> = { [AGENT]: 503 }
+    const e = env(true, status)
+    const a = img(); e.setAvatarSrc(a, AGENT); await tick()
+    expect(a.errors).toBe(1)
+    status[AGENT] = 200
+    const b = img(); e.setAvatarSrc(b, AGENT); await tick()
+    expect(e.fetches).toEqual([AGENT, AGENT])
+    expect(b.src).toBe('blob:x/1')
+  })
+
   it('the main agent\'s public picture keeps its plain src', () => {
     const e = env(true)
     expect(e.avatarSrcAttr(MAIN)).toBe(`src="${MAIN}"`)
