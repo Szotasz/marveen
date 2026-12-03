@@ -227,8 +227,13 @@ describe('transcript source (Revizor P3)', () => {
     const later = Date.parse('2026-12-02T16:30:00.000Z')                  // 17:30 in Budapest
     const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later, ZONE)
     expect(f.entries).toHaveLength(1)
-    // "resets 10pm (Europe/Budapest)" is 21:00Z in December, whatever zone the test process runs in.
-    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', firstSeenAt: ev[0].atMs, resetsAt: Date.parse('2026-12-02T21:00:00.000Z') })
+    // The reset tail is read in the server's own zone (resetsAtFrom): the next local 22:00 after the event. In
+    // Europe/Budapest, where the fleet runs, that is 21:00Z; CI runs in UTC, so the expectation is built locally.
+    const at = new Date(ev[0].atMs)
+    const tenPm = new Date(at.getFullYear(), at.getMonth(), at.getDate(), 22, 0)
+    if (tenPm.getTime() <= ev[0].atMs) tenPm.setDate(tenPm.getDate() + 1)
+    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', firstSeenAt: ev[0].atMs, resetsAt: tenPm.getTime() })
+    if (Intl.DateTimeFormat().resolvedOptions().timeZone === ZONE) expect(f.entries[0].resetsAt).toBe(Date.parse('2026-12-02T21:00:00.000Z'))
     const again = sweepModelLimits(f, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later + 120_000, ZONE)
     expect(again.entries).toHaveLength(1)
   })
