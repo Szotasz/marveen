@@ -106,9 +106,9 @@ describe('the released build and the credential (PR-I2)', () => {
     ])
   })
 
-  it('the released origin is empty until the host is decided (N3)', async () => {
+  it('the released origin is the publishing host, as a bare https origin (MIOAGENTORIGIN1203)', async () => {
     const m = await import('../web/agent-package/remote.js')
-    expect(m.PACKAGE_ORIGIN).toBe('')
+    expect(m.PACKAGE_ORIGIN).toBe('https://api.marveen.io')
   })
 
   it('index.ts removes the credential tmp leftovers at startup, after the database and before the web server', () => {
