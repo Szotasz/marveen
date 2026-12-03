@@ -60,6 +60,7 @@ import os
 import sqlite3
 import sys
 import time
+import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(_HERE))
@@ -292,7 +293,9 @@ def record_sent(letter, sender, message_id=None):
             keys["message_id"] = str(message_id)
         subject = str(letter.get("text") or "").split("\n", 1)[0][:200]
         n = len(letter.get("attachments") or [])
-        con = sqlite3.connect(os.path.join(STORE, "claudeclaw.db"), timeout=5)
+        # mode=rw: a missing database is an error here, never created (an empty file would mark a live install)
+        con = sqlite3.connect("file:" + urllib.parse.quote(os.path.join(STORE, "claudeclaw.db")) + "?mode=rw",
+                              uri=True, timeout=5)
         try:
             with con:
                 con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, 'mail_sent', ?, ?, ?)",

@@ -119,6 +119,10 @@ with tempfile.TemporaryDirectory() as td:
     root = make_project(os.path.join(td, "notable"), table=False)
     sc = load_sender_check(root)
     check("no action_log table: False, no exception", sc.record_sent(LETTER, "smtp") is False)
+    db = os.path.join(root, "store", "claudeclaw.db")
+    os.remove(db)
+    check("no database: False, and no database file is created", sc.record_sent(LETTER, "smtp") is False
+          and not os.path.exists(db))
 
     print("CLI --sent (graph-mail.ts)")
     root = make_project(os.path.join(td, "cli"))
