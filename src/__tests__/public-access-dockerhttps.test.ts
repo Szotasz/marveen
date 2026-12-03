@@ -127,14 +127,26 @@ describe('the public listener with no cookie reaches only the closed list', () =
     return { auth, status: out.status }
   }
 
-  it('the Teams card callback, the operator key login, an avatar and the video file: 404 there, unchanged on 3420', async () => {
-    for (const [method, path] of [['POST', '/api/approvals/teams-card-action'], ['POST', '/api/operator/login'], ['GET', '/api/agents/zara/avatar'], ['GET', '/api/video-review/file']] as const) {
+  it('the Teams card callback, the operator key login and the video file: 404 there, unchanged on 3420', async () => {
+    for (const [method, path] of [['POST', '/api/approvals/teams-card-action'], ['POST', '/api/operator/login'], ['GET', '/api/video-review/file']] as const) {
       expect(requiresAuth(path, method), path).toBe(false)
       const pub = await gate(path, method, true)
       expect([pub.auth, pub.status], path).toEqual([null, 404])
       const internal = await gate(path, method, false)
       expect(internal.auth?.kind, path).toBe('none')
       expect(internal.status, path).toBe(0)
+    }
+  })
+
+  // AVATARSROUTE1203: an agent's picture needs a login now, so without a cookie it answers like any other gated API.
+  it('an agent avatar without a cookie: exactly like GET /api/agents, on both listeners', async () => {
+    expect(requiresAuth('/api/agents/zara/avatar', 'GET')).toBe(true)
+    for (const publicListener of [true, false]) {
+      const avatar = await gate('/api/agents/zara/avatar', 'GET', publicListener)
+      const agents = await gate('/api/agents', 'GET', publicListener)
+      expect(avatar.auth).toBeNull()
+      expect(avatar.status).toBeGreaterThanOrEqual(400)
+      expect([avatar.auth, avatar.status]).toEqual([agents.auth, agents.status])
     }
   })
 
@@ -203,11 +215,18 @@ describe('the setup session reaches only the closed list among gated paths', () 
 
   // Dani n1 (81264): the setup session counts as no principal for the closed public list too.
   it('the self-authenticating public routes: 404 for a setup session, as for no cookie', async () => {
-    for (const [method, path] of [['POST', '/api/approvals/teams-card-action'], ['POST', '/api/operator/login'], ['GET', '/api/agents/zara/avatar'], ['GET', '/api/video-review/file']] as const) {
+    for (const [method, path] of [['POST', '/api/approvals/teams-card-action'], ['POST', '/api/operator/login'], ['GET', '/api/video-review/file']] as const) {
       expect(requiresAuth(path, method), path).toBe(false)
       const r = await gateSetup(path, method)
       expect([r.auth, r.status], path).toEqual([null, 404])
     }
+  })
+
+  // AVATARSROUTE1203: an agent's picture is a gated read now, refused to a setup session like GET /api/agents.
+  it('an agent avatar for a setup session: 403 setup_session_scope', async () => {
+    const r = await gateSetup('/api/agents/zara/avatar', 'GET')
+    expect([r.auth, r.status]).toEqual([null, 403])
+    expect(JSON.parse(r.body).code).toBe('setup_session_scope')
   })
 
   it('the wizard state and creating the first login pass the gate', async () => {

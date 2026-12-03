@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { serveFile, MIME } from '../http-helpers.js'
+import { serveContainedFile } from '../safe-file.js'
 import { PROJECT_ROOT, BRAND_NAME } from '../../config.js'
 import type { RouteContext } from './types.js'
 
@@ -91,10 +92,10 @@ function escapeAttr(s: string): string {
 // Allowlist for the /avatars/ and /icons/ single-segment filename (mirrors the
 // NAME_RE + basename() guard in routes/docs.ts). Combined with the basename()
 // check below this blocks path traversal (../, absolute paths, nested
-// segments). Extensions cover every file shipped under web/avatars (png +
-// gallery.html) and web/icons (png); defense-in-depth, the pathname is already
-// WHATWG-normalized upstream.
-const STATIC_NAME_RE = /^[A-Za-z0-9._-]+\.(png|jpg|jpeg|webp|svg|ico|html)$/
+// segments). AVATARSROUTE1203: image names only (web/avatars and web/icons ship png only; the unreferenced
+// gallery.html is gone, and an HTML or SVG page there ran on the owner's origin); the content itself is checked by
+// serveContainedFile. Defense-in-depth, the pathname is already WHATWG-normalized upstream.
+const STATIC_NAME_RE = /^[A-Za-z0-9._-]+\.(png|jpg|jpeg|webp)$/
 
 export async function tryHandleStatic(ctx: RouteContext, webDir: string): Promise<boolean> {
   const { req, res, path } = ctx
@@ -138,7 +139,8 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string): Promis
     const langFile = path.replace('/lang/', '')
     // Allowlist: only the two known language files (no path traversal).
     if (langFile === 'hu.js' || langFile === 'en.js') {
-      serveFile(req, res, join(webDir, 'lang', langFile))
+      // AVATARSROUTE1203: not followed elsewhere (a symlinked hu.js would run its target in the owner's page)
+      serveContainedFile(req, res, join(webDir, 'lang'), join(webDir, 'lang', langFile), 'js')
       return true
     }
     res.writeHead(404); res.end()
@@ -151,9 +153,8 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string): Promis
       res.writeHead(404); res.end()
       return true
     }
-    const avatarPath = join(webDir, 'avatars', avatarFile)
-    if (existsSync(avatarPath)) { serveFile(req, res, avatarPath, { cacheSeconds: 3600 }); return true }
-    res.writeHead(404); res.end()
+    // AVATARSROUTE1203: a real image file under web/avatars, or the same bare 404 a missing one gets
+    serveContainedFile(req, res, join(webDir, 'avatars'), join(webDir, 'avatars', avatarFile), 'image', { cacheSeconds: 3600 })
     return true
   }
 
@@ -163,9 +164,7 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string): Promis
       res.writeHead(404); res.end()
       return true
     }
-    const iconPath = join(webDir, 'icons', iconFile)
-    if (existsSync(iconPath)) { serveFile(req, res, iconPath, { cacheSeconds: 3600 }); return true }
-    res.writeHead(404); res.end()
+    serveContainedFile(req, res, join(webDir, 'icons'), join(webDir, 'icons', iconFile), 'image', { cacheSeconds: 3600 })
     return true
   }
 

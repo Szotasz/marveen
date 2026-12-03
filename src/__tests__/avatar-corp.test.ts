@@ -4,6 +4,8 @@
 // and on the 404, so a browser refuses a cross-origin <img> in every case.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+// AVATARSROUTE1203: the avatar routes check the content, so a fixture avatar starts with a real PNG signature
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest')])
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
@@ -56,7 +58,7 @@ describe('avatar GETs refuse cross-origin embedding (Cross-Origin-Resource-Polic
 
   for (const { path, file } of ROUTES) {
     it(`${path}: same-origin on 200 and on the 304 revalidation`, async () => {
-      writeFileSync(file(), 'png')
+      writeFileSync(file(), PNG)
       const first = await get(path)
       expect(first.status).toBe(200)
       expect(first.corp).toBe('same-origin')
@@ -73,7 +75,7 @@ describe('avatar GETs refuse cross-origin embedding (Cross-Origin-Resource-Polic
   }
 
   it('/api/marveen/avatar: the gallery fallback carries it as well', async () => {
-    writeFileSync(join(WEB, 'avatars', '01_robot.png'), 'robot')
+    writeFileSync(join(WEB, 'avatars', '01_robot.png'), PNG)
     const r = await get('/api/marveen/avatar')
     expect(r.status).toBe(200)
     expect(r.corp).toBe('same-origin')

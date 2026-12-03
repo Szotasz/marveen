@@ -188,7 +188,11 @@ export function requiresAuth(path: string, method: string): boolean {
   // The colleague board login (routes/colleague.ts): public like the owner login, throttled, and it only ever mints a
   // colleague session.
   if (path === '/api/colleague/login' && method === 'POST') return false
-  if (method === 'GET' && (path === '/api/marveen/avatar' || path === '/api/marveen/owner-avatar' || /^\/api\/agents\/[^/]+\/avatar$/.test(path))) return false
+  // AVATARSROUTE1203 (Marveen 89305): only the main agent's picture is public: it is the favicon, the apple-touch-icon
+  // and the PWA manifest icon, which the browser loads before a login (the manifest icon without credentials). The
+  // agents' and the owner's pictures need a login like every other /api/ path: the dashboard loads them as same-origin
+  // <img> under its session cookie.
+  if (method === 'GET' && path === '/api/marveen/avatar') return false
   if (path === '/.well-known/fleetq' && method === 'GET') return true
   // VIDEOREVIEW1002: <video src> cannot send a bearer header. The stream is
   // authorised by a single-file, short-lived ticket instead, which the handler
