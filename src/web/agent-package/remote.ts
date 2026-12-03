@@ -23,8 +23,11 @@ import { atomicWriteFileSync } from '../atomic-write.js'
 import { PeerResponseTooLargeError, readBoundedBytes } from '../federation/http.js'
 import { MAX_DELIVERY_BYTES, SLUG_RE, VERSION_RE } from './verify.js'
 
-/** The publishing side's origin. EMPTY until the host is decided (N3): every outgoing call answers not_configured. */
-export const PACKAGE_ORIGIN = ''
+/**
+ * The publishing side's origin (MIOAGENTORIGIN1203: the host is decided, api.marveen.io). A bare https origin, no
+ * trailing slash or path: checkedOrigin accepts nothing else, and anything else would answer not_configured.
+ */
+export const PACKAGE_ORIGIN = 'https://api.marveen.io'
 
 /** The whole request, body read included (plan 6). */
 export const REQUEST_TIMEOUT_MS = 30_000

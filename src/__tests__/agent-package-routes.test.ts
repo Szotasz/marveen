@@ -65,19 +65,38 @@ afterEach(() => { vi.restoreAllMocks() })
 afterAll(() => { rmSync(tmpRoot, { recursive: true, force: true }) })
 
 describe('the released build', () => {
-  it('RELEASED_DEPS: no origin yet (N3), so every outgoing call answers not_configured without a request', async () => {
-    expect(remote.PACKAGE_ORIGIN).toBe('')
+  // MIOAGENTORIGIN1203: the host is decided. The released Remote is bound to it, and every outgoing call goes there,
+  // here through the fake server's fetchImpl only (no test reaches the real host).
+  it('RELEASED_DEPS: the origin is https://api.marveen.io, accepted as a bare https origin', () => {
+    expect(remote.PACKAGE_ORIGIN).toBe('https://api.marveen.io')
+    expect(RELEASED_DEPS.remote.configured()).toBe(true)
+    expect(RELEASED_DEPS.remote.origin()).toBe('https://api.marveen.io')
+    // the shape rule that makes the bare origin the only accepted form
+    expect(makeRemote('https://api.marveen.io/').configured()).toBe(false)
+    expect(makeRemote('https://api.marveen.io/functions').configured()).toBe(false)
+    expect(makeRemote('http://api.marveen.io').configured()).toBe(false)
+  })
+
+  it('RELEASED_DEPS: the credential GET makes no outgoing call; redeem and catalog go to the released origin', async () => {
     const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl }
-    expect(await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE }, d))
-      .toMatchObject({ status: 502, body: { error: 'redeem_failed', reason: 'not_configured' } })
-    storeCredential()
-    expect(await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d))
-      .toMatchObject({ status: 502, body: { error: 'download_failed', reason: 'not_configured' } })
+    expect(await call('GET', '/api/agent-packages/credential', SESSION, undefined, d))
+      .toMatchObject({ status: 200, body: { configured: true, connected: false } })
     expect(fake.requests).toHaveLength(0)
+    fake.answer({ status: 404, body: JSON.stringify({ error: 'invalid_code' }) })
+    expect(await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE }, d))
+      .toMatchObject({ status: 404, body: { error: 'invalid_code' } })
+    storeCredential()
+    fake.answer({ status: 200, body: JSON.stringify(CATALOG) })
+    expect((await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d)).status).toBe(200)
+    expect(fake.requests.map((r) => r.url)).toEqual([
+      'https://api.marveen.io/functions/v1/device-link-redeem',
+      'https://api.marveen.io/functions/v1/agent-packages',
+    ])
   })
 
   it('MIOAGENTB4-1122: GET credential says configured false while the origin is empty, true with an origin', async () => {
-    const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl }
+    // MIOAGENTORIGIN1203: the released origin is set now, so the empty case is a Remote built empty here
+    const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl, remote: makeRemote('') }
     expect(await call('GET', '/api/agent-packages/credential', SESSION, undefined, d)).toMatchObject({ status: 200, body: { connected: false, configured: false } })
     storeCredential()
     expect((await call('GET', '/api/agent-packages/credential', SESSION, undefined, d)).body).toMatchObject({ connected: true, configured: false })
