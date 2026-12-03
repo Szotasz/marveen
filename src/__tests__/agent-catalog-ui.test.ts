@@ -70,6 +70,15 @@ describe('Agent catalog page: error texts (MIOAGENTB4-1122, the #3051 pattern)',
     expect(hu.agentPkgErrorText({ error: 'unknown_kid' })).toMatch(/^Ezt az ügynököt a Marveened/)
   })
 
+  it('a rejected code asks to check the typed code or get a new one, never to reload the page (MIOAGENTKODHIBA1203)', () => {
+    expect(hu.agentPkgErrorText({ error: 'invalid_code' })).toBe('Ez a kód nem érvényes vagy lejárt. Ellenőrizd a beírt kódot, vagy kérj újat.')
+    expect(en.agentPkgErrorText({ error: 'invalid_code' })).toBe('This code is not valid or has expired. Check the code you typed, or get a new one.')
+    for (const f of [en, hu]) expect(f.agentPkgErrorText({ error: 'invalid_code' })).not.toMatch(/újratöltsd|Töltsd újra|[Rr]eload/)
+    // the other branches keep their text
+    expect(hu.agentPkgErrorText({ error: 'bad_request' })).toBe('A kérés hibás. Töltsd újra az oldalt.')
+    expect(hu.agentPkgErrorText({ error: 'token_limit' })).toBe(lang('hu')['agentCatalog.err.token_limit'])
+  })
+
   it('the failed install step comes from the code (a package_rejected splits by its verifier step)', () => {
     expect(en.agentPkgErrorStep({ error: 'not_entitled' })).toBe(1)
     expect(en.agentPkgErrorStep({ error: 'download_failed' })).toBe(1)
