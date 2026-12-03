@@ -103,7 +103,7 @@ describe('idle-agent-round seed wiring', () => {
     expect(cfg.enabled).toBe(false)
     expect(cfg.agent).toBe('{{MAIN_AGENT_ID}}')
     expect(cfg.schedule).toBe('*/5 * * * *')
-    expect(cfg.preCheck).toBe('{{PROJECT_ROOT}}/scripts/prechecks/idle-agent-precheck.sh')
+    expect(cfg.preCheck).toBe('{{INSTALL_DIR}}/scripts/prechecks/idle-agent-precheck.sh')
     expect(resolvePreCheckPath('idle-agent-round', cfg.preCheck)).toBe(join(PROJECT_ROOT, 'scripts', 'prechecks', 'idle-agent-precheck.sh'))
     expect(existsSync(LOGIC)).toBe(true)
   })
@@ -117,7 +117,7 @@ describe('idle-agent-round seed wiring', () => {
     const skill = readFileSync(join(TASK_DIR, 'SKILL.md'), 'utf-8')
     const py = readFileSync(LOGIC, 'utf-8')
     for (const name of ['idle-agent-round.parked.json', 'idle-agent-round.config.json']) {
-      expect(skill).toContain(`{{PROJECT_ROOT}}/store/precheck/${name}`)
+      expect(skill).toContain(`{{INSTALL_DIR}}/store/precheck/${name}`)
       expect(py).toContain(`f'{ROOT}/store/precheck/${name}'`)
     }
   })

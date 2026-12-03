@@ -9,7 +9,7 @@ Optional and disabled by default: switch it on in the dashboard's schedules view
 
 ## What reaches you
 
-The preCheck (`{{PROJECT_ROOT}}/scripts/prechecks/idle-agent-precheck.sh`) has already measured, at no model cost.
+The preCheck (`{{INSTALL_DIR}}/scripts/prechecks/idle-agent-precheck.sh`) has already measured, at no model cost.
 You only get this turn when at least one sub-agent is idle (no `assistant` entry in its newest transcript for
 25+ minutes) or could not be measured, the last round is at least 10 minutes old, and the situation (idle set,
 open cards of the idle agents) differs from the last round you got, or that round is over 2 hours old.
@@ -34,7 +34,7 @@ in epoch seconds:
 ```bash
 python3 - <<'PY'
 import json, os, time
-p = '{{PROJECT_ROOT}}/store/precheck/idle-agent-round.parked.json'
+p = '{{INSTALL_DIR}}/store/precheck/idle-agent-round.parked.json'
 os.makedirs(os.path.dirname(p), exist_ok=True)
 try: d = json.load(open(p))
 except Exception: d = {}
@@ -47,5 +47,5 @@ An entry whose time has passed is ignored; the agent counts again.
 
 ## Settings
 
-`{{PROJECT_ROOT}}/store/precheck/idle-agent-round.config.json`, every key optional:
+`{{INSTALL_DIR}}/store/precheck/idle-agent-round.config.json`, every key optional:
 `{"idleMinutes": 25, "cooldownMinutes": 10, "fingerprintWindowMinutes": 120}`.

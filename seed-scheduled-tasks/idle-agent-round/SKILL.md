@@ -9,7 +9,7 @@ Opcionális, alapból kikapcsolva: a dashboard ütemezések nézetében kapcsold
 
 ## Mi jut el hozzád
 
-A preCheck (`{{PROJECT_ROOT}}/scripts/prechecks/idle-agent-precheck.sh`) már mért, modell-költség nélkül.
+A preCheck (`{{INSTALL_DIR}}/scripts/prechecks/idle-agent-precheck.sh`) már mért, modell-költség nélkül.
 Csak akkor kapod meg ezt a kört, ha legalább egy al-ügynök tétlen (a legfrissebb átiratában 25+ perce nincs
 `assistant` bejegyzés) vagy nem mérhető, az utolsó kör legalább 10 perce volt, és a helyzet (a tétlenek köre, a
 tétlen ügynökök nyitott kártyái) eltér az utolsó kapott körétől, vagy az a kör 2 óránál régebbi.
@@ -34,7 +34,7 @@ időpontig, epoch másodpercben:
 ```bash
 python3 - <<'PY'
 import json, os, time
-p = '{{PROJECT_ROOT}}/store/precheck/idle-agent-round.parked.json'
+p = '{{INSTALL_DIR}}/store/precheck/idle-agent-round.parked.json'
 os.makedirs(os.path.dirname(p), exist_ok=True)
 try: d = json.load(open(p))
 except Exception: d = {}
@@ -47,5 +47,5 @@ A lejárt bejegyzést a mérés figyelmen kívül hagyja; az ügynök újra szá
 
 ## Beállítások
 
-`{{PROJECT_ROOT}}/store/precheck/idle-agent-round.config.json`, minden kulcs opcionális:
+`{{INSTALL_DIR}}/store/precheck/idle-agent-round.config.json`, minden kulcs opcionális:
 `{"idleMinutes": 25, "cooldownMinutes": 10, "fingerprintWindowMinutes": 120}`.

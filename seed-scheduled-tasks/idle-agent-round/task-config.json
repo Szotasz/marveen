@@ -4,6 +4,6 @@
   "enabled": false,
   "type": "heartbeat",
   "skipIfBusy": true,
-  "preCheck": "{{PROJECT_ROOT}}/scripts/prechecks/idle-agent-precheck.sh",
+  "preCheck": "{{INSTALL_DIR}}/scripts/prechecks/idle-agent-precheck.sh",
   "createdAt": 0
 }
