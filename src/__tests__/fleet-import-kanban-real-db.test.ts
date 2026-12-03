@@ -85,6 +85,9 @@ const FIXED: Record<string, unknown> = {
   status: 'waiting',
   priority: 'high',
   parent_id: null,
+  // FLEETIMPORTBIDI1203: the import validates the wait reason like the routes do, so it needs a real kind; a
+  // "date" keeps the note and the timestamp, both still distinct per column.
+  wait_kind: 'date',
 }
 
 function cardForLiveSchema(): Record<string, unknown> {
@@ -123,5 +126,105 @@ describe('fleet import: a kanban card survives a real SQLite import', () => {
     expect(second.errors ?? []).toEqual([])
     const rows = getDb().prepare('SELECT title FROM kanban_cards WHERE id = ?').all(card.id) as { title: string }[]
     expect(rows).toEqual([{ title: 'Imported card' }])
+  })
+})
+
+// FLEETIMPORTBIDI1203 (Samu 89171, 89173): label names and wait-reason notes are cleaned of control and bidi
+// characters on import (nobody can retype them), then held to the routes' rules; nothing ends up pointing at nothing.
+describe('fleet import: control and bidi characters in label names and wait notes (FLEETIMPORTBIDI1203)', () => {
+  const fleetOf = (kanban: Record<string, unknown>) => JSON.stringify({
+    ...JSON.parse(fleetWith([])), kanban: { cards: [], comments: [], cardEvents: [], labels: [], cardLabels: [], ...kanban },
+  })
+  const card = (id: string, wait: Record<string, unknown> = {}) => ({
+    id, title: `Card ${id}`, status: 'waiting', priority: 'normal', sort_order: 0, created_at: 1, updated_at: 1,
+    wait_kind: null, wait_note: null, wait_until: null, ...wait,
+  })
+  const label = (id: string, name: string) => ({ id, name, color: '#3b82f6', created_at: 1 })
+  const link = (cardId: string, labelId: string) => ({ card_id: cardId, label_id: labelId, created_at: 1 })
+  const labelName = (id: string) => (getDb().prepare('SELECT name FROM labels WHERE id = ?').get(id) as { name: string } | undefined)?.name
+  const danglingLinks = () => (getDb().prepare(
+    'SELECT COUNT(1) AS n FROM kanban_card_labels cl LEFT JOIN labels l ON l.id = cl.label_id WHERE l.id IS NULL',
+  ).get() as { n: number }).n
+  const waitOf = (id: string) => getDb().prepare('SELECT wait_kind, wait_note, wait_until FROM kanban_cards WHERE id = ?').get(id)
+  const run = (body: string) => {
+    const dry = importFleet(body, { apply: false }) as { warnings: string[] }
+    const applied = importFleet(body, { apply: true }) as { warnings?: string[]; errors?: string[] }
+    expect(applied.errors ?? []).toEqual([])
+    const pick = (ws: string[] | undefined) => (ws ?? []).filter((w) => w.startsWith('Kanban:'))
+    // the dry run and the apply read one plan: same line, same numbers
+    expect(pick(applied.warnings)).toEqual(pick(dry.warnings))
+    return pick(applied.warnings)
+  }
+
+  it('a label name is cleaned and kept with its links; a name of only such characters is left out with its links', () => {
+    initDatabase(':memory:')
+    const warnings = run(fleetOf({
+      cards: [card('c1'), card('c2')],
+      labels: [label('L1', 'Sür‮gős'), label('L2', '‮⁦\u0007')],
+      cardLabels: [link('c1', 'L1'), link('c2', 'L2')],
+    }))
+    expect(labelName('L1')).toBe('Sürgős')
+    expect(labelName('L2')).toBeUndefined()
+    expect(getDb().prepare('SELECT label_id FROM kanban_card_labels ORDER BY card_id').all()).toEqual([{ label_id: 'L1' }])
+    expect(danglingLinks()).toBe(0)
+    expect(warnings).toEqual(['Kanban: 1 címkenévből vezérlő- vagy irányváltó karakter került ki; 1 címke kimaradt, mert a neve csak ilyen karakterekből állt; 1 kártya-címke kapcsolat kimaradt, mert a címkéje nem kerül be.'])
+  })
+
+  it('names that become equal, to each other or to a label already here, all stay with their own links', () => {
+    initDatabase(':memory:')
+    getDb().prepare('INSERT INTO labels (id, name, color, created_at) VALUES (?, ?, ?, ?)').run('LOCAL', 'Sürgős', '#3b82f6', 1)
+    run(fleetOf({
+      cards: [card('c1'), card('c2'), card('c3')],
+      // A and B clean to the local label's name; LOCAL itself is in the export too (INSERT OR IGNORE keeps the local row)
+      labels: [label('A', 'Sür‮gős'), label('B', 'Sürgős‎'), label('LOCAL', 'Sürgős‮')],
+      cardLabels: [link('c1', 'A'), link('c2', 'B'), link('c3', 'LOCAL')],
+    }))
+    expect([labelName('A'), labelName('B'), labelName('LOCAL')]).toEqual(['Sürgős', 'Sürgős', 'Sürgős'])
+    expect((getDb().prepare('SELECT COUNT(1) AS n FROM labels').get() as { n: number }).n).toBe(3)
+    expect(getDb().prepare('SELECT card_id, label_id FROM kanban_card_labels ORDER BY card_id').all())
+      .toEqual([{ card_id: 'c1', label_id: 'A' }, { card_id: 'c2', label_id: 'B' }, { card_id: 'c3', label_id: 'LOCAL' }])
+    expect(danglingLinks()).toBe(0)
+  })
+
+  it('a link to a label already on this host is kept even when the export does not carry that label', () => {
+    initDatabase(':memory:')
+    getDb().prepare('INSERT INTO labels (id, name, color, created_at) VALUES (?, ?, ?, ?)').run('HERE', 'Itt', '#3b82f6', 1)
+    expect(run(fleetOf({ cards: [card('c1')], cardLabels: [link('c1', 'HERE'), link('c1', 'NOWHERE')] })))
+      .toEqual(['Kanban: 1 kártya-címke kapcsolat kimaradt, mert a címkéje nem kerül be.'])
+    expect(getDb().prepare('SELECT label_id FROM kanban_card_labels').all()).toEqual([{ label_id: 'HERE' }])
+    expect(danglingLinks()).toBe(0)
+  })
+
+  it('a wait note is cleaned, then held to the route rules: what a route would refuse is not stored', () => {
+    initDatabase(':memory:')
+    const warnings = run(fleetOf({ cards: [
+      card('cleaned', { wait_kind: 'external', wait_note: 'Ven‮dor' }),
+      card('external-emptied', { wait_kind: 'external', wait_note: '‮\u0000' }),
+      card('too-long', { wait_kind: 'owner', wait_note: `${'x'.repeat(201)}‮` }),
+      card('date-kept', { wait_kind: 'date', wait_note: 'review⁧', wait_until: 1_900_000_000 }),
+      card('date-broken', { wait_kind: 'date', wait_until: -5 }),
+      card('unknown-kind', { wait_kind: 'mystery', wait_note: 'x' }),
+    ] }))
+    expect(waitOf('cleaned')).toEqual({ wait_kind: 'external', wait_note: 'Vendor', wait_until: null })
+    expect(waitOf('external-emptied')).toEqual({ wait_kind: null, wait_note: null, wait_until: null })
+    expect(waitOf('too-long')).toEqual({ wait_kind: null, wait_note: null, wait_until: null })
+    expect(waitOf('date-kept')).toEqual({ wait_kind: 'date', wait_note: 'review', wait_until: 1_900_000_000 })
+    expect(waitOf('date-broken')).toEqual({ wait_kind: null, wait_note: null, wait_until: null })
+    expect(waitOf('unknown-kind')).toEqual({ wait_kind: null, wait_note: null, wait_until: null })
+    expect(warnings).toEqual(['Kanban: 4 várakozási megjegyzésből vezérlő- vagy irányváltó karakter került ki; 4 kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes.'])
+  })
+
+  it('clean data: no warning, and every value is stored exactly as exported', () => {
+    initDatabase(':memory:')
+    const warnings = run(fleetOf({
+      cards: [card('c1', { wait_kind: 'external', wait_note: 'Kovács 👩‍💻 עברית' }), card('c2', { wait_kind: 'card' })],
+      labels: [label('L1', 'Árvíztűrő')],
+      cardLabels: [link('c1', 'L1')],
+    }))
+    expect(warnings).toEqual([])
+    expect(labelName('L1')).toBe('Árvíztűrő')
+    expect(waitOf('c1')).toEqual({ wait_kind: 'external', wait_note: 'Kovács 👩‍💻 עברית', wait_until: null })
+    expect(waitOf('c2')).toEqual({ wait_kind: 'card', wait_note: null, wait_until: null })
+    expect(getDb().prepare('SELECT label_id FROM kanban_card_labels').all()).toEqual([{ label_id: 'L1' }])
   })
 })
