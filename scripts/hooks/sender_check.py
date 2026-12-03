@@ -57,7 +57,9 @@ curated. Any failure inside the check refuses (fail-closed).
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(_HERE))
@@ -277,11 +279,47 @@ def check(letter, phase="full"):
         ]))
 
 
+def record_sent(letter, sender, message_id=None):
+    """#2838: one `mail_sent` row in the action log, written by the sender right AFTER a delivered send.
+    Never raises and never changes the send's outcome: the mail is already out. Returns whether a row was written."""
+    try:
+        to = ", ".join(str(a) for a in letter.get("to") or [])
+        keys = {"recipient": to, "sender": sender}
+        cc = ", ".join(str(a) for a in letter.get("cc") or [])
+        if cc:
+            keys["cc"] = cc
+        if message_id:
+            keys["message_id"] = str(message_id)
+        subject = str(letter.get("text") or "").split("\n", 1)[0][:200]
+        n = len(letter.get("attachments") or [])
+        con = sqlite3.connect(os.path.join(STORE, "claudeclaw.db"), timeout=5)
+        try:
+            with con:
+                con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, 'mail_sent', ?, ?, ?)",
+                            (int(time.time()), os.environ.get("MARVEEN_AGENT_ID") or None, json.dumps(keys, ensure_ascii=False),
+                             f"mail to {to}: {subject} ({n} attachment{'' if n == 1 else 's'})"))
+        finally:
+            con.close()
+        return True
+    except Exception as exc:  # noqa: BLE001 -- a log write must not fail a delivered send
+        print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+        return False
+
+
 def main():
     try:
         args = sys.argv[1:]
+        if args[:1] == ["--sent"] and len(args) in (2, 3):
+            # graph-mail.ts after a delivered send: record it, always exit 0.
+            try:
+                letter = json.loads(sys.stdin.read())
+            except ValueError as exc:
+                print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+                return
+            record_sent(letter, args[1], args[2] if len(args) == 3 else None)
+            return
         if args not in ([], ["--precheck"]):
-            raise Refused(f"ismeretlen argumentum ({args!r}); hasznalat: sender_check.py [--precheck] < letter.json")
+            raise Refused(f"ismeretlen argumentum ({args!r}); hasznalat: sender_check.py [--precheck | --sent <sender> [<message-id>]] < letter.json")
         letter = json.loads(sys.stdin.read())
         for line in check(letter, phase="pre" if args else "full"):
             print(line, file=sys.stderr)

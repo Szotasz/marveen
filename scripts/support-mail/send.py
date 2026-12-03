@@ -398,6 +398,7 @@ def main():
         checked("full")  # a refusal exits 3 here; leaving the with-block closes the connection
         s.send_message(msg, to_addrs=rcpts)
     print(f"SENT from {lib.FROM_ADDRESS} to {a.to}" + (f" cc {a.cc}" if a.cc else " CC NELKUL (--no-owner-cc)"))
+    sender_check.record_sent(letter, "smtp", msg["Message-ID"])  # after SENT: a slow log write must not hide a delivered send
 
     # AUDIT TRAIL (SUPPJOGVAK901): SMTP send alone does NOT populate the mailbox
     # Sent folder, so an outgoing auto-reply used to leave no readable record --

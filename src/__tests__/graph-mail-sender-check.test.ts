@@ -74,6 +74,7 @@ beforeAll(() => {
     '}',
     'export async function sendMail(o: { to: string[]; cc?: string[]; subject: string; body: string }) {',
     "  console.log('STUB-SEND consumed=' + consumedNow())",
+    "  if (process.env.STUB_SEND_FAIL) throw new Error('graph-mail: sendMail failed (503)')",
     "  console.log('STUB-SENT ' + JSON.stringify({ to: o.to, cc: o.cc }))",
     '}',
     'export async function listMessages() { return [] }',
@@ -105,6 +106,8 @@ beforeAll(() => {
     timeout_at INTEGER, telegram_message_id INTEGER,
     requested_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
     resolved_at INTEGER, resolved_by TEXT, content_hash TEXT, consumed_at INTEGER)`)
+  d.exec(`CREATE TABLE action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, type TEXT NOT NULL,
+    agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)`)
   d.close()
 })
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -113,8 +116,36 @@ beforeEach(() => {
   writeLevel(3)
   const d = db()
   d.exec('DELETE FROM approvals')
+  d.exec('DELETE FROM action_log')
   d.close()
   rmSync(join(dir, 'store', 'verified-recipients.json'), { force: true })
+})
+
+// #2838: after a delivered send the CLI records one mail_sent row (sender_check.py --sent graph).
+describe('graph-mail.ts records a delivered send in the action log', () => {
+  const mailRows = () => {
+    const d = db()
+    const r = d.prepare('SELECT type, keys, summary FROM action_log ORDER BY id').all() as { type: string; keys: string; summary: string }[]
+    d.close()
+    return r.map((x) => ({ ...x, keys: JSON.parse(x.keys) as Record<string, string> }))
+  }
+  it('a delivered send writes one row; a refused one writes none', () => {
+    const r = send(LETTER)
+    expect(r.status, r.stderr).toBe(0)
+    const rows = mailRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].type).toBe('mail_sent')
+    expect(rows[0].keys).toEqual({ recipient: 'a@example.com', sender: 'graph' })
+    expect(rows[0].summary).toContain('Tárgy')
+    writeLevel(1)
+    expect(send(LETTER).status).toBe(3)
+    expect(mailRows()).toHaveLength(1)
+  })
+  it('a send that fails at Graph writes no row', () => {
+    const r = send(LETTER, { ...process.env, STUB_SEND_FAIL: '1' })
+    expect(r.status).not.toBe(0)
+    expect(mailRows()).toHaveLength(0)
+  })
 })
 
 describe('graph-mail.ts enforces the email_send level itself', () => {
