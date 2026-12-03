@@ -58,6 +58,14 @@ const rowTs = (v: unknown): number | null => {
   return null;
 };
 
+// Runtime queued-command rows are type='attachment' with
+// attachment.type='queued_command'; no user wrapper is required. Only this
+// attachment subtype may act as a relevant row/anchor.
+const isClaudeQueuedCommandRow = (row: Rec): boolean =>
+  row.type === 'attachment' &&
+  isObj(row.attachment) &&
+  row.attachment.type === 'queued_command';
+
 // Anchor candidates from a Claude user row: prompt text (never tool_result
 // content) plus any queued_command attachment prompt.
 const claudeAnchorTexts = (row: Rec): string[] => {
@@ -70,6 +78,15 @@ const claudeAnchorTexts = (row: Rec): string[] => {
     out.push(att.prompt as string);
   }
   return out;
+};
+
+// Anchor candidate from a runtime queued-command attachment row. Only the
+// queued_command subtype is a valid anchor; arbitrary attachments never are.
+const claudeQueuedCommandAnchorTexts = (row: Rec): string[] => {
+  const att = isObj(row.attachment) ? row.attachment : null;
+  return att && att.type === 'queued_command' && nonEmpty(att.prompt)
+    ? [att.prompt as string]
+    : [];
 };
 
 const codexAnchorTexts = (payload: Rec): string[] =>
@@ -110,8 +127,14 @@ const codexAssistantText = (payload: Rec): string | null => {
   return out.length > 0 ? out.join('\n') : null;
 };
 
-const signalsRefusal = (text: string): boolean =>
-  REFUSAL_PHRASES.some((p) => text.includes(p)) || REFUSAL_POLICY_RE.test(text);
+const REFUSAL_PHRASES_LOWER = REFUSAL_PHRASES.map((p) => p.toLowerCase());
+
+const signalsRefusal = (text: string): boolean => {
+  const lower = text.toLowerCase();
+  return (
+    REFUSAL_PHRASES_LOWER.some((p) => lower.includes(p)) || REFUSAL_POLICY_RE.test(text)
+  );
+};
 
 export function classifyDeliveryProgress(
   lines: Iterable<string>,
@@ -140,10 +163,13 @@ export function classifyDeliveryProgress(
     const ts = rowTs(row.timestamp);
     if (ts === null || ts < windowStart) continue;
     if (engine === 'claude') {
-      if (row.type !== 'user' && row.type !== 'assistant') continue;
+      const queuedCommand = isClaudeQueuedCommandRow(row);
+      if (row.type !== 'user' && row.type !== 'assistant' && !queuedCommand) continue;
       relevant = true;
-      if (anchorTs === null && row.type === 'user') {
-        if (claudeAnchorTexts(row).some((t) => anchorRe.test(t))) anchorTs = ts;
+      if (anchorTs === null && (row.type === 'user' || queuedCommand)) {
+        const anchorTexts =
+          row.type === 'user' ? claudeAnchorTexts(row) : claudeQueuedCommandAnchorTexts(row);
+        if (anchorTexts.some((t) => anchorRe.test(t))) anchorTs = ts;
       }
       if (anchorTs !== null && ts >= anchorTs) {
         if (row.type === 'assistant') {

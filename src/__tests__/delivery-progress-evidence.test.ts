@@ -56,9 +56,8 @@ const claudeToolUse = (t: number) =>
   });
 const claudeQueued = (prompt: string, t: number) =>
   JSON.stringify({
-    type: 'user',
+    type: 'attachment',
     timestamp: at(t),
-    message: { role: 'user', content: [] },
     attachment: { type: 'queued_command', prompt },
   });
 
@@ -125,6 +124,31 @@ describe('claude engine', () => {
     expect(classify([claudeQueued(ANCHOR, 0), claudeToolUse(1200)], 'claude')).toBe('progress');
   });
 
+  it('never anchors on arbitrary attachments or assistant-attached quotes', () => {
+    const arbitraryAttachment = JSON.stringify({
+      type: 'attachment',
+      timestamp: at(0),
+      attachment: { type: 'something_else', prompt: ANCHOR },
+    });
+    const userOtherAttachment = JSON.stringify({
+      type: 'user',
+      timestamp: at(0),
+      message: { role: 'user', content: [] },
+      attachment: { type: 'something_else', prompt: ANCHOR },
+    });
+    const assistantAttachedQuote = JSON.stringify({
+      type: 'assistant',
+      timestamp: at(0),
+      message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+      attachment: { type: 'queued_command', prompt: ANCHOR },
+    });
+    expect(classify([arbitraryAttachment], 'claude')).toBe('unknown');
+    expect(
+      classify([userOtherAttachment, claudeAssistant('hi', 1000)], 'claude'),
+    ).toBe('unseen');
+    expect(classify([assistantAttachedQuote], 'claude')).toBe('unseen');
+  });
+
   it('treats assistant rows at or after the anchor timestamp as progress', () => {
     expect(classify([claudeUserText(ANCHOR, 0), claudeToolUse(0)], 'claude')).toBe('progress');
   });
@@ -158,6 +182,18 @@ describe('claude engine', () => {
         'claude',
       ),
     ).toBe('model-refusal');
+  });
+
+  it('matches the known content-unavailable phrases case insensitively', () => {
+    for (const text of [
+      "this content can't be shown",
+      'THIS CONTENT CANNOT BE SHOWN',
+      'Extra Care With Some Cybersecurity Requests',
+    ]) {
+      expect(
+        classify([claudeUserText(ANCHOR, 0), claudeAssistant(text, 1000)], 'claude'),
+      ).toBe('model-refusal');
+    }
   });
 
   it('a later user prompt quoting refusal text is not a refusal or progress', () => {
