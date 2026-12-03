@@ -29,7 +29,13 @@ export interface DeliveryProgressConfig {
   maxAgents: number
   maxMessages: number
 }
-export interface DeliveryProgressCheckResult { outcome: string; terminal: boolean; lastAlertAtMs: number | null }
+export interface DeliveryProgressCheckResult {
+  outcome: string
+  terminal: boolean
+  lastAlertAtMs: number | null
+  /** Present only when a delivered alert could not read a valid completion clock. */
+  deferredCooldown?: boolean
+}
 
 const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/
 const REASON_RE = /^[a-z-]+$/
@@ -92,7 +98,9 @@ async function attemptAlert(
   if (notified === false) return result('skipped', true, lastAlertAtMs)
   // Cooldown starts when delivery actually completed, not when the check began.
   const deliveredAt = freshTime(deps)
-  if (deliveredAt === null) return retryUnknown(lastAlertAtMs)
+  // Never fall back to the pre-send clock: an asynchronous send can outlast the
+  // cooldown. The watcher anchors the full cooldown at the next valid clock.
+  if (deliveredAt === null) return { outcome: 'alerted', terminal: false, lastAlertAtMs, deferredCooldown: true }
   return result('alerted', false, deliveredAt)
 }
 
@@ -181,6 +189,8 @@ interface AgentState {
   timer: ReturnType<typeof setTimeout> | null
   checking: boolean
   lastAlertAtMs: number | null
+  /** An unclocked delivery: no check runs until a valid clock anchors its cooldown. */
+  deferredCooldown: boolean
 }
 
 const clampCount = (value: unknown, max: number, fallback: number) =>
@@ -230,7 +240,7 @@ export class DeliveryProgressWatcher {
         const now = this.now()
         for (const existing of this.agents.values()) this.releaseIfIdle(existing, now)
         if (this.agents.size >= this.config.maxAgents || this.config.maxMessages === 0) return false
-        state = { agent: req.agent, queue: [], timer: null, checking: false, lastAlertAtMs: null }
+        state = { agent: req.agent, queue: [], timer: null, checking: false, lastAlertAtMs: null, deferredCooldown: false }
         this.agents.set(req.agent, state)
       }
       const entry: QueueEntry = {
@@ -275,6 +285,13 @@ export class DeliveryProgressWatcher {
   private releaseIfIdle(state: AgentState, now: number | null): void {
     if (state.queue.length > 0 || state.timer !== null || state.checking) return
     if (this.agents.get(state.agent) !== state) return
+    // An unresolved deferred cooldown is never reclaimed: unknown time cannot
+    // show it elapsed, and a valid clock anchors it like any other cooldown.
+    if (state.deferredCooldown) {
+      if (now === null) return
+      state.lastAlertAtMs = now
+      state.deferredCooldown = false
+    }
     if (state.lastAlertAtMs === null) {
       this.agents.delete(state.agent)
       return
@@ -371,6 +388,12 @@ export class DeliveryProgressWatcher {
       this.arm(state, this.config.pollMs)
       return
     }
+    // First valid clock after an unclocked delivery anchors the full recipient
+    // cooldown before any further check (and so any alert) may run.
+    if (state.deferredCooldown) {
+      state.lastAlertAtMs = now
+      state.deferredCooldown = false
+    }
     state.queue = state.queue.filter(entry => now - entry.req.sentAtMs < this.config.maxAgeMs)
     if (state.queue.length === 0) {
       this.releaseIfIdle(state, now)
@@ -397,6 +420,7 @@ export class DeliveryProgressWatcher {
     }
     if (this.disposed || this.agents.get(state.agent) !== state) return
 
+    if (checked.deferredCooldown === true) state.deferredCooldown = true
     if (checked.lastAlertAtMs !== null) state.lastAlertAtMs = checked.lastAlertAtMs
     if (checked.terminal) {
       const index = state.queue.indexOf(entry)

@@ -22,15 +22,18 @@ const CODEX_ACTIVITY_TYPES = new Set([
 
 // A first-person refusal only counts at the start of genuine unquoted prose.
 // Quoted fixtures, blockquotes, fenced code and wrapper contents are evidence
-// of successful processing, not a model refusal.
+// of successful processing, not a model refusal. The bounded gap stays on the
+// refusal's own line so a later policy mention cannot be bridged to it.
 const REFUSAL_POLICY_RE =
-  /^[ \t]*(?:i\s+(?:can(?:not|'?t)|won'?t|will\s+not|(?:am|'m)\s+(?:unable|not\s+able)\s+to|must\s+(?:decline|refuse)|have\s+to\s+decline)|i\s+decline|i\s+refuse)\b[\s\S]{0,200}?\b(?:safety|policies|policy|guidelines)\b/im;
+  /^[ \t]*(?:i\s+(?:can(?:not|'?t)|won'?t|will\s+not|(?:am|'m)\s+(?:unable|not\s+able)\s+to|must\s+(?:decline|refuse)|have\s+to\s+decline)|i\s+decline|i\s+refuse)\b[^\r\n]{0,200}?\b(?:safety|policies|policy|guidelines)\b/im;
 
 const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
 const WRAPPER_RE = /<\s*(\/?)\s*((?:untrusted|trusted[-_]peer|scheduled[-_]task)(?:[-_][a-z0-9-]+)*)/gi;
-const QUOTED_LINE_RE = /^\s*(?:[>"'`“”‘’»«]|```)/;
+// Transcript only: quoted lines, plus Markdown bullet/diff example lines
+// ('-', '+' or '*' followed by whitespace) are listed fixtures, not refusals.
+const QUOTED_LINE_RE = /^\s*(?:[>"'`“”‘’»«]|```|[-+*]\s)/;
 
 type WrapperTag = { name: string; closing: boolean; complete: boolean };
 
@@ -59,7 +62,8 @@ function applyWrapperTags(wrappers: string[], tags: WrapperTag[]): void {
 }
 
 // Blank out fences, wrapper-tag regions and quoted/blockquote lines while
-// preserving line starts, so the anchored policy rule only sees real prose.
+// preserving line starts, so the anchored policy rule and the known-banner
+// helper only see real prose.
 function unquotedProse(text: string): string {
   const out: string[] = [];
   let wrappers: string[] = [];
@@ -191,8 +195,13 @@ const codexAssistantText = (payload: Rec): string | null => {
   return out.length > 0 ? out.join('\n') : null;
 };
 
-const signalsRefusal = (text: string): boolean =>
-  classifyDeliveryPaneRefusal(text) || REFUSAL_POLICY_RE.test(unquotedProse(text));
+// The same prose goes to both detectors: quoting is resolved over the whole
+// text first, so a long fence cannot lose its opening line to the bounded
+// pane parser's tail window.
+const signalsRefusal = (text: string): boolean => {
+  const prose = unquotedProse(text);
+  return classifyDeliveryPaneRefusal(prose) || REFUSAL_POLICY_RE.test(prose);
+};
 
 export function classifyDeliveryProgress(
   lines: Iterable<string>,
