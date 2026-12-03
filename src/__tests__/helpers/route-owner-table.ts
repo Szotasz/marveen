@@ -90,6 +90,8 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "kanban.ts POST /api/kanban", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts PUT <kanbanCardMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts DELETE <kanbanCardMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
+  { key: "kanban.ts PUT <cardWaitMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
+  { key: "kanban.ts DELETE <cardWaitMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts POST <unblockNotifyMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts POST <claimMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },
   { key: "kanban.ts POST <kanbanMoveMatch>", cls: "agent", why: "kanban board: the fleet works on it with the access token" },

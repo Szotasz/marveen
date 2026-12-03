@@ -15,6 +15,7 @@ import {
   claimKanbanCard, releaseKanbanCardClaim, isKanbanClaimActive, unblockDependentsOf, getDoneEvidence,
   KANBAN_CLAIM_DEFAULT_TTL_SEC, KANBAN_CLAIM_MIN_TTL_SEC, KANBAN_CLAIM_MAX_TTL_SEC,
   type KanbanCard,
+  validateKanbanWaitReason, setKanbanWaitReason,
   listArchivedKanbanCards,
   revertIdeaFromKanban,
   getHeartbeatKanbanSummary,
@@ -75,11 +76,13 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
   // never a column: the dashboard's whole-card PUT (assignee editor) carried it back
   // and every assignee change failed with 400 (measured 2026-11-03).
   'active_seconds',
+  // The wait reason is written only by a move to waiting (with `wait`) or PUT /wait.
+  'wait_kind', 'wait_note', 'wait_until',
 ])
 
 // Every key POST /api/kanban/:id/move accepts; anything else is a 400, same
 // rule as the PUT above.
-const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence'] as const
+const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait'] as const
 
 // Evidence on done (one human, many agents). The owner cannot re-check every
 // card a fleet of agents closes, so an AGENT may only close a card by saying
@@ -1063,6 +1066,40 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // Wait reason of a card that is already waiting: PUT sets or replaces it,
+  // DELETE clears it. Entering the waiting column carries it on /move instead.
+  const cardWaitMatch = path.match(/^\/api\/kanban\/([^/]+)\/wait$/)
+  if (cardWaitMatch && method === 'PUT') {
+    const cardId = decodeURIComponent(cardWaitMatch[1])
+    const card = getKanbanCard(cardId)
+    if (!card) { json(res, { error: 'Kártya nem található' }, 404); return true }
+    if (card.status !== 'waiting') { json(res, { error: 'A kártya nincs várakozó állapotban' }, 409); return true }
+    let raw: unknown
+    try { raw = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const parsed = validateKanbanWaitReason(raw)
+    if (!parsed.ok) { json(res, { error: parsed.error }, 400); return true }
+    if (parsed.reason === null) { json(res, { error: 'A várakozás oka kötelező' }, 400); return true }
+    if (parsed.reason.kind === 'card') {
+      const blockerId = parsed.reason.blockerId as string
+      if (!getKanbanCard(blockerId)) { json(res, { error: 'A blokkoló kártya nem található' }, 404); return true }
+      if (blockerWouldCycle(cardId, blockerId)) { json(res, { error: 'Ez a kapcsolat kört zárna be' }, 409); return true }
+    }
+    setKanbanWaitReason(cardId, parsed.reason)
+    json(res, { ok: true })
+    return true
+  }
+  if (cardWaitMatch && method === 'DELETE') {
+    const cardId = decodeURIComponent(cardWaitMatch[1])
+    if (!getKanbanCard(cardId)) { json(res, { error: 'Kártya nem található' }, 404); return true }
+    setKanbanWaitReason(cardId, null)
+    json(res, { ok: true })
+    return true
+  }
+  if (cardWaitMatch) {
+    methodNotAllowed(res, method, ['PUT', 'DELETE'])
+    return true
+  }
+
   if (path === '/api/kanban-projects' && method === 'GET') {
     json(res, listKanbanProjects())
     return true
@@ -1427,7 +1464,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `Unknown field(s): ${unknownMoveKeys.join(', ')}. Accepted: ${KANBAN_MOVE_FIELDS.join(', ')}` }, 400)
       return true
     }
-    const { status, sort_order, actor, expected_status, evidence } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown }
+    const { status, sort_order, actor, expected_status, evidence, wait } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown; wait?: unknown }
     if (evidence !== undefined && evidence !== null && typeof evidence !== 'string') {
       json(res, { error: 'evidence must be a string or null' }, 400)
       return true
@@ -1460,7 +1497,22 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       ...(hasExpected ? { expectedStatus: expected_status as Parameters<typeof moveKanbanCard>[1] } : {}),
       ...(hasEvidence ? { evidence: evidence as string } : {}),
     }
+    // Optional `wait` (the wait reason), only for a move INTO waiting. Validated
+    // before the move, so a bad reason leaves the card where it was.
+    let reason = null
+    if (wait !== undefined) {
+      if (status !== 'waiting') { json(res, { error: 'Várakozási ok csak várakozó állapothoz adható meg' }, 400); return true }
+      const parsed = validateKanbanWaitReason(wait)
+      if (!parsed.ok || parsed.reason === null) { json(res, { error: parsed.ok ? 'A várakozás oka kötelező' : parsed.error }, 400); return true }
+      reason = parsed.reason
+      if (reason.kind === 'card') {
+        const blockerId = reason.blockerId as string
+        if (!getKanbanCard(blockerId)) { json(res, { error: 'A blokkoló kártya nem található' }, 404); return true }
+        if (blockerWouldCycle(id, blockerId)) { json(res, { error: 'Ez a kapcsolat kört zárna be' }, 409); return true }
+      }
+    }
     if (moveKanbanCard(id, effectiveStatus, sort_order ?? 0, who.actor, moveOpts)) {
+      if (reason) setKanbanWaitReason(id, reason)
       // Wake the assigned agent once when the card enters in_progress -- unless
       // that agent is the one who moved it (self-pickup needs no wake-up).
       if (effectiveStatus === 'in_progress') fireKanbanDispatch(id, who.actor)
