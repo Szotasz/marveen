@@ -161,7 +161,7 @@ window._i18n.hu = {
   'agentCatalog.err.lost': "A telepítés válasza nem érkezett meg, és az ügynök még nem látszik telepítettnek. A telepítés még futhat: frissítsd az oldalt egy perc múlva.",
   'agentCatalog.err.bad_request': "A kérés hibás. Töltsd újra az oldalt.",
   'agentCatalog.err.invalid_display_name': "Ezt a nevet nem tudjuk használni. Írj egy rövidebb nevet, kukac (@) nélkül.",
-  'agentCatalog.err.invalid_code': "Ez a kód nem érvényes vagy lejárt. Kérj új kódot.",
+  'agentCatalog.err.invalid_code': "Ez a kód nem érvényes vagy lejárt. Ellenőrizd a beírt kódot, vagy kérj újat.",
   'agentCatalog.err.token_limit': "A fiókodhoz már 5 gép kapcsolódik, többet nem lehet hozzáadni.",
   'agentCatalog.err.redeem_failed': "Nem sikerült elérni a marveen.io-t. Próbáld újra később.",
   'agentCatalog.err.credential_store_failed': "A kapcsolatot nem sikerült elmenteni ezen a gépen.",

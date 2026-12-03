@@ -217,11 +217,23 @@ describe('POST /api/agent-packages/credential', () => {
     ['an unknown key beside the code', { code: CODE, label: 'x' }],
     ['no code', {}],
     ['a code that is not a string', { code: 12345678 }],
-    ['a short code', { code: 'ABCD-EFGH234' }],
-    ['a code with a letter outside Crockford base32', { code: 'ABCD-EFGH234U' }],
   ])('a bad body (%s): 400 bad_request, no request', async (_n, body) => {
     const out = await call('POST', '/api/agent-packages/credential', SESSION, body)
     expect(out).toMatchObject({ status: 400, body: { error: 'bad_request' } })
+    expect(fake.requests).toHaveLength(0)
+  })
+
+  // MIOAGENTKODHIBA1203: a string that is not a link code is a mistyped code. It answers invalid_code (the
+  // dashboard then says "check the code you typed"), not bad_request ("reload the page"); still no request out.
+  it.each([
+    ['a short code', 'ABCD-EFGH234'],
+    ['a code with a letter outside Crockford base32', 'ABCD-EFGH234U'],
+    ['the screenshot round\'s typo', 'ZZZZ-9999'],
+    ['an empty string', ''],
+    ['a code over 64 characters', 'A'.repeat(65)],
+  ])('a mistyped code (%s): 400 invalid_code, no request', async (_n, code) => {
+    const out = await call('POST', '/api/agent-packages/credential', SESSION, { code })
+    expect(out).toMatchObject({ status: 400, body: { error: 'invalid_code' } })
     expect(fake.requests).toHaveLength(0)
   })
 
