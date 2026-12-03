@@ -1,6 +1,6 @@
 // Synthetic transcript evidence tests for classifyDeliveryProgress.
 import { describe, expect, it } from 'vitest';
-import { classifyDeliveryProgress } from '../web/delivery-progress-evidence';
+import { classifyDeliveryProgress } from '../web/delivery-progress-evidence.js';
 
 const BASE = Date.parse('2026-12-03T12:00:00.000Z');
 const at = (offsetMs: number) => new Date(BASE + offsetMs).toISOString();

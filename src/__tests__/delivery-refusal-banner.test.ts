@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDeliveryPaneRefusal } from '../web/delivery-refusal-banner'
+import { classifyDeliveryPaneRefusal } from '../web/delivery-refusal-banner.js'
 
 const PHRASE = "This content can't be shown"
 

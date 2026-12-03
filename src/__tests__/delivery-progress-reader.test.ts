@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readDeliveryProgressFiles } from '../web/delivery-progress-reader';
+import { readDeliveryProgressFiles } from '../web/delivery-progress-reader.js';
 
 const MiB = 1024 * 1024;
 const SENT_AT = 1_700_000_000_000;

@@ -2,7 +2,7 @@
 // throws, and each transcript is classified independently.
 import { constants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import { classifyDeliveryProgress, type DeliveryProgressClassification } from './delivery-progress-evidence';
+import { classifyDeliveryProgress, type DeliveryProgressClassification } from './delivery-progress-evidence.js';
 
 type Rec = Record<string, unknown>;
 type Engine = 'claude' | 'codex';

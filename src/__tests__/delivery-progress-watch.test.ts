@@ -7,7 +7,7 @@ import {
   type DeliveryProgressDeps,
   type DeliveryProgressEvidence,
   type DeliveryProgressRequest,
-} from '../web/delivery-progress-watch'
+} from '../web/delivery-progress-watch.js'
 
 const config: DeliveryProgressConfig = {
   graceMs: 1_000,

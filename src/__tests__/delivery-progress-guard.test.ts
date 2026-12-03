@@ -5,7 +5,7 @@ import {
   type DeliveryProgress,
   type DeliveryStallInput,
   type DeliveryStallKind,
-} from '../web/delivery-progress-guard';
+} from '../web/delivery-progress-guard.js';
 
 const MINUTE = 60_000;
 const SENT_AT = 1_700_000_000_000;

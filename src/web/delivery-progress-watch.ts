@@ -1,5 +1,5 @@
-import { assessDeliveryStall, type DeliveryProgress } from './delivery-progress-guard'
-import { classifyDeliveryPaneRefusal } from './delivery-refusal-banner'
+import { assessDeliveryStall, type DeliveryProgress } from './delivery-progress-guard.js'
+import { classifyDeliveryPaneRefusal } from './delivery-refusal-banner.js'
 
 export interface DeliveryProgressRequest { agent: string; msgId: number; sentAtMs: number; local: boolean }
 export interface DeliveryProgressEvidence {
@@ -208,6 +208,9 @@ export class DeliveryProgressWatcher {
         if (state.queue.some(entry => entry.req.msgId === req.msgId)) return false
         if (state.queue.length >= this.config.maxMessages) return false
       } else {
+        // Reclaim slots from empty states whose cooldown is over before applying the cap.
+        const now = this.now()
+        for (const existing of this.agents.values()) this.releaseIfIdle(existing, now)
         if (this.agents.size >= this.config.maxAgents || this.config.maxMessages === 0) return false
         state = { agent: req.agent, queue: [], timer: null, checking: false, lastAlertAtMs: null }
         this.agents.set(req.agent, state)
@@ -247,6 +250,19 @@ export class DeliveryProgressWatcher {
       return isTime(value) ? value : null
     } catch {
       return null
+    }
+  }
+
+  // Empty queues keep an unexpired recipient cooldown, but never a timer.
+  private releaseIfIdle(state: AgentState, now: number | null): void {
+    if (state.queue.length > 0 || state.timer !== null || state.checking) return
+    if (this.agents.get(state.agent) !== state) return
+    if (state.lastAlertAtMs === null) {
+      this.agents.delete(state.agent)
+      return
+    }
+    if (now !== null && now - state.lastAlertAtMs >= this.config.cooldownMs) {
+      this.agents.delete(state.agent)
     }
   }
 
@@ -311,7 +327,7 @@ export class DeliveryProgressWatcher {
     if (now !== null) {
       state.queue = state.queue.filter(entry => now - entry.req.sentAtMs < this.config.maxAgeMs)
       if (state.queue.length === 0) {
-        this.agents.delete(state.agent)
+        this.releaseIfIdle(state, now)
         return
       }
     }
@@ -356,7 +372,7 @@ export class DeliveryProgressWatcher {
       entry.retryAt = nowAfter === null ? null : nowAfter + delay
     }
     if (state.queue.length === 0) {
-      this.agents.delete(state.agent)
+      this.releaseIfIdle(state, this.now())
       return
     }
     this.armNext(state)

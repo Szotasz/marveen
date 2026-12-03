@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { selectCodexProgressFiles } from '../web/delivery-progress-session'
+import { selectCodexProgressFiles } from '../web/delivery-progress-session.js'
 
 const HEAD_CAP = 256 * 1024
 const tempDirs: string[] = []
