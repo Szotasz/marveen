@@ -27,6 +27,11 @@ vannak: [en/custom-theme.md](en/custom-theme.md). A lényeg röviden:
 - `--on-accent` az `--accent` hátterű gombok és jelvények szövegszíne (alapból fehér). Világos
   akcentszínnél sötétre kell állítani, különben a felirat olvashatatlan.
 - A fájlt a szerver egyetlen rögzített útról olvassa, csak 1 bájt és 256 KiB közötti, szabályos
-  fájlként (symlinket, mappát, üres vagy nagyobb fájlt figyelmen kívül hagy), `text/css`-ként,
-  nyilvánosan, mint a `/style.css`-t. Titok ne kerüljön bele. A tartalmát nem szűri: a gazda saját
-  fájlja, ugyanakkora bizalommal, mint a `web/style.css`.
+  fájlként, aminek ez az egyetlen neve (symlinket, hard linket, mappát, üres vagy nagyobb fájlt
+  figyelmen kívül hagy), `text/css`-ként, nyilvánosan, mint a `/style.css`-t. Titok ne kerüljön
+  bele. A tartalmát nem szűri: a gazda saját fájlja, ugyanakkora bizalommal, mint a `web/style.css`.
+- **A téma megbízott kód.** A dashboard nem küld Content-Security-Policy fejlécet, így a téma CSS-e
+  korlátozás nélkül hat a bejelentkezett dashboardra és a belépő képernyőre. Az `url(...)`-t
+  használó attribútum-szelektorok az oldal értékeit más oldalra küldhetik, a `::before`/`::after`
+  `content:`-tel (vagy `display: none`-nal) pedig megváltoztathatja, amit egy jóváhagyó oldalon
+  olvasol. Csak olyan témát telepíts, amit te írtál, vagy soronként elolvastál.

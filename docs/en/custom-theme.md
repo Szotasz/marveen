@@ -76,10 +76,17 @@ selector.
 
 - The file is read from one fixed path, `store/custom-theme.css`. Nothing in the request chooses
   the path; there is no path parameter.
-- It counts only if it is a regular file between 1 byte and 256 KiB. A symlink, a directory, an
-  empty or a larger file is ignored exactly as if it were missing.
+- It counts only if it is a regular file between 1 byte and 256 KiB and the only name of that
+  file. A symlink, a hard link (a file with a second name anywhere on the disk), a directory, an
+  empty or a larger file is ignored exactly as if it were missing. The server opens the file once,
+  checks it on the open descriptor and reads it from that same descriptor.
 - It is served at `/custom-theme.css` as `text/css`, public like `/style.css` (the login screen is
   themed too). Do not put anything secret in it.
 - Its content is not filtered. It is the owner's own file in the install's private `store/`, with
   the same trust as `web/style.css`. Like any stylesheet it can load images or fonts from other
   sites (`url(...)`); a theme that should not contact the internet keeps every color inline.
+- **A theme is trusted code.** The dashboard sends no Content-Security-Policy, so the theme's CSS
+  applies without limits to the logged-in dashboard and the login screen. Attribute selectors with
+  `url(...)` can send values from the page to another site, and `::before`/`::after` with
+  `content:` (or `display: none`) can change what you read on a page where you approve actions.
+  Install only a theme you wrote yourself or have read line by line.
