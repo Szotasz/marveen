@@ -241,7 +241,7 @@ export function kanbanMoveInstructions(id: string, target: string): string {
 // sweep's KANBAN_SWEEP_ACTOR). An API caller asserting it is refused, so an archive an agent or a person made can never
 // read as the sweep. The check ignores case and leading blanks, as a reader of the rows would.
 // KANBANSYSACTORINVIS1130 (follow-up to #3044): a reader of the rows does not see invisible marks either, so
-// "​system:auto-archive" or "sys­tem:x" reads as the sweep too. The reserved-prefix test runs on the actor with
+// "\u200Bsystem:auto-archive" or "sys\u00ADtem:x" reads as the sweep too. The reserved-prefix test runs on the actor with
 // every invisible mark removed (the category rule of src/homoglyph.ts: Cf, Zl, Zp, Zs other than the ASCII space, Cc
 // other than tab/newline/CR) and NFKC-folded (a fullwidth "ｓｙｓｔｅｍ：" is "system:"). Review 6117031537 on #3242:
 // the class also takes every Default_Ignorable_Code_Point, so the invisible marks that are not Cf (the combining

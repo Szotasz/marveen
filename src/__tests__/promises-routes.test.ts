@@ -429,7 +429,7 @@ describe('POST /api/promises', () => {
       ['an object cut off', '{"to_whom":"Dani","what":"x"'],
       ['trailing garbage', '{"to_whom":"Dani","what":"x","due_at":1}}'],
       ['not JSON at all', 'to_whom=Dani&what=x'],
-      ['a byte-order mark before the object', '﻿{"to_whom":"Dani","what":"x","due_at":1}'],
+      ['a byte-order mark before the object', '\uFEFF{"to_whom":"Dani","what":"x","due_at":1}'],
       ['an array of one object', '[{"to_whom":"Dani","what":"x","due_at":1}]'],
       ['an empty array', '[]'],
       ['null', 'null'],

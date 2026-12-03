@@ -277,7 +277,7 @@ describe('POST /api/kanban/:id/notify-unblocked (the card script closing path)',
   })
 
   it('refuses every spelling a reader takes for "system", nothing stored', async () => {
-    for (const author of ['system', 'System', ' SYSTEM ', 'sys​tem', 'sys­tem', 'ｓｙｓｔｅｍ',
+    for (const author of ['system', 'System', ' SYSTEM ', 'sys\u200Btem', 'sys­tem', 'ｓｙｓｔｅｍ',
       'system:dispatch', 'System: x']) {
       expect(await comment('wait-b', author, 'x'), JSON.stringify(author)).toBe(400)
     }
