@@ -204,7 +204,9 @@ const rec = (o: Record<string, unknown>) => JSON.stringify({
 })
 
 describe('transcript source (Revizor P3)', () => {
-  const since = new Date(2026, 11, 2, 16, 40).getTime()
+  // Absolute instants: the records carry UTC timestamps, so a local-time Date here made the suite pass only in
+  // Europe/Budapest (CI runs in UTC). 15:40Z is 16:40 in Budapest.
+  const since = Date.parse('2026-12-02T15:40:00.000Z')
   it('a harness task notification with the limit is an event at its own time', () => {
     const ev = limitsFromTranscriptLines([rec({})], since)
     expect(ev).toHaveLength(1)
@@ -222,10 +224,11 @@ describe('transcript source (Revizor P3)', () => {
   })
   it('the sweep keeps the event with the reset read from its own time, also when the pane no longer shows it', () => {
     const ev = limitsFromTranscriptLines([rec({})], since)
-    const later = new Date(2026, 11, 2, 17, 30).getTime()
+    const later = Date.parse('2026-12-02T16:30:00.000Z')                  // 17:30 in Budapest
     const f = sweepModelLimits(EMPTY_MODEL_LIMITS, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later, ZONE)
     expect(f.entries).toHaveLength(1)
-    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', firstSeenAt: ev[0].atMs, resetsAt: new Date(2026, 11, 2, 22, 0).getTime() })
+    // "resets 10pm (Europe/Budapest)" is 21:00Z in December, whatever zone the test process runs in.
+    expect(f.entries[0]).toMatchObject({ agent: 'revizor', model: 'Fable', firstSeenAt: ev[0].atMs, resetsAt: Date.parse('2026-12-02T21:00:00.000Z') })
     const again = sweepModelLimits(f, [{ agent: 'revizor', banner: null, planId: null, model: 'claude-opus-5-5', events: ev }], later + 120_000, ZONE)
     expect(again.entries).toHaveLength(1)
   })
