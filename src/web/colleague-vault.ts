@@ -18,7 +18,7 @@
 //
 // Failure is closed: an ownership file or an ACL file that exists but cannot be read refuses the write, so a
 // broken file is never overwritten with a fresh one that forgets the owner's entries.
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
