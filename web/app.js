@@ -16697,7 +16697,8 @@ function renderQuotaStrip(q, fable) {
     if (w.expired) {
       tail = ' · ' + t('overview.quota.expired')
     } else if (typeof w.resetsAt === 'number' && w.resetsAt > nowSec) {
-      tail = ' · ' + t('overview.quota.resets_in', { d: formatDurationShort(w.resetsAt - nowSec) })
+      const at = new Date(w.resetsAt * 1000).toLocaleString(window._lang === 'en' ? 'en-US' : 'hu-HU', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      tail = ' · ' + t('overview.quota.resets_in', { d: formatDurationShort(w.resetsAt - nowSec), at })
     }
     // This row's own collector age travels with it: the shared age line
     // below (q.ageSec) only covers the statusLine source, so it says nothing

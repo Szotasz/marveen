@@ -187,7 +187,7 @@ describe('weekSegments', () => {
 
 // The rendered row, with the DOM and helpers stubbed: the week pieces appear on
 // the weekly row only, and a missing resetsAt leaves the old bar untouched.
-function render(quota: Record<string, unknown>, lang = 'hu'): string[] {
+function render(quota: Record<string, unknown>, lang = 'hu', tr: (k: string, p?: Record<string, unknown>) => string = (k) => k): string[] {
   const els: Record<string, { hidden: boolean; innerHTML: string; textContent: string; className: string; children: string[]; appendChild: (c: { innerHTML: string }) => void }> = {}
   for (const id of ['quotaStrip', 'quotaBars', 'quotaStripNote', 'quotaStripAge']) {
     const el = { hidden: true, innerHTML: '', textContent: '', className: '', children: [] as string[],
@@ -198,7 +198,7 @@ function render(quota: Record<string, unknown>, lang = 'hu'): string[] {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const fn = new Function('document', 'window', 't', 'escapeHtml', 'formatDurationShort', 'formatRelative',
     `${extractFn('quotaLevelClass')}; ${extractFn('quotaMeasuredText')}; ${extractFn('weekSegments')}; ${extractFn('renderQuotaStrip')}; return renderQuotaStrip`,
-  )(document, { _lang: lang }, (k: string) => k, (s: string) => String(s), () => '1n', () => 'most')
+  )(document, { _lang: lang }, tr, (s: string) => String(s), () => '1n', () => 'most')
   fn(quota, null)
   return els.quotaBars.children
 }
@@ -315,5 +315,42 @@ describe('renderQuotaStrip weekly row', () => {
     const [week] = render({ status: 'ok', ageSec: 5, sevenDay: { usedPercentage: 90, resetsAt: reset, expired: true } })
     expect(week).not.toContain('quota-bar-days')
     expect(week).not.toContain('quota-bar-now')
+  })
+})
+
+// The overview strip names the reset the way Settings -> Claude plans does:
+// the relative time AND the absolute moment ("resets in 22m (Dec 3, 09:00 AM)"),
+// with the same locale and format options.
+describe('renderQuotaStrip reset time', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const tr = (k: string, p?: Record<string, unknown>) => (p ? `${k}${JSON.stringify(p)}` : k)
+  const opts = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } as const
+
+  it('passes the absolute reset moment next to the relative one, in the UI language', () => {
+    for (const [lang, locale] of [['hu', 'hu-HU'], ['en', 'en-US']] as const) {
+      const fiveReset = now + 3600
+      const [five, week] = render({ status: 'ok', ageSec: 5,
+        fiveHour: { usedPercentage: 26, resetsAt: fiveReset },
+        sevenDay: { usedPercentage: 34, resetsAt: now + 3 * 86400 } }, lang, tr)
+      const at = new Date(fiveReset * 1000).toLocaleString(locale, opts)
+      expect(five).toContain(`overview.quota.resets_in${JSON.stringify({ d: '1n', at })}`)
+      expect(week).toMatch(/overview\.quota\.resets_in\{"d":"1n","at":"[^"]+"\}/)
+    }
+  })
+
+  it('an expired window still says expired, with no reset moment', () => {
+    const [week] = render({ status: 'ok', ageSec: 5, sevenDay: { usedPercentage: 90, resetsAt: now + 60, expired: true } }, 'hu', tr)
+    expect(week).toContain('overview.quota.expired')
+    expect(week).not.toContain('resets_in')
+  })
+
+  it('both locales carry the {at} placeholder, as Settings does', () => {
+    for (const lang of ['hu', 'en']) {
+      const L = readFileSync(join(__dirname, `../../web/lang/${lang}.js`), 'utf-8')
+      const line = L.split('\n').find((l) => l.includes("'overview.quota.resets_in':"))
+      expect(line, lang).toBeDefined()
+      expect(line).toContain('{d}')
+      expect(line).toContain('({at})')
+    }
   })
 })
