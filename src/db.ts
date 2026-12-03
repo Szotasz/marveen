@@ -8,6 +8,7 @@ import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
 import { TOOL_TIMEOUTS } from './tool-timeouts.js'
 import { triggerLikeClause } from './homoglyph.js'
+import { hasControlOrBidiChar } from './board-text.js'
 import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql, rankedSenders } from './delivery-order.js'
 import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
@@ -4769,8 +4770,6 @@ export type KanbanWaitReasonValidation =
   | { ok: true; reason: KanbanWaitReason | null }
   | { ok: false; error: string }
 
-const WAIT_NOTE_BAD_CHAR = /[\p{Cc}\p{Bidi_Control}]/u
-
 export function validateKanbanWaitReason(raw: unknown): KanbanWaitReasonValidation {
   if (raw === null) return { ok: true, reason: null }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -4791,7 +4790,7 @@ export function validateKanbanWaitReason(raw: unknown): KanbanWaitReasonValidati
   // KANBANWAITBIDI1203: the note is shown escaped on the owner's board, but a bidi control (U+202E and the
   // like) still reorders it there, and a control character has no business in a one-line note. Refused,
   // not stripped, so what is stored is what the caller sent and saw.
-  if (WAIT_NOTE_BAD_CHAR.test(note)) {
+  if (hasControlOrBidiChar(note)) {
     return { ok: false, error: 'A megjegyzés nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert' }
   }
   const kind = obj.kind as KanbanWaitReason['kind']
