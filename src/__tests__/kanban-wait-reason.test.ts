@@ -196,6 +196,42 @@ describe('wait-reason routes', () => {
     expect(getKanbanCard('a')).toMatchObject({ status: 'planned', wait_kind: null })
   })
 
+  // KANBANWAITBIDI1203: a bidi control would reorder the note on the owner's board; a control character has
+  // no place in a one-line note. Both entry points refuse them and keep what was stored.
+  const BAD_NOTES: Array<[string, string]> = [
+    ['RLO', 'Vendor ‮redro'], ['LRE', 'a‪b'], ['PDF', 'a‬b'], ['RLI', 'a⁧b'], ['PDI', 'a⁩b'],
+    ['LRM', 'a‎b'], ['RLM', 'a‏b'], ['ALM', 'a؜b'],
+    ['NUL', 'a\u0000b'], ['ESC', 'a\u001b[31mb'], ['inner newline', 'line1\nline2'], ['DEL', 'a\u007Fb'], ['C1 CSI', 'a\u009Bb'],
+  ]
+  it.each(BAD_NOTES)('the validator refuses a note with %s', (_name, note) => {
+    const parsed = validateKanbanWaitReason({ kind: 'external', note })
+    expect(parsed.ok).toBe(false)
+    if (!parsed.ok) expect(parsed.error).toMatch(/bidi/)
+  })
+
+  it('the validator keeps ordinary text: accents, emoji with a joiner, a surrounding blank trimmed', () => {
+    for (const note of ['Árvíztűrő tükörfúrógép', 'Kovács 👩‍💻 csapat', 'עברית text', '  Vendor\n']) {
+      expect(validateKanbanWaitReason({ kind: 'external', note })).toMatchObject({ ok: true })
+    }
+  })
+
+  it.each(BAD_NOTES)('PUT /wait with a %s note is 400 and keeps the stored reason', async (_name, note) => {
+    createKanbanCard({ id: 'a', title: 'A', status: 'waiting' })
+    setKanbanWaitReason('a', { kind: 'external', note: 'Vendor' })
+    const { ctx, out } = route('PUT', '/api/kanban/a/wait', { kind: 'external', note })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(getKanbanCard('a')).toMatchObject({ wait_kind: 'external', wait_note: 'Vendor' })
+  })
+
+  it('a move to waiting with an RLO note is 400 and leaves the card where it was', async () => {
+    createKanbanCard({ id: 'a', title: 'A', status: 'planned' })
+    const { ctx, out } = route('POST', '/api/kanban/a/move', { status: 'waiting', wait: { kind: 'external', note: 'x‮y' } })
+    await tryHandleKanban(ctx)
+    expect(out.status).toBe(400)
+    expect(getKanbanCard('a')).toMatchObject({ status: 'planned', wait_kind: null, wait_note: null })
+  })
+
   it('PUT /wait on a non-waiting card is 409 and stores nothing', async () => {
     createKanbanCard({ id: 'a', title: 'A', status: 'planned' })
     const { ctx, out } = route('PUT', '/api/kanban/a/wait', { kind: 'date', until: 123 })

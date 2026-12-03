@@ -4769,6 +4769,8 @@ export type KanbanWaitReasonValidation =
   | { ok: true; reason: KanbanWaitReason | null }
   | { ok: false; error: string }
 
+const WAIT_NOTE_BAD_CHAR = /[\p{Cc}\p{Bidi_Control}]/u
+
 export function validateKanbanWaitReason(raw: unknown): KanbanWaitReasonValidation {
   if (raw === null) return { ok: true, reason: null }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -4786,6 +4788,12 @@ export function validateKanbanWaitReason(raw: unknown): KanbanWaitReasonValidati
   }
   const note = typeof obj.note === 'string' ? obj.note.trim() : ''
   if (note.length > 200) return { ok: false, error: 'A megjegyzés legfeljebb 200 karakter lehet' }
+  // KANBANWAITBIDI1203: the note is shown escaped on the owner's board, but a bidi control (U+202E and the
+  // like) still reorders it there, and a control character has no business in a one-line note. Refused,
+  // not stripped, so what is stored is what the caller sent and saw.
+  if (WAIT_NOTE_BAD_CHAR.test(note)) {
+    return { ok: false, error: 'A megjegyzés nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert' }
+  }
   const kind = obj.kind as KanbanWaitReason['kind']
   if (kind === 'external' && !note) return { ok: false, error: 'Külső fél esetén a „Ki?” mező kötelező' }
   if (kind === 'date' && (!Number.isInteger(obj.until) || (obj.until as number) < 0)) {
