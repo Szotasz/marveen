@@ -132,9 +132,12 @@ describe('verify-channels-health.sh end to end, from a fixture install', () => {
     mkdirSync(bin)
     writeFileSync(join(bin, 'tmux'), pane ? `#!/bin/bash\necho ${pane}\n` : '#!/bin/bash\nexit 1\n')
     chmodSync(join(bin, 'tmux'), 0o755)
-    const r = spawnSync('/bin/bash', [join(dir, 'scripts', 'verify-channels-health.sh')], {
-      encoding: 'utf-8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, 'home') },
-    })
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, 'home') }
+    // The script takes TELEGRAM_STATE_DIR from the environment (and reads its bot.pid); run from an agent session
+    // that owns a channel, the runner's own live state dir leaked in and (b) read the live bot.pid. The fixture's
+    // channel state is its install's own. (Every other channel setting the script reads comes from the fixture .env.)
+    delete env.TELEGRAM_STATE_DIR
+    const r = spawnSync('/bin/bash', [join(dir, 'scripts', 'verify-channels-health.sh')], { encoding: 'utf-8', env })
     return { out: r.stdout + r.stderr, code: r.status }
   }
 
