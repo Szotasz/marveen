@@ -78,6 +78,21 @@ export interface ClaudePlan {
    *  the schema does not need a migration when drift lands. */
   expectedOrgType?: string
   expectedEmail?: string
+  /**
+   * Absolute path of the Claude OAuth token FILE whose sessions run on this plan (an agent's `oauthTokenFile`,
+   * or the fleet token store/.claude-oauth-token). Only a path, never the token: the plan cards use it to put a
+   * model-limit line on the right card (src/web/model-limit-watch.ts planForAgent). Set by the owner.
+   */
+  tokenFile?: string
+}
+
+// Same shape rule as an agent's oauthTokenFile (agent-oauth-token-file.ts): absolute, plain characters, no "..".
+const PLAN_TOKEN_FILE_ALLOWED = /^\/[A-Za-z0-9_./-]+$/
+export function validPlanTokenFile(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const p = raw.trim()
+  if (!p || !PLAN_TOKEN_FILE_ALLOWED.test(p) || p.split('/').some((seg) => seg === '..')) return null
+  return p
 }
 
 // Plan ids (and token-mode's tokenSecretId, which doubles as a vault secret
@@ -157,6 +172,9 @@ export function validatePlan(raw: unknown, homeDir: string): ClaudePlan | null {
   if (tokenSecretId) plan.tokenSecretId = tokenSecretId
   if (isNonEmptyString(o.expectedOrgType)) plan.expectedOrgType = o.expectedOrgType.trim()
   if (isNonEmptyString(o.expectedEmail)) plan.expectedEmail = o.expectedEmail.trim()
+  // An invalid tokenFile is dropped, not fatal: the plan itself stays usable, only the card mapping is lost.
+  const tf = validPlanTokenFile(o.tokenFile)
+  if (tf) plan.tokenFile = tf
   return plan
 }
 

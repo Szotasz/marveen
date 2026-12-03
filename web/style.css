@@ -6978,6 +6978,25 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .claude-plan-status-ok { color: var(--success); border-color: var(--success); }
 .claude-plan-status-warn { color: var(--accent); border-color: var(--accent); }
 .claude-plan-status-exhausted { color: var(--danger); border-color: var(--danger); }
+.claude-plan-model-limits { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.claude-plan-model-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--danger);
+  border-left: 2px solid var(--danger);
+  padding-left: 8px;
+}
+.claude-plan-model-limit-seen { color: var(--text-muted); }
+.claude-plan-model-limits-unassigned {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.claude-plan-model-limits-title { font-size: 12px; color: var(--text-secondary); }
 .claude-plans-add-form {
   margin-top: 16px;
   padding-top: 16px;

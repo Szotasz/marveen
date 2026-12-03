@@ -13,6 +13,7 @@
 // Every plan write runs the body through validatePlan() -- the exact function
 // resolveClaudePlans() uses to parse the file back -- so nothing invalid can
 // reach disk through this route that the read side would then silently drop.
+import { readModelLimits, liveModelLimits } from '../model-limit-store.js'
 import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { readBody, json } from '../http-helpers.js'
@@ -386,6 +387,16 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
     return true
   }
 
+  // Per-model limits seen in the agent panes ("You've hit your Fable limit ·
+  // resets 10pm"), kept by src/web/model-limit-watch.ts. Only the entries still
+  // in force; planId null when the agent's plan is not recorded. Before the :id
+  // matcher for the same reason as .../state above.
+  if (path === '/api/claude-plans/model-limits' && method === 'GET') {
+    const file = readModelLimits()
+    json(res, { entries: liveModelLimits(file, Date.now()), checkedAt: file.checkedAt })
+    return true
+  }
+
   // Why rotation would stay inert right now (rotation off, main agent not
   // isolated, too few channels plans, no active plan). Read
   // by the Settings "Claude plans" warning banner. Before the :id matcher for
@@ -553,6 +564,8 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
       json(res, { error: 'Invalid plan: token cannot be combined with configDir or tokenSecretId' }, 400)
       return true
     }
+    // The edit form does not carry tokenFile (an owner-set card mapping): keep the stored one unless the body names it.
+    if (!Object.prototype.hasOwnProperty.call(rawBody, 'tokenFile') && current[idx].tokenFile) rawBody.tokenFile = current[idx].tokenFile
     // K1: the same single-line rule as a new plan (commitNewPlan).
     if (typeof rawBody.label === 'string' && breaksLine(rawBody.label)) {
       json(res, { error: 'Invalid plan: the label must be a single line, without control characters' }, 400)

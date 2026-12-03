@@ -20639,6 +20639,7 @@ async function renderClaudePlansPanel(body) {
   syncClaudePlanFormMode()
 
   await loadClaudePlansList()
+  startClaudePlansAutoRefresh()
   await resumeClaudePlanLogin()
 }
 
@@ -21200,20 +21201,99 @@ async function loadClaudePlansReadiness() {
   el.hidden = false
 }
 
-async function loadClaudePlansList() {
+// Per-model limits (GET /api/claude-plans/model-limits, kept by
+// src/web/model-limit-watch.ts from the agent panes): a plan can be out of ONE
+// model ("You've hit your Fable limit · resets 10pm") while its 5h / 7d
+// windows still read "allowed", so the card would otherwise look healthy.
+function claudeModelLimitResetText(e) {
+  if (typeof e.resetsAt !== 'number') return e.resetsText || '?'
+  const d = new Date(e.resetsAt)
+  const loc = _lang === 'en' ? 'en-US' : 'hu-HU'
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : d.toLocaleDateString(loc, { month: 'short', day: 'numeric' }) + ' ' + time
+}
+
+function renderClaudeModelLimits(entries) {
+  const box = document.createElement('div')
+  box.className = 'claude-plan-model-limits'
+  box.setAttribute('role', 'status')
+  for (const e of entries) {
+    const row = document.createElement('div')
+    row.className = 'claude-plan-model-limit'
+    const main = document.createElement('span')
+    main.textContent = (typeof e.resetsAt === 'number' || e.resetsText)
+      ? t('settings.claude_plans.model_limit', { model: e.model, agent: e.agent, at: claudeModelLimitResetText(e) })
+      : t('settings.claude_plans.model_limit_noreset', { model: e.model, agent: e.agent })
+    const seen = document.createElement('span')
+    seen.className = 'claude-plan-model-limit-seen'
+    seen.textContent = t('settings.claude_plans.model_limit_seen', { age: formatPendingAge(Date.now() - e.firstSeenAt) })
+    row.append(main, seen)
+    box.appendChild(row)
+  }
+  return box
+}
+
+// Auto refresh: a token plan whose last reading is older than 30 minutes is
+// probed when the list loads (the panel reloads the list every 5 minutes while
+// it is open). At most once per plan per 30 minutes from this tab, whatever the
+// probe answered, so a failing probe cannot loop; the server's own per-plan
+// throttle still applies.
+const CLAUDE_PLAN_STALE_MS = 30 * 60 * 1000
+const CLAUDE_PLAN_REFRESH_MS = 5 * 60 * 1000
+const claudePlanAutoProbeAt = new Map()
+let claudePlansRefreshTimer = null
+
+async function autoProbeStaleClaudePlans(plans, state, nowMs = Date.now()) {
+  let probed = false
+  for (const plan of plans) {
+    if (!plan.tokenSecretId) continue
+    const observed = state.plans?.[plan.id]
+    const checkedAt = Math.max(observed?.observedAt || 0, observed?.lastProbe?.at || 0)
+    if (nowMs - checkedAt <= CLAUDE_PLAN_STALE_MS) continue
+    if (nowMs - (claudePlanAutoProbeAt.get(plan.id) || 0) <= CLAUDE_PLAN_STALE_MS) continue
+    claudePlanAutoProbeAt.set(plan.id, nowMs)
+    try { await fetch(`/api/claude-plans/${encodeURIComponent(plan.id)}/probe`, { method: 'POST' }) } catch { /* the row shows the last reading */ }
+    probed = true
+  }
+  return probed
+}
+
+function startClaudePlansAutoRefresh() {
+  if (claudePlansRefreshTimer) clearInterval(claudePlansRefreshTimer)
+  claudePlansRefreshTimer = setInterval(() => {
+    if (!document.getElementById('claudePlansList')) {
+      clearInterval(claudePlansRefreshTimer)
+      claudePlansRefreshTimer = null
+      return
+    }
+    if (document.hidden) return
+    loadClaudePlansList({ quiet: true })
+  }, CLAUDE_PLAN_REFRESH_MS)
+}
+
+async function loadClaudePlansList(opts = {}) {
   const list = document.getElementById('claudePlansList')
   if (!list) return
   // Plan count and channelsAllowed feed the readiness report, so it is
   // refreshed together with the list (add/edit/delete all end up here).
   loadClaudePlansReadiness()
-  list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('common.loading')}</p>`
+  if (!opts.quiet) list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('common.loading')}</p>`
   try {
-    const [plansRes, stateRes] = await Promise.all([
+    const [plansRes, stateRes, limitsRes] = await Promise.all([
       fetch('/api/claude-plans'),
       fetch('/api/claude-plans/state'),
+      fetch('/api/claude-plans/model-limits').catch(() => null),
     ])
     const plans = plansRes.ok ? await plansRes.json() : []
     const state = stateRes.ok ? await stateRes.json() : { activePlanByAgent: {}, plans: {} }
+    let modelLimits = []
+    try { if (limitsRes && limitsRes.ok) modelLimits = (await limitsRes.json()).entries || [] } catch { /* advisory */ }
+
+    if (!opts.noAutoProbe && plans.length && await autoProbeStaleClaudePlans(plans, state)) {
+      return loadClaudePlansList({ ...opts, noAutoProbe: true })
+    }
 
     if (!plans.length) {
       list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('settings.claude_plans.empty')}</p>`
@@ -21221,9 +21301,23 @@ async function loadClaudePlansList() {
     }
 
     list.innerHTML = ''
+    const planIds = new Set(plans.map((p) => p.id))
+    const unassigned = modelLimits.filter((e) => !e.planId || !planIds.has(e.planId))
+    if (unassigned.length) {
+      const head = document.createElement('div')
+      head.className = 'claude-plan-model-limits-unassigned'
+      const title = document.createElement('div')
+      title.className = 'claude-plan-model-limits-title'
+      title.textContent = t('settings.claude_plans.model_limits_unassigned')
+      head.append(title, renderClaudeModelLimits(unassigned))
+      list.appendChild(head)
+    }
     for (const plan of plans) {
       const observed = state.plans?.[plan.id]
-      const level = claudePlanUsageLevel(observed)
+      const planLimits = modelLimits.filter((e) => e.planId === plan.id)
+      // "rendben" would contradict a model badge: the windows are fine, one model is not.
+      const windowLevel = claudePlanUsageLevel(observed)
+      const level = planLimits.length && windowLevel === 'ok' ? null : windowLevel
       const isActive = state.activePlanByAgent?.[mainAgentId()] === plan.id
 
       const row = document.createElement('div')
@@ -21240,6 +21334,7 @@ async function loadClaudePlansList() {
         <span class="claude-plan-badge">${plan.planType === 'team' ? t('settings.claude_plans.form.type_team') : t('settings.claude_plans.form.type_personal')}</span>
         ${!plan.channelsAllowed ? `<span class="claude-plan-badge claude-plan-badge-muted">${t('settings.claude_plans.no_channels')}</span>` : ''}
         ${level ? `<span class="claude-plan-badge claude-plan-status-${level}">${t('settings.claude_plans.status.' + level)}</span>` : ''}
+        ${[...new Set(planLimits.map((e) => e.model))].map((m) => `<span class="claude-plan-badge claude-plan-status-exhausted">${escapeHtml(t('settings.claude_plans.model_limit_badge', { model: m }))}</span>`).join('')}
       `
       main.appendChild(mainLine)
 
@@ -21248,6 +21343,7 @@ async function loadClaudePlansList() {
       meta.textContent = `${plan.id} · ${plan.tokenSecretId ? t('settings.claude_plans.token_mode') : plan.configDir}`
       main.appendChild(meta)
 
+      if (planLimits.length) main.appendChild(renderClaudeModelLimits(planLimits))
       main.appendChild(renderClaudePlanUsage(plan, observed))
 
       row.appendChild(main)
