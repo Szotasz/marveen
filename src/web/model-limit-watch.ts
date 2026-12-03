@@ -77,15 +77,27 @@ export function bannerFitsModel(bannerModel: string, agentModel: string | null |
 }
 
 /** One sweep, pure. `readings` holds every agent checked this round. */
+/** Expired-key bookkeeping (Revizor P4). A key older than this is dropped (the transcript lookback is far shorter). */
+const EXPIRED_KEY_KEEP_MS = 6 * 3_600_000
+
 export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[], nowMs: number, localZone: string): ModelLimitsFile {
-  const expiredLines = { ...prev.expiredLines }
+  const expiredLines: Record<string, string[]> = {}
+  for (const [a, v] of Object.entries(prev.expiredLines ?? {})) expiredLines[a] = Array.isArray(v) ? [...v] : [String(v)]
+  const isExpired = (agent: string, k: string): boolean => (expiredLines[agent] ?? []).includes(k)
+  // Both shapes of a limit that reset: the bare line (a stale banner still on the pane) and the event key.
+  const markExpired = (agent: string, line: string, atMs: number | null): void => {
+    const keys = new Set(expiredLines[agent] ?? [])
+    keys.add(line)
+    if (atMs !== null) keys.add(line + '@' + atMs)
+    expiredLines[agent] = [...keys]
+  }
   const byKey = new Map(prev.entries.map((e) => [e.agent + '\u0000' + e.model, { ...e }]))
   for (const r of readings) {
     // Transcript events first: a harness task notification is the agent's own, and its time is the record's,
     // so the reset is read relative to when it happened, not when the sweep saw it (Revizor P3).
     for (const ev of r.events ?? []) {
       const b = ev.banner
-      if (expiredLines[r.agent] === b.line + '@' + ev.atMs) continue
+      if (isExpired(r.agent, b.line + '@' + ev.atMs)) continue
       const key = r.agent + '\u0000' + b.model
       const cur = byKey.get(key)
       if (cur && cur.firstSeenAt === ev.atMs && cur.line === b.line) {
@@ -95,7 +107,7 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
       if (cur && cur.firstSeenAt > ev.atMs) continue // an older event than the one already kept
       const resetsAt = resetsAtFrom(b.resetsText, ev.atMs, localZone)
       if (resetsAt !== null && resetsAt <= nowMs) {
-        expiredLines[r.agent] = b.line + '@' + ev.atMs
+        markExpired(r.agent, b.line, ev.atMs)
         continue
       }
       byKey.set(key, {
@@ -106,10 +118,13 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
     if (r.banner === undefined) continue // not read: keep what we had
     const b = r.banner
     if (!b) {
-      delete expiredLines[r.agent] // the stale banner left the pane
+      // The stale banner left the pane: forget the bare lines, keep the event keys (the transcript still holds them).
+      const left = (expiredLines[r.agent] ?? []).filter((k) => k.includes('@'))
+      if (left.length) expiredLines[r.agent] = left
+      else delete expiredLines[r.agent]
       continue
     }
-    if (expiredLines[r.agent] === b.line) continue
+    if (isExpired(r.agent, b.line)) continue
     // A sub-agent's own notification belongs to this session whatever the parent's model is (Revizor P1);
     // only a bare banner has to name the model the agent runs (the quoted-banner case).
     if (b.source !== 'subagent' && !bannerFitsModel(b.model, r.model)) continue
@@ -129,11 +144,17 @@ export function sweepModelLimits(prev: ModelLimitsFile, readings: PaneReading[],
   const entries: ModelLimitEntry[] = []
   for (const e of byKey.values()) {
     if (e.resetsAt !== null && e.resetsAt <= nowMs) {
-      expiredLines[e.agent] = e.line
+      markExpired(e.agent, e.line, e.firstSeenAt)
       continue
     }
     if (e.resetsAt === null && nowMs - e.lastSeenAt > UNKNOWN_RESET_KEEP_MS) continue
     entries.push(e)
+  }
+  // Drop event keys far older than any transcript lookback, so the list cannot grow without bound.
+  for (const [a, keys] of Object.entries(expiredLines)) {
+    const kept = keys.filter((k) => { const at = Number(k.slice(k.lastIndexOf('@') + 1)); return !k.includes('@') || !Number.isFinite(at) || nowMs - at < EXPIRED_KEY_KEEP_MS })
+    if (kept.length) expiredLines[a] = kept
+    else delete expiredLines[a]
   }
   entries.sort((a, b) => a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model))
   return { entries, expiredLines, checkedAt: nowMs }

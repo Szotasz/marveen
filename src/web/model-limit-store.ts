@@ -21,8 +21,11 @@ export interface ModelLimitEntry {
 
 export interface ModelLimitsFile {
   entries: ModelLimitEntry[]
-  /** agent -> the banner line of an entry that already expired (ignored while still on screen). */
-  expiredLines: Record<string, string>
+  /**
+   * agent -> keys of limits that already reset: the bare banner line (a stale pane banner) and "<line>@<record ms>"
+   * (a transcript event still inside the lookback). Revizor P4: one string per agent lost a key when two expired.
+   */
+  expiredLines: Record<string, string[]>
   checkedAt: number
 }
 
@@ -33,7 +36,7 @@ export function readModelLimits(path = MODEL_LIMITS_PATH): ModelLimitsFile {
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<ModelLimitsFile>
     return {
       entries: Array.isArray(raw.entries) ? raw.entries : [],
-      expiredLines: raw.expiredLines && typeof raw.expiredLines === 'object' ? raw.expiredLines : {},
+      expiredLines: normaliseExpired(raw.expiredLines),
       checkedAt: typeof raw.checkedAt === 'number' ? raw.checkedAt : 0,
     }
   } catch {
@@ -44,4 +47,15 @@ export function readModelLimits(path = MODEL_LIMITS_PATH): ModelLimitsFile {
 /** The entries still in force right now (an expired one is hidden even before the next sweep). */
 export function liveModelLimits(file: ModelLimitsFile, nowMs: number): ModelLimitEntry[] {
   return file.entries.filter((e) => e.resetsAt === null || e.resetsAt > nowMs)
+}
+
+/** Older files kept one string per agent; read both shapes as a list. */
+export function normaliseExpired(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [agent, v] of Object.entries(raw as Record<string, unknown>)) {
+    const list = typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+    if (list.length) out[agent] = list
+  }
+  return out
 }

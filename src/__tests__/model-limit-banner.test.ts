@@ -6,6 +6,7 @@ vi.mock('../web/model-fallback-runner.js', () => ({ readModelFor: () => 'claude-
 vi.mock('../web/channel-intake-monitor.js', () => ({ transcriptDirsFor: () => [] }))
 
 import { findModelLimitBanner, parseModelLimitLine, resetsAtFrom } from '../model-limit-banner.js'
+import { normaliseExpired } from '../web/model-limit-store.js'
 import { sweepModelLimits, planForAgent, bannerFitsModel, limitsFromTranscriptLines, liveModelLimits, EMPTY_MODEL_LIMITS, UNKNOWN_RESET_KEEP_MS } from '../web/model-limit-watch.js'
 
 const ZONE = 'Europe/Budapest'
@@ -253,6 +254,40 @@ describe('transcript source (Revizor P3)', () => {
     const block = '⏺ Agent "Fable limit shape probe 2" failed: Agent terminated early due to an API\n  error: ' + W +
       ' · resets 10pm (Europe/Budapest) (error\n  type rate_limit, HTTP 429, request id req_<id>, model sent\n  to the API: claude-fable-5-2)\n'
     expect(findModelLimitBanner(block)).toMatchObject({ model: 'Fable', source: 'subagent', resetsText: '10pm (Europe/Budapest)', modelId: 'claude-fable-5-2' })
+  })
+})
+
+describe('Revizor P4: a limit recorded shortly before its reset stays gone after it', () => {
+  const at = (h: number, m = 0, s = 0) => new Date(2026, 11, 2, h, m, s).getTime()
+  const OWN = parseModelLimitLine(W + ' · resets 10pm (Europe/Budapest)')!
+  const PANE = 'x\n  ⎿  ' + W + ' · resets 10pm (Europe/Budapest)\n> '
+  function rounds(events: { at: number; sub?: boolean }[], times: number[], model: string, pane: string | null) {
+    let f = EMPTY_MODEL_LIMITS
+    const out: number[] = []
+    for (const t of times) {
+      const ev = events.filter((e) => e.at <= t && t - e.at <= 20 * 60_000)
+        .map((e) => ({ banner: { ...OWN, source: (e.sub ? 'subagent' : 'banner') as 'subagent' | 'banner' }, atMs: e.at }))
+      f = sweepModelLimits(f, [{ agent: 'revizor', banner: pane === null ? null : findModelLimitBanner(pane), planId: null, model, events: ev }], t, ZONE)
+      out.push(liveModelLimits(f, t).length)
+    }
+    return out
+  }
+  const T = [at(21, 52), at(22, 0, 30), at(22, 2, 30), at(22, 4, 30), at(22, 10, 30)]
+  it('E4: own error 21:50 in the transcript, banner still on the pane: 0 after 22:00', () => {
+    expect(rounds([{ at: at(21, 50) }], T, 'claude-fable-5-2', PANE)).toEqual([1, 0, 0, 0, 0])
+  })
+  it('E6: sub-agent event 21:55 (Opus agent), notification on the pane: 0 after 22:00', () => {
+    expect(rounds([{ at: at(21, 55), sub: true }], T, 'claude-opus-5-5', 'x\n' + NOTE + '\n> ')).toEqual([1, 0, 0, 0, 0])
+  })
+  it('E7: two events (21:45, 21:55), banner on the pane: 0 after 22:00', () => {
+    expect(rounds([{ at: at(21, 45) }, { at: at(21, 55) }], T, 'claude-fable-5-2', PANE)).toEqual([1, 0, 0, 0, 0])
+  })
+  it('a new limit the next day still counts', () => {
+    expect(rounds([{ at: at(21, 50) }, { at: new Date(2026, 11, 3, 15, 0).getTime() }],
+      [at(21, 52), at(22, 1), new Date(2026, 11, 3, 15, 2).getTime()], 'claude-fable-5-2', null)).toEqual([1, 0, 1])
+  })
+  it('an older one-string expiredLines file is read as a list', () => {
+    expect(normaliseExpired({ a: 'line', b: ['x', 'y'], c: 3 })).toEqual({ a: ['line'], b: ['x', 'y'] })
   })
 })
 
