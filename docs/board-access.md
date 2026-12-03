@@ -297,6 +297,50 @@ account at another person, and sign in as that colleague.
   before authentication and covers these requests too; the cookie is
   SameSite=Strict.
 
+### Vault keys for the colleague's agent ("Kulcs hozzáadása az ügynökömnek")
+
+A colleague can put a key into the vault for **their own agent**, from the same colleague login. They can only
+add a key; they can never read one back.
+
+- **Which agent.** The owner names it once, in the person's entry: `"vaultAgent": "<agent>"` in
+  `store/board-access.json` (for example `"burkus": { ..., "vaultAgent": "gyula" }`). This is the one place
+  the person -> agent mapping lives. A person without a valid `vaultAgent` gets no vault section, and the API
+  refuses with `no-agent`.
+- **Endpoints** (colleague session only, under `/api/colleague/`, so the path fence is unchanged):
+
+  | Method and path | Body | Result |
+  |---|---|---|
+  | `GET /api/colleague/vault` | | `{ agent, keys: [{ id, name, agent, createdAt, updatedAt, length, prefix }] }`: the colleague's OWN keys, metadata only |
+  | `POST /api/colleague/vault` | `{ name, value }` | `201` new key, `200` own key replaced; the answer is metadata only |
+
+  `GET /api/colleague/me` also returns `vault_agent`.
+- **The vault id** is `<agent>.<name>`, for example `gyula.OPENAI_API_KEY`. `name` may hold letters, digits
+  and `_ . -`, up to 64 characters, and must start with a letter or a digit. The value is at most 8192
+  characters. An id that no agent could read anyway (the SSH or web-login floor) is refused.
+- **Write only.** The value is never sent back, never logged and never put in the ownership file.
+  - The list shows the name, the agent, the save time, the length, and the first 4 characters of a value that
+    is at least 16 characters long.
+  - The vault API itself (`/api/vault*`) stays 403 for a colleague session.
+- **Own keys only.**
+  - `store/colleague-vault-keys.json` records who added which id. It holds no value, is written `0600`, and is on
+    the db-write gate's protected list.
+  - A colleague may replace a key they added.
+  - An id that another colleague added (`409 not-yours`), or one that is already in the vault without a colleague
+    owner, such as the owner's own secret (`409 exists`), is refused and never overwritten.
+  - The list shows only the caller's own keys.
+- **Who may read it.**
+  - On a NEW key the reader allowlist `store/vault-acl.json` gets `[<agent>, <main agent>]` (for example
+    `["gyula", "marveen"]`).
+  - With `VAULT_ACL_MODE=enforce`, and for an agent's own token always, only those agents receive the key.
+  - The owner changes the list the usual way, by editing the file. A replaced key keeps the list the owner set
+    since.
+- **Fail closed.** If `store/vault-acl.json` or `store/colleague-vault-keys.json` exists but cannot be read, the
+  write is refused (`503`). Nothing is overwritten.
+- **Audit.**
+  - A log line `colleague-vault-write`: id, agent, username, created.
+  - A `config_change_log` row `colleague-vault:add|replace`.
+  - Neither contains the value.
+
 ### Reaching it from the office network
 
 The dashboard listens on `WEB_HOST` (default `127.0.0.1`, this machine only).

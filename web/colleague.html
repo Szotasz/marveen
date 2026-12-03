@@ -108,6 +108,21 @@
       <p class="cb-msg" id="cb-new-msg" hidden></p>
     </section>
 
+    <section class="cb-card cb-vault" id="cb-vault" hidden>
+      <h2 data-i18n="colleague.vault.title">Kulcs hozzáadása az ügynökömnek</h2>
+      <p class="cb-muted" id="cb-vault-intro"></p>
+      <form id="cb-vault-form" autocomplete="off">
+        <div class="cb-row">
+          <input class="cb-input" id="cb-vault-name" maxlength="64" required autocomplete="off" spellcheck="false" data-i18n-placeholder="colleague.vault.name" data-i18n-aria="colleague.vault.name">
+          <input class="cb-input cb-title" id="cb-vault-value" type="password" maxlength="8192" required autocomplete="new-password" spellcheck="false" data-i18n-placeholder="colleague.vault.value" data-i18n-aria="colleague.vault.value">
+          <button class="cb-btn primary" type="submit" data-i18n="colleague.vault.submit">Mentés</button>
+        </div>
+      </form>
+      <p class="cb-msg" id="cb-vault-msg" hidden></p>
+      <h3 class="cb-muted" data-i18n="colleague.vault.mine">Az általam hozzáadott kulcsok</h3>
+      <ul class="cb-vault-list" id="cb-vault-list"></ul>
+    </section>
+
     <p class="cb-muted" id="cb-empty" hidden></p>
     <div id="cb-groups" class="cb-board"></div>
   </div>

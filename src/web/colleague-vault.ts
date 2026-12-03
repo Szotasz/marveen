@@ -1,0 +1,187 @@
+// "Kulcs hozzáadása az ügynökömnek": a colleague puts a key into the vault for the ONE sub-agent their
+// board-access person names (people.<id>.vaultAgent), from the colleague login (docs/board-access.md,
+// "Colleague login" -> "Vault keys for the colleague's agent").
+//
+// Write only. A colleague can add a key and replace a key they added themselves; nothing reads a value
+// back: the answers carry metadata only (name, agent, times, length, and a short prefix for a long key).
+// Every other vault entry -- the owner's, another colleague's -- is out of reach: an id that exists in the
+// vault but is not recorded here as this colleague's own is refused, never overwritten.
+//
+// Ownership lives in store/colleague-vault-keys.json (not a secret: no value in it). On a NEW key the reader
+// allowlist (store/vault-acl.json) gets [<agent>, <main agent>]; a replaced key keeps whatever list the owner
+// has set since. The owner changes who may read it the usual way (the ACL file).
+//
+// Failure is closed: an ownership file or an ACL file that exists but cannot be read refuses the write, so a
+// broken file is never overwritten with a fresh one that forgets the owner's entries.
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { STORE_DIR } from '../config.js'
+import { atomicWriteFileSync } from './atomic-write.js'
+import { VAULT_ACL_PATH, isAgentReadableDecodedVaultId, isWebLoginSecretId } from './vault-acl.js'
+
+export const COLLEAGUE_VAULT_PATH = join(STORE_DIR, 'colleague-vault-keys.json')
+
+/** What the colleague types as the key's name: env-var-like, short. */
+export const COLLEAGUE_KEY_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+export const COLLEAGUE_KEY_VALUE_MAX = 8192
+/** A prefix is shown only for a long value, and only this many characters of it. */
+export const PREFIX_MIN_VALUE_LENGTH = 16
+export const PREFIX_LENGTH = 4
+
+export interface ColleagueVaultRecord {
+  username: string
+  person: string
+  agent: string
+  name: string
+  createdAt: string
+  updatedAt: string
+  length: number
+  prefix: string | null
+}
+
+export type ColleagueVaultFile = Record<string, ColleagueVaultRecord>
+
+export interface ColleagueKeyView {
+  id: string
+  name: string
+  agent: string
+  createdAt: string
+  updatedAt: string
+  length: number
+  prefix: string | null
+}
+
+export class ColleagueVaultError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message) }
+}
+
+/** The vault id a colleague key gets: the agent's name, a dot, the key name. */
+export function colleagueSecretId(agent: string, name: string): string {
+  return `${agent}.${name}`
+}
+
+/** Strict read: missing = empty; present but unreadable = throws (the caller refuses the write). */
+export function readColleagueVault(path = COLLEAGUE_VAULT_PATH): ColleagueVaultFile {
+  if (!existsSync(path)) return Object.create(null)
+  let raw: unknown
+  try { raw = JSON.parse(readFileSync(path, 'utf-8')) } catch {
+    throw new ColleagueVaultError(503, 'ownership-unreadable', 'the colleague key list cannot be read; the owner has to fix it')
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ColleagueVaultError(503, 'ownership-unreadable', 'the colleague key list cannot be read; the owner has to fix it')
+  }
+  const out: ColleagueVaultFile = Object.create(null)
+  for (const [id, r] of Object.entries(raw as Record<string, unknown>)) {
+    if (!r || typeof r !== 'object') continue
+    const x = r as Partial<ColleagueVaultRecord>
+    if (typeof x.username !== 'string' || typeof x.agent !== 'string' || typeof x.name !== 'string') continue
+    out[id] = {
+      username: x.username, person: typeof x.person === 'string' ? x.person : '', agent: x.agent, name: x.name,
+      createdAt: typeof x.createdAt === 'string' ? x.createdAt : '', updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
+      length: typeof x.length === 'number' ? x.length : 0, prefix: typeof x.prefix === 'string' ? x.prefix : null,
+    }
+  }
+  return out
+}
+
+/** Strict ACL read for a write: missing = empty; present but not a JSON object = throws. */
+function readAclForWrite(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {}
+  let raw: unknown
+  try { raw = JSON.parse(readFileSync(path, 'utf-8')) } catch {
+    throw new ColleagueVaultError(503, 'acl-unreadable', 'the vault reader list cannot be read; the owner has to fix it')
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ColleagueVaultError(503, 'acl-unreadable', 'the vault reader list cannot be read; the owner has to fix it')
+  }
+  return raw as Record<string, unknown>
+}
+
+/** The colleague's OWN keys, metadata only. */
+export function listOwnKeys(username: string, path = COLLEAGUE_VAULT_PATH): ColleagueKeyView[] {
+  const file = readColleagueVault(path)
+  return Object.entries(file)
+    .filter(([, r]) => r.username === username)
+    .map(([id, r]) => ({ id, name: r.name, agent: r.agent, createdAt: r.createdAt, updatedAt: r.updatedAt, length: r.length, prefix: r.prefix }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export interface SaveDeps {
+  /** Ids already in the vault (any owner). */
+  vaultIds: () => Set<string>
+  /** Writes the value; never logged. */
+  setSecret: (id: string, label: string, value: string) => void
+  /** Agents that exist on this install. */
+  agentExists: (agent: string) => boolean
+  mainAgent: string
+  ownershipPath?: string
+  aclPath?: string
+  now?: () => Date
+}
+
+export interface SaveInput {
+  username: string
+  person: string
+  agent: string | null
+  name: unknown
+  value: unknown
+}
+
+/** Adds or replaces the colleague's own key. Returns the metadata view; the value never leaves. */
+export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: ColleagueKeyView; created: boolean } {
+  const ownershipPath = deps.ownershipPath ?? COLLEAGUE_VAULT_PATH
+  const aclPath = deps.aclPath ?? VAULT_ACL_PATH
+  if (!input.agent) throw new ColleagueVaultError(403, 'no-agent', 'no agent is assigned to this person')
+  if (!deps.agentExists(input.agent)) throw new ColleagueVaultError(409, 'agent-missing', 'the assigned agent does not exist on this install')
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  if (!COLLEAGUE_KEY_NAME_RE.test(name)) {
+    throw new ColleagueVaultError(400, 'bad-name', 'name: letters, digits, _ . - (at most 64, starts with a letter or digit)')
+  }
+  const value = typeof input.value === 'string' ? input.value : ''
+  if (!value.trim()) throw new ColleagueVaultError(400, 'empty-value', 'the key is empty')
+  if (value.length > COLLEAGUE_KEY_VALUE_MAX) throw new ColleagueVaultError(400, 'too-long', `the key is longer than ${COLLEAGUE_KEY_VALUE_MAX} characters`)
+
+  const id = colleagueSecretId(input.agent, name)
+  // The same floor the agent read path uses: an id an agent could never read is never created here.
+  if (!isAgentReadableDecodedVaultId(id) || isWebLoginSecretId(id)) {
+    throw new ColleagueVaultError(400, 'bad-name', 'this name cannot be used for an agent key')
+  }
+
+  // Read both policy files strictly BEFORE writing anything.
+  const own = readColleagueVault(ownershipPath)
+  const acl = readAclForWrite(aclPath)
+
+  const prior = Object.prototype.hasOwnProperty.call(own, id) ? own[id] : undefined
+  if (prior && prior.username !== input.username) {
+    throw new ColleagueVaultError(409, 'not-yours', 'a key with this name was added by someone else')
+  }
+  if (!prior && deps.vaultIds().has(id)) {
+    // Exists in the vault but is not this colleague's: the owner's (or an older) entry. Never overwritten.
+    throw new ColleagueVaultError(409, 'exists', 'a key with this name already exists; choose another name')
+  }
+
+  const now = (deps.now ?? (() => new Date()))().toISOString()
+  deps.setSecret(id, `${name} (${input.username}, ${input.agent})`, value)
+
+  const record: ColleagueVaultRecord = {
+    username: input.username, person: input.person, agent: input.agent, name,
+    createdAt: prior?.createdAt || now, updatedAt: now,
+    length: value.length,
+    prefix: value.length >= PREFIX_MIN_VALUE_LENGTH ? value.slice(0, PREFIX_LENGTH) : null,
+  }
+  own[id] = record
+  atomicWriteFileSync(ownershipPath, JSON.stringify(own, null, 2) + '\n', { mode: 0o600 })
+
+  // Reader allowlist: set on a new key only; a replaced key keeps the owner's later edits. A key the
+  // colleague owns but that has no ACL entry (the owner removed it) gets the default back only when new.
+  if (!prior && !Object.prototype.hasOwnProperty.call(acl, id)) {
+    const readers = [...new Set([input.agent, deps.mainAgent])]
+    acl[id] = readers
+    atomicWriteFileSync(aclPath, JSON.stringify(acl, null, 2) + '\n')
+  }
+
+  return {
+    key: { id, name, agent: input.agent, createdAt: record.createdAt, updatedAt: record.updatedAt, length: record.length, prefix: record.prefix },
+    created: !prior,
+  }
+}

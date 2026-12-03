@@ -50,6 +50,12 @@ export interface BoardPerson {
   role: BoardRole
   reports: string[]
   senderIds: string[]
+  /**
+   * The sub-agent this person may add vault keys for from the colleague login ("Kulcs hozzáadása az
+   * ügynökömnek"), or null. One place for the person -> agent mapping, set by the owner. Only a valid
+   * agent name is kept; anything else reads as null (no vault section for the person).
+   */
+  vaultAgent: string | null
 }
 
 export interface BoardAccessConfig {
@@ -99,6 +105,9 @@ function stringList(v: unknown, opts: { allowNumbers?: boolean } = {}): string[]
   return out
 }
 
+// An agent directory name: lower case, digits, dash; what agents/<name> may be called.
+const VAULT_AGENT_RE = /^[a-z0-9][a-z0-9-]{0,49}$/
+
 /** Normalise any parsed value. Never throws. */
 export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
   if (!isPlainObject(raw)) return brokenBoardAccess()
@@ -117,6 +126,7 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
       role,
       reports: stringList(p.reports),
       senderIds: stringList(p.senderIds, { allowNumbers: true }),
+      vaultAgent: typeof p.vaultAgent === 'string' && VAULT_AGENT_RE.test(p.vaultAgent.trim()) ? p.vaultAgent.trim() : null,
     })
   }
   // Second pass: references must name a known person (exact id), never itself.

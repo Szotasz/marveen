@@ -98,7 +98,55 @@
     $('cb-who').textContent = t('colleague.who', { name: (data.person && data.person.name) || data.username })
     if (!data.board_available) msg('cb-fatal', t('colleague.login.unavailable'), 'err')
     else { msg('cb-fatal', ''); load() }
+    // Vault keys for the person's own agent (write-only; the server never sends a value back).
+    $('cb-vault').hidden = !data.vault_agent
+    if (data.vault_agent) {
+      $('cb-vault-intro').textContent = t('colleague.vault.intro', { agent: data.vault_agent })
+      loadVault()
+    }
   }
+
+  function fmtTime(iso) {
+    const d = new Date(iso)
+    return isNaN(d.getTime()) ? '' : d.toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'hu-HU', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  }
+
+  async function loadVault() {
+    const list = $('cb-vault-list')
+    const r = await api('GET', '/api/colleague/vault')
+    list.textContent = ''
+    if (!r.ok || !r.data) { msg('cb-vault-msg', t('colleague.err.generic', { code: r.status }), 'err'); return }
+    const keys = r.data.keys || []
+    if (!keys.length) { list.append(el('li', t('colleague.vault.none'))); return }
+    for (const k of keys) {
+      const li = el('li', '')
+      const name = el('strong', k.name)
+      const meta = el('span', ' ' + t('colleague.vault.meta', {
+        agent: k.agent, when: fmtTime(k.updatedAt), length: k.length,
+        prefix: k.prefix ? t('colleague.vault.prefix', { prefix: k.prefix }) : '',
+      }))
+      meta.className = 'cb-muted'
+      li.append(name, meta)
+      list.append(li)
+    }
+  }
+
+  $('cb-vault-form').addEventListener('submit', async (e) => {
+    e.preventDefault()
+    msg('cb-vault-msg', '')
+    const name = $('cb-vault-name').value.trim()
+    const value = $('cb-vault-value').value
+    const r = await api('POST', '/api/colleague/vault', { name, value })
+    $('cb-vault-value').value = ''          // the value leaves the page right after the request
+    if (!r.ok) {
+      const code = r.data && r.data.code
+      msg('cb-vault-msg', code ? t('colleague.vault.err.' + code) : t('colleague.err.generic', { code: r.status }), 'err')
+      return
+    }
+    $('cb-vault-name').value = ''
+    msg('cb-vault-msg', t(r.data.created ? 'colleague.vault.saved_new' : 'colleague.vault.saved_replaced', { name: r.data.key.name, agent: r.data.key.agent }), 'ok')
+    loadVault()
+  })
 
   async function load() {
     const r = await api('GET', '/api/board/cards')
