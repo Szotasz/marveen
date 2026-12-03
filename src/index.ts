@@ -36,6 +36,7 @@ import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
 import { notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
+import { sweepBranchReflog } from './action-log.js'
 import { startSpawnBroker } from './web/spawn-broker.js'
 import { startInviteMonitor, stopInviteMonitor } from './web/channel-invites.js'
 import { ensureDiscordChannelGroup } from './web/discord-group-bootstrap.js'
@@ -430,6 +431,7 @@ let stopDecaySweep: (() => void) | null = null
 let digestTimer: NodeJS.Timeout | null = null
 let logRotationInterval: NodeJS.Timeout | null = null
 let scheduledRunSnapshotSweepInterval: NodeJS.Timeout | null = null
+let actionLogReflogInterval: NodeJS.Timeout | null = null
 let heartbeatStarted = false
 let webServer: HttpServer | null = null
 let shuttingDown = false
@@ -454,6 +456,7 @@ const shutdown = (): void => {
     if (digestTimer) clearTimeout(digestTimer)
     if (logRotationInterval) clearInterval(logRotationInterval)
     if (scheduledRunSnapshotSweepInterval) clearInterval(scheduledRunSnapshotSweepInterval)
+    if (actionLogReflogInterval) clearInterval(actionLogReflogInterval)
 
     const hardKill = setTimeout(() => {
       logger.warn({ timeoutMs: SHUTDOWN_HARD_KILL_MS }, 'Graceful shutdown timeout, hard exit')
@@ -595,6 +598,15 @@ async function main(): Promise<void> {
   // most recent 20 (see scheduled-run-snapshot.ts).
   sweepScheduledRunSnapshots()
   scheduledRunSnapshotSweepInterval = setInterval(() => sweepScheduledRunSnapshots(), LOG_ROTATION_SWEEP_MS)
+
+  // Action log (#2838): every move of the install's main branch, read from git's own reflog, so a merge or update
+  // made outside any agent session is recorded too. Idempotent; same hourly cadence.
+  const sweepActionReflog = () => {
+    const added = sweepBranchReflog(PROJECT_ROOT)
+    if (added > 0) logger.info({ added }, 'action-log: main moves recorded from the reflog')
+  }
+  sweepActionReflog()
+  actionLogReflogInterval = setInterval(sweepActionReflog, LOG_ROTATION_SWEEP_MS)
 
   // Daily digest at 23:00 local time, re-armed after every run (armDailyDigest)
   // so a daylight-saving change does not shift it and a failing run does not stop
