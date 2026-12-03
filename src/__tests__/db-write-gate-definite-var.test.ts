@@ -280,8 +280,8 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
   })
 })
 
-// B1 (review of GitHub #3063): a name either shell treats as SPECIAL is never read as its assigned literal. zsh 5.9 has 112
-// special parameters, and several accept the assignment, keep running and hold ANOTHER value: KEYBOARD_HACK keeps one
+// B1 (review of GitHub #3063): a name either shell treats as SPECIAL is never read as its assigned literal. zsh 5.9 has 115
+// special parameters outside the LC_* prefix (four of them only when set in the environment), and several accept the assignment, keep running and hold ANOTHER value: KEYBOARD_HACK keeps one
 // character, HISTCHARS/histchars three, USERNAME its old value. The denylist is not grown name by name: every special name
 // of zsh (the embedded list) and of bash (its documented dynamic and special variables) stays unresolved.
 describe('VARDEFDB1121 B1: special parameters of zsh and bash are not definite literals', () => {
@@ -335,13 +335,21 @@ describe('VARDEFDB1121 B1: special parameters of zsh and bash are not definite l
   const ZSH_RECIPE = 'for k in ${(ko)parameters}; do if [[ ${parameters[$k]} == *special* ]]; then print -r -- $k; fi; done'
   const hasZsh = (() => { const r = spawnSync('zsh', ['--version'], { encoding: 'utf8' }); return !r.error && r.status === 0 })()
   it.skipIf(!hasZsh)('B1e the embedded zsh special-parameter list equals the running zsh list', () => {
-    // A pinned environment: zsh lists some special parameters only when the variable is set (measured on zsh 5.9: LANG,
-    // TERM, TERMINFO, TERMINFO_DIRS and the LC_* names), so the inherited environment made the live list differ per
-    // machine (hu_HU.UTF-8 with LANG: 113 names; env -i: 111). TERM is set because the embedded list was generated with it.
-    const r = spawnSync('zsh', ['-f', '-c', ZSH_RECIPE], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', TERM: 'dumb' } })
+    // A pinned environment with EVERY name zsh lists only when the variable is set (measured on zsh 5.9, one name at a
+    // time under env -i: LANG, TERM, TERMINFO, TERMINFO_DIRS and six LC_* names): the inherited environment made the live
+    // list differ per machine (hu_HU.UTF-8 with LANG: 113 names; env -i: 111), and a name missing from the embedded list
+    // would hide behind an environment that does not set it. The LC_* names are excluded by prefix in the gate, so they
+    // are dropped from the live list here.
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C', TERM: 'dumb',
+      TERMINFO: '/usr/share/terminfo', TERMINFO_DIRS: '/usr/share/terminfo' }
+    for (const lc of ['LC_ALL', 'LC_CTYPE', 'LC_COLLATE', 'LC_MESSAGES', 'LC_NUMERIC', 'LC_TIME']) env[lc] = 'C'
+    const r = spawnSync('zsh', ['-f', '-c', ZSH_RECIPE], { encoding: 'utf8', env })
     expect(r.status, r.stderr).toBe(0)
     expect(r.stderr).toBe('')
-    const live = r.stdout.split('\n').filter(Boolean).sort()
+    const all = r.stdout.split('\n').filter(Boolean)
+    // the pin is load-bearing: each of the ten is listed (a zsh that stopped listing one would make the filter below vacuous)
+    for (const n of Object.keys(env).filter((k) => k !== 'PATH')) expect(all, n).toContain(n)
+    const live = all.filter((n) => !n.startsWith('LC_')).sort()
     expect([...(spg.ZSH_SPECIAL_NAMES ?? [])].sort()).toEqual(live)
   })
 })
