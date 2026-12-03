@@ -59,7 +59,12 @@ fail-closed. Before this sender, the owner had to send an approved draft himself
    - no To;
    - an address it cannot parse;
    - not exactly one `text/plain` body;
-   - more than one HTML body.
+   - more than one HTML body;
+   - a part that is neither the `text/plain` nor the HTML body and has no file name (a mail client may show such a
+     part in place of the body or next to it); it can go out only as a named attachment;
+   - a MIME structure or a header the parser reports as defective (for example a multipart without its boundary).
+
+   In the HTML extract, an element's `title` attribute (shown on hover) is listed as `[cím (title): ...]`.
 3. `sender_check.py` on that letter: the copy audit, the recipient ledger when it is on, the `email_send` level. At
    level 2 the approval whose `content_hash` is the anchor of this envelope is used, once, within its window. The
    standing recipient list never applies to a letter with a Bcc.
@@ -83,18 +88,34 @@ approval, run the same command again.
 
 ## Configuration
 
-Only from the project `.env`. Environment variables are not read, because the sending account is part of the letter.
+The sending credentials live in the vault under two fixed ids:
 
-| Key | Value |
+| Vault id | Value |
 |---|---|
-| `GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY` | vault id of the OAuth client JSON (`client_id`, `client_secret`; the Google download with `installed` or `web` works too) |
-| `GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY` | vault id of a refresh token with the `gmail.compose` scope |
-| `WEB_PORT` | the dashboard port (default 3420) |
+| `mail-send-gmail-client` | the OAuth client JSON (`client_id`, `client_secret`; the Google download with `installed` or `web` works too) |
+| `mail-send-gmail-refresh` | a refresh token with the `gmail.compose` scope |
+
+No generic vault path serves them: the value route answers 403, `resolve` refuses them, a binding to an env var or a
+header is refused with 400, `scripts/vault-resolve.mjs` and `scripts/vault-headers-helper.mjs` refuse them, and an
+agent's own token cannot read them. Every `mail-send-` id is treated this way (`isMailSendSecretId`,
+`src/web/vault-acl.ts`).
+
+The sender never reads them. It asks the dashboard for an access token (`POST /api/mail/gmail-send-draft/token`, with
+the shared dashboard token from `store/.dashboard-token`). The dashboard exchanges the refresh token with Google in its
+own process (`src/web/mail-send-token.ts`) and answers with the access token only (`Cache-Control: no-store`). The
+route accepts the owner's session and the shared token; a sub-agent's own token gets 403.
+
+From the project `.env`, only `WEB_PORT` is read (the dashboard port, default 3420). Environment variables are not
+read, because the sending account is part of the letter.
+
+Remaining risk: whoever holds the shared dashboard token can ask for an access token, which works until Google's own
+expiry. The refresh token and the client secret do not leave the dashboard process.
 
 ## Boundaries
 
-- Network: a closed list of requests (the token refresh, this draft's read, the profile, `messages.send`, this
-  draft's delete, and the two vault reads on the loopback dashboard). The sender uses no proxy from the environment
+- Network: a closed list of requests (the token request on the loopback dashboard at the `.env` port, this draft's
+  read, the profile, `messages.send`, and this draft's delete). No request goes to the vault or to Google's token
+  endpoint. The sender uses no proxy from the environment
   and follows no redirect.
 - A sub-agent cannot run it: `scripts/email-send-gate.mjs` and its Python twin treat any segment that names
   `gmail-send-draft.py` as a send.

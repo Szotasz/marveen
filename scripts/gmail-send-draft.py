@@ -34,17 +34,13 @@ On a level-2 refusal the sender prints the anchor and the envelope as
 server show the owner the letter itself (src/approval-envelope.ts
 verifiedEnvelope), on the dashboard and on a channel that decides with buttons.
 
-Configuration, ONLY from the project .env (never os.environ: whichever account
-sends is part of the letter, and an environment value can be set by any shell
-spelling in front of the call, which no gate reads):
-  GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY   vault id of the OAuth client JSON
-                                       ({"client_id","client_secret"}, or the
-                                       Google download with "installed"/"web")
-  GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY  vault id of a refresh token with the
-                                       gmail.compose scope
+Credential (review 6154447019, required 2 (a)): the OAuth client JSON and the refresh token (gmail.compose, which can
+send) are the vault entries `mail-send-gmail-client` and `mail-send-gmail-refresh`. The `mail-send-` prefix keeps them
+off every generic vault path (the value route, resolve, bindings, the .mjs resolvers), like a web login password: no
+holder of the shared token can read them. The dashboard does the token exchange in its own process
+(POST /api/mail/gmail-send-draft/token) and hands this sender only a short-lived access token.
+Configuration, ONLY from the project .env (never os.environ):
   WEB_PORT                            the dashboard port (default 3420)
-The vault is read through the dashboard API with store/.dashboard-token, as
-scripts/support-mail/lib.py reads the support mailbox password.
 
 Network: a closed list of requests (ALLOWED below), no proxy from the
 environment, no redirect. Exit codes: 0 sent; 2 usage; 3 refused (the reason
@@ -76,7 +72,6 @@ from html.parser import HTMLParser
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(_HERE)
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
-TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRAFT_ID_RX = re.compile(r"[A-Za-z0-9_-]{1,256}")
 REFUSED = "KULDES MEGTAGADVA"
 
@@ -108,15 +103,13 @@ def env_file_value(key, default=""):
 
 
 def allowed(method, url, draft_id, port):
-    """The closed list of requests this sender makes."""
-    dash = f"http://localhost:{port}/api/vault/"
-    return ((method == "POST" and url == TOKEN_URL)
+    """The closed list of requests this sender makes. No vault read and no direct token endpoint any more: the access
+    token comes from the dashboard (review 6154447019, required 2 (a))."""
+    return ((method == "POST" and url == f"http://localhost:{port}{DASH_TOKEN_PATH}")
             or (method == "GET" and url == f"{GMAIL}/drafts/{draft_id}?format=raw")
             or (method == "GET" and url == f"{GMAIL}/profile")
             or (method == "POST" and url == f"{GMAIL}/messages/send")
-            or (method == "DELETE" and url == f"{GMAIL}/drafts/{draft_id}")
-            or (method == "GET" and url.startswith(dash)
-                and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", url[len(dash):]) is not None))
+            or (method == "DELETE" and url == f"{GMAIL}/drafts/{draft_id}"))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -150,46 +143,27 @@ def call(ctx, method, url, body=None, headers=None):
     return ctx["http"](method, url, body, headers)
 
 
-def vault_get(ctx, key):
-    try:
-        with open(os.path.join(ROOT, "store", ".dashboard-token"), encoding="utf-8") as fh:
-            tok = fh.read().strip()
-    except OSError as exc:
-        raise Refusal(f"a dashboard-token nem olvashato ({exc.__class__.__name__}); a vault nem erheto el")
-    status, data = call(ctx, "GET", f"http://localhost:{ctx['port']}/api/vault/{key}",
-                        headers={"Authorization": "Bearer " + tok})
-    if status != 200:
-        raise Refusal(f"a vault nem adta ki a(z) {key} bejegyzest (HTTP {status})")
-    try:
-        value = json.loads(data).get("value", "")
-    except ValueError:
-        value = ""
-    if not value:
-        raise Refusal(f"a vault {key} bejegyzese ures")
-    return value
+DASH_TOKEN_PATH = "/api/mail/gmail-send-draft/token"
 
 
 def access_token(ctx):
-    client_key = env_file_value("GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY")
-    refresh_key = env_file_value("GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY")
-    if not client_key or not refresh_key:
-        raise Refusal("a piszkozat-kuldo nincs beallitva: a .env-ben kell a GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY es a "
-                      "GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY (a vault-bejegyzesek azonositoja)")
+    """A short-lived access token from the dashboard, which exchanges the refresh token in its own process; the client
+    secret and the refresh token never reach this process (review 6154447019, required 2 (a))."""
     try:
-        c = json.loads(vault_get(ctx, client_key))
-        c = c.get("installed") or c.get("web") or c
-        cid, secret = c["client_id"], c["client_secret"]
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise Refusal(f"a(z) {client_key} vault-bejegyzes nem OAuth kliens JSON")
-    form = urllib.parse.urlencode({"client_id": cid, "client_secret": secret, "grant_type": "refresh_token",
-                                   "refresh_token": vault_get(ctx, refresh_key)}).encode()
-    status, data = call(ctx, "POST", TOKEN_URL, form, {"Content-Type": "application/x-www-form-urlencoded"})
+        with open(os.path.join(ROOT, "store", ".dashboard-token"), encoding="utf-8") as fh:
+            dash = fh.read().strip()
+    except OSError as exc:
+        raise Refusal(f"a dashboard-token nem olvashato ({exc.__class__.__name__}); a token nem kerheto")
+    status, data = call(ctx, "POST", f"http://localhost:{ctx['port']}{DASH_TOKEN_PATH}", b"{}",
+                        {"Authorization": "Bearer " + dash, "Content-Type": "application/json"})
     try:
-        tok = json.loads(data).get("access_token") if status == 200 else None
+        body = json.loads(data)
     except ValueError:
-        tok = None
+        body = {}
+    tok = body.get("access_token") if status == 200 and isinstance(body, dict) else None
     if not tok:
-        raise Refusal(f"a Google nem adott hozzaferesi tokent (HTTP {status})")
+        code = body.get("code") if isinstance(body, dict) else None
+        raise Refusal(f"a dashboard nem adott hozzaferesi tokent (HTTP {status}{', ' + str(code) if code else ''})")
     return tok
 
 
@@ -217,6 +191,17 @@ _LIST_HEADERS = frozenset({"to", "cc", "bcc"})
 _SINGLE_HEADERS = frozenset({"from", "subject", "date", "message-id", "in-reply-to", "references", "mime-version",
                              "content-type", "content-transfer-encoding", "content-language"})
 _HEADER_LINE = re.compile(rb"[!-9;-~]+:")
+
+
+def _refuse_defects(msg):
+    """Review 6154447019 (recommended): any defect the parser records in the MIME structure or in a header fails
+    closed, so a parse disagreement between this reader and a mail client never goes out."""
+    for part in msg.walk():
+        if part.defects:
+            raise Refusal(f"a piszkozat MIME-szerkezete hibas ({part.defects[0].__class__.__name__}); fail-closed")
+        for _k, v in part.items():
+            if getattr(v, "defects", None):
+                raise Refusal(f"a piszkozat egy fejlece hibas ({v.defects[0].__class__.__name__}); fail-closed")
 
 
 def check_headers(raw, msg):
@@ -359,6 +344,9 @@ class _VisibleText(HTMLParser):
             return
         if tag == "title":
             self.skip.append(tag)
+        elif a.get("title", "").strip():
+            # Review 6154447019 (recommended): the title attribute shows on hover, so its text joins the extract.
+            self.parts.append(f"[cím (title): {a['title'].strip()}]")
         if tag in self._BREAK:
             self.parts.append("\n")
         if tag == "a":
@@ -542,6 +530,7 @@ HTML_WARNING = ("A HTML formázása elrejthet vagy hozzátehet szöveget; a kivo
 def letter_of(raw, thread_id, profile_address):
     """The letter as sender_check checks it and the owner approves it, read from the draft's own bytes."""
     msg = BytesParser(policy=policy.default).parsebytes(raw)
+    _refuse_defects(msg)
     check_headers(raw, msg)
     to, cc, bcc = _addresses(msg, "To"), _addresses(msg, "Cc"), _addresses(msg, "Bcc")
     if not to:
@@ -563,14 +552,20 @@ def letter_of(raw, thread_id, profile_address):
         if part.is_multipart():
             continue
         ctype = part.get_content_type()
-        is_attachment = part.get_content_disposition() == "attachment" or bool(part.get_filename())
+        name = part.get_filename()
+        is_attachment = part.get_content_disposition() == "attachment" or bool(name)
         payload = part.get_payload(decode=True) or b""
         if not is_attachment and ctype == "text/plain":
             plain.append(part.get_content())
         elif not is_attachment and ctype == "text/html":
             html.append(part.get_content())
+        elif not name:
+            # Review 6154447019, required 1: a part that is neither the plain nor the HTML body must be a NAMED
+            # attachment; a nameless one (a mail client may render it in place of, or next to, the body) is refused.
+            raise Refusal(f"a piszkozatban {ctype} tipusu, nev nelkuli resz van, ami nem a szoveges vagy a HTML torzs: "
+                          "csak nevesitett mellekletkent kuldheto; fail-closed")
         else:
-            others.append({"name": part.get_filename() or f"({ctype})", "sha256": hashlib.sha256(payload).hexdigest()})
+            others.append({"name": name, "sha256": hashlib.sha256(payload).hexdigest()})
     if len(plain) != 1:
         raise Refusal(f"a piszkozatban {len(plain)} szoveges (text/plain) torzs van, nem pontosan egy: a jovahagyas "
                       "nem tudna egyertelmuen egy szoveget mutatni; fail-closed")

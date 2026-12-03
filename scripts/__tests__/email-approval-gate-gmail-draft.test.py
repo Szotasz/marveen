@@ -5,7 +5,7 @@ bytes that were checked are the bytes that go out.
 
 Every case runs the SHIPPED sender from a disposable copy of the project
 (scripts/gmail-send-draft.py + scripts/hooks, its own store/ and .env), never
-the repo's own store, with the network replaced by a fake (the vault, the token
+the repo's own store, with the network replaced by a fake (the dashboard's token
 endpoint and the Gmail API). Also: the main agent's gate passes ONLY the literal
 canonical call through (the sender checks itself), and the sub-agent gate's
 twins treat the sender as a send in every spelling.
@@ -59,9 +59,7 @@ def make_project(td, level=2, env_lines=None):
         resolved_at INTEGER, resolved_by TEXT, content_hash TEXT, consumed_at INTEGER)""")
     con.commit()
     con.close()
-    lines = env_lines if env_lines is not None else [
-        "GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY=GMAIL_CLIENT", "GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY=GMAIL_COMPOSE_REFRESH",
-        "WEB_PORT=3999"]
+    lines = env_lines if env_lines is not None else ["WEB_PORT=3999"]
     with open(os.path.join(root, ".env"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return root
@@ -107,18 +105,20 @@ def draft(to="owner@example.com", cc=None, bcc=None, subject="Test", body="Hello
 
 
 class Fake:
-    def __init__(self, raw, thread="18c0ffee", send_status=200, delete_status=204, profile="owner@example.com"):
+    def __init__(self, raw, thread="18c0ffee", send_status=200, delete_status=204, profile="owner@example.com",
+                 token_status=200):
         self.raw, self.thread, self.send_status, self.delete_status, self.profile = raw, thread, send_status, delete_status, profile
+        self.token_status = token_status
         self.calls = []
+        self.headers = []
 
     def __call__(self, method, url, body=None, headers=None):
         self.calls.append((method, url, body))
-        if "/api/vault/GMAIL_CLIENT" in url:
-            return 200, json.dumps({"value": json.dumps({"installed": {"client_id": "cid", "client_secret": "sec"}})}).encode()
-        if "/api/vault/GMAIL_COMPOSE_REFRESH" in url:
-            return 200, json.dumps({"value": "refresh-not-real"}).encode()
-        if url == "https://oauth2.googleapis.com/token":
-            return 200, json.dumps({"access_token": "ya29.not-real"}).encode()
+        self.headers.append(dict(headers or {}))
+        if url == "http://localhost:3999/api/mail/gmail-send-draft/token" and method == "POST":
+            if self.token_status != 200:
+                return self.token_status, json.dumps({"error": "no", "code": "forbidden"}).encode()
+            return 200, json.dumps({"access_token": "ya29.not-real", "expires_in": 3599}).encode()
         if "/drafts/" in url and method == "GET":
             return 200, json.dumps({"id": "r-1", "message": {"id": "m1", "threadId": self.thread,
                                                              "raw": base64.urlsafe_b64encode(self.raw).decode()}}).encode()
@@ -268,15 +268,25 @@ with tempfile.TemporaryDirectory() as td:
 
 print("configuration and network: only the project .env, only the listed requests")
 with tempfile.TemporaryDirectory() as td:
-    root = make_project(td, env_lines=["WEB_PORT=3999"])
-    os.environ["GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY"] = "GMAIL_CLIENT"
-    os.environ["GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY"] = "GMAIL_COMPOSE_REFRESH"
-    try:
-        f = Fake(draft())
-        code, out, err, _ = run(root, f)
-    finally:
-        del os.environ["GMAIL_SEND_DRAFT_CLIENT_VAULT_KEY"], os.environ["GMAIL_SEND_DRAFT_REFRESH_VAULT_KEY"]
-    check("vault keys from the environment are not read: refused, no request at all", code == 3 and f.calls == [], err[:400])
+    # Review 6154447019, required 2 (a): the sender never reads the client secret or the refresh token; it asks the
+    # dashboard for a short-lived access token, with the shared dashboard token, on the loopback port of the .env.
+    root = make_project(td, level=3)
+    f = Fake(draft())
+    code, out, err, _ = run(root, f)
+    check("the first request is the dashboard token endpoint on the .env port, with the dashboard token",
+          code == 0 and f.calls[0][:2] == ("POST", "http://localhost:3999/api/mail/gmail-send-draft/token")
+          and f.headers[0].get("Authorization") == "Bearer dash-token-not-real", err[:400])
+    check("no request to the vault and none to Google's token endpoint",
+          not any("/api/vault" in u or "oauth2.googleapis.com" in u for _, u, _ in f.calls))
+    check("the Gmail requests carry the access token the dashboard gave",
+          all(h.get("Authorization") == "Bearer ya29.not-real" for (_, u, _), h in zip(f.calls, f.headers) if "gmail.googleapis.com" in u))
+    f = Fake(draft(), token_status=403)
+    code, out, err, _ = run(root, f)
+    check("the dashboard refuses the token: refused, no Gmail request", code == 3 and len(f.calls) == 1 and "HTTP 403" in err, err[:400])
+    os.remove(os.path.join(root, "store", ".dashboard-token"))
+    f = Fake(draft())
+    code, out, err, _ = run(root, f)
+    check("no dashboard token file: refused, no request at all", code == 3 and f.calls == [], err[:400])
 with tempfile.TemporaryDirectory() as td:
     root = make_project(td, level=3)
     mod = load_sender(root)
@@ -284,6 +294,11 @@ with tempfile.TemporaryDirectory() as td:
     check("drafts.send is not on the list", not a("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", "r-1", "3999"))
     check("another draft's read is not on the list", not a("GET", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r-2?format=raw", "r-1", "3999"))
     check("another host is not on the list", not a("POST", "https://evil.example.com/token", "r-1", "3999"))
+    check("Google's token endpoint is not on the list", not a("POST", "https://oauth2.googleapis.com/token", "r-1", "3999"))
+    check("a vault read is not on the list", not a("GET", "http://localhost:3999/api/vault/mail-send-gmail-refresh", "r-1", "3999"))
+    check("the dashboard token endpoint on another port is not on the list",
+          not a("POST", "http://localhost:3420/api/mail/gmail-send-draft/token", "r-1", "3999"))
+    check("the dashboard token endpoint on the .env port is", a("POST", "http://localhost:3999/api/mail/gmail-send-draft/token", "r-1", "3999"))
     check("the listed send is", a("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "r-1", "3999"))
     for bad in ("../x", "r 1", "", "r-1;x", "-r1"):
         f = Fake(draft())
@@ -524,6 +539,39 @@ with tempfile.TemporaryDirectory() as td:
     p = subprocess.run([sys.executable, os.path.join(root, "scripts", "gmail-send-draft.py"), "--draft-id", "r-1"],
                        capture_output=True, text=True, timeout=60)
     check("a dashboard that does not answer (before anything is sent): exit 4", p.returncode == 4 and "semmi nem ment ki" in p.stderr, p.stderr[-300:])
+
+
+print("review 6154447019: a nameless part that is not the body, a broken MIME structure, the title attribute")
+with tempfile.TemporaryDirectory() as td:
+    root = make_project(td, level=3)
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "owner@example.com", "a@example.com", "x"
+    m.set_content("Hello,\nthis is a test.\n")
+    m.add_related(b"\x89PNG not-real", maintype="image", subtype="png", cid="<img1@example.com>")
+    f = Fake(bytes(m))
+    code, out, err, _ = run(root, f)
+    check("a nameless image/png part: refused, nothing sent", code == 3 and f.sends() == [] and "nev nelkuli" in err, err[:400])
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "owner@example.com", "a@example.com", "x"
+    m.set_content("Hello,\nthis is a test.\n")
+    m.add_attachment(b"\x89PNG not-real", maintype="image", subtype="png", filename="logo.png")
+    f = Fake(bytes(m))
+    code, out, err, _ = run(root, f)
+    check("the same image as a named attachment: sent", code == 0 and len(f.sends()) == 1, err[:400])
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "owner@example.com", "a@example.com", "x"
+    m.set_content("Hello,\nthis is a test.\n")
+    m.add_attachment(b"not-real", maintype="application", subtype="octet-stream", disposition="inline")
+    f = Fake(bytes(m))
+    code, out, err, _ = run(root, f)
+    check("a nameless inline application/octet-stream part: refused, nothing sent", code == 3 and f.sends() == [], err[:400])
+    broken = (b"From: owner@example.com\nTo: a@example.com\nSubject: x\nMIME-Version: 1.0\n"
+              b'Content-Type: multipart/mixed; boundary="b1"\n\nno boundary line at all\n')
+    f = Fake(broken)
+    code, out, err, _ = run(root, f)
+    check("a multipart without its boundary (a MIME defect): refused, nothing sent", code == 3 and f.sends() == [], err[:400])
+    shown = html_text_of(root, '<p title="hidden note">Hello</p>')
+    check("the title attribute joins the HTML extract", "hidden note" in shown and "Hello" in shown, repr(shown))
 
 print(f"\n{'ALL PASS' if not failed else f'{len(failed)} FAILED: ' + '; '.join(failed)}")
 sys.exit(1 if failed else 0)
