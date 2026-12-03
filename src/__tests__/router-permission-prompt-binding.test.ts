@@ -20,6 +20,8 @@
 // the old not-ready text -- so the assertion is about the pane, not a constant.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

@@ -4,6 +4,8 @@
 // is the real database (in memory); only the session side (tmux) is faked, nothing is typed anywhere.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
+
 const sent = vi.hoisted(() => ({ calls: [] as Array<{ session: string; text: string }> }))
 
 vi.mock('../logger.js', () => ({
