@@ -612,7 +612,7 @@ export function reviewText(buf: Buffer): { text: string; invalidUtf8: number; co
 
 // Invisible to a reader, read by the model: zero-width, bidi controls, the
 // Unicode tag block. Escaped so this source file stays plain ASCII.
-const INVISIBLE_RE = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]|[\u{E0000}-\u{E007F}]/gu
+const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu
 
 // The same shapes scripts/hooks/browser-content-notice.py names, plus the
 // install/exec and persistence shapes a skill has no reason to carry.
