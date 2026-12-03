@@ -97,6 +97,8 @@ jobs:
       # machines (update.sh, the dashboard, the Bridge repair step), so its
       # restore/leave rules run here, including a real conflicted stash pop.
       - run: python3 scripts/__tests__/install-drift-repair.test.py
+      # #2838: the action lookup answers "did it already happen?"; a wrong miss misleads an agent.
+      - run: python3 scripts/__tests__/action-lookup.test.py
       # MANAGEDSETTINGSWRITE1103: the one writer of the machine-wide
       # managed-settings.json runs as root on customer machines; its refusals
       # (invalid JSON, symlinked file, planted tmp symlink, writable dir) run here.
