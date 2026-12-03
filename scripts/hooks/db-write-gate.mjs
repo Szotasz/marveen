@@ -151,7 +151,10 @@ function workerHomeTargets(homeRel) {
 // The caller's OWN agent directory stays free (`notCaller`): that is how an agent learns, writing its own skills,
 // rules and CLAUDE.md (Laci, 2026-11-18). The main agent is not on this list. The dashboard's writes (scaffold,
 // skill approval) are not tool calls.
-const INSTRUCTION_SURFACES = [{ sub: 'CLAUDE.md' }, { sub: 'CLAUDE.local.md' }, { sub: '.claude/CLAUDE.md' },
+// SOULNOLOAD1114 (Dani, #3276): SOUL.md too. Its text is copied into the same directory's CLAUDE.md on every start
+// (agent-scaffold.ts ensureSoulSection), so it is an instruction surface like the CLAUDE.md, with the same rule: the
+// root's and another agent's are denied, the own one is free.
+const INSTRUCTION_SURFACES = [{ sub: 'CLAUDE.md' }, { sub: 'CLAUDE.local.md' }, { sub: '.claude/CLAUDE.md' }, { sub: 'SOUL.md' },
   ...['rules', 'skills', 'commands', 'agents', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
 const CONFIG_INSTRUCTION_SURFACES = [{ sub: '.claude-config/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude-config/${d}`, dir: true }))]

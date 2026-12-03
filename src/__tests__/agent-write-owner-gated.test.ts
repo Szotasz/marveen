@@ -22,6 +22,7 @@ const { PROJECT_ROOT, MAIN_AGENT_ID } = await import('../config.js')
 const PROVIDERS_PATH = join(PROJECT_ROOT, 'store', 'custom-providers.json')
 let providersBefore: string | null = null
 const { AGENT_PUT_OWNER_FIELDS, AGENT_PUT_WRITABLE_FIELDS, agentPutOwnerFields } = await import('../web/agent-put-fields.js')
+const { ensureSoulSection } = await import('../web/agent-scaffold.js')
 
 const AGENT = '__test-agent-write-owner-gated'
 const DIR = agentDir(AGENT)
@@ -122,6 +123,22 @@ describe('PUT /api/agents/:name with the bare shared token', () => {
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, { kind: 'device', scope: 'full', device: 'Bridge' }, { claudeMd: '# x\n' }))).toBe(true)
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, { kind: 'device', scope: 'operator', device: 'Op' }, { claudeMd: '# x\n' }, ownerCookie()))).toBe(true)
     expect(snapshot()['CLAUDE.md']).toBe(ORIGINAL['CLAUDE.md'])
+  })
+})
+
+// SOULNOLOAD1114 (Samu, #3276): SOUL.md is now an instruction surface in db-write-gate (a sub-agent's tool call may not
+// write another agent's or the root's). The owner's path is the dashboard editor: a server-side write behind the owner
+// session, which no PreToolUse hook sees. It must keep working, and its text must reach the agent's next start.
+describe('PUT soulMd with the owner session: saved, and copied into the CLAUDE.md at the next start', () => {
+  it('200, SOUL.md holds the new text, ensureSoulSection puts it in the generated block', async () => {
+    const r = await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, SESSION, { soulMd: 'Owner edited soul.\n' })
+    expect(r.status).toBe(200)
+    expect(readFileSync(join(DIR, 'SOUL.md'), 'utf-8')).toBe('Owner edited soul.\n')
+    ensureSoulSection(AGENT)
+    const claudeMd = readFileSync(join(DIR, 'CLAUDE.md'), 'utf-8')
+    expect(claudeMd.startsWith(ORIGINAL['CLAUDE.md'].trimEnd())).toBe(true)
+    expect(claudeMd).toContain('<!-- BEGIN GENERATED: soul ')
+    expect(claudeMd).toContain('Owner edited soul.')
   })
 })
 

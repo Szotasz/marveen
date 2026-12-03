@@ -4797,6 +4797,110 @@ export function ensurePaneAtEscapeSection(name: string): void {
   atomicWriteFileSync(claudeMdPath, updated)
 }
 
+// ---- The agent's SOUL.md in its own context (SOULNOLOAD1114) ----
+//
+// SOUL.md (the personality the dashboard shows and edits) never had a loading path: neither the launcher nor the
+// generated CLAUDE.md read it (measured 2026-11-14). Owner decision (A, 2026-12-02): it loads, from the CLAUDE.md.
+//
+// NOT as an import line. An import INSIDE an imported file is expanded as well: measured 2026-12-02 on Claude Code
+// 2.1.333 (claude -p, no tools, canary files), a SOUL.md imported from the CLAUDE.md put the file named on one of
+// its own at-sign lines into the context, with no tool call. A SOUL.md is written from the dashboard and travels in
+// agent packages, so an import would make it a way to attach any file next to the agent. Instead its TEXT is
+// copied into this generated block on every start, with a backslash before every at-sign that does not follow a
+// letter, a digit or a backslash (fail-closed, Dani #3276; a superset of the ENVATLEAK1114 pane rule in pane-text.ts).
+// Measured the same day inside a CLAUDE.md: an at-sign at the line start or after a space or a no-break space is
+// expanded; after a backslash, a letter, a parenthesis or a colon it is not. The other forms were not measured,
+// hence fail-closed. Every "<!--" in the text is broken up, so the text can never close this
+// block or forge another generated block's marker.
+//
+// A missing, unreadable or empty SOUL.md removes the block, so an agent without one starts exactly as before. The
+// block is never compacted into CLAUDE-details.md (that file is not loaded, and loading is the point). An edit of
+// SOUL.md reaches the agent at its next start.
+const SOUL_BEGIN = '<!-- BEGIN GENERATED: soul (copied from SOUL.md on every start, edit SOUL.md instead) -->'
+const SOUL_END = '<!-- END GENERATED: soul -->'
+const SOUL_BLOCK_RE = new RegExp(
+  `\\n*${SOUL_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${SOUL_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n*`,
+)
+/** An at-sign not after a letter, a digit or a backslash: the soul copy escapes it (fail-closed, Dani #3276). */
+const SOUL_AT_FAILCLOSED_RX = new RegExp('(?<![\\p{L}\\p{N}\\\\])' + String.fromCharCode(64), 'gu')
+/** The most SOUL.md text copied into the context; longer text is cut, and the cut is said in the block. */
+export const SOUL_MAX_CHARS = 16_000
+
+/** The SOUL.md text cut to SOUL_MAX_CHARS: at the last line break inside the limit, or (one long line) never between
+ *  the two halves of a surrogate pair. */
+export function cutSoulText(text: string): { kept: string; cut: boolean } {
+  if (text.length <= SOUL_MAX_CHARS) return { kept: text, cut: false }
+  let kept = text.slice(0, SOUL_MAX_CHARS)
+  const nl = kept.lastIndexOf('\n')
+  if (nl > 0) kept = kept.slice(0, nl)
+  else if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1)
+  return { kept: kept.trimEnd(), cut: true }
+}
+
+/** The block body for a SOUL.md text, or null when there is nothing to load (empty or whitespace only). The main
+ *  agent's block sits in the install root's CLAUDE.md, which every sub-agent under the root loads as well (by design,
+ *  unless ROOT_CLAUDEMD_EXCLUDE_AGENTS): so it names whose personality it is (Samu, #3276 review). */
+export function buildSoulBody(soul: string, forMain = false): string | null {
+  const text = soul.replace(/\r\n?/g, '\n').trim()
+  if (!text) return null
+  const en = agentTextLang() === 'en'
+  const { kept, cut } = cutSoulText(text)
+  // A backslash before EVERY at-sign that does not follow a letter, a digit or a backslash (fail-closed, Dani #3276).
+  // It covers the measured pane rule (line start, whitespace, ';') and the forms that were never measured (after a
+  // quote, a backtick, a bracket, a brace, '<', a comma or '|'); an email address (after a letter) keeps its shape.
+  const safe = kept.replace(/<!--/g, '<!- -').replace(SOUL_AT_FAILCLOSED_RX, '\\$&')
+  const lines = forMain
+    ? (en
+        ? [`## Personality of the main agent (${MAIN_AGENT_ID}, from the root SOUL.md)`, '',
+            `This is a copy of the main agent's (${MAIN_AGENT_ID}) SOUL.md, refreshed at every start. It describes the main agent only: an agent with its own CLAUDE.md follows the personality block in that file, not this one. A backslash before an at-sign is not part of the original.`]
+        : [`## A fő ügynök személyisége (${MAIN_AGENT_ID}, a gyökér SOUL.md-ből)`, '',
+            `Ez a fő ügynök (${MAIN_AGENT_ID}) SOUL.md-jének másolata, minden induláskor frissül. Csak a fő ügynököt írja le: akinek saját CLAUDE.md-je van, az a saját fájljában álló személyiség-blokkot követi, nem ezt. A kukac előtti fordított perjel nem része az eredetinek.`])
+    : (en
+        ? ['## Personality (from SOUL.md)', '',
+            'This is a copy of your SOUL.md, refreshed at every start: an edit reaches you at your next start. A backslash before an at-sign is not part of the original.']
+        : ['## Személyiség (a SOUL.md-ből)', '',
+            'Ez a SOUL.md-d másolata, minden induláskor frissül: a szerkesztés a következő indulásodkor ér ide. A kukac előtti fordított perjel nem része az eredetinek.'])
+  lines.push('', safe)
+  if (cut) lines.push('', en ? `[SOUL.md is longer than ${SOUL_MAX_CHARS} characters: the rest is not loaded.]` : `[A SOUL.md hosszabb ${SOUL_MAX_CHARS} karakternél: a többi nem töltődik be.]`)
+  return lines.join('\n')
+}
+
+/** The CLAUDE.md text with the soul block put in, replaced or taken out (pure; ensureSoulSection writes it). */
+export function withSoulBlock(claudeMd: string, soul: string | null, forMain = false): string {
+  const body = soul === null ? null : buildSoulBody(soul, forMain)
+  const has = SOUL_BLOCK_RE.test(claudeMd)
+  if (body === null) return has ? claudeMd.replace(SOUL_BLOCK_RE, '\n\n').trimEnd() + '\n' : claudeMd
+  const block = `${SOUL_BEGIN}\n${body}\n${SOUL_END}`
+  return has
+    ? claudeMd.replace(SOUL_BLOCK_RE, () => `\n\n${block}\n\n`).trimEnd() + '\n'
+    : claudeMd.trimEnd() + '\n\n' + block + '\n'
+}
+
+// Idempotently ensures the soul block matches the agent's SOUL.md (next to its CLAUDE.md: the agent dir, or the
+// project root for the main agent). Called from the same surfaces as the other sections (web.ts for the main agent,
+// agent-process.ts for the rest). Not from scaffoldAgentDir: no CLAUDE.md exists yet there (the create route writes
+// it later), so a new agent gets the block at its first start, like every other generated section.
+export function ensureSoulSection(name: string): void {
+  const base = name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name)
+  const claudeMdPath = join(base, 'CLAUDE.md')
+  if (!existsSync(claudeMdPath)) return
+  let existing: string
+  try {
+    existing = readFileSync(claudeMdPath, 'utf-8')
+  } catch {
+    return
+  }
+  let soul: string | null = null
+  try {
+    if (existsSync(join(base, 'SOUL.md'))) soul = readFileSync(join(base, 'SOUL.md'), 'utf-8')
+  } catch (err) {
+    logger.warn({ err, name }, 'SOUL.md unreadable: the soul block is left out')
+  }
+  const updated = withSoulBlock(existing, soul, name === MAIN_AGENT_ID)
+  if (updated === existing) return
+  atomicWriteFileSync(claudeMdPath, updated)
+}
+
 // Idempotently ensures the autonomy-wiring block is present and current in the
 // agent's CLAUDE.md. Called on every startAgentProcess() alongside
 // ensureFleetRosterSection() so that existing agents receive the block
