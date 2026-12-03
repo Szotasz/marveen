@@ -640,7 +640,8 @@ describe('savePdfDownload (atomic local output)', () => {
 
   it('writes exact bytes atomically with mode 0600 and leaves no temp file', async () => {
     const out = await m.savePdfDownload(outDir, 'riport.docx', PDF)
-    expect(out).toBe(join(outDir, 'riport.pdf'))
+    // savePdfDownload writes under the realpath of the download dir; on macOS tmpdir() is /var, a link to /private/var.
+    expect(out).toBe(join(realpathSync(outDir), 'riport.pdf'))
     expect(readFileSync(out)).toEqual(PDF)
     expect((await fs.stat(out)).mode & 0o777).toBe(0o600)
     expect(readdirSync(outDir).filter((n) => n.includes('.tmp'))).toEqual([])
@@ -786,7 +787,7 @@ describe('savePdfDownload (atomic local output)', () => {
     const link = join(outDir, 'link')
     symlinkSync(real, link)
     const out = await m.savePdfDownload(link, 'riport.docx', PDF)
-    expect(out.startsWith(real)).toBe(true)
+    expect(out).toBe(join(realpathSync(real), 'riport.pdf'))
     expect(readFileSync(out)).toEqual(PDF)
     rmSync(real, { recursive: true, force: true })
   })
