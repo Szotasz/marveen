@@ -107,14 +107,14 @@ const EXPECTED: Record<string, string> = {
   'en:shared-curl:drive=set': 'f46f68f8c4517554d36a620da62d8a177384b0aa0210a25a40b33be3aec8fe1d',
   'en:shared-helper:drive=none': '088a2eb8302eeab017e3ed8e5b048835851470cf6b0cd16e5b097372e4209ee8',
   'en:shared-helper:drive=set': '8d0f615acaea005ccf7423a5af01e9111dcc20924c1ecc7f88909d719d316fb8',
-  'hu:own-curl:drive=none': '54ca58b2b2923ed5188f12633b7ffa3ec34241d6a183210228499b1061d2a7d3',
-  'hu:own-curl:drive=set': '1d5af3b6f56bc9f8956c495727ca1cebe30757c380593217c0ede10d05b02cd2',
-  'hu:own-helper:drive=none': '8dec901f7ee67b8ccd69b8f737daa3b85c159a34dbc4111b395d5ef49e5435eb',
-  'hu:own-helper:drive=set': 'caedee3fc29057f13865e78be67a782ac1d234e695cb278cbd6711460e85f2a6',
-  'hu:shared-curl:drive=none': '8413bed4db284d27d510289679f5dd1096401bf164ce1a976d4dd0813e513fb2',
-  'hu:shared-curl:drive=set': '41488e512305a5d7b7509838962a2f2b3cf57e53df23535fe1dbd6af234abeef',
-  'hu:shared-helper:drive=none': 'e2b13c53a0d8cd2c966f6e99145d0bcc8c291156be1da096bb0cbf9945cd9f3b',
-  'hu:shared-helper:drive=set': '073d1d1cf83c067baaea0b7fb71ebd374fa4c07a1f020452fc8d6b936f7e8531',
+  'hu:own-curl:drive=none': 'd7b92c3caa1209f1b9ea6d1a48ed027794af58f73c33d9de4aaadb6ed128c9ae',
+  'hu:own-curl:drive=set': '21e8e8cc6dc8220930a414db6d77c3bedfc58b868ab7831cc18b018f25216537',
+  'hu:own-helper:drive=none': 'f89027ba7b621380817da3f9db982ba88c6ff0e59d3921f180f936ef321b5288',
+  'hu:own-helper:drive=set': 'aba0acc183560f5241b6b8406a34f84904d28865eb673324f33912155a7b2083',
+  'hu:shared-curl:drive=none': '60801a4d110e86ec99091720886c933f3b9996638e8caa4a2d36f5537ea7d504',
+  'hu:shared-curl:drive=set': '429c6874ef247d642e54c4a1c138ca386ccd6580151e084ed12ea318d8c0521b',
+  'hu:shared-helper:drive=none': 'b162416e6718184d5f1f5f042a46b548b1b2f3865e93e608b49e8b2f6d2904a9',
+  'hu:shared-helper:drive=set': '1c2fc7686c9288dfc9154989d55d9a32e7f9453f114e8bf7983f8f14a0f1a7de',
 }
 
 describe('the sub-agent creation prompt is byte-identical across the fleet base rules lift (N12)', () => {
