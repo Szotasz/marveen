@@ -310,7 +310,7 @@ add a key; they can never read one back.
 
   | Method and path | Body | Result |
   |---|---|---|
-  | `GET /api/colleague/vault` | | `{ agent, keys: [{ id, name, agent, createdAt, updatedAt, length, prefix }] }`: the colleague's OWN keys, metadata only |
+  | `GET /api/colleague/vault` | | `{ agent, keys: [{ id, name, agent, createdAt, updatedAt, length }] }`: the colleague's OWN keys, metadata only |
   | `POST /api/colleague/vault` | `{ name, value }` | `201` new key, `200` own key replaced; the answer is metadata only |
 
   `GET /api/colleague/me` also returns `vault_agent`.

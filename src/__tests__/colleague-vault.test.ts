@@ -11,7 +11,7 @@ const H = vi.hoisted(() => {
   const { mkdtempSync } = require('node:fs') as typeof import('node:fs')
   const { tmpdir } = require('node:os') as typeof import('node:os')
   const { join } = require('node:path') as typeof import('node:path')
-  return { store: mkdtempSync(join(tmpdir(), 'colleague-vault-')), vault: new Map<string, { label: string; value: string }>(), tokensOn: true }
+  return { store: mkdtempSync(join(tmpdir(), 'colleague-vault-')), vault: new Map<string, { label: string; value: string }>(), tokensOn: true, main: 'm'.repeat(64) }
 })
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), STORE_DIR: H.store, MAIN_AGENT_ID: 'marveen' }))
 // An in-memory vault: the test checks what was written without a master key.
@@ -21,7 +21,16 @@ vi.mock('../web/vault.js', async (orig) => ({
   setSecret: (id: string, label: string, value: string) => { H.vault.set(id, { label, value }) },
 }))
 vi.mock('../web/vault-bindings.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-bindings.js')>()), syncSecret: () => ({ ok: true }) }))
-vi.mock('../web/agent-tokens.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-tokens.js')>()), agentTokensEnabled: () => H.tokensOn, agentTokenPath: (a: string) => join(H.store, 'tok-' + a) }))
+vi.mock('../web/agent-tokens.js', async (orig) => {
+  const o = await orig<typeof import('../web/agent-tokens.js')>()
+  // The real loader over a temp agents dir, with a known main token: the route uses the auth gate's own rule.
+  return {
+    ...o,
+    agentTokensEnabled: () => H.tokensOn,
+    agentTokenPath: (a: string) => join(H.store, 'agents', a, '.dashboard-token'),
+    loadAgentTokens: (base?: string, main?: string | null) => o.loadAgentTokens(base ?? join(H.store, 'agents'), main === undefined ? H.main : main),
+  }
+})
 vi.mock('../web/agent-config.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-config.js')>()), listAgentNames: () => ['gyula', 'pixelprof', 'roka'] }))
 
 import { initDatabase } from '../db.js'
@@ -39,6 +48,13 @@ import { VAULT_ACL_PATH, readVaultAcl, vaultReadRefused } from '../web/vault-acl
 import type { RouteContext } from '../web/routes/types.js'
 
 const BOARD_FILE = join(H.store, 'board-access.json')
+function writeTok(agent: string, value: string, base: string = join(H.store, 'agents')): string {
+  const dir = join(base, agent)
+  require('node:fs').mkdirSync(dir, { recursive: true })
+  const p = join(dir, '.dashboard-token')
+  writeFileSync(p, value)
+  return p
+}
 const BOARD = {
   enabled: true,
   people: {
@@ -51,7 +67,7 @@ const BOARD = {
 const writeBoard = (v: unknown): void => writeFileSync(BOARD_FILE, JSON.stringify(v))
 const PW = 'correct horse battery'
 const MAIN = 'm'.repeat(64)
-const SECRET = 'sk-live-THIS-IS-THE-SECRET-VALUE-0123456789'
+const SECRET = 'test-value-THIS-IS-THE-SECRET-0123456789'
 
 interface Resp { status: number; headers: Record<string, string>; body: any; raw: string }
 function fakeRes(out: Resp): http.ServerResponse {
@@ -139,18 +155,30 @@ describe('saveColleagueKey (unit)', () => {
     expect(vault.size).toBe(0)
     expect(existsSync(own)).toBe(false)
   })
-  it('colleagueVaultReady: tokens on AND a regular own token file; a link or a missing file is not ready', () => {
-    const dir = join(H.store, 'ready')
-    rmSync(dir, { recursive: true, force: true })
-    require('node:fs').mkdirSync(dir)
-    const tp = (a: string) => join(dir, a)
-    writeFileSync(tp('gyula'), 'x'.repeat(64))
-    symlinkSync(tp('gyula'), tp('linked'))
-    expect(colleagueVaultReady('gyula', { agentTokensOn: () => true, tokenPath: tp })).toBe(true)
-    expect(colleagueVaultReady('gyula', { agentTokensOn: () => false, tokenPath: tp })).toBe(false)
-    expect(colleagueVaultReady('nofile', { agentTokensOn: () => true, tokenPath: tp })).toBe(false)
-    expect(colleagueVaultReady('linked', { agentTokensOn: () => true, tokenPath: tp })).toBe(false)
-    expect(colleagueVaultReady(null, { agentTokensOn: () => true, tokenPath: tp })).toBe(false)
+  it('colleagueVaultReady uses the token loader\'s rule (Revizor 6693 a): only a token the auth gate accepts is ready', async () => {
+    const real = await vi.importActual<typeof import('../web/agent-tokens.js')>('../web/agent-tokens.js')
+    const base = join(H.store, 'ready')
+    rmSync(base, { recursive: true, force: true })
+    const main = 'm'.repeat(64)
+    const mainFile = join(H.store, 'ready-main-token')
+    writeFileSync(mainFile, main)
+    writeTok('gyula', 'g'.repeat(64), base)                          // valid, own
+    const lnDir = join(base, 'linked'); require('node:fs').mkdirSync(lnDir, { recursive: true })
+    symlinkSync(join(base, 'gyula', '.dashboard-token'), join(lnDir, '.dashboard-token'))  // symlink
+    writeTok('copied', main, base)                                   // a copy of the main token
+    const hlDir = join(base, 'hardlink'); require('node:fs').mkdirSync(hlDir, { recursive: true })
+    require('node:fs').linkSync(mainFile, join(hlDir, '.dashboard-token'))  // a hard link to the main token
+    writeTok('short', 'x'.repeat(8), base)                           // malformed (too short)
+    writeTok('empty', '', base)                                      // empty
+    writeTok('twin-a', 't'.repeat(64), base)                         // the same value in two agents:
+    writeTok('twin-b', 't'.repeat(64), base)                         //   another agent's token, neither is ready
+    const deps = (on: boolean) => ({ agentTokensOn: () => on, agentTokens: () => real.loadAgentTokens(base, main) })
+    expect(colleagueVaultReady('gyula', deps(true))).toBe(true)
+    expect(colleagueVaultReady('gyula', deps(false))).toBe(false)
+    for (const a of ['linked', 'copied', 'hardlink', 'short', 'empty', 'twin-a', 'twin-b', 'nofile']) {
+      expect(colleagueVaultReady(a, deps(true)), a).toBe(false)
+    }
+    expect(colleagueVaultReady(null, deps(true))).toBe(false)
   })
   it('replacing an own key keeps the reader list the owner changed since', () => {
     saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'one-one-one' }, deps())
@@ -215,8 +243,8 @@ describe('/api/colleague/vault (routes, through the gates)', () => {
   beforeEach(() => {
     writeBoard(BOARD)
     H.tokensOn = true
-    writeFileSync(join(H.store, 'tok-gyula'), 'g'.repeat(64))
-    writeFileSync(join(H.store, 'tok-pixelprof'), 'p'.repeat(64))
+    writeTok('gyula', 'g'.repeat(64))
+    writeTok('pixelprof', 'p'.repeat(64))
     colleagueLoginThrottle.reset()
     _resetThrottleForTest()
     H.vault.clear()
@@ -284,6 +312,17 @@ describe('/api/colleague/vault (routes, through the gates)', () => {
     expect((await http_('GET', '/api/colleague/me', { cookie: ck })).body).toMatchObject({ username: 'burkus', board_available: true })
   })
 
+  it('Revizor 6693 c: the scoped board switched off closes the vault path too', async () => {
+    const ck = await loginAs('burkus')
+    writeBoard({ ...BOARD, enabled: false })
+    expect((await http_('GET', '/api/colleague/me', { cookie: ck })).body).toMatchObject({ vault_agent: null, vault_enabled: false })
+    expect((await http_('GET', '/api/colleague/vault', { cookie: ck })).body).toMatchObject({ agent: null, enabled: false, keys: [] })
+    const r = await http_('POST', '/api/colleague/vault', { cookie: ck, body: { name: 'K', value: 'v-v-v-v' } })
+    expect(r.status).toBe(403)
+    expect(r.body.code).toBe('no-agent')
+    expect(H.vault.size).toBe(0)
+  })
+
   it('Revizor S1: with per-agent tokens off (or no own token) the page says so and the POST is 409', async () => {
     H.tokensOn = false
     const ck = await loginAs('burkus')
@@ -293,7 +332,7 @@ describe('/api/colleague/vault (routes, through the gates)', () => {
     expect(r.body.code).toBe('agent-tokens-off')
     expect(H.vault.size).toBe(0)
     H.tokensOn = true
-    rmSync(join(H.store, 'tok-gyula'))
+    rmSync(join(H.store, 'agents', 'gyula', '.dashboard-token'))
     expect((await http_('GET', '/api/colleague/me', { cookie: ck })).body.vault_enabled).toBe(false)
     expect((await http_('POST', '/api/colleague/vault', { cookie: ck, body: { name: 'K', value: 'v-v-v-v' } })).status).toBe(409)
   })

@@ -56,7 +56,7 @@ import { listAgentNames } from '../agent-config.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
 import { ColleagueVaultError, colleagueVaultReady, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
-import { agentTokenPath, agentTokensEnabled } from '../agent-tokens.js'
+import { agentTokensEnabled, loadAgentTokens } from '../agent-tokens.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
 const ADMIN_BODY_MAX_BYTES = 8 * 1024
@@ -76,7 +76,8 @@ function noStore(res: http.ServerResponse, status: number, body: unknown, extra:
   res.end(JSON.stringify(body))
 }
 
-const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), tokenPath: (a: string) => agentTokenPath(a) }
+// The same rule the auth gate uses for an agent's own token (loadAgentTokens), not a looser file check.
+const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), agentTokens: () => loadAgentTokens() }
 
 async function jsonBody(req: http.IncomingMessage, maxBytes: number): Promise<Record<string, unknown> | null> {
   try {
@@ -268,9 +269,9 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
       board_available: !!person && cfg.enabled && !cfg.broken,
       statuses: [...KANBAN_STATUSES],
       // The agent this person may add vault keys for (people.<id>.vaultAgent), or null: no vault section.
-      vault_agent: person && !cfg.broken ? person.vaultAgent : null,
+      vault_agent: person && cfg.enabled && !cfg.broken ? person.vaultAgent : null,
       // false: the section shows only "not switched on yet" (per-agent tokens off, or the agent has no own token).
-      vault_enabled: person && !cfg.broken ? colleagueVaultReady(person.vaultAgent, VAULT_READY_DEPS) : false,
+      vault_enabled: person && cfg.enabled && !cfg.broken ? colleagueVaultReady(person.vaultAgent, VAULT_READY_DEPS) : false,
     })
     return true
   }
@@ -280,7 +281,8 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
   if (path === '/api/colleague/vault') {
     const cfg = readBoardAccess()
     const person = ctx.auth.person ? cfg.people.get(ctx.auth.person) : undefined
-    const agent = person && !cfg.broken ? person.vaultAgent : null
+    // The scoped board switched off (cfg.enabled false) closes the vault section too.
+    const agent = person && cfg.enabled && !cfg.broken ? person.vaultAgent : null
     if (method === 'GET') {
       try {
         noStore(res, 200, { agent, enabled: colleagueVaultReady(agent, VAULT_READY_DEPS), keys: agent ? listOwnKeys(ctx.auth.colleague) : [] })

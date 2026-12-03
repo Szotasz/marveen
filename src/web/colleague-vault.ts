@@ -191,15 +191,12 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
 }
 
 /**
- * Whether a colleague may add keys for this agent: per-agent tokens are on (AGENT_TOKENS) and the agent has its
- * own token file (a regular file, not a link to the shared token). Only metadata is read, never the token.
+ * Whether a colleague may add keys for this agent: per-agent tokens are on (AGENT_TOKENS) and the agent's own
+ * token is one the auth gate would accept. `agentTokens` is the token loader's map (loadAgentTokens), so the rule
+ * is the same one: a link, an empty or malformed file, a copy of the main token (also as a hard link) and a value
+ * another agent also holds are not ready. Only the map's keys are read here, never a token.
  */
-export function colleagueVaultReady(agent: string | null, deps: { agentTokensOn: () => boolean; tokenPath: (a: string) => string }): boolean {
+export function colleagueVaultReady(agent: string | null, deps: { agentTokensOn: () => boolean; agentTokens: () => ReadonlyMap<string, string> }): boolean {
   if (!agent || !deps.agentTokensOn()) return false
-  try {
-    const st = lstatSync(deps.tokenPath(agent))
-    return st.isFile() && st.size > 0
-  } catch {
-    return false
-  }
+  return deps.agentTokens().has(agent)
 }
