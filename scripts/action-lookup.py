@@ -27,10 +27,13 @@ A leading '*' marks hits whose record text contains a done-word (live, done,
 merge(d), deploy(ed), or the Hungarian eles, elesben, kesz; whole word,
 accent-insensitive).
 
-Exit code: 0 = at least one hit, 1 = no hit, 2 = error.
+Exit code: 0 = at least one hit, 1 = no hit, 2 = error. A source that cannot
+be read (missing or unreadable database, git missing, failing or timing out on
+a repo) is an error, never an empty result; only an absent table is skipped.
 
 Secrets: the vault tables are never read, token/.env files are never opened,
-and token-like strings in excerpts are redacted.
+and token-like strings are redacted where recognised (a list of known shapes,
+hygiene rather than a boundary).
 """
 import argparse
 import datetime as dt
@@ -55,9 +58,12 @@ DEFAULT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXCERPT_LEN = 160
 MARK_RE = re.compile(r"\b(live|done|merge|merged|deploy|deployed|eles|elesben|kesz)\b")
 
-# Token-like strings that must never reach the output.
+# Token-like shapes redacted where recognised.
 SECRET_RES = [
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"sk_(?:live|test)_[A-Za-z0-9]{16,}"),  # stripe
+    re.compile(r"whsec_[A-Za-z0-9]{16,}"),  # stripe webhook secret
+    re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*"),  # JWT
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}"),
@@ -139,26 +145,26 @@ class Hits:
             return
         if ts < self.since or ts > self.until:
             return
-        ex = excerpt(text, self.key_f)
-        if ex is None:
+        if self.key_f not in fold(text):
             return
+        # Redact the whole record before cutting, so a token cut by the window is still caught;
+        # if the key sat inside a redacted token, show the record head rather than drop the hit.
+        red = redact(text)
+        ex = excerpt(red, self.key_f) or excerpt(red, "")
         marked = bool(MARK_RE.search(fold(text)))
-        self.items.append((ts, marked, source, str(ident), redact(ex)))
+        self.items.append((ts, marked, source, str(ident), ex))
 
 
 # ---------------------------------------------------------------- sqlite
 
 def table_cols(con, table):
-    try:
-        return {r[1] for r in con.execute("PRAGMA table_info(%s)" % table)}
-    except sqlite3.Error:
-        return set()
+    # An absent table gives an empty set (skipped); an unreadable DB raises.
+    return {r[1] for r in con.execute("PRAGMA table_info(%s)" % table)}
 
 
 def search_db(db_path, hits):
     if not os.path.isfile(db_path):
-        print("action-lookup: no database at %s, skipped" % db_path, file=sys.stderr)
-        return
+        raise FileNotFoundError("no database at %s" % db_path)
     con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
     con.create_function("fold", 1, lambda s: fold(s) if isinstance(s, str) else s,
                         deterministic=True)
@@ -213,9 +219,12 @@ def git(repo, args):
     try:
         p = subprocess.run(["git", "-C", repo] + args, capture_output=True,
                            text=True, errors="replace", timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout if p.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError("git %s on %s: %s" % (args[0], repo, e)) from e
+    if p.returncode != 0:
+        raise RuntimeError("git %s on %s: exit %d: %s" % (args[0], repo, p.returncode,
+                                                          p.stderr.strip()[:200]))
+    return p.stdout
 
 
 def search_git(repo, hits):

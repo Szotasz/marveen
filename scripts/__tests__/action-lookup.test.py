@@ -109,10 +109,10 @@ class ActionLookupTest(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_cli(self, *args, projects=True):
-        extra = ["--projects", self.projects] if projects else []
-        p = subprocess.run([sys.executable, SCRIPT, *args, "--root", self.root, *extra],
-                           capture_output=True, text=True)
+    def run_cli(self, *args, projects=True, root=None, env=None):
+        extra = ["--projects", projects if isinstance(projects, str) else self.projects] if projects else []
+        p = subprocess.run([sys.executable, SCRIPT, *args, "--root", root or self.root, *extra],
+                           capture_output=True, text=True, env=env)
         return p.returncode, p.stdout, p.stderr
 
     def test_sha_found_in_every_db_source(self):
@@ -156,13 +156,63 @@ class ActionLookupTest(unittest.TestCase):
         # Without --projects only the install root is searched (it has no repo here).
         self.assertEqual(self.run_cli("gitkeyword", "--until", UNTIL, projects=False)[0], 1)
 
-    def test_secrets_never_printed(self):
+    def test_secrets_not_read_and_redacted(self):
         _, out, _ = self.run_cli("99a09ce", "--until", UNTIL, "--days", "30")
         self.assertNotIn("VAULTSECRET", out)
         self.assertNotIn("DASHTOKEN", out)
         self.assertNotIn(FAKE_TOKEN, out)
         self.assertIn("#1501", out)
         self.assertIn("[REDACTED]", out)
+
+    def test_redaction_shapes(self):
+        for secret in ("sk_live_" + "A1b2C3d4E5f6G7h8I9j0", "sk_test_" + "A1b2C3d4E5f6G7h8I9j0",
+                       "whsec_" + "A1b2C3d4E5f6G7h8I9j0",
+                       "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXBhcnQ"):
+            self.assertEqual(al.redact("x %s y" % secret), "x [REDACTED] y", secret)
+
+    def test_token_cut_by_excerpt_window_is_redacted(self):
+        # The excerpt window (key + 77 chars) ends 9 chars into the token: "ghp_A1b2C" alone is
+        # under the 20-char minimum, so only redacting before the cut catches it.
+        tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+        text = "cutkey " + "w" * 66 + " " + tok + " tail" * 40
+        hits = al.Hits("cutkey", 0, 2e9)
+        hits.add(1e9, "t", "1", text)
+        ex = hits.items[0][4]
+        self.assertIn("cutkey", ex)
+        self.assertNotIn("ghp_A1", ex)
+        # Key inside a redacted token: the hit is kept, the token is not shown.
+        hits = al.Hits(al.fold("C3d4E5f6"), 0, 2e9)
+        hits.add(1e9, "t", "1", "note " + tok)
+        self.assertEqual(len(hits.items), 1)
+        self.assertNotIn("C3d4E5f6", hits.items[0][4])
+
+    def test_unreadable_or_missing_db_is_an_error(self):
+        junk_root = os.path.join(self.tmp, "junkroot")
+        os.makedirs(os.path.join(junk_root, "store"))
+        with open(os.path.join(junk_root, "store", "claudeclaw.db"), "wb") as fh:
+            fh.write(b"this is not a sqlite database" * 100)
+        code, _, err = self.run_cli("99a09ce", "--until", UNTIL, root=junk_root, projects=False)
+        self.assertEqual(code, 2)
+        self.assertIn("DatabaseError", err)
+        missing_root = os.path.join(self.tmp, "nodbroot")
+        os.makedirs(missing_root)
+        code, _, err = self.run_cli("99a09ce", "--until", UNTIL, root=missing_root, projects=False)
+        self.assertEqual(code, 2)
+        self.assertIn("no database", err)
+
+    def test_git_failure_is_an_error_naming_the_repo(self):
+        empty_bin = os.path.join(self.tmp, "empty-bin")
+        os.makedirs(empty_bin, exist_ok=True)
+        code, _, err = self.run_cli("gitkeyword", "--until", UNTIL, env=dict(os.environ, PATH=empty_bin))
+        self.assertEqual(code, 2)
+        self.assertIn(os.path.join(self.projects, "site"), err)
+        broken = os.path.join(self.tmp, "broken-projects")
+        os.makedirs(os.path.join(broken, "brokenrepo"))
+        with open(os.path.join(broken, "brokenrepo", ".git"), "w") as fh:
+            fh.write("gitdir: /nonexistent/gitdir\n")
+        code, _, err = self.run_cli("gitkeyword", "--until", UNTIL, projects=broken)
+        self.assertEqual(code, 2)
+        self.assertIn("brokenrepo", err)
 
     def test_exit_codes(self):
         self.assertEqual(self.run_cli("nosuchkey", "--until", UNTIL)[0], 1)
@@ -223,6 +273,28 @@ class ActionLookupTest(unittest.TestCase):
         self.run_cli("99a09ce", "--until", UNTIL)
         self.assertEqual(os.stat(db).st_mtime_ns, before)
         self.assertFalse(os.path.exists(db + "-journal"))
+
+    def test_db_connection_refuses_writes(self):
+        # Pins mode=ro: a write through the connection the script opens must be refused.
+        db = os.path.join(self.root, "store", "claudeclaw.db")
+        real, probes = sqlite3.connect, []
+
+        def spy(*a, **kw):
+            con = real(*a, **kw)
+            try:
+                con.execute("CREATE TABLE write_probe (a)")
+                probes.append("written")
+            except sqlite3.OperationalError as e:
+                probes.append(str(e))
+            return con
+
+        al.sqlite3.connect = spy
+        try:
+            al.search_db(db, al.Hits("99a09ce", T_END - 86400, T_END))
+        finally:
+            al.sqlite3.connect = real
+        self.assertEqual(len(probes), 1)
+        self.assertIn("readonly", probes[0])
 
 
 if __name__ == "__main__":
