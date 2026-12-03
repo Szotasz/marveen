@@ -44,6 +44,7 @@ import { setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from '.
 import { approvalTextLang } from './web/agent-text-lang.js'
 import { startUpdateChecker } from './web/update-checker.js'
 import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runner.js'
+import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
@@ -130,6 +131,7 @@ import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
 import { tryHandleNotes } from './web/routes/notes.js'
+import { tryHandlePromises } from './web/routes/promises.js'
 import { tryHandlePdfRender } from './web/routes/pdf-render.js'
 import { tryHandleVideoReview } from './web/routes/video-review.js'
 import { tryHandleToolLog } from './web/routes/tool-log.js'
@@ -363,6 +365,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
       if (await tryHandleNotes(routeCtx)) return
+      if (await tryHandlePromises(routeCtx)) return
       if (await tryHandlePdfRender(routeCtx)) return
       if (await tryHandleVideoReview(routeCtx, WEB_DIR)) return
       if (await tryHandleSpans(routeCtx)) return
@@ -584,6 +587,11 @@ export function startWebServer(port = 3420): http.Server {
 
   const scheduleInterval = servicesOff ? undefined : startScheduleRunner()
   if (!servicesOff) logger.info('Schedule runner started (60s poll)')
+  // Promise log v1: the due/overdue reminder sweep, under the same servicesOff
+  // gate as the schedule runner -- a WEB_ONLY staging instance or a second
+  // instance queues no reminders.
+  const promiseInterval = servicesOff ? undefined : startPromiseRunner()
+  if (!servicesOff) logger.info('Promise runner started (60s poll)')
   // HBFABRIC1003 (B): a missing heartbeat digest is reported, whatever its route.
   const heartbeatGapInterval = servicesOff ? undefined : startHeartbeatGapGuard()
 
@@ -985,6 +993,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   server.close = (cb?: (err?: Error) => void) => {
     clearInterval(routerInterval)
     clearInterval(scheduleInterval)
+    clearInterval(promiseInterval)
     clearInterval(heartbeatGapInterval)
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)

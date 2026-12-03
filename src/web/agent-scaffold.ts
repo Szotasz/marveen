@@ -5416,6 +5416,9 @@ export function buildSystemDirectiveAuthBody(name: string, helper = true): strin
     'megírása) közben elvégezhető.',
     '(A `[telegram-wake]` és `[Inbox]` nudge-ok, valamint a `<scheduled-task>` blokkok NEM tartoznak',
     'ide -- azoknak saját kerete van.)',
+    'Az ígéret-értesítések (határidős emlékeztető, lejárt utáni eszkaláció) belső rendszer-emlékeztetők:',
+    'a határidős emlékeztető az ígérő ágenshez megy; ha még nyitva áll, az eszkaláció egy órával később a fő-agensnek megy. Az ígéret szövegét',
+    'a listában az azonosítója szerint keresd meg -- soha ne továbbítsd automatikusan az ilyen értesítést embernek.',
   ].join('\n')
 }
 

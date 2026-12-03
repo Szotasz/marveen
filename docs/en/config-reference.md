@@ -646,6 +646,81 @@ There is nothing to configure: both are always on. Details: [memory-system.md](m
 
 ---
 
+## Promise log v1: `/api/promises`
+
+An agent records a promise **explicitly**: to whom, what, by when, and optionally the kanban card it belongs to. There is nothing to configure. Nothing is ever inferred from a message or from any other text -- a promise exists only because an agent filed it through this API.
+
+| Route | Body | Answer |
+|-------|------|--------|
+| `POST /api/promises` | `{ "to_whom": "Alex", "what": "Send the weekly report", "due_at": 1893456000, "card_id": "a1b2c3d4" }` | `201 { "promise": { ... } }` |
+| `GET /api/promises?agent=<id>&status=<status>` | -- | `200 [ { ... }, ... ]` (a bare array) |
+| `PUT /api/promises/<id>` | `{ "status": "done", "close_reason": "Sent on Friday" }` | `200 { "promise": { ... } }` |
+
+A promise row: `id`, `agent` (who promised), `to_whom`, `what`, `due_at`, `card_id`, `status`, `close_reason`, `nudged_at`, `escalated_at`, `created_at`, `updated_at`. A field that is not set is `null`.
+
+| What | Behaviour |
+|------|-----------|
+| Open promise cap | An authenticated agent may hold at most **20 open promises** (`MAX_OPEN_PROMISES_PER_AGENT`). At capacity a new `POST /api/promises` answers `429 { "error": "Open promise limit reached", "rule": "promise-open-limit", "limit": 20 }` and writes nothing; the response carries no `Retry-After`, because capacity frees up when a promise closes, not at any known time. Only **open** rows count, per agent: `done` and `withdrawn` rows never do, closing one frees a slot immediately, and an open row still counts once its reminders have fired (nudged or escalated) whatever its deadline. The cap is on **outstanding work** -- not a lifetime total, and not a rate per hour -- and old rows are not removed to make room. It follows the authenticated caller, so no request field or header can move it to another agent. |
+| Fields | `to_whom` is a label (a person, a group or an agent) and never a delivery address: at most 256 bytes. `what`: at most 8192 bytes. `close_reason`: at most 2000 bytes, required to close. All three are trimmed; interior newlines are kept. `due_at` is **UTC epoch seconds**, a whole number that must not already be overdue when filed: the API enforces the server's current time, accepting `due_at >= now - 60` (a 60-second grace for ordinary clock and request delay; `now - 60` is accepted, `now - 61`, `0` and any older deadline are a `400`), and millisecond timestamps are rejected -- no unit is guessed. `card_id` is a loose reference: stored exactly as sent, and the card need not exist. |
+| Listing | `GET` returns the **open** promises by default. `status` is `open`, `done` or `withdrawn`; `agent` narrows to one agent; the two combine. Order: `due_at`, then `created_at`, then `id`. There is no single-promise GET, no edit, no reopen and no DELETE. |
+| Who writes | Only a token. Under default, shared-token operation only the **main agent** can record promises: the shared dashboard token files and closes promises as the configured main agent (`MAIN_AGENT_ID`) and is refused when its `X-Agent-Id` names any other agent. That refusal only stops an honest caller: `X-Agent-Id` is self-declared, so **a nonmain agent holding the shared token can still act as the main agent** by naming it, or by sending no header. Proper sub-agent use requires the operator to enable `AGENT_TOKENS=1` and provision each agent's own credential: with it, the promise belongs to that agent whatever the request says -- an `X-Agent-Id` header, and the body's `agent`, `agent_id` and `from`, are ignored. Only a per-agent credential binds a promise to the agent that wrote it. An owner's browser session is read-only, like every other principal. |
+| Who reads | A per-agent credential sees only its own promises. The shared token and an owner browser session see every agent's. |
+| Closing | Only the promising agent closes its promise, and only with a reason. Repeating exactly the same close answers `200` with the row as it is (nothing is rewritten); any other re-close is `409 Promise already closed`. Another agent's promise is `403`, an unknown id `404`. |
+| Reminders | A sweep runs **once a minute** in the dashboard. At the deadline it queues one internal reminder to the promising agent; still open **one hour** later, one internal escalation to the main agent. Neither carries the promise's own text: both carry only the event, the promise id, the promising agent and the deadline. That text is agent-written, and both are server-origin (`system`) rows, so the agent reads it in the promise list. Both are agent-to-agent queue messages only -- never a human channel -- and each is queued once per promise. |
+| Storage | The `promises` table in `store/claudeclaw.db`, created at startup with `CREATE TABLE IF NOT EXISTS`; no other table is touched. Rows, close reasons and the two reminder markers survive a restart, so a deadline that passed while the dashboard was down is caught by the first sweep after start and nothing is sent twice. |
+
+The sweep is one of the dashboard's background services: with `WEB_ONLY=true`, or on a second instance, it does not run. Promises can still be filed, listed and closed there, but no reminder is queued.
+
+### Filing, closing and listing: the helper, the MCP tools, the Notes page
+
+Nothing of this is configuration: all three clients are always on, and each one uses the same rule as the API itself -- **the promiser is the credential, never an argument**. `<agent>` below is the agent the credential belongs to (a role-like label such as `scout`); it goes in the `X-Agent-Id` header and in the list filter, and the server still decides from the token.
+
+#### Shell: `scripts/marveen-api.sh`
+
+The same entry point as every other verb, with the same environment and nothing new to set: `MARVEEN_API_BASE` (loopback, or exactly the install's own `AGENT_API_ORIGIN` / `DASHBOARD_PUBLIC_URL`), `MARVEEN_WEB_PORT` / `WEB_PORT`, and `MARVEEN_TOKEN_FILE` (a `.dashboard-token` file, the agent's own; a set one that is missing or empty never falls back to the shared token). The token is read by the helper and never appears on the command line.
+
+```bash
+bash scripts/marveen-api.sh promise-add scout ops-lead 1893456000 api-promise.txt --card a1b2c3d4
+bash scripts/marveen-api.sh promise-close 0a1b2c3d scout done api-reason.txt
+bash scripts/marveen-api.sh promise-list scout --status open
+```
+
+| Verb | What it sends |
+|------|---------------|
+| `promise-add <agent> <to-whom> <due> <what-file> [--card <id>]` | `POST /api/promises` with `{ "to_whom", "what", "due_at" }`, plus `card_id` only with `--card` |
+| `promise-close <id> <agent> done\|withdrawn <reason-file>` | `PUT /api/promises/<id>` with `{ "status", "close_reason" }` |
+| `promise-list <agent> [--status open\|done\|withdrawn]` | `GET /api/promises?agent=<agent>&status=<status>`; the server's raw JSON answer is printed as it came |
+
+| Rule | Behaviour |
+|------|-----------|
+| The deadline | `<due>` is **decimal epoch seconds only**: digits, up to 12 of them, at most `253402300799`, leading zeroes allowed. No sign, decimal point, exponent, whitespace or date text, and no unit or date is ever guessed -- a millisecond timestamp is a usage error, not converted. The API enforces the server's current time: a deadline older than `now - 60` is refused (`400`) at filing, so `<due>` must name a moment at or after that. |
+| The texts | `<to-whom>` is the short recipient label (a person, a group or an agent -- never an address). The helper accepts only word characters (Python's `\w`: letters, digits, `_` and other number signs of any script), spaces and `. - @` in it, on one line, because it is a command-line argument; the server and the MCP tool keep the wider text rule. The promised work and the close reason come **only from a file**, or `-` for stdin; neither is ever a command-line argument. The text is sent as the file holds it and the server trims it. |
+| A refused call | Exit `2`, nothing sent: a wrong argument count, an unknown option, an option given twice or without a value, an invalid agent, promise id, card id, status or deadline, an unreadable file, or a text the server would refuse (empty once trimmed, a NUL, invalid UTF-8, over 256 / 8192 / 2000 bytes). There is no `--agent` and no flag for a raw body. |
+| Recipe files | A `<what-file>` or `<reason-file>` named `api-<kind>.txt` (`api-promise.txt`, `api-reason.txt`, ...) follows the rule of every other verb: it is emptied after a successful `2xx`, so one text is never sent twice, and an emptied file stops the next call. An HTTP failure (`1`), a transport failure (`3`) or a usage error (`2`) leaves it as it is, for the retry. A file with any other name is left alone. |
+| Exit codes | `0` on `2xx`; `1` on any other status (`403` another agent's promise, `404` unknown id, `409` already closed another way); `2` usage, token or environment; `3` the dashboard could not be reached. |
+| No retry | `promise-add` is never retried automatically: a `POST` has no request deduplication key. After a `3` (the request may have been filed, only the answer is missing) list the promises back before filing it again. |
+| Who can write | The helper reads the token from the file named by `MARVEEN_TOKEN_FILE`, otherwise from the shared dashboard token file (`store/.dashboard-token`). With the shared token `<agent>` is self-declared: the server refuses a nonmain name (`403`), but a nonmain agent that names the main agent files, closes and lists as the main agent. Only a per-agent credential (`AGENT_TOKENS`, enabled and provisioned by the operator) binds a promise to the agent that wrote it. |
+
+#### MCP: the `marveen-dashboard` tools (relay profile)
+
+Under `codexSandbox=relay` (the default for a Codex agent) the `marveen-dashboard` MCP server is the file-relay shim, which holds no secret: every call becomes a request file that the relay daemon outside the sandbox forwards with the agent's own credential. These three tools are part of that relay-backed server, appended to its eight older ones. The promiser is always the agent the server runs for (`MARVEEN_AGENT_NAME`): no tool takes an agent argument, and a supplied `agent`, `agent_id` or `from` is ignored.
+
+| Tool | Arguments | Call |
+|------|-----------|------|
+| `marveen_promise_add` | required `to_whom` (string), `what` (string), `due_at` (integer, `0`..`253402300799`, UTC Unix seconds); optional `card_id` (string, `^[A-Za-z0-9_-]{1,64}$`) | `POST /api/promises`. The schema's numeric range stays as listed, but the API enforces the server's current time: a `due_at` older than `now - 60` (a 60-second grace) is refused with `400 due_at`; no client clock is consulted |
+| `marveen_promise_close` | required `id` (string, `^[0-9a-f]{8}$`), `status` (`done` or `withdrawn`), `close_reason` (string) | `PUT /api/promises/<id>` |
+| `marveen_promise_list` | optional `status` (`open`, `done` or `withdrawn`; `open` when omitted) | `GET /api/promises?agent=<agent>&status=<status>` |
+
+A wrong argument is a JSON-RPC `-32602` and writes no request at all, whether or not the client checked the schema: the shim validates the types, the deadline's range, the id and card patterns and the text limits (trimmed, in UTF-8 bytes, no NUL) itself, and so does the relay for a request written directly into its spool. `card_id` is left out of the request when absent; the tool does not accept `null` for it (the raw API does). A successful call answers the server's body as text (`201 { "promise": ... }`, `200 { "promise": ... }`, or the bare array for a listing); a failure is an error result that names the status (`relay 403: ...`). The agent name the shim runs under has to be a valid agent id, or every promise tool answers `-32602`.
+
+#### Dashboard: the Notes page
+
+Under the notes, **Open promises** lists the open promises of every agent, read only: the promiser, to whom, the promise with its id, the due date (in the browser's timezone; *Overdue* once the deadline has passed) and the card. The list is fetched again on **every visit** to the page -- a language switch re-enters the page, so it is redrawn in the new language -- and nothing polls in the background. A failed or malformed answer shows *Could not load promises.* instead of old rows, and the next visit simply tries again. The browser has no control to file or close a promise: that is what the helper and the MCP tools are for.
+
+Promise notices are **internal agent queue messages**: the due reminder goes to the promising agent and the overdue escalation to the main agent. Nothing here sends a message to a human, and no client of this API should forward a promise notice to one automatically.
+
+---
+
 ## ~/.claude/scheduled-tasks/ -- Scheduled Tasks
 
 Each task lives in its own folder with two files. Detailed description: [scheduled-tasks.md](scheduled-tasks.md).

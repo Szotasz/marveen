@@ -346,6 +346,7 @@ describe('mcp-shim.mjs enforcement-side changes', () => {
       expect(listed.result.tools.map((t: { name: string }) => t.name)).toEqual([
         'marveen_kanban_query', 'marveen_kanban_comment_post', 'marveen_kanban_move', 'marveen_memory_save',
         'marveen_memory_search', 'marveen_memory_retract', 'marveen_daily_log_append', 'marveen_inter_agent_message',
+        'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list',
       ])
       const search = await call('marveen_memory_search', { q: 'x', agent: 'other' })
       expect(new URLSearchParams(search.path.split('?')[1]).get('agent')).toBe('shim-agent')

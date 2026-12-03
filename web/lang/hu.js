@@ -2006,6 +2006,17 @@ window._i18n.hu = {
   'notes.toast.added':           'Jegyzet felvéve',
   'notes.toast.deleted':         'Jegyzet törölve',
   'notes.toast.error':           'Hiba: {msg}',
+  // --- Promise log: the open-promises list on the Notes page (read only) ---
+  'promises.title':             'Nyitott ígéretek',
+  'promises.col.agent':         'Ígérettevő',
+  'promises.col.to_whom':       'Kinek',
+  'promises.col.what':          'Ígéret',
+  'promises.col.due':           'Határidő',
+  'promises.col.card':          'Kártya',
+  'promises.empty':             'Nincs nyitott ígéret.',
+  'promises.loading':           'Ígéretek betöltése...',
+  'promises.load_error':        'Az ígéretek nem tölthetők be.',
+  'promises.overdue':           'Lejárt',
 
   // --- Ideas ---
   'ideas.page_title':            'Ötletláda',
