@@ -21,6 +21,16 @@ function wrapperTags(line: string): WrapperTag[] {
   return tags
 }
 
+function applyWrapperTags(wrappers: string[], tags: WrapperTag[]): void {
+  for (const tag of tags) {
+    if (!tag.closing) {
+      wrappers.push(tag.name)
+    } else if (tag.complete && tag.name === wrappers[wrappers.length - 1]) {
+      wrappers.pop()
+    }
+  }
+}
+
 function boundedTailLines(text: string): string[] {
   let start = 0
   let truncated = false
@@ -40,16 +50,14 @@ function boundedTailLines(text: string): string[] {
 
 // Imperfect diagnostic only: never a basis for automatic action.
 export function classifyDeliveryPaneRefusal(text: string | null): boolean {
-  if (typeof text !== 'string' || text.trim() === '') return false
-  let wrapper: string | null = null
+  if (typeof text !== 'string' || text.length === 0) return false
+  let wrappers: string[] = []
   let fence: { char: string; length: number } | null = null
 
   for (const rawLine of boundedTailLines(text)) {
     const line = rawLine.replace(ANSI_RE, '')
-    if (wrapper !== null) {
-      if (wrapperTags(line).some((tag) => tag.closing && tag.complete && tag.name === wrapper)) {
-        wrapper = null
-      }
+    if (wrappers.length > 0) {
+      applyWrapperTags(wrappers, wrapperTags(line))
       continue
     }
     if (fence !== null) {
@@ -59,13 +67,7 @@ export function classifyDeliveryPaneRefusal(text: string | null): boolean {
     }
     const tags = wrapperTags(line)
     if (tags.length > 0) {
-      for (const tag of tags) {
-        if (!tag.closing) {
-          if (wrapper === null) wrapper = tag.name
-        } else if (tag.complete && tag.name === wrapper) {
-          wrapper = null
-        }
-      }
+      applyWrapperTags(wrappers, tags)
       continue
     }
     const open = FENCE_OPEN_RE.exec(line)
