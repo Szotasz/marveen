@@ -139,6 +139,10 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3C7.5 3 4 6.5 4 11v4l-2 3h4v2a3 3 0 0 0 3 3h1a3 3 0 0 0 3-3v0a3 3 0 0 0 3 3h1a3 3 0 0 0 3-3v-2h4l-2-3v-4c0-4.5-3.5-8-8-8z"/></svg>
             <span class="sb-label">Memória</span>
           </a>
+          <a href="#" class="sb-link" data-page="memwiki">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            <span class="sb-label" data-i18n="nav.memwiki">Memória-wiki</span>
+          </a>
           <a href="#" class="sb-link" data-page="naplo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
             <span class="sb-label">Napló</span>
@@ -772,6 +776,28 @@
     </div>
 
     <!-- === Skills Detail Modal === -->
+
+    <!-- === Memory Wiki Page (read-only) === -->
+    <div class="page" id="memwikiPage" hidden>
+      <div class="page-header">
+        <h1 data-i18n="memwiki.page_title">Memória-wiki</h1>
+        <p class="subtitle" data-i18n="memwiki.page_subtitle">Témák, napok és emlékfájlok: amit az ügynök megjegyzett</p>
+        <p class="muted" id="mwStats"></p>
+      </div>
+      <div class="mw-bar">
+        <button type="button" class="mw-tab on" data-mw="tab" data-arg="subjects" data-i18n="memwiki.tab.subjects">Témák</button>
+        <button type="button" class="mw-tab" data-mw="tab" data-arg="days" data-i18n="memwiki.tab.days">Napok</button>
+        <button type="button" class="mw-tab" data-mw="tab" data-arg="files" data-i18n="memwiki.tab.files">Emlékfájlok</button>
+        <button type="button" class="mw-tab" data-mw="tab" data-arg="hot" data-i18n="memwiki.tab.hot">Most fontos</button>
+        <button type="button" class="mw-tab" data-mw="home" data-i18n="memwiki.tab.home">Áttekintés</button>
+        <select id="mwAgentSel" hidden aria-label="Ügynök" data-i18n-aria-label="memwiki.agent_label"></select>
+        <input id="mwSearch" type="search" placeholder="Szűrés..." data-i18n-placeholder="memwiki.filter" aria-label="Szűrés" data-i18n-aria-label="memwiki.filter">
+      </div>
+      <div class="mw-cols">
+        <div class="mw-list" id="mwList"><p class="muted" data-i18n="common.loading">Betöltés...</p></div>
+        <div class="mw-detail" id="mwDetail"></div>
+      </div>
+    </div>
 
     <!-- === Memories Page === -->
     <div class="page" id="memoriesPage" hidden>

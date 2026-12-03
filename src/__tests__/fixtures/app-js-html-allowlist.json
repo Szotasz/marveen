@@ -1,4 +1,8 @@
 {
+ "_mwBtn::attr:class::cls": "SAFE-CONST [n=11]: every _mwBtn caller passes a string literal class ('mw-item', 'mw-chip', 'mw-link', or 'mw-item mw-file' plus the literal ' mw-sum')",
+ "_mwBtn::attr:data-mw::action": "SAFE-CONST [n=11]: every _mwBtn caller passes one of the literal actions 'subject', 'day' or 'file', dispatched by the switch in wireMemWiki",
+ "_mwBtn::text::inner": "SAFE-PRE [n=11]: every _mwBtn caller builds inner only from _mwEsc() (escapeHtml) of the server's text and numbers and literal markup (<span>)",
+ "_mwSetDetail::innerHTML=::html": "SAFE-PRE [n=1]: every caller passes a template whose values are _mwEsc() (escapeHtml), _mwBtn() output, renderMarkdown() output or _mwError(), which escapes the message",
  "_approvalBadge::style::colors[status] || 'var(--text-muted)'": "SAFE-CONST [n=1]: color from fixed colors map with literal fallback (CSS var names)",
  "_renderApprovalsPagination::text::offset + 1": "SAFE-NUM [n=1]: number/count/date computed locally",
  "_renderApprovalsPagination::text::total": "SAFE-NUM [n=1]: number/count/date computed locally",

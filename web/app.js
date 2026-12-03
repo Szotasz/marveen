@@ -702,6 +702,219 @@ themeToggle.addEventListener('click', () => {
   }
 })()
 
+// ============================================================
+// === Memory Wiki (read-only: subjects, days, memory files) ===
+// ============================================================
+// A browsable view of what an agent remembers (#3220). Backend: src/web/routes/memory-wiki.ts, every
+// endpoint a GET; the server masks secret-shaped text before it answers. No inline handlers: every
+// clickable element carries data-mw / data-arg and one delegated listener dispatches them, so no
+// memory text ever lands inside a JavaScript string.
+let _mwWired = false
+const _mw = { tab: 'subjects', data: null, subjects: [], days: [], files: [], filesShared: false, agent: '', agents: [], homeShown: false }
+
+function _mwFold(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase() }
+function _mwEsc(s) { return escapeHtml(String(s ?? '')) }
+function _mwBtn(cls, action, arg, inner, title) {
+  return `<button type="button" class="${cls}" data-mw="${action}" data-arg="${_mwEsc(arg)}"${title ? ` title="${_mwEsc(title)}"` : ''}>${inner}</button>`
+}
+function _mwMainName() {
+  const main = _mw.agents.find(a => a.main)
+  return main ? main.id.charAt(0).toUpperCase() + main.id.slice(1) : (window._brandTokens?.bot || '')
+}
+function _mwAgentName(x) {
+  if (_mw.agent === 'all' && x && x.agent) return x.agent
+  return _mw.agent && _mw.agent !== 'all' ? _mw.agent : _mwMainName()
+}
+// Which agent a row belongs to, shown only in the all-agents view.
+function _mwWho(x) { return _mw.agent === 'all' && x && x.agent ? ' · <span class="mw-agent-tag">' + _mwEsc(x.agent) + '</span>' : '' }
+
+async function _mwApi(path) {
+  const sep = path.includes('?') ? '&' : '?'
+  const r = await fetch('/api/memwiki' + path + (_mw.agent ? sep + 'agent=' + encodeURIComponent(_mw.agent) : ''))
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status))
+  return j
+}
+
+function _mwError(e) { return '<p class="muted">' + _mwEsc(t('memwiki.error', { msg: e.message })) + '</p>' }
+
+async function _mwLoadAgents() {
+  if (_mw.agents.length) return
+  try {
+    const r = await fetch('/api/memwiki/agents')
+    const j = await r.json()
+    _mw.agents = j.agents || []
+    const sel = document.getElementById('mwAgentSel')
+    if (!sel) return
+    if (_mw.agents.length < 2) { sel.hidden = true; return }
+    sel.innerHTML = _mw.agents.map(a => `<option value="${a.main ? '' : _mwEsc(a.id)}">${_mwEsc(t(a.main ? 'memwiki.agent_option_main' : 'memwiki.agent_option', { id: a.id, memories: a.memories, messages: a.messages }))}</option>`).join('') +
+      `<option value="all">${_mwEsc(t('memwiki.agent_all'))}</option>`
+    sel.hidden = false
+  } catch (_) { /* the picker stays hidden */ }
+}
+
+async function loadMemWiki() {
+  wireMemWiki()
+  _mwLoadAgents()
+  const list = document.getElementById('mwList')
+  try {
+    const d = await _mwApi('/overview?subject_limit=10000&day_limit=400')
+    _mw.data = d; _mw.subjects = d.subjects; _mw.days = d.days
+    document.getElementById('mwStats').textContent = t('memwiki.stats', { memories: d.stats.memories, subjects: d.stats.subjects, logs: d.stats.daily_logs, files: d.stats.files })
+    _mwRenderList()
+    if (!document.getElementById('mwDetail').dataset.loaded) _mwShowHome()
+  } catch (e) { list.innerHTML = _mwError(e) }
+}
+
+async function _mwSetTab(tab) {
+  _mw.tab = tab
+  document.querySelectorAll('#memwikiPage .mw-tab').forEach(b => b.classList.toggle('on', b.dataset.arg === tab))
+  if (tab === 'files' && !_mw.files.length) {
+    const list = document.getElementById('mwList')
+    list.innerHTML = '<p class="muted">' + _mwEsc(t('common.loading')) + '</p>'
+    try { const fj = await _mwApi('/files'); _mw.files = fj.files; _mw.filesShared = !!fj.shared_with_main } catch (e) { list.innerHTML = _mwError(e); return }
+  }
+  _mwRenderList()
+}
+
+function _mwRenderList() {
+  const q = _mwFold(document.getElementById('mwSearch').value.trim())
+  const box = document.getElementById('mwList')
+  const count = s => '<div class="mw-count muted">' + _mwEsc(s) + '</div>'
+  if (_mw.tab === 'subjects') {
+    const hit = _mw.subjects.filter(s => q ? _mwFold(s.name).includes(q) : s.count >= 2)
+    box.innerHTML = hit.length
+      ? count(q ? t('memwiki.list.hits', { n: hit.length }) : t('memwiki.list.subjects', { n: hit.length, total: _mw.subjects.length })) +
+        hit.slice(0, 400).map(s => _mwBtn('mw-item', 'subject', s.slug, `<span>${_mwEsc(s.name)}</span><span class="mw-n">${_mwEsc(s.count)}</span>`)).join('')
+      : '<p class="muted">' + _mwEsc(t('memwiki.list.no_subject')) + '</p>'
+  } else if (_mw.tab === 'days') {
+    const hit = _mw.days.filter(d => !q || d.date.includes(q))
+    box.innerHTML = hit.map(d => _mwBtn('mw-item', 'day', d.date, `<span>${_mwEsc(d.date)}</span><span class="mw-n">${_mwEsc(d.logs)} · ${_mwEsc(d.memories)} · ${_mwEsc(d.messages_in)}</span>`, t('memwiki.list.day_counts'))).join('') ||
+      '<p class="muted">' + _mwEsc(t('memwiki.list.no_day')) + '</p>'
+  } else if (_mw.tab === 'files') {
+    const hit = _mw.files.filter(f => !q || _mwFold(f.file + ' ' + f.name + ' ' + f.description).includes(q))
+    box.innerHTML = hit.length
+      ? count(t('memwiki.list.files', { n: hit.length }) + (_mw.filesShared ? ' ' + t('memwiki.list.files_shared') : '')) +
+        hit.map(f => _mwBtn('mw-item mw-file' + (f.summary ? ' mw-sum' : ''), 'file', f.file, `<span>${_mwEsc(f.description || f.name)}</span><span class="mw-n">${_mwEsc(f.backlinks || '')}</span>`, t('memwiki.list.backlinks'))).join('')
+      : '<p class="muted">' + _mwEsc(t('memwiki.list.no_file')) + '</p>'
+  } else if (_mw.tab === 'hot') {
+    box.innerHTML = count(t('memwiki.list.hot')) + _mw.data.hot.map(h =>
+      `<div class="mw-card"><div class="mw-meta">#${_mwEsc(h.id)} · ${_mwEsc(h.created)}${_mwWho(h)}</div>${_mwEsc(h.text)}</div>`).join('')
+  }
+}
+
+function _mwSetDetail(html) {
+  const d = document.getElementById('mwDetail')
+  d.innerHTML = html; d.dataset.loaded = '1'
+  d.scrollTop = 0
+  if (window.innerWidth < 800) d.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+function _mwChips(arr) { return arr.map(x => _mwBtn('mw-chip', 'subject', x.slug, `${_mwEsc(x.name)} <span class="mw-n">${_mwEsc(x.count)}</span>`)).join('') }
+function _mwCat(c) { const k = 'memwiki.cat.' + c; const s = t(k); return s === k ? c : s }
+function _mwMemCard(m) {
+  return `<div class="mw-card"><div class="mw-meta">#${_mwEsc(m.id)} · ${_mwEsc(_mwCat(m.category))} · ${_mwEsc(m.created || m.time)}${_mwWho(m)}${m.tagged === false ? ' · ' + _mwEsc(t('memwiki.mentioned')) : ''}</div>${_mwEsc(m.text)}</div>`
+}
+function _mwLoading() { _mwSetDetail('<p class="muted">' + _mwEsc(t('common.loading')) + '</p>') }
+
+function _mwShowHome() {
+  const d = _mw.data
+  if (!d) return
+  _mwSetDetail(`<h2>${_mwEsc(_mw.agent === 'all' ? t('memwiki.home.title_all') : t('memwiki.home.title', { name: _mwAgentName(null) }))}</h2>
+    <p class="muted">${_mwEsc(t('memwiki.home.hint'))}</p>
+    <h3>${_mwEsc(t('memwiki.home.top'))}</h3><div class="mw-chips">${_mwChips(_mw.subjects.slice(0, 30))}</div>
+    <h3>${_mwEsc(t('memwiki.home.recent'))}</h3>${d.recent.map(_mwMemCard).join('')}`)
+  document.getElementById('mwDetail').dataset.loaded = ''
+}
+
+async function _mwShowSubject(slug) {
+  _mwLoading()
+  try {
+    const s = await _mwApi('/subjects/' + encodeURIComponent(slug))
+    const span = s.first ? t('memwiki.subject.span', { first: s.first, last: s.last }) : ''
+    const msgs = s.messages_total ? `<details class="mw-block mw-owner-only"><summary>${_mwEsc(t('memwiki.subject.messages', { n: s.messages_total, own: s.messages_from_owner }))}</summary>
+        <label class="mw-only"><input type="checkbox" checked data-mw-toggle="owner-only"> ${_mwEsc(t('memwiki.subject.only_mine'))}</label>
+        ${s.messages.map(m => `<div class="mw-card ${m.from_owner ? 'mw-owner' : 'mw-agent'}"><div class="mw-meta">${_mwEsc(m.from_owner ? t('memwiki.you_to', { agent: _mwAgentName(m) }) : _mwAgentName(m))} · ${_mwBtn('mw-link', 'day', m.when.slice(0, 10), _mwEsc(m.when))}</div>${_mwEsc(m.text)}</div>`).join('')}
+        ${s.messages_total > s.messages.length ? `<p class="muted">${_mwEsc(t('memwiki.subject.latest', { n: s.messages.length }))}</p>` : ''}</details>` : ''
+    _mwSetDetail(`<h2>${_mwEsc(s.name)}</h2>
+      <p class="muted">${_mwEsc(t('memwiki.subject.summary', { n: s.memories_total, span, logs: s.daily_total }))}</p>
+      ${s.related.length ? '<h3>' + _mwEsc(t('memwiki.subject.related')) + '</h3><div class="mw-chips">' + _mwChips(s.related) + '</div>' : ''}
+      ${s.files.length ? '<h3>' + _mwEsc(t('memwiki.tab.files')) + '</h3>' + s.files.map(f => _mwBtn('mw-link', 'file', f.file, _mwEsc(f.description || f.name))).join('') : ''}
+      <h3>${_mwEsc(t('memwiki.subject.memories'))}</h3>${s.memories.map(_mwMemCard).join('')}${s.memories_total > s.memories.length ? `<p class="muted">${_mwEsc(t('memwiki.subject.more', { n: s.memories_total - s.memories.length }))}</p>` : ''}
+      ${msgs}
+      ${s.daily.length ? '<h3>' + _mwEsc(t('memwiki.subject.in_log')) + '</h3>' + s.daily.map(l => `<div class="mw-card"><div class="mw-meta">${_mwBtn('mw-link', 'day', l.date, _mwEsc(l.date))}${_mwWho(l)}</div>${_mwEsc(l.text)}</div>`).join('') : ''}`)
+  } catch (e) { _mwSetDetail(_mwError(e)) }
+}
+
+async function _mwShowDay(date) {
+  _mwLoading()
+  try {
+    const d = await _mwApi('/days/' + encodeURIComponent(date))
+    _mwSetDetail(`<h2>${_mwEsc(d.date)}</h2>
+      <p class="muted">${_mwEsc(t('memwiki.day.summary', { inn: d.messages_in, out: d.messages_out, mems: d.memories.length }))}</p>
+      ${d.subjects.length ? '<h3>' + _mwEsc(t('memwiki.day.subjects')) + '</h3><div class="mw-chips">' + _mwChips(d.subjects) + '</div>' : ''}
+      ${d.log.length ? '<h3>' + _mwEsc(t('memwiki.day.log')) + '</h3>' + d.log.map(l => `<div class="mw-card"><div class="mw-meta">${_mwEsc(l.time)}${_mwWho(l)}</div>${_mwEsc(l.text)}</div>`).join('') : ''}
+      ${d.requests.length ? `<details class="mw-block"><summary>${_mwEsc(t('memwiki.day.requests', { n: d.requests.length }))}</summary>${d.requests.map(r => `<div class="mw-card"><div class="mw-meta">${_mwEsc(r.time)}${_mwWho(r)}</div>${_mwEsc(r.text)}</div>`).join('')}</details>` : ''}
+      ${d.memories.length ? `<details class="mw-block"><summary>${_mwEsc(t('memwiki.day.memories', { n: d.memories.length }))}</summary>${d.memories.map(_mwMemCard).join('')}</details>` : ''}`)
+  } catch (e) { _mwSetDetail(_mwError(e)) }
+}
+
+async function _mwShowFile(file) {
+  _mwLoading()
+  try {
+    const f = await _mwApi('/files/' + encodeURIComponent(file))
+    const map = new Map(f.links.filter(l => l.file).map(l => [l.name, l.file]))
+    // A resolvable [[name]] becomes an ordinary markdown link before rendering; renderMarkdown escapes the rest.
+    const body = String(f.body).replace(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g, (all, n) => {
+      const target = map.get(n.trim())
+      return target ? `[${n.trim()}](${target})` : all
+    })
+    const known = new Set([...map.values(), ..._mw.files.map(x => x.file)])
+    const meta = [f.file, f.type, t('memwiki.file.modified', { date: f.modified.slice(0, 10) }), f.aliases ? t('memwiki.file.aliases', { aliases: f.aliases }) : '']
+      .filter(Boolean).map(_mwEsc).join(' · ')
+    _mwSetDetail(`<h2>${_mwEsc(f.description || f.name)}</h2>
+      <p class="muted">${meta}</p>
+      <div class="mw-md">${renderMarkdown(body)}</div>
+      ${f.backlinks.length ? '<h3>' + _mwEsc(t('memwiki.file.backlinks')) + '</h3>' + f.backlinks.map(b => _mwBtn('mw-link', 'file', b.file, _mwEsc(b.name))).join('') : ''}`)
+    // Links to another page of this memory open inside the wiki (the delegated listener handles data-mw).
+    document.querySelectorAll('#mwDetail .mw-md a[href]').forEach(a => {
+      const target = (a.getAttribute('href') || '').split('#')[0]
+      if (!known.has(target)) return
+      a.dataset.mw = 'file'; a.dataset.arg = target
+      a.setAttribute('href', '#'); a.removeAttribute('target'); a.classList.add('mw-link')
+    })
+  } catch (e) { _mwSetDetail(_mwError(e)) }
+}
+
+function wireMemWiki() {
+  if (_mwWired) return
+  const page = document.getElementById('memwikiPage')
+  if (!page) return
+  _mwWired = true
+  page.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-mw]')
+    if (!el || !page.contains(el)) return
+    e.preventDefault()
+    const arg = el.dataset.arg || ''
+    switch (el.dataset.mw) {
+      case 'tab': _mwSetTab(arg); break
+      case 'home': _mwShowHome(); break
+      case 'subject': _mwShowSubject(arg); break
+      case 'day': _mwShowDay(arg); break
+      case 'file': _mwShowFile(arg); break
+    }
+  })
+  page.addEventListener('change', (e) => {
+    if (e.target.id === 'mwAgentSel') {
+      _mw.agent = e.target.value; _mw.files = []; _mw.data = null
+      document.getElementById('mwDetail').dataset.loaded = ''
+      loadMemWiki().then(() => { if (_mw.tab === 'files') _mwSetTab('files') })
+    } else if (e.target.dataset.mwToggle === 'owner-only') {
+      e.target.closest('details')?.classList.toggle('mw-owner-only', e.target.checked)
+    }
+  })
+  document.getElementById('mwSearch')?.addEventListener('input', _mwRenderList)
+}
+
 // === Page switching ===
 const navLinks = document.querySelectorAll('.sb-link[data-page], .nav-link[data-page]')
 const pages = document.querySelectorAll('.page')
@@ -757,6 +970,7 @@ function switchPage(pageId) {
   if (pageId === 'notes') { loadNotesPage(); loadOpenPromises() }
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
+  if (pageId === 'memwiki') loadMemWiki()
   if (pageId === 'federation') loadFederationPage()
 }
 
