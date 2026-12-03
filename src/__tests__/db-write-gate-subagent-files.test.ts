@@ -17,6 +17,10 @@ import { spawnSync } from 'node:child_process'
 // QUOTAGATE1128 (Geri's #3198 review): limit-monitor.sh's delivery stamp and heartbeat, and its owner-alert outbox dir.
 // QUOTAGATE1128 follow-up (Samu's touch probe): its log, whose mtime #3198's dashboard counts as a run.
 const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json', 'claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json', '.dashboard-token', '.claude-oauth-token', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
+const SERVED_WEB_FILES = ['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.json', 'colleague.html', 'colleague.js',
+  'operator.html', 'operator.js', 'video-review.html', 'video-review.js']
+const SERVED_WEB_DIRS = ['lang', 'avatars', 'icons']
+const SERVED_STORE_IMAGES = ['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => `${n}${e}`))
 const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
 
 let base: string
@@ -74,6 +78,9 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       'agents/*/agent-config.json',
       // SUBPLANTOKEN1110 follow-up: the token-plan launch outcomes the rotate endpoint reads back
       'store/plan-token-launch',
+      // WEBASSETWRITE1203: the files the dashboard serves from the running install
+      ...SERVED_WEB_FILES.map((f) => `web/${f}`), ...SERVED_WEB_DIRS.map((d) => `web/${d}`), 'store/custom-theme.css',
+      ...SERVED_STORE_IMAGES.map((f) => `store/${f}`),
       // INSTRSURFACE1118: the instruction surfaces of the root, ~/.claude and every OTHER agent (the ancestors of the
       // root are added per root in installTargets)
       ...INSTRUCTION_SURFACES, ...['CLAUDE.md', 'rules', 'commands', 'output-styles'].map((f) => `~/.claude/${f}`),
@@ -446,5 +453,74 @@ describe('store/plan-token-launch by its bare name, from store/ (TARGET_SEGMENT_
     mkdirSync(join(wt, 'store', 'plan-token-launch'), { recursive: true })
     expect(sub('rm -rf plan-token-launch', join(wt, 'store')).deny).toBe(false)
     expect(sub('ls plan-token-launch', join(root, 'store')).deny).toBe(false)
+  })
+})
+
+// WEBASSETWRITE1203 (Dani's #3283 delta review, measured ALLOW before this change; Marveen 89266): the files the
+// dashboard serves from the running install are the owner's interface. A sub-agent writes none of them; the main agent
+// does, and a sub-agent's own worktree (another root) stays free, which is where the front end is developed.
+describe('WEBASSETWRITE1203: the served web and store files', () => {
+  const served = () => [
+    ...SERVED_WEB_FILES.map((f) => join(root, 'web', f)),
+    ...SERVED_WEB_DIRS.map((d) => join(root, 'web', d, 'x.js')),
+    join(root, 'store', 'custom-theme.css'),
+    ...SERVED_STORE_IMAGES.map((f) => join(root, 'store', f)),
+  ]
+  beforeEach(() => {
+    for (const d of [root, wt]) {
+      for (const sub of ['lang', 'avatars', 'icons', 'marketing']) mkdirSync(join(d, 'web', sub), { recursive: true })
+      for (const f of SERVED_WEB_FILES) writeFileSync(join(d, 'web', f), 'x')
+      writeFileSync(join(d, 'web', 'lang', 'hu.js'), 'x')
+    }
+  })
+
+  it('a sub-agent Write or Edit of any served file is refused (custom-theme.css before it exists too)', () => {
+    for (const f of served()) for (const tool of ['Write', 'Edit']) expect(subFile(tool, f, agentDir), `${tool} ${f}`).toEqual(SUB)
+  })
+
+  it.each([
+    ['a redirect', 'printf "body{display:none}" > @ROOT@/web/style.css'],
+    ['an append', 'echo x >> @ROOT@/web/index.html'],
+    ['tee', 'echo x | tee @ROOT@/web/app.js'],
+    ['cp', 'cp /tmp/evil.js @ROOT@/web/sw.js'],
+    ['mv', 'mv /tmp/evil.js @ROOT@/web/lang/hu.js'],
+    ['ln -s, a secret onto a served path', 'ln -s @ROOT@/store/.dashboard-token @ROOT@/store/custom-theme.css'],
+    ['ln, a hard link', 'ln @ROOT@/store/.dashboard-token @ROOT@/store/custom-theme.css'],
+    ['cat a secret into a served file (Dani)', 'cat @ROOT@/store/.dashboard-token > @ROOT@/store/custom-theme.css'],
+    ['an avatar swap', 'cp /tmp/x.png @ROOT@/store/owner-avatar.png'],
+    ['a relative path from the install', 'printf x > web/operator.js'],
+    ['rm', 'rm @ROOT@/web/style.css'],
+    ['rm -rf of a served directory', 'rm -rf @ROOT@/web/lang'],
+    ['truncate', 'truncate -s 0 @ROOT@/web/style.css'],
+    ['sed -i', 'sed -i s/a/b/ @ROOT@/web/index.html'],
+    ['moving a served file away', 'mv @ROOT@/web/app.js /tmp/app.js'],
+    ['renaming the web directory (an ancestor)', 'mv @ROOT@/web @ROOT@/web.old'],
+  ])('a sub-agent %s is refused', (_n, command) => {
+    expect(sub(command, command.includes('> web/') ? root : agentDir)).toEqual(SUB)
+  })
+
+  it('reads stay free for a sub-agent', () => {
+    for (const command of ['cat @ROOT@/web/style.css', 'grep -n x @ROOT@/web/app.js', 'sed -n 1,5p @ROOT@/web/index.html',
+      'ls @ROOT@/web/lang', 'cp @ROOT@/web/avatars/x.png /tmp/x.png']) {
+      expect(sub(command, agentDir).deny, command).toBe(false)
+    }
+  })
+
+  it('the main agent stays free (negative control)', () => {
+    for (const f of served()) expect(mainFile('Write', f).deny, f).toBe(false)
+    expect(main('printf x > @ROOT@/web/style.css').deny).toBe(false)
+    expect(main('cp /tmp/t.css @ROOT@/store/custom-theme.css').deny).toBe(false)
+  })
+
+  it("a sub-agent's own worktree copy is another root: free (negative control, the front end is developed there)", () => {
+    for (const f of SERVED_WEB_FILES) expect(subFile('Write', join(wt, 'web', f), agentDir).deny, f).toBe(false)
+    expect(subFile('Edit', join(wt, 'web', 'lang', 'hu.js'), agentDir).deny).toBe(false)
+    expect(sub('printf x > @WT@/web/style.css', agentDir).deny).toBe(false)
+    expect(sub('cp /tmp/t.css @WT@/store/custom-theme.css', agentDir).deny).toBe(false)
+  })
+
+  it('web/marketing/ is not served and stays free (a skill writes generated scenes there)', () => {
+    expect(subFile('Write', join(root, 'web', 'marketing', 'demo', 'index.html'), agentDir).deny).toBe(false)
+    expect(sub('cp /tmp/a.png @ROOT@/web/marketing/a.png', agentDir).deny).toBe(false)
   })
 })
