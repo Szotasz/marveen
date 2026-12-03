@@ -401,7 +401,7 @@ class _VisibleText(HTMLParser):
         self._fail("processing instruction")
 
 
-_BIDI = re.compile("[‪-‮⁦-⁩‎‏؜]")
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 _NAMED = {"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0), "green": (0, 128, 0),
           "blue": (0, 0, 255), "gray": (128, 128, 128), "grey": (128, 128, 128), "navy": (0, 0, 128),
           "maroon": (128, 0, 0), "purple": (128, 0, 128), "teal": (0, 128, 128), "olive": (128, 128, 0),
