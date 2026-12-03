@@ -25,6 +25,7 @@ import { initHeartbeat, stopHeartbeat, ensureHeartbeatWorkerHidden } from './hea
 import { ensureHeartbeatAgent, shouldBootHeartbeatAgent, HEARTBEAT_AGENT_NAME } from './web/heartbeat-agent-scaffold.js'
 import { startAgentProcess } from './web/agent-process.js'
 import { recordDashboardNode } from './web/bash-sandbox.js'
+import { recordHookPython } from './web/gate-launcher.js'
 import { runLogRotationSweep, LOG_ROTATION_SWEEP_MS } from './web/log-rotation.js'
 import { sweepScheduledRunSnapshots } from './web/scheduled-run-snapshot.js'
 import { renameSharedCredentialsIfSafe, fleetTokenBootPass } from './web/claude-credentials-guard.js'
@@ -516,6 +517,12 @@ async function main(): Promise<void> {
     if (recordDashboardNode()) logger.info({ node: process.execPath }, 'dashboard node recorded for the watchdog')
   } catch (err) {
     logger.warn({ err }, 'dashboard node not recorded; the watchdog uses the node on its PATH')
+  }
+  // HOOKFAILCLOSED1202: the python3 the gate launcher runs python gates with (never the agent's PATH).
+  try {
+    if (recordHookPython()) logger.info('hook python recorded for the gate launcher')
+  } catch (err) {
+    logger.warn({ err }, 'hook python not recorded; the gate launcher tries the system locations')
   }
 
   // MIOAGENTINSTALL1114 T3: an atomic write of the agent package credential interrupted between write and rename

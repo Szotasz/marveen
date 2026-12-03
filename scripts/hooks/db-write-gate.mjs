@@ -294,6 +294,13 @@ export const PROTECTED_INSTALL_PATHS = [
   // file, and the dashboard offers the Hostinger AI Router only when it says "hostinger". A written one would offer a
   // billed router on an install that is not a Hostinger one.
   { rel: 'store/.platform' },
+  // The gate launcher's two owner markers (HOOKFAILCLOSED1202, scripts/hooks/gate-run.sh): .gate-run-v2 turns the
+  // clean-env / deadline path on for every gate, .gate-crash-failopen lets a FAILED gate's call through in an
+  // emergency. An agent that could create the second one, or delete the first, would loosen every gate at once.
+  { rel: 'store/.gate-run-v2' },
+  { rel: 'store/.gate-crash-failopen' },
+  // The python3 the launcher runs python gates with (src/web/gate-launcher.ts): a written one would run instead of them.
+  { rel: 'store/.hook-python' },
   // The per-agent launch files the dashboard derives from the owner's switches and every restart path reads
   // (WDSANDBOXMARKER1119): store/bash-sandbox/<id>.settings.json, the --settings file of an agent on
   // BASH_SANDBOX_AGENTS, and store/code-mode/<id>.on, the Code Mode marker. Only the dashboard's start and the
