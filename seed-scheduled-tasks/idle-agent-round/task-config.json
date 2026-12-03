@@ -1,0 +1,9 @@
+{
+  "schedule": "*/5 * * * *",
+  "agent": "{{MAIN_AGENT_ID}}",
+  "enabled": false,
+  "type": "heartbeat",
+  "skipIfBusy": true,
+  "preCheck": "{{PROJECT_ROOT}}/scripts/prechecks/idle-agent-precheck.sh",
+  "createdAt": 0
+}

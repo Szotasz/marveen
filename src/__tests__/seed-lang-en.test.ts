@@ -412,7 +412,7 @@ describe('the shipped English seed texts', () => {
       'scheduled-tasks/dream-engine/SKILL.md', 'scheduled-tasks/ledger-live-drain/SKILL.md', 'scheduled-tasks/memoria-heartbeat/SKILL.md',
       'scheduled-tasks/memoria-konzisztencia/SKILL.md',
       'scheduled-tasks/reggeli-napindito/SKILL.md', 'seed-scheduled-tasks/bumblebee-hygiene-scan/SKILL.md',
-      'seed-scheduled-tasks/intel-collector/SKILL.md', 'seed-scheduled-tasks/intel-daily-brief/SKILL.md', 'seed-scheduled-tasks/kanban-audit/SKILL.md',
+      'seed-scheduled-tasks/idle-agent-round/SKILL.md', 'seed-scheduled-tasks/intel-collector/SKILL.md', 'seed-scheduled-tasks/intel-daily-brief/SKILL.md', 'seed-scheduled-tasks/kanban-audit/SKILL.md',
       'seed-scheduled-tasks/kanban-audit/references/kanban-audit-buktatok.md', 'seed-scheduled-tasks/kanban-audit/references/kanban-audit-step4b-waiting.md',
       'seed-scheduled-tasks/nap-zaro/SKILL.md', 'seed-scheduled-tasks/post-rollback-diagnose/SKILL.md',
       'seed-skills/ai-fleet-project-execution/SKILL.md', 'seed-skills/approval-request-handling/SKILL.md', 'seed-skills/bridge-szolgaltatas-lapok/SKILL.md',
