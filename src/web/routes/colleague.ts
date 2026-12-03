@@ -57,6 +57,7 @@ import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
 import { ColleagueVaultError, colleagueVaultReady, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
 import { agentTokensEnabled, loadAgentTokens } from '../agent-tokens.js'
+import { agentVaultMode } from '../vault-acl.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
 const ADMIN_BODY_MAX_BYTES = 8 * 1024
@@ -77,7 +78,7 @@ function noStore(res: http.ServerResponse, status: number, body: unknown, extra:
 }
 
 // The same rule the auth gate uses for an agent's own token (loadAgentTokens), not a looser file check.
-const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), agentTokens: () => loadAgentTokens() }
+const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), agentTokens: () => loadAgentTokens(), agentVaultMode: () => agentVaultMode() }
 
 async function jsonBody(req: http.IncomingMessage, maxBytes: number): Promise<Record<string, unknown> | null> {
   try {
@@ -299,7 +300,7 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
         const out = saveColleagueKey(
           { username: ctx.auth.colleague, person: person?.id ?? '', agent, name: body.name, value: body.value },
           {
-            vaultIds: () => new Set(listSecrets().map((s) => s.id)),
+            vaultEntries: () => new Map(listSecrets().map((s) => [s.id, { createdAt: s.createdAt, updatedAt: s.updatedAt }])),
             setSecret,
             agentExists: (a) => listAgentNames().includes(a),
             agentReady: (a) => colleagueVaultReady(a, VAULT_READY_DEPS),

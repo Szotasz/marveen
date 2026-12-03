@@ -11,14 +11,17 @@ const H = vi.hoisted(() => {
   const { mkdtempSync } = require('node:fs') as typeof import('node:fs')
   const { tmpdir } = require('node:os') as typeof import('node:os')
   const { join } = require('node:path') as typeof import('node:path')
-  return { store: mkdtempSync(join(tmpdir(), 'colleague-vault-')), vault: new Map<string, { label: string; value: string }>(), tokensOn: true, main: 'm'.repeat(64) }
+  return { store: mkdtempSync(join(tmpdir(), 'colleague-vault-')), vault: new Map<string, { label: string; value: string; createdAt: string; updatedAt: string }>(), tokensOn: true, main: 'm'.repeat(64), clock: 0 }
 })
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), STORE_DIR: H.store, MAIN_AGENT_ID: 'marveen' }))
 // An in-memory vault: the test checks what was written without a master key.
 vi.mock('../web/vault.js', async (orig) => ({
   ...(await orig<typeof import('../web/vault.js')>()),
-  listSecrets: () => [...H.vault.entries()].map(([id, e]) => ({ id, label: e.label, createdAt: '', updatedAt: '' })),
-  setSecret: (id: string, label: string, value: string) => { H.vault.set(id, { label, value }) },
+  listSecrets: () => [...H.vault.entries()].map(([id, e]) => ({ id, label: e.label, createdAt: e.createdAt, updatedAt: e.updatedAt })),
+  setSecret: (id: string, label: string, value: string) => {
+    const t = new Date(Date.UTC(2026, 0, 1, 0, 0, ++H.clock)).toISOString()
+    H.vault.set(id, { label, value, createdAt: H.vault.get(id)?.createdAt ?? t, updatedAt: t })
+  },
 }))
 vi.mock('../web/vault-bindings.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-bindings.js')>()), syncSecret: () => ({ ok: true }) }))
 vi.mock('../web/agent-tokens.js', async (orig) => {
@@ -42,7 +45,7 @@ import { COLLEAGUE_COOKIE_NAME } from '../web/colleague-sessions.js'
 import { tryHandleColleague, colleagueLoginThrottle } from '../web/routes/colleague.js'
 import { tryHandleBoard } from '../web/routes/board.js'
 import { _resetThrottleForTest } from '../web/login-throttle.js'
-import { COLLEAGUE_VAULT_PATH, saveColleagueKey, listOwnKeys, ColleagueVaultError, colleagueSecretId, colleagueVaultReady } from '../web/colleague-vault.js'
+import { COLLEAGUE_VAULT_PATH, saveColleagueKey, listOwnKeys, ColleagueVaultError, colleagueSecretId, colleagueVaultReady, COLLEAGUE_KEYS_MAX } from '../web/colleague-vault.js'
 import { symlinkSync } from 'node:fs'
 import { VAULT_ACL_PATH, readVaultAcl, vaultReadRefused } from '../web/vault-acl.js'
 import type { RouteContext } from '../web/routes/types.js'
@@ -131,11 +134,88 @@ describe('saveColleagueKey (unit)', () => {
   const own = join(H.store, 'u-own.json')
   const acl = join(H.store, 'u-acl.json')
   let vault: Map<string, string>
+  let times: Map<string, { createdAt: string; updatedAt: string }>
+  let clock = 0
+  /** The vault's own write: createdAt kept on a replace, updatedAt moves (vault.ts setSecret). Also the owner's edits. */
+  const vset = (id: string, v: string) => {
+    const t = new Date(Date.UTC(2026, 0, 1, 0, 0, ++clock)).toISOString()
+    times.set(id, { createdAt: times.get(id)?.createdAt ?? t, updatedAt: t })
+    vault.set(id, v)
+  }
+  const vdel = (id: string) => { vault.delete(id); times.delete(id) }
   const deps = () => ({
-    vaultIds: () => new Set(vault.keys()), setSecret: (id: string, _l: string, v: string) => { vault.set(id, v) },
+    vaultEntries: () => new Map([...vault.keys()].map((id) => [id, times.get(id) ?? { createdAt: 't0', updatedAt: 't0' }] as [string, { createdAt: string; updatedAt: string }])),
+    setSecret: (id: string, _l: string, v: string) => { vset(id, v) },
     agentExists: (a: string) => ['gyula', 'pixelprof'].includes(a), agentReady: () => true, mainAgent: 'marveen', ownershipPath: own, aclPath: acl,
   })
-  beforeEach(() => { vault = new Map(); rmSync(own, { force: true }); rmSync(acl, { force: true }) })
+  beforeEach(() => { vault = new Map(); times = new Map(); rmSync(own, { force: true }); rmSync(acl, { force: true }) })
+
+  it('Dani 6166015296 #1: the owner deletes the colleague key and saves their own under the same id: the colleague cannot overwrite it', () => {
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'OPENAI_KEY', value: 'colleague-1' }, deps()).created).toBe(true)
+    vdel('gyula.OPENAI_KEY')                                   // 2. the owner deletes it ...
+    vset('gyula.OPENAI_KEY', 'owner-secret')                   //    ... and saves their own under the same id
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'OPENAI_KEY', value: 'colleague-2' }, deps()))
+      .toThrow(expect.objectContaining({ status: 409, code: 'exists' }))   // 3. refused
+    expect(vault.get('gyula.OPENAI_KEY')).toBe('owner-secret')
+    expect(JSON.parse(readFileSync(own, 'utf-8'))).not.toHaveProperty(['gyula.OPENAI_KEY'])   // the stale row is gone
+  })
+  it('Dani #1: the owner EDITS the value of a key a colleague added: the colleague cannot replace it again', () => {
+    saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'colleague-1' }, deps())
+    vset('gyula.K', 'owner-edit')                              // updatedAt moves
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'colleague-2' }, deps()))
+      .toThrow(expect.objectContaining({ status: 409, code: 'exists' }))
+    expect(vault.get('gyula.K')).toBe('owner-edit')
+  })
+  it('Dani #1: the colleague replaces their own key again and again while nobody else touched it', () => {
+    saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'one-one-one' }, deps())
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'two-two-two' }, deps()).created).toBe(false)
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'three-three' }, deps()).created).toBe(false)
+    expect(vault.get('gyula.K')).toBe('three-three')
+  })
+  it('Dani #1: the owner deleted the colleague key (nothing re-created): saving it again is a new key with readers', () => {
+    saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'one-one-one' }, deps())
+    vdel('gyula.K')
+    writeFileSync(acl, JSON.stringify({}))
+    const out = saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'two-two-two' }, deps())
+    expect(out.created).toBe(true)
+    expect(JSON.parse(readFileSync(acl, 'utf-8'))).toEqual({ 'gyula.K': ['gyula', 'marveen'] })
+  })
+  it('Dani #1: a row from before the vault times existed is never trusted for a replace', () => {
+    vset('gyula.OLD', 'old-colleague-value')
+    writeFileSync(own, JSON.stringify({ 'gyula.OLD': { username: 'burkus', person: 'burkus', agent: 'gyula', name: 'OLD', createdAt: 'x', updatedAt: 'x', length: 3 } }))
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'OLD', value: 'new-value' }, deps()))
+      .toThrow(expect.objectContaining({ status: 409, code: 'exists' }))
+    expect(vault.get('gyula.OLD')).toBe('old-colleague-value')
+  })
+  it('Szotasz 6166077427 #1: an unwritable reader list stops the save BEFORE the vault write; the retry is a new key with readers', () => {
+    const missingDir = join(H.store, 'no-such-dir', 'acl.json')
+    rmSync(join(H.store, 'no-such-dir'), { recursive: true, force: true })
+    expect(() => saveColleagueKey({ username: 'zara', person: 'zara', agent: 'gyula', name: 'OPENAI_KEY', value: 'zara-value' }, { ...deps(), aclPath: missingDir }))
+      .toThrow()
+    expect(vault.has('gyula.OPENAI_KEY')).toBe(false)                         // nothing saved without readers
+    expect(existsSync(own) && JSON.parse(readFileSync(own, 'utf-8'))['gyula.OPENAI_KEY']).toBeFalsy()
+    require('node:fs').mkdirSync(join(H.store, 'no-such-dir'), { recursive: true })
+    const out = saveColleagueKey({ username: 'zara', person: 'zara', agent: 'gyula', name: 'OPENAI_KEY', value: 'zara-value' }, { ...deps(), aclPath: missingDir })
+    expect(out.created).toBe(true)                                            // not a silent "replace"
+    expect(JSON.parse(readFileSync(missingDir, 'utf-8'))).toEqual({ 'gyula.OPENAI_KEY': ['gyula', 'marveen'] })
+    rmSync(join(H.store, 'no-such-dir'), { recursive: true, force: true })
+  })
+  it('Szotasz #1: the vault write fails after the reader list: the list entry is harmless and the retry finishes', () => {
+    const failing = { ...deps(), setSecret: () => { throw new Error('vault down') } }
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'V', value: 'v-v-v' }, failing)).toThrow('vault down')
+    expect(vault.has('gyula.V')).toBe(false)
+    expect(JSON.parse(readFileSync(acl, 'utf-8'))).toEqual({ 'gyula.V': ['gyula', 'marveen'] })
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'V', value: 'v-v-v' }, deps()).created).toBe(true)
+    expect(vault.get('gyula.V')).toBe('v-v-v')
+  })
+  it('Dani #2: at most COLLEAGUE_KEYS_MAX own keys; a replace of an existing one still works at the cap', () => {
+    for (let i = 0; i < COLLEAGUE_KEYS_MAX; i++) saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K' + i, value: 'v-v-v' }, deps())
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'ONE_MORE', value: 'v-v-v' }, deps()))
+      .toThrow(expect.objectContaining({ status: 409, code: 'too-many' }))
+    expect(vault.has('gyula.ONE_MORE')).toBe(false)
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K0', value: 'w-w-w' }, deps()).created).toBe(false)
+    expect(saveColleagueKey({ username: 'other', person: 'o', agent: 'gyula', name: 'OTHER', value: 'v-v-v' }, deps()).created).toBe(true)   // per colleague
+  })
 
   it('a new key: written, owned, readers [agent, main]; the value is nowhere but the vault', () => {
     writeFileSync(acl, JSON.stringify({ 'other-id': ['roka'] }))
@@ -179,6 +259,9 @@ describe('saveColleagueKey (unit)', () => {
       expect(colleagueVaultReady(a, deps(true)), a).toBe(false)
     }
     expect(colleagueVaultReady(null, deps(true))).toBe(false)
+    // Dani 6166015296 #3: own-token reads in 'audit' mode would let any agent read a colleague key: not ready
+    expect(colleagueVaultReady('gyula', { ...deps(true), agentVaultMode: () => 'audit' })).toBe(false)
+    expect(colleagueVaultReady('gyula', { ...deps(true), agentVaultMode: () => 'enforce' })).toBe(true)
   })
   it('replacing an own key keeps the reader list the owner changed since', () => {
     saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K', value: 'one-one-one' }, deps())

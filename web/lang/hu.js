@@ -3167,6 +3167,7 @@ window._i18n.hu = {
   'colleague.vault.err.too-long': 'A kulcs túl hosszú (legfeljebb 8192 karakter).',
   'colleague.vault.err.not-yours': 'Ilyen nevű kulcsot már valaki más adott hozzá. Válassz másik nevet.',
   'colleague.vault.err.exists': 'Ilyen nevű kulcs már van. Válassz másik nevet.',
+  'colleague.vault.err.too-many': 'Elérted a legfeljebb 50 kulcsot. Kérd meg a tulajdonost, hogy törölje a már nem szükségeseket.',
   'colleague.vault.err.ownership-unreadable': 'A kulcslista most nem olvasható, a mentés nem történt meg. Szólj a tulajdonosnak.',
   'colleague.vault.err.acl-unreadable': 'A kulcsok olvasási listája most nem olvasható, a mentés nem történt meg. Szólj a tulajdonosnak.',
   'colleague.vault.disabled': 'A kulcsfeltöltés még nincs bekapcsolva ennél az ügynöknél.',

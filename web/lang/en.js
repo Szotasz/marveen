@@ -3165,6 +3165,7 @@ window._i18n.en = {
   'colleague.vault.err.too-long': 'The key is too long (at most 8192 characters).',
   'colleague.vault.err.not-yours': 'Someone else already added a key with this name. Choose another name.',
   'colleague.vault.err.exists': 'A key with this name already exists. Choose another name.',
+  'colleague.vault.err.too-many': 'You have reached the limit of 50 keys. Ask the owner to remove the ones you no longer need.',
   'colleague.vault.err.ownership-unreadable': 'The key list cannot be read right now; nothing was saved. Ask the owner.',
   'colleague.vault.err.acl-unreadable': 'The key reader list cannot be read right now; nothing was saved. Ask the owner.',
   'colleague.vault.disabled': 'Key upload is not switched on for this agent yet.',

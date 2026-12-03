@@ -29,6 +29,8 @@ export const COLLEAGUE_VAULT_PATH = join(STORE_DIR, 'colleague-vault-keys.json')
 /** What the colleague types as the key's name: env-var-like, short. */
 export const COLLEAGUE_KEY_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 export const COLLEAGUE_KEY_VALUE_MAX = 8192
+/** At most this many own keys per colleague (Dani 6166015296 #2): a colleague login cannot grow vault.json and vault-acl.json without bound. */
+export const COLLEAGUE_KEYS_MAX = 50
 
 export interface ColleagueVaultRecord {
   username: string
@@ -38,6 +40,11 @@ export interface ColleagueVaultRecord {
   createdAt: string
   updatedAt: string
   length: number
+  /** The vault entry's own createdAt / updatedAt right after this route wrote it. A replace trusts the row only while
+   * the vault entry still carries both (Dani 6166015296 #1): a delete and re-create changes createdAt, an owner edit
+   * changes updatedAt. Empty on a row from before this field existed: such a row is never trusted for a replace. */
+  vaultCreatedAt: string
+  vaultUpdatedAt: string
 }
 
 export type ColleagueVaultFile = Record<string, ColleagueVaultRecord>
@@ -79,6 +86,8 @@ export function readColleagueVault(path = COLLEAGUE_VAULT_PATH): ColleagueVaultF
       username: x.username, person: typeof x.person === 'string' ? x.person : '', agent: x.agent, name: x.name,
       createdAt: typeof x.createdAt === 'string' ? x.createdAt : '', updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
       length: typeof x.length === 'number' ? x.length : 0,
+      vaultCreatedAt: typeof x.vaultCreatedAt === 'string' ? x.vaultCreatedAt : '',
+      vaultUpdatedAt: typeof x.vaultUpdatedAt === 'string' ? x.vaultUpdatedAt : '',
     }
   }
   return out
@@ -106,9 +115,11 @@ export function listOwnKeys(username: string, path = COLLEAGUE_VAULT_PATH): Coll
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
+export interface VaultEntryTimes { createdAt: string; updatedAt: string }
+
 export interface SaveDeps {
-  /** Ids already in the vault (any owner). */
-  vaultIds: () => Set<string>
+  /** Every vault entry (any owner): id -> its createdAt / updatedAt (listSecrets; never a value). */
+  vaultEntries: () => Map<string, VaultEntryTimes>
   /** Writes the value; never logged. */
   setSecret: (id: string, label: string, value: string) => void
   /** Agents that exist on this install. */
@@ -156,33 +167,54 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
   const own = readColleagueVault(ownershipPath)
   const acl = readAclForWrite(aclPath)
 
-  const prior = Object.prototype.hasOwnProperty.call(own, id) ? own[id] : undefined
+  let prior = Object.prototype.hasOwnProperty.call(own, id) ? own[id] : undefined
   if (prior && prior.username !== input.username) {
     throw new ColleagueVaultError(409, 'not-yours', 'a key with this name was added by someone else')
   }
-  if (!prior && deps.vaultIds().has(id)) {
+  const entries = deps.vaultEntries()
+  const current = entries.get(id)
+  if (prior && !current) {
+    // The owner deleted the colleague's key: the row is stale. A save is a NEW key again (the row is rewritten below).
+    delete own[id]
+    prior = undefined
+  }
+  if (prior && current && !(prior.vaultCreatedAt && prior.vaultCreatedAt === current.createdAt && prior.vaultUpdatedAt === current.updatedAt)) {
+    // Dani 6166015296 #1: the vault entry is no longer the one this route wrote (deleted and re-created by the owner, or
+    // edited by the owner): the owner's secret is never overwritten. The stale row goes, so the colleague's list is true.
+    delete own[id]
+    atomicWriteFileSync(ownershipPath, JSON.stringify(own, null, 2) + '\n', { mode: 0o600 })
+    throw new ColleagueVaultError(409, 'exists', 'a key with this name already exists; choose another name')
+  }
+  if (!prior && current) {
     // Exists in the vault but is not this colleague's: the owner's (or an older) entry. Never overwritten.
     throw new ColleagueVaultError(409, 'exists', 'a key with this name already exists; choose another name')
+  }
+  if (!prior && Object.values(own).filter((r) => r.username === input.username).length >= COLLEAGUE_KEYS_MAX) {
+    throw new ColleagueVaultError(409, 'too-many', `at most ${COLLEAGUE_KEYS_MAX} own keys`)
+  }
+
+  // Szotasz 6166077427 #1: the reader list of a NEW id is written BEFORE the value. If the vault write then fails, an
+  // entry for an id that does not exist is harmless; a key is never saved without readers. A key the colleague owns but
+  // that has no ACL entry (the owner removed it) keeps it that way: a replace never touches the owner's list.
+  if (!prior && !Object.prototype.hasOwnProperty.call(acl, id)) {
+    acl[id] = [...new Set([input.agent, deps.mainAgent])]
+    atomicWriteFileSync(aclPath, JSON.stringify(acl, null, 2) + '\n')
   }
 
   const now = (deps.now ?? (() => new Date()))().toISOString()
   deps.setSecret(id, `${name} (${input.username}, ${input.agent})`, value)
+  // The entry's own times, read back after the write: the next replace checks them (Dani #1). If the ownership write
+  // below fails, the retry finds the entry without a matching row and answers 409 exists: the safe direction.
+  const written = deps.vaultEntries().get(id)
 
   const record: ColleagueVaultRecord = {
     username: input.username, person: input.person, agent: input.agent, name,
     createdAt: prior?.createdAt || now, updatedAt: now,
     length: value.length,
+    vaultCreatedAt: written?.createdAt ?? '', vaultUpdatedAt: written?.updatedAt ?? '',
   }
   own[id] = record
   atomicWriteFileSync(ownershipPath, JSON.stringify(own, null, 2) + '\n', { mode: 0o600 })
-
-  // Reader allowlist: set on a new key only; a replaced key keeps the owner's later edits. A key the
-  // colleague owns but that has no ACL entry (the owner removed it) gets the default back only when new.
-  if (!prior && !Object.prototype.hasOwnProperty.call(acl, id)) {
-    const readers = [...new Set([input.agent, deps.mainAgent])]
-    acl[id] = readers
-    atomicWriteFileSync(aclPath, JSON.stringify(acl, null, 2) + '\n')
-  }
 
   return {
     key: { id, name, agent: input.agent, createdAt: record.createdAt, updatedAt: record.updatedAt, length: record.length },
@@ -196,7 +228,10 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
  * is the same one: a link, an empty or malformed file, a copy of the main token (also as a hard link) and a value
  * another agent also holds are not ready. Only the map's keys are read here, never a token.
  */
-export function colleagueVaultReady(agent: string | null, deps: { agentTokensOn: () => boolean; agentTokens: () => ReadonlyMap<string, string> }): boolean {
+export function colleagueVaultReady(agent: string | null, deps: { agentTokensOn: () => boolean; agentTokens: () => ReadonlyMap<string, string>; agentVaultMode?: () => string }): boolean {
   if (!agent || !deps.agentTokensOn()) return false
+  // Dani 6166015296 #3: the [<agent>, <main agent>] confinement holds only while own-token reads are enforced; in the
+  // 'audit' observation mode any agent with its own token could read a colleague key, so the feature is off.
+  if (deps.agentVaultMode && deps.agentVaultMode() !== 'enforce') return false
   return deps.agentTokens().has(agent)
 }
