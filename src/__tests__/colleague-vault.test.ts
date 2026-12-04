@@ -217,6 +217,22 @@ describe('saveColleagueKey (unit)', () => {
     expect(saveColleagueKey({ username: 'other', person: 'o', agent: 'gyula', name: 'OTHER', value: 'v-v-v' }, deps()).created).toBe(true)   // per colleague
   })
 
+  it('Szotasz delta review: the cap counts only keys still in the vault; keys the owner deleted free their slots', () => {
+    for (let i = 0; i < COLLEAGUE_KEYS_MAX; i++) saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K' + i, value: 'v-v-v' }, deps())
+    for (let i = 0; i < COLLEAGUE_KEYS_MAX; i++) vdel('gyula.K' + i)                  // 2. the owner deletes all of them
+    expect(vault.size).toBe(0)
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'NEW', value: 'v-v-v' }, deps()).created).toBe(true)   // 3. a slot is free
+    expect(vault.get('gyula.NEW')).toBe('v-v-v')
+  })
+  it('Szotasz delta review: one deleted key frees exactly one slot; the next new key is refused again', () => {
+    for (let i = 0; i < COLLEAGUE_KEYS_MAX; i++) saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'K' + i, value: 'v-v-v' }, deps())
+    vdel('gyula.K7')
+    expect(saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'FREED', value: 'v-v-v' }, deps()).created).toBe(true)
+    expect(() => saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'ONE_MORE', value: 'v-v-v' }, deps()))
+      .toThrow(expect.objectContaining({ status: 409, code: 'too-many' }))
+    expect(vault.has('gyula.ONE_MORE')).toBe(false)
+  })
+
   it('a new key: written, owned, readers [agent, main]; the value is nowhere but the vault', () => {
     writeFileSync(acl, JSON.stringify({ 'other-id': ['roka'] }))
     const out = saveColleagueKey({ username: 'burkus', person: 'burkus', agent: 'gyula', name: 'OPENAI_API_KEY', value: SECRET }, deps())

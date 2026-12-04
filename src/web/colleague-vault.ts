@@ -189,7 +189,9 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
     // Exists in the vault but is not this colleague's: the owner's (or an older) entry. Never overwritten.
     throw new ColleagueVaultError(409, 'exists', 'a key with this name already exists; choose another name')
   }
-  if (!prior && Object.values(own).filter((r) => r.username === input.username).length >= COLLEAGUE_KEYS_MAX) {
+  // Szotasz delta review (be844507): only rows whose vault entry still exists count. A row stays after the owner
+  // deletes the entry, so counting every row would lock the colleague out with an empty vault.
+  if (!prior && Object.entries(own).filter(([k, r]) => r.username === input.username && entries.has(k)).length >= COLLEAGUE_KEYS_MAX) {
     throw new ColleagueVaultError(409, 'too-many', `at most ${COLLEAGUE_KEYS_MAX} own keys`)
   }
 
