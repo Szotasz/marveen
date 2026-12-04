@@ -111,11 +111,15 @@ def _format_entry(entry):
     body = str(content).replace("</channel>", "")
 
     attrs = [('source', 'telegram')]
-    for key in ("chat_id", "message_id", "user", "ts", "image_path"):
+    for key in ("chat_id", "message_id", "user", "user_id", "ts", "image_path", "forwarded"):
         if key in meta and meta.get(key) is not None:
             attrs.append((key, meta.get(key)))
     for key in sorted(meta.keys()):
-        if key.startswith("attachment_") and meta.get(key) is not None:
+        # reply_to_*: reply_to_message_id/reply_to_text/reply_to_selected (quote1101).
+        # invisible_*: invisible-character strip counters (invis1024).
+        # Prefix match, not a fixed list, so a new key server.ts adds under either
+        # prefix (like attachment_*) survives the drain path without another edit here.
+        if key.startswith(("attachment_", "reply_to_", "invisible_")) and meta.get(key) is not None:
             attrs.append((key, meta.get(key)))
 
     attr_text = " ".join('%s="%s"' % (key, _attr(value)) for key, value in attrs)
@@ -175,9 +179,14 @@ def self_test():
                         "chat_id": "c1",
                         "message_id": "m1",
                         "user": "u1",
+                        "user_id": "u1id",
                         "ts": "123",
                         "image_path": "/tmp/img.png",
                         "attachment_0_name": "a.png",
+                        "reply_to_message_id": "r1",
+                        "reply_to_text": "quoted excerpt",
+                        "reply_to_selected": "1",
+                        "forwarded": "1",
                     },
                 },
             },
@@ -206,6 +215,11 @@ def self_test():
         assert out.count("<channel ") == 2
         assert 'image_path="/tmp/img.png"' in out
         assert 'attachment_0_name="a.png"' in out
+        assert 'user_id="u1id"' in out
+        assert 'reply_to_message_id="r1"' in out
+        assert 'reply_to_text="quoted excerpt"' in out
+        assert 'reply_to_selected="1"' in out
+        assert 'forwarded="1"' in out
         assert not os.path.exists(pending)
         assert not glob.glob(os.path.join(state, "inbox-draining-*.jsonl"))
     print("channel-inbox-drain self-test passed")
