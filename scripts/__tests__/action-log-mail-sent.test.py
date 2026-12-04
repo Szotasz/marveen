@@ -11,6 +11,7 @@ store/ with an action_log table shaped like src/db.ts creates it), never the rep
 
 Run: python3 <thisfile>   Exit 0 = all pass.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -54,6 +55,10 @@ def make_project(td, level=3, table=True):
     with open(os.path.join(root, ".env"), "w", encoding="utf-8") as fh:
         fh.write("SUPPORT_MAILBOX=box@example.com\nSUPPORT_VAULT_KEY=example-api-key\nWEB_PORT=1\n")
     return root
+
+
+def sha(addr):
+    return hashlib.sha256(addr.encode()).hexdigest()
 
 
 def rows(root):
@@ -113,9 +118,14 @@ with tempfile.TemporaryDirectory() as td:
     check("a row is written", sc.record_sent(LETTER, "smtp", "<m1@example.com>") is True)
     r = rows(root)
     check("type, agent and keys", r and r[0][0] == "mail_sent" and r[0][1] == "ops-agent"
-          and r[0][2] == {"recipient": "a@example.com", "sender": "smtp", "cc": "c@example.com", "message_id": "<m1@example.com>"}, repr(r))
-    check("summary names the recipient, the subject (not the body) and the attachment count",
-          r and r[0][3] == "mail to a@example.com: Subject line (1 attachment)", repr(r))
+          and r[0][2] == {"recipient_sha256": sha("a@example.com"), "recipient_domain": "example.com", "sender": "smtp",
+                          "cc_sha256": sha("c@example.com"), "cc_domain": "example.com", "message_id": "<m1@example.com>"}, repr(r))
+    check("summary names the recipient domain and the attachment count", r and r[0][3] == "mail to example.com (1 attachment)", repr(r))
+    check("no address or subject in the clear", r and not any(x in json.dumps(r[0], ensure_ascii=False)
+          for x in ("a@example.com", "c@example.com", "Subject line")), repr(r))
+    sc.record_sent({"to": ["Guest <A@Example.com>"]}, "smtp")
+    check("the hash is of the ledger's normalized address", rows(root)[-1][2].get("recipient_sha256") == sha("a@example.com"),
+          repr(rows(root)))
     root = make_project(os.path.join(td, "notable"), table=False)
     sc = load_sender_check(root)
     check("no action_log table: False, no exception", sc.record_sent(LETTER, "smtp") is False)
@@ -147,7 +157,7 @@ with tempfile.TemporaryDirectory() as td:
     r = rows(root)
     msgid = next((ln[6:] for ln in p.stdout.splitlines() if ln.startswith("MSGID=")), None)
     check("a delivered send writes one row with the Message-ID it set", msgid and len(r) == 1 and r[0][0] == "mail_sent"
-          and r[0][2].get("message_id") == msgid and r[0][2].get("recipient") == "a@example.com" and r[0][1] == "ops-agent",
+          and r[0][2].get("message_id") == msgid and r[0][2].get("recipient_sha256") == sha("a@example.com") and r[0][1] == "ops-agent",
           f"rc={p.returncode} rows={r!r} err={p.stderr[-300:]!r}")
     root = make_project(os.path.join(td, "send1"), level=1)
     p = inproc(root)

@@ -135,8 +135,9 @@ describe('graph-mail.ts records a delivered send in the action log', () => {
     const rows = mailRows()
     expect(rows).toHaveLength(1)
     expect(rows[0].type).toBe('mail_sent')
-    expect(rows[0].keys).toEqual({ recipient: 'a@example.com', sender: 'graph' })
-    expect(rows[0].summary).toContain('Tárgy')
+    expect(rows[0].keys).toEqual({ recipient_sha256: createHash('sha256').update('a@example.com').digest('hex'),
+      recipient_domain: 'example.com', sender: 'graph' })
+    expect(rows[0].summary).toBe('mail to example.com (0 attachments)')
     writeLevel(1)
     expect(send(LETTER).status).toBe(3)
     expect(mailRows()).toHaveLength(1)

@@ -54,6 +54,7 @@ do not apply here, because a sender runs in the agent's own shell, where
 `VAR=... python3 send.py` would otherwise point the check at a config nobody
 curated. Any failure inside the check refuses (fail-closed).
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -284,14 +285,21 @@ def record_sent(letter, sender, message_id=None):
     """#2838: one `mail_sent` row in the action log, written by the sender right AFTER a delivered send.
     Never raises and never changes the send's outcome: the mail is already out. Returns whether a row was written."""
     try:
-        to = ", ".join(str(a) for a in letter.get("to") or [])
-        keys = {"recipient": to, "sender": sender}
-        cc = ", ".join(str(a) for a in letter.get("cc") or [])
-        if cc:
-            keys["cc"] = cc
+        sys.path.insert(0, _HERE)
+        import recipient_ledger as rl
+        # No address or subject in the clear (the log has no erasure path): per address the sha256 of the ledger's
+        # normalized form, so a lookup hashes the address the same way, and its domain.
+        def who(addrs):
+            norm = [rl.normalize_address(a) for a in addrs or []]
+            return (", ".join(hashlib.sha256(a.encode()).hexdigest() for a in norm),
+                    ", ".join(a.rpartition("@")[2] for a in norm))
+        to_hash, to_domain = who(letter.get("to"))
+        keys = {"recipient_sha256": to_hash, "recipient_domain": to_domain, "sender": sender}
+        cc_hash, cc_domain = who(letter.get("cc"))
+        if cc_hash:
+            keys.update(cc_sha256=cc_hash, cc_domain=cc_domain)
         if message_id:
             keys["message_id"] = str(message_id)
-        subject = str(letter.get("text") or "").split("\n", 1)[0][:200]
         n = len(letter.get("attachments") or [])
         # mode=rw: a missing database is an error here, never created (an empty file would mark a live install)
         con = sqlite3.connect("file:" + urllib.parse.quote(os.path.join(STORE, "claudeclaw.db")) + "?mode=rw",
@@ -300,7 +308,7 @@ def record_sent(letter, sender, message_id=None):
             with con:
                 con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, 'mail_sent', ?, ?, ?)",
                             (int(time.time()), os.environ.get("MARVEEN_AGENT_ID") or None, json.dumps(keys, ensure_ascii=False),
-                             f"mail to {to}: {subject} ({n} attachment{'' if n == 1 else 's'})"))
+                             f"mail to {to_domain} ({n} attachment{'' if n == 1 else 's'})"))
         finally:
             con.close()
         return True
