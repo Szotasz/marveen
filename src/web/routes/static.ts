@@ -3,7 +3,7 @@ import type http from 'node:http'
 import { join, basename } from 'node:path'
 import { serveFile, etagMatches, MIME } from '../http-helpers.js'
 import { serveContainedFile } from '../safe-file.js'
-import { PROJECT_ROOT, BRAND_NAME, STORE_DIR } from '../../config.js'
+import { PROJECT_ROOT, BRAND_NAME, STORE_DIR, DASHBOARD_CUSTOM_THEME } from '../../config.js'
 import type { RouteContext } from './types.js'
 
 // Substitute the configured brand into the PWA manifest's user-visible fields
@@ -61,7 +61,10 @@ interface CustomTheme { stat: Stats; body: Buffer | null }
 // pre-check below still refuses a symlink, and fstat still refuses the rest.
 const THEME_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
 
+// CUSTOMTHEMERACE1204: off unless the install turns it on (DASHBOARD_CUSTOM_THEME=1 in .env);
+// off, nothing is opened, the route answers 404 and index.html does not link it.
 function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | null {
+  if (!DASHBOARD_CUSTOM_THEME) return null
   const file = join(storeDir, CUSTOM_THEME_FILE)
   let fd: number | undefined
   try {

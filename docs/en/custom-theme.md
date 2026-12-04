@@ -6,6 +6,9 @@ without editing `web/style.css` (which an update would overwrite): one CSS file 
 
 ## How to use it
 
+0. The custom theme is off by default. To turn it on, set `DASHBOARD_CUSTOM_THEME=1` in the install's
+   `.env` and restart the dashboard. While it is off, the file below is never read. Turn it on only
+   on an install where no other local process can write to the `store/` folder.
 1. Create `store/custom-theme.css` in the install (next to `store/claudeclaw.db`).
 2. Put one `[data-theme="custom"] { ... }` block in it that overrides the color tokens (list below).
 3. Reload the dashboard. The theme toggle at the bottom of the sidebar now cycles

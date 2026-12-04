@@ -4,11 +4,19 @@
 // install without the file gets byte-identical index.html (and ETag) and no
 // extra request. Driven through tryHandleStatic with a temp web dir and a temp
 // store dir, so nothing under the checkout's own store/ is read.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, linkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { tryHandleStatic, CUSTOM_THEME_MAX_BYTES } from '../web/routes/static.js'
+
+// CUSTOMTHEMERACE1204: the theme is off unless .env turns it on (config.DASHBOARD_CUSTOM_THEME, read at boot);
+// these tests drive the flag.
+const themeFlag = vi.hoisted(() => ({ on: true }))
+vi.mock('../config.js', async (orig) => {
+  const m = await orig<typeof import('../config.js')>()
+  return { ...m, get DASHBOARD_CUSTOM_THEME() { return themeFlag.on } }
+})
 
 const INDEX = [
   '<!DOCTYPE html>',
@@ -39,6 +47,7 @@ beforeEach(() => {
   // A real CSS file next to the store one: a path parameter that reached it
   // would be served, so its absence from every answer below means something.
   writeFileSync(join(root, 'other.css'), 'body { color: red }')
+  themeFlag.on = true
 })
 
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -71,6 +80,21 @@ describe('store/custom-theme.css absent (default install)', () => {
     const r = await get('/custom-theme.css')
     expect(r.handled).toBe(true)
     expect(r.status).toBe(404)
+  })
+})
+
+describe('off unless the install turns it on (CUSTOMTHEMERACE1204)', () => {
+  beforeEach(() => writeFileSync(join(storeDir, 'custom-theme.css'), THEME))
+
+  it('off: a valid file is not served and not linked', async () => {
+    themeFlag.on = false
+    const css = await get('/custom-theme.css')
+    expect(css.handled).toBe(true)
+    expect(css.status).toBe(404)
+    expect(css.body).toBe('')
+    const index = await get('/')
+    expect(index.body).not.toContain('custom-theme')
+    expect(index.headers.ETag.split('-').length).toBe(INDEX_ETAG_PARTS)
   })
 })
 
@@ -191,7 +215,9 @@ describe('swap race: a hard link renamed over the path and back', () => {
   // open can land on the secret while it has two names, and the benign rename drops
   // it back to nlink === 1 before the fstat; only the post-read check (the path still
   // names this inode, and it is still its only name) closes that.
-  it('never serves the secret while the path is being swapped', async () => {
+  // CUSTOMTHEMERACE1204: run with the theme off, the shipped default: nothing at the path is served.
+  it('never serves the secret while the path is being swapped (the theme off, the default)', async () => {
+    themeFlag.on = false
     const secret = join(root, 'secret.txt')
     writeFileSync(secret, 'TOP-SECRET-VALUE\n')
     writeFileSync(join(storeDir, 'custom-theme.css'), THEME)
@@ -225,7 +251,7 @@ describe('swap race: a hard link renamed over the path and back', () => {
     }
     await done
     expect(answers).toBeGreaterThan(1000)
-    expect(served).toBeGreaterThan(0)
+    expect(served).toBe(0)
     expect(leaks).toBe(0)
   }, 20_000)
 })
