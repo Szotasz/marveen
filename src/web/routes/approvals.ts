@@ -32,7 +32,7 @@ import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
-import { fileVoiceAction, consumeVoiceAction, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
+import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -998,6 +998,15 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         const outcome = scheduleChangeOutcome(target.id)
         if (outcome !== 'applied') {
           json(res, { error: `Approved, but the change was NOT applied: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
+      // VOICEACTION1204 (Geri's review of #3322): likewise an approved text the main agent was not told about. The
+      // approval is spent once and nothing delivers it again, so a 200 here would be a false success.
+      if (target.category === VOICE_ACTION_CATEGORY) {
+        const outcome = voiceActionOutcome(target.id)
+        if (outcome !== 'delivered') {
+          json(res, { error: `Approved, but the main agent was NOT told: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
           return true
         }
       }

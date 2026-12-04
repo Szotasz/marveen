@@ -8,7 +8,7 @@ import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
 
-const h = vi.hoisted(() => ({ messages: [] as Array<{ from: string; to: string; text: string }>, ownerTexts: [] as string[], posts: [] as string[] }))
+const h = vi.hoisted(() => ({ messages: [] as Array<{ from: string; to: string; text: string }>, ownerTexts: [] as string[], posts: [] as string[], failSend: false }))
 
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), CHANNEL_PROVIDER: 'telegram', TELEGRAM_BOT_TOKEN: '' }))
 vi.mock('../notify.js', async (orig) => ({
@@ -19,7 +19,7 @@ vi.mock('../notify.js', async (orig) => ({
 vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: () => '' }))
 vi.mock('../db.js', async (orig) => {
   const real = await orig<typeof import('../db.js')>()
-  return { ...real, createAgentMessage: (from: string, to: string, text: string) => { h.messages.push({ from, to, text }); return 0 as never } }
+  return { ...real, createAgentMessage: (from: string, to: string, text: string) => { if (h.failSend) throw new Error('queue down'); h.messages.push({ from, to, text }); return 0 as never } }
 })
 // every name is a registered agent here, except the two the requester test uses
 vi.mock('../web/agent-config.js', async (orig) => ({
@@ -204,6 +204,30 @@ describe('the consumer', () => {
     expect(toMain()).toHaveLength(1)
   })
 
+  it('a delivery that fails is no success on the dashboard: 500 with the outcome, and the approval stays spent', async () => {
+    const { body } = await file()
+    h.failSend = true
+    try {
+      const r = await approve(body.approvalId, body.contentHash)
+      expect(r.status).toBe(500)
+      expect(String(r.body.outcome)).toMatch(/^failed:/)
+    } finally { h.failSend = false }
+    expect(toMain()).toEqual([])
+    expect(db.getApproval(body.approvalId)!.consumed_at).not.toBeNull()
+  })
+
+  it('the tampered text answers 409 on the dashboard', async () => {
+    const { body } = await file()
+    db.getDb().prepare("UPDATE voice_action_specs SET spec_json = replace(spec_json, 'csütörtökre', 'péntekre') WHERE approval_id = ?").run(body.approvalId)
+    const r = await approve(body.approvalId, body.contentHash)
+    expect(r.status).toBe(409)
+    expect(r.body.outcome).toBe('refused:spec_changed')
+  })
+
+  it('the category is server-consumed: a filing agent cannot spend it through the generic consume', () => {
+    expect(db.SERVER_CONSUMED_CATEGORIES).toContain('voice_action')
+  })
+
   it('an approval without the shown hash is refused, nothing delivered', async () => {
     const { body } = await file()
     expect((await approve(body.approvalId, undefined)).status).toBe(400)
@@ -215,7 +239,7 @@ describe('the consumer', () => {
   it('a tampered stored text: refused and alerted, no message carries either text', async () => {
     const { body } = await file()
     db.getDb().prepare("UPDATE voice_action_specs SET spec_json = replace(spec_json, 'csütörtökre', 'péntekre') WHERE approval_id = ?").run(body.approvalId)
-    expect((await approve(body.approvalId, body.contentHash)).status).toBe(200)
+    expect((await approve(body.approvalId, body.contentHash)).status).toBe(409)
     const msgs = toMain()
     expect(msgs).toHaveLength(1)
     expect(msgs[0]).toContain('spec_changed')
