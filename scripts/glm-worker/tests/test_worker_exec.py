@@ -155,7 +155,9 @@ class ExecutorUnit(unittest.TestCase):
         (work / 'sub' / 'b.txt').write_text('prefix ' + key + ' suffix')
         with self.assertRaises(GateRefused) as caught:
             worker._key_absent(key, 'a harmless prompt', work)
-        self.assertEqual(str(caught.exception), 'the exported tree contains the configured key (sub/b.txt); nothing was sent')
+        self.assertEqual(str(caught.exception), 'the exported tree contains the configured key; nothing was sent')
+        self.assertNotIn('sub/b.txt', str(caught.exception))
+        self.assertNotIn(key, str(caught.exception))
         (work / 'sub' / 'b.txt').write_text('more\n')
         with self.assertRaises(GateRefused) as caught:
             worker._key_absent(key, 'the key is ' + key, work)

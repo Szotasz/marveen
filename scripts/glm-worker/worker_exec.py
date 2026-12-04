@@ -255,12 +255,12 @@ class Executor:
             raise GateRefused('the outgoing prompt contains the configured key; nothing was sent')
         try:
             for directory, dirs, names in os.walk(work, onerror=core._raise):
-                if any(needle in os.fsencode(name) for name in dirs + names):
+                if any(needle in os.fsencode((Path(directory) / name).relative_to(work).as_posix()) for name in dirs + names):
                     raise GateRefused('a name in the exported tree contains the configured key; nothing was sent')
                 for name in names:
                     path = Path(directory) / name
                     if stat.S_ISREG(path.lstat().st_mode) and needle in read_regular(path, core.FILE_CAP):
-                        raise GateRefused(f'the exported tree contains the configured key ({path.relative_to(work)}); nothing was sent')
+                        raise GateRefused('the exported tree contains the configured key; nothing was sent')
         except OSError:
             raise SetupError('the work tree cannot be read completely before the agent starts') from None
 
