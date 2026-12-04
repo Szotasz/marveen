@@ -165,7 +165,7 @@ describe('graph-mail.ts records a delivered send in the action log', () => {
     mkdirSync(userSite, { recursive: true })
     writeFileSync(join(userSite, 'usercustomize.py'), exit0)
     for (const env of [{ ...process.env, PATH: `${fake}:${process.env.PATH}` }, { ...process.env, PYTHONPATH: site },
-      { ...process.env, HOME: home }]) {
+      { ...process.env, HOME: home }] as NodeJS.ProcessEnv[]) {
       const d = db(); d.exec('DELETE FROM action_log'); d.close()
       const r = send(LETTER, env)
       expect(r.status, r.stderr).toBe(0)
