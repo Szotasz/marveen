@@ -1707,10 +1707,11 @@ export function initDatabase(dbPathOverride?: string): void {
   // write; a sweep that may see the same event twice sets it, and the unique index makes the second insert a no-op.
   // agent_id is attribution, not identity: for a schedule row it is actorOf() in routes/schedules.ts, i.e. the
   // SELF-ASSERTED X-Agent-Id on the shared token (routes/types.ts), else the session user, else the auth kind.
-  // Coverage: only the schedule routes (and the approval path through applyScheduleUpdate) write rows, so a missing
-  // row does not prove nothing changed. Not recorded: the rotation heartbeat's own task (claude-rotation-heartbeat.ts),
-  // default-task seeding and its decline (agent-scaffold.ts, scripts/lib/seed-refresh.sh), a once task switching
-  // itself off (schedule-runner.ts), a fleet-transfer import, schedule-registry-cli unregister, and hand edits.
+  // Coverage: for schedule changes, only the schedule routes (and the approval path through applyScheduleUpdate)
+  // write rows, so a missing row does not prove nothing changed. Not recorded: the rotation heartbeat's own task
+  // (claude-rotation-heartbeat.ts), default-task seeding and its decline (agent-scaffold.ts,
+  // scripts/lib/seed-refresh.sh), a once task switching itself off (schedule-runner.ts), a fleet-transfer import,
+  // schedule-registry-cli unregister, and hand edits.
   db.exec(`
     CREATE TABLE IF NOT EXISTS action_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
