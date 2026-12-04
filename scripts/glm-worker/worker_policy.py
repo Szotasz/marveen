@@ -3,6 +3,10 @@
 Everything that leaves for the model is checked here or by the gate. Paths in trees are
 POSIX-relative names; a path is inside the include policy when an include entry names it or
 one of its ancestors. `include=None` is the whole tracked tree.
+
+A path that comes out of a tree is untrusted text: it may be credential-shaped. It is scanned,
+but no diagnostic repeats one (neither a file name nor a path of a changed file): refusals name
+a fixed category only.
 """
 import hashlib
 import json
@@ -28,6 +32,9 @@ KEY_SUFFIXES = ('.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.kdbx')
 KEY_NAMES = ('id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', '.netrc', '.git-credentials', '.htpasswd', 'credentials', 'credentials.json')
 ABSOLUTE = re.compile(r'(^|[\s=:,(\'"])/')
 UNSAFE_COMMAND = re.compile(r'(^|/)\.\.(/|$)|[$`~]|\n')
+# External dependency mounts are unsupported in this version (see README): the policy refuses
+# them and the executor refuses them again before any credential read or process launch.
+NODE_MODULES_UNSUPPORTED = 'an external node_modules mount is not supported in this version: the task must be self-contained'
 
 
 def canonical(obj) -> str:
@@ -63,7 +70,9 @@ def denied_name(name: str):
 
 
 def rel_path(value, what: str) -> str:
-    """Canonical POSIX-relative path; absolute, parent-traversing and denied names are refused."""
+    """Canonical POSIX-relative path; absolute, parent-traversing and denied names are refused.
+
+    The refused value is not repeated in the diagnostic, only its category."""
     if not isinstance(value, str) or not value or '\\' in value or '\x00' in value:
         raise InvalidRequest(f'{what} must be a relative path')
     path = posixpath.normpath(value)
@@ -72,7 +81,7 @@ def rel_path(value, what: str) -> str:
     for name in path.split('/'):
         why = denied_name(name)
         if why:
-            raise InvalidRequest(f'{what} contains {why}: {path}')
+            raise InvalidRequest(f'{what} contains {why}')
     return path
 
 
@@ -89,14 +98,12 @@ def minutes(value, what: str):
 
 
 def node_modules_path(value):
+    """An external dependency mount is unsupported in this version. `None` (a self-contained
+    task) is the only accepted value; anything else is refused here, in the public run policy,
+    before a run exists. The supplied path is neither resolved nor read, and not repeated."""
     if value is None:
         return None
-    if not isinstance(value, (str, os.PathLike)):
-        raise InvalidRequest('node_modules must be a directory path or None')
-    path = os.path.realpath(os.path.abspath(os.fspath(value)))
-    if not os.path.isdir(path):
-        raise InvalidRequest('node_modules must be an existing directory')
-    return path
+    raise InvalidRequest(NODE_MODULES_UNSUPPORTED)
 
 
 def within(rel: str, include) -> bool:
@@ -119,7 +126,7 @@ class Policy:
         self.provider, self.model = provider, model
         self.budget_min = minutes(budget_min, 'budget_min')
         self.test_timeout_min = minutes(test_timeout_min, 'test_timeout_min')
-        self.node_modules = node_modules_path(node_modules)
+        self.node_modules = node_modules_path(node_modules)  # always None: a mount was refused above
         self.deny = DENY
 
     def as_dict(self) -> dict:
@@ -133,17 +140,20 @@ class Policy:
         return within(rel, self.include)
 
     def changes(self, base: dict, kept: dict) -> tuple[list[str], list[str]]:
-        """(changed paths, violations) of `kept` against the pristine `base`."""
+        """(changed paths, violations) of `kept` against the pristine `base`.
+
+        `changed` is the full manifest of paths and is returned to the caller, who records it
+        only for admitted content. A violation repeats none of them: a changed path is untrusted
+        text from the tree, so only the category of the break is named, never a path."""
         changed = sorted(rel for rel in set(base) | set(kept) if base.get(rel) != kept.get(rel))
         violations = []
         for rel in changed:
-            hit = core.protected_hit(rel, self.protect)
-            if hit:
-                violations.append(f'a protected path changed: {hit}')
+            if core.protected_hit(rel, self.protect):
+                violations.append('a protected path changed')
             elif 'node_modules' in rel.split('/'):
                 violations.append('a change under node_modules cannot be exported')
             elif not self.within(rel):
-                violations.append(f'a change is outside the include policy: {rel}')
+                violations.append('a change is outside the include policy')
         return changed, violations
 
 
@@ -173,6 +183,9 @@ def inspect_tree(root, gate, what: str, refusal):
     Returns (manifest {rel: ['file', exec, sha256]}, transients {rel: sha256}). Interpreter
     caches (`__pycache__/*.pyc`) are the only tolerated non-text content: they are counted
     here as local transients and never exported. Any other problem raises `refusal(why)`.
+
+    `why` holds the fixed category only. `what` is a fixed label of the caller; a relative path
+    of the tree is untrusted text: the gate scans it, but it is never repeated in `why`.
     """
     kept, transients, total = {}, {}, 0
     if os.path.islink(root) or not os.path.isdir(root):
@@ -183,28 +196,30 @@ def inspect_tree(root, gate, what: str, refusal):
                 rel = os.path.relpath(os.path.join(d, name), root).replace(os.sep, '/')
                 st = os.lstat(os.path.join(d, name))
                 if stat.S_ISLNK(st.st_mode):
-                    raise refusal(f'{what} contains a symlink: {rel}')
+                    raise refusal(f'{what} contains a symlink')
                 why = denied_name(name)
                 if why:
-                    raise refusal(f'{what} contains {why}: {rel}')
+                    raise refusal(f'{what} contains {why}')
                 parts = rel.split('/')
                 in_cache = len(parts) > 1 and parts[-2] == CACHE_DIR
                 if stat.S_ISDIR(st.st_mode):
                     if CACHE_DIR in parts[:-1]:
-                        raise refusal(f'{what} has a directory inside an interpreter cache: {rel}')
+                        raise refusal(f'{what} has a directory inside an interpreter cache')
                     continue
                 if not stat.S_ISREG(st.st_mode):
-                    raise refusal(f'{what} contains a special file: {rel}')
+                    raise refusal(f'{what} contains a special file')
                 total += st.st_size
                 if st.st_size > core.FILE_CAP or total > core.TREE_CAP:
-                    raise refusal(f'{what} is over the size cap: {rel}')
+                    raise refusal(f'{what} is over the size cap')
                 data = read_regular(os.path.join(d, name), core.FILE_CAP)
                 if in_cache:
                     if not TRANSIENT.fullmatch(name):
-                        raise refusal(f'{what} has a non-cache file inside an interpreter cache: {rel}')
-                    hit = gate.text(data.decode('latin-1'), rel)
+                        raise refusal(f'{what} has a non-cache file inside an interpreter cache')
+                    hit = gate.text(data.decode('latin-1'), 'bytecode')
                 else:
-                    hit = gate.blob(data, rel) + gate.text(rel, f'{rel} (name)')
+                    # The path is scanned (a file name can hold a secret shape) under a fixed
+                    # label: it is never the label itself, which the finding would repeat.
+                    hit = gate.blob(data, 'file content') + gate.text(rel, 'file name')
                 if hit:
                     raise refusal(f'{what} failed the outgoing gate: {hit[0]}')
                 if in_cache:

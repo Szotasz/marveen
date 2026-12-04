@@ -2,8 +2,14 @@
 
 Git runs as plumbing only (`ls-tree`, `cat-file`) with a scrubbed environment: no inherited
 GIT_* override, no system or user configuration, no hooks, no attributes, no index and no
-working-tree access. Each entry's path, mode and size are validated before its content is
+working-tree access. Git replacement objects are disabled for every command, so a local
+`refs/replace/*` entry can never substitute another commit or a same-sized blob for the
+caller-supplied full SHA. Each entry's path, mode and size are validated before its content is
 read, and content is written only as a new regular file, so no archive symlink is ever made.
+
+A path of the original commit is untrusted text: it may be credential-shaped. It is scanned by
+the gate, but no diagnostic names a file: refusals carry fixed categories and the gate's family
+names only.
 """
 import hashlib
 import os
@@ -17,7 +23,10 @@ from worker_errors import GateRefused, InvalidRequest, SetupError
 from worker_policy import denied_name, read_regular, within
 
 TREE_LIST_CAP, GIT_TIMEOUT = 64 << 20, 300
-GIT_FLAGS = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+# --no-replace-objects (here) and GIT_NO_REPLACE_OBJECTS (in git_env) each disable replacement
+# objects on their own; both are given, so neither the environment nor the repository's own
+# configuration can turn them back on.
+GIT_FLAGS = ('--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
 
 
 def git_dir_for(repo) -> Path:
@@ -46,7 +55,10 @@ def git_dir_for(repo) -> Path:
 
 
 def git_env() -> dict:
-    return dict(core.GIT_ENV, GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1')
+    """The scrubbed Git environment of the tree lookup and of every blob read. Nothing is
+    inherited, and GIT_NO_REPLACE_OBJECTS is set here explicitly: it wins over any entry that
+    `core.GIT_ENV` may hold."""
+    return dict(core.GIT_ENV, GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1')
 
 
 def _git(git_dir: Path, args: list[str], cap: int = 1 << 20) -> bytes:
@@ -105,7 +117,9 @@ def _selected(tree: dict, include) -> list[bytes]:
 
 
 def _blobs(git_dir: Path, wanted: list):
-    """Yield (rel, executable, content) for each wanted (rel, mode, sha, size), one exchange at a time."""
+    """Yield (rel, executable, content) for each wanted (rel, mode, sha, size), one exchange at a time.
+
+    `rel` is never repeated in a diagnostic: it is untrusted text from the original commit."""
     cmd = ['git', '--git-dir', str(git_dir), *GIT_FLAGS, 'cat-file', '--batch']
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env(), cwd=str(git_dir.parent if git_dir.is_file() else git_dir))
     watchdog = threading.Timer(GIT_TIMEOUT, proc.kill)
@@ -119,10 +133,10 @@ def _blobs(git_dir: Path, wanted: list):
                 raise SetupError('git stopped while reading the original commit')
             fields = head.split()
             if len(fields) != 3 or fields[0] != sha.encode() or fields[1] != b'blob' or int(fields[2]) != size:
-                raise SetupError(f'{rel} is not available in this repository')
+                raise SetupError('a path of the original commit is not available in this repository')
             data = proc.stdout.read(size + 1)
             if len(data) != size + 1 or not data.endswith(b'\n'):
-                raise SetupError(f'{rel} could not be read from the original commit')
+                raise SetupError('a path of the original commit could not be read from the original commit')
             yield rel, mode == '100755', data[:size]
     finally:
         watchdog.cancel()
@@ -140,7 +154,8 @@ def export_tree(repo, base: str, policy, dest: Path, gate) -> dict:
 
     Git problems and a protected path missing from the base are setup errors. Anything the
     gate would refuse in the outgoing original tree (path, symlink, binary, size, secret
-    shape) is an outgoing gate refusal.
+    shape) is an outgoing gate refusal. A refusal never names the file it is about: a path of
+    the original commit may be credential-shaped, so only fixed categories are reported.
     """
     git_dir = git_dir_for(repo)
     if _git(git_dir, ['cat-file', '-t', base]).strip() != b'commit':
@@ -158,23 +173,25 @@ def export_tree(repo, base: str, policy, dest: Path, gate) -> dict:
         for name in rel.split('/'):
             why = denied_name(name)
             if why:
-                raise GateRefused(f'the outgoing gate refused the original tree: {rel}: {why}')
+                raise GateRefused(f'the outgoing gate refused the original tree: a path component is {why}')
         if mode == '120000':
-            raise GateRefused(f'the outgoing gate refused the original tree: {rel}: symlink')
+            raise GateRefused('the outgoing gate refused the original tree: symlink')
         if kind != 'blob' or mode not in ('100644', '100755'):
-            raise GateRefused(f'the outgoing gate refused the original tree: {rel}: unsupported file type or mode')
+            raise GateRefused('the outgoing gate refused the original tree: unsupported file type or mode')
         size = int(size)
         total += size
         if size > core.FILE_CAP or total > core.TREE_CAP:
-            raise GateRefused(f'the outgoing gate refused the original tree: {rel}: over the size cap')
+            raise GateRefused('the outgoing gate refused the original tree: over the size cap')
         wanted.append((rel, mode, sha, size))
     exported = {rel for rel, *_ in wanted}
     for protect in policy.protect:
         if not any(rel == protect or rel.startswith(protect + '/') for rel in exported):
-            raise SetupError(f'the protected path is not part of the exported original base: {protect}')
+            raise SetupError('a protected path is not part of the exported original base')
     manifest = {}
     for rel, executable, data in _blobs(git_dir, wanted):
-        hit = gate.blob(data, rel) + gate.text(rel, f'{rel} (name)')
+        # The relative path is scanned (a file name can hold a secret shape) under a fixed
+        # label: it is never the label itself, which the finding would repeat.
+        hit = gate.blob(data, 'file content') + gate.text(rel, 'file name')
         if hit:
             raise GateRefused(f'the outgoing gate refused the original tree: {hit[0]}')
         write_file(dest / rel, data, executable)

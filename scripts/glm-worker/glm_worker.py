@@ -90,7 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--model', default=DEFAULT_MODEL, help=f'model name (default: {DEFAULT_MODEL})')
     run.add_argument('--budget-min', type=float, default=DEFAULT_BUDGET_MIN, help='agent time budget in minutes')
     run.add_argument('--test-timeout-min', type=float, default=DEFAULT_TEST_TIMEOUT_MIN, help='check time limit in minutes')
-    run.add_argument('--node-modules', help='existing node_modules directory mounted read-only with a writable overlay')
+    run.add_argument('--node-modules',
+                     help='NOT SUPPORTED in this version: any value is refused before a run exists (the task must be self-contained)')
     status = commands.add_parser('status', parents=[common], help='show a run')
     status.add_argument('run_id')
     accept = commands.add_parser('accept', parents=[common], help='record the final human decision on a run')

@@ -64,7 +64,7 @@ below abbreviate that invocation as `glm_worker.py`; no service or global comman
 glm_worker.py run --repo REPO --base SHA (--task TEXT | --task-file FILE) --reason TEXT
                  --include PATH [--include PATH ...] [--protect PATH ...] --test-cmd CMD
                  (--key-file FILE | --key-fd N) [--agent ID] [--data-dir DIR]
-                 [--model NAME] [--budget-min MIN] [--test-timeout-min MIN] [--node-modules DIR]
+                 [--model NAME] [--budget-min MIN] [--test-timeout-min MIN]
 glm_worker.py status  RUN_ID [--agent ID]
 glm_worker.py accept  RUN_ID {y,n} [--note TEXT] [--agent ID]
 glm_worker.py continue RUN_ID --reason TEXT (--key-file FILE | --key-fd N) [--agent ID]
@@ -110,13 +110,30 @@ Each command prints one JSON document on stdout and one safe line on stderr when
 - `--test-cmd` is required; the worker never skips the checks. It runs in the patched tree, in a
   sandbox with no key and no network. A command that contains an absolute path, `..`, `$`, a
   backtick or `~` still runs but is not repeated to the model.
-- `--node-modules DIR` mounts an existing `node_modules` read-only under a writable in-memory
-  overlay (the launcher's `--overlay-src`/`--tmp-overlay`); nothing under it is ever exported.
+- `--node-modules` is **not supported** in this version. The option is accepted only to answer
+  with a clear refusal (exit 2, before a run exists): no external dependency directory is
+  mounted, read or copied. See "Node and external dependencies" below.
 - `--data-dir` (or `GLM_WORKER_DATA_DIR`, else `$XDG_STATE_HOME/marveen/glm-worker`, else
   `~/.local/state/marveen/glm-worker`). Missing directories are created with mode `0700`.
 - `--model` (default `glm-5.4`), `--budget-min` (default 30, the agent's wall-clock limit) and
   `--test-timeout-min` (default 10). They are part of the policy fingerprint and cannot be changed
   on continuation. `--provider` accepts only `zai`.
+
+### Node and external dependencies
+
+This version runs **self-contained tasks only**. The sandbox holds the exported tree of the
+original commit and nothing else from the host: an existing `node_modules`, or any other
+external dependency directory, is never mounted, scanned or copied into it.
+
+- `--node-modules` is refused for every value, and the same request through the Python API
+  (`Worker.run(..., node_modules=...)`) is refused the same way: exit 2, before a run directory,
+  a credential read or a process exists. There is no override, and the checks never get a
+  dependency directory either.
+- A task that needs installed dependencies cannot run on this worker yet.
+
+Node and dependency support needs a later, separate change: dependencies would have to enter the
+sandbox as a sanitized snapshot that passes the same path and secret-shape gate as the exported
+tree. Mounting a caller-supplied directory is not an acceptable substitute.
 
 ### Who owns a run
 

@@ -7,6 +7,10 @@ killed before the key-containment pass, which runs in `finally` before any outpu
 Each launch owns its descriptors (logs, the key pipe, the task file) in one scope that closes
 them all whichever step fails; the containment pass starts after that scope has ended.
 Test doubles replace exactly `_preflight`, `_agent` and `_tests`; nothing else here loads a key.
+
+An external dependency mount (`node_modules`) is unsupported in this version. The public policy
+refuses it; `_agent`, `_agent_process` and `_tests` refuse it again, first, before a key is read
+or a process starts. Nothing here ever sets the launcher's dormant `NODE_MODULES` variable.
 """
 import json
 import math
@@ -26,7 +30,7 @@ from pathlib import Path
 
 import core
 from worker_errors import GateRefused, Rejected, SetupError
-from worker_policy import MAX_MINUTES, MODEL, read_regular
+from worker_policy import MAX_MINUTES, MODEL, NODE_MODULES_UNSUPPORTED, read_regular
 from worker_provider import ZaiProvider
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +57,14 @@ def _minutes(value) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= MAX_MINUTES:
         raise SetupError('the request has no usable time budget')
     return float(value) * 60
+
+
+def _no_mount(node_modules) -> None:
+    """Refuse an external dependency mount: it is unsupported in this version, so anything but
+    `None` fails closed. Each executor path calls this first, before a key is read or a process
+    starts; the value itself is not looked at and never repeated."""
+    if node_modules is not None:
+        raise SetupError(NODE_MODULES_UNSUPPORTED)
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -274,10 +286,11 @@ class Executor:
 
     def _agent(self, run_dir, request, prompt):
         run_dir, work = Path(run_dir), Path(run_dir) / 'work'
+        _no_mount(request.get('node_modules'))  # refused before the key is read
         model, node_modules = request.get('model'), request.get('node_modules')
         budget = _minutes(request.get('budget_min'))
-        if not (isinstance(model, str) and MODEL.fullmatch(model)) or (node_modules is not None and not isinstance(node_modules, str)):
-            raise SetupError('the request has no usable model or node_modules mount')
+        if not (isinstance(model, str) and MODEL.fullmatch(model)):
+            raise SetupError('the request has no usable model')
         provider = ZaiProvider(self.credential)
         key = provider.key()  # read now, for this execution only
         try:
@@ -322,9 +335,10 @@ class Executor:
         Every descriptor made here (the logs, the key pipe, the task file) belongs to one scope
         that closes all of them whichever step fails. The key-containment pass runs after that
         scope has ended, so nothing of this launch is still open when it starts."""
+        # Refused before the key pipe, the task file or any process exists, so there is nothing
+        # to contain; the launch scope below is never entered.
+        _no_mount(node_modules)
         env = {'PATH': SANDBOX_PATH, 'AGENT_SCRIPT': str(AGENT_SCRIPT), 'PROXY_SOCK': sock}
-        if node_modules:
-            env['NODE_MODULES'] = node_modules
         try:
             with ExitStack() as stack:
                 out, err = _logs(stack, (run_dir / 'agent.jsonl', STREAM_CAP, TAIL), (run_dir / 'agent.err', ERROR_CAP, TAIL))
@@ -352,14 +366,13 @@ class Executor:
 
     def _tests(self, run_dir, request):
         run_dir, eval_dir = Path(run_dir), Path(run_dir) / 'eval'
-        command_text, node_modules = request.get('test_cmd'), request.get('node_modules')
+        _no_mount(request.get('node_modules'))  # refused before any process is started
+        command_text = request.get('test_cmd')
         if not isinstance(command_text, str) or not command_text.strip():
             raise SetupError('the request has no test command')
         if not eval_dir.is_dir() or eval_dir.is_symlink():
             raise SetupError('the evaluation tree is missing')
         env = {'PATH': SANDBOX_PATH}
-        if node_modules:
-            env['NODE_MODULES'] = str(node_modules)
         try:
             with ExitStack() as stack:
                 log, errors = _logs(stack, (run_dir / 'test.log', TEST_CAP, TAIL), (run_dir / 'test.err', ERROR_CAP, TAIL))

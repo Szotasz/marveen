@@ -12,6 +12,10 @@ The coding process runs with a private home, temporary directory, environment, p
 
 Inspect the full patch and run the project's own checks before deciding whether to accept the result. An acceptance record is a developer decision, not an instruction to apply or release code. Owner attribution does not authenticate mutually hostile processes sharing the same operating-system user.
 
+## No external dependencies in this version
+
+The first upstream version runs self-contained tasks only. An existing `node_modules`, or any other external dependency directory, is never mounted, scanned or copied into the coding environment: the worker refuses such a request before a run, a credential read or a process exists. The `--node-modules` option of the CLI is kept only to return that refusal. Node and dependency support requires a later, separate change that brings dependencies in as a sanitized, gate-checked snapshot.
+
 ## One explicit continuation
 
 An unfinished task can retain useful edits even when its tests fail or its coding process stops. The `continue` command admits one manually requested child of a completed, same-owner original run with exit 5 or 6, before a final acceptance decision.
