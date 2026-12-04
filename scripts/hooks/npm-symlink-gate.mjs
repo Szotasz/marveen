@@ -19,6 +19,8 @@
 // Fail-closed, but only for those calls: a directory that cannot be resolved (`cd "$X"`) denies
 // the install, everything else passes. A global install (-g) does not touch a project's
 // node_modules and passes. Unparseable input passes: this guards an accident, it does not police.
+// Quoted text is inert, so `bash -c "npm ci"` passes too: this is not a full guard against an
+// install that is meant to happen, only against the one that happens by accident.
 
 import { readFileSync, realpathSync, lstatSync, readlinkSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'

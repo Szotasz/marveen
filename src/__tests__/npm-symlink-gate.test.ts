@@ -69,6 +69,8 @@ describe('npm-symlink-gate: an install into a symlinked node_modules is denied',
     for (const c of ['npm -g install x', 'npm install --global x', 'npm run ci', 'npm help install', 'npm', 'pnpm',
       `cd ${real} && npm ci`, `npm --prefix ${real} ci`, "git commit -m 'npm ci in a linked tree'",
       "cat <<'EOF'\nnpm ci\nEOF",
+      // single quotes hold a separator: the text is inert, not a second command
+      "echo 'done; npm ci'", "echo 'x && npm ci'",
     ]) expect({ c, deny: deny(c, linked) }).toEqual({ c, deny: false })
   })
   it('fails closed on a directory it cannot read, for installs only', () => {
