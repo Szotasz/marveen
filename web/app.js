@@ -735,15 +735,33 @@ function mainAgentId() {
 // === Theme ===
 const html = document.documentElement
 const themeToggle = document.getElementById('themeToggle')
+// Optional install-local theme (GH #2868). The server links store/custom-theme.css
+// as <link id="customThemeCss"> only when that file exists, so the link IS the
+// switch: without it the toggle keeps its two states and nothing below changes.
+const hasCustomTheme = !!document.getElementById('customThemeCss')
+function applyTheme(theme) {
+  html.setAttribute('data-theme', theme)
+  if (theme === 'custom') {
+    // The theme file says whether it is a dark or a light design
+    // (--theme-base: dark | light); code that branches on dark reads this.
+    const base = getComputedStyle(html).getPropertyValue('--theme-base').trim()
+    html.setAttribute('data-theme-base', base === 'dark' ? 'dark' : 'light')
+  } else {
+    html.removeAttribute('data-theme-base')
+  }
+}
 const savedTheme = localStorage.getItem('cc-theme')
-if (savedTheme) {
-  html.setAttribute('data-theme', savedTheme)
+// A saved 'custom' whose file has since been removed falls back to the system
+// preference; the saved choice is kept, so the theme returns with the file.
+if (savedTheme && (savedTheme !== 'custom' || hasCustomTheme)) {
+  applyTheme(savedTheme)
 } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-  html.setAttribute('data-theme', 'dark')
+  applyTheme('dark')
 }
 themeToggle.addEventListener('click', () => {
-  const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'
-  html.setAttribute('data-theme', next)
+  const cur = html.getAttribute('data-theme')
+  const next = cur === 'dark' ? (hasCustomTheme ? 'custom' : 'light') : cur === 'custom' ? 'light' : 'dark'
+  applyTheme(next)
   localStorage.setItem('cc-theme', next)
 })
 
@@ -10684,7 +10702,7 @@ function renderGraph() {
   const textMuted = cs.getPropertyValue('--text-muted').trim() || '#87867f'
   const bgCard = cs.getPropertyValue('--bg-card').trim() || '#fff'
   const bgColor = cs.getPropertyValue('--bg').trim() || '#faf9f5'
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme-base') === 'dark'
 
   // === Dot grid background (drawn in screen space) ===
   const gridSize = 20

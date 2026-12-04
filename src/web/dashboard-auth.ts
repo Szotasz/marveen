@@ -7,8 +7,8 @@ import { atomicWriteFileSync } from './atomic-write.js'
 // A single bearer token gates every /api/* route. It is loaded from
 // DASHBOARD_TOKEN if set, otherwise persisted at store/.dashboard-token
 // (mode 0600) and auto-generated on first run. Static assets (/, /index.html,
-// /style.css, /app.js, /avatars/*) and the auth-status endpoint stay public
-// so the UI can bootstrap itself.
+// /style.css, /app.js, /avatars/*, the optional /custom-theme.css) and the
+// auth-status endpoint stay public so the UI can bootstrap itself.
 const DASHBOARD_TOKEN_PATH = join(PROJECT_ROOT, 'store', '.dashboard-token')
 
 export function loadOrCreateDashboardToken(): string {
