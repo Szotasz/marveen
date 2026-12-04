@@ -37,8 +37,6 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "claude-plans.ts POST /api/claude-plans/rotate", cls: "pending", why: "Claude plan rotation and probe" },
   { key: "claude-plans.ts POST <probeMatch>", cls: "pending", why: "Claude plan rotation and probe" },
   { key: "commands.ts POST /api/commands/turn-ended", cls: "agent", why: "turn-ended signal from the main session" },
-  { key: "connectors-hu.ts POST /api/connectors-hu/install", cls: "pending", why: "installs and configures a connector" },
-  { key: "connectors-hu.ts POST /api/connectors-hu/configure", cls: "pending", why: "installs and configures a connector" },
   { key: "connectors.ts POST /api/connectors/refresh", cls: "agent", why: "refreshes the connector list" },
   { key: "connectors.ts DELETE <connectorDetailMatch>", cls: "pending", why: "removes a connector" },
   { key: "connectors.ts POST /api/vault/resolve", cls: "agent", why: "agents resolve the secrets they use (ACL audit / enforce)" },
