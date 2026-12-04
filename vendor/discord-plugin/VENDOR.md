@@ -74,7 +74,7 @@
       with the same 10-minute lock and per-channel caps.
   - Hermes parity, PR5 (Zoli 2026-11-11):
     - A9: another bot's message passes only when its TEXT names this bot (`<@id>`), in an allowed server channel that
-      lists that bot (allowFrom, or a `DISCORD_CHANNEL_POLICY` role; an empty allowFrom never lets a bot in), never in a
+      names that bot in its allowFrom (a role does not count; an empty allowFrom never lets a bot in), never in a
       DM, never our own; marked `is_bot="1"`. Not @everyone/@here, a role, a pattern, or a reply to us. Loop guard per
       channel (a thread counts with its parent): 30 s between two, at most 3 per 10 min, then one log line;
     - G2: `pin_message` / `unpin_message`, listed only with `DISCORD_ADMIN_ACTIONS=pin`, only in allowed channels.
