@@ -23,7 +23,7 @@ import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionP
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from '../approval-texts.js'
 import { approvalTextLang } from '../agent-text-lang.js'
 import { sendTelegramMessage, parseTelegramToken } from '../telegram.js'
-import { listAllAgentNames } from '../agent-config.js'
+import { listAllAgentNames, isKnownAgent } from '../agent-config.js'
 import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
 import { sendTeamsMessage } from '../../teams-send.js'
 import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
@@ -650,7 +650,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     let body: unknown
     try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
     const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
-    const declared = typeof field === 'string' && /^[a-z0-9_-]{1,64}$/i.test(field) ? field : 'unknown'
+    // Only a registered agent's name is shown as the requester (Dani 37767): any other self-declared name, the owner's
+    // included, is shown as unknown.
+    const declared = typeof field === 'string' && /^[a-z0-9_-]{1,64}$/i.test(field) && isKnownAgent(field) ? field : 'unknown'
     const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? declared) : declared
     const lang = approvalTextLang()
     const r = fileVoiceAction(requestedBy, body, lang)

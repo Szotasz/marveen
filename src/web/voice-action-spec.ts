@@ -19,9 +19,8 @@ const BIDI_RX = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/
 const INVISIBLE_RX = /[\u200B-\u200D\u2060\uFEFF\u00AD]/
 // A line that reads like one of our envelope heads, at its start (after optional whitespace) or anywhere for the tags
 // (a closing tag too: it would end a wrapper early).
-// Üzenet with its accent too (the delivered envelope is written both ways). A line opening the message's own text
-// block markers is refused as well, so a text cannot close its block early.
-const HEAD_START_RX = /^\s*(?:\[(?:SYSTEM|CONTEXT-|KOTEG|Uzenet|Üzenet|Eredm|voice_action)|---\s*(?:szöveg|vége)\b)/i
+// Üzenet with its accent too (the delivered envelope is written both ways).
+const HEAD_START_RX = /^\s*\[(?:SYSTEM|CONTEXT-|KOTEG|Uzenet|Üzenet|Eredm|voice_action)/i
 const HEAD_TAG_RX = /<\/?(?:trusted-peer|untrusted|scheduled-task|channel)/i
 export const CONV_REF_RX = /^[A-Za-z0-9_.:-]{1,120}$/
 export const REQUESTER_RX = /^[a-z0-9_-]{1,64}$/i
