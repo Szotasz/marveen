@@ -54,10 +54,14 @@ do not apply here, because a sender runs in the agent's own shell, where
 `VAR=... python3 send.py` would otherwise point the check at a config nobody
 curated. Any failure inside the check refuses (fail-closed).
 """
+import hashlib
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
+import time
+import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(_HERE))
@@ -277,11 +281,56 @@ def check(letter, phase="full"):
         ]))
 
 
+def record_sent(letter, sender, message_id=None):
+    """#2838: one `mail_sent` row in the action log, written by the sender right AFTER a delivered send.
+    Never raises and never changes the send's outcome: the mail is already out. Returns whether a row was written."""
+    try:
+        sys.path.insert(0, _HERE)
+        import recipient_ledger as rl
+        # No address or subject in the clear (the log has no erasure path): per address the sha256 of the ledger's
+        # normalized form, so a lookup hashes the address the same way, and its domain.
+        def who(addrs):
+            norm = [rl.normalize_address(a) for a in addrs or []]
+            return (", ".join(hashlib.sha256(a.encode()).hexdigest() for a in norm),
+                    ", ".join(a.rpartition("@")[2] if "@" in a else "?" for a in norm))
+        to_hash, to_domain = who(letter.get("to"))
+        keys = {"recipient_sha256": to_hash, "recipient_domain": to_domain, "sender": sender}
+        cc_hash, cc_domain = who(letter.get("cc"))
+        if cc_hash:
+            keys.update(cc_sha256=cc_hash, cc_domain=cc_domain)
+        if message_id:
+            keys["message_id"] = str(message_id)
+        n = len(letter.get("attachments") or [])
+        # mode=rw: a missing database is an error here, never created (an empty file would mark a live install)
+        con = sqlite3.connect("file:" + urllib.parse.quote(os.path.join(STORE, "claudeclaw.db")) + "?mode=rw",
+                              uri=True, timeout=5)
+        try:
+            with con:
+                con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, 'mail_sent', ?, ?, ?)",
+                            (int(time.time()), os.environ.get("MARVEEN_AGENT_ID") or None, json.dumps(keys, ensure_ascii=False),
+                             f"mail to {to_domain} ({n} attachment{'' if n == 1 else 's'})"))
+        finally:
+            con.close()
+        return True
+    except Exception as exc:  # noqa: BLE001 -- a log write must not fail a delivered send
+        print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+        return False
+
+
 def main():
     try:
         args = sys.argv[1:]
+        if args[:1] == ["--sent"] and len(args) in (2, 3):
+            # graph-mail.ts after a delivered send: record it, always exit 0.
+            try:
+                letter = json.loads(sys.stdin.read())
+            except ValueError as exc:
+                print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+                return
+            record_sent(letter, args[1], args[2] if len(args) == 3 else None)
+            return
         if args not in ([], ["--precheck"]):
-            raise Refused(f"ismeretlen argumentum ({args!r}); hasznalat: sender_check.py [--precheck] < letter.json")
+            raise Refused(f"ismeretlen argumentum ({args!r}); hasznalat: sender_check.py [--precheck | --sent <sender> [<message-id>]] < letter.json")
         letter = json.loads(sys.stdin.read())
         for line in check(letter, phase="pre" if args else "full"):
             print(line, file=sys.stderr)
