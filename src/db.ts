@@ -2016,6 +2016,22 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // VOICEACTION1204: the stored text behind a voice_action approval (voice-action-approval.ts). spec_json is the
+  // canonical {text, requested_by, conv_ref?} the owner was shown, content_hash its sha256 (equal to the approvals
+  // row's). The consumer stamps consumed_at in the same transaction as the approval's consume, then the outcome. A
+  // security table, like agent_create_specs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS voice_action_specs (
+      approval_id TEXT PRIMARY KEY,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -8846,7 +8862,7 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action'])
 
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
@@ -8880,12 +8896,27 @@ export function registerApprovalConsumer(category: string, consumer: ApprovalCon
   approvalConsumers.set(category, consumer)
 }
 
+/** VOICEACTION1204: what runs after a request of the category is decided as rejected through the core (a notice only). */
+const approvalRejectionHooks = new Map<string, ApprovalConsumer>()
+export function registerApprovalRejectionHook(category: string, hook: ApprovalConsumer): void {
+  if (approvalRejectionHooks.has(category)) throw new Error(`approval rejection hook already registered: ${category}`)
+  approvalRejectionHooks.set(category, hook)
+}
+
 /** Call only for a decision the core recorded ('decided'); runs the consumer of an approved request's category. */
 function runApprovalConsumer(approvalId: string): void {
   // The consumer runs after the decision committed (Dani, #2903): inside a caller's transaction a consumer's own write
   // would commit or roll back with the caller's, and a consumer that creates something must not.
   if (db.inTransaction) throw new Error('approval consumer called inside a transaction; it runs after the commit')
   const approval = getApproval(approvalId)
+  if (approval?.status === 'rejected') {
+    const hook = approvalRejectionHooks.get(approval.category)
+    if (!hook) return
+    try { hook(approval) } catch (err) {
+      logger.error({ approvalId, category: approval.category, err: err instanceof Error ? err.message : String(err) }, 'approval rejection hook failed; the decision stands')
+    }
+    return
+  }
   if (!approval || approval.status !== 'approved') return
   const consumer = approvalConsumers.get(approval.category)
   if (!consumer) return
@@ -9021,7 +9052,8 @@ export function decideApprovalFromSlack(p: {
 }
 
 // AGENTCREATEPR3-1119: the Gromzo approval rows (see the table's comment).
-export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null }
+/** category: the approval's category, joined from approvals (VOICEACTION1204; null when the approval row is gone). */
+export interface ApprovalGromzoPost { approval_id: string; mxd_hash: string; spec_hash: string; state: string; posted_at: number; updated_at: number | null; note: string | null; category?: string | null }
 export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, specHash: string): boolean {
   return db.prepare('INSERT OR IGNORE INTO approval_gromzo_posts (approval_id, mxd_hash, spec_hash, state, posted_at) VALUES (?, ?, ?, ?, ?)')
     .run(approvalId, mxdHash, specHash, 'pending', Math.floor(Date.now() / 1000)).changes > 0
@@ -9029,13 +9061,13 @@ export function recordApprovalGromzoPost(approvalId: string, mxdHash: string, sp
 /** The rows waiting for the owner's answer, their approval still pending. */
 export function pendingApprovalGromzoPosts(limit = 50): ApprovalGromzoPost[] {
   return db.prepare(`
-    SELECT g.* FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
+    SELECT g.*, a.category AS category FROM approval_gromzo_posts g JOIN approvals a ON a.id = g.approval_id
     WHERE g.state = 'pending' AND a.status = 'pending' ORDER BY g.posted_at ASC LIMIT ?
   `).all(limit) as ApprovalGromzoPost[]
 }
 /** Rows a stopped server left between mxd's consume and the commit (swept at the watcher's start). */
 export function consumingApprovalGromzoPosts(): ApprovalGromzoPost[] {
-  return db.prepare("SELECT * FROM approval_gromzo_posts WHERE state = 'consuming' ORDER BY posted_at ASC").all() as ApprovalGromzoPost[]
+  return db.prepare("SELECT g.*, a.category AS category FROM approval_gromzo_posts g LEFT JOIN approvals a ON a.id = g.approval_id WHERE g.state = 'consuming' ORDER BY g.posted_at ASC").all() as ApprovalGromzoPost[]
 }
 export function getApprovalGromzoPost(approvalId: string): ApprovalGromzoPost | undefined {
   return db.prepare('SELECT * FROM approval_gromzo_posts WHERE approval_id = ?').get(approvalId) as ApprovalGromzoPost | undefined
@@ -9340,7 +9372,8 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // tool cannot spend a letter's or a memory delete's approval by naming the
 // category in a generic call. schedule_change: its consumer applies the
 // proposal (schedule-change-approval.ts); the filing agent must not burn it.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change']
+// voice_action: its consumer delivers the approved text (voice-action-approval.ts), the same way.
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it

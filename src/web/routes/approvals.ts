@@ -23,7 +23,7 @@ import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionP
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from '../approval-texts.js'
 import { approvalTextLang } from '../agent-text-lang.js'
 import { sendTelegramMessage, parseTelegramToken } from '../telegram.js'
-import { listAllAgentNames } from '../agent-config.js'
+import { listAllAgentNames, isKnownAgent } from '../agent-config.js'
 import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
 import { sendTeamsMessage } from '../../teams-send.js'
 import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
@@ -32,6 +32,7 @@ import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
+import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -639,6 +640,34 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/voice-actions -- VOICEACTION1204: an agent (a sub-agent's own token too: nothing is executed here) files a
+  // short text from a conversation for the owner to approve word for word. The server validates and stores it and opens
+  // a voice_action approval bound to its hash; only the owner's approval delivers it, once, to the main agent as data.
+  // requested_by is self-declared on the shared token (a sub-agent's own token names it instead): the card says so.
+  if (path === '/api/voice-actions' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 16 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    // Only a registered agent's name is shown as the requester (Dani 37767): any other self-declared name, the owner's
+    // included, is shown as unknown.
+    const declared = typeof field === 'string' && /^[a-z0-9_-]{1,64}$/i.test(field) && isKnownAgent(field) ? field : 'unknown'
+    const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? declared) : declared
+    const lang = approvalTextLang()
+    const r = fileVoiceAction(requestedBy, body, lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'voice_action proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
@@ -661,7 +690,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // D3(b): second_review rows are filed by the server only (routes/review-action.ts), with the
     // exact call as payload. A caller-filed row could carry a call's hash under a harmless text.
     // SCHEDPROPOSAL1126: likewise schedule_change (filed by POST /api/schedule-proposals with its stored spec).
-    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY) {
+    // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
+    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY) {
       json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }
@@ -953,8 +983,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // AGENTCREATEPR2-1119 (Samu 81167): an agent_create request is approved here only by the owner's session (the owner
     // gate above), and only through the decision core with the hash the dashboard showed the owner: never by a plain
     // status write. Rejecting it stays a status write.
-    // SCHEDPROPOSAL1126: a schedule_change proposal the same way.
-    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY) && status === 'approved') {
+    // SCHEDPROPOSAL1126: a schedule_change proposal the same way. VOICEACTION1204: a voice_action proposal too.
+    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY) && status === 'approved') {
       const shown = body.content_hash
       if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
         json(res, { error: `content_hash (the hash the owner was shown) is required to approve this ${target.category} request` }, 400)
@@ -968,6 +998,15 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         const outcome = scheduleChangeOutcome(target.id)
         if (outcome !== 'applied') {
           json(res, { error: `Approved, but the change was NOT applied: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
+      // VOICEACTION1204 (Geri's review of #3322): likewise an approved text the main agent was not told about. The
+      // approval is spent once and nothing delivers it again, so a 200 here would be a false success.
+      if (target.category === VOICE_ACTION_CATEGORY) {
+        const outcome = voiceActionOutcome(target.id)
+        if (outcome !== 'delivered') {
+          json(res, { error: `Approved, but the main agent was NOT told: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
           return true
         }
       }
@@ -992,6 +1031,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
 
     const approval = getApproval(idMatch[1])
+    // VOICEACTION1204: a rejection here is a plain status write (no decision core), so the main agent's short notice
+    // is sent from here; it is sent once (the spec row's outcome).
+    if (approval?.category === VOICE_ACTION_CATEGORY && approval.status === 'rejected') {
+      try { consumeVoiceAction(approval) } catch (err) { logger.error({ id: approval.id, err: err instanceof Error ? err.message : String(err) }, 'voice_action rejection notice failed') }
+    }
     logger.info({ id: idMatch[1], status, resolved_by }, 'Approval resolved')
     json(res, approval)
     return true
