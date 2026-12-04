@@ -841,10 +841,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   // data leaving, not only billing) or delete it. So writing or deleting one through the generic routes needs the
   // dashboard login, the same gate as the agent editor's authMode/apiKey fields. Reading is unchanged (the vault ACL).
   const AGENT_API_KEY_ID = /^agent-[^/]+-api-key$/
-// VAULTWRITEGATE1204: machine-rotated, single-use secrets. The rotation kills the old value, so the rotating script
-// cannot wait for the owner to store the new one; these stay writable with the access token, each such overwrite is
-// audited. A closed list of names, never a pattern.
-const MACHINE_ROTATED_IDS: ReadonlySet<string> = new Set(['SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'])
+  // VAULTWRITEGATE1204: machine-rotated, single-use secrets. The rotation kills the old value, so the rotating script
+  // cannot wait for the owner to store the new one; these stay writable with the access token, each such overwrite is
+  // audited. A closed list of names, never a pattern.
+  const MACHINE_ROTATED_IDS: ReadonlySet<string> = new Set(['SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'])
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
   // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
   const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
@@ -1163,11 +1163,13 @@ const MACHINE_ROTATED_IDS: ReadonlySet<string> = new Set(['SLACK_ACCESS_TOKEN', 
         errors.push(`Could not read value for ${imp.envVar} from ${imp.serverName}`)
         continue
       }
-      setSecret(imp.vaultId, imp.label, value)
+      // VAULTWRITEGATE1204: store under the same trimmed id the owner gate checked.
+      const vaultId = typeof imp.vaultId === 'string' ? imp.vaultId.trim() : imp.vaultId
+      setSecret(vaultId, imp.label, value)
       imported++
       if (imp.createBinding && imp.targets.length > 0) {
-        addBinding({ vaultSecretId: imp.vaultId, envVar: imp.envVar, targets: imp.targets })
-        const sync = syncSecret(imp.vaultId)
+        addBinding({ vaultSecretId: vaultId, envVar: imp.envVar, targets: imp.targets })
+        const sync = syncSecret(vaultId)
         bound++
         errors.push(...sync.errors)
       }

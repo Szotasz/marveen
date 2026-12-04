@@ -2,7 +2,7 @@
 // secret that already exists, importing into one, or deleting any secret needs the owner (dashboard login). A refused
 // call stores and deletes nothing.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type http from 'node:http'
@@ -134,5 +134,13 @@ describe('generic vault routes: only the owner replaces or deletes an existing s
   it('import into a machine-rotated id with the shared token: 403 (the exception is POST /api/vault only)', async () => {
     const r = await call('POST', '/api/vault/import', { imports: [{ serverName: 's', envVar: 'K', vaultId: 'SLACK_REFRESH_TOKEN', label: 'x', createBinding: false, targets: [] }] }, TOKEN)
     expect(r.statusCode).toBe(403)
+  })
+  it.each([['  CONNECTORS_HU_TOKEN  ', 403], ['  NEW_FLEET_SECRET  ', 200]] as const)('import with a padded id (%j): the gate and the store use the same trimmed id', async (vaultId, status) => {
+    const mcp = join(STORE, 'mcp-padded.json')
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { s: { env: { K: 'imported-value' } } } }))
+    const r = await call('POST', '/api/vault/import', { imports: [{ serverName: 's', envVar: 'K', vaultId, label: 'x', createBinding: false, targets: [{ mcpFilePath: mcp, serverName: 's' }] }] }, TOKEN)
+    expect(r.statusCode).toBe(status)
+    if (status === 403) expect(setSecret).not.toHaveBeenCalled()
+    else expect(setSecret).toHaveBeenCalledWith(vaultId.trim(), 'x', 'imported-value')
   })
 })
