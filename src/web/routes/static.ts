@@ -84,10 +84,12 @@ function openCustomTheme(storeDir: string, withBody: boolean): CustomTheme | nul
     // it had a second name (a hard link swapped in by rename) can drop back to
     // nlink === 1 before the fstat above. So after the read, the path must still name
     // this descriptor's file, and that must still be its only name (security review
-    // on #3283, swap race measured at ~2.5% leaks without this check, 0 with it).
+    // on #3283).
+    // The path's inode and its link count come from the SAME lstat: one moment, so a
+    // second name cannot come back between two separate checks.
     const after = fstatSync(fd)
     const now = lstatSync(file)
-    if (after.nlink !== 1 || now.ino !== st.ino || now.dev !== st.dev) return null
+    if (after.nlink !== 1 || now.nlink !== 1 || now.ino !== st.ino || now.dev !== st.dev) return null
     return { stat: st, body }
   } catch {
     return null
