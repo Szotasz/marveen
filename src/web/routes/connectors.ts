@@ -842,6 +842,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   // dashboard login, the same gate as the agent editor's authMode/apiKey fields. Reading is unchanged (the vault ACL).
   const AGENT_API_KEY_ID = /^agent-[^/]+-api-key$/
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
+  // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
+  const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
 
   if (path === '/api/vault' && method === 'GET') {
     // ssh-key-* entries are managed exclusively via the SSH key pool
@@ -858,6 +860,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     if (agentApiKeyWriteRefused(id.trim())) {
       refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
+      return true
+    }
+    if (overwriteRefused(id.trim())) {
+      refuseOwner(res, 'Replacing an existing secret needs the dashboard login (an owner session). A new id can be stored with the access token.')
       return true
     }
     if (label !== undefined && label !== null && typeof label !== 'string') { json(res, { error: 'label must be a string' }, 400); return true }
@@ -986,11 +992,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (vaultMatch && !isVaultSubroute && method === 'DELETE') {
-    const id = decodeURIComponent(vaultMatch[1])
-    if (agentApiKeyWriteRefused(id)) {
-      refuseOwner(res, 'Deleting an agent API key needs the dashboard login (an owner session).')
+    // VAULTWRITEGATE1204: deleting a secret needs the owner.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Deleting a secret needs the dashboard login (an owner session).')
       return true
     }
+    const id = decodeURIComponent(vaultMatch[1])
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
     removeBindingsForSecret(id)
@@ -1128,6 +1135,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {
       refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')
+      return true
+    }
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && overwriteRefused(imp.vaultId.trim()))) {
+      refuseOwner(res, 'Importing into an existing secret needs the dashboard login (an owner session).')
       return true
     }
     let imported = 0

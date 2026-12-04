@@ -6,7 +6,7 @@
 // such as `<kanbanCardMatch>`), or, for a bare method test nested in a path branch, the nearest enclosing branch's.
 //
 // What counts as gated: an owner-gate call (OWNER_GATES, plus every function in the scanned files that calls one,
-// to a fixpoint) that runs before the handler's work:
+// to a fixpoint, except a helper that asks the gate only under a further condition) that runs before the handler's work:
 //   - in the handler's own condition or block;
 //   - as a top-level statement of an enclosing branch's block, before the handler;
 //   - in an earlier `if` of the same function whose condition names the handler's path literal (a guard placed
@@ -88,6 +88,24 @@ function pathKeyOf(expr: ts.Expression): string | null {
   return found
 }
 
+const callsGate = (n: ts.Node, gates: Set<string>): boolean => [...calledNames(n)].some((c) => gates.has(c))
+
+/** An arrow helper whose whole body is an `&&` chain with the gate call as one conjunct beside other tests: it
+ *  answers the gate only for the callers the other conjuncts pick. */
+function conditionalGateHelper(body: ts.Node, gates: Set<string>): boolean {
+  let e: ts.Node = body
+  while (ts.isParenthesizedExpression(e)) e = e.expression
+  if (!ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken) return false
+  const conjuncts: ts.Expression[] = []
+  const split = (x: ts.Expression): void => {
+    while (ts.isParenthesizedExpression(x)) x = x.expression
+    if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) { split(x.left); split(x.right) } else conjuncts.push(x)
+  }
+  split(e)
+  const withGate = conjuncts.filter((c) => callsGate(c, gates))
+  return withGate.length > 0 && withGate.length < conjuncts.length
+}
+
 function gateSet(sources: ts.SourceFile[]): Set<string> {
   const bodies = new Map<string, ts.Node>()
   for (const sf of sources) {
@@ -105,13 +123,15 @@ function gateSet(sources: ts.SourceFile[]): Set<string> {
     for (const [name, body] of bodies) {
       // A route dispatcher calls gates somewhere inside; it is not itself a gate.
       if (gates.has(name) || /^(tryHandle|handle)[A-Z]/.test(name)) continue
+      // VAULTWRITEGATE1204: a helper that asks the gate only under a further condition (`isAgentKey(id) &&
+      // !mayActAsOwner(...)`) refuses some callers and lets the rest through; it is not a gate of its callers.
+      if (conditionalGateHelper(body, gates)) continue
       for (const c of calledNames(body)) if (gates.has(c)) { gates.add(name); changed = true; break }
     }
   }
   return gates
 }
 
-const callsGate = (n: ts.Node, gates: Set<string>): boolean => [...calledNames(n)].some((c) => gates.has(c))
 
 function enclosingFunction(n: ts.Node): ts.Node | undefined {
   let p = n.parent

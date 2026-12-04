@@ -41,6 +41,8 @@ export const UNGATED_ROUTES: ReadonlyArray<{ key: string; cls: RouteClass; why: 
   { key: "connectors-hu.ts POST /api/connectors-hu/configure", cls: "pending", why: "installs and configures a connector" },
   { key: "connectors.ts POST /api/connectors/refresh", cls: "agent", why: "refreshes the connector list" },
   { key: "connectors.ts DELETE <connectorDetailMatch>", cls: "pending", why: "removes a connector" },
+  { key: "connectors.ts POST /api/vault", cls: "agent", why: "VAULTWRITEGATE1204: an agent stores a NEW secret id; replacing an existing secret, an agent API key or a web login password needs the owner" },
+  { key: "connectors.ts POST /api/vault/import", cls: "agent", why: "VAULTWRITEGATE1204: imports an MCP env value into a NEW secret id; an existing secret or an agent API key needs the owner" },
   { key: "connectors.ts POST /api/vault/resolve", cls: "agent", why: "agents resolve the secrets they use (ACL audit / enforce)" },
   { key: "vault-web-logins.ts POST ? #2", cls: "agent", why: "VAULTLOGIN1112: an agent logs in, in its own browser, with an entry whose allowedAgents lists it (empty = nobody); the answer is the outcome only. The writes of the entries are owner-gated" },
   { key: "connectors.ts PATCH <vaultMatch>", cls: "pending", why: "vault secret update" },

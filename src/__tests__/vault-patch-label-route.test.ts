@@ -65,20 +65,21 @@ function mkRes() {
   }
   return r
 }
-async function call(method: string, path: string, rawBody: string) {
+async function call(method: string, path: string, rawBody: string, auth: RouteContext['auth'] = { kind: 'token', agent: 'zz-agent' }) {
   const res = mkRes()
   const req = Readable.from([Buffer.from(rawBody)]) as unknown as http.IncomingMessage
   Object.assign(req, { headers: {}, method, url: path })
   const ctx: RouteContext = {
     req, res: res as unknown as http.ServerResponse,
-    path, method, url: new URL(`http://127.0.0.1:3420${path}`), auth: { kind: 'token', agent: 'zz-agent' },
+    path, method, url: new URL(`http://127.0.0.1:3420${path}`), auth,
   }
   await tryHandleConnectors(ctx)
   return res
 }
 
 const patch = (id: string, rawBody: string) => call('PATCH', `/api/vault/${id}`, rawBody)
-const post = (body: unknown) => call('POST', '/api/vault', JSON.stringify(body))
+// VAULTWRITEGATE1204: replacing an existing secret needs the owner, so the label rule is measured on the owner's session.
+const post = (body: unknown) => call('POST', '/api/vault', JSON.stringify(body), { kind: 'session', user: 'owner' })
 
 describe('POST /api/vault label rule (shared with PATCH)', () => {
   it('400 above 200 characters, nothing stored', async () => {
