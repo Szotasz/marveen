@@ -1273,7 +1273,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'TELEGRAM_OWNER_USER_ID',
     type: 'string',
     default: '',
-    description: 'A gazda Telegram-felhasználói azonosítója (pozitív szám, a saját chated száma): ő futtathatja a chat-parancsokat (/status, /model ...). Üresen a régi szabály marad: egy pozitív ALLOWED_CHAT_ID, vagy ha az nincs, a fő bot egyetlen párosított DM-je. Ha több DM van párosítva (pl. gazda és családtag) és az ALLOWED_CHAT_ID nincs kitöltve, a rendszer nem találgat: a chat-parancsok addig nem futnak, amíg ezt be nem állítod. Csak azt dönti el, ki a gazda a parancsoknál: hova menjenek a riasztások, azt az OWNER_ALERT_CHAT_ID mondja meg, az emlékek pedig változatlanok.',
+    description: 'A gazda Telegram-felhasználói azonosítója (pozitív szám, a saját chated száma): ő futtathatja a chat-parancsokat (/status, /model ...), és az ő üzenete számít a gazda utasításának, amikor egy friss munkamenet visszatölti az előzményt (másé idézetként, adatként jön vissza). Üresen a régi szabály marad: egy pozitív ALLOWED_CHAT_ID, vagy ha az nincs, a fő bot egyetlen párosított DM-je. Ha több DM van párosítva (pl. gazda és családtag) és az ALLOWED_CHAT_ID nincs kitöltve, a rendszer nem találgat: a chat-parancsok addig nem futnak, amíg ezt be nem állítod. Azt dönti el, KI a gazda: hova menjenek a riasztások, azt az OWNER_ALERT_CHAT_ID mondja meg, az emlékek kulcsa pedig változatlanul az ALLOWED_CHAT_ID marad, ezt a beállítás nem mozdítja.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
