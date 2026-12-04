@@ -314,6 +314,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
   // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
   { rel: 'store/colleague-accounts.json' },
+  // Who added which colleague vault key (store/colleague-vault-keys.json, "Kulcs hozzáadása az ügynökömnek"): an agent
+  // that writes itself in as a key's owner could have its colleague overwrite another key. Only the dashboard writes it.
+  { rel: 'store/colleague-vault-keys.json' },
   // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
   // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
   // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
