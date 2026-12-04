@@ -1,7 +1,7 @@
 // R1: one resource budget covers a resumed round and its cursor-expiry fallback, and only a genuine, frozen
 // budget created for exactly these limits may be handed to a round. Real state, client, pages and 0700 directory only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ackMailDelta, checkMailDelta, pendingMailDelta } from '../graph-mail-delta-state.js'
@@ -38,7 +38,7 @@ describe('resuming from an acknowledged bootstrap', () => {
   // Exact bytes and the lone file: no lock or temporary record outlived the rejected call.
   const untouched = (before: Buffer): void => { expect(saved().equals(before)).toBe(true); expect(readdirSync(stateDir)).toEqual(['state.json']) }
   beforeEach(async () => {
-    stateDir = mkdtempSync(join(tmpdir(), 'mail-delta-r1-')); expect(statSync(stateDir).mode & 0o777).toBe(0o700)
+    stateDir = mkdtempSync(join(realpathSync(tmpdir()), 'mail-delta-r1-')); expect(statSync(stateDir).mode & 0o777).toBe(0o700)
     // An empty bootstrap acknowledged with its exact batch id leaves one committed cursor, nothing pending.
     const options = { stateDir, identity, transport: scripted({ [FROM_SCRATCH]: ok({ value: [], '@odata.deltaLink': OLD }) }) }
     const bootstrap = await checkMailDelta(options)

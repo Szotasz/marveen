@@ -1,23 +1,33 @@
 // Synthetic tests for the durable mail-delta state module. The real state module and the real bounded
-// client run unchanged: only the Graph transport and two exact filesystem calls are injected. No
+// client run unchanged: only the Graph transport and a few exact filesystem calls are injected. No
 // credentials, network, schedules, packages, dependencies or environment overrides are involved.
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { ackMailDelta, checkMailDelta, pendingMailDelta } from '../graph-mail-delta-state.js'
 import type { MailDeltaCheckOptions, MailDeltaCheckResult } from '../graph-mail-delta-state.js'
 import type { MailDeltaFetchOptions, MailDeltaPage, MailDeltaTransport } from '../graph-mail-delta-client.js'
 
-// Disabled by default, restored after every test, and delegating to the real call unless raised.
-// Nothing else about the filesystem is mocked.
-const fault = vi.hoisted(() => ({ rename: false, directoryFsync: false }))
+// Disabled by default, restored after every test, and delegating to the real call unless raised. Nothing else about the
+// filesystem is mocked: three calls are merely observed, so a test can follow the descriptor of a lock through the module.
+const fault = vi.hoisted(() => ({ rename: false, directoryFsync: false, lockStat: false, lock: undefined as number | undefined, closed: [] as number[] }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    openSync: (...args: Parameters<typeof actual.openSync>) => {
+      const fd = actual.openSync(...args)
+      if (String(args[0]).endsWith(`${sep}state.lock`)) fault.lock = fd // The descriptor the module just created its lock with.
+      return fd
+    },
+    fstatSync: (...args: Parameters<typeof actual.fstatSync>) => {
+      if (fault.lockStat && args[0] === fault.lock) throw new Error(`${SECRET} lock fstat`)
+      return actual.fstatSync(...args)
+    },
+    closeSync: (...args: Parameters<typeof actual.closeSync>) => { fault.closed.push(args[0]); return actual.closeSync(...args) },
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       if (fault.rename) throw new Error(`${SECRET} rename`)
       return actual.renameSync(...args)
@@ -57,9 +67,10 @@ const failing = (): MailDeltaPage => page(null, 503)
 const scripted = (...pages: MailDeltaPage[]): Mock<MailDeltaTransport> => pages.reduce((mock, entry) => mock.mockResolvedValueOnce(entry), vi.fn<MailDeltaTransport>())
 const paths = (transport: Mock<MailDeltaTransport>): string[] => transport.mock.calls.map((call) => call[0])
 
-// Every test works inside a fresh private 0700 directory that is removed afterwards.
+// Every test works inside a fresh private 0700 directory that is removed afterwards. The temporary directory is taken
+// by its canonical path: macOS reports it through a symlink, which the state module rightly refuses as an ancestor.
 const directories: string[] = []
-const sandbox = (): string => { const directory = mkdtempSync(join(tmpdir(), 'mail-delta-state-')); directories.push(directory); return directory }
+const sandbox = (): string => { const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mail-delta-state-')); directories.push(directory); return directory }
 const stateFile = (directory: string): string => join(directory, 'state.json')
 const bytes = (directory: string): Buffer => readFileSync(stateFile(directory))
 const stored = (directory: string): Stored => JSON.parse(bytes(directory).toString('utf8')) as Stored
@@ -92,6 +103,9 @@ const untouched = (directory: string, saved: Buffer, label?: string): void => {
 afterEach(() => {
   fault.rename = false
   fault.directoryFsync = false
+  fault.lockStat = false
+  fault.lock = undefined
+  fault.closed = []
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -326,6 +340,69 @@ it('never steals or rewrites a lock left behind by another holder', async () => 
   expect(entries(directory)).toEqual(['state.json'])
 })
 
+it('fails an operation whose own lock was replaced or removed while it held it, even after its round committed, never removes what is at the path now, and closes the lock exactly once', async () => {
+  const directory = sandbox()
+  await settle(state(directory, scripted(last('t1'))))
+  const lock = join(directory, 'state.lock')
+  const displaced = join(directory, 'displaced.lock')
+  // What happens to the lock while the round is in flight, what the check then reports, and what its directory keeps;
+  // `reported` is the content of the replacement where there is one.
+  const intrusions = [
+    ['undisturbed', () => undefined, { action: 'skip' }, ['state.json']],
+    ['replaced by another file', () => { renameSync(lock, displaced); writeFileSync(lock, `${SECRET} replacement`, { mode: 0o600 }) }, `${SECRET} replacement`, ['displaced.lock', 'state.json', 'state.lock']],
+    ['removed', () => { rmSync(lock) }, `Error: ${UNAVAILABLE}`, ['state.json']],
+  ] as const
+  for (const [label, intrude, reported, kept] of intrusions) {
+    const retainsLock = (kept as readonly string[]).includes('state.lock')
+    rmSync(displaced, { force: true }); rmSync(lock, { force: true })
+    fault.closed = []
+    let release!: (page: MailDeltaPage) => void
+    const transport = vi.fn<MailDeltaTransport>(() => new Promise<MailDeltaPage>((resolve) => { release = resolve }))
+    // The outcome is observed from the start, so nothing below can leave a rejected promise unhandled.
+    const outcome = checkMailDelta(state(directory, transport)).then((value) => value, (reason: unknown) => reason)
+    let descriptor = 0
+    let acquired = 0
+    try {
+      await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1))
+      ;[descriptor, acquired] = [fault.lock!, lstatSync(lock).ino]
+      intrude()
+      release(last('t2'))
+      // Releasing the lock is what turns a committed round into a failure; the commit itself is never rolled back.
+      const result: unknown = await outcome
+      expect([result instanceof Error ? String(result) : result, committed(directory)?.cursor], label).toEqual([retainsLock ? `Error: ${UNAVAILABLE}` : reported, delta('t2')])
+      // Closed once, and the path removed only while it still names the acquired inode.
+      expect([fault.closed.filter((fd) => fd === descriptor), entries(directory)], label).toEqual([[descriptor], [...kept]])
+      if (retainsLock) expect([readFileSync(lock, 'utf8'), lstatSync(lock).ino !== acquired, lstatSync(displaced).ino], label).toEqual([reported, true, acquired]) // A distinct inode under the lock's name; the acquired one lives on beside it.
+    } finally { release(last('t2')) } // Always settle the held request so its lock is released whatever happened above.
+  }
+})
+
+it('never leaks the descriptor of a lock it created but could not validate, and removes that file only where its own inode proves it', async () => {
+  const directory = sandbox()
+  const options = state(directory, scripted(last('t1')))
+  await settle(options)
+  const lock = join(directory, 'state.lock')
+  // Created, but not even fstat could identify it: left exactly as created, because no path match could prove anything.
+  fault.lockStat = true
+  fault.closed = []
+  await failure(() => pendingMailDelta(options), UNAVAILABLE)
+  fault.lockStat = false
+  const created = fault.lock!
+  const left = lstatSync(lock).ino
+  expect([fault.closed.filter((fd) => fd === created), mode(lock)]).toEqual([[created], 0o600])
+  await failure(() => pendingMailDelta(options), UNAVAILABLE) // As far as anyone can tell, it is another holder's lock.
+  expect([lstatSync(lock).ino, entries(directory)]).toEqual([left, ['state.json', 'state.lock']])
+  rmSync(lock) // The operator's verified recovery.
+  expect(await pendingMailDelta(options)).toBeNull()
+  // Created with a mode other than the 0600 this process asked for: identified by its own inode, and so removed again.
+  const mask = process.umask(0o200)
+  fault.closed = []
+  try { await failure(() => pendingMailDelta(options), UNAVAILABLE) } finally { process.umask(mask) }
+  const wrong = fault.lock!
+  expect([fault.closed.filter((fd) => fd === wrong), entries(directory)]).toEqual([[wrong], ['state.json']])
+  expect(await pendingMailDelta(options)).toBeNull()
+})
+
 it('rejects a stored record that is corrupt, foreign or out of schema without network access or repair, and accepts the original bytes again', async () => {
   const directory = sandbox()
   const options = state(directory, scripted(last('t1', [item('A')]), last('t2', [item('A')])))
@@ -397,6 +474,33 @@ it('caps known ids at 10000 and rejects an overflowing delta instead of evicting
   untouched(directory, saved)
 })
 
+it('remembers exactly 10000 distinct ids: a larger bootstrap never initializes, and a full set regains room only through removal events or a resync', async () => {
+  const ids = (count: number): string[] => Array.from({ length: count }, (_, index) => `id-${index}`)
+  const directory = sandbox()
+  const transport = scripted(last('t1', ids(10001).map((id) => item(id))), last('t1', ids(10001).map((id) => item(id))), last('t1', ids(10000).map((id) => item(id))), last('t3', [removed('id-0'), item('id-10000')]), expired(), last('t4', [item('a'), item('b')]))
+  const options = state(directory, transport)
+  // More than 10000 ids at once exceed the round's item budget, and what a record may hold even when that budget is raised.
+  await failure(() => checkMailDelta(options), UNAVAILABLE)
+  await failure(() => checkMailDelta({ ...options, limits: { maxItems: 10001 } }), UNAVAILABLE)
+  expect([transport.mock.calls.length, entries(directory)]).toEqual([2, []]) // Nothing initialized: neither record nor lock.
+  // Exactly 10000 is the maximum, and initializes.
+  const full = await checkMailDelta(options)
+  expect(full).toMatchObject({ action: 'wake', kind: 'bootstrap', count: 10000 })
+  await ackMailDelta(options, batch(full))
+  expect(committed(directory)).toEqual({ cursor: delta('t1'), knownIds: ids(10000) })
+  // The set stays as it is until the feed removes an id, which alone makes room for another one.
+  const swap = await checkMailDelta(options)
+  expect(swap).toMatchObject({ action: 'wake', kind: 'mail', count: 1 })
+  await ackMailDelta(options, batch(swap))
+  expect([committed(directory)?.cursor, committed(directory)?.knownIds.length, committed(directory)?.knownIds.includes('id-0')]).toEqual([delta('t3'), 10000, false])
+  // An expired cursor starts the remembered set over from the fresh snapshot.
+  const resync = await checkMailDelta(options)
+  expect(resync).toMatchObject({ action: 'wake', kind: 'resync', count: 2 })
+  await ackMailDelta(options, batch(resync))
+  expect(committed(directory)).toEqual({ cursor: delta('t4'), knownIds: ['a', 'b'] })
+  expect(await pendingMailDelta(options)).toBeNull()
+})
+
 it('creates only a missing selected leaf, as 0700 with a 0600 state file, and never a missing ancestor', async () => {
   const root = sandbox()
   const leaf = join(root, 'leaf')
@@ -454,6 +558,27 @@ it('rejects a symlinked selected directory, a symlinked ancestor and a symlinked
   await failure(() => pendingMailDelta(options), UNAVAILABLE)
   await failure(() => ackMailDelta(options, STRANGER_BATCH), UNAVAILABLE)
   expect([transport.mock.calls.length, lstatSync(stateFile(directory)).isSymbolicLink(), readFileSync(elsewhere).equals(original), entries(directory)]).toEqual([1, true, true, ['state.json']])
+})
+
+it('refuses a directory that os.tmpdir() names through a symlink, as on macOS, and accepts the same directory by its canonical path', async () => {
+  const root = sandbox()
+  const canonical = join(root, 'private')
+  mkdirSync(canonical, { mode: 0o700 })
+  symlinkSync(canonical, join(root, 'var'))
+  // The macOS situation reproduced here: a temporary directory whose reported path leads through a symlink.
+  const previous = process.env.TMPDIR
+  process.env.TMPDIR = join(root, 'var')
+  try {
+    expect([tmpdir(), realpathSync(tmpdir())]).toEqual([join(root, 'var'), canonical])
+    const linked = mkdtempSync(join(tmpdir(), 'mail-delta-linked-'))
+    directories.push(linked)
+    await failure(() => pendingMailDelta(state(linked, scripted(last('t1')))), UNAVAILABLE) // Positive control: still refused, nothing created.
+    expect(entries(linked)).toEqual([])
+    // The canonical spelling is the one every fixture of this suite uses, and it is accepted.
+    const direct = mkdtempSync(join(realpathSync(tmpdir()), 'mail-delta-direct-'))
+    directories.push(direct)
+    expect([direct.startsWith(`${canonical}${sep}`), await pendingMailDelta(state(direct, scripted(last('t1')))), entries(direct)]).toEqual([true, null, []])
+  } finally { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous }
 })
 
 it('rejects a writable ancestor that is not sticky but accepts a sticky one', async () => {

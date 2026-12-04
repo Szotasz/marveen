@@ -1,4 +1,6 @@
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import type { Stats } from 'node:fs'
+import { constants as osConstants } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -140,23 +142,83 @@ function save(context: Context, value: Stored): void {
     }
   }
 }
-async function locked<T>(options: MailDeltaStateOptions, action: (context: Context, value: Stored) => Promise<T> | T): Promise<T> {
-  try {
-    const context = prepare(options)
-    ensureDirectory(context.directory)
-    const lock = join(context.directory, 'state.lock')
-    const fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-    let acquired: ReturnType<typeof fstatSync> | undefined
+// Every lock this process owns right now, with exactly one listener per catchable termination signal shared by all
+// of them: a signal releases each owned lock before the process leaves, instead of exiting from the first listener.
+// SIGKILL and a crash cannot be caught and still leave the lock for verified manual recovery.
+interface Identity { dev: number; ino: number }
+const owned = new Set<Owned>()
+let terminated = false // A termination signal was handled: nothing further starts, saves or reports.
+const errno = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code
+const listeners = ([['SIGTERM', osConstants.signals.SIGTERM], ['SIGINT', osConstants.signals.SIGINT]] as const).map(([signal, code]) => {
+  const listener = (): void => {
+    terminated = true
+    for (const lock of [...owned]) { try { lock.release() } catch { /* The remaining locks are released regardless. */ } }
+    process.exit(128 + code) // 143 or 130. The interrupted action never continues to save, acknowledge or report.
+  }
+  return [signal, listener] as const
+})
+function watch(on: boolean): void {
+  for (const [signal, listener] of listeners) { if (on) process.on(signal, listener); else process.removeListener(signal, listener) } // Only ever our own listener.
+}
+// Closes the descriptor and removes `path` when, and only when, it still names the acquired file. A path that is gone
+// was already cleaned. A replaced, unsafe or unverifiable one is never unlinked. Failures are returned, never thrown.
+function discard(fd: number, path: string, acquired: Identity | undefined): Error | undefined {
+  let failure: Error | undefined
+  try { closeSync(fd) } catch (error) { failure = error as Error }
+  if (acquired === undefined) return failure // Without the acquired inode no path match could prove anything.
+  let current: Stats
+  try { current = lstatSync(path) } catch (error) { return failure ?? (error as Error) }
+  if (!current.isFile() || current.dev !== acquired.dev || current.ino !== acquired.ino) return failure ?? new StateFailure(UNAVAILABLE)
+  try { unlinkSync(path) } catch (error) { if (errno(error) !== 'ENOENT') failure ??= error as Error }
+  return failure
+}
+// One state.lock this process created and validated. It stays registered, and so protected by the listeners, until
+// release() has run.
+class Owned {
+  private outcome: Error | undefined | null = null
+  private constructor(readonly path: string, readonly fd: number, readonly acquired: Identity) {}
+  static acquire(path: string): Owned {
+    // An existing lock fails here before anything is held: it is never stolen or recovered.
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    let acquired: Stats | undefined
+    let lock: Owned | undefined
     try {
       acquired = fstatSync(fd)
       if (!acquired.isFile() || acquired.uid !== process.getuid!() || (acquired.mode & 0o7777) !== 0o600) fail()
-      return await action(context, load(context))
+      lock = new Owned(path, fd, acquired)
+      owned.add(lock)
+      if (owned.size === 1) watch(true)
+      return lock
+    } catch (error) {
+      // Created but never validated or never held: the descriptor must not leak, and the file is removed only as far as its own inode proves it.
+      if (lock !== undefined) owned.delete(lock)
+      discard(fd, path, acquired)
+      throw error
+    }
+  }
+  // Synchronous and idempotent: a later call repeats nothing and returns the first outcome.
+  release(): Error | undefined {
+    if (this.outcome === null) {
+      owned.delete(this)
+      try { this.outcome = discard(this.fd, this.path, this.acquired) } finally { if (owned.size === 0) watch(false) }
+    }
+    return this.outcome
+  }
+}
+const alive = (): void => { if (terminated) fail() }
+async function locked<T>(options: MailDeltaStateOptions, action: (context: Context, value: Stored) => Promise<T> | T): Promise<T> {
+  try {
+    alive()
+    const context = prepare(options)
+    ensureDirectory(context.directory)
+    const lock = Owned.acquire(join(context.directory, 'state.lock'))
+    try {
+      const result = await action(context, load(context))
+      alive()
+      return result
     } finally {
-      try { closeSync(fd) } finally {
-        const current = lstatSync(lock)
-        if (acquired && (current.ino !== acquired.ino || current.dev !== acquired.dev)) fail()
-        unlinkSync(lock) // Only the successfully acquired lock; never steal or recover one.
-      }
+      const failure = lock.release()
+      if (failure) throw failure // Inode checked as before: an operation whose own lock is gone or replaced has failed.
     }
   } catch (error) { throw new Error(error instanceof StateFailure ? error.code : UNAVAILABLE) }
 }
@@ -209,6 +271,7 @@ export async function checkMailDelta(options: MailDeltaCheckOptions): Promise<Ma
     // Reducing the accepted round is charged to the same budget as fetching it: the same remaining-time rule
     // as above, applied once more before anything is written.
     if (Math.ceil(budget - (performance.now() - started)) < 1) fail()
+    alive() // A handled signal ends the round here, before anything is written.
     save(context, next)
     return next.pending ? { action: 'wake', ...metadata(next.pending) } : { action: 'skip' }
   })
