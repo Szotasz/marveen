@@ -1431,7 +1431,7 @@ describe('C4: a reply to a forum channel opens a post', () => {
   })
 
   // The reply case itself, run with fakes: what goes to Discord, in which order.
-  function replyHarness(o: { forum: boolean; text: string; files?: string[]; reply_to?: string; doneMarks?: unknown; failSend?: boolean; threadParent?: string; groups?: Record<string, unknown> }) {
+  function replyHarness(o: { forum: boolean; text: string; files?: string[]; reply_to?: string; doneMarks?: unknown; failSend?: boolean; threadParent?: string; groups?: Record<string, unknown>; voiceCtl?: unknown }) {
     const calls: Array<{ op: string; arg: Record<string, unknown> }> = []
     const added: string[] = []
     const post = { id: id(50), send: async (p: Record<string, unknown>) => { calls.push({ op: 'post.send', arg: p }); return { id: id(51 + calls.length) } } }
@@ -1445,12 +1445,13 @@ describe('C4: a reply to a forum channel opens a post', () => {
     const run = new Function(
       'buildButtonRows', 'embedSpec', 'selectSpec', 'MAX_COMPONENT_ROWS', 'StringSelectMenuBuilder', 'ActionRowBuilder', 'allowedForum',
       'fetchAllowedChannel', 'assertSendable', 'statSync', 'MAX_ATTACHMENT_BYTES', 'loadAccess', 'MAX_CHUNK_LIMIT', 'chunk', 'MAX_REPLY_CHUNKS',
-      'typingKeeper', 'forumPostTitle', 'noteSent', 'botThreads', 'doneMarks', 'DONE_REACTION',
+      'typingKeeper', 'forumPostTitle', 'noteSent', 'botThreads', 'doneMarks', 'DONE_REACTION', 'voiceCtl', 'voiceReplyRefusal',
       `${wrapped}\nreturn replyCase`,
     )(
       () => [], ext.embedSpec, ext.selectSpec, 5, class {}, class {}, async () => forum,
       async () => ch, () => {}, () => ({ size: 1 }), 25 * 1024 * 1024, () => ({ groups: o.groups ?? {} }), 2000, chunk, 8,
       { stop: () => {} }, ext.forumPostTitle, () => {}, { add: (t: string) => added.push(t) }, o.doneMarks ?? new ext.DoneMarks(), ext.DONE_REACTION,
+      o.voiceCtl ?? null, ext.voiceReplyRefusal,
     ) as (a: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>
     return { go: () => run({ chat_id: '1438000000000000800', text: o.text, files: o.files, reply_to: o.reply_to }), calls, added }
   }
@@ -1469,6 +1470,23 @@ describe('C4: a reply to a forum channel opens a post', () => {
   })
 
   replyHarnessRef.fn = replyHarness
+
+  it('reply, run (DISCORDVOICE1204): into an active voice channel a file is refused before anything is sent; plain text is sent and spoken', async () => {
+    const spoken: string[] = []
+    const voiceCtl = { isActive: (c: string) => c === '1438000000000000800', speak: async (_c: string, t: string) => { spoken.push(t) } }
+    const refused = replyHarness({ forum: false, text: 'kép', files: ['/tmp/a.png'], voiceCtl })
+    await expect(refused.go()).rejects.toThrow(/plain text/)
+    expect(refused.calls).toEqual([])
+    expect(spoken).toEqual([])
+    const ok = replyHarness({ forum: false, text: 'Szia Anna', voiceCtl })
+    await ok.go()
+    expect(ok.calls.map(c => c.op)).toEqual(['ch.send'])
+    expect(spoken).toEqual(['Szia Anna'])
+    const other = replyHarness({ forum: false, text: 'kép', files: ['/tmp/a.png'], voiceCtl: { isActive: () => false, speak: async () => { spoken.push('x') } } })
+    await other.go()
+    expect(other.calls).toHaveLength(1)
+    expect(spoken).toEqual(['Szia Anna'])
+  })
 
   it('reply, run: into a thread under an opted-in channel with a pending done mark -> the thread is followed AND the mark is set (#2787 review B1)', async () => {
     const reacted: string[] = []

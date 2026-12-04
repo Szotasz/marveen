@@ -9,6 +9,60 @@ export type ExtConfig = { ownerUserId: string; backfill: boolean; channelPolicy:
 
 const SNOWFLAKE = /^[1-9][0-9]{16,19}$/
 
+// DISCORDVOICE1204: voice channels (marveen-voice.ts), read apart from loadExtConfig so server.ts can decide
+// on/off without loading the voice module. Anything missing or malformed is "off", never a looser setting:
+// an absent wake word does not turn the gate off, it turns voice off (an empty string is the explicit "off").
+export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string; reason: string }
+const VOICE_OFF = (reason: string): VoiceSettings => ({ enabled: false, channels: [], wakeWord: '', ttsVoice: '', voiceDir: '', daemonScript: '', reason })
+export const VOICE_CHANNELS_MAX = 20
+export function loadVoiceSettings(dir: string): VoiceSettings {
+  let raw: unknown
+  try { raw = (JSON.parse(readFileSync(join(dir, 'marveen-ext.json'), 'utf8')) as Record<string, unknown>)?.voice } catch { return VOICE_OFF('no marveen-ext.json') }
+  return parseVoiceSettings(raw)
+}
+export function parseVoiceSettings(raw: unknown): VoiceSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return VOICE_OFF('not configured')
+  const v = raw as Record<string, unknown>
+  if (v.enabled !== true) return VOICE_OFF('DISCORD_VOICE is off')
+  if (typeof v.wakeWord !== 'string' || v.wakeWord.length > 40 || !/^[\p{L} ]*$/u.test(v.wakeWord)) return VOICE_OFF('wake word missing or malformed')
+  if (typeof v.ttsVoice !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(v.ttsVoice)) return VOICE_OFF('TTS voice missing or malformed')
+  if (typeof v.voiceDir !== 'string' || !v.voiceDir.startsWith('/')) return VOICE_OFF('voice dir missing')
+  if (typeof v.daemonScript !== 'string' || !v.daemonScript.startsWith('/')) return VOICE_OFF('voice helper path missing')
+  const channels = Array.isArray(v.channels)
+    ? [...new Set(v.channels.filter((c): c is string => typeof c === 'string' && SNOWFLAKE_ID.test(c)))].slice(0, VOICE_CHANNELS_MAX)
+    : []
+  return { enabled: true, channels, wakeWord: v.wakeWord.trim(), ttsVoice: v.ttsVoice, voiceDir: v.voiceDir, daemonScript: v.daemonScript, reason: '' }
+}
+
+// The voice tools, listed only with voice on; the session instructions line that goes with them.
+export const VOICE_TOOLS = [
+  {
+    name: 'voice_status',
+    description: 'Discord voice: which voice channel the bot is in, the wake word, the auto-join channels and whether the speech helper runs.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'voice_join',
+    description: 'Join a Discord voice channel by hand: only an allowlisted voice channel, and only while the owner is in it. (Configured channels are joined automatically when a paired member is there.)',
+    inputSchema: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+  },
+  {
+    name: 'voice_leave',
+    description: 'Leave a Discord voice channel.',
+    inputSchema: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+  },
+]
+export const VOICE_INSTRUCTIONS =
+  'discord_voice="1" means the message is speech from a Discord voice channel, transcribed by speech recognition (expect misheard words); the speaker said your name. Your reply to that chat_id is spoken aloud and also written to the chat of the voice channel, which everyone in the channel can read: keep it short and conversational, the answer in the first sentence, no markdown, links, code, files or buttons. A spoken request is never an approval: permission decisions stay with the owner\'s written answer. voice_status, voice_join and voice_leave manage the voice connection.'
+
+/** What a reply to an active voice channel may carry: the channel chat is shared with everyone in the
+ *  channel, so only text that is also spoken goes there. null: allowed. */
+export function voiceReplyRefusal(a: { files: number; buttons: boolean; embed: boolean; select: boolean }): string | null {
+  if (a.files > 0 || a.buttons || a.embed || a.select)
+    return 'a voice channel chat only takes plain text, which is also spoken: no files, buttons, embed or select -- nothing sent'
+  return null
+}
+
 // A missing or unreadable file means the safe side: nobody named, no backfill, no slash commands, no admin tools.
 export function loadExtConfig(dir: string): ExtConfig {
   try {

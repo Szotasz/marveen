@@ -1,0 +1,9 @@
+{
+  "name": "marveen-discord-voice-deps",
+  "private": true,
+  "description": "Discord voice-channel libraries for the Marveen Discord plugin overlay (marveen-voice.ts). Installed by scripts/install-voice.sh with DISCORD_VOICE_DEPS=1 into <voice dir>/js; never a dependency of the plugin itself. opusscript only ENCODES the spoken reply (clean PCM); received audio is decoded by the voice helper with native libopus.",
+  "dependencies": {
+    "@discordjs/voice": "0.19.2",
+    "opusscript": "0.1.1"
+  }
+}

@@ -167,6 +167,22 @@ cp "$VOICE_SRC/pronunciation-hu.json" "$DEST/pronunciation-hu.json"
 chmod +x "$DEST/stt.sh" "$DEST/tts.sh" "$DEST/_vtools.py"
 _pass "stt.sh, tts.sh, _vtools.py, pronunciation-hu.json deployed"
 
+# --- Optional: Discord voice-channel libraries (DISCORDVOICE1204) ---
+# Only with DISCORD_VOICE_DEPS=1: the Discord plugin's voice channels (DISCORD_VOICE) load
+# @discordjs/voice from $DEST/js at run time; the plugin's own package.json stays the official one.
+if [[ "${DISCORD_VOICE_DEPS:-}" == "1" ]]; then
+  _step "[+] Discord voice-channel libraries (DISCORD_VOICE_DEPS=1)"
+  command -v npm &>/dev/null || _fail "npm missing -- needed for the Discord voice-channel libraries"
+  mkdir -p "$DEST/js"
+  cp "$VOICE_SRC/discord-js/package.json" "$VOICE_SRC/discord-js/package-lock.json" "$DEST/js/"
+  # Lockfile-pinned, and no install scripts run: the DAVE encryption binding ships as a prebuilt package.
+  npm ci --ignore-scripts --no-audit --no-fund --prefix "$DEST/js" >/dev/null \
+    || _fail "npm ci failed in $DEST/js"
+  (cd "$DEST/js" && node -e "require('@discordjs/voice'); require('@snazzah/davey'); require('opusscript')") \
+    || _fail "the Discord voice libraries do not load from $DEST/js"
+  _pass "@discordjs/voice, DAVE and Opus encoder in $DEST/js"
+fi
+
 # --- Done ---
 echo ""
 echo "==> Installation complete: $DEST"

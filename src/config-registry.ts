@@ -1633,6 +1633,56 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
+    // DISCORDVOICE1204: Discord voice channels (vendor/discord-plugin/<ver>/overlay/marveen-voice.ts). Off by
+    // default; on, the bot listens to paired members in voice channels: switching it on is the owner's call.
+    key: 'DISCORD_VOICE',
+    type: 'boolean',
+    default: '0',
+    description: 'Discord hangcsatorna (csak DISCORD_PLUGIN_EXT mellett, előfeltétel: scripts/install-voice.sh DISCORD_VOICE_DEPS=1-gyel). Bekapcsolva a bot belép egy engedélyezett hangcsatornába, a párosított (allowFrom) tagok beszédét helyben leírja (faster-whisper), és ha a mondatban elhangzik a neve (DISCORD_VOICE_WAKE_WORD), a leirat üzenetként jut az ágenshez; az ágens válasza a hangcsatorna csevegőjébe íródik és el is hangzik (Piper). Más beszélők hangját nem fogadja, hang nem kerül lemezre. Alapértelmezés: kikapcsolva. A bekapcsoláshoz a gazda kell; a csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    loosens: (oldValue: string, newValue: string) => !['1', 'true', 'yes', 'on'].includes(oldValue.trim().toLowerCase()) && ['1', 'true', 'yes', 'on'].includes(newValue.trim().toLowerCase()),
+  },
+  {
+    key: 'DISCORD_VOICE_CHANNELS',
+    type: 'string',
+    default: '',
+    description: 'Hangcsatornák (azonosítók, vesszővel), ahová a bot magától belép, amíg egy párosított tag bent van; az utolsó kilépése után 30 másodperccel kilép. A csatornának a Discord-hozzáférésben is engedélyezettnek kell lennie (/discord:access group add <azonosító>). Üresen nincs automatikus belépés, csak kézzel (voice_join eszköz, ha a gazda bent ül). Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    validate: (v: string) => (v.trim().split(/[\s,]+/).filter(Boolean).every(w => /^[0-9]{15,20}$/.test(w))
+      ? null
+      : 'Csak Discord-csatornaazonosítók, vesszővel elválasztva. / Discord channel ids only, comma-separated.'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
+    key: 'DISCORD_VOICE_WAKE_WORD',
+    type: 'string',
+    default: '',
+    description: 'A név, amire a bot a hangcsatornában válaszol: a leirat csak akkor jut az ágenshez, ha a mondatban elhangzik (kis- és nagybetű, ékezet és rag nem számít, a beszédfelismerés kisebb elírásait is elfogadja). Üresen a BOT_NAME első szava. "off" értékkel kikapcsolható, ekkor minden párosított beszélő minden mondata továbbmegy. A név nélküli mondat szövegét a bot nem naplózza. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    validate: (v: string) => (v.trim() === '' || (v.trim().length <= 40 && /^[\p{L} ]+$/u.test(v.trim()))
+      ? null
+      : 'Csak betűk és szóköz, legfeljebb 40 karakter (vagy "off"). / Letters and spaces only, at most 40 characters (or "off").'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
+    key: 'DISCORD_VOICE_TTS_VOICE',
+    type: 'string',
+    default: 'hu_HU-anna-medium',
+    description: 'A Piper-hang neve, amivel a bot a hangcsatornában beszél (a scripts/install-voice.sh által telepített hangok közül, pl. hu_HU-anna-medium vagy hu_HU-imre-medium). Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    validate: (v: string) => (v.trim() === '' || /^[A-Za-z0-9_-]{1,64}$/.test(v.trim())
+      ? null
+      : 'Hangmodell-név kell (betű, szám, _ és -). / A voice model name is required (letters, digits, _ and -).'),
+  },
+  {
     key: 'TELEGRAM_INBOUND_REPLAY_ENABLED',
     type: 'boolean',
     default: '0',

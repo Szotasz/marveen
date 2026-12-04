@@ -199,6 +199,10 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_OWNER_USER_ID` | string | üres | mind | igen (csatorna-indítás) |
 | `DISCORD_BACKFILL` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
 | `DISCORD_CHANNEL_POLICY` | string (JSON) | üres | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE` | boolean | `0` (ki) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_CHANNELS` | csatorna-ID lista | üres | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_WAKE_WORD` | szó vagy `off` | a `BOT_NAME` első szava | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_TTS_VOICE` | Piper hangnév | `hu_HU-anna-medium` | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
 
@@ -424,6 +428,22 @@ fordító bot), azok az emberek is elérik rajta át az ágenst. DM-ben soha. Hu
 
 **Kitűzés.** `DISCORD_ADMIN_ACTIONS=pin` (csak a gazda, felülírás-kulcs): az ágens kitűzhet és levehet egy üzenetet
 az engedélyezett csatornákban. Üresen ezek az eszközök nem is látszanak. Üzenet törlése és szerep-módosítás nincs.
+
+**Hangcsatorna.** `DISCORD_VOICE=1` (csak a gazda, felülírás-kulcs, alapból ki): a bot beszédet fogad és válaszol a
+Discord hangcsatornáiban. Előfeltétel: `DISCORD_VOICE_DEPS=1 scripts/install-voice.sh` (a beszédfelismerő, a
+felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alapból `~/.local/share/marveen-voice`).
+- Automatikus belépés csak a `DISCORD_VOICE_CHANNELS`-ben felsorolt (vesszővel elválasztott ID-k) és az
+  `access.json`-ban engedélyezett csatornákba, és csak akkor, ha párosított tag van bent. Szerverenként egy
+  csatorna. Az utolsó párosított tag távozása után 30 mp-cel kilép. Üres lista: nincs automatikus belépés, csak a
+  `voice_join` eszköz (a gazdának bent kell lennie).
+- Csak a párosított felhasználók (`allowFrom`, és ha a csatornának saját listája van, az is) hangja jut el a
+  felismerőig; másé nem is fogadódik.
+- Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
+  `BOT_NAME` első szava). Az eldobott mondat szövege nem kerül naplóba. `off`: minden mondat átmegy (kifejezett
+  beállítás kell hozzá).
+- A hangcsatorna szöveges csevegője a csatorna minden tagjának látszik: oda a leirat helyett csak a válasz megy,
+  sima szövegként (fájl, gomb, embed nem), és ugyanezt fel is olvassa (`DISCORD_VOICE_TTS_VOICE`). Belépéskor egy
+  sorban jelzi, hogy hallgat, és mire figyel.
 
 **Kész-jel.** A megválaszolt üzenet a válasz kimenetele után ✅-t kap (sikertelen válasz után nem). Ha az
 `access.json`-ban érkezés-jelző reakció is be van állítva (`/discord:access set ackReaction 👀`), az ugyanúgy megmarad.

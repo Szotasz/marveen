@@ -1,0 +1,510 @@
+// DISCORDVOICE1204: Discord voice channels for the Marveen plugin. Loaded by server.ts only when
+// DISCORD_VOICE is on; with it off, nothing in this file runs and no voice dependency is touched.
+//
+// Paired speakers in an opted-in voice channel are received per user, closed on silence, and
+// transcribed by a local helper (scripts/voice/voice-daemon.py, faster-whisper + Piper, over a
+// unix socket). A transcript that names the bot (the wake word) reaches the session like a
+// Discord message, marked discord_voice="1"; the session's reply to that channel is written to
+// the channel's chat and spoken. Audio is never written to disk.
+//
+// The voice library (@discordjs/voice, with DAVE end-to-end encryption) is not a dependency of
+// the plugin: install-voice.sh puts it under <voice dir>/js, and it is loaded from there at run
+// time. Opus is decoded in the helper (native libopus): measured 2026-12-04, the opusscript WASM
+// decoder aborted on packets around a DAVE key change and its shared heap stayed broken for
+// every speaker.
+import net from 'node:net'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+
+export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type VoiceLib = any
+
+export interface Utterance {
+  guildId: string
+  channelId: string
+  userId: string
+  text: string
+  audioMs: number
+  sttMs: number
+}
+
+export const VOICE = {
+  frameMs: 20,
+  silenceMs: 900,
+  minSpeechMs: 500,
+  maxUtteranceMs: 15_000,
+  staleMs: 15_000,
+  maxQueue: 4,
+  leaveGraceMs: 30_000,
+  daemonReadyMs: 120_000,
+  daemonCallMs: 60_000,
+} as const
+
+export const JOIN_NOTICE = (wake: string) =>
+  wake
+    ? `Beléptem. A párosított felhasználók beszédét leírom, és ha a nevemet mondják (${wake}), válaszolok. Hangot nem tárolok.`
+    : 'Beléptem. A párosított felhasználók beszédét leírom, és válaszolok. Hangot nem tárolok.'
+
+// ---------------------------------------------------------------- pure helpers
+
+const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)])
+  for (let j = 1; j <= b.length; j++) d[0][j] = j
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+  return d[a.length][b.length]
+}
+
+/** True if the transcript names the bot. Case and accent folded, suffixed forms match, and the
+ *  misspellings whisper produced live ("TeTelka", "Tetelka", "Tálka", "Hetelka" for "Etelka")
+ *  are within the allowed distance. An empty wake word means the gate is off: everything passes. */
+export function mentionsWakeWord(text: string, wakeWord: string): boolean {
+  const w = fold(wakeWord.trim())
+  if (!w) return true
+  const maxDist = w.length >= 6 ? 2 : w.length >= 4 ? 1 : 0
+  for (const tok of fold(text).split(/[^\p{L}]+/u)) {
+    if (tok.length < w.length - 1) continue
+    if (tok.includes(w)) return true
+    // Prefixes, so a suffixed form still matches the bare name.
+    for (let len = w.length - 1; len <= w.length + 1 && len <= tok.length; len++)
+      if (editDistance(tok.slice(0, len), w) <= maxDist) return true
+  }
+  return false
+}
+
+/** Opus packets -> one buffer, each packet prefixed with its 2-byte big-endian length. */
+export function frameOpusPackets(packets: readonly Buffer[]): Buffer {
+  const parts: Buffer[] = []
+  for (const p of packets) parts.push(Buffer.from([p.length >> 8, p.length & 255]), p)
+  return Buffer.concat(parts)
+}
+
+/** mono s16le at `rate` -> 48 kHz stereo s16le (linear interpolation), what the player takes raw. */
+export function upmixTo48kStereo(pcm: Buffer, rate: number): Buffer {
+  const n = Math.floor(pcm.length / 2)
+  if (n === 0 || !(rate > 0)) return Buffer.alloc(0)
+  const outFrames = Math.floor(n * 48000 / rate)
+  const out = Buffer.alloc(outFrames * 4)
+  for (let j = 0; j < outFrames; j++) {
+    const x = j * rate / 48000
+    const i = Math.floor(x)
+    const a = pcm.readInt16LE(Math.min(i, n - 1) * 2)
+    const b = pcm.readInt16LE(Math.min(i + 1, n - 1) * 2)
+    const v = Math.round(a + (b - a) * (x - i))
+    out.writeInt16LE(v, j * 4); out.writeInt16LE(v, j * 4 + 2)
+  }
+  return out
+}
+
+/** Which configured voice channel the bot should be in: the first one (in config order) that is
+ *  opted in and has a paired member present. One per guild is all Discord allows, so a guild that
+ *  is already served is skipped. null: none. */
+export function autoJoinTarget(
+  configured: readonly string[],
+  optedIn: ReadonlySet<string>,
+  pairedPresent: (channelId: string) => boolean,
+  guildOf: (channelId: string) => string | null,
+  busyGuilds: ReadonlySet<string>,
+): string | null {
+  for (const id of configured) {
+    if (!optedIn.has(id) || !pairedPresent(id)) continue
+    const g = guildOf(id)
+    if (g === null || busyGuilds.has(g)) continue
+    return id
+  }
+  return null
+}
+
+// ---------------------------------------------------------------- helper (daemon) client
+
+interface DaemonReply { ok: boolean; error?: string; [k: string]: unknown }
+
+export function daemonCall(socketPath: string, header: Record<string, unknown>, payload?: Buffer,
+  timeoutMs: number = VOICE.daemonCallMs): Promise<{ reply: DaemonReply; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection(socketPath)
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
+    const timer = setTimeout(() => done(new Error('voice helper timeout')), timeoutMs)
+    function done(err: Error | null, v?: { reply: DaemonReply; body: Buffer }) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer); sock.destroy()
+      if (err) reject(err); else resolve(v!)
+    }
+    sock.on('error', (e) => done(e))
+    sock.on('close', () => done(new Error('voice helper closed the connection')))
+    sock.on('data', (c: Buffer) => {
+      chunks.push(c); size += c.length
+      const all = Buffer.concat(chunks, size)
+      const nl = all.indexOf(10)
+      if (nl < 0) return
+      let reply: DaemonReply
+      try { reply = JSON.parse(all.subarray(0, nl).toString('utf8')) } catch (e) { return done(e as Error) }
+      const len = typeof reply.len === 'number' ? reply.len : 0
+      if (all.length - nl - 1 < len) return
+      done(null, { reply, body: all.subarray(nl + 1, nl + 1 + len) })
+    })
+    sock.on('connect', () => {
+      const h = payload ? { ...header, len: payload.length } : header
+      sock.write(Buffer.concat([Buffer.from(JSON.stringify(h) + '\n'), payload ?? Buffer.alloc(0)]))
+    })
+  })
+}
+
+// ---------------------------------------------------------------- one voice connection
+
+export interface SessionOptions {
+  socketPath: string
+  isAllowed(userId: string): boolean
+  onUtterance(u: Utterance): void
+  log(msg: string): void
+  wakeWord: string
+  silenceMs?: number
+  minSpeechMs?: number
+  maxUtteranceMs?: number
+  staleMs?: number
+}
+
+interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number }
+
+export class VoiceSession {
+  readonly connection: any // eslint-disable-line @typescript-eslint/no-explicit-any
+  private readonly player: any // eslint-disable-line @typescript-eslint/no-explicit-any
+  private readonly listening = new Set<string>()
+  private readonly playQueue: Buffer[] = []
+  private readonly sttQueue: SttJob[] = []
+  private sttBusy = false
+  private destroyed = false
+
+  constructor(private voice: VoiceLib, private opts: SessionOptions, readonly guildId: string,
+    readonly channelId: string, adapterCreator: unknown) {
+    const v = voice
+    this.connection = v.joinVoiceChannel({ guildId, channelId, adapterCreator, selfDeaf: false, selfMute: false, debug: true })
+    // Debug output carries raw voice-gateway payloads (the session secret_key, the token): only the
+    // DAVE status lines may pass, and never one that mentions a key.
+    this.connection.on('debug', (m: string) => {
+      if (/^\[NW\] \[DAVE\]/.test(m) && !/key|token|secret/i.test(m) && !/Failed to decrypt/.test(m)) opts.log(`voice: ${m.slice(0, 160)}`)
+    })
+    this.connection.on('error', (e: Error) => opts.log(`voice: connection error ${e.message}`))
+    this.connection.on('stateChange', (_a: { status: string }, b: { status: string }) => {
+      if (b.status === v.VoiceConnectionStatus.Destroyed) this.destroyed = true
+    })
+    this.player = v.createAudioPlayer({ behaviors: { noSubscriber: v.NoSubscriberBehavior.Play } })
+    this.player.on('error', (e: Error) => opts.log(`voice: player error ${e.message}`))
+    this.player.on('stateChange', (_a: unknown, b: { status: string }) => { if (b.status === v.AudioPlayerStatus.Idle) this.playNext() })
+    this.connection.subscribe(this.player)
+    this.connection.receiver.speaking.on('start', (userId: string) => this.onSpeakingStart(userId))
+  }
+
+  get alive(): boolean { return !this.destroyed }
+
+  async ready(timeoutMs = 20_000): Promise<void> {
+    await this.voice.entersState(this.connection, this.voice.VoiceConnectionStatus.Ready, timeoutMs)
+  }
+
+  daveProtocol(): number | null {
+    return this.connection.state?.networking?.state?.dave?.protocolVersion ?? null
+  }
+
+  private onSpeakingStart(userId: string): void {
+    // Unpaired speakers are never subscribed: their audio is not received, decoded or transcribed.
+    if (this.destroyed || this.listening.has(userId) || !this.opts.isAllowed(userId)) return
+    this.listening.add(userId)
+    const v = this.voice
+    const stream = this.connection.receiver.subscribe(userId, {
+      end: { behavior: v.EndBehaviorType.AfterSilence, duration: this.opts.silenceMs ?? VOICE.silenceMs },
+    })
+    const packets: Buffer[] = []
+    const maxPackets = (this.opts.maxUtteranceMs ?? VOICE.maxUtteranceMs) / VOICE.frameMs
+    stream.on('data', (packet: Buffer) => {
+      if (packets.length < maxPackets && packet.length > 0 && packet.length < 65536) packets.push(Buffer.from(packet))
+    })
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      this.listening.delete(userId)
+      const audioMs = packets.length * VOICE.frameMs
+      if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) return
+      this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: Date.now() })
+      if (this.sttQueue.length > VOICE.maxQueue) {
+        const dropped = this.sttQueue.shift()!
+        this.opts.log(`voice: queue full, dropped an utterance of ${dropped.userId}`)
+      }
+      void this.pumpStt()
+    }
+    stream.once('end', finish)
+    stream.once('error', (e: Error) => { this.opts.log(`voice: receive error ${e.message}`); finish() })
+  }
+
+  // One STT request in flight per connection; an utterance that waited longer than staleMs is
+  // dropped rather than answered late. Measured 2026-12-04: without this, two noise utterances
+  // queued every later one behind them and the replies came 30 s late.
+  private async pumpStt(): Promise<void> {
+    if (this.sttBusy) return
+    this.sttBusy = true
+    try {
+      const staleMs = this.opts.staleMs ?? VOICE.staleMs
+      while (this.sttQueue.length && !this.destroyed) {
+        const job = this.sttQueue.shift()!
+        const age = Date.now() - job.tClosed
+        if (age > staleMs) { this.opts.log(`voice: dropped a stale utterance of ${job.userId} (${age} ms old)`); continue }
+        await this.transcribe(job, Date.now() + staleMs - age)
+      }
+    } finally { this.sttBusy = false }
+  }
+
+  private async transcribe(job: SttJob, deadline: number): Promise<void> {
+    const channelAtStart = this.channelId
+    try {
+      const { reply } = await daemonCall(this.opts.socketPath, { op: 'stt_opus', deadline }, job.framed)
+      if (!reply.ok) return this.opts.log(`voice: helper error ${String(reply.error).slice(0, 120)}`)
+      if (reply.expired) return this.opts.log(`voice: utterance of ${job.userId} expired in the helper queue`)
+      // The connection went away while STT ran: the transcript belongs to no live session.
+      if (this.destroyed || this.channelId !== channelAtStart) return
+      const text = String(reply.text ?? '').trim()
+      if (!text) return
+      // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
+      if (!mentionsWakeWord(text, this.opts.wakeWord)) {
+        return this.opts.log(`voice: <${job.userId}> not addressed, dropped (${job.audioMs} ms)`)
+      }
+      this.opts.onUtterance({ guildId: this.guildId, channelId: this.channelId, userId: job.userId, text,
+        audioMs: job.audioMs, sttMs: Number(reply.ms) })
+    } catch (e) { this.opts.log(`voice: stt failed: ${(e as Error).message}`) }
+  }
+
+  async speak(text: string): Promise<void> {
+    const { reply, body } = await daemonCall(this.opts.socketPath, { op: 'tts', text })
+    if (!reply.ok) throw new Error(`tts failed: ${reply.error}`)
+    this.playQueue.push(upmixTo48kStereo(body, Number(reply.rate)))
+    if (this.player.state.status === this.voice.AudioPlayerStatus.Idle) this.playNext()
+  }
+
+  private playNext(): void {
+    const pcm = this.playQueue.shift()
+    if (!pcm || this.destroyed) return
+    this.player.play(this.voice.createAudioResource(Readable.from([pcm]), { inputType: this.voice.StreamType.Raw }))
+  }
+
+  leave(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.sttQueue.length = 0
+    this.playQueue.length = 0
+    try { this.player.stop(true) } catch {}
+    try { this.connection.destroy() } catch {}
+  }
+}
+
+// ---------------------------------------------------------------- the helper process
+
+export class VoiceHelper {
+  private child: ChildProcess | null = null
+  private restarts = 0
+  private stopped = false
+  ready = false
+
+  constructor(private cfg: VoiceSettings, readonly socketPath: string, private log: (m: string) => void,
+    private onDown: () => void, private onUp: () => void = () => {}) {}
+
+  start(): Promise<void> {
+    const py = join(this.cfg.voiceDir, 'venv', 'bin', 'python')
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '',
+      MARVEEN_VOICE_DIR: this.cfg.voiceDir, DISCORD_VOICE_TTS_VOICE: this.cfg.ttsVoice }
+    // Only what the helper needs: never the bot token or anything else from this process's environment.
+    const child = spawn(py, [this.cfg.daemonScript, this.socketPath], { stdio: ['ignore', 'pipe', 'pipe'], env })
+    this.child = child
+    child.stderr?.on('data', (c: Buffer) => this.log(`voice helper: ${c.toString('utf8').trim().slice(-300)}`))
+    child.on('exit', (code, sig) => {
+      this.ready = false
+      this.child = null
+      if (this.stopped) return
+      this.log(`voice helper exited (${code ?? sig})`)
+      this.onDown()
+      if (this.restarts++ < 3) setTimeout(() => { if (!this.stopped) this.start().catch((e) => this.log(`voice helper restart failed: ${e.message}`)) }, 5_000)
+    })
+    return new Promise((resolve, reject) => {
+      let buf = ''
+      const timer = setTimeout(() => reject(new Error('voice helper did not become ready')), VOICE.daemonReadyMs)
+      child.stdout?.on('data', (c: Buffer) => {
+        buf += c.toString('utf8')
+        if (!this.ready && /"ready":\s*true/.test(buf)) { clearTimeout(timer); this.ready = true; resolve(); this.onUp() }
+      })
+      child.once('error', (e) => { clearTimeout(timer); reject(e) })
+      child.once('exit', () => { clearTimeout(timer); reject(new Error('voice helper exited before ready')) })
+    })
+  }
+
+  stop(): void {
+    this.stopped = true
+    this.child?.kill('SIGTERM')
+  }
+}
+
+/** @discordjs/voice from <voice dir>/js (install-voice.sh), or the reason it cannot be loaded. */
+export function loadVoiceLib(voiceDir: string): { lib: VoiceLib } | { error: string } {
+  try {
+    const req = createRequire(join(voiceDir, 'js', 'package.json'))
+    return { lib: req('@discordjs/voice') }
+  } catch (e) {
+    return { error: `@discordjs/voice not loadable from ${join(voiceDir, 'js')} (run scripts/install-voice.sh with DISCORD_VOICE_DEPS=1): ${(e as Error).message.split('\n')[0]}` }
+  }
+}
+
+// ---------------------------------------------------------------- the controller server.ts drives
+
+export interface VoiceAccess { allowFrom: readonly string[]; groups: Record<string, { allowFrom?: readonly string[] } | undefined> }
+
+/** A speaker is transcribed only if paired (allowFrom) and, when the channel's group names its own
+ *  allowFrom, listed there too. */
+export function speakerAllowed(access: VoiceAccess, channelId: string, userId: string): boolean {
+  if (!access.allowFrom.includes(userId)) return false
+  const own = access.groups[channelId]?.allowFrom ?? []
+  return own.length === 0 || own.includes(userId)
+}
+
+// The slice of a discord.js voice channel and client the controller uses (faked in the tests).
+export interface VoiceChannelLike {
+  id: string
+  guildId: string
+  isVoiceBased(): boolean
+  members: { some(fn: (m: { id: string; user: { bot: boolean } }) => boolean): boolean; has(id: string): boolean }
+  guild: { voiceAdapterCreator: unknown }
+  send(text: string): Promise<unknown>
+}
+export interface ClientLike {
+  on(event: 'voiceStateUpdate', fn: (a: { channelId: string | null; member?: { user: { bot: boolean } } | null }, b: { channelId: string | null }) => void): unknown
+  channels: { cache: { get(id: string): unknown } }
+}
+
+export interface ControllerHooks {
+  access(): VoiceAccess
+  ownerId(): string | null
+  deliver(u: Utterance): void
+  log(msg: string): void
+}
+
+export class VoiceController {
+  private readonly sessions = new Map<string, VoiceSession>() // channelId -> session
+  private readonly leaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly joining = new Set<string>()
+
+  constructor(private voice: VoiceLib, private cfg: VoiceSettings, private client: ClientLike,
+    private helper: { ready: boolean; socketPath: string }, private hooks: ControllerHooks) {
+    client.on('voiceStateUpdate', (a, b) => {
+      if (a.member?.user.bot) return
+      if ((a.channelId && this.watched(a.channelId)) || (b.channelId && this.watched(b.channelId))) this.reconcile()
+    })
+  }
+
+  private watched(id: string): boolean { return this.cfg.channels.includes(id) || this.sessions.has(id) }
+
+  private channel(id: string): VoiceChannelLike | null {
+    const ch = this.client.channels.cache.get(id) as VoiceChannelLike | undefined
+    return ch && typeof ch.isVoiceBased === 'function' && ch.isVoiceBased() ? ch : null
+  }
+
+  private pairedPresent(id: string): boolean {
+    const ch = this.channel(id)
+    const access = this.hooks.access()
+    return !!ch && ch.members.some((m) => !m.user.bot && speakerAllowed(access, id, m.id))
+  }
+
+  /** Auto mode: join a configured, opted-in channel with a paired member in it; leave one that has
+   *  had no paired member for leaveGraceMs. */
+  reconcile(): void {
+    for (const [id] of this.sessions) {
+      if (this.pairedPresent(id)) {
+        const t = this.leaveTimers.get(id)
+        if (t) { clearTimeout(t); this.leaveTimers.delete(id) }
+      } else if (!this.leaveTimers.has(id)) {
+        this.leaveTimers.set(id, setTimeout(() => {
+          this.leaveTimers.delete(id)
+          if (!this.pairedPresent(id)) { this.hooks.log(`voice: no paired member left in ${id}, leaving`); this.leave(id) }
+        }, VOICE.leaveGraceMs))
+      }
+    }
+    if (!this.helper.ready) return
+    const optedIn = new Set(Object.keys(this.hooks.access().groups))
+    const busy = new Set([...this.sessions.values()].map((s) => s.guildId))
+    for (const id of this.joining) { const g = this.channel(id)?.guildId; if (g) busy.add(g) }
+    const target = autoJoinTarget(this.cfg.channels, optedIn, (id) => this.pairedPresent(id),
+      (id) => this.channel(id)?.guildId ?? null, busy)
+    if (target) void this.join(target).catch((e) => this.hooks.log(`voice: auto-join ${target} failed: ${e.message}`))
+  }
+
+  /** The manual path (voice_join): an opted-in voice channel, and the owner must be in it. */
+  async joinManual(channelId: string): Promise<string> {
+    const ch = this.channel(channelId)
+    if (!ch) throw new Error(`${channelId} is not a voice channel the bot can see`)
+    if (!(channelId in this.hooks.access().groups)) throw new Error(`voice channel ${channelId} is not allowlisted -- add via /discord:access`)
+    const owner = this.hooks.ownerId()
+    if (!owner || !ch.members.has(owner)) throw new Error('the owner must be in that voice channel')
+    await this.join(channelId)
+    return `joined ${channelId}`
+  }
+
+  private async join(channelId: string): Promise<void> {
+    if (this.sessions.has(channelId) || this.joining.has(channelId)) return
+    if (!this.helper.ready) throw new Error('the voice helper is not running')
+    const ch = this.channel(channelId)
+    if (!ch) throw new Error(`${channelId} is not a voice channel the bot can see`)
+    for (const s of this.sessions.values()) if (s.guildId === ch.guildId) this.leave(s.channelId)
+    this.joining.add(channelId)
+    try {
+      const s = new VoiceSession(this.voice, {
+        socketPath: this.helper.socketPath,
+        isAllowed: (userId) => speakerAllowed(this.hooks.access(), channelId, userId),
+        onUtterance: (u) => this.hooks.deliver(u),
+        log: this.hooks.log,
+        wakeWord: this.cfg.wakeWord,
+      }, ch.guildId, channelId, ch.guild.voiceAdapterCreator)
+      this.sessions.set(channelId, s)
+      try { await s.ready() } catch (e) { this.leave(channelId); throw e }
+      this.hooks.log(`voice: joined ${channelId} (DAVE protocol ${s.daveProtocol() ?? 'none'})`)
+      const notice = JOIN_NOTICE(this.cfg.wakeWord)
+      await ch.send(notice).catch((e: Error) => this.hooks.log(`voice: join notice not sent: ${e.message}`))
+      await s.speak(notice).catch((e: Error) => this.hooks.log(`voice: join notice not spoken: ${e.message}`))
+    } finally { this.joining.delete(channelId) }
+  }
+
+  leave(channelId: string): boolean {
+    const s = this.sessions.get(channelId)
+    const t = this.leaveTimers.get(channelId)
+    if (t) { clearTimeout(t); this.leaveTimers.delete(channelId) }
+    if (!s) return false
+    s.leave()
+    this.sessions.delete(channelId)
+    return true
+  }
+
+  isActive(channelId: string): boolean { return this.sessions.get(channelId)?.alive === true }
+
+  async speak(channelId: string, text: string): Promise<void> {
+    const s = this.sessions.get(channelId)
+    if (!s?.alive) throw new Error(`not in voice channel ${channelId}`)
+    await s.speak(text)
+  }
+
+  helperDown(): void { for (const id of [...this.sessions.keys()]) this.leave(id) }
+
+  status(): string {
+    const lines = [`helper: ${this.helper.ready ? 'running' : 'not running'}`,
+      `wake word: ${this.cfg.wakeWord || '(off)'}`,
+      `auto-join channels: ${this.cfg.channels.length ? this.cfg.channels.join(', ') : '(none)'}`]
+    for (const [id, s] of this.sessions) lines.push(`in ${id} (guild ${s.guildId}, DAVE ${s.daveProtocol() ?? 'none'})`)
+    if (this.sessions.size === 0) lines.push('not in any voice channel')
+    return lines.join('\n')
+  }
+
+  shutdown(): void { for (const id of [...this.sessions.keys()]) this.leave(id) }
+}
