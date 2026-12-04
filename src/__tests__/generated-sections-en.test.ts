@@ -514,7 +514,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': '2bc8b942b35b428c',
+  'claude-md-prompt': '46822432b933d909',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',

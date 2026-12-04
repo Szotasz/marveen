@@ -138,7 +138,13 @@ EVID_INSERT = (
 # between the handler's opening line and the perm regex, and the Set sits
 # after PERMISSION_REPLY_RE for the same reason (the apv block goes in front
 # of the handler). The branch answers only the owner in a private chat (never
-# gate(): its pairing path would write a pending code for a stranger), takes
+# gate(): its pairing path would write a pending code for a stranger), or, in a
+# group or supergroup, a sender listed in THAT group's access entry, and only
+# when the entry needs no mention (D-1204-M01: the expert's own messages go to a
+# staff group). A group entry with an empty allowFrom (anyone in the group) gets
+# no buttons and no taps; neither does a group that needs a mention, because
+# gate() would drop the tap after the buttons were already taken off. Taking a
+# permission request is not a kbd tap and keeps the top-level allowFrom. Takes
 # the label from the keyboard of the message the button sits on (never from
 # the data), lets one message be answered once, and takes the other buttons
 # off BEFORE anything is delivered. A label never starts with a slash and is
@@ -160,7 +166,8 @@ KBD_SCHEMA = ("reply schema files property", re.compile(
     "{indent}buttons: {{ type: 'array', items: {{ type: 'string' }}, description: 'Optional one-tap answer buttons, "
     "shown under the message; after one tap the chosen one stays, marked with a check mark, and its label comes back "
     "as an ordinary text message from the user, quoting the question (reply_to_text). Also write the options into text, so the question can be answered by "
-    "typing. At most 12 labels, each non-empty, at most 64 characters, not starting with a slash; private chats only. "
+    "typing. At most 12 labels, each non-empty, at most 64 characters, not starting with a slash; a private chat with a "
+    "paired user, or a group whose access entry lists its senders (allowFrom) and needs no mention. "
     "Editing the message with edit_message removes the buttons; with files the buttons sit under the last text part. "
     "An empty list removes a keyboard shown earlier under the input field.' }}, "
     + KBD_MARKER + "\n")
@@ -171,8 +178,10 @@ KBD_CHECK = ("reply chat check", re.compile(r"^( *)assertAllowedChat\(chat_id\)\
         r"&& !/^[^\p{L}\p{N}]*\//u.test(b) && !/[\u0000-\u001f\u007f-\u009f]/.test(b) && !PERMISSION_REPLY_RE.test(b)) "
         r"? (args.buttons as string[]) : (() => { throw new Error('buttons: a list of at most 12 non-empty labels, "
         r"each at most 64 characters, not starting with a slash, without control characters, not a permission reply') })()",
-        r"if (kbdButtons?.length && !loadAccess().allowFrom.includes(chat_id)) "
-        r"throw new Error('buttons: only in a private chat with a paired user')",
+        r"if (kbdButtons?.length) { const kbdAccess = loadAccess(), kbdGroup = kbdAccess.groups?.[chat_id]; "
+        r"if (!kbdAccess.allowFrom.includes(chat_id) && !(kbdGroup != null && kbdGroup.requireMention === false "
+        r"&& (kbdGroup.allowFrom ?? []).length > 0)) throw new Error('buttons: only in a private chat with a paired "
+        r"user, or in a group whose access entry lists its senders and needs no mention') }",
     ]))
 KBD_SEND = ("reply send options", re.compile(
     r"^( *)\.\.\.\(parseMode \? \{ parse_mode: parseMode \} : \{\}\),\n",
@@ -247,8 +256,11 @@ def _kbd_callback(max_age_hours=0, lang="hu"):
         "if (data.startsWith('kbd:')) {",
         "  const kbdMsg = ctx.callbackQuery.message",
         "  const kbdToast = (text: string) => ctx.answerCallbackQuery({ text }).catch(() => {})",
-        "  if (!kbdMsg || !ctx.from || kbdMsg.chat.type !== 'private' || kbdMsg.chat.id !== ctx.from.id "
-        "|| !loadAccess().allowFrom.includes(String(ctx.from.id))) { await kbdToast('" + t["not_allowed"] + "'); return }",
+        "  const kbdAccess = loadAccess(), kbdGroup = kbdMsg && (kbdMsg.chat.type === 'group' "
+        "|| kbdMsg.chat.type === 'supergroup') ? kbdAccess.groups?.[String(kbdMsg.chat.id)] : undefined",
+        "  if (!kbdMsg || !ctx.from || !(kbdMsg.chat.type === 'private' ? kbdMsg.chat.id === ctx.from.id "
+        "&& kbdAccess.allowFrom.includes(String(ctx.from.id)) : kbdGroup != null && kbdGroup.requireMention === false "
+        "&& (kbdGroup.allowFrom ?? []).includes(String(ctx.from.id)))) { await kbdToast('" + t["not_allowed"] + "'); return }",
         "  const kbdRows = 'reply_markup' in kbdMsg ? kbdMsg.reply_markup?.inline_keyboard : undefined",
         "  const kbdButton = /^kbd:(0|[1-9]|1[01])$/.test(data) "
         "? kbdRows?.flat().find(b => 'callback_data' in b && b.callback_data === data) : undefined",

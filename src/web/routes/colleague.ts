@@ -51,6 +51,13 @@ import { createLoginThrottle, runDummyVerify } from '../login-throttle.js'
 import { PasswordPolicyError, verifyPassword } from '../password-hash.js'
 import { isHttps, mayActAsOwner, ownerCookieSession, refuseOwner } from './auth.js'
 import type { RouteContext } from './types.js'
+import { MAIN_AGENT_ID } from '../../config.js'
+import { listAgentNames } from '../agent-config.js'
+import { listSecrets, setSecret } from '../vault.js'
+import { syncSecret } from '../vault-bindings.js'
+import { ColleagueVaultError, colleagueVaultReady, listOwnKeys, saveColleagueKey } from '../colleague-vault.js'
+import { agentTokensEnabled, loadAgentTokens } from '../agent-tokens.js'
+import { agentVaultMode } from '../vault-acl.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
 const ADMIN_BODY_MAX_BYTES = 8 * 1024
@@ -69,6 +76,9 @@ function noStore(res: http.ServerResponse, status: number, body: unknown, extra:
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', ...extra })
   res.end(JSON.stringify(body))
 }
+
+// The same rule the auth gate uses for an agent's own token (loadAgentTokens), not a looser file check.
+const VAULT_READY_DEPS = { agentTokensOn: () => agentTokensEnabled(), agentTokens: () => loadAgentTokens(), agentVaultMode: () => agentVaultMode() }
 
 async function jsonBody(req: http.IncomingMessage, maxBytes: number): Promise<Record<string, unknown> | null> {
   try {
@@ -259,7 +269,56 @@ export async function tryHandleColleague(ctx: RouteContext, webDir: string): Pro
       person: person ? { id: person.id, name: person.name, role: person.role } : null,
       board_available: !!person && cfg.enabled && !cfg.broken,
       statuses: [...KANBAN_STATUSES],
+      // The agent this person may add vault keys for (people.<id>.vaultAgent), or null: no vault section.
+      vault_agent: person && cfg.enabled && !cfg.broken ? person.vaultAgent : null,
+      // false: the section shows only "not switched on yet" (per-agent tokens off, or the agent has no own token).
+      vault_enabled: person && cfg.enabled && !cfg.broken ? colleagueVaultReady(person.vaultAgent, VAULT_READY_DEPS) : false,
     })
+    return true
+  }
+
+  // "Kulcs hozzáadása az ügynökömnek" (docs/board-access.md). Write-only: GET lists the colleague's OWN keys as
+  // metadata (never a value, never another person's key); POST adds a key or replaces one the colleague added.
+  if (path === '/api/colleague/vault') {
+    const cfg = readBoardAccess()
+    const person = ctx.auth.person ? cfg.people.get(ctx.auth.person) : undefined
+    // The scoped board switched off (cfg.enabled false) closes the vault section too.
+    const agent = person && cfg.enabled && !cfg.broken ? person.vaultAgent : null
+    if (method === 'GET') {
+      try {
+        noStore(res, 200, { agent, enabled: colleagueVaultReady(agent, VAULT_READY_DEPS), keys: agent ? listOwnKeys(ctx.auth.colleague) : [] })
+      } catch (err) {
+        if (err instanceof ColleagueVaultError) { noStore(res, err.status, { error: err.message, code: err.code }); return true }
+        throw err
+      }
+      return true
+    }
+    if (method === 'POST') {
+      const body = await jsonBody(req, 16 * 1024)
+      if (!body) { noStore(res, 400, { error: 'Invalid JSON body' }); return true }
+      try {
+        const out = saveColleagueKey(
+          { username: ctx.auth.colleague, person: person?.id ?? '', agent, name: body.name, value: body.value },
+          {
+            vaultEntries: () => new Map(listSecrets().map((s) => [s.id, { createdAt: s.createdAt, updatedAt: s.updatedAt }])),
+            setSecret,
+            agentExists: (a) => listAgentNames().includes(a),
+            agentReady: (a) => colleagueVaultReady(a, VAULT_READY_DEPS),
+            mainAgent: MAIN_AGENT_ID,
+          },
+        )
+        try { syncSecret(out.key.id) } catch (err) { logger.warn({ id: out.key.id, err: (err as Error).message }, 'colleague-vault: binding sync failed') }
+        // The audit line names who wrote which id for which agent; the value is not a parameter here.
+        logger.info({ event: 'colleague-vault-write', id: out.key.id, agent: out.key.agent, username: ctx.auth.colleague, created: out.created }, 'colleague: vault key saved')
+        logConfigChange(`colleague-vault:${out.created ? 'add' : 'replace'}`, null, `${out.key.id} -> ${out.key.agent}`, `colleague:${ctx.auth.colleague}`)
+        noStore(res, out.created ? 201 : 200, { ok: true, created: out.created, key: out.key })
+      } catch (err) {
+        if (err instanceof ColleagueVaultError) { noStore(res, err.status, { error: err.message, code: err.code }); return true }
+        throw err
+      }
+      return true
+    }
+    noStore(res, 405, { error: 'Method not allowed' })
     return true
   }
 

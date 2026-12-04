@@ -21,6 +21,19 @@
 # Bash 3.2 compatible (macOS system bash). JSON is read with `node -e`
 # (spec "Nem spec-eredetű" 1.) -- no jq dependency assumed.
 
+# NODEPATH1204: launchd and cron start jobs with PATH=/usr/bin:/bin:/usr/sbin:/sbin, where node (Homebrew:
+# /opt/homebrew/bin, Intel: /usr/local/bin) is missing. Every `node -e` below then fails with "command not found",
+# the owner chat resolves to nothing, and notify.sh exits without sending (measured 2026-12-04: two alerts of a
+# launchd job lost, "owner-chat.sh: line 211: node: command not found"). When node is not on PATH, the usual install
+# directories are appended (appended, so an explicit PATH order is never overridden). No effect when node is found.
+# OWNER_CHAT_NODE_DIRS (space separated) overrides the candidate list; the test uses it to stay hermetic.
+if ! command -v node >/dev/null 2>&1; then
+  for _oc_d in ${OWNER_CHAT_NODE_DIRS:-/opt/homebrew/bin /usr/local/bin}; do
+    if [ -x "$_oc_d/node" ]; then PATH="$PATH:$_oc_d"; export PATH; break; fi
+  done
+  unset _oc_d
+fi
+
 # _owner_chat_normalize VALUE -- "" (unset) or the trimmed id. "0" is the
 # installer placeholder (src/owner-chat.ts normalizeChatId): neither empty
 # nor falsy, so it must be refused explicitly, not just tested for emptiness.
