@@ -16,7 +16,7 @@ vi.mock('../logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 const setSecret = vi.fn()
 const deleteSecret = vi.fn(() => true)
 vi.mock('../web/vault.js', () => ({
-  listSecrets: () => [{ id: 'CONNECTORS_HU_TOKEN', label: 'x', createdAt: '', updatedAt: '' }],
+  listSecrets: () => ['CONNECTORS_HU_TOKEN', 'SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'].map((id) => ({ id, label: 'x', createdAt: '', updatedAt: '' })),
   setSecret: (...a: unknown[]) => (setSecret as any)(...a),
   deleteSecret: (...a: unknown[]) => (deleteSecret as any)(...a),
   getSecret: () => null,
@@ -42,13 +42,14 @@ vi.mock('../web/routes/auth.js', async (importOriginal) => ({
 const savedEnvDir = process.env.CLAUDECLAW_ENV_DIR
 process.env.CLAUDECLAW_ENV_DIR = STORE
 const { tryHandleConnectors } = await import('../web/routes/connectors.js')
+const { logger } = await import('../logger.js')
 
 afterAll(() => {
   if (savedEnvDir === undefined) delete process.env.CLAUDECLAW_ENV_DIR
   else process.env.CLAUDECLAW_ENV_DIR = savedEnvDir
   rmSync(STORE, { recursive: true, force: true })
 })
-beforeEach(() => { setSecret.mockClear(); deleteSecret.mockClear() })
+beforeEach(() => { setSecret.mockClear(); deleteSecret.mockClear(); vi.mocked(logger.warn).mockClear() })
 
 function mkRes() {
   const r = {
@@ -107,5 +108,31 @@ describe('generic vault routes: only the owner replaces or deletes an existing s
   it('import into a new id with the shared token passes the gate', async () => {
     const r = await call('POST', '/api/vault/import', { imports: [{ serverName: 's', envVar: 'K', vaultId: 'NEW_FLEET_SECRET', label: 'x', createBinding: false, targets: [] }] }, TOKEN)
     expect(r.statusCode).toBe(200)
+  })
+  it.each(['SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'])('machine-rotated %s: the shared token may replace it, and the overwrite is audited without the value', async (id) => {
+    const r = await call('POST', '/api/vault', { id, label: 'x', value: 'rotated-value' }, TOKEN)
+    expect(r.statusCode).toBe(200)
+    expect(setSecret).toHaveBeenCalledWith(id, 'x', 'rotated-value')
+    const audit = vi.mocked(logger.warn).mock.calls.find((c) => (c[0] as { event?: string })?.event === 'vault-overwrite')
+    expect(audit?.[0]).toMatchObject({ id, reason: 'machine-rotated' })
+    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('rotated-value')
+  })
+  it('a name merely like a machine-rotated id is not on the list: 403', async () => {
+    const r = await call('POST', '/api/vault', { id: 'CONNECTORS_HU_TOKEN', label: 'x', value: 'v' }, TOKEN)
+    expect(r.statusCode).toBe(403)
+  })
+  it('machine-rotated ids are still owner-only to delete', async () => {
+    const r = await call('DELETE', '/api/vault/SLACK_REFRESH_TOKEN', undefined, TOKEN)
+    expect(r.statusCode).toBe(403)
+    expect(deleteSecret).not.toHaveBeenCalled()
+  })
+  it('the owner replacing a machine-rotated id is not an audited token overwrite', async () => {
+    const r = await call('POST', '/api/vault', { id: 'SLACK_ACCESS_TOKEN', label: 'x', value: 'v' }, SESSION)
+    expect(r.statusCode).toBe(200)
+    expect(vi.mocked(logger.warn).mock.calls.some((c) => (c[0] as { event?: string })?.event === 'vault-overwrite')).toBe(false)
+  })
+  it('import into a machine-rotated id with the shared token: 403 (the exception is POST /api/vault only)', async () => {
+    const r = await call('POST', '/api/vault/import', { imports: [{ serverName: 's', envVar: 'K', vaultId: 'SLACK_REFRESH_TOKEN', label: 'x', createBinding: false, targets: [] }] }, TOKEN)
+    expect(r.statusCode).toBe(403)
   })
 })

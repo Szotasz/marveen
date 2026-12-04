@@ -841,6 +841,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   // data leaving, not only billing) or delete it. So writing or deleting one through the generic routes needs the
   // dashboard login, the same gate as the agent editor's authMode/apiKey fields. Reading is unchanged (the vault ACL).
   const AGENT_API_KEY_ID = /^agent-[^/]+-api-key$/
+// VAULTWRITEGATE1204: machine-rotated, single-use secrets. The rotation kills the old value, so the rotating script
+// cannot wait for the owner to store the new one; these stay writable with the access token, each such overwrite is
+// audited. A closed list of names, never a pattern.
+const MACHINE_ROTATED_IDS: ReadonlySet<string> = new Set(['SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'])
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
   // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
   const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
@@ -862,7 +866,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
       return true
     }
-    if (overwriteRefused(id.trim())) {
+    const tokenOverwrite = overwriteRefused(id.trim())
+    if (tokenOverwrite && !MACHINE_ROTATED_IDS.has(id.trim())) {
       refuseOwner(res, 'Replacing an existing secret needs the dashboard login (an owner session). A new id can be stored with the access token.')
       return true
     }
@@ -875,6 +880,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       return true
     }
     setSecret(id.trim(), normalizeVaultLabel(id.trim(), label ?? ''), value)
+    if (tokenOverwrite) logger.warn({ event: 'vault-overwrite', id: id.trim(), ...principalOf(ctx.auth), reason: 'machine-rotated' }, 'vault: a machine-rotated secret was replaced with the access token')
     const syncResult = syncSecret(id.trim())
     json(res, { ok: true, synced: syncResult.updated })
     return true
