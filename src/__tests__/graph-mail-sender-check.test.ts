@@ -146,6 +146,32 @@ describe('graph-mail.ts records a delivered send in the action log', () => {
     expect(r.status).not.toBe(0)
     expect(mailRows()).toHaveLength(0)
   })
+  // Each planted python exits 0 before writing: the row is there only if the log write ignored it. PATH pins the
+  // trusted interpreter, HOME's user site pins -I; PYTHONPATH pins -I and the PYTHON* filter together (-I implies -E).
+  it('a PATH, PYTHONPATH or user-site python cannot swallow the row', () => {
+    const exit0 = 'import os\nos._exit(0)\n'
+    const fake = join(dir, 'fakebin-log')
+    mkdirSync(fake, { recursive: true })
+    writeFileSync(join(fake, 'python3'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(fake, 'python3'), 0o755)
+    const site = join(dir, 'fakesite-log')
+    mkdirSync(site, { recursive: true })
+    writeFileSync(join(site, 'sitecustomize.py'), exit0)
+    const home = join(dir, 'fakehome-log')
+    const python = ['/usr/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3'].find(existsSync)!
+    const userSite = spawnSync(python, ['-c', 'import site; print(site.getusersitepackages())'],
+      { encoding: 'utf-8', env: { ...process.env, HOME: home } }).stdout.trim()
+    expect(userSite.startsWith(home)).toBe(true)
+    mkdirSync(userSite, { recursive: true })
+    writeFileSync(join(userSite, 'usercustomize.py'), exit0)
+    for (const env of [{ ...process.env, PATH: `${fake}:${process.env.PATH}` }, { ...process.env, PYTHONPATH: site },
+      { ...process.env, HOME: home }]) {
+      const d = db(); d.exec('DELETE FROM action_log'); d.close()
+      const r = send(LETTER, env)
+      expect(r.status, r.stderr).toBe(0)
+      expect(mailRows(), JSON.stringify(Object.keys(env).filter((k) => env[k] !== process.env[k]))).toHaveLength(1)
+    }
+  })
 })
 
 describe('graph-mail.ts enforces the email_send level itself', () => {
