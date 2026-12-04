@@ -13,18 +13,36 @@ import re
 import core
 from worker_errors import GateRefused
 
-# (family, literal that any match must contain, pattern, runtime probe)
-FAMILIES = (
-    ('bearer-token', 'bearer', re.compile(r'(?<![A-Za-z0-9])bearer[ \t]+[A-Za-z0-9\-._~+/]{20,}={0,2}', re.I), 'Bea' + 'rer ' + 'q7' * 16),
-    ('api-key', 'sk-', re.compile(r'(?<![A-Za-z0-9])sk-(?:ant-|proj-|org-)?[A-Za-z0-9_\-]{20,}'), 's' + 'k-' + 'a1' * 20),
-    ('hosting-token', 'gh', re.compile(r'(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'), 'gh' + 'p_' + 'Z9' * 20),
-    ('private-key', 'begin ', re.compile(r'-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----'), '-----BEGIN ' + 'RSA PRI' + 'VATE KEY-----'),
-    ('cloud-access-key', 'akia', re.compile(r'(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])'), 'AK' + 'IA' + 'Q2' * 8),
-    ('chat-token', 'xox', re.compile(r'(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}', re.I), 'xo' + 'xb-' + 'T4' * 12),
-    ('map-key', 'aiza', re.compile(r'(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{35}(?![A-Za-z0-9_\-])'), 'AI' + 'za' + 'Sy' * 17 + 'S'),
-    ('package-token', 'npm_', re.compile(r'(?<![A-Za-z0-9])npm_[A-Za-z0-9]{20,}'), 'np' + 'm_' + 'c3' * 16),
-    ('provider-key', '.', re.compile(r'(?<![0-9A-Za-z])[0-9a-f]{32}\.[A-Za-z0-9]{16}(?![0-9A-Za-z])'), '0f' * 16 + '.' + 'aB' * 8),
+PREFIXES = ('token ', 'backup_', 'value-', 'key=')
+CONTROL = 'startup control'
+# (family, pattern, one (lowercase literal, runtime probe) pair per alternative of the pattern)
+# The literal occurs in every match of its alternative. A scan applies the pattern only when one
+# of its literals occurs in the lowercased text, so an alternative without its literal there would
+# never be examined; each pair is therefore also what the startup control sends through the gate.
+_SPECS = (
+    ('bearer-token', re.compile(r'(?<![A-Za-z0-9])bearer[ \t]+[A-Za-z0-9\-._~+/]{20,}={0,2}', re.I),
+     (('bearer', 'Bea' + 'rer ' + 'q7' * 16),)),
+    ('api-key', re.compile(r'(?<![A-Za-z0-9])sk-(?:ant-|proj-|org-)?[A-Za-z0-9_\-]{20,}'),
+     (('sk-', 's' + 'k-' + 'a1' * 20),)),
+    ('hosting-token', re.compile(r'(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'),
+     (('gh', 'gh' + 'p_' + 'Z9' * 20), ('github_pat_', 'github_' + 'pat_' + 'A1' * 15))),
+    ('private-key', re.compile(r'-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----'),
+     (('begin', '-----BEGIN ' + 'RSA PRI' + 'VATE KEY-----'),
+      ('begin', '-----BEGIN ' + 'OPENSSH PRI' + 'VATE KEY BLOCK-----'),
+      ('begin', '-----BEGINPRI' + 'VATE KEY-----'))),
+    ('cloud-access-key', re.compile(r'(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])'),
+     (('akia', 'AK' + 'IA' + 'Q2' * 8), ('asia', 'AS' + 'IA' + 'Q2' * 8))),
+    ('chat-token', re.compile(r'(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}', re.I),
+     (('xox', 'xo' + 'xb-' + 'T4' * 12),)),
+    ('map-key', re.compile(r'(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{35}(?![A-Za-z0-9_\-])'),
+     (('aiza', 'AI' + 'za' + 'Sy' * 17 + 'S'),)),
+    ('package-token', re.compile(r'(?<![A-Za-z0-9])npm_[A-Za-z0-9]{20,}'),
+     (('npm_', 'np' + 'm_' + 'c3' * 16),)),
+    ('provider-key', re.compile(r'(?<![0-9A-Za-z])[0-9a-f]{32}\.[A-Za-z0-9]{16}(?![0-9A-Za-z])'),
+     (('.', '0f' * 16 + '.' + 'aB' * 8),)),
 )
+# (family, [(lowercase literal, runtime probe) per alternative], pattern, probe of the first alternative)
+FAMILIES = tuple((name, alternatives, pattern, alternatives[0][1]) for name, pattern, alternatives in _SPECS)
 PROSE = (
     'Run the task-runner-script-name-v2 check after the sketch panel is updated.',
     'Bea' + 'rer authentication is required: pass the token in the Authorization header.',
@@ -32,6 +50,12 @@ PROSE = (
     'def load_password():\n    return os.environ["APP_PASSWORD"]\n',
     'version = "1.0.3"\nsha = "0123456789abcdef0123456789abcdef.bin"\n',
 )
+
+
+def _shapes(findings: list, label: str) -> list:
+    """Families named by the secret-shape findings of one scan; anything else is no shape."""
+    head, tail = label + ': ', ' shape'
+    return [f[len(head):-len(tail)] for f in findings if f.startswith(head) and f.endswith(tail)]
 
 
 class GateBroken(GateRefused):
@@ -44,28 +68,31 @@ class Gate:
         if problems:
             raise GateBroken('the outgoing gate failed its startup self-control: ' + '; '.join(problems))
 
-    @staticmethod
-    def self_control() -> list[str]:
+    def self_control(self) -> list[str]:
+        """Controls that go through the public scans, never through the bare patterns: every
+        alternative of every family must be refused by exactly its own family, alone and with a
+        separator prefix, as text and as file content; ordinary prose and code must pass."""
         problems = []
-        for name, _, pattern, probe in FAMILIES:
-            found = {f for f, _, rx, _ in FAMILIES if rx.search(probe)}
-            if found != {name}:
-                problems.append(f'{name}: negative control {sorted(found)}')
-            for prefix in ('token ', 'backup_', 'value-', 'key='):
-                embedded = {f for f, _, rx, _ in FAMILIES if rx.search(prefix + probe + '\n')}
-                if embedded != {name}:
-                    problems.append(f'{name}: prefixed negative control {sorted(embedded)}')
+        for name, alternatives, _, _ in FAMILIES:
+            for _, probe in alternatives:
+                for text in (probe, *(prefix + probe + '\n' for prefix in PREFIXES)):
+                    found = _shapes(self.text(text, CONTROL), CONTROL)
+                    if found != [name]:
+                        problems.append(f'{name}: negative control {found}')
+                    found = _shapes(self.blob(text.encode(), CONTROL), CONTROL)
+                    if found != [name]:
+                        problems.append(f'{name}: file negative control {found}')
         for sample in PROSE:
-            hit = [f for f, _, rx, _ in FAMILIES if rx.search(sample)]
-            if hit:
-                problems.append(f'positive control refused by {hit}')
+            if self.text(sample, CONTROL) or self.blob(sample.encode(), CONTROL):
+                problems.append('positive control refused')
         return problems
 
     def text(self, data: str, label: str) -> list[str]:
         """Secret-shape findings in `data`. A finding names family and label, never the match."""
         try:
             lowered = data.lower()
-            return [f'{label}: {name} shape' for name, literal, pattern, _ in FAMILIES if literal in lowered and pattern.search(data)]
+            return [f'{label}: {name} shape' for name, alternatives, pattern, _ in FAMILIES
+                    if any(literal in lowered for literal, _ in alternatives) and pattern.search(data)]
         except Exception:
             return [f'{label}: the gate could not scan it']
 

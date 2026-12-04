@@ -4,6 +4,8 @@ The protected launchers (sandbox.sh, agent-in-sandbox.sh) are used as they are. 
 behind the fixed egress proxy with a descriptor that holds the key; the evaluator runs in the
 same namespace with neither. Every process is bounded and its whole owned process group is
 killed before the key-containment pass, which runs in `finally` before any output is read.
+Each launch owns its descriptors (logs, the key pipe, the task file) in one scope that closes
+them all whichever step fails; the containment pass starts after that scope has ended.
 Test doubles replace exactly `_preflight`, `_agent` and `_tests`; nothing else here loads a key.
 """
 import json
@@ -19,7 +21,7 @@ import sys
 import tempfile
 import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import core
@@ -112,13 +114,30 @@ class _CappedLog:
                 self.ring.appendleft(first[removed:])
 
     def close(self) -> None:
+        """Finish the file and release the descriptor once. The bounded runner and the scope that
+        owns the log can both get here: the descriptor is forgotten before it is closed and a
+        later call does nothing, so a number the system has handed out again is never closed."""
+        fd, self.fd = self.fd, None
+        if fd is None:
+            return
         try:
             if self.dropped:
-                os.write(self.fd, TRUNCATED)
+                os.write(fd, TRUNCATED)
             while self.ring:
-                os.write(self.fd, self.ring.popleft())
+                os.write(fd, self.ring.popleft())
         finally:
-            os.close(self.fd)
+            os.close(fd)
+
+
+def _logs(stack: ExitStack, *specs: tuple) -> tuple:
+    """New private logs owned by `stack`, which closes them however their scope ends. One that
+    cannot be created takes the logs made before it with it."""
+    logs = []
+    for path, cap, tail in specs:
+        log = _CappedLog(path, cap, tail)
+        stack.callback(log.close)
+        logs.append(log)
+    return tuple(logs)
 
 
 def _run_bounded(command, env, limit: float, out: _CappedLog, err: _CappedLog, stdin=subprocess.DEVNULL,
@@ -198,12 +217,13 @@ class Executor:
                 raise SetupError(f'a required program is missing: {needed.name}')
         with self.store.scratch() as probe:
             (probe / 'work').mkdir()
-            out, err = _CappedLog(probe / 'out', 4096, tail=0), _CappedLog(probe / 'err', 16 << 10, tail=0)
             try:
-                rc, _, _ = _run_bounded([str(SANDBOX), str(probe / 'work'), '-', BASH, '-c', PROBE],
-                                        {'PATH': SANDBOX_PATH, CANARY: '1'}, PROBE_TIMEOUT, out, err, cwd=str(probe))
-                said = read_regular(probe / 'out', 4096).strip()
-                errors = read_regular(probe / 'err', 16 << 10).decode('latin-1')
+                with ExitStack() as stack:
+                    out, err = _logs(stack, (probe / 'out', 4096, 0), (probe / 'err', 16 << 10, 0))
+                    rc, _, _ = _run_bounded([str(SANDBOX), str(probe / 'work'), '-', BASH, '-c', PROBE],
+                                            {'PATH': SANDBOX_PATH, CANARY: '1'}, PROBE_TIMEOUT, out, err, cwd=str(probe))
+                    said = read_regular(probe / 'out', 4096).strip()
+                    errors = read_regular(probe / 'err', 16 << 10).decode('latin-1')
             except OSError:
                 raise SetupError('the sandbox probe could not be run') from None
         if rc == 11 or rc == 12 or rc == 13 or said in (b'key', b'env', b'home'):
@@ -297,30 +317,33 @@ class Executor:
 
     def _agent_process(self, run_dir: Path, work: Path, model: str, budget: float, node_modules, prompt: str, key: str,
                        sock: str) -> tuple:
-        """Launch the protected sandbox; contain the key in `finally`, before any output is read."""
+        """Launch the protected sandbox; contain the key in `finally`, before any output is read.
+
+        Every descriptor made here (the logs, the key pipe, the task file) belongs to one scope
+        that closes all of them whichever step fails. The key-containment pass runs after that
+        scope has ended, so nothing of this launch is still open when it starts."""
         env = {'PATH': SANDBOX_PATH, 'AGENT_SCRIPT': str(AGENT_SCRIPT), 'PROXY_SOCK': sock}
         if node_modules:
             env['NODE_MODULES'] = node_modules
-        out, err = _CappedLog(run_dir / 'agent.jsonl', STREAM_CAP), _CappedLog(run_dir / 'agent.err', ERROR_CAP)
-        read_fd, write_fd = os.pipe()
         try:
-            os.write(write_fd, key.encode('ascii'))  # the key travels in a pipe and an open descriptor, never on argv
-        finally:
-            os.close(write_fd)
-        command = [str(SANDBOX), str(work), str(read_fd), BASH, '/run/agent.sh', model]
-        try:
-            with tempfile.TemporaryFile(dir=self.store.tmp) as task:  # the prompt goes in on stdin, not on argv
-                task.write(prompt.encode('utf-8'))
-                task.seek(0)
+            with ExitStack() as stack:
+                out, err = _logs(stack, (run_dir / 'agent.jsonl', STREAM_CAP, TAIL), (run_dir / 'agent.err', ERROR_CAP, TAIL))
+                read_fd, write_fd = os.pipe()
+                stack.callback(os.close, read_fd)
                 try:
-                    rc, timed_out, complete = _run_bounded(command, env, budget, out, err, stdin=task, pass_fds=(read_fd,), cwd=str(run_dir))
+                    os.write(write_fd, key.encode('ascii'))  # the key travels in a pipe and an open descriptor, never on argv
                 finally:
-                    os.close(read_fd)
+                    os.close(write_fd)
+                command = [str(SANDBOX), str(work), str(read_fd), BASH, '/run/agent.sh', model]
+                with stack.enter_context(tempfile.TemporaryFile(dir=self.store.tmp)) as task:  # the prompt goes in on stdin, not on argv
+                    task.write(prompt.encode('utf-8'))
+                    task.seek(0)
+                    rc, timed_out, complete = _run_bounded(command, env, budget, out, err, stdin=task, pass_fds=(read_fd,), cwd=str(run_dir))
         except OSError:
             raise SetupError('the agent sandbox could not be run') from None
         finally:
             try:
-                note = core.contain(str(run_dir), key)  # the agent is dead and its group is gone
+                note = core.contain(str(run_dir), key)  # the agent is dead, its group is gone and nothing of the launch is open
             except Exception:
                 raise SetupError('the agent output could not be contained') from None
         return note, rc, timed_out, complete
@@ -337,11 +360,11 @@ class Executor:
         env = {'PATH': SANDBOX_PATH}
         if node_modules:
             env['NODE_MODULES'] = str(node_modules)
-        log = _CappedLog(run_dir / 'test.log', TEST_CAP)
         try:
-            rc, timed_out, complete = _run_bounded([str(SANDBOX), str(eval_dir), '-', BASH, '-c', command_text], env,
-                                                   _minutes(request.get('test_timeout_min')), log, _CappedLog(run_dir / 'test.err', ERROR_CAP),
-                                                   cwd=str(run_dir))
+            with ExitStack() as stack:
+                log, errors = _logs(stack, (run_dir / 'test.log', TEST_CAP, TAIL), (run_dir / 'test.err', ERROR_CAP, TAIL))
+                rc, timed_out, complete = _run_bounded([str(SANDBOX), str(eval_dir), '-', BASH, '-c', command_text], env,
+                                                       _minutes(request.get('test_timeout_min')), log, errors, cwd=str(run_dir))
         except OSError:
             raise SetupError('the evaluator sandbox could not be run') from None
         if not complete:

@@ -7,6 +7,7 @@ only part that ever touches the credential; orchestration never loads a key.
 import hashlib
 import json
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -475,8 +476,25 @@ class Worker(Executor):
                     decided=decisions[-1] if decisions else None, continued_by=self._continued_by(run_id))
         return view
 
+    def _verified_patch(self, run_dir: Path, run_id: str, status: dict) -> bool:
+        """True when the terminal records of the run agree that `patch.diff` is a verified patch.
+        The file is written before the patch is reproduced and the checks run, so its existence
+        proves nothing: only exit 0 or 5 (reproduced, checks ran), recorded the same way in the
+        status and the result, stands for a verified patch. Exit 5 is one: accepting a patch
+        whose checks failed stays the reviewer's decision."""
+        try:
+            code = status.get('exit')
+            result = read_json(run_dir / 'result.json', Refused, 'the run result')
+            regular = stat.S_ISREG(os.lstat(run_dir / 'patch.diff').st_mode)  # never through a symlink
+        except (OSError, WorkerError):
+            return False
+        return (type(code) is int and code in (0, 5) and isinstance(result, dict) and result.get('state') == 'done'
+                and type(result.get('exit')) is int and result['exit'] == code and result.get('run_id') == run_id
+                and result.get('owner') == self.owner and result.get('patch') == 'patch.diff' and regular)
+
     def accept(self, run_id, y_or_n, note) -> dict:
-        """Record the final human decision (y or n) once, append-only, under the same lock as continuation."""
+        """Record the final human decision (y or n) once, append-only, under the same lock as continuation.
+        `n` closes any terminal same-owner run; `y` needs the run's verified patch."""
         decision = y_or_n.strip().lower() if isinstance(y_or_n, str) else ''
         if decision not in ('y', 'n'):
             raise InvalidRequest('the decision must be y or n')
@@ -496,8 +514,8 @@ class Worker(Executor):
                 raise AlreadyDecided('the run already has its final decision')
             if os.path.lexists(self.store.claim_path(run_id)):
                 raise AlreadyContinued('this run has already been continued once: decide on its child run')
-            if decision == 'y' and not os.path.isfile(run_dir / 'patch.diff'):
-                raise InvalidRequest('there is no patch to accept in this run')
+            if decision == 'y' and not self._verified_patch(run_dir, run_id, stored):
+                raise InvalidRequest('there is no verified patch to accept in this run')
             record = {'run_id': run_id, 'owner': self.owner, 'decision': decision, 'note': note, 'at': _stamp()}
             append_json_line(run_dir / 'decisions.jsonl', record)
         return {**record, 'exit': stored.get('exit'), 'outcome': stored.get('outcome')}
