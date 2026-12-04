@@ -123,6 +123,11 @@ with tempfile.TemporaryDirectory() as td:
     check("summary names the recipient domain and the attachment count", r and r[0][3] == "mail to example.com (1 attachment)", repr(r))
     check("no address or subject in the clear", r and not any(x in json.dumps(r[0], ensure_ascii=False)
           for x in ("a@example.com", "c@example.com", "Subject line")), repr(r))
+    sc.record_sent({"to": ["root", "Kovacs Janos", "<>"], "cc": ["root"]}, "smtp")
+    r = rows(root)[-1]
+    check("an entry without an at-sign is never stored in the clear", r[2].get("recipient_domain") == "?, ?, ?"
+          and r[2].get("cc_domain") == "?" and r[3] == "mail to ?, ?, ? (0 attachments)"
+          and not any(x in json.dumps(r, ensure_ascii=False).lower() for x in ("root", "kovacs", "<>")), repr(r))
     sc.record_sent({"to": ["Guest <A@Example.com>"]}, "smtp")
     check("the hash is of the ledger's normalized address", rows(root)[-1][2].get("recipient_sha256") == sha("a@example.com"),
           repr(rows(root)))

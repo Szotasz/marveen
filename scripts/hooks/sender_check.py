@@ -292,7 +292,7 @@ def record_sent(letter, sender, message_id=None):
         def who(addrs):
             norm = [rl.normalize_address(a) for a in addrs or []]
             return (", ".join(hashlib.sha256(a.encode()).hexdigest() for a in norm),
-                    ", ".join(a.rpartition("@")[2] for a in norm))
+                    ", ".join(a.rpartition("@")[2] if "@" in a else "?" for a in norm))
         to_hash, to_domain = who(letter.get("to"))
         keys = {"recipient_sha256": to_hash, "recipient_domain": to_domain, "sender": sender}
         cc_hash, cc_domain = who(letter.get("cc"))
