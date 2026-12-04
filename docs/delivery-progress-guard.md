@@ -40,12 +40,21 @@ instruction or authorization to retry a refused request.
   this change.
 - Remote hosts and unsupported or unreadable observations remain silent.
   The mutable message status and leader are checked again before notification.
+- `unseen` (no message anchor found in any transcript) deliberately remains
+  silent here. The existing arrival check handles messages that never reached
+  a transcript, including a prompt typed but not submitted.
 
 Each recipient has a bounded queue and one serialized timer. Busy or unknown
 observations retry at a one-minute cadence. At most 128 recipients and 32
 message ids per recipient are retained, for at most 24 hours. Successful
 alerts are limited per recipient, including when a previous watch expires.
 Cooldown-only entries remain bounded and have no timer.
+
+Repeated diagnostics are intentional reminders while a delivered message
+remains unprocessed. The same message and reason may alert again after the
+per-recipient cooldown, 30 minutes by default, for at most 24 hours. Every
+message to that recipient shares the cooldown. Closure or observed processing
+stops that message's reminders; a repeat never requests or authorizes recovery.
 
 The queues are in memory. A dashboard restart discards current watches;
 subsequent keyboard deliveries create new ones. This version does not scan or
@@ -57,9 +66,12 @@ files. Codex ownership selection checks at most 64 candidate headers, up to
 run concurrently across recipients. Capped, malformed, missing or unreadable
 evidence never becomes a positive stall finding.
 
-Alerts contain only the recipient identifier, message id, constant reason and
-integer age. They contain no message, transcript, pane, credential or cursor
-content.
+Alerts contain the recipient identifier, message id, constant reason and
+integer age, followed by fixed diagnostic prose. It says what was observed,
+that no session or message state was changed, and to inspect the recipient's
+transcript and current session. It explicitly says it is not a request to
+restart or retry anything. No message, transcript, pane, credential or cursor
+content is included.
 
 ## Configuration
 
@@ -67,10 +79,12 @@ Set these in the installation's `.env`:
 
 | Setting | Default | Bounds |
 | --- | --- | --- |
-| `DELIVERY_PROGRESS_GUARD_ENABLED` | enabled | `0` disables observations |
+| `DELIVERY_PROGRESS_GUARD_ENABLED` | disabled | only exact `1` enables observations |
 | `DELIVERY_PROGRESS_GRACE_SEC` | `300` | 30–7200 seconds |
 | `DELIVERY_PROGRESS_ALERT_WINDOW_MIN` | `30` | 1–1440 minutes |
 
+The first release is opt-in: set `DELIVERY_PROGRESS_GUARD_ENABLED=1` to enable
+observations. Unset, empty, `0`, `true`, `yes` and `01` remain disabled.
 Timing values are loaded when the first watcher is created. Restart the
 dashboard to apply changed timing values. Disabling is also rechecked before
 queued observations or notifications, so it blocks an already-queued alert.

@@ -13,12 +13,17 @@ import { codexRolloutFiles, codexSessionDirsFor } from './codex-transcript-root.
 import { gatherGateInputs } from './context-restart-gate-runner.js'
 import { readAgentTeam } from './agent-team.js'
 import type { TurnCheckRequest } from './delivery-turn-check.js'
-import { DeliveryProgressWatcher, type DeliveryProgressDeps } from './delivery-progress-watch.js'
+import { DeliveryProgressWatcher, formatDeliveryProgressAlert, type DeliveryProgressDeps } from './delivery-progress-watch.js'
 import { readDeliveryProgressFiles } from './delivery-progress-reader.js'
 import { selectCodexProgressFiles } from './delivery-progress-session.js'
 
 const MARKER = '[DELIVERY-PROGRESS]'
 const KEYS = ['DELIVERY_PROGRESS_GUARD_ENABLED', 'DELIVERY_PROGRESS_GRACE_SEC', 'DELIVERY_PROGRESS_ALERT_WINDOW_MIN']
+// Strict opt-in: only the exact string "1" enables observations. Unset, empty,
+// "0", "true", "yes" and "01" are all disabled.
+const observationsEnabled = (env: ReturnType<typeof readEnvFile>) => env.DELIVERY_PROGRESS_GUARD_ENABLED === '1'
+// Fixed metadata prefix; the trailing group is the sentence checked by regeneration.
+const ALERT_SHAPE = /^\[DELIVERY-PROGRESS\] agent=([A-Za-z0-9][A-Za-z0-9_.-]{0,80}) msgId=(\d+) reason=([a-z-]+) age=(\d+) (.*)$/
 const unknown = () => ({ pending: null, ownAlert: false, progress: 'unknown' as const, lastTurnActivityMs: null })
 const workingDir = (agent: string) => agent === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(agent)
 const leaderFor = (agent: string) => {
@@ -46,7 +51,7 @@ async function withReadSlot<T>(fn: () => Promise<T>): Promise<T> {
 export const deliveryProgressRuntimeDeps: DeliveryProgressDeps = {
   now: () => Date.now(),
   async read(req) {
-    if (readEnvFile(KEYS).DELIVERY_PROGRESS_GUARD_ENABLED === '0') {
+    if (!observationsEnabled(readEnvFile(KEYS))) {
       resetDeliveryProgressRuntime()
       return unknown()
     }
@@ -60,7 +65,7 @@ export const deliveryProgressRuntimeDeps: DeliveryProgressDeps = {
     return withReadSlot(async () => {
       // A queued read must not begin discovery after the guard was disabled
       // while it waited for a shared reader slot.
-      if (readEnvFile(KEYS).DELIVERY_PROGRESS_GUARD_ENABLED === '0') {
+      if (!observationsEnabled(readEnvFile(KEYS))) {
         resetDeliveryProgressRuntime()
         return unknown()
       }
@@ -102,13 +107,23 @@ export const deliveryProgressRuntimeDeps: DeliveryProgressDeps = {
   },
   leader: leaderFor,
   notify(leader, content) {
-    if (readEnvFile(KEYS).DELIVERY_PROGRESS_GUARD_ENABLED === '0') throw new Error('delivery observation disabled')
-    const fields = /^\[DELIVERY-PROGRESS\] agent=([A-Za-z0-9][A-Za-z0-9_.-]{0,80}) msgId=(\d+) reason=[a-z-]+ age=\d+$/.exec(content)
+    if (!observationsEnabled(readEnvFile(KEYS))) {
+      resetDeliveryProgressRuntime()
+      throw new Error('delivery observation disabled')
+    }
+    // Parse the fixed metadata, then regenerate the whole alert and compare:
+    // only the exact generated shape passes, so no altered or appended text
+    // and no reason label outside the fixed set can ride on this marker.
+    const fields = ALERT_SHAPE.exec(content)
     if (!fields) throw new Error('invalid delivery observation')
+    const agent = fields[1]
+    if (formatDeliveryProgressAlert(agent, Number(fields[2]), fields[3], Number(fields[4])) !== content) {
+      throw new Error('invalid delivery observation')
+    }
     const message = getAgentMessage(Number(fields[2]))
     // Recheck the mutable row and leader after asynchronous observations.
-    if (!message || message.status !== 'delivered' || message.to_agent !== fields[1]) return false
-    if (leaderFor(fields[1]) !== leader) throw new Error('delivery leader changed')
+    if (!message || message.status !== 'delivered' || message.to_agent !== agent) return false
+    if (leaderFor(agent) !== leader) throw new Error('delivery leader changed')
     createAgentMessage('system', leader, content)
     return true
   },
@@ -124,7 +139,7 @@ const bounded = (raw: string | undefined, fallback: number, min: number, max: nu
 export function scheduleDeliveryProgressCheck(req: TurnCheckRequest): void {
   try {
     const env = readEnvFile(KEYS)
-    if (env.DELIVERY_PROGRESS_GUARD_ENABLED === '0') { resetDeliveryProgressRuntime(); return }
+    if (!observationsEnabled(env)) { resetDeliveryProgressRuntime(); return }
     if (req.host !== null) return
     watcher ??= new DeliveryProgressWatcher(deliveryProgressRuntimeDeps, {
       graceMs: bounded(env.DELIVERY_PROGRESS_GRACE_SEC, 300, 30, 7200) * 1000,

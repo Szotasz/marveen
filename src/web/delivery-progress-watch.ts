@@ -38,8 +38,43 @@ export interface DeliveryProgressCheckResult {
 }
 
 const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/
-const REASON_RE = /^[a-z-]+$/
 const MARKER = '[DELIVERY-PROGRESS]'
+
+/** Fixed diagnostic labels only; never assembled from input values. */
+export type DeliveryProgressAlertReason = 'model-refusal' | 'pane-refusal' | 'idle-no-activity' | 'stalled'
+
+// Constant English sentences: what was observed, that the observation changed
+// nothing, and where to look. They never ask for or authorize a retry or
+// restart, and never carry transcript, pane or message content.
+const DIAGNOSTIC_TAIL =
+  ' This is a diagnostic only: no session or message state was changed. ' +
+  'Inspect the recipient transcript and the current session. ' +
+  'This is not a request to restart or retry anything.'
+const DIAGNOSTIC: Record<DeliveryProgressAlertReason, string> = {
+  'model-refusal': 'The recipient model refused this delivered message.' + DIAGNOSTIC_TAIL,
+  'pane-refusal': 'The idle recipient pane shows a refusal banner.' + DIAGNOSTIC_TAIL,
+  'idle-no-activity': 'The recipient is idle and this delivered message has not started processing.' + DIAGNOSTIC_TAIL,
+  stalled: 'The recipient is idle and this delivered message has not started processing.' + DIAGNOSTIC_TAIL,
+}
+
+/**
+ * The whole alert: the four-field metadata prefix followed by one constant
+ * sentence. The runtime validator regenerates and compares the full text, so
+ * nothing else can be sent under this marker. Only fixed reason labels are
+ * emitted; any other value degrades to the generic label.
+ */
+export function formatDeliveryProgressAlert(
+  agent: string,
+  msgId: number,
+  reason: string,
+  ageSeconds: number,
+): string {
+  const safeReason: DeliveryProgressAlertReason =
+    reason === 'model-refusal' || reason === 'pane-refusal' || reason === 'idle-no-activity' ? reason : 'stalled'
+  const age = Number.isFinite(ageSeconds) ? Math.max(0, Math.floor(ageSeconds)) : 0
+  return `${MARKER} agent=${agent} msgId=${msgId} reason=${safeReason} age=${age} ${DIAGNOSTIC[safeReason]}`
+}
+
 const MIN_POLL_MS = 1000
 const MAX_AGE_CAP_MS = 24 * 60 * 60 * 1000
 const MAX_TIMER_MS = 0x7fffffff
@@ -85,9 +120,9 @@ async function attemptAlert(
   if (lastAlertAtMs !== null && isTime(lastAlertAtMs) && sendNow - lastAlertAtMs < cooldownMs) {
     return result('cooldown', false, lastAlertAtMs)
   }
-  const safeReason = REASON_RE.test(reason) ? reason : 'stalled'
-  const ageMs = sendNow - req.sentAtMs
-  const content = `${MARKER} agent=${req.agent} msgId=${req.msgId} reason=${safeReason} age=${Math.max(0, Math.floor(ageMs / 1000))}`
+  // Same message and reason may legitimately alert again after the recipient
+  // cooldown: the diagnostic is deliberately repeatable, never escalating.
+  const content = formatDeliveryProgressAlert(req.agent, req.msgId, reason, (sendNow - req.sentAtMs) / 1000)
   let notified: boolean | void
   try {
     notified = await deps.notify(leader, content)

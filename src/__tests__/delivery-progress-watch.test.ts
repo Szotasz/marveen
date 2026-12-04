@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkDeliveryProgress,
   DeliveryProgressWatcher,
+  formatDeliveryProgressAlert,
   type DeliveryPaneSnapshot,
   type DeliveryProgressConfig,
   type DeliveryProgressDeps,
@@ -17,6 +18,30 @@ const config: DeliveryProgressConfig = {
   maxAgents: 4,
   maxMessages: 4,
 }
+
+// The runtime defaults: 5 minute grace, 30 minute per-recipient cooldown.
+const DEFAULT_COOLDOWN_MS = 1_800_000
+const defaults: DeliveryProgressConfig = {
+  graceMs: 300_000,
+  cooldownMs: DEFAULT_COOLDOWN_MS,
+  pollMs: 60_000,
+  maxAgeMs: 86_400_000,
+  maxAgents: 128,
+  maxMessages: 32,
+}
+
+const REFUSED = 'The recipient model refused this delivered message.'
+const REFUSAL_BANNER = 'The idle recipient pane shows a refusal banner.'
+const NOT_PROCESSING = 'The recipient is idle and this delivered message has not started processing.'
+const DIAGNOSTIC_TAIL =
+  ' This is a diagnostic only: no session or message state was changed. ' +
+  'Inspect the recipient transcript and the current session. ' +
+  'This is not a request to restart or retry anything.'
+const alert = (reason: string, age: number, observation: string) =>
+  `[DELIVERY-PROGRESS] agent=agent-a msgId=1 reason=${reason} age=${age} ${observation}${DIAGNOSTIC_TAIL}`
+// Observed pane/transcript text and any request to act must never reach an alert.
+const PRIVATE = 'PRIVATE_PANE_MARKER'
+const NEVER_IN_ALERT = new RegExp(`${PRIVATE}|can't be shown|synthetic|(?:retry|restart) now|resend|requeue`, 'i')
 
 const request = (overrides: Partial<DeliveryProgressRequest> = {}): DeliveryProgressRequest => ({
   agent: 'agent-a',
@@ -296,6 +321,78 @@ describe('checkDeliveryProgress', () => {
       const result = await checkDeliveryProgress(request({ sentAtMs: 5_000 }), d, config, null)
       expect(result).toEqual({ outcome: 'unknown', terminal: false, lastAlertAtMs: null })
     }
+  })
+
+  it('appends one constant human sentence after the four metadata fields', async () => {
+    vi.setSystemTime(10_000)
+    // The banner is its own pane line; the marker never leaves the pane.
+    const bannerPane = `${PRIVATE}\nThis content can't be shown`
+    const cases = [
+      {
+        d: deps({
+          read: vi.fn(async () => evidence({ progress: 'model-refusal', lastTurnActivityMs: null })),
+          pane: vi.fn(async () => pane({ text: PRIVATE })),
+        }),
+        reason: 'model-refusal',
+        observation: REFUSED,
+      },
+      {
+        d: deps({
+          read: vi.fn(async () => evidence({ lastTurnActivityMs: null })),
+          pane: vi.fn(async () => pane({ text: bannerPane })),
+        }),
+        reason: 'pane-refusal',
+        observation: REFUSAL_BANNER,
+      },
+      {
+        d: deps({
+          read: vi.fn(async () => evidence({ lastTurnActivityMs: 4_000 })),
+          pane: vi.fn(async () => pane({ text: PRIVATE })),
+        }),
+        reason: 'idle-no-activity',
+        observation: NOT_PROCESSING,
+      },
+    ]
+
+    for (const { d, reason, observation } of cases) {
+      const result = await checkDeliveryProgress(request({ sentAtMs: 5_000 }), d, config, null)
+      expect(result.outcome).toBe('alerted')
+      expect(d.notify).toHaveBeenCalledTimes(1)
+      const [leader, content] = vi.mocked(d.notify).mock.calls[0]
+      expect(leader).toBe('leader-a')
+      expect(content).toBe(alert(reason, 5, observation))
+      // The sentence says what was seen, that nothing was changed and where to look.
+      expect(content).toContain(observation)
+      expect(content).toContain('no session or message state was changed')
+      expect(content).toContain('Inspect the recipient transcript and the current session.')
+      expect(content).toContain('This is not a request to restart or retry anything.')
+      // No transcript, pane or message content, and no request or authorization to act.
+      expect(content).not.toMatch(NEVER_IN_ALERT)
+    }
+  })
+
+  it('keeps repeated alerts of one message and reason identical apart from the age', async () => {
+    const d = deps({
+      read: vi.fn(async () => evidence({ progress: 'model-refusal', lastTurnActivityMs: null })),
+    })
+    vi.setSystemTime(10_000)
+    expect((await checkDeliveryProgress(request({ sentAtMs: 5_000 }), d, config, null)).outcome).toBe('alerted')
+    vi.setSystemTime(20_000)
+    expect((await checkDeliveryProgress(request({ sentAtMs: 5_000 }), d, config, 10_000)).outcome).toBe('alerted')
+    const contents = vi.mocked(d.notify).mock.calls.map(call => call[1])
+    expect(contents).toEqual([
+      alert('model-refusal', 5, REFUSED),
+      alert('model-refusal', 15, REFUSED),
+    ])
+  })
+
+  it('degrades any reason outside the fixed labels and clamps a negative or fractional age', () => {
+    expect(formatDeliveryProgressAlert('agent-a', 1, 'Retry Now', 5)).toBe(alert('stalled', 5, NOT_PROCESSING))
+    expect(formatDeliveryProgressAlert('agent-a', 1, 'idle-no-activity', -4)).toBe(alert('idle-no-activity', 0, NOT_PROCESSING))
+    expect(formatDeliveryProgressAlert('agent-a', 1, 'pane-refusal', 5.9)).toBe(alert('pane-refusal', 5, REFUSAL_BANNER))
+    expect(formatDeliveryProgressAlert('agent-a', 1, 'idle-no-activity', Number.NaN)).toBe(
+      alert('idle-no-activity', 0, NOT_PROCESSING),
+    )
   })
 })
 
@@ -645,5 +742,102 @@ describe('DeliveryProgressWatcher', () => {
     expect(bad.schedule(request({ local: false }))).toBe(false)
     expect(bad.schedule(request({ msgId: -1 }))).toBe(false)
     bad.dispose()
+  })
+})
+
+// The same message and reason deliberately alerts again after the recipient
+// cooldown. It is a repeatable diagnostic, not an escalation: still bounded by
+// the 24 hour maximum age and limited per recipient.
+describe('repeated diagnostics', () => {
+  const refusal = () => evidence({ progress: 'model-refusal', lastTurnActivityMs: null })
+
+  it('repeats the same message and reason exactly at the default 30 minute cooldown', async () => {
+    const d = deps({ read: vi.fn(async () => refusal()) })
+    const watcher = new DeliveryProgressWatcher(d, defaults)
+    expect(watcher.schedule(request({ sentAtMs: 0 }))).toBe(true)
+
+    // Grace: the first successful alert arrives at five minutes.
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(d.notify).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(d.notify).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(d.notify).mock.calls[0]).toEqual(['leader-a', alert('model-refusal', 300, REFUSED)])
+
+    // Not one millisecond before the full 30 minute cooldown has elapsed.
+    await vi.advanceTimersByTimeAsync(DEFAULT_COOLDOWN_MS - 1)
+    expect(d.notify).toHaveBeenCalledTimes(1)
+
+    // The repeat carries the same message, reason and sentence; only the age moves.
+    await vi.advanceTimersByTimeAsync(1)
+    expect(d.notify).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(d.notify).mock.calls[1]).toEqual(['leader-a', alert('model-refusal', 2_100, REFUSED)])
+
+    // Every further repeat stays one full cooldown apart.
+    await vi.advanceTimersByTimeAsync(DEFAULT_COOLDOWN_MS - 1)
+    expect(d.notify).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(d.notify).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(d.notify).mock.calls[2]).toEqual(['leader-a', alert('model-refusal', 3_900, REFUSED)])
+    watcher.dispose()
+  })
+
+  for (const [kind, settled] of [
+    ['closed', evidence({ pending: false })],
+    ['processing', evidence({ progress: 'progress' })],
+  ] as const) {
+    it(`stops repeating once the message is ${kind}`, async () => {
+      let settledNow = false
+      const d = deps({ read: vi.fn(async () => (settledNow ? settled : refusal())) })
+      const watcher = new DeliveryProgressWatcher(d, defaults)
+      watcher.schedule(request({ sentAtMs: 0 }))
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(d.notify).toHaveBeenCalledTimes(1)
+
+      settledNow = true
+      await vi.advanceTimersByTimeAsync(DEFAULT_COOLDOWN_MS * 4)
+      expect(d.notify).toHaveBeenCalledTimes(1)
+      expect(d.read).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+      watcher.dispose()
+    })
+  }
+
+  it('stops repeating at the 24 hour maximum age', async () => {
+    const d = deps({ read: vi.fn(async () => refusal()) })
+    const watcher = new DeliveryProgressWatcher(d, defaults)
+    watcher.schedule(request({ sentAtMs: 0 }))
+
+    await vi.advanceTimersByTimeAsync(86_400_000)
+    // Alerts at 5 minutes and then every 30 minutes; the last one is 47 cooldowns later.
+    const contents = vi.mocked(d.notify).mock.calls.map(call => call[1])
+    expect(contents).toHaveLength(48)
+    expect(contents[0]).toBe(alert('model-refusal', 300, REFUSED))
+    expect(contents[47]).toBe(alert('model-refusal', 84_900, REFUSED))
+
+    // The expired message never alerts again and leaves no timer behind.
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(d.notify).toHaveBeenCalledTimes(48)
+    expect(vi.getTimerCount()).toBe(0)
+    watcher.dispose()
+  })
+
+  it('limits every message of one recipient by the same cooldown', async () => {
+    const d = deps({ read: vi.fn(async () => refusal()) })
+    const watcher = new DeliveryProgressWatcher(d, defaults)
+    watcher.schedule(request({ msgId: 1, sentAtMs: 0 }))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(d.notify).toHaveBeenCalledTimes(1)
+
+    // A second stalled message to the same recipient is not alerted while the
+    // recipient cooldown from the first one is still running.
+    expect(watcher.schedule(request({ msgId: 2, sentAtMs: 0 }))).toBe(true)
+    await vi.advanceTimersByTimeAsync(DEFAULT_COOLDOWN_MS - 1)
+    expect(d.notify).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(d.read).mock.calls.map(call => call[0].msgId)).toEqual([1, 2])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(d.notify).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(d.notify).mock.calls.every(call => call[1].includes('msgId=1 reason=model-refusal'))).toBe(true)
+    watcher.dispose()
   })
 })
