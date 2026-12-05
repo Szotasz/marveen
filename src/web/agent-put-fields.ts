@@ -16,7 +16,7 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
   'engine', 'codexConfigDir',
   'claudeMd', 'soulMd', 'mcpJson', 'model',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-  'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
+  'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'env',
 ] as const
 
 // APIAGENTWRITE1104: the fields that change what an agent is told (CLAUDE.md, SOUL.md), what it runs (.mcp.json: a
@@ -29,11 +29,13 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
 // AGENTRENAME1125: displayName is the owner's too. It is what people and other installs read for the agent (the
 // dashboard, the federation roster a peer pulls, Gromzo, a generated Slack manifest), so a sub-agent holding the
 // token must not rename itself or another agent.
+// env: the agent's own non-secret environment (agent-env.ts) reaches its claude process and every hook command under
+// it, so only the owner sets it, like the launch flags above.
 export const AGENT_PUT_OWNER_FIELDS = [
   'engine', 'codexConfigDir',
   'claudeMd', 'soulMd', 'mcpJson',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-  'customProvider', 'codeMode', 'skillOverrides', 'displayName',
+  'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'env',
 ] as const
 
 /** The owner-only fields present in a PUT body, in AGENT_PUT_OWNER_FIELDS order. A field set to null or '' counts:

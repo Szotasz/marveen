@@ -595,6 +595,21 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 
 `displayName` (optional) is the name people read for the agent: the dashboard, the federation roster a peer pulls, Gromzo and a generated Slack manifest. The agent id, its folder and every route stay the folder name. Without it, the folder name shows with a capital first letter. It is edited in the agent detail window with the pencil next to the name, and needs the owner login (`PUT /api/agents/<name>` `{"displayName": "..."}`; the shared token cannot write it). The text becomes one line without control characters, cut to 60 characters; an empty name removes the field.
 
+`env` (optional) is the agent's own, NON-SECRET environment: `{"NAME": "value"}`. It reaches the agent's claude process and every hook command under it. The dashboard strips the `env` key from `.claude/settings.json` and `settings.local.json` on every start (#2497), so this field is the supported place for a per-agent variable.
+- Writing: `PUT /api/agents/<name>` `{"env": {...}}`, with the owner login only; the shared token and the agent itself cannot write it. `null` or `{}` removes the field.
+- Reserved names (fail-closed: the whole save is refused and nothing is written):
+  - every name this install's own code reads or sets (generated from the code: `src/web/agent-env-reserved.ts`, `node scripts/gen-agent-env-reserved.mjs`);
+  - path and loader variables (`PATH`, `HOME`, `NODE_*`, `LD_*`, `DYLD_*` and the like);
+  - the proxy variables in any letter case;
+  - every `CLAUDE*`, `ANTHROPIC_*` and `MARVEEN_*`;
+  - the channel, git, SSH and TLS-trust variables.
+- A value is one line (no line break, NUL or other control character) of at most 1024 characters; at most 32 variables.
+- A secret does NOT belong here: the value sits in plain text in `agent-config.json` and the agent can read it. Secrets go into the Vault (an MCP server's env with a `vault:<id>` reference).
+- Only a local Claude agent's launch exports it: a Codex or remote agent's save is refused, and it does not apply to the main agent.
+- The launch command exports these right after the channel-state fence and BEFORE its other fixed exports, so the dashboard's value wins on a clash. They are checked again at launch, and an entry that fails is left out; the log names it, never its value.
+- Not secret, and not hidden either: the stored map is part of the `GET /api/agents` answer, so every agent holding the fleet token can read every agent's env.
+- It takes effect at the next start.
+
 ---
 
 ## templates/ -- Agent Creation Templates

@@ -223,6 +223,25 @@ export function readAgentDisplayName(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
+/** The agent's own non-secret env map as stored (agent-env.ts), unvalidated: the launch validates it again. */
+export function readAgentEnv(name: string): unknown {
+  try {
+    const config = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))
+    return config && typeof config === 'object' ? config.env : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Writes an env map checked by checkAgentEnv; an empty map removes the key. */
+export function writeAgentEnv(name: string, env: Record<string, string>): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (Object.keys(env).length === 0) delete config.env
+  else config.env = env
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 /** An empty name removes the key, so readAgentDisplayName falls back to the title-cased id again (AGENTRENAME1125). */
 export function writeAgentDisplayName(name: string, displayName: string): void {
   const configPath = join(agentDir(name), 'agent-config.json')

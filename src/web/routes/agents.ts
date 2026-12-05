@@ -47,6 +47,8 @@ import {
   writeAgentModel,
   readAgentDisplayName,
   writeAgentDisplayName,
+  readAgentEnv,
+  writeAgentEnv,
   readAgentTagline,
   writeAgentTagline,
   readAgentSecurityProfile,
@@ -168,6 +170,7 @@ import { readActiveModelFromProjectDir, readContextTokensFromProjectDir } from '
 import { detectPermissionMode, detectBackgroundAgents } from '../../pane-state.js'
 import { activityState, type ActivityState } from '../pane-liveness.js'
 import { checkAgentPutFields, checkConfigPutFields, AGENT_PUT_WRITABLE_FIELDS, agentPutOwnerFields } from '../agent-put-fields.js'
+import { checkAgentEnv } from '../agent-env.js'
 import { detectReauthNeeded } from '../reauth-detect.js'
 import { readAutoRestartConfig, writeAutoRestartConfig } from '../auto-restart-store.js'
 import { readContextGuardConfig, mergeContextGuardConfig, previewContextGuardMerge, seedContextGuardForNewAgent } from '../context-guard-store.js'
@@ -554,6 +557,8 @@ export interface AgentSummary {
   engine: AgentEngine
   codexConfigDir: string | null
   claudePlan: string | null
+  /** The agent's own non-secret env as stored (agent-env.ts). */
+  env: Record<string, unknown>
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
    *  never the token), or null when the agent is not on a token plan. */
@@ -729,6 +734,8 @@ function getAgentSummary(name: string): AgentSummary {
     securityProfile: readAgentSecurityProfile(name),
     ...readAgentEngineConfigSafe(name),
     claudePlan: readAgentClaudePlan(name),
+    // The agent's own non-secret env as stored (agent-env.ts); the launch exports only the entries that pass the check.
+    env: (() => { const e = readAgentEnv(name); return e && typeof e === 'object' && !Array.isArray(e) ? e as Record<string, unknown> : {} })(),
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
     hasTelegram: tg.hasTelegram,
@@ -2915,6 +2922,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       modelProfile?: string | null
       customProvider?: string | null
       displayName?: unknown
+      env?: unknown
     }
 
     // Unknown fields are rejected rather than silently dropped -- see
@@ -2954,6 +2962,20 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const cleaned = typeof raw === 'string' && Array.from(raw).length <= OWNER_DISPLAY_NAME_MAX_INPUT ? ownerDisplayName(raw) : null
       if (cleaned === null) { json(res, { error: 'invalid_display_name' }, 400); return true }
       displayNameNext = cleaned ?? ''
+    }
+    // The agent's own non-secret env (agent-env.ts): checked whole, before the first write; one refused entry refuses
+    // the save. It reaches only a local Claude launch, so a non-empty map is refused where nothing would apply it: a
+    // Codex agent and a remote agent. (The main agent never gets here: its PUT branch above is read-only for this.)
+    let envNext: Record<string, string> | undefined
+    if (data.env !== undefined) {
+      const check = checkAgentEnv(data.env)
+      if (!check.ok) { json(res, { error: check.error, rejected: check.rejected }, 400); return true }
+      if (Object.keys(check.env).length > 0) {
+        const engineNext = data.engine ?? readAgentEngineConfigSafe(name).engine
+        const where = engineNext === 'codex' ? 'a Codex agent' : readAgentRemoteHost(name) ? 'a remote agent' : null
+        if (where) { json(res, { error: `env is not applied to ${where}: only a local Claude sub-agent's launch exports it` }, 400); return true }
+      }
+      envNext = check.env
     }
 
     // MIOAGENTINSTALL1114 (plan 4.2, 7.5; Dani B1, B2): a package agent's CLAUDE.md must keep starting with the
@@ -3099,6 +3121,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       writeAgentCustomProvider(name, data.customProvider || null)
     }
     if (displayNameNext !== undefined) writeAgentDisplayName(name, displayNameNext)
+    if (envNext !== undefined) writeAgentEnv(name, envNext)
     if (data.authMode !== undefined) {
       writeAgentAuthMode(name, data.authMode)
       if (data.authMode === 'api' && typeof data.apiKey === 'string' && data.apiKey.trim()) {

@@ -67,7 +67,7 @@ describe('checkAgentPutFields', () => {
       'engine', 'codexConfigDir',
       'claudeMd', 'soulMd', 'mcpJson', 'model',
       'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-      'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
+      'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'env',
     ])
     expect(AGENT_PUT_WRITABLE_FIELDS).not.toContain('securityProfile')
   })
