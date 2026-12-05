@@ -10,6 +10,8 @@ const ROOT = join(import.meta.dirname, '..', '..')
 const APP = readFileSync(join(ROOT, 'web', 'app.js'), 'utf-8')
 const HU = readFileSync(join(ROOT, 'web', 'lang', 'hu.js'), 'utf-8')
 const EN = readFileSync(join(ROOT, 'web', 'lang', 'en.js'), 'utf-8')
+const CSS = readFileSync(join(ROOT, 'web', 'style.css'), 'utf-8')
+const INDEX = readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')
 
 function fnSource(name: string): string {
   const start = APP.indexOf(`async function ${name}(`)
@@ -111,5 +113,21 @@ describe('the three call sites (source)', () => {
       expect(HU, k).toMatch(new RegExp(`'${k.replace(/\./g, '\\.')}':\\s*'[^']+'`))
       expect(EN, k).toMatch(new RegExp(`'${k.replace(/\./g, '\\.')}':\\s*'[^']+'`))
     }
+  })
+
+  // The onboarding call site runs under the wizard's overlay (z-index 10000), while a page dialog sits at the base
+  // .modal-overlay level (1000): without this rule the dialog opens behind the wizard, unseen and unclickable. The
+  // layout itself is measured by the browser probe; this binds the rule and its order against the wizard.
+  it('a dialog opened while the onboarding wizard is up stacks above the wizard', () => {
+    const wizard = CSS.match(/\.onboarding-overlay\s*\{\s*z-index:\s*(\d+);?\s*\}/)
+    const above = CSS.match(/\.onboarding-overlay\.active\s*~\s*\.modal-overlay\s*\{\s*z-index:\s*(\d+);?\s*\}/)
+    expect(wizard).not.toBeNull()
+    expect(above).not.toBeNull()
+    expect(Number(above![1])).toBeGreaterThan(Number(wizard![1]))
+    // confirmDialog puts its overlay into <body> after the wizard, the order the sibling rule needs.
+    const dlgAt = APP.indexOf('function confirmDialog(')
+    expect(dlgAt).toBeGreaterThan(-1)
+    expect(APP.slice(dlgAt, APP.indexOf('\n}\n', dlgAt))).toMatch(/document\.body\.appendChild\(overlay\)/)
+    expect(INDEX).toMatch(/<body>\s*(<!--[^]*?-->\s*)?<div class="modal-overlay onboarding-overlay" id="onboardingOverlay"/)
   })
 })
