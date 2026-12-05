@@ -44,6 +44,11 @@ function setup() {
         sorter: kanbanCardSorter,
         hint: renderKanbanSearchHint,
         sorts: KANBAN_SORTS,
+        getSort: () => kanbanSortBy,
+        allowsDrag: kanbanSortAllowsDrag,
+        priorityDue: kanbanPriorityDueCompare,
+        dueState: kanbanDueState,
+        dueLabel: kanbanDueLabel,
       }`,
     ctx,
   )
@@ -56,6 +61,11 @@ function setup() {
     sorter: () => (a: Card, b: Card) => number
     hint: () => void
     sorts: string[]
+    getSort: () => string
+    allowsDrag: () => boolean
+    priorityDue: (a: Card, b: Card) => number
+    dueState: (dueSec: unknown, status: string, nowMs?: number) => string | null
+    dueLabel: (dueSec: number) => string
   }
   return { api, hint }
 }
@@ -135,6 +145,94 @@ describe('kanbanCardSorter', () => {
     expect(values[0]).toBe('manual')
     expect(values.slice(1)).toEqual([...api.sorts])
   })
+  it('the default is priority_due, and the dropdown preselects it', () => {
+    expect(setup().api.getSort()).toBe('priority_due')
+    expect(INDEX_HTML).toMatch(/<option value="priority_due" selected/)
+  })
+  it('priority_due goes through kanbanPriorityDueCompare', () => {
+    api.setSort('priority_due')
+    expect(api.sorter()).toBe(api.priorityDue)
+  })
+})
+
+describe('kanbanPriorityDueCompare', () => {
+  const { api } = setup()
+  const order = (list: Card[]) => list.slice().sort(api.priorityDue).map((x) => x.id)
+  const DAY = 86400
+
+  it('orders by priority urgent > high > normal > low', () => {
+    expect(order([
+      { id: 'l', priority: 'low', sort_order: 0 },
+      { id: 'n', priority: 'normal', sort_order: 1 },
+      { id: 'u', priority: 'urgent', sort_order: 2 },
+      { id: 'h', priority: 'high', sort_order: 3 },
+    ])).toEqual(['u', 'h', 'n', 'l'])
+  })
+  it('a missing or unknown priority counts as normal', () => {
+    expect(order([
+      { id: 'low', priority: 'low' },
+      { id: 'none', sort_order: 1 },
+      { id: 'high', priority: 'high' },
+      { id: 'odd', priority: 'whatever', sort_order: 2 },
+      { id: 'n', priority: 'normal', sort_order: 0 },
+    ])).toEqual(['high', 'n', 'none', 'odd', 'low'])
+  })
+  it('inside one priority the nearest due date comes first, undated cards after the dated ones', () => {
+    expect(order([
+      { id: 'nodue', priority: 'high', sort_order: 0 },
+      { id: 'later', priority: 'high', due_date: 1_800_000_000 + 5 * DAY, sort_order: 1 },
+      { id: 'soon', priority: 'high', due_date: 1_800_000_000, sort_order: 2 },
+      { id: 'nulldue', priority: 'high', due_date: null, sort_order: -1 },
+    ])).toEqual(['soon', 'later', 'nulldue', 'nodue'])
+  })
+  it('priority beats due date: an undated urgent card is above a dated normal one', () => {
+    expect(order([
+      { id: 'normal-dated', priority: 'normal', due_date: 1_800_000_000 },
+      { id: 'urgent-undated', priority: 'urgent' },
+    ])).toEqual(['urgent-undated', 'normal-dated'])
+  })
+  it('same priority and due date fall back to sort_order (the drag order)', () => {
+    expect(order([
+      { id: 'b', priority: 'normal', due_date: 1_800_000_000, sort_order: 2.5 },
+      { id: 'a', priority: 'normal', due_date: 1_800_000_000, sort_order: 1 },
+      { id: 'c', priority: 'normal', sort_order: 9 },
+      { id: 'd', priority: 'normal', sort_order: 3 },
+    ])).toEqual(['a', 'b', 'd', 'c'])
+  })
+  it('a non-numeric due_date is treated as no due date, not as NaN', () => {
+    expect(order([
+      { id: 'bad', priority: 'normal', due_date: 'garbage', sort_order: 0 },
+      { id: 'ok', priority: 'normal', due_date: 1_800_000_000, sort_order: 1 },
+    ])).toEqual(['ok', 'bad'])
+  })
+})
+
+describe('kanbanDueState / kanbanDueLabel', () => {
+  const { api } = setup()
+  // Due dates are stored as UTC midnight of the picked day (epoch seconds).
+  const day = (iso: string) => Date.parse(iso + 'T00:00:00Z') / 1000
+  // "now" at local noon, so the local calendar day is unambiguous in any TZ.
+  const now = new Date(2026, 11, 5, 12, 0, 0).getTime()
+
+  it('formats the picked day as month.day.', () => {
+    expect(api.dueLabel(day('2026-12-15'))).toBe('12.15.')
+    expect(api.dueLabel(day('2027-01-03'))).toBe('01.03.')
+  })
+  it('before today is overdue, today and tomorrow are soon, later is normal', () => {
+    expect(api.dueState(day('2026-12-04'), 'planned', now)).toBe('overdue')
+    expect(api.dueState(day('2026-12-05'), 'planned', now)).toBe('soon')
+    expect(api.dueState(day('2026-12-06'), 'in_progress', now)).toBe('soon')
+    expect(api.dueState(day('2026-12-07'), 'planned', now)).toBe('normal')
+  })
+  it('a done card is never overdue or soon', () => {
+    expect(api.dueState(day('2026-11-01'), 'done', now)).toBe('normal')
+    expect(api.dueState(day('2026-12-05'), 'done', now)).toBe('normal')
+  })
+  it('no due date gives null', () => {
+    expect(api.dueState(null, 'planned', now)).toBeNull()
+    expect(api.dueState(undefined, 'planned', now)).toBeNull()
+    expect(api.dueState(0, 'planned', now)).toBeNull()
+  })
 })
 
 describe('renderKanbanSearchHint', () => {
@@ -193,8 +291,11 @@ describe('wiring', () => {
     expect(lanes.split('.sort(kanbanCardSorter())').length - 1).toBe(2)
     expect(board).toContain('renderKanbanSearchHint()')
   })
-  it('cards are draggable only in manual order, on mouse and on touch', () => {
-    expect(APP_JS).toContain("el.draggable = kanbanSortBy === 'manual'")
+  it('cards are draggable only in manual and priority_due order, on mouse and on touch', () => {
+    expect(APP_JS).toContain('el.draggable = kanbanSortAllowsDrag()')
+    const { api } = setup()
+    for (const s of ['manual', 'priority_due']) { api.setSort(s); expect(api.allowsDrag()).toBe(true) }
+    for (const s of ['seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']) { api.setSort(s); expect(api.allowsDrag()).toBe(false) }
     const touch = slice(APP_JS, 'function wireKanbanCardTouchDnD(el, card) {', 'const p = e.touches[0]')
     expect(touch).toContain('if (!el.draggable) return')
   })
@@ -208,7 +309,7 @@ describe('wiring', () => {
       ...[...INDEX_HTML.matchAll(/data-i18n(?:-placeholder)?="(kanban\.filter\.(?:search|sort)_[a-z_]+)"/g)].map((m) => m[1]),
       ...[...APP_JS.matchAll(/t\('(kanban\.filter\.search_[a-z_]+)'/g)].map((m) => m[1]),
     ])
-    expect(used.size).toBe(13)
+    expect(used.size).toBe(14)
     for (const [lang, src] of Object.entries(LANG)) {
       for (const key of used) expect(src, `${lang}: ${key}`).toContain(`'${key}':`)
     }

@@ -1266,13 +1266,19 @@ let kanbanGroupByInitialized = false
 // persisted: a filter that survives a reload and hides most of the board is a
 // trap, and this one is typed in a second.
 let kanbanSearchQuery = ''
-// Card order inside a column: 'manual' (sort_order, i.e. the drag order --
-// the default and the only one where drag & drop makes sense) | 'seq_asc' |
-// 'seq_desc' | 'created_asc' | 'created_desc' | 'updated_desc'. Persisted in
-// localStorage.
-let kanbanSortBy = 'manual'
+// Card order inside a column: 'priority_due' (the default: priority, then
+// nearest due date, then sort_order -- see kanbanPriorityDueCompare) |
+// 'manual' (sort_order only, i.e. the pure drag order) | 'seq_asc' |
+// 'seq_desc' | 'created_asc' | 'created_desc' | 'updated_desc'. Drag & drop
+// works in 'manual' and 'priority_due' (there it reorders inside one
+// priority + due bucket). Persisted in localStorage.
+let kanbanSortBy = 'priority_due'
 // Every value the sort dropdown offers besides 'manual'.
-const KANBAN_SORTS = ['seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']
+const KANBAN_SORTS = ['priority_due', 'seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']
+// The sorts under which a drop changes the visible order (both read sort_order).
+function kanbanSortAllowsDrag() {
+  return kanbanSortBy === 'manual' || kanbanSortBy === 'priority_due'
+}
 // Which swimlane keys (assignee name or priority value) are collapsed. Lives
 // for the page session only -- intentionally not persisted across reloads.
 const kanbanCollapsedLanes = new Set()
@@ -1338,8 +1344,16 @@ async function loadKanban() {
         const storedHiddenCols = JSON.parse(localStorage.getItem('marveen.kanbanHiddenColumns') || '[]')
         if (Array.isArray(storedHiddenCols)) kanbanHiddenColumns = new Set(storedHiddenCols)
       } catch { /* ignore malformed storage */ }
-      const storedSort = localStorage.getItem('marveen.kanbanSortBy')
-      if (KANBAN_SORTS.includes(storedSort)) {
+      // '.v2' since 'priority_due' became the default. The legacy key's
+      // 'manual' was the old default (also written by any touch of the
+      // dropdown), so it is NOT carried over: it would silently keep the board
+      // in drag order. A legacy non-default choice (seq/created/updated) is.
+      const storedV2 = localStorage.getItem('marveen.kanbanSortBy.v2')
+      const storedLegacy = localStorage.getItem('marveen.kanbanSortBy')
+      const storedSort = (storedV2 === 'manual' || KANBAN_SORTS.includes(storedV2))
+        ? storedV2
+        : (KANBAN_SORTS.includes(storedLegacy) ? storedLegacy : null)
+      if (storedSort) {
         kanbanSortBy = storedSort
         const sortSel = document.getElementById('kanbanSortBy')
         if (sortSel) sortSel.value = storedSort
@@ -1477,7 +1491,7 @@ document.getElementById('kanbanGroupBy').addEventListener('change', (e) => {
 
 document.getElementById('kanbanSortBy')?.addEventListener('change', (e) => {
   kanbanSortBy = e.target.value
-  localStorage.setItem('marveen.kanbanSortBy', kanbanSortBy)
+  localStorage.setItem('marveen.kanbanSortBy.v2', kanbanSortBy)
   renderKanban()
 })
 
@@ -1674,10 +1688,60 @@ function kanbanCardMatchesSearch(card) {
   return String(card.title || '').toLowerCase().includes(q.toLowerCase())
 }
 
+// The default in-column order ('priority_due'): priority urgent > high >
+// normal > low (a missing/unknown priority counts as normal, as everywhere
+// else on the board); inside one priority the nearest due_date first, cards
+// without a due date after the dated ones; then sort_order, i.e. the drag
+// order, so a manual drag still decides inside one priority + due bucket.
+// Pure (reads only its arguments) so it can be tested on its own.
+// due_date is INTEGER unix SECONDS (db.ts normaliseCardDate); only the
+// relative order matters here, so the unit is not converted.
+const KANBAN_PRIORITY_RANK = { urgent: 0, high: 1, normal: 2, low: 3 }
+function kanbanPriorityDueCompare(a, b) {
+  const rank = (c) => KANBAN_PRIORITY_RANK[c.priority] ?? KANBAN_PRIORITY_RANK.normal
+  const byPriority = rank(a) - rank(b)
+  if (byPriority) return byPriority
+  const due = (c) => (typeof c.due_date === 'number' && Number.isFinite(c.due_date) && c.due_date > 0 ? c.due_date : null)
+  const da = due(a), db = due(b)
+  if (da !== null && db === null) return -1
+  if (da === null && db !== null) return 1
+  if (da !== null && db !== null && da !== db) return da - db
+  return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)
+}
+
+// Calendar day of a card due date as "YYYY-MM-DD". The edit modal stores the
+// <input type="date"> value as UTC midnight and reads it back with
+// toISOString, so the UTC date IS the day the user picked, in every timezone.
+function kanbanDueDay(dueSec) {
+  return new Date(dueSec * 1000).toISOString().slice(0, 10)
+}
+
+// Hungarian short date of a due date: "12.15." (month.day.).
+function kanbanDueLabel(dueSec) {
+  const [, m, d] = kanbanDueDay(dueSec).split('-')
+  return `${m}.${d}.`
+}
+
+// Urgency of a due date for the card badge: 'overdue' (the day is before
+// today and the card is not done), 'soon' (due today or tomorrow, i.e. the
+// end of the due day is at most 48h away), 'normal', or null without a due
+// date. A done card is never overdue/soon. "Today" is the viewer's local day.
+function kanbanDueState(dueSec, status, nowMs = Date.now()) {
+  if (typeof dueSec !== 'number' || !Number.isFinite(dueSec) || dueSec <= 0) return null
+  if (status === 'done') return 'normal'
+  const now = new Date(nowMs)
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const days = (Date.parse(kanbanDueDay(dueSec)) - today) / 86400000
+  if (days < 0) return 'overdue'
+  if (days <= 1) return 'soon'
+  return 'normal'
+}
+
 // Comparator for the cards inside one column, per the sort dropdown. Cards
 // without a seq (there should be none, but the field is nullable) sort last in
 // both directions rather than jumping to the top on a NaN comparison.
 function kanbanCardSorter() {
+  if (kanbanSortBy === 'priority_due') return kanbanPriorityDueCompare
   if (kanbanSortBy === 'seq_asc') {
     return (a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity)
   }
@@ -2454,7 +2518,7 @@ function createCardEl(card, embeddedChildren = []) {
   // a seq sort the drop would be accepted and then have no visible effect --
   // a move that looks like it failed. So the card is simply not draggable
   // there; the touch path reads the same flag.
-  el.draggable = kanbanSortBy === 'manual'
+  el.draggable = kanbanSortAllowsDrag()
   const agentLive = kanbanAgentLiveLevel(card)
   if (agentLive) el.dataset.agentLive = agentLive.level
 
@@ -2481,18 +2545,22 @@ function createCardEl(card, embeddedChildren = []) {
       ? `<span class="kanban-card-assignee"><span class="assignee-dot unknown">${escapeHtml(rawAssignee[0])}</span>${escapeHtml(rawAssignee)}</span>`
       : ''
 
+  // Bottom badge row: project, priority, due date. The due badge is red when
+  // overdue and orange when due within ~48h (kanbanDueState).
   let dueHtml = ''
-  if (card.due_date) {
-    const d = new Date(card.due_date * 1000)
-    const now = new Date()
-    const overdue = d < now && card.status !== 'done'
-    const label = d.toLocaleDateString('hu-HU', { month: 'short', day: 'numeric' })
-    dueHtml = `<span class="kanban-card-due ${overdue ? 'overdue' : ''}">${label}</span>`
+  const dueState = kanbanDueState(card.due_date, card.status)
+  if (dueState) {
+    const dueLabel = kanbanDueLabel(card.due_date)
+    const dueText = dueState === 'overdue' ? `${t('kanban.card.overdue')} ${dueLabel}` : dueLabel
+    dueHtml = `<span class="kanban-card-due ${escapeAttr(dueState)}" title="${escapeAttr(t('kanban.card.due_tooltip', { date: kanbanDueDay(card.due_date) }))}">${escapeHtml(dueText)}</span>`
   }
 
   const projectHtml = card.project
     ? `<span class="kanban-card-project">${escapeHtml(card.project)}</span>`
     : ''
+  const priorityKey = KANBAN_PRIORITY_RANK[card.priority] !== undefined ? card.priority : 'normal'
+  const priorityHtml = `<span class="kanban-card-priority priority-${escapeAttr(priorityKey)}">${escapeHtml(t(`kanban.priority.${priorityKey}`))}</span>`
+  const badgesHtml = `<div class="kanban-card-badges">${projectHtml}${priorityHtml}${dueHtml}</div>`
 
   // Label footer pills: at most 3 shown + a "+N" overflow indicator. Each pill
   // (except the overflow one) toggles that label into the active label-filter
@@ -2582,10 +2650,10 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
 
   el.innerHTML = `
-    ${projectHtml}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
-    <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${dueHtml}${waitHtml}${blockedHtml}${evidenceHtml}</div>
+    <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
+    ${badgesHtml}
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
     </div>
@@ -2679,7 +2747,7 @@ function wireKanbanColumnDnD(col) {
     // Calculate sort_order based on position
     const cards = [...col.querySelectorAll('.kanban-card')]
     const idx = cards.findIndex((c) => c.dataset.id === cardId)
-    let sortOrder = idx
+    const sortOrder = kanbanDropSortOrder(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, idx)
 
     try {
       const card = kanbanCards.find((candidate) => candidate.id === cardId)
@@ -2916,7 +2984,8 @@ async function kanbanTouchEnd(e) {
     newStatus = col.dataset.status
     const after = getDragAfterElement(col, p.clientY)
     const others = [...col.querySelectorAll('.kanban-card:not(.dragging)')]
-    sortOrder = after ? others.indexOf(after) : others.length
+    const pos = after ? others.indexOf(after) : others.length
+    sortOrder = kanbanDropSortOrder(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, pos)
   }
   endTouchDrag()
   // Released outside any target: treat as a cancelled drag, not a move.
@@ -2960,6 +3029,27 @@ function wireKanbanCardTouchDnD(el, card) {
   }, true)
 }
 
+// sort_order to send for a drop between the cards prevId and nextId (DOM
+// neighbours, either may be missing). 'manual' keeps the historical
+// behaviour: the DOM index. Under 'priority_due' the column is not in
+// sort_order order, so an index means nothing there; the dropped card gets
+// the midpoint of its neighbours' sort_order instead (the column is REAL),
+// which reorders it among them when they share its priority + due bucket.
+// Dropped next to a card of another bucket, the auto-sort puts it back into
+// its own bucket on the next render -- the drop cannot override priority.
+function kanbanDropSortOrder(prevId, nextId, fallback) {
+  if (kanbanSortBy !== 'priority_due') return fallback
+  const so = (id) => {
+    const c = id ? kanbanCards.find((x) => x.id === id) : null
+    return c && Number.isFinite(Number(c.sort_order)) ? Number(c.sort_order) : null
+  }
+  const p = so(prevId), n = so(nextId)
+  if (p !== null && n !== null) return (p + n) / 2
+  if (p !== null) return p + 1
+  if (n !== null) return n - 1
+  return fallback
+}
+
 function getDragAfterElement(col, y) {
   const els = [...col.querySelectorAll('.kanban-card:not(.dragging)')]
   let closest = null
@@ -2998,9 +3088,31 @@ function openNewCardModal(status) {
   document.getElementById('cardEditStatus').value = status || 'planned'
   populateAssigneeSelect('cardAssignee')
   populateProjectSuggestions()
+  updateCardCreateHint()
   openModal(cardModalOverlay)
   setTimeout(() => document.getElementById('cardTitle').focus(), 200)
 }
+
+// Non-blocking hint in the NEW-card dialog when the project or the due date is
+// empty: the board orders by priority + due date and groups by project, so a
+// card without them sinks to the end of its bucket. Saving is never blocked
+// (POST /api/kanban only warns too). Hidden while editing an existing card.
+function updateCardCreateHint() {
+  const hint = document.getElementById('cardCreateHint')
+  if (!hint) return
+  const creating = !document.getElementById('cardEditId').value
+  const noProject = !document.getElementById('cardProject').value.trim()
+  const noDue = !document.getElementById('cardDue').value
+  const key = !creating ? null
+    : noProject && noDue ? 'kanban.modal.hint_missing_both'
+      : noProject ? 'kanban.modal.hint_missing_project'
+        : noDue ? 'kanban.modal.hint_missing_due' : null
+  hint.hidden = !key
+  hint.textContent = key ? t(key) : ''
+}
+document.getElementById('cardProject')?.addEventListener('input', updateCardCreateHint)
+document.getElementById('cardDue')?.addEventListener('input', updateCardCreateHint)
+document.getElementById('cardDue')?.addEventListener('change', updateCardCreateHint)
 
 function populateAssigneeSelect(selectId, selected) {
   const sel = document.getElementById(selectId)
@@ -3689,6 +3801,7 @@ async function showCardDetail(card) {
     document.getElementById('cardEditStatus').value = card.status
     populateAssigneeSelect('cardAssignee', card.assignee)
     populateProjectSuggestions()
+    updateCardCreateHint()
     openModal(cardModalOverlay)
   }
 

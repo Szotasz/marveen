@@ -26,6 +26,7 @@ import {
   getStuckKanbanCards,
   getBoardSummary,
   type TokenPruneLag,
+  normaliseCardDate,
 } from '../../db.js'
 import { hasControlOrBidiChar, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../../board-text.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
@@ -84,6 +85,27 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
 // Every key POST /api/kanban/:id/move accepts; anything else is a 400, same
 // rule as the PUT above.
 const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait'] as const
+
+// Soft warnings on card creation (POST /api/kanban). The board is ordered by
+// priority + due date and grouped by project, so both are expected on a new
+// card -- but POST stays warn-only, a missing field never refuses the card.
+// due_date counts as missing when it would be stored as NULL, i.e. after the
+// same normalisation createKanbanCard applies (an unparseable date is missing).
+export type KanbanCreateWarning = 'missing_project' | 'missing_due_date'
+
+export function kanbanCreateWarnings(data: Record<string, unknown>): KanbanCreateWarning[] {
+  const warnings: KanbanCreateWarning[] = []
+  if (typeof data.project !== 'string' || data.project.trim() === '') warnings.push('missing_project')
+  if (normaliseCardDate(data.due_date) === null) warnings.push('missing_due_date')
+  return warnings
+}
+
+export function kanbanCreateWarningText(warnings: readonly KanbanCreateWarning[]): string {
+  const project = warnings.includes('missing_project')
+  const due = warnings.includes('missing_due_date')
+  const what = project && due ? 'projekt és határidő' : project ? 'projekt' : due ? 'határidő' : ''
+  return what ? `A kártya létrejött, de nincs megadva ${what}. Érdemes pótolni: a tábla prioritás és határidő szerint rendez.` : ''
+}
 
 // Evidence on done (one human, many agents). The owner cannot re-check every
 // card a fleet of agents closes, so an AGENT may only close a card by saying
@@ -1209,7 +1231,13 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }
       throw err
     }
-    json(res, { ok: true, id })
+    // Soft warning, never a refusal (same reasoning as the unknown-key warn above):
+    // the board orders by priority + due date and groups by project, so a card
+    // without them still gets created, and the caller is told what is missing.
+    const warnings = kanbanCreateWarnings(data)
+    json(res, warnings.length > 0
+      ? { ok: true, id, warnings, warning_text: kanbanCreateWarningText(warnings) }
+      : { ok: true, id })
     return true
   }
 

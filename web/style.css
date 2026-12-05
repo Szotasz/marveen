@@ -1257,12 +1257,45 @@ main {
 .assignee-dot.agent { background: var(--success); }
 .assignee-dot.unknown { background: var(--text-muted); }
 
+/* Bottom badge row: project, priority, due date (createCardEl). */
+.kanban-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.kanban-card-badges .kanban-card-project { margin-bottom: 0; }
+.kanban-card-priority {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: color-mix(in oklch, var(--text-muted) 12%, transparent);
+}
+.kanban-card-priority.priority-urgent { color: var(--danger); background: var(--danger-soft); }
+.kanban-card-priority.priority-high { color: var(--accent); background: color-mix(in oklch, var(--accent) 12%, transparent); }
 .kanban-card-due {
   font-size: 10px;
   color: var(--text-muted);
   margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
 }
-.kanban-card-due.overdue { color: var(--danger); font-weight: 600; }
+.kanban-card-due.overdue { color: var(--danger); background: var(--danger-soft); font-weight: 600; }
+.kanban-card-due.soon {
+  color: var(--warning, #d97706);
+  background: color-mix(in srgb, var(--warning, #d97706) 12%, transparent);
+  font-weight: 600;
+}
+
+/* Non-blocking hint in the new-card dialog (updateCardCreateHint). */
+.kanban-create-hint {
+  font-size: 12px;
+  color: var(--warning, #d97706);
+  margin: 0 0 10px;
+}
 
 .kanban-card-labels {
   display: flex;
