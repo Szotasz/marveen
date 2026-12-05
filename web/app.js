@@ -1711,9 +1711,16 @@ function kanbanPriorityDueCompare(a, b) {
 
 // Calendar day of a card due date as "YYYY-MM-DD". The edit modal stores the
 // <input type="date"> value as UTC midnight and reads it back with
-// toISOString, so the UTC date IS the day the user picked, in every timezone.
+// toISOString, so for a UTC-midnight value the UTC date IS the day the user
+// picked, in every timezone. Any other value is a real instant (normaliseCardDate
+// accepts ISO strings with an offset: "2026-12-15T00:00:00+01:00" is stored as
+// 12-14T23:00Z); its day is the viewer's LOCAL calendar day, otherwise the badge
+// would show 12.14. and turn overdue a day early.
 function kanbanDueDay(dueSec) {
-  return new Date(dueSec * 1000).toISOString().slice(0, 10)
+  const d = new Date(dueSec * 1000)
+  if (dueSec % 86400 === 0) return d.toISOString().slice(0, 10)
+  const pad = (x) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 // Hungarian short date of a due date: "12.15." (month.day.).
@@ -2747,7 +2754,7 @@ function wireKanbanColumnDnD(col) {
     // Calculate sort_order based on position
     const cards = [...col.querySelectorAll('.kanban-card')]
     const idx = cards.findIndex((c) => c.dataset.id === cardId)
-    const sortOrder = kanbanDropSortOrder(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, idx)
+    const sortOrder = kanbanDropSortOrder(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, idx, cardId)
 
     try {
       const card = kanbanCards.find((candidate) => candidate.id === cardId)
@@ -2985,7 +2992,7 @@ async function kanbanTouchEnd(e) {
     const after = getDragAfterElement(col, p.clientY)
     const others = [...col.querySelectorAll('.kanban-card:not(.dragging)')]
     const pos = after ? others.indexOf(after) : others.length
-    sortOrder = kanbanDropSortOrder(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, pos)
+    sortOrder = kanbanDropSortOrder(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, pos, cardId)
   }
   endTouchDrag()
   // Released outside any target: treat as a cancelled drag, not a move.
@@ -3035,19 +3042,32 @@ function wireKanbanCardTouchDnD(el, card) {
 // sort_order order, so an index means nothing there; the dropped card gets
 // the midpoint of its neighbours' sort_order instead (the column is REAL),
 // which reorders it among them when they share its priority + due bucket.
-// Dropped next to a card of another bucket, the auto-sort puts it back into
-// its own bucket on the next render -- the drop cannot override priority.
-function kanbanDropSortOrder(prevId, nextId, fallback) {
+// A neighbour from ANOTHER bucket is ignored: its sort_order is unrelated to
+// the dragged card's bucket, and averaging with it could leave the card where
+// it was (A=5, B=10 in one bucket, C=1 in the next: A dropped between B and C
+// would get 5.5 and stay above B). Dropped between two foreign cards, the card
+// keeps its own sort_order -- the drop cannot override priority or due date.
+// Two same-bucket neighbours with EQUAL sort_order have no value between them;
+// the card then goes just after them (p + 0.5), which is still a visible move.
+function kanbanDropSortOrder(prevId, nextId, fallback, cardId) {
   if (kanbanSortBy !== 'priority_due') return fallback
+  const find = (id) => (id ? kanbanCards.find((x) => x.id === id) : null) || null
+  const dragged = find(cardId)
+  const sameBucket = (c) => !dragged || kanbanPriorityDueCompare(
+    { priority: c.priority, due_date: c.due_date, sort_order: 0 },
+    { priority: dragged.priority, due_date: dragged.due_date, sort_order: 0 },
+  ) === 0
   const so = (id) => {
-    const c = id ? kanbanCards.find((x) => x.id === id) : null
-    return c && Number.isFinite(Number(c.sort_order)) ? Number(c.sort_order) : null
+    const c = find(id)
+    if (!c || !sameBucket(c)) return null
+    return Number.isFinite(Number(c.sort_order)) ? Number(c.sort_order) : null
   }
   const p = so(prevId), n = so(nextId)
-  if (p !== null && n !== null) return (p + n) / 2
+  if (p !== null && n !== null) return p === n ? p + 0.5 : (p + n) / 2
   if (p !== null) return p + 1
   if (n !== null) return n - 1
-  return fallback
+  const own = dragged && Number.isFinite(Number(dragged.sort_order)) ? Number(dragged.sort_order) : null
+  return own !== null ? own : fallback
 }
 
 function getDragAfterElement(col, y) {
@@ -3789,7 +3809,7 @@ async function showCardDetail(card) {
     document.getElementById('cardPriority').value = card.priority
     document.getElementById('cardProject').value = card.project || ''
     document.getElementById('cardDue').value = card.due_date
-      ? new Date(card.due_date * 1000).toISOString().split('T')[0]
+      ? kanbanDueDay(card.due_date)
       : ''
     document.getElementById('cardStart').value = card.start_date
       ? new Date(card.start_date * 1000).toISOString().split('T')[0]

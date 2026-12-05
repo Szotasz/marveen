@@ -35,6 +35,7 @@ function setup() {
       slice(APP_JS, 'let kanbanSearchQuery', '// Which swimlane keys') +
       slice(APP_JS, 'function kanbanCardMatchesSearch(card)', '// Project + assignee + label filters') +
       slice(APP_JS, 'function renderKanbanSearchHint()', 'function renderKanban()') +
+      slice(APP_JS, '// sort_order to send for a drop', 'function getDragAfterElement') +
       `globalThis.api = {
         setQuery: (q) => { kanbanSearchQuery = q },
         setSort: (s) => { kanbanSortBy = s },
@@ -49,6 +50,8 @@ function setup() {
         priorityDue: kanbanPriorityDueCompare,
         dueState: kanbanDueState,
         dueLabel: kanbanDueLabel,
+        dueDay: kanbanDueDay,
+        dropSortOrder: kanbanDropSortOrder,
       }`,
     ctx,
   )
@@ -66,6 +69,8 @@ function setup() {
     priorityDue: (a: Card, b: Card) => number
     dueState: (dueSec: unknown, status: string, nowMs?: number) => string | null
     dueLabel: (dueSec: number) => string
+    dueDay: (dueSec: number) => string
+    dropSortOrder: (prevId: string | undefined, nextId: string | undefined, fallback: number, cardId: string) => number
   }
   return { api, hint }
 }
@@ -232,6 +237,59 @@ describe('kanbanDueState / kanbanDueLabel', () => {
     expect(api.dueState(null, 'planned', now)).toBeNull()
     expect(api.dueState(undefined, 'planned', now)).toBeNull()
     expect(api.dueState(0, 'planned', now)).toBeNull()
+  })
+})
+
+describe('kanbanDueDay with an offset-stored due date', () => {
+  const { api } = setup()
+  const pad = (x: number) => String(x).padStart(2, '0')
+  const localDay = (ms: number) => {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  }
+
+  it('a UTC-midnight value keeps its UTC day (the date-picker path)', () => {
+    expect(api.dueDay(Date.parse('2026-12-15T00:00:00Z') / 1000)).toBe('2026-12-15')
+  })
+  it('a non-midnight instant uses the local calendar day, not the UTC one', () => {
+    // "2026-12-15T00:00:00+01:00" is stored as 2026-12-14T23:00Z.
+    const ms = Date.parse('2026-12-15T00:00:00+01:00')
+    expect(api.dueDay(ms / 1000)).toBe(localDay(ms))
+    // In a UTC+1 viewer this is the 15th, which the old UTC-day code showed as the 14th.
+    if (new Date(ms).getTimezoneOffset() === -60) expect(api.dueDay(ms / 1000)).toBe('2026-12-15')
+  })
+})
+
+describe('kanbanDropSortOrder (priority_due)', () => {
+  const { api } = setup()
+  const cards: Card[] = [
+    { id: 'A', priority: 'high', due_date: null, sort_order: 5 },
+    { id: 'B', priority: 'high', due_date: null, sort_order: 10 },
+    { id: 'C', priority: 'normal', due_date: null, sort_order: 1 },
+    { id: 'D', priority: 'high', due_date: null, sort_order: 10 },
+    { id: 'E', priority: 'low', due_date: null, sort_order: 3 },
+  ]
+
+  it('ignores a neighbour from another bucket, so the drop is not a no-op', () => {
+    api.setSort('priority_due'); api.setCards(cards)
+    // A dropped between B (same bucket) and C (normal): goes after B, not to 5.5.
+    expect(api.dropSortOrder('B', 'C', 99, 'A')).toBe(11)
+  })
+  it('averages two same-bucket neighbours', () => {
+    api.setSort('priority_due'); api.setCards([...cards.slice(0, 3), { id: 'F', priority: 'high', due_date: null, sort_order: 20 }])
+    expect(api.dropSortOrder('B', 'F', 99, 'A')).toBe(15)
+  })
+  it('equal same-bucket neighbours still move the card (just after them)', () => {
+    api.setSort('priority_due'); api.setCards(cards)
+    expect(api.dropSortOrder('B', 'D', 99, 'A')).toBe(10.5)
+  })
+  it('between two foreign cards the card keeps its own sort_order', () => {
+    api.setSort('priority_due'); api.setCards(cards)
+    expect(api.dropSortOrder('C', 'E', 99, 'A')).toBe(5)
+  })
+  it('manual sort keeps the historical DOM index', () => {
+    api.setSort('manual'); api.setCards(cards)
+    expect(api.dropSortOrder('B', 'C', 7, 'A')).toBe(7)
   })
 })
 
