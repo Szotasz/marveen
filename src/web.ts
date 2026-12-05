@@ -47,6 +47,7 @@ import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runn
 import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
+import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -629,6 +630,8 @@ export function startWebServer(port = 3420): http.Server {
   }
 
   const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
+  // VOICES2-1204: the live voice token server (asks nobody until a voice provider is configured).
+  const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -1005,6 +1008,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     clearInterval(heartbeatGapInterval)
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
+    voiceTokenServer?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)
