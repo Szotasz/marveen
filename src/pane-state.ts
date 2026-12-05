@@ -314,6 +314,10 @@ export function hasBackgroundWork(pane: string | null): boolean {
 // edit rather than a hunt for copies.
 const TURN_ELAPSED = String.raw`(?:\d+h\s*)?(?:\d+m\s*)?\d+s`
 
+// Codex-only copy of TURN_ELAPSED whose `\s` classes are `[ \t]`: `\s` also
+// spans line breaks, so a row split across two lines read as one live status.
+const CODEX_TURN_ELAPSED = TURN_ELAPSED.replace(/\\s/g, '[ \t]')
+
 const BUSY_INDICATORS: RegExp[] = [
   // NOTE: /\besc to interrupt\b/ is NOT in this list.
   // It is checked separately via BUSY_ESC_TO_INTERRUPT_RX scoped to the
@@ -360,7 +364,7 @@ const BUSY_INDICATORS: RegExp[] = [
   // seven lines above the idle footer, so the five-line `esc to interrupt` window
   // below never sees it. Anchored at both ends: a message that quotes the row is
   // prose, not a live status.
-  new RegExp(String.raw`^\s*• Working \(\s*${TURN_ELAPSED}\s*•\s*esc to interrupt\)\s*$`, 'm'),
+  new RegExp(String.raw`^[ \t]*• Working \([ \t]*${CODEX_TURN_ELAPSED}[ \t]*•[ \t]*esc to interrupt\)[ \t]*$`, 'm'),
 ]
 
 // `esc to interrupt` is a footer-region-only busy signal: Claude Code

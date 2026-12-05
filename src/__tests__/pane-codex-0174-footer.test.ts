@@ -41,6 +41,16 @@ describe('Codex 0.174.0 captured footer', () => {
   })
 
   it.each([
+    '• Working (\n1s • esc to interrupt)',
+    '• Working (1m\n16s • esc to interrupt)',
+    '• Working (1s •\nesc to interrupt)',
+  ])('rejects split Working fragments: %s', status => {
+    const pane = (tail: string) => [status, '', separator, '› ', separator, '  model info', tail].join('\n')
+    expect(detectPaneState(pane('  ? for shortcuts'))).toBe('idle')
+    expect(detectPaneState(pane(footer))).toBe('idle')
+  })
+
+  it.each([
     `The footer says: ${footer.trim()}`,
     `${footer} is what the log printed`,
     '  ← for agents',
