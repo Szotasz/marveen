@@ -1,6 +1,7 @@
 // VOICETOKENLEAK1101: buildTtsDirective's text is injected into the agent's prompt, so it
-// reaches the pane and the transcript. The dashboard token VALUE must never be in it: the
-// directive carries a reference to the token file that the shell resolves when it runs.
+// reaches the pane and the transcript. The dashboard token VALUE must never be in it.
+// COMTEXHELPER1205: nor the token file: the command is the helper's tts verb, which reads the token itself (a
+// sub-agent's gate refuses a command that names store/.dashboard-token).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,13 +21,6 @@ const { buildTtsDirective } = await import('../web/voice-directive.js')
 const PROBE_TOKEN = 'probe-token-VOICETOKENLEAK1101-0123456789abcdef'
 const OPTS = { chatId: '12345', agentId: 'kodi', voiceModel: 'eleven_v3' }
 
-// The double-quoted Authorization header word, exactly as the directive's curl line has it.
-function authHeaderWord(directive: string): string {
-  const m = directive.match(/-H ("Authorization: Bearer [^\n]*?") --data-binary @-/)
-  if (!m) throw new Error('no Authorization header in the directive')
-  return m[1]
-}
-
 describe('buildTtsDirective never embeds the dashboard token value', () => {
   let root: string
   beforeEach(() => {
@@ -37,20 +31,15 @@ describe('buildTtsDirective never embeds the dashboard token value', () => {
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-  it('the directive does not contain the token, only a reference to the token file', () => {
+  it('the directive contains neither the token nor the token file', () => {
     writeFileSync(join(state.storeDir, '.dashboard-token'), `${PROBE_TOKEN}\n`)
     const d = buildTtsDirective(OPTS)
     expect(d).not.toBeNull()
     expect(d).not.toContain(PROBE_TOKEN)
     expect(d).not.toContain('0123456789abcdef')
-    expect(authHeaderWord(d as string)).toContain('$(cat ')
-  })
-
-  it('the shell resolves the reference to the token when the command runs (quoting holds)', () => {
-    writeFileSync(join(state.storeDir, '.dashboard-token'), `${PROBE_TOKEN}\n`)
-    const word = authHeaderWord(buildTtsDirective(OPTS) as string)
-    const out = execFileSync('bash', ['-c', `printf '%s' ${word}`], { encoding: 'utf-8' })
-    expect(out).toBe(`Authorization: Bearer ${PROBE_TOKEN}`)
+    expect(d).not.toContain('.dashboard-token')
+    expect(d).not.toContain('$(cat ')
+    expect(d).toContain(' tts kodi 12345 ')
   })
 
   it('a missing token file gives no directive', () => {
