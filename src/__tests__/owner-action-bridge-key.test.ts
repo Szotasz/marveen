@@ -59,7 +59,7 @@ beforeEach(async () => {
   const out = { status: 0 }
   const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
   const url = new URL('http://127.0.0.1:3420/api/auth/users')
-  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw' }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
+  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
   expect(out.status).toBe(201)
   ownerId = getDashboardUser('owner')!.id
   cookie = createSession({ userId: ownerId, username: 'owner' })
@@ -399,7 +399,7 @@ describe('on the real routes', () => {
   it('R4: dashboard users: key + cookie adds and removes one; a logged-out cookie does not', async () => {
     const key = keyOf()
     const withCookie = { authorization: `Bearer ${key}`, cookie: cookieHeader() }
-    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw' })).status).toBe(201)
+    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw', confirm_no_reset_path: true })).status).toBe(201)
     expect((await hit(tryHandleAuth, 'DELETE', '/api/auth/users/second', withCookie)).status).toBe(200)
     revokeSession(cookie)
     expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'third', password: 'super-secret-pw' })).status).toBe(403)
