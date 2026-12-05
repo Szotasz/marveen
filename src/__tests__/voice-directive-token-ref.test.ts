@@ -3,7 +3,7 @@
 // COMTEXHELPER1205: nor the token file: the command is the helper's tts verb, which reads the token itself (a
 // sub-agent's gate refuses a command that names store/.dashboard-token).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -49,5 +49,15 @@ describe('buildTtsDirective never embeds the dashboard token value', () => {
   it('an empty token file gives no directive, as before', () => {
     writeFileSync(join(state.storeDir, '.dashboard-token'), '  \n')
     expect(buildTtsDirective(OPTS)).toBeNull()
+  })
+
+  // After a timeout the voice may already have gone out, so the directive says not to rerun. The words it names are
+  // the helper's own: its timeout branch exits 3 with "did not answer".
+  it('the directive says not to rerun after the helper timed out, in the helper\'s own words', () => {
+    writeFileSync(join(state.storeDir, '.dashboard-token'), `${PROBE_TOKEN}\n`)
+    const d = buildTtsDirective(OPTS)!
+    expect(d).toContain('Ha a parancs 3-as kóddal és "did not answer" üzenettel lép ki, NE futtasd újra')
+    const helper = readFileSync(join(import.meta.dirname, '..', '..', 'scripts', 'lib', 'marveen_api.py'), 'utf-8')
+    expect(helper).toMatch(/did not answer in \{wait_s\} s; read back before you retry a write\.', file=sys\.stderr\)\n\s+return 3/)
   })
 })
