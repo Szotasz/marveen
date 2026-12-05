@@ -227,6 +227,13 @@ describe('patch-discord-plugin.py', () => {
     const bad = run()
     expect(ext().voice).toMatchObject({ enabled: true, endSilenceMs: 1500, conversationIdleMs: 120_000 })
     expect(bad.stderr).toContain('DISCORD_VOICE_END_SILENCE_MS is not a whole number from 500 to 5000 -- using 1500')
+    expect(ext().voice).toMatchObject({ mergeMs: 1500, joinNotice: '' })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_MERGE_MS: '2500', DISCORD_VOICE_JOIN_NOTICE: 'Here {name}.' })
+    run()
+    expect(ext().voice).toMatchObject({ mergeMs: 2500, joinNotice: 'Here {name}.' })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_JOIN_NOTICE: 'two\nlines' })
+    expect(run().stderr).toContain('DISCORD_VOICE_JOIN_NOTICE is longer than 300 characters or not one line')
+    expect(ext().voice.joinNotice).toBe('')
   })
 
   it('the owner and the switch are overrides-only: a .env line never names an owner or turns the overlay off', () => {

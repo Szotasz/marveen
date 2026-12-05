@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
 export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
-  endSilenceMs?: number; conversationIdleMs?: number }
+  endSilenceMs?: number; conversationIdleMs?: number; mergeMs?: number; joinNotice?: string }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type VoiceLib = any
@@ -34,6 +34,8 @@ export interface Utterance {
   sttMs: number
   /** How it got through: the speaker said the name, or went on in a conversation the name opened. */
   via: 'name' | 'conversation'
+  /** How many stretches of speech were joined into this one turn. */
+  parts: number
 }
 
 export const VOICE = {
@@ -44,8 +46,14 @@ export const VOICE = {
   conversationIdleMs: 120_000,
   // A barge-in needs this much speech, so a click or a cough does not cut the reply off.
   bargeInMs: 300,
+  // Speech that starts again within mergeMs of the last stretch's end is the same turn: people pause
+  // to think mid-sentence (measured 2026-12-05: one sentence arrived as two turns 8 s apart).
+  mergeMs: 1_500,
   minSpeechMs: 500,
+  // One STT request covers at most this much audio; longer speech is cut into chunks of one turn.
   maxUtteranceMs: 15_000,
+  // A turn is delivered once this much audio has been collected, even if the speaker goes on.
+  maxTurnMs: 120_000,
   staleMs: 15_000,
   maxQueue: 4,
   leaveGraceMs: 30_000,
@@ -54,8 +62,9 @@ export const VOICE = {
   logMaxBytes: 1_000_000,
 } as const
 
-export const JOIN_NOTICE = (wake: string) =>
-  wake
+/** The join notice: the configured text with {name} put in, or the built-in default. */
+export const JOIN_NOTICE = (wake: string, custom = '') =>
+  custom ? custom.replaceAll('{name}', wake) : wake
     ? `Beléptem. A párosított felhasználók beszédét leírom, és ha a nevemet mondják (${wake}), válaszolok. Hangot nem tárolok.`
     : 'Beléptem. A párosított felhasználók beszédét leírom, és válaszolok. Hangot nem tárolok.'
 
@@ -222,9 +231,25 @@ export interface SessionOptions {
   minSpeechMs?: number
   maxUtteranceMs?: number
   staleMs?: number
+  mergeMs?: number
 }
 
-interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number }
+/** One speaker's turn: the stretches of speech with pauses under mergeMs between them. Transcribed
+ *  stretch by stretch as they end, delivered once, as one text, when no more speech came in time and
+ *  every stretch is transcribed. The wake word gate applies to the whole turn. */
+interface Turn {
+  userId: string
+  parts: string[]
+  audioMs: number
+  sttMs: number
+  firstEnd: number
+  lastEnd: number
+  pending: number // stretches not yet transcribed (or dropped)
+  open: boolean // may still take a stretch
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number; turn: Turn }
 
 export class VoiceSession {
   readonly connection: any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -232,6 +257,7 @@ export class VoiceSession {
   private readonly listening = new Set<string>()
   private readonly playQueue: Buffer[] = []
   private readonly sttQueue: SttJob[] = []
+  private readonly turns = new Map<string, Turn>() // userId -> the turn still taking stretches
   private sttBusy = false
   private destroyed = false
   private lastAddressed: string | null = null
@@ -279,33 +305,107 @@ export class VoiceSession {
     // Unpaired speakers are never subscribed: their audio is not received, decoded or transcribed.
     if (this.destroyed || this.listening.has(userId) || !this.opts.isAllowed(userId)) return
     this.listening.add(userId)
+    // Speech again within mergeMs: the turn waits for this stretch too.
+    const t = this.turns.get(userId)
+    if (t && t.timer) { clearTimeout(t.timer); t.timer = null }
+    if (t && Date.now() - t.lastEnd > (this.opts.mergeMs ?? VOICE.mergeMs)) this.closeTurn(t)
     const v = this.voice
     const stream = this.connection.receiver.subscribe(userId, {
       end: { behavior: v.EndBehaviorType.AfterSilence, duration: this.opts.silenceMs ?? VOICE.silenceMs },
     })
-    const packets: Buffer[] = []
+    let packets: Buffer[] = []
     const maxPackets = (this.opts.maxUtteranceMs ?? VOICE.maxUtteranceMs) / VOICE.frameMs
     const bargeInPackets = VOICE.bargeInMs / VOICE.frameMs
     stream.on('data', (packet: Buffer) => {
-      if (packets.length < maxPackets && packet.length > 0 && packet.length < 65536) packets.push(Buffer.from(packet))
+      if (packet.length > 0 && packet.length < 65536) packets.push(Buffer.from(packet))
       if (packets.length === bargeInPackets) this.bargeIn(userId)
+      // Long speech: the chunk goes to STT now, and the speech goes on in the same turn.
+      if (packets.length >= maxPackets) { this.endStretch(userId, packets, true); packets = [] }
     })
     let finished = false
     const finish = () => {
       if (finished) return
       finished = true
       this.listening.delete(userId)
-      const audioMs = packets.length * VOICE.frameMs
-      if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) return this.drop('too-short', userId, audioMs)
-      this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: Date.now() })
-      if (this.sttQueue.length > VOICE.maxQueue) {
-        const dropped = this.sttQueue.shift()!
-        this.drop('queue-full', dropped.userId, dropped.audioMs)
-      }
-      void this.pumpStt()
+      this.endStretch(userId, packets, false)
     }
     stream.once('end', finish)
     stream.once('error', (e: Error) => { this.opts.log(`voice: receive error ${e.message}`); finish() })
+  }
+
+  /** A stretch of speech ended (silence, or the chunk cap with goingOn): it joins the speaker's open
+   *  turn, or starts one, and goes to STT. */
+  private endStretch(userId: string, packets: Buffer[], goingOn: boolean): void {
+    const audioMs = packets.length * VOICE.frameMs
+    const now = Date.now()
+    let t = this.turns.get(userId)
+    if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) {
+      this.drop('too-short', userId, audioMs)
+      if (t) this.armTurn(t)
+      return
+    }
+    if (!t) {
+      t = { userId, parts: [], audioMs: 0, sttMs: 0, firstEnd: now, lastEnd: now, pending: 0, open: true, timer: null }
+      this.turns.set(userId, t)
+    }
+    t.audioMs += audioMs
+    t.lastEnd = now
+    t.pending++
+    this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: now, turn: t })
+    if (t.audioMs >= VOICE.maxTurnMs) this.closeTurn(t)
+    else if (!goingOn) this.armTurn(t)
+    if (this.sttQueue.length > VOICE.maxQueue) {
+      const dropped = this.sttQueue.shift()!
+      this.drop('queue-full', dropped.userId, dropped.audioMs)
+      this.partDone(dropped.turn)
+    }
+    void this.pumpStt()
+  }
+
+  /** The turn takes no more speech once mergeMs passed after its last stretch with nobody talking. */
+  private armTurn(t: Turn): void {
+    if (!t.open || this.listening.has(t.userId)) return
+    if (t.timer) clearTimeout(t.timer)
+    t.timer = setTimeout(() => { t.timer = null; this.closeTurn(t) },
+      Math.max(0, t.lastEnd + (this.opts.mergeMs ?? VOICE.mergeMs) - Date.now()))
+  }
+
+  private closeTurn(t: Turn): void {
+    if (!t.open) return
+    t.open = false
+    if (t.timer) { clearTimeout(t.timer); t.timer = null }
+    if (this.turns.get(t.userId) === t) this.turns.delete(t.userId)
+    this.flushTurn(t)
+  }
+
+  private partDone(t: Turn, text = '', sttMs = 0): void {
+    t.pending--
+    if (text) t.parts.push(text)
+    t.sttMs += sttMs
+    this.flushTurn(t)
+  }
+
+  /** A closed turn whose every stretch is transcribed: through the gate, then one delivery. */
+  private flushTurn(t: Turn): void {
+    if (t.open || t.pending > 0 || this.destroyed) return
+    t.pending = -1 // delivered or dropped: never again
+    if (t.parts.length === 0) return
+    const text = t.parts.join(' ')
+    // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
+    const named = mentionsWakeWord(text, this.opts.wakeWord)
+    const conv = named ? 'none' : this.conversations.state(t.userId, t.firstEnd)
+    if (conv === 'expired') this.opts.log(`voice: conversation closed reason=idle user=${t.userId}`)
+    if (!named && conv !== 'open') return this.drop('not-addressed', t.userId, t.audioMs, `len=${text.length} parts=${t.parts.length}`)
+    const now = Date.now()
+    if (named) {
+      if (this.opts.wakeWord && !this.conversations.isOpen(t.userId, now)) this.opts.log(`voice: conversation opened user=${t.userId}`)
+      this.conversations.open(t.userId, now)
+    } else this.conversations.touch(t.userId, now)
+    this.lastAddressed = t.userId
+    const via = named ? 'name' : 'conversation'
+    this.opts.log(`voice: delivered user=${t.userId} audio_ms=${t.audioMs} len=${text.length} stt_ms=${t.sttMs} parts=${t.parts.length} via=${via}`)
+    this.opts.onUtterance({ guildId: this.guildId, channelId: this.channelId, userId: t.userId, text,
+      audioMs: t.audioMs, sttMs: t.sttMs, via, parts: t.parts.length })
   }
 
   // One STT request in flight per connection; an utterance that waited longer than staleMs is
@@ -319,38 +419,30 @@ export class VoiceSession {
       while (this.sttQueue.length && !this.destroyed) {
         const job = this.sttQueue.shift()!
         const age = Date.now() - job.tClosed
-        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); continue }
+        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); this.partDone(job.turn); continue }
         await this.transcribe(job, Date.now() + staleMs - age)
       }
     } finally { this.sttBusy = false }
   }
 
+  /** One stretch through STT; its text (or nothing) goes to its turn. */
   private async transcribe(job: SttJob, deadline: number): Promise<void> {
     const channelAtStart = this.channelId
+    let text = ''
+    let sttMs = 0
     try {
       const { reply } = await daemonCall(this.opts.socketPath, { op: 'stt_opus', deadline }, job.framed)
-      if (!reply.ok) return this.opts.log(`voice: helper error ${String(reply.error).slice(0, 120)}`)
-      if (reply.expired) return this.drop('stale', job.userId, job.audioMs, 'in=helper')
+      if (!reply.ok) this.opts.log(`voice: helper error ${String(reply.error).slice(0, 120)}`)
+      else if (reply.expired) this.drop('stale', job.userId, job.audioMs, 'in=helper')
       // The connection went away while STT ran: the transcript belongs to no live session.
-      if (this.destroyed || this.channelId !== channelAtStart) return this.drop('left', job.userId, job.audioMs)
-      const text = String(reply.text ?? '').trim()
-      if (!text) return this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${Number(reply.ms)}`)
-      // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
-      const named = mentionsWakeWord(text, this.opts.wakeWord)
-      const conv = named ? 'none' : this.conversations.state(job.userId, job.tClosed)
-      if (conv === 'expired') this.opts.log(`voice: conversation closed reason=idle user=${job.userId}`)
-      if (!named && conv !== 'open') return this.drop('not-addressed', job.userId, job.audioMs, `len=${text.length}`)
-      const now = Date.now()
-      if (named) {
-        if (this.opts.wakeWord && !this.conversations.isOpen(job.userId, now)) this.opts.log(`voice: conversation opened user=${job.userId}`)
-        this.conversations.open(job.userId, now)
-      } else this.conversations.touch(job.userId, now)
-      this.lastAddressed = job.userId
-      const via = named ? 'name' : 'conversation'
-      this.opts.log(`voice: delivered user=${job.userId} audio_ms=${job.audioMs} len=${text.length} stt_ms=${Number(reply.ms)} via=${via}`)
-      this.opts.onUtterance({ guildId: this.guildId, channelId: this.channelId, userId: job.userId, text,
-        audioMs: job.audioMs, sttMs: Number(reply.ms), via })
+      else if (this.destroyed || this.channelId !== channelAtStart) this.drop('left', job.userId, job.audioMs)
+      else {
+        sttMs = Number(reply.ms) || 0
+        text = String(reply.text ?? '').trim()
+        if (!text) this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${sttMs}`)
+      }
     } catch (e) { this.opts.log(`voice: stt failed user=${job.userId} audio_ms=${job.audioMs}: ${(e as Error).message}`) }
+    this.partDone(job.turn, text, sttMs)
   }
 
   private drop(reason: string, userId: string, audioMs: number, extra = ''): void {
@@ -403,6 +495,8 @@ export class VoiceSession {
     if (this.destroyed) return
     this.destroyed = true
     this.sttQueue.length = 0
+    for (const t of this.turns.values()) if (t.timer) clearTimeout(t.timer)
+    this.turns.clear()
     this.playQueue.length = 0
     try { this.player.stop(true) } catch {}
     try { this.connection.destroy() } catch {}
@@ -573,11 +667,12 @@ export class VoiceController {
         wakeWord: this.cfg.wakeWord,
         silenceMs: this.cfg.endSilenceMs,
         conversationIdleMs: this.cfg.conversationIdleMs,
+        mergeMs: this.cfg.mergeMs,
       }, ch.guildId, channelId, ch.guild.voiceAdapterCreator)
       this.sessions.set(channelId, s)
       try { await s.ready() } catch (e) { this.leave(channelId); throw e }
       this.hooks.log(`voice: joined ${channelId} (DAVE protocol ${s.daveProtocol() ?? 'none'})`)
-      const notice = JOIN_NOTICE(this.cfg.wakeWord)
+      const notice = JOIN_NOTICE(this.cfg.wakeWord, this.cfg.joinNotice)
       await ch.send(notice).catch((e: Error) => this.hooks.log(`voice: join notice not sent: ${e.message}`))
       await s.speak(notice).catch((e: Error) => this.hooks.log(`voice: join notice not spoken: ${e.message}`))
     } finally { this.joining.delete(channelId) }
@@ -608,7 +703,7 @@ export class VoiceController {
   status(): string {
     const lines = [`helper: ${this.helper.ready ? 'running' : 'not running'}`,
       `wake word: ${this.cfg.wakeWord || '(off)'}`,
-      `sentence end: ${this.cfg.endSilenceMs ?? VOICE.silenceMs} ms of silence`,
+      `sentence end: ${this.cfg.endSilenceMs ?? VOICE.silenceMs} ms of silence, joined if speech resumes within ${this.cfg.mergeMs ?? VOICE.mergeMs} ms`,
       `conversation idle limit: ${Math.round((this.cfg.conversationIdleMs ?? VOICE.conversationIdleMs) / 1000)} s`,
       `auto-join channels: ${this.cfg.channels.length ? this.cfg.channels.join(', ') : '(none)'}`]
     for (const [id, s] of this.sessions) lines.push(`in ${id} (guild ${s.guildId}, DAVE ${s.daveProtocol() ?? 'none'})`)

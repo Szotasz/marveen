@@ -131,7 +131,18 @@ describe('voice settings (marveen-ext.json "voice")', () => {
   it('off unless enabled is literally true; channel ids filtered and deduplicated', () => {
     expect(ext.parseVoiceSettings(undefined).enabled).toBe(false)
     expect(ext.parseVoiceSettings({ ...good, enabled: 'yes' }).enabled).toBe(false)
-    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], endSilenceMs: 1500, conversationIdleMs: 120_000, reason: '' })
+    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], endSilenceMs: 1500, conversationIdleMs: 120_000, mergeMs: 1500, joinNotice: '', reason: '' })
+  })
+  it('the merge time and the join notice: in range / one line they are used, anything else is the default', () => {
+    expect(ext.parseVoiceSettings({ ...good, mergeMs: 0, joinNotice: ' Itt {name}, hallgatlak. ' })).toMatchObject({ mergeMs: 0, joinNotice: 'Itt {name}, hallgatlak.' })
+    for (const [m, n] of [[-1, 'a\nb'], [10_001, 'x'.repeat(301)], ['900', 42]])
+      expect(ext.parseVoiceSettings({ ...good, mergeMs: m, joinNotice: n }), String([m, n])).toMatchObject({ enabled: true, mergeMs: 1500, joinNotice: '' })
+  })
+  it('the join notice: the configured text with {name} put in, or the built-in one with the name', () => {
+    for (const name of ['Etelka', 'Nova']) {
+      expect(mv.JOIN_NOTICE(name, 'Hi, {name} here. Say {name} to talk.')).toBe(`Hi, ${name} here. Say ${name} to talk.`)
+      expect(mv.JOIN_NOTICE(name)).toContain(`(${name})`)
+    }
   })
   it('the sentence-end silence and the conversation idle limit: in range they are used, anything else is the default', () => {
     expect(ext.parseVoiceSettings({ ...good, endSilenceMs: 2000, conversationIdleMs: 300_000 })).toMatchObject({ endSilenceMs: 2000, conversationIdleMs: 300_000 })
@@ -180,14 +191,14 @@ describe('a reply to a voice channel', () => {
   })
 })
 
-async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number } = {}) {
+async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number; mergeMs?: number } = {}) {
   const h = await fakeHelper({ text: o.text, texts: o.texts, delayMs: o.delayMs })
   const f = fakeVoiceLib()
   const utts: Array<Record<string, unknown>> = []
   const logs: string[] = []
   const s = new mv.VoiceSession(f.lib, { socketPath: h.path, isAllowed: (id: string) => (o.allowed ?? [PAIRED]).includes(id),
     onUtterance: (u: unknown) => utts.push(u as Record<string, unknown>), log: (m: string) => logs.push(m),
-    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs }, GUILD, VC, {})
+    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs, mergeMs: o.mergeMs ?? 30 }, GUILD, VC, {})
   const speak = (userId: string, ms: number) => {
     f.speakings[0]!.emit('start', userId)
     const st = f.streams.get(userId)
@@ -216,7 +227,7 @@ describe('VoiceSession', () => {
     const t = await session({ text: 'titkos mondat név nélkül' })
     t.speak(PAIRED, 1000); await tick(120)
     expect(t.utts).toEqual([])
-    expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED} audio_ms=1000 len=24`)
+    expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED} audio_ms=1000 len=24 parts=1`)
     expect(t.logs.join('\n')).not.toContain('titkos')
     t.h.close()
   })
@@ -232,7 +243,7 @@ describe('VoiceSession', () => {
     expect(drops).toContain('voice: dropped reason=too-short user=a audio_ms=200')
     expect(drops).toContain('voice: dropped reason=stt-empty user=b audio_ms=600 stt_ms=5')
     expect(drops).toContain('voice: dropped reason=queue-full user=c audio_ms=600')
-    expect(t.logs).toContain('voice: delivered user=d audio_ms=600 len=14 stt_ms=5 via=name')
+    expect(t.logs).toContain('voice: delivered user=d audio_ms=600 len=14 stt_ms=5 parts=1 via=name')
     expect(t.logs.join('\n')).not.toMatch(/titkos|Etelka/)
     t.h.close()
   })
@@ -242,14 +253,89 @@ describe('VoiceSession', () => {
     expect(t.utts).toHaveLength(1)
     t.h.close()
   })
-  it('under 500 ms nothing is transcribed; over 15 s the utterance is capped', async () => {
-    const t = await session()
+  it('under 500 ms nothing is transcribed; speech over 15 s is not cut: chunked for STT, delivered as one turn', async () => {
+    const t = await session({ texts: ['Etelka, első rész', 'második rész', 'A kérdés az, hogy mi legyen.'] })
     t.speak(PAIRED, 200); await tick(80)
     expect(t.h.seen).toEqual([])
-    t.speak(PAIRED, 20_000); await tick(150)
-    expect(t.utts[0]!.audioMs).toBe(15_000)
-    expect(t.h.seen[0]!.bytes).toBe(750 * 6)
+    t.speak(PAIRED, 40_000); await tick(250)
+    expect(t.h.seen.map(x => x.bytes)).toEqual([750 * 6, 750 * 6, 500 * 6])
+    expect(t.utts).toHaveLength(1)
+    expect(t.utts[0]).toMatchObject({ audioMs: 40_000, parts: 3, via: 'name', text: 'Etelka, első rész második rész A kérdés az, hogy mi legyen.' })
     t.h.close()
+  })
+  for (const NAME of ['Etelka', 'Nova']) {
+    it(`${NAME}: a pause shorter than the merge time joins two stretches into one delivery`, async () => {
+      const t = await session({ wakeWord: NAME, mergeMs: 200, delayMs: 30, texts: [`${NAME}, az a helyzet, hogy a természetes`, 'azt kellene kitalálnunk, hogy van.'] })
+      t.speak(PAIRED, 1000); await tick(100) // a thinking pause of 100 ms, the first stretch transcribed meanwhile
+      expect(t.utts).toEqual([])
+      t.speak(PAIRED, 1000); await tick(400)
+      expect(t.utts).toHaveLength(1)
+      expect(t.utts[0]).toMatchObject({ text: `${NAME}, az a helyzet, hogy a természetes azt kellene kitalálnunk, hogy van.`, parts: 2, audioMs: 2000 })
+      t.h.close()
+    })
+    it(`${NAME}: a pause longer than the merge time makes two deliveries`, async () => {
+      const t = await session({ wakeWord: NAME, mergeMs: 100, texts: [`${NAME}, első kérdés`, 'második kérdés'] })
+      t.speak(PAIRED, 1000); await tick(250)
+      expect(t.utts).toHaveLength(1)
+      t.speak(PAIRED, 1000); await tick(250)
+      expect(t.utts.map(u => [u.text, u.via, u.parts])).toEqual([[`${NAME}, első kérdés`, 'name', 1], ['második kérdés', 'conversation', 1]])
+      t.h.close()
+    })
+    it(`${NAME}: another speaker's stretch is never joined into the turn`, async () => {
+      const t = await session({ wakeWord: NAME, allowed: [PAIRED, PAIRED2], mergeMs: 200, texts: [`${NAME}, figyelj`, `${NAME}, én is itt vagyok`, 'és még ez'] })
+      t.speak(PAIRED, 1000); await tick(40)
+      t.speak(PAIRED2, 1000); await tick(40)
+      t.speak(PAIRED, 1000); await tick(500)
+      expect(t.utts.map(u => [u.userId, u.text]).sort()).toEqual([[PAIRED, `${NAME}, figyelj és még ez`], [PAIRED2, `${NAME}, én is itt vagyok`]].sort())
+      t.h.close()
+    })
+    it(`${NAME}: the name anywhere in the turn opens it; without it and without a conversation the whole turn drops`, async () => {
+      const t = await session({ wakeWord: NAME, mergeMs: 200, texts: ['hát, izé', `${NAME}, mondd meg`, 'csak úgy', 'mondom'] })
+      t.speak(PAIRED, 1000); await tick(40); t.speak(PAIRED, 1000); await tick(500)
+      expect(t.utts.map(u => [u.text, u.via, u.parts])).toEqual([[`hát, izé ${NAME}, mondd meg`, 'name', 2]])
+      t.h.close()
+      const u = await session({ wakeWord: NAME, mergeMs: 200, texts: ['csak úgy', 'mondom'] })
+      u.speak(PAIRED, 1000); await tick(40); u.speak(PAIRED, 1000); await tick(500)
+      expect(u.utts).toEqual([])
+      expect(u.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED} audio_ms=2000 len=15 parts=2`)
+      u.h.close()
+    })
+  }
+  it('speech that starts within the merge time holds the turn open however long it lasts', async () => {
+    const t = await session({ mergeMs: 100, texts: ['Etelka, kezdem', 'és ez egy hosszú folytatás'] })
+    t.speak(PAIRED, 1000); await tick(50)
+    t.f.speakings[0]!.emit('start', PAIRED) // starts again 50 ms later, and talks for 300 ms
+    await tick(300)
+    const st = t.f.streams.get(PAIRED)!; for (const p of packets(1000)) st.write(p); st.end()
+    await tick(400)
+    expect(t.utts.map(u => u.parts)).toEqual([2])
+    t.h.close()
+  })
+  it('the gap is measured by the clock, not by a timer that may run late', async () => {
+    const t = await session({ mergeMs: 200, texts: ['Etelka, egy', 'kettő'] })
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-05T08:15:00Z'))
+    t.speak(PAIRED, 1000); await tick(20)
+    vi.setSystemTime(Date.now() + 5_000) // 5 s later by the clock; the merge timer has not run yet
+    t.speak(PAIRED, 1000); await tick(500)
+    expect(t.utts.map(u => u.parts)).toEqual([1, 1])
+    t.h.close()
+  })
+  it('a turn is delivered only when every stretch is transcribed, even if STT is slower than the merge time', async () => {
+    const t = await session({ mergeMs: 30, delayMs: 150, texts: ['Etelka, első', 'második'] })
+    t.speak(PAIRED, 1000); await tick(10); t.speak(PAIRED, 1000)
+    await tick(800)
+    expect(t.utts.map(u => [u.text, u.parts])).toEqual([['Etelka, első második', 2]])
+    t.h.close()
+  })
+  it('a stretch with no text (stt-empty) leaves the turn whole; merge 0 turns joining off', async () => {
+    const t = await session({ mergeMs: 200, texts: ['Etelka, kezdem', '', 'és befejezem'] })
+    t.speak(PAIRED, 1000); await tick(40); t.speak(PAIRED, 1000); await tick(40); t.speak(PAIRED, 1000); await tick(500)
+    expect(t.utts.map(u => [u.text, u.parts])).toEqual([['Etelka, kezdem és befejezem', 2]])
+    t.h.close()
+    const z = await session({ mergeMs: 0, texts: ['Etelka, egy', 'kettő'] })
+    z.speak(PAIRED, 1000); await tick(5); z.speak(PAIRED, 1000); await tick(300)
+    expect(z.utts.map(u => u.parts)).toEqual([1, 1])
+    z.h.close()
   })
   it('STT is one request at a time, and an utterance that waited past staleMs is dropped, not answered late', async () => {
     const t = await session({ allowed: ['a', 'b', 'c'], delayMs: 120, staleMs: 100 })
@@ -291,7 +377,7 @@ describe('VoiceSession', () => {
       vi.setSystemTime(Date.now() + 100_000)
       t.speak(PAIRED, 1000); await tick(120)
       expect(t.utts.map(u => [u.userId, u.via])).toEqual([[PAIRED, 'name'], [PAIRED, 'conversation'], [PAIRED, 'conversation']])
-      expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED2} audio_ms=1000 len=9`)
+      expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED2} audio_ms=1000 len=9 parts=1`)
       t.h.close()
     })
     it(`${NAME}: the conversation closes after the idle limit, and the name opens it again`, async () => {
@@ -433,7 +519,7 @@ async function controller(o: { texts?: string[]; channels?: string[]; groups?: s
   const delivered: unknown[] = []
   const logs: string[] = []
   const groups = Object.fromEntries((o.groups ?? [VC]).map(id => [id, { allowFrom: [] }]))
-  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d', endSilenceMs: 2000, conversationIdleMs: 120_000 }
+  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d', endSilenceMs: 2000, conversationIdleMs: 120_000, mergeMs: 30 }
   const ctl = new mv.VoiceController(f.lib, cfg, client, { ready: true, socketPath: h.path }, {
     access: () => ({ allowFrom: [PAIRED, PAIRED2], groups }),
     ownerId: () => (o.owner === undefined ? PAIRED : o.owner),

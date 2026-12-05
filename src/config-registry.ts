@@ -1694,6 +1694,29 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
   },
   {
+    key: 'DISCORD_VOICE_MERGE_MS',
+    type: 'int',
+    default: 1500,
+    min: 0,
+    max: 10000,
+    description: 'Ha a beszélő egy mondatvégi csend után ennyi ezredmásodpercen belül újra megszólal, a darabok egy üzenetként jutnak az ágenshez (a gondolkodási szünet nem vágja ketté a mondatot). A válasz ennyivel később indulhat. 0: nincs összefűzés. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
+    key: 'DISCORD_VOICE_JOIN_NOTICE',
+    type: 'string',
+    default: '',
+    description: 'A szöveg, amit a bot belépéskor a hangcsatornába ír és felolvas; a {name} helyére a bot neve (DISCORD_VOICE_WAKE_WORD) kerül. Egy sor, legfeljebb 300 karakter. Üresen a beépített magyar szöveg. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    validate: (v: string) => (v.length <= 300 && !/[\u0000-\u001f\u007f]/.test(v)
+      ? null
+      : 'Egy sor, legfeljebb 300 karakter. / One line, at most 300 characters.'),
+  },
+  {
     // A longer idle limit keeps a conversation (sentences without the name) open longer: that widens, so owner-gated.
     key: 'DISCORD_VOICE_CONVERSATION_IDLE_S',
     type: 'int',
