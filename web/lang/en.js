@@ -2890,6 +2890,11 @@ window._i18n.en = {
   'auth.card.token_mode':         'This session signed in with the access token (the Bridge and fleet tools open with their own key, so they never ask for a password). Your password login is still active and works: use it any time on the browser sign-in page.',
   'auth.card.token_mode_signin_desc': 'Issuing keys, pairing a device and managing users take the dashboard login. This browser keeps the access token; the button removes it from here and takes you to the sign-in page.',
   'auth.card.token_mode_signin_btn': 'Sign in with the dashboard password',
+  // PWRESETPATH1205: where a forgotten password's reset code would go
+  'auth.reset_path.ok_slack':      'If you forget your password, the reset code goes to your Slack DM.',
+  'auth.reset_path.ok_telegram':   'If you forget your password, the reset code goes to your private Telegram chat.',
+  'auth.reset_path.missing':       'If you forget your password, the reset code has nowhere to go right now.',
+  'auth.reset_path.confirm':       'Set this password anyway?',
   // DOCKERHTTPS1119: two-step sign-in (TOTP)
   'auth.totp.title':               'Two-step sign-in',
   'auth.totp.desc':                'When it is on, signing in takes a 6-digit code from an authenticator app besides the password. It is off by default.',

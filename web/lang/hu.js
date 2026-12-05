@@ -2892,6 +2892,11 @@ window._i18n.hu = {
   'auth.card.token_mode':         'Ez a munkamenet a hozzáférési tokennel lépett be (a Bridge és a flotta-eszközök saját kulccsal nyitnak, ezért sosem kérnek jelszót). A jelszavas belépésed ettől függetlenül él és működik: böngészőből a bejelentkező oldalon bármikor használhatod.',
   'auth.card.token_mode_signin_desc': 'Kulcs kiadása, eszköz párosítása és felhasználó kezelése a dashboard-bejelentkezéssel megy. Ez a böngésző a hozzáférési tokent őrzi; a gombbal törlöd innen, és a bejelentkező oldalra kerülsz.',
   'auth.card.token_mode_signin_btn': 'Belépés a dashboard-jelszóval',
+  // PWRESETPATH1205: where a forgotten password's reset code would go
+  'auth.reset_path.ok_slack':      'Elfelejtett jelszónál a visszaállító kód a Slack DM-edbe megy.',
+  'auth.reset_path.ok_telegram':   'Elfelejtett jelszónál a visszaállító kód a privát Telegram-chatedbe megy.',
+  'auth.reset_path.missing':       'Elfelejtett jelszónál a visszaállító kód most nem tud hova menni.',
+  'auth.reset_path.confirm':       'Így is beállítod ezt a jelszót?',
   // DOCKERHTTPS1119: two-step sign-in (TOTP)
   'auth.totp.title':               'Kétlépcsős belépés',
   'auth.totp.desc':                'Bekapcsolva a jelszó mellé egy hitelesítő alkalmazás 6 jegyű kódja is kell a belépéshez. Alapból ki van kapcsolva.',

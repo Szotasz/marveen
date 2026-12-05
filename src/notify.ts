@@ -505,6 +505,55 @@ export async function notifySecurityEvent(text: string): Promise<void> {
   }
 }
 
+/** The targets sendOwnerPrivate tries, and ownerPrivateRoute reads without sending: one computation for both. */
+async function privateTargets(setting: SettingFn) {
+  const configured = (await slackTargetFor('owner', setting)).trim().replace(/^#/, '')
+  const slackFirst = !!configured
+  // A D... id is a one-to-one DM channel (the owner's notification DM on most installs): posted to directly. Opening
+  // the DM by user id instead needs conversations.open (im:write), which a bot may lack (measured on this host:
+  // missing_scope). Any other target (a channel name or C/G id) is never used: the DM by user id is.
+  const slackTarget = /^D[A-Z0-9]{6,}$/.test(configured) ? configured : 'dm'
+  const noTelegramAfterSlack = slackFirst && setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
+  const telegramOn = CHANNEL_PROVIDER === 'telegram' && !!CHANNEL_TOKEN
+  const owner = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER)
+  const telegramChat = telegramOn && owner.chatId && /^[1-9]\d*$/.test(owner.chatId) ? owner.chatId : ''
+  return { slackFirst, slackTarget, noTelegramAfterSlack, telegramOn, owner, telegramChat }
+}
+
+/** Why there is no private chat for the reset code (PWRESETPATH1205); never a chat id. */
+export type ResetPathReason = 'several_private_chats' | 'no_private_chat' | 'group_chat' | 'no_channel'
+export type OwnerPrivateRoute = { ok: true; via: 'slack' | 'telegram' } | { ok: false; reason: ResetPathReason }
+
+/**
+ * PWRESETPATH1205 (customer case JUDITBRIDGEPW1205): where sendOwnerPrivate would send the password reset code, or why
+ * it has nowhere to, computed WITHOUT sending anything: the same targets in the same order. It cannot see what only a
+ * send shows (a Slack API error, a D... channel someone else writes in), so `ok` means "a private chat is set up", not
+ * "the code will arrive". The reason comes from the owner-chat resolver: the installer's "0" placeholder with two or
+ * more people paired in a private chat (it refuses to guess), no private pairing at all (groups only, or nobody), a
+ * group named as the owner's chat (a negative id), or no channel the code may use.
+ */
+export async function ownerPrivateRoute(deps: { slackReady?: (target: string, ownerUserId: string) => boolean } = {}): Promise<OwnerPrivateRoute> {
+  let setting: SettingFn
+  try { setting = await loadSetting() } catch { return { ok: false, reason: 'no_channel' } }
+  const { slackFirst, slackTarget, noTelegramAfterSlack, telegramOn, owner, telegramChat } = await privateTargets(setting)
+  let slackReady = false
+  try {
+    const ready = deps.slackReady ?? (await import('./slack-notify.js')).slackSendReady
+    slackReady = ready(slackTarget, setting('SLACK_OWNER_USER_ID'))
+  } catch { /* no Slack module: no Slack route */ }
+  const telegramUsable = !!telegramChat && !noTelegramAfterSlack
+  if (slackFirst && slackReady) return { ok: true, via: 'slack' }
+  if (telegramUsable) return { ok: true, via: 'telegram' }
+  if (slackReady) return { ok: true, via: 'slack' }
+  if (!telegramOn || noTelegramAfterSlack) return { ok: false, reason: 'no_channel' }
+  if (owner.chatId?.startsWith('-')) return { ok: false, reason: 'group_chat' }
+  const why = owner.chatId === null ? owner.reason : ''
+  // The resolver's own wording (owner-chat.ts soleDmOwner); owner-reset-path.test.ts runs its real output through here.
+  if (/ \d+ DM entries, refusing to guess/.test(why)) return { ok: false, reason: 'several_private_chats' }
+  if (/no DM entry|no readable access\.json/.test(why)) return { ok: false, reason: 'no_private_chat' }
+  return { ok: false, reason: 'no_channel' }
+}
+
 /**
  * DASHUSERGATE1123: a message that carries a secret meant for the owner alone (the password reset code). Unlike
  * notifyOwner it goes ONLY to a private one-to-one chat with the owner and has no other way out:
@@ -527,15 +576,7 @@ export async function sendOwnerPrivate(
 ): Promise<{ sent: true; via: 'slack' | 'telegram' } | { sent: false; reason: 'no_private_channel' | 'failed' }> {
   let setting: SettingFn
   try { setting = await loadSetting() } catch { return { sent: false, reason: 'failed' } }
-  const configured = (await slackTargetFor('owner', setting)).trim().replace(/^#/, '')
-  const slackFirst = !!configured
-  // A D... id is a one-to-one DM channel (the owner's notification DM on most installs): posted to directly. Opening
-  // the DM by user id instead needs conversations.open (im:write), which a bot may lack (measured on this host:
-  // missing_scope). Any other target (a channel name or C/G id) is never used: the DM by user id is.
-  const slackTarget = /^D[A-Z0-9]{6,}$/.test(configured) ? configured : 'dm'
-  const noTelegramAfterSlack = slackFirst && setting('NOTIFY_TELEGRAM_FALLBACK') === '0'
-  const ownerChat = resolveAlertDeliveryChat(undefined, CHANNEL_CHAT_ID, CHANNEL_PROVIDER).chatId
-  const telegramChat = CHANNEL_PROVIDER === 'telegram' && CHANNEL_TOKEN && ownerChat && /^[1-9]\d*$/.test(ownerChat) ? ownerChat : ''
+  const { slackFirst, slackTarget, noTelegramAfterSlack, telegramChat } = await privateTargets(setting)
   let tried = false
   const viaSlack = async (): Promise<boolean> => {
     try {
