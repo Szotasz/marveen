@@ -203,9 +203,9 @@ def voice_settings(install_dir, tg):
         log(f"LOUD: DISCORD_VOICE_TTS_VOICE is not a voice model name -- using {VOICE_DEFAULT_TTS}")
         tts = VOICE_DEFAULT_TTS
     voice_dir = os.environ.get("MARVEEN_VOICE_DIR") or os.path.expanduser("~/.local/share/marveen-voice")
-    end_ms = voice_number(install_dir, "DISCORD_VOICE_END_SILENCE_MS", 500, 5000, 1500, tg)
+    end_ms = voice_number(install_dir, "DISCORD_VOICE_END_SILENCE_MS", 500, 5000, 800, tg)
     idle_s = voice_number(install_dir, "DISCORD_VOICE_CONVERSATION_IDLE_S", 15, 1800, 120, tg)
-    merge_ms = voice_number(install_dir, "DISCORD_VOICE_MERGE_MS", 0, 10000, 1500, tg)
+    merge_ms = voice_number(install_dir, "DISCORD_VOICE_MERGE_MS", 0, 10000, 2200, tg)
     notice = (override_value(install_dir, "DISCORD_VOICE_JOIN_NOTICE") or "").strip(tg.JS_TRIM)
     if len(notice) > 300 or any(ord(c) < 32 or ord(c) == 127 for c in notice):
         log("LOUD: DISCORD_VOICE_JOIN_NOTICE is longer than 300 characters or not one line -- using the built-in notice")

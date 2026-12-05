@@ -1685,10 +1685,10 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   {
     key: 'DISCORD_VOICE_END_SILENCE_MS',
     type: 'int',
-    default: 1500,
+    default: 800,
     min: 500,
     max: 5000,
-    description: 'Ennyi ezredmásodperc csend zár le egy mondatot a hangcsatornában (500-5000). Rövidebb érték gyorsabb választ ad, de egy gondolkodási szünet kettévághatja a mondatot. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    description: 'Ennyi ezredmásodperc csend zár le egy beszéd-darabot a hangcsatornában (500-5000); a darab leírása ekkor rögtön elindul. A forduló (amit az ágens egyben kap) csak e csend és a DISCORD_VOICE_MERGE_MS összege után zárul, ha addig nem jött újabb beszéd (alapból 800 + 2200 = 3 s). Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
     module: 'channels',
     secret: false,
     requiresRestart: true,
@@ -1696,7 +1696,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   {
     key: 'DISCORD_VOICE_MERGE_MS',
     type: 'int',
-    default: 1500,
+    default: 2200,
     min: 0,
     max: 10000,
     description: 'Ha a beszélő egy mondatvégi csend után ennyi ezredmásodpercen belül újra megszólal, a darabok egy üzenetként jutnak az ágenshez (a gondolkodási szünet nem vágja ketté a mondatot). A válasz ennyivel később indulhat. 0: nincs összefűzés. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',

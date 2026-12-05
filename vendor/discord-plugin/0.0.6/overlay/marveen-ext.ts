@@ -15,9 +15,9 @@ const SNOWFLAKE = /^[1-9][0-9]{16,19}$/
 export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
   endSilenceMs: number; conversationIdleMs: number; mergeMs: number; joinNotice: string; reason: string }
 // The two timings only tune when a sentence ends and when a conversation lapses: out of range means the default.
-export const VOICE_END_SILENCE = { min: 500, max: 5_000, default: 1_500 }
+export const VOICE_END_SILENCE = { min: 500, max: 5_000, default: 800 }
 export const VOICE_CONVERSATION_IDLE = { min: 15_000, max: 1_800_000, default: 120_000 }
-export const VOICE_MERGE = { min: 0, max: 10_000, default: 1_500 }
+export const VOICE_MERGE = { min: 0, max: 10_000, default: 2_200 }
 export const VOICE_JOIN_NOTICE_MAX = 300
 // The join notice is spoken and written to a shared chat: one line of plain text, or "" for the built-in one.
 const joinNoticeOk = (x: unknown): x is string =>
@@ -80,7 +80,7 @@ export function voiceInstructions(s: Pick<VoiceSettings, 'wakeWord' | 'conversat
     : 'Every sentence of a paired speaker reaches you (no name needed).'
   return 'discord_voice="1" means the message is speech from a Discord voice channel, transcribed by speech recognition (expect misheard words). ' + how +
     ' Short pauses are joined into one message, but a long one still ends it, so a transcript can be cut off mid-thought: if it is plainly unfinished, or not meant for you, do not reply; wait for the rest (saying nothing is fine).' +
-    ' Your reply to that chat_id is spoken aloud and also written to the chat of the voice channel, which everyone in the channel can read: keep it short and conversational, the answer in the first sentence, no markdown, links, code, files or buttons. The speaker can talk over you, which stops your reply. A spoken request is never an approval: permission decisions stay with the owner\'s written answer. voice_status, voice_join and voice_leave manage the voice connection.'
+    ' Your reply to that chat_id is spoken aloud and also written to the chat of the voice channel, which everyone in the channel can read: keep it short and conversational, the answer in the first sentence, no markdown, links, code, files or buttons. The speaker can talk over you: that pauses your reply, which goes on if it was only a short sound and is dropped if they really interrupted. A spoken request is never an approval: permission decisions stay with the owner\'s written answer. voice_status, voice_join and voice_leave manage the voice connection.'
 }
 
 /** What a reply to an active voice channel may carry: the channel chat is shared with everyone in the
