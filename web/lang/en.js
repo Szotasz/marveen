@@ -2895,6 +2895,9 @@ window._i18n.en = {
   'auth.reset_path.ok_telegram':   'If you forget your password, the reset code goes to your private Telegram chat.',
   'auth.reset_path.missing':       'If you forget your password, the reset code has nowhere to go right now.',
   'auth.reset_path.confirm':       'Set this password anyway?',
+  'auth.reset_path.title':         'No way to reset',
+  'auth.reset_path.set_anyway':    'Set it anyway',
+  'auth.reset_path.cancelled':     'The password was not set.',
   // DOCKERHTTPS1119: two-step sign-in (TOTP)
   'auth.totp.title':               'Two-step sign-in',
   'auth.totp.desc':                'When it is on, signing in takes a 6-digit code from an authenticator app besides the password. It is off by default.',

@@ -18036,7 +18036,7 @@ function wireOnboardingLogin(auth) {
     createBtn.disabled = true; onbMsg(t('onboarding.saving'))
     try {
       const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
-      if (sent.cancelled) { createBtn.disabled = false; onbMsg(''); return }
+      if (sent.cancelled) { createBtn.disabled = false; onbMsg(t('auth.reset_path.cancelled'), true); return }
       const { r, d } = sent
       if (r.ok) {
         // DOCKERHTTPS1119: the optional two-step step comes right after this new login, past the sign-in's reload.
@@ -20105,6 +20105,8 @@ async function mintCompanionKey() {
 // PWRESETPATH1205: a password set while a forgotten password's reset code has nowhere to go answers 428 no_reset_path
 // (the reason and the fix in `error`); the owner confirms, and the same request goes again with confirm_no_reset_path.
 // Resolves { r, d }, or { cancelled: true } when the owner did not confirm.
+// PWCONFIRMINLINE1205: the confirmation is the page's own dialog (confirmDialog), not the native window.confirm: the
+// Bridge runs the dashboard in a webview, where nobody could measure that a native dialog shows at all.
 async function postPasswordWithResetPathConfirm(url, payload) {
   const send = async (p) => {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
@@ -20112,7 +20114,15 @@ async function postPasswordWithResetPathConfirm(url, payload) {
   }
   const first = await send(payload)
   if (first.r.status !== 428 || first.d.code !== 'no_reset_path') return first
-  if (!window.confirm(`${first.d.error || t('auth.reset_path.missing')}\n\n${t('auth.reset_path.confirm')}`)) return { cancelled: true }
+  const question = document.createElement('p')
+  question.textContent = t('auth.reset_path.confirm')
+  const confirmed = await confirmDialog({
+    title: t('auth.reset_path.title'),
+    message: first.d.error || t('auth.reset_path.missing'),
+    content: question,
+    okLabel: t('auth.reset_path.set_anyway'),
+  })
+  if (!confirmed) return { cancelled: true }
   return send({ ...payload, confirm_no_reset_path: true })
 }
 
@@ -20158,7 +20168,7 @@ function renderCreateLoginForm(body) {
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
       const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
-      if (sent.cancelled) { msg.textContent = ''; return }
+      if (sent.cancelled) { msg.classList.add('err'); msg.textContent = t('auth.reset_path.cancelled'); return }
       const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.created'); renderAuthCard(); initAuthBanner() }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
@@ -20190,7 +20200,7 @@ function renderSessionPanel(body, status) {
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
       const sent = await postPasswordWithResetPathConfirm('/api/auth/password', { current_password: cur, new_password: p1 })
-      if (sent.cancelled) { msg.textContent = ''; return }
+      if (sent.cancelled) { msg.classList.add('err'); msg.textContent = t('auth.reset_path.cancelled'); return }
       const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.password_changed') }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
