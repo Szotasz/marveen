@@ -260,6 +260,11 @@ def _prompt_refusal(prompt):
             # The Gromzo plugin writes the role itself; only its verified owner counts.
             if attrs.get("sender_role") != "owner" or attrs.get("verified") != "true":
                 return "sender-not-owner"
+            # A message the owner SPOKE to the app's voice assistant (any voice
+            # value): a model wrote its text, and the ledger has no column for
+            # that, so a replay would hand it back as the owner's typed words.
+            if "voice" in attrs:
+                return "voice-marked"
             continue
         if provider == "googlechat":
             why = _googlechat_refusal(source, attrs, cache)
