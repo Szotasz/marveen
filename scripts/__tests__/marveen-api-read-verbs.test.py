@@ -166,9 +166,14 @@ ok(all(r[0] == 2 and not r[3] for r in res), 'R12 vault-login: a bad id, a bad a
    str([(r[0], len(r[3])) for r in res]))
 rc, out, err, seen = run('vault-login', 'dani', 'shop-example-com', status=423, body='{"outcome":"locked"}')
 ok(rc == 1 and 'locked' in err, 'R13 vault-login: a locked entry exits 1 with the outcome on stderr', 'rc=%d err=%s' % (rc, err[:160]))
-rc, out, err, seen = run('vault-logins', body='{"logins":[]}')
+# COMTEXHELPER1205: the list names the caller, or the server has no agent to filter for and answers [].
+rc, out, err, seen = run('vault-logins', 'dani', body='{"logins":[]}')
 g, d = one(seen, 'GET', '/api/vault/web-logins', None)
-ok(rc == 0 and g, 'R14 vault-logins: GET the list', 'rc=%d %s %s' % (rc, d, err[:160]))
+ok(rc == 0 and g and seen[0]['headers'].get('X-Agent-Id') == 'dani', 'R14 vault-logins: GET the list, the agent in X-Agent-Id',
+   'rc=%d %s %s' % (rc, d, err[:160]))
+res = [run(*a) for a in (('vault-logins',), ('vault-logins', 'Dani!'), ('vault-logins', 'dani', 'extra'))]
+ok(all(r[0] == 2 and not r[3] for r in res), 'R14b vault-logins: no agent, a bad agent or an extra argument sends nothing',
+   str([(r[0], len(r[3])) for r in res]))
 
 # --- R15-R19: memory-get and messages-list (APIVERBS1123) --------------------------------------------------
 rc, out, err, seen = run('memory-get', '5131', body='{"id":5131,"content":"x"}')
