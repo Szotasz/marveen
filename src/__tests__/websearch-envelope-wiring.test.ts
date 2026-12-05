@@ -197,7 +197,8 @@ describe('WebSearch envelope: where it lands', () => {
       'mcp__google-calendar__list-events', 'mcp__google-drive__readGoogleDoc', 'mcp__playwright__browser_snapshot', 'Read',
       // CLAUDEAICONN1205: the hosted claude.ai connectors, names as measured in live transcripts
       'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events',
-      'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
+      'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text',
+      'mcp__claude-in-chrome__get_page_text']) {
       expect(hit(tool), tool).toBe(true)
     }
     for (const tool of ['Bash', 'NotebookRead', 'mcp__x__ReadFile', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply',
@@ -217,7 +218,7 @@ describe('WebSearch envelope: where it lands', () => {
     const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
     // the defect: the previous matcher misses every hosted connector tool
     for (const tool of ['mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Drive__read_file_content',
-      'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
+      'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
       expect(new RegExp(prev).test(tool), tool).toBe(false)
       expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
     }

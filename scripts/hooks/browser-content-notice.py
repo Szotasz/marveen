@@ -155,9 +155,9 @@ INSTRUCTION_PATTERNS = [
 # in one mail, and the neighbouring items must not follow it into the log.
 # Their source is logged without query or fragment (a logged-in URL can carry a
 # token). Same server list as ENVELOPE_MCP_SERVERS in src/web/agent-scaffold.ts.
-# CLAUDEAICONN1205: the hosted claude.ai Gmail, Calendar and Drive connectors are the same private text, and the two
+# CLAUDEAICONN1205: the hosted claude.ai Gmail, Calendar, Drive and Claude Docs connectors are the same private text, and the two
 # logged-in browser servers (Claude_Browser, claude-in-chrome) are private like playwright.
-PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|Claude_Browser|claude-in-chrome)__")
+PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__")
 # The browser servers among them: their page text gets the generic label, not the mail one.
 BROWSER_RX = re.compile(r"^mcp__(playwright|Claude_Browser|claude-in-chrome)__")
 EXCERPT_CHARS = 200

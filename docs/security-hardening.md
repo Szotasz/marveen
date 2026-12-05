@@ -535,7 +535,8 @@ Since MCPUNTRUSTED1114 the same default group also covers the catalog's
 servers, a `stripe` server (payment descriptions and metadata are written by
 customers and third parties), and since CLAUDEAICONN1205 the hosted claude.ai
 Gmail, Google Calendar and Google Drive connectors (`mcp__claude_ai_Gmail__...`,
-`mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`) and the
+`mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
+`mcp__claude_ai_Claude_Docs__...`) and the
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`
 (matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can

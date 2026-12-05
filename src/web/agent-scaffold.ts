@@ -2942,11 +2942,11 @@ export const WEBSEARCH_ENVELOPE_SCRIPT = 'browser-content-notice.py'
 export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
 // CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive) reach the agent as
 // mcp__claude_ai_<Server>__<tool> (measured 2026-12-05 in live transcripts: mcp__claude_ai_Gmail__,
-// mcp__claude_ai_Google_Calendar__, mcp__claude_ai_Google_Drive__). They carry the same mail, invites and shared
+// mcp__claude_ai_Google_Calendar__, mcp__claude_ai_Google_Drive__, mcp__claude_ai_Claude_Docs__). They carry the same mail, invites and shared
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'Claude_Browser', 'claude-in-chrome'] as const
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome'] as const
 // Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
