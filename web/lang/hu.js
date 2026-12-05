@@ -2897,6 +2897,9 @@ window._i18n.hu = {
   'auth.reset_path.ok_telegram':   'Elfelejtett jelszónál a visszaállító kód a privát Telegram-chatedbe megy.',
   'auth.reset_path.missing':       'Elfelejtett jelszónál a visszaállító kód most nem tud hova menni.',
   'auth.reset_path.confirm':       'Így is beállítod ezt a jelszót?',
+  'auth.reset_path.title':         'Nincs visszaállító út',
+  'auth.reset_path.set_anyway':    'Beállítom így is',
+  'auth.reset_path.cancelled':     'A jelszó nem állt be.',
   // DOCKERHTTPS1119: two-step sign-in (TOTP)
   'auth.totp.title':               'Kétlépcsős belépés',
   'auth.totp.desc':                'Bekapcsolva a jelszó mellé egy hitelesítő alkalmazás 6 jegyű kódja is kell a belépéshez. Alapból ki van kapcsolva.',
