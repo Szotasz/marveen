@@ -538,7 +538,7 @@ Gmail, Google Calendar and Google Drive connectors (`mcp__claude_ai_Gmail__...`,
 `mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
 `mcp__claude_ai_Claude_Docs__...`) and the
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`
-(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive)__.*`):
+(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is

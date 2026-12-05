@@ -232,6 +232,12 @@ describe('WebSearch envelope: where it lands', () => {
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })
 
+  it('CLAUDEAICONN1205 (Revizor 7514 L1): the operator doc quotes the managed matcher word for word', () => {
+    // a hand-wired copy (settings.local.json) taken from the doc must cover the same servers as the managed group
+    const doc = readFileSync(join(ROOT, 'docs', 'security-hardening.md'), 'utf-8')
+    expect(doc).toContain('(matcher `' + WEBSEARCH_ENVELOPE_MATCHER + '`)')
+  })
+
   it('running the injector twice changes nothing the second time', () => {
     const s: Record<string, any> = {}
     injectWebSearchEnvelope(s)
