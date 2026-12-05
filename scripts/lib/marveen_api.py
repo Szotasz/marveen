@@ -45,6 +45,11 @@ CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 # the status set belongs to the server; this only keeps the value one plain token
 STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
+# tts (COMTEXHELPER1205): a chat id as POST /api/voice/tts takes it (digits only: a private Telegram chat), and a
+# voice model name (hu_HU-imre-medium). The wait is above the route's own 90 s synthesis limit (routes/voice.ts).
+CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
+VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+TTS_TIMEOUT_S = 100
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
 # handful of older rows, not a sweep.
 MAX_SUPERSEDES = 50
@@ -143,6 +148,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   password-reset-request [<dashboard-username>]
                 (a forgotten dashboard password, when the owner asked: the server sends a one-time code to the owner's
                  private chat, and the answer never carries it. Without a name: the only dashboard user)
+  tts <agent> <chat-id> <text-file> [--voice-model <model>]
+                (a voice reply: the file's text, spoken, to the chat through the agent's own channel; exit 0 only when
+                 the server confirms the send, and a failed send keeps the file)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
 The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 
@@ -782,6 +790,24 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'tts':
+        # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
+        # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in
+        # voice. The text comes from a file (never a shell word), the token stays here, and the agent goes in the body
+        # and in X-Agent-Id: the server binds it to the caller (TTSBIND1125) and sends only to a chat that agent's
+        # channel lets in. The synthesis may take up to 90 s on the server, so this call waits longer than the rest.
+        voice_model = take_opt(args, '--voice-model')
+        agent, chat, text_file = positional(args, 3, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(chat, CHAT_ID_RE, 'chat id')
+        body = {'chat_id': chat, 'agent': agent}
+        if voice_model is not None:
+            body['voice_model'] = check(voice_model, VOICE_MODEL_RE, 'voice model')
+        text = read_text(text_file).strip()
+        if not text:
+            fail_usage('tts: the text file is empty')
+        body['text'] = text
+        return 'POST', '/api/voice/tts', body, {'X-Agent-Id': agent}, {'timeout': TTS_TIMEOUT_S, 'require_ok': True}
     if verb == 'vault-logins':
         # COMTEXHELPER1205: the caller names itself in X-Agent-Id (as vault-login does). Without it the shared token
         # names no agent, and the server answers such a caller with an empty list: every agent saw no entries.
@@ -1048,18 +1074,29 @@ def main(argv):
         req.add_header('Content-Type', 'application/json')
     for k, v in headers.items():
         req.add_header(k, v)
+    wait_s = flags.get('timeout', 30)
     try:
-        with OPENER.open(req, timeout=30) as resp:
+        with OPENER.open(req, timeout=wait_s) as resp:
             status, text, resp_headers = resp.status, resp.read().decode('utf-8', 'replace'), resp.headers
     except urllib.error.HTTPError as e:
         status, text, resp_headers = e.code, e.read().decode('utf-8', 'replace'), e.headers
     except (urllib.error.URLError, OSError) as e:
         if isinstance(e, TimeoutError) or isinstance(getattr(e, 'reason', None), TimeoutError):
             # The request may have been sent and processed; only the answer is missing.
-            print(f'FAIL: the dashboard at {api_base()} did not answer in 30 s; read back before you retry a write.', file=sys.stderr)
+            print(f'FAIL: the dashboard at {api_base()} did not answer in {wait_s} s; read back before you retry a write.', file=sys.stderr)
             return 3
         print(f'FAIL: the dashboard at {api_base()} could not be reached ({getattr(e, "reason", e)}).', file=sys.stderr)
         return 3
+    if flags.get('require_ok') and 200 <= status < 300:
+        # tts: the route answers 200 with "ok": false when the voice did not go out (sendVoice refused it). That is a
+        # failure to the agent, and the text file is kept for a retry.
+        try:
+            sent_ok = json.loads(text).get('ok') is True
+        except (ValueError, AttributeError):
+            sent_ok = False
+        if not sent_ok:
+            print(f'FAIL: the server did not confirm the send: {text[:300]}', file=sys.stderr)
+            return 1
     if flags.get('search_header'):
         # The search answers leniently; the label travels only in this header (#1374). Its ABSENCE
         # is printed too: a missing header is a request that failed, not an empty result.

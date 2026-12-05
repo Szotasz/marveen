@@ -704,7 +704,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
     '        "promise-list": ["dani"],',
-    '        "password-reset-request": ["alice"],',
+    '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',
@@ -812,5 +812,72 @@ describe('vault-logins names the caller (COMTEXHELPER1205)', () => {
       expect(r.stderr).toContain('vault-logins <agent>')
     }
     expect(seen).toHaveLength(0)
+  })
+})
+
+// COMTEXHELPER1205: the voice reply the voice directive prescribes. The curl it replaced named the token file on the
+// command line, which a sub-agent's gate refuses; the verb keeps the token in the helper and the text in a file.
+describe('marveen-api.sh: tts', () => {
+  it('POSTs the file text as JSON, with the agent in the body and in X-Agent-Id, and empties the file after', async () => {
+    const f = join(dir, 'tts1', 'api-hang.txt')
+    mkdirSync(dirname(f), { recursive: true })
+    writeFileSync(f, '  Szia! `backtick` és $(nem fut)\nmásodik sor\n')
+    const r = await run(['tts', 'dani', '12345', f, '--voice-model', 'hu_HU-imre-medium'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen).toHaveLength(1)
+    const [s] = seen
+    expect([s.method, s.url]).toEqual(['POST', '/api/voice/tts'])
+    expect(s.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(s.headers['x-agent-id']).toBe('dani')
+    expect(s.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(s.body)).toEqual({ chat_id: '12345', agent: 'dani', voice_model: 'hu_HU-imre-medium', text: 'Szia! `backtick` és $(nem fut)\nmásodik sor' })
+    expect(readFileSync(f, 'utf-8')).toBe('')
+  })
+
+  it('without --voice-model the body carries none (the route picks the default)', async () => {
+    const r = await run(['tts', 'dani', '1', file('api-hang.txt', 'x')])
+    expect(r.code, r.stderr).toBe(0)
+    expect(JSON.parse(seen[0].body)).toEqual({ chat_id: '1', agent: 'dani', text: 'x' })
+  })
+
+  it('a 200 with ok: false (the voice did not go out) exits 1 and keeps the file; so does an answer that is not JSON', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 200, body: '{"ok":false,"message_id":null}' }
+    const r = await run(['tts', 'dani', '1', f])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toMatch(/did not confirm the send/)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+    reply = { status: 200, body: 'not json' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a server error exits 1 and keeps the file', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 500, body: '{"error":"TTS failed"}' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a bad call sends nothing: a malformed agent, chat id or voice model, a missing argument, an empty file', async () => {
+    const f = file('api-hang.txt', 'x')
+    for (const args of [
+      ['tts', 'Dani!', '1', f], ['tts', 'dani', '-100123', f], ['tts', 'dani', 'abc', f], ['tts', 'dani', '1'],
+      ['tts', 'dani', '1', f, '--voice-model', 'a b'], ['tts', 'dani', '1', f, '--voice-model', '../x'],
+      ['tts', 'dani', '1', f, 'extra'],
+    ]) {
+      expect((await run(args)).code, args.join(' ')).toBe(2)
+    }
+    expect((await run(['tts', 'dani', '1', file('api-hang.txt', '  \n')])).code).toBe(2)
+    expect((await run(['tts', 'dani', '1', file('hang-other.txt', '  \n')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('waits longer than the other verbs: above the route\'s 90 s synthesis limit', () => {
+    const src = readFileSync(join(REPO, 'scripts', 'lib', 'marveen_api.py'), 'utf-8')
+    const t = Number(/^TTS_TIMEOUT_S = (\d+)$/m.exec(src)?.[1])
+    expect(t).toBeGreaterThan(90)
+    expect(src).toContain("{'timeout': TTS_TIMEOUT_S, 'require_ok': True}")
+    expect(src).toContain('OPENER.open(req, timeout=wait_s)')
   })
 })
