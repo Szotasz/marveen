@@ -2563,7 +2563,7 @@ const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 export function subshellParts(own) {
   let body = own
   let opens = 0
-  for (let m; (m = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+|\(\s*)/.exec(body));) {
+  for (let m; (m = /^(?:(?:do|then|else|elif|if|while|until|!)(?:\s+|(?=\())|\{\s+|\(\s*)/.exec(body));) {
     if (m[0].startsWith('(')) opens++
     body = body.slice(m[0].length)
   }
@@ -2588,6 +2588,330 @@ function strictCtx(cmd, opts) {
     homeTouched: /(?<![$\w{])HOME(?!\w)/.test(cmd.replace(/\$(?=['"])|["'\\]/g, '')) }
 }
 
+// Pipe consumers: a reader hands its output (a file list) down the pipe, and a reader in the middle passes it on unchanged, so
+// EVERY later stage of the pipe must read, not only the next one. A sequence separator (`;`, `&&`, `||`) ends the pipe,
+// except inside a group or subshell that a pipe feeds: every command in it reads the same stdin (`ls | { echo; xargs rm; }`).
+function restOfPipeOnlyReads(segs, idx) {
+  let depth = 0
+  for (let j = idx + 1; j < segs.length; j++) {
+    const gm = groupMarks(segs[j].own)
+    if (gm.compound) return false // an if / while / until body reads the pipe as its stdin: the condition word says nothing about it
+    depth += gm.opens
+    const w0 = shellWords(gm.body)
+    if (w0 && w0.length) {
+      const w = unwrapRun(w0).rest
+      const n = w.length ? commandName(w) : ''
+      if (!w.length || !stageReads(w, n)) return false
+    } else if (!(gm.closes > 0 && !gm.body)) return false // an empty stage is only a bare closing `}` / `)`
+    depth = Math.max(0, depth - gm.closes)
+    if (depth === 0 && !(segs[j].sep === '|' || segs[j].sep === '|&')) break
+  }
+  return true
+}
+const stageReads = (w, n) => READERS.has(n) || isReadOnlyFsCommand(w, n) || (n === 'xargs' && xargsParse(w).readerCommand)
+
+// A segment's group openers (`(` and `{`, also behind a control word or inside another opener) and closers (`)` and `}`,
+// with the redirections that may follow them: `{ ls; } 2>/dev/null | ...`), and the command between them.
+const REDIR_TAIL_RX = /\s+\d*(?:>>?|<<<?-?|<|>&|&>)\s*\S+\s*$/
+function stripSubst(text) {
+  let out = ''
+  let unmatched = 0
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '\\') { out += text.slice(i, i + 2); i += 2; continue }
+    if (text[i] === '$' && text[i + 1] === '(') {
+      let depth = 0
+      let q = null
+      let j = i + 1
+      for (; j < text.length; j++) {
+        const c = text[j]
+        if (c === '\\') { j++; continue }
+        if (q) { if (c === q) q = null; continue }
+        if (c === "'" || c === '"') { q = c; continue }
+        if (c === '(') depth++
+        else if (c === ')' && --depth === 0) break
+      }
+      out += '$SUBST'
+      if (j >= text.length) { unmatched++; break } // not closed in this segment: its `)` comes in a later one
+      i = j + 1
+      continue
+    }
+    out += text[i++]
+  }
+  return { text: out, unmatched }
+}
+function groupMarks(own) {
+  const subst = stripSubst(own)
+  let body = subst.text
+  let opens = subst.unmatched
+  let compounds = 0 // the if / while / until openers in front of the command: `while if x; then y; fi; do ...` has two
+  // the openers in front of the command, IN ORDER: 'group' for a `(` or `{`, 'compound' for if / while / until (`while(false)` is both)
+  const marks = Array(subst.unmatched).fill('group')
+  for (let m; (m = /^(?:(?:do|then|else|elif|!)(?:\s+|(?=\())|(?:if|while|until)(?:\s+|(?=\()|$)|time\s+(?:-p\s+)?|\{(?:\s+|$)|\(\s*)/.exec(body));) {
+    if (m[0][0] === '(' || m[0][0] === '{') { opens++; marks.push('group') }
+    else if (/^(?:if|while|until)(?:\s|$)/.test(m[0])) { compounds++; marks.push('compound') }
+    body = body.slice(m[0].length)
+  }
+  let tail = body
+  while (REDIR_TAIL_RX.test(tail)) tail = tail.replace(REDIR_TAIL_RX, '')
+  let closes = 0
+  for (let m; (m = /(?:(?<!\\)\s*\)|(?:^|\s)\})$/.exec(tail));) {
+    closes++
+    tail = tail.slice(0, m.index)
+  }
+  return { opens, closes, body: tail.trim(), compound: compounds > 0, compounds, marks }
+}
+
+// The `)` that ends a case pattern at the start of the text (after an optional `(`), or -1. The pattern is ONE shell word: quoted
+// parts may follow each other (`x""`, `"a"b`), a backslash escapes outside single quotes, and only spaces stand before the `)`.
+function caseArmHeadEnd(text) {
+  let j = 0
+  while (j < text.length && /\s/.test(text[j])) j++
+  if (text[j] === '(') j++
+  while (j < text.length && /\s/.test(text[j])) j++
+  const start = j
+  let q = null
+  for (; j < text.length; j++) {
+    const c = text[j]
+    if (c === '\\' && q !== "'") { j++; continue }
+    if (q) { if (c === q) q = null; continue }
+    if (c === "'" || c === '"') { q = c; continue }
+    if (c === ')') return j > start ? j : -1
+    if (/\s/.test(c)) {
+      let k = j
+      while (k < text.length && /\s/.test(text[k])) k++
+      return text[k] === ')' && j > start ? k : -1
+    }
+    if (/[();|&<>`]/.test(c)) return -1
+  }
+  return -1
+}
+// A case arm's command: the text after `case WORD in` (opener) and after the arm's pattern.
+function caseArmCommand(text, opener) {
+  let i = 0
+  const skipWord = () => {
+    while (i < text.length && /\s/.test(text[i])) i++
+    let q = null
+    while (i < text.length) {
+      const c = text[i]
+      if (c === '\\' && q !== "'") { i += 2; continue }
+      if (q) { if (c === q) q = null; i++; continue }
+      if (c === "'" || c === '"') { q = c; i++; continue }
+      if (/\s/.test(c)) break
+      i++
+    }
+  }
+  if (opener) { skipWord(); skipWord(); skipWord() } // case, the word, in
+  const end = caseArmHeadEnd(text.slice(i))
+  return end < 0 ? text.slice(i).trim() : text.slice(i + end + 1).trim()
+}
+// The command of an arm with the cases opened right there taken off (`y) case a in b) cmd`): { cmd, nested }
+function caseArmInner(text, opener) {
+  let cmd = caseArmCommand(text, opener)
+  let nested = 0
+  while (/^case\s/.test(cmd)) { nested++; cmd = caseArmCommand(cmd, true) }
+  return { cmd, nested }
+}
+
+// The programs that stay readers under xargs: the names xargs hands them can be options too (`xargs find` with `. -delete`,
+// `xargs sort` with `-o`, `xargs git diff` with `--output=`, `xargs rg` with `--pre=`), so only programs with no option
+// that writes or runs anything count.
+const XARGS_SAFE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'ls', 'stat', 'echo', 'du', 'basename', 'dirname',
+  'readlink', 'realpath', 'md5', 'md5sum', 'shasum', 'sha256sum', 'cksum', 'nl', 'ps', 'cut', 'tr', 'rev', 'tac', 'strings', 'od',
+  'hexdump', 'column', 'date', 'id', 'kill'])
+const GIT_SAFE_SUBCOMMANDS = new Set(['rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'show-ref', 'describe', 'merge-base', 'status'])
+function gitSubcommand(c) {
+  for (let i = 1; i < c.length; i++) {
+    const v = c[i].value
+    if (v === '-C' || v === '-c') { i++; continue }
+    if (!v.startsWith('-')) return v
+  }
+  return ''
+}
+// xargs: its options (those that take a value skip the next word), the command it runs, and whether it reads its input
+// from a file (-a / --arg-file). A plain xargs echoes; a read-only command under xargs only reads.
+function xargsParse(w) {
+  let i = 1
+  let fileArg = false
+  let template = false // -I / -J / -i / --replace: the command is a template filled with each name
+  while (i < w.length) {
+    const v = w[i].value
+    if (v === '--') { i++; break }
+    if (!v.startsWith('-') || v === '-') break
+    if (v.startsWith('--')) {
+      // getopt_long takes an unambiguous prefix of a long option: `--rep=@` is `--replace=@`, `--arg-f=F` is `--arg-file=F`
+      const long = v.split('=')[0]
+      const longIs = (full) => long.length >= 3 && full.startsWith(long)
+      if (longIs('--arg-file')) fileArg = true
+      if (longIs('--replace')) template = true
+      if (!v.includes('=') && ['--arg-file', '--max-args', '--max-procs', '--delimiter', '--max-chars', '--process-slot-var'].some(longIs)) i++
+      i++
+      continue
+    }
+    for (let k = 1; k < v.length; k++) {
+      if (v[k] === 'i') template = true
+      if (!'nILPdsEaRSJ'.includes(v[k])) continue
+      if (v[k] === 'a') fileArg = true
+      if (v[k] === 'I' || v[k] === 'J') template = true
+      if (k === v.length - 1) i++
+      break
+    }
+    i++
+  }
+  const cmd = w.slice(i)
+  const run = unwrapRun(cmd)
+  const c = run.rest
+  const cn = c.length ? commandName(c) : ''
+  const readerCommand = !cmd.length || (!!c.length && (XARGS_SAFE_READERS.has(cn) || (cn === 'git' && c.length > 1 && !c[1].value.startsWith('-') && GIT_SAFE_SUBCOMMANDS.has(gitSubcommand(c)))))
+  return { cmd, fileArg, readerCommand, template, chdirs: run.chdirs }
+}
+
+// Pipe consumer that acts on names it reads: a stage that acts on the names it reads from its stdin or from a file: an `xargs` that runs a command which
+// is no reader, or a shell that reads its code from stdin (no -c, no script operand). Its names land in the cwd.
+const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish', 'csh', 'tcsh'])
+// FAILCLOSED: a command line with a pipe whose part after the first pipe opens a compound command, a subshell or a group
+// (case, if, while, until, for, select, `(`, `{ `) AND names a pipe consumer anywhere (xargs, gxargs, parallel, a shell) is denied in a
+// cwd that reaches a protected place. Reading such a line stage by stage kept leaving gaps (compounds, case arms, subshells), so the
+// rule does not read it: when the three marks are there, it denies. `{}` (an xargs template) and `${x}` are no group.
+const FC_OPENER_RX = /(?:^|[\s;&|(){}`])(?:case|if|while|until|for|select)(?=[\s(;&|]|$)|\(|\{(?=\s|$)/
+const FC_CONSUMER_RX = new RegExp('(?:^|[\\s;&|(){}`\'"=])(?:\\S*/)?(?:xargs|gxargs|parallel|' + [...STDIN_SHELLS].join('|') + ')(?=[\\s;&|(){}`\'"]|$)')
+function pipeCompoundConsumer(cmd) {
+  const m = /(?<!\|)\|(?!\|)/.exec(cmd) // a pipe (`|`, `|&`), not `||`
+  if (!m) return false
+  return FC_OPENER_RX.test(cmd.slice(m.index + 1)) && FC_CONSUMER_RX.test(cmd)
+}
+const baseName = (w) => (w?.value ?? '').slice((w?.value ?? '').lastIndexOf('/') + 1)
+const PARALLEL_VALUE_SHORT = 'jSNnLlEdIJPCsUW' // short options that take a value (the rest of the word, or the next word)
+const PARALLEL_OPTIONAL_SHORT = 'l' // ... and the one whose value is optional: it never swallows a word that starts with `-`
+const PARALLEL_VALUE_LONG = ['--jobs', '--joblog', '--colsep', '--sshlogin', '--sshloginfile', '--slf', '--delimiter', '--results',
+  '--replace', '--max-args', '--max-replace-args', '--max-lines', '--max-chars', '--eof', '--arg-file-sep', '--arg-sep', '--timeout',
+  '--retries', '--load', '--memfree', '--delay', '--sshdelay', '--workdir', '--wd', '--tagstring', '--extensions', '--extensionreplace',
+  '--halt', '--halt-on-error', '--trc', '--return', '--transfer-file', '--tf', '--basefile', '--bf', '--header', '--rpl', '--parset',
+  '--env', '--tmpdir', '--block', '--nice', '--max-procs']
+const PARALLEL_OPTIONAL_LONG = ['--replace', '--eof', '--max-lines']
+// flags that are the start of a value option (`--tag` of `--tagstring`) or look like one: they take no value
+const PARALLEL_FLAG_LONG = new Set(['--tag', '--resume', '--resume-failed', '--plus', '--cleanup', '--shebang-wrap', '--verbose',
+  '--keep-order', '--null', '--dry-run', '--quote', '--bar', '--progress', '--eta'])
+function parallelParse(w) {
+  let fileArg = false
+  let template = false
+  let inOpts = true
+  let cmdAt = -1
+  const chdirs = []
+  // an option that takes a value swallows the next word; one that looks like a file input is still read as one (fail closed)
+  const takeValue = (i, optional, dir) => {
+    const nx = w[i + 1]?.value
+    if (nx === undefined || (optional && nx.startsWith('-'))) return i
+    if (/^-[0-9A-Za-z]*a|^--arg-file/.test(nx)) fileArg = true
+    if (dir) chdirs.push(nx)
+    return i + 1
+  }
+  for (let i = 1; i < w.length; i++) {
+    const v = w[i].value
+    if (/^::::\+?$/.test(v)) fileArg = true
+    if (v.includes('{') || v.includes('XARGSREPL')) template = true
+    if (!inOpts) continue
+    if (v === '--') { inOpts = false; cmdAt = i + 1; continue }
+    if (v.startsWith('--')) {
+      const long = v.split('=')[0]
+      if (long === '--arg-file' || (long.length >= 5 && '--arg-file'.startsWith(long))) fileArg = true
+      if (long.length >= 4 && '--replace'.startsWith(long)) template = true
+      if (PARALLEL_FLAG_LONG.has(long)) continue
+      // an option in neither table: fail closed, it takes a value (a following `-a FILE` is still read as a file input)
+      const opt = PARALLEL_VALUE_LONG.find((f) => f === long || (long.length >= 5 && f.startsWith(long))) || long
+      const dir = opt === '--workdir' || opt === '--wd'
+      if (v.includes('=')) { if (dir) chdirs.push(v.slice(v.indexOf('=') + 1)); continue }
+      i = takeValue(i, PARALLEL_OPTIONAL_LONG.includes(opt), dir)
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      for (let k = 1; k < v.length; k++) {
+        const ch = v[k]
+        if (ch === 'i' || ch === 'I') template = true
+        if (ch === 'a') fileArg = true
+        if (ch === 'a' || PARALLEL_VALUE_SHORT.includes(ch)) {
+          if (k === v.length - 1) i = ch === 'a' ? i + 1 : takeValue(i, PARALLEL_OPTIONAL_SHORT.includes(ch), false)
+          break
+        }
+      }
+      continue
+    }
+    inOpts = false
+    cmdAt = v.startsWith(':::') ? -1 : i
+  }
+  // the command parallel runs may change its own directory (`parallel env -C DIR rm`), as `--workdir` does
+  if (cmdAt >= 0 && cmdAt < w.length) chdirs.push(...unwrapRun(w.slice(cmdAt)).chdirs)
+  return { kind: 'xargs', fileArg, template, chdirs }
+}
+function stdinConsumer(lead, n0) {
+  let w = lead
+  let n = n0 || baseName(lead[0])
+  if (n === 'busybox' && lead.length > 1) { w = lead.slice(1); n = baseName(w[0]) }
+  if (n === 'xargs' || n === 'gxargs') {
+    const x = xargsParse(w)
+    return x.readerCommand ? null : { kind: 'xargs', fileArg: x.fileArg, template: x.template, chdirs: x.chdirs }
+  }
+  // parallel: a file input (`-a FILE`, glued `-aFILE`, bundled `-ka FILE`, `:::: FILE`, `::::+ FILE`, `--arg-file` or an
+  // abbreviation of it) and a template (-I / --replace / -i, or a `{...}` replacement string in the command). The options are
+  // read the way parallel reads them: an option that takes a value (-j 50%, --joblog F, -I @) swallows the next word, so a
+  // `-a FILE` after it still counts; a short option counts only before the command, where a `-a` is the command's own.
+  if (n === 'parallel') return parallelParse(w)
+  if (STDIN_SHELLS.has(n)) {
+    let sFlag = false
+    let stdinOperand = false
+    const operands = []
+    for (let i = 1; i < w.length; i++) {
+      const v = w[i].value
+      if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(v)) { i++; continue }
+      if (v === '--') continue
+      if (v === '-') { stdinOperand = true; continue }
+      if (/^[-+]/.test(v)) {
+        if (/^-[A-Za-z]*c/.test(v)) { // -c code: judged as shell code elsewhere, but one that runs an xargs reads the pipe too
+          return w.slice(i + 1).some((x) => /(?:^|[\s;&|(])(?:g?xargs|parallel)(?:\s|$)/.test(x.value)) ? { kind: 'shell', fileArg: false } : null
+        }
+        if (/^-[A-Za-z]*s/.test(v)) sFlag = true
+        continue
+      }
+      operands.push(v)
+    }
+    // no script operand, or -s / `-` / /dev/stdin: the shell reads its code from stdin
+    if (sFlag || stdinOperand || !operands.length || operands.every((o) => /^\/dev\/(?:stdin|fd\/0)$/.test(o))) return { kind: 'shell', fileArg: false }
+    return null // a script operand: the file is read by the gates that read scripts
+  }
+  if ((n === 'source' || n === '.') && w.length > 1 && /^\/dev\/(?:stdin|fd\/0)$/.test(w[1].value)) return { kind: 'shell', fileArg: false }
+  return null
+}
+// when the words cannot be split (a brace in `xargs -I{} rm {}`), read the first word of the text
+function looseConsumer(body) {
+  const m = /^(?:\w+=\S*\s+)*(\S+)/.exec(body.trim())
+  if (!m) return null
+  const n = m[1].slice(m[1].lastIndexOf('/') + 1)
+  if (n === 'xargs' || n === 'gxargs' || n === 'parallel') {
+    // the words could not be split because of a `{}`: for xargs that is a template too
+    return { kind: 'xargs', fileArg: /\s(?:-[0-9A-Za-z]*a|--ar|::::)/.test(body), template: /\{\}|\s-[0-9A-Za-z]*[IJi]|\s--replace/.test(body) }
+  }
+  if (STDIN_SHELLS.has(n) && !/\s-[A-Za-z]*c\b/.test(body)) return { kind: 'shell', fileArg: false }
+  return null
+}
+// text a run-time expansion builds: `$`, a backtick, and the marker the segmenter leaves for a plain $(cmd)
+const OPAQUE_RX = /[$`\u0000]/
+// a segment that only prints literal text: `printf '%s\n'` or `echo` with plain words (no expansion, no escape, no option,
+// no wrapper): its output is its words, each on a line, and nothing is built from parts
+function literalPrinter(sg) {
+  const gm = groupMarks(sg.own)
+  if (gm.opens || gm.closes || OPAQUE_RX.test(sg.own)) return false
+  const w = shellWords(gm.body)
+  if (!w || !w.length || w.redirects?.length) return false
+  const n = w[0].value
+  const plain = (x) => /^[\w.@:+=,%/-]+$/.test(x.value) && !x.value.startsWith('-')
+  if (n === 'echo') return w.slice(1).every((x) => plain(x) && !x.value.includes('\\'))
+  if (n === 'printf') return w[1]?.value === '%s\\n' && w.slice(2).every(plain)
+  return false
+}
+
+// The fast path below takes no early `return false` for a command with a pipe, an input redirection, or a name spelled like
+// xargs (a quote, a backslash in the name hides it from a plain text test): the segments judge those.
+const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l/
+
 export function installFileDeny(command, opts = {}) {
   scriptDetail = null
   const cmd = String(command ?? '')
@@ -2606,7 +2930,7 @@ export function installFileDeny(command, opts = {}) {
   const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
-  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd)) return false
+  if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
   // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
   // GATESCRIPTARG1111: a python/node script-file run is no re-shelling program for its quoted arguments (reShellText)
   ctx.reShell = reShellsText(reShellText(cmd, ctx.root))
@@ -2912,6 +3236,10 @@ export function installFileDeny(command, opts = {}) {
     const hits = hitsIn(text, ctx)
     return hits.some((h) => h.kind !== 'ancestor') || (hits.length > 0 && (!ancestorOnlyHolds(text) || dirChangeInScript(text)))
   }
+  // FAILCLOSED (pipe, compound or group, consumer): denied where the cwd reaches a protected place, or a directory change in the line
+  // leaves it unknown (this runs before the segments are walked, so no cd has moved the cwd yet); the finer readings below can
+  // only let a line through that is already past this rule
+  if (pipeCompoundConsumer(cmd) && (DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true
   if (!segs) {
     // The quoting does not resolve: a command substitution with quotes or an expansion inside, most often a plain reader
     // (`echo "$(git log -1 --format='%ad' $c)"`, Dani 56794). A protected path anywhere in it: fail closed. Otherwise
@@ -2930,6 +3258,8 @@ export function installFileDeny(command, opts = {}) {
       if (hitsIn(asCommands, ctx).some((h) => h.kind !== 'ancestor')) return true
     }
     for (const words of roughCommands(cmd)) {
+      const lead = unwrapRun(words).rest
+      if (lead.length && /[|<]/.test(cmd) && stdinConsumer(lead, commandName(lead)) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true // pipe consumer, fail closed
       const git = gitWords(words)
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
@@ -2955,9 +3285,57 @@ export function installFileDeny(command, opts = {}) {
   const cwdStack = []
   let closing = 0
   const literalCds = literalCdSegments(cmdForSegs, segs)
+  // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
+  // a later command in it (after a `;` or `&&`) reads that pipe too
+  const pipeIn = segs.map(() => false)
+  const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
+  const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group that holds it (for the READERS branch)
+  {
+    const open = []
+    segs.forEach((sg, i) => {
+      const top = open.length > 0 ? open[open.length - 1] : null
+      // a later case arm `[(]PATTERN) cmd`: its `(` is the pattern's, not a group's. Read from the text, not the separator:
+      // the segmenter reads `;&` as `;`
+      const armNext = !!top && top.kind === 'compound' && !!top.isCase && caseArmHeadEnd(stripSubst(sg.own).text) >= 0
+      const gm = groupMarks(armNext ? sg.own.replace(/^\s*\(\s*/, '') : sg.own)
+      const isCaseOpener = /^case\s/.test(gm.body)
+      caseArmStart[i] = isCaseOpener || armNext
+      pipeIn[i] = (i > 0 && (segs[i - 1].sep === '|' || segs[i - 1].sep === '|&')) || (open.length > 0 && !!open[open.length - 1].piped)
+      // the openers of this segment, in order: groups, subshells and the if / while / until / for / select / case compounds
+      // (a compound hands its body the stdin that feeds it, until its fi / done / esac; only a compound entry is closed by
+      // those, a group's or subshell's entry by its own `}` / `)`)
+      const marks = [...gm.marks]
+      let closes = gm.closes
+      if (caseArmStart[i]) {
+        // `case W in PATTERN) cmd` and `PATTERN) cmd`: the arm's command may open a compound, a subshell or another case
+        const inner = caseArmInner(gm.body, isCaseOpener)
+        const gi = groupMarks(inner.cmd)
+        if (isCaseOpener) marks.push('case')
+        for (let k = 0; k < inner.nested; k++) marks.push('case')
+        marks.push(...gi.marks)
+        if (/^(?:for|select)(?=[\s(])/.test(gi.body)) marks.push('compound')
+        closes = gi.closes
+      } else if (/^(?:for|select)(?=[\s(])/.test(gm.body)) marks.push('compound')
+      for (const mk of marks) open.push(mk === 'group' ? { kind: 'group', at: i, piped: pipeIn[i] } : { kind: 'compound', at: i, piped: pipeIn[i], isCase: mk === 'case' })
+      if (/^(?:fi|done|esac)(?=[\s<>]|$)/.test(gm.body) && open.length > 0 && open[open.length - 1].kind === 'compound') { // `done < <(cmd)`: the closing paren of the substitution is cut off, its text stays
+        const g = open.pop()
+        // a closing segment that redirects a file into the compound (`done < list`) feeds every command in it
+        if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
+      }
+      for (let k = 0; k < closes; k++) {
+        // a `)` closes a group or subshell only: the `))` of `for ((i=0; i<3; i++))` or a case arm's `)` closes no compound
+        if (open.length === 0 || open[open.length - 1].kind !== 'group') continue // the end of a `$( ... )`, or a stray `)`: no group closes here
+        const g = open.pop()
+        // a closing segment that redirects a file into the group (`{ …; } < list`) feeds every command in it
+        if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
+        if (sg.sep === '|' || sg.sep === '|&') for (let j = g.at; j <= i; j++) pipedGroupEnd.set(j, Math.max(pipedGroupEnd.get(j) ?? -1, i))
+      }
+    })
+  }
   for (const seg of segs) {
     for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
+    const grpEnd = pipedGroupEnd.get(segs.indexOf(seg))
     for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
     // DBGATESUBST1125: this segment runs on a condition when the one before it ended in && or ||
     const at = segs.indexOf(seg)
@@ -3085,6 +3463,36 @@ export function installFileDeny(command, opts = {}) {
       const bemenet = [pipedInText(segs.indexOf(seg)), ...seg.bodies].filter(Boolean).join('\n')
       if (extractDenied(words, bemenet, 0, [own, bemenet].join('\n'))) return true
     }
+    // Pipe consumers: a stage that acts on names it reads from a pipe or a file (an xargs that runs a non-reader, a shell reading
+    // stdin) in a cwd that reaches a protected place, or is lost: the names land there, and the gate cannot see them. It passes
+    // only when its input provably names nothing: no pipe and no file input, or a literal printf / echo right before it.
+    {
+      const bBody0 = groupMarks(seg.own).body
+      const armStart = caseArmStart[segs.indexOf(seg)]
+      const bBody = armStart ? groupMarks(caseArmInner(bBody0, /^case\s/.test(bBody0)).cmd).body : bBody0 // `case x in a) (xargs rm)`: the arm's command, its subshell or brace taken off
+      const bWords = (armStart ? null : words) ?? shellWords(bBody) ?? shellWords(bBody.replace(/\{\}/g, 'XARGSREPL'))
+      let consumer = null
+      let chdirReached = false
+      if (bWords && bWords.length) {
+        const { rest: lead, chdirs } = unwrapRun(bWords)
+        consumer = lead.length ? stdinConsumer(lead, commandName(lead)) : null
+        chdirReached = chdirs.some((d) => !d.startsWith('/') || /[$`~*?[{]/.test(d) || cwdReaches(d)) // `env -C DIR xargs …` runs in DIR
+      } else if (!bWords) consumer = looseConsumer(groupMarks(seg.own).body)
+      // the command xargs runs may change its own directory (`xargs env -C DIR rm`): its names land there, whatever the cwd is
+      const innerReached = !!consumer && (consumer.chdirs ?? []).some((d) => !d.startsWith('/') || /[$`~*?[{]/.test(d) || cwdReaches(d))
+      if (consumer && (ctx.cwdLost || chdirReached || innerReached || cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd)))) {
+        const at = segs.indexOf(seg)
+        // a file or a process substitution is input the gate cannot see. A heredoc or here-string under xargs is a list of names
+        // nobody reads as names; under a shell it is code the gate reads itself, unless an expansion builds it at run time
+        const heredoc = seg.own.includes('<<') || (seg.bodies?.length ?? 0) > 0
+        const fileIn = consumer.fileArg || /(?<!<)<(?!<)/.test(seg.own)
+          || (consumer.kind === 'xargs' && heredoc)
+          || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
+        // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
+        const literalFeed = !fileIn && !consumer.template && !innerReached && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
+        if ((pipeIn[at] || fileIn) && !literalFeed) return true
+      }
+    }
     if (!rawHits.length && !usesTainted) {
       if (words && words.length && writesIntoCwd(words, name) && (cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd)))) return true
       moveCwd(ownMove, seg, ctx, cwdReaches)
@@ -3107,12 +3515,8 @@ export function installFileDeny(command, opts = {}) {
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
-      const next = segs[segs.indexOf(seg) + 1]
-      if ((seg.sep === '|' || seg.sep === '|&') && next) {
-        const nw = shellWords(next.own)
-        const nn = nw ? commandName(nw) : ''
-        if (!nw || !(READERS.has(nn) || isReadOnlyFsCommand(nw, nn))) return true
-      }
+      if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg)))
+        || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd))) return true
       moveCwd(ownMove, seg, ctx, cwdReaches)
       continue
     }
