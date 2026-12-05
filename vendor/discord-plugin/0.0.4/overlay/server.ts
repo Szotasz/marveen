@@ -254,11 +254,14 @@ const currentOwner = () => resolveOwner(EXT, loadAccess().allowFrom) // MARVEEN-
 let voiceCtl: VoiceController | null = null // MARVEEN-EXT
 let voiceHelper: VoiceHelper | null = null // MARVEEN-EXT
 let voiceStartError = '' // MARVEEN-EXT
+// The voice log: stderr, and with voice started also STATE_DIR/voice.log (0600, rotated); never a transcript. // MARVEEN-EXT
+let voiceLog = (m: string): void => { process.stderr.write(`discord channel: ${m}\n`) } // MARVEEN-EXT
 async function startVoice(): Promise<void> { // MARVEEN-EXT
   const mod = await import('./marveen-voice.ts') // MARVEEN-EXT
   const lib = mod.loadVoiceLib(VOICE.voiceDir) // MARVEEN-EXT
   if ('error' in lib) throw new Error(lib.error) // MARVEEN-EXT
-  const log = (m: string) => process.stderr.write(`discord channel: ${m}\n`) // MARVEEN-EXT
+  const log = mod.voiceFileLog(join(STATE_DIR, 'voice.log'), voiceLog) // MARVEEN-EXT
+  voiceLog = log // MARVEEN-EXT
   const helper = new mod.VoiceHelper(VOICE, join(STATE_DIR, 'voice.sock'), log, () => voiceCtl?.helperDown(), () => voiceCtl?.reconcile()) // MARVEEN-EXT
   voiceHelper = helper // MARVEEN-EXT
   await helper.start() // MARVEEN-EXT
@@ -277,9 +280,9 @@ function deliverVoice(u: Utterance): void { // MARVEEN-EXT
     method: 'notifications/claude/channel', // MARVEEN-EXT
     params: { // MARVEEN-EXT
       content: u.text, // MARVEEN-EXT
-      meta: { chat_id: u.channelId, user: client.users.cache.get(u.userId)?.username ?? u.userId, user_id: u.userId, ts: new Date().toISOString(), discord_voice: '1', audio_ms: String(u.audioMs), stt_ms: String(u.sttMs) }, // MARVEEN-EXT
+      meta: { chat_id: u.channelId, user: client.users.cache.get(u.userId)?.username ?? u.userId, user_id: u.userId, ts: new Date().toISOString(), discord_voice: '1', ...(u.followUp ? { voice_followup: '1' } : {}), audio_ms: String(u.audioMs), stt_ms: String(u.sttMs) }, // MARVEEN-EXT
     }, // MARVEEN-EXT
-  }).catch(err => process.stderr.write(`discord channel: failed to deliver voice transcript to Claude: ${err}\n`)) // MARVEEN-EXT
+  }).catch(err => voiceLog(`voice: failed to deliver user=${u.userId} to Claude: ${err}`)) // MARVEEN-EXT
 } // MARVEEN-EXT
 // F4: the newest delivered message per channel, kept so a restart can recover what came while it was down. // MARVEEN-EXT
 const CURSOR_FILE = join(STATE_DIR, 'backfill-cursor.json') // MARVEEN-EXT
@@ -1030,7 +1033,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // DCEXT1111 A1: a thread under an opted-in channel the bot answered in is followed without @mention. // MARVEEN-EXT
         if (post) botThreads.add(post.id) // DCEXT1111 C4: the post is the bot's own thread // MARVEEN-EXT
         else if (ch?.isThread() && ch.parentId !== null && ch.parentId in loadAccess().groups) botThreads.add(ch.id) // MARVEEN-EXT
-        if (spoken) void voiceCtl?.speak(chat_id, text).catch(err => process.stderr.write(`discord channel: voice reply not spoken: ${err}\n`)) // MARVEEN-EXT
+        if (spoken) void voiceCtl?.speak(chat_id, text).catch(err => voiceLog(`voice: reply not spoken in ${chat_id}: ${err}`)) // MARVEEN-EXT
         const answered = doneMarks.take(chat_id) // DCEXT1111 D4 // MARVEEN-EXT
         if (answered) void answered.react(DONE_REACTION).catch(() => {}) // MARVEEN-EXT
 

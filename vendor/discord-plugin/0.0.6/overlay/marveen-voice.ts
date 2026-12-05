@@ -13,6 +13,7 @@
 // decoder aborted on packets around a DAVE key change and its shared heap stayed broken for
 // every speaker.
 import net from 'node:net'
+import { appendFileSync, chmodSync, renameSync, statSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -30,6 +31,8 @@ export interface Utterance {
   text: string
   audioMs: number
   sttMs: number
+  /** Passed without the name: the same speaker within followUpMs of a spoken reply to them. */
+  followUp: boolean
 }
 
 export const VOICE = {
@@ -42,6 +45,8 @@ export const VOICE = {
   leaveGraceMs: 30_000,
   daemonReadyMs: 120_000,
   daemonCallMs: 60_000,
+  followUpMs: 30_000,
+  logMaxBytes: 1_000_000,
 } as const
 
 export const JOIN_NOTICE = (wake: string) =>
@@ -122,6 +127,38 @@ export function autoJoinTarget(
   return null
 }
 
+/** A log sink that also appends to a 0600 file, rotated to <path>.1 at maxBytes. Callers never pass
+ *  a transcript: what was said is not logged, only who, how long and why it was dropped. A failing
+ *  write never throws into the voice path. */
+export function voiceFileLog(path: string, echo: (m: string) => void, maxBytes: number = VOICE.logMaxBytes): (m: string) => void {
+  let modeChecked = false
+  return (m: string) => {
+    echo(m)
+    const line = `${new Date().toISOString()} ${m.replace(/[\r\n]+/g, ' ')}\n`
+    try {
+      let size = 0
+      try { size = statSync(path).size } catch {}
+      if (size > 0 && size + Buffer.byteLength(line) > maxBytes) { renameSync(path, `${path}.1`); modeChecked = false }
+      appendFileSync(path, line, { mode: 0o600 })
+      if (!modeChecked) { chmodSync(path, 0o600); modeChecked = true }
+    } catch {}
+  }
+}
+
+/** After a spoken reply, the speaker it answered may go on without the name for followUpMs. Only
+ *  that user, and only an utterance that ended inside the window. */
+export class FollowUpWindow {
+  private userId: string | null = null
+  private from = 0
+  private until = 0
+  open(userId: string, now: number, ms: number = VOICE.followUpMs): void { this.userId = userId; this.from = now; this.until = now + ms }
+  /** The reply finished playing: the window runs ms from now (never shorter than it already was). */
+  extend(now: number, ms: number = VOICE.followUpMs): void { if (this.userId && now <= this.until) this.until = Math.max(this.until, now + ms) }
+  admits(userId: string, utteranceEnd: number): boolean {
+    return this.userId === userId && utteranceEnd >= this.from && utteranceEnd <= this.until
+  }
+}
+
 // ---------------------------------------------------------------- helper (daemon) client
 
 interface DaemonReply { ok: boolean; error?: string; [k: string]: unknown }
@@ -184,6 +221,9 @@ export class VoiceSession {
   private readonly sttQueue: SttJob[] = []
   private sttBusy = false
   private destroyed = false
+  private lastAddressed: string | null = null
+  private readonly followUp = new FollowUpWindow()
+  private followUpArmed = false
 
   constructor(private voice: VoiceLib, private opts: SessionOptions, readonly guildId: string,
     readonly channelId: string, adapterCreator: unknown) {
@@ -195,12 +235,18 @@ export class VoiceSession {
       if (/^\[NW\] \[DAVE\]/.test(m) && !/key|token|secret/i.test(m) && !/Failed to decrypt/.test(m)) opts.log(`voice: ${m.slice(0, 160)}`)
     })
     this.connection.on('error', (e: Error) => opts.log(`voice: connection error ${e.message}`))
-    this.connection.on('stateChange', (_a: { status: string }, b: { status: string }) => {
+    this.connection.on('stateChange', (a: { status: string }, b: { status: string }) => {
+      if (a.status !== b.status) opts.log(`voice: connection ${a.status} -> ${b.status}`)
       if (b.status === v.VoiceConnectionStatus.Destroyed) this.destroyed = true
     })
     this.player = v.createAudioPlayer({ behaviors: { noSubscriber: v.NoSubscriberBehavior.Play } })
     this.player.on('error', (e: Error) => opts.log(`voice: player error ${e.message}`))
-    this.player.on('stateChange', (_a: unknown, b: { status: string }) => { if (b.status === v.AudioPlayerStatus.Idle) this.playNext() })
+    this.player.on('stateChange', (_a: unknown, b: { status: string }) => {
+      if (b.status !== v.AudioPlayerStatus.Idle) return
+      // The reply finished playing: the follow-up window runs from here.
+      if (this.followUpArmed && this.playQueue.length === 0) { this.followUpArmed = false; this.followUp.extend(Date.now()) }
+      this.playNext()
+    })
     this.connection.subscribe(this.player)
     this.connection.receiver.speaking.on('start', (userId: string) => this.onSpeakingStart(userId))
   }
@@ -234,11 +280,11 @@ export class VoiceSession {
       finished = true
       this.listening.delete(userId)
       const audioMs = packets.length * VOICE.frameMs
-      if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) return
+      if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) return this.drop('too-short', userId, audioMs)
       this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: Date.now() })
       if (this.sttQueue.length > VOICE.maxQueue) {
         const dropped = this.sttQueue.shift()!
-        this.opts.log(`voice: queue full, dropped an utterance of ${dropped.userId}`)
+        this.drop('queue-full', dropped.userId, dropped.audioMs)
       }
       void this.pumpStt()
     }
@@ -257,7 +303,7 @@ export class VoiceSession {
       while (this.sttQueue.length && !this.destroyed) {
         const job = this.sttQueue.shift()!
         const age = Date.now() - job.tClosed
-        if (age > staleMs) { this.opts.log(`voice: dropped a stale utterance of ${job.userId} (${age} ms old)`); continue }
+        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); continue }
         await this.transcribe(job, Date.now() + staleMs - age)
       }
     } finally { this.sttBusy = false }
@@ -268,18 +314,31 @@ export class VoiceSession {
     try {
       const { reply } = await daemonCall(this.opts.socketPath, { op: 'stt_opus', deadline }, job.framed)
       if (!reply.ok) return this.opts.log(`voice: helper error ${String(reply.error).slice(0, 120)}`)
-      if (reply.expired) return this.opts.log(`voice: utterance of ${job.userId} expired in the helper queue`)
+      if (reply.expired) return this.drop('stale', job.userId, job.audioMs, 'in=helper')
       // The connection went away while STT ran: the transcript belongs to no live session.
-      if (this.destroyed || this.channelId !== channelAtStart) return
+      if (this.destroyed || this.channelId !== channelAtStart) return this.drop('left', job.userId, job.audioMs)
       const text = String(reply.text ?? '').trim()
-      if (!text) return
+      if (!text) return this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${Number(reply.ms)}`)
       // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
-      if (!mentionsWakeWord(text, this.opts.wakeWord)) {
-        return this.opts.log(`voice: <${job.userId}> not addressed, dropped (${job.audioMs} ms)`)
-      }
+      const named = mentionsWakeWord(text, this.opts.wakeWord)
+      const followUp = !named && this.followUp.admits(job.userId, job.tClosed)
+      if (!named && !followUp) return this.drop('not-addressed', job.userId, job.audioMs, `len=${text.length}`)
+      this.lastAddressed = job.userId
+      this.opts.log(`voice: delivered user=${job.userId} audio_ms=${job.audioMs} len=${text.length} stt_ms=${Number(reply.ms)} via=${followUp ? 'follow-up' : 'name'}`)
       this.opts.onUtterance({ guildId: this.guildId, channelId: this.channelId, userId: job.userId, text,
-        audioMs: job.audioMs, sttMs: Number(reply.ms) })
-    } catch (e) { this.opts.log(`voice: stt failed: ${(e as Error).message}`) }
+        audioMs: job.audioMs, sttMs: Number(reply.ms), followUp })
+    } catch (e) { this.opts.log(`voice: stt failed user=${job.userId} audio_ms=${job.audioMs}: ${(e as Error).message}`) }
+  }
+
+  private drop(reason: string, userId: string, audioMs: number, extra = ''): void {
+    this.opts.log(`voice: dropped reason=${reason} user=${userId} audio_ms=${audioMs}${extra ? ` ${extra}` : ''}`)
+  }
+
+  /** A reply to this channel is about to be spoken: the last addressed speaker may follow up without the name. */
+  openFollowUp(now = Date.now()): void {
+    if (!this.lastAddressed) return
+    this.followUp.open(this.lastAddressed, now)
+    this.followUpArmed = true
   }
 
   async speak(text: string): Promise<void> {
@@ -492,6 +551,7 @@ export class VoiceController {
   async speak(channelId: string, text: string): Promise<void> {
     const s = this.sessions.get(channelId)
     if (!s?.alive) throw new Error(`not in voice channel ${channelId}`)
+    s.openFollowUp()
     await s.speak(text)
   }
 
