@@ -195,7 +195,10 @@ describe('the two call sites in channel-monitor.ts', () => {
   })
 
   it('hardRestartMarveenChannels takes a fresh supervisor as the effect when the pane is unreadable, before the fall-through', () => {
-    const body = fn('hardRestartMarveenChannels')
+    // ASYNCHARDRESTART1205: the restart's body is runHardRestartMarveenChannels (the export only coalesces calls).
+    const start = src.indexOf('async function runHardRestartMarveenChannels')
+    expect(start, 'runHardRestartMarveenChannels').toBeGreaterThan(0)
+    const body = src.slice(start, src.indexOf('\n}\n', start))
     const reloadAt = body.indexOf('const reloadAt = Date.now()')
     const unload = body.indexOf("'unload'")
     const fresh = body.indexOf('freshSupervisor(await runningChannelsSupervisorsAsync(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))')

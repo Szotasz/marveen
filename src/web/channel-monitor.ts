@@ -2031,36 +2031,62 @@ function verifyHardRestartLater(): void {
 
 export type HardRestartResult = { ok: boolean; error?: string }
 
-// ASYNCHARDRESTART1205: single flight. While the restart ran synchronously, two of
-// them could never overlap (the second caller simply ran after the first, on a
-// loop that had been frozen meanwhile). Async, a second caller (a route click, the
-// context guard, the down cascade, the stuck-input ladder) can arrive mid-restart:
-// it joins the restart in flight and gets its result, instead of unloading the
-// launchd job or respawning the pane under the first one.
-let hardRestartInFlight: Promise<HardRestartResult> | null = null
+// ASYNCHARDRESTART1205: coalescing. While the restart ran synchronously, two of them
+// could never overlap: a second caller ran its own restart after the first, on a loop
+// that had been frozen meanwhile. Async, a second caller (a route click, plan rotation,
+// onboarding, a model swap, the context guard, the down cascade, the stuck-input ladder)
+// can arrive mid-restart. It must not unload the launchd job or respawn the pane under
+// the running restart, and it must not simply share the running restart's answer
+// either: a caller that changed config just now would hear "ok" from a restart that
+// may already have started the session on the old config. So a call that finds a
+// restart running queues ONE trailing restart, which starts after the running one has
+// finished; every call that arrives while it waits shares it and its result. A call
+// made when nothing is running starts a restart straight away.
+let hardRestartRunning: Promise<HardRestartResult> | null = null
+let hardRestartTrailing: Promise<HardRestartResult> | null = null
+// End function of the current run's scheduler hold; non-null for as long as a chain
+// (the running restart plus a queued trailing one) is in flight.
+let hardRestartHoldEnd: (() => void) | null = null
 
 export function hardRestartMarveenChannels(): Promise<HardRestartResult> {
-  if (hardRestartInFlight) {
-    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already in progress -- joining it instead of starting a second one (ASYNCHARDRESTART1205)')
-    return hardRestartInFlight
+  if (hardRestartTrailing) {
+    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already queued behind the one in progress -- sharing the queued one (ASYNCHARDRESTART1205)')
+    return hardRestartTrailing
   }
-  const run = (async () => {
-    // #1954: the scheduler could not fire into the main pane while the synchronous
-    // restart held the loop. Hold it for the restart's own span only: no settle
-    // window is added, so the launchd path keeps its old after-restart behaviour
-    // (the respawn-pane fallback marks its own, with the settle, as before).
-    const endHold = beginMainRespawn(Date.now, { settle: false })
-    mainRespawnsInFlight++
-    try {
-      return await runHardRestartMarveenChannels()
-    } finally {
-      endHold()
-      mainRespawnsInFlight--
-    }
-  })().finally(() => {
-    if (hardRestartInFlight === run) hardRestartInFlight = null
+  if (!hardRestartRunning) return startHardRestartRun()
+  logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already in progress -- queuing one trailing restart to start after it (ASYNCHARDRESTART1205)')
+  const trailing: Promise<HardRestartResult> = hardRestartRunning
+    .then(() => undefined, () => undefined)
+    .then(() => {
+      if (hardRestartTrailing === trailing) hardRestartTrailing = null
+      logger.info({ session: MAIN_CHANNELS_SESSION }, 'Starting the hard restart queued during the previous one (ASYNCHARDRESTART1205)')
+      return startHardRestartRun()
+    })
+  hardRestartTrailing = trailing
+  return trailing
+}
+
+function startHardRestartRun(): Promise<HardRestartResult> {
+  // #1954: the scheduler could not fire into the main pane while the synchronous
+  // restart held the loop. Hold it for each run's own span, with no settle window
+  // added, so the launchd path keeps its old after-restart behaviour (the respawn-pane
+  // fallback marks its own, with the settle, as before). A trailing run takes the hold
+  // over from the run before it: the old mark ends and the new one begins in the same
+  // synchronous step (nothing can observe the gap, and each run gets its own in-flight
+  // cap), and the in-flight count stays up across the hand-off, so the cross-path grace
+  // and the scheduler hold cover the whole chain.
+  if (hardRestartHoldEnd) hardRestartHoldEnd()
+  else mainRespawnsInFlight++
+  const endHold = beginMainRespawn(Date.now, { settle: false })
+  hardRestartHoldEnd = endHold
+  const run: Promise<HardRestartResult> = runHardRestartMarveenChannels().finally(() => {
+    if (hardRestartRunning === run) hardRestartRunning = null
+    if (hardRestartTrailing) return // the queued run takes the hold and the count over
+    endHold()
+    hardRestartHoldEnd = null
+    mainRespawnsInFlight--
   })
-  hardRestartInFlight = run
+  hardRestartRunning = run
   return run
 }
 

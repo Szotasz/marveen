@@ -242,12 +242,16 @@ describe('wiring: every in-process respawn of the main session is marked', () =>
     expect(fn.trimEnd()).toMatch(/\} finally \{\n\s+endRespawn\(\)\n(\s+mainRespawnsInFlight--\n)?\s+\}\n\}$/)
   })
 
-  it('the async hard restart (ASYNCHARDRESTART1205): held for its own span, without a settle, released in a finally', () => {
-    const fn = body('export function hardRestartMarveenChannels')
+  it('the async hard restart (ASYNCHARDRESTART1205): each run held for its own span, without a settle, released when the chain ends', () => {
+    const fn = body('function startHardRestartRun')
+    // A trailing run takes over the previous run's mark in one synchronous step; a new chain counts itself in.
+    const handOffAt = fn.indexOf('if (hardRestartHoldEnd) hardRestartHoldEnd()\n  else mainRespawnsInFlight++')
     const holdAt = fn.indexOf('const endHold = beginMainRespawn(Date.now, { settle: false })')
-    const runAt = fn.indexOf('return await runHardRestartMarveenChannels()')
-    expect(holdAt, 'hold missing').toBeGreaterThan(0)
+    const runAt = fn.indexOf('runHardRestartMarveenChannels().finally(')
+    expect(handOffAt, 'hand-off missing').toBeGreaterThan(0)
+    expect(handOffAt).toBeLessThan(holdAt)
     expect(holdAt).toBeLessThan(runAt)
-    expect(fn.slice(runAt)).toMatch(/\} finally \{\n\s+endHold\(\)\n\s+mainRespawnsInFlight--\n\s+\}/)
+    // Released in the run's finally -- unless a trailing run is queued, which then owns the mark and the count.
+    expect(fn.slice(runAt)).toMatch(/if \(hardRestartTrailing\) return[^\n]*\n\s+endHold\(\)\n\s+hardRestartHoldEnd = null\n\s+mainRespawnsInFlight--\n/)
   })
 })

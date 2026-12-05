@@ -10,10 +10,12 @@
 // What is pinned here, driven through the real function (child_process is stubbed, so nothing
 // reaches launchd or tmux):
 //   (a) a timer fires while a restart's child process is still pending -- the loop is free;
-//   (b) single flight: a second call during a restart joins it instead of starting another;
+//   (b) coalescing: calls made during a restart queue ONE trailing restart, which starts after the
+//       running one finished and whose result they all share; no call during a run, no trailing;
 //   (c) the fallback still runs: a reload with no effect falls through to respawn-pane;
-//   (d) while a restart is in flight, the cross-path grace (lastMainRespawnAt) reads "now", and the
-//       scheduler hold is in flight without adding a settle window on the launchd path.
+//   (d) while a restart (or a running + trailing chain) is in flight, the cross-path grace
+//       (lastMainRespawnAt) reads "now", and the scheduler hold is in flight without adding a settle
+//       window on the launchd path -- across the hand-off between the two runs too.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -155,6 +157,23 @@ function paneAnswers(before: string, after: string): void {
   }
 }
 
+// A new pane pid after every launchctl load (each reload takes effect); `unloadAnswers` decides the
+// n-th unload (1-based): '' to succeed, 'pending' to hold it, or throw to fail it.
+function perLoadAnswers(unloadAnswers: (n: number) => string = () => ''): void {
+  let loads = 0
+  let unloads = 0
+  h.respond = (file, args) => {
+    if (file === '/bin/launchctl' && args[0] === 'unload') return unloadAnswers(++unloads)
+    if (file === '/bin/launchctl' && args[0] === 'load') loads++
+    if (args[0] === 'list-panes') return `${100 + loads * 100}\n`
+    return ''
+  }
+}
+const indexOfNth = (pred: (c: Call) => boolean, n: number): number => {
+  let seen = 0
+  return h.calls.findIndex((c) => pred(c) && ++seen === n)
+}
+
 beforeEach(() => {
   h.calls.length = 0
   h.pending.length = 0
@@ -163,7 +182,11 @@ beforeEach(() => {
   _resetMainRespawnHoldForTest()
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // Isolation: a test that failed midway must not leave a restart running (or queued) for the next
+  // test to queue behind. Fail what is still pending and let the fake clock run the rest out.
+  for (const p of h.pending.splice(0)) p.reject(new Error('test ended'))
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(60_000)
   vi.useRealTimers()
 })
 
@@ -208,21 +231,96 @@ describe('(a) the event loop keeps running while a restart waits on its child pr
   })
 })
 
-describe('(b) single flight', () => {
-  it('a second call during a restart joins it: one unload/load, the same result for both', async () => {
+describe('(b) coalescing: one trailing restart for the calls made during a run', () => {
+  it('a call during a restart queues exactly one trailing restart, started only after the running one finished', async () => {
     vi.useFakeTimers()
-    paneAnswers('100', '200')
+    perLoadAnswers()
     const first = hardRestartMarveenChannels()
     const second = hardRestartMarveenChannels()
-    expect(second).toBe(first)
-    await vi.advanceTimersByTimeAsync(2_000)
-    await expect(first).resolves.toEqual({ ok: true })
-    await expect(second).resolves.toEqual({ ok: true })
+    expect(second).not.toBe(first)
+    // Nothing of the trailing restart runs under the first one.
+    await vi.advanceTimersByTimeAsync(1_999)
     expect(count((c) => isLaunchctl(c, 'unload'))).toBe(1)
-    expect(count((c) => isLaunchctl(c, 'load'))).toBe(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(first).resolves.toEqual({ ok: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(2)
+    // Strictly one after the other: the second unload comes after the first load.
+    expect(indexOfNth((c) => isLaunchctl(c, 'unload'), 2)).toBeGreaterThan(indexOfNth((c) => isLaunchctl(c, 'load'), 1))
+    expect(scheduleHardRestartVerify).toHaveBeenCalledTimes(2)
+    // And no third one.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
+    expect(mainRespawnInFlight()).toBe(false)
   })
 
-  it('after it settled, the next call is a new restart', async () => {
+  it('the queued caller gets the trailing restart\'s own result, not the running one\'s', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers((n) => { if (n === 1) throw new Error('first unload failed'); return '' })
+    const first = hardRestartMarveenChannels()
+    const second = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(first).resolves.toEqual({ ok: false, error: 'first unload failed' })
+    await expect(second).resolves.toEqual({ ok: true })
+  })
+
+  it('three calls during a run still make only one trailing restart, and all three get its result', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers((n) => { if (n === 2) throw new Error('trailing unload failed'); return '' })
+    const first = hardRestartMarveenChannels()
+    const a = hardRestartMarveenChannels()
+    const b = hardRestartMarveenChannels()
+    const c = hardRestartMarveenChannels()
+    expect(a).not.toBe(first)
+    expect(b).toBe(a)
+    expect(c).toBe(a)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await expect(first).resolves.toEqual({ ok: true })
+    const trailing = { ok: false, error: 'trailing unload failed' }
+    await expect(a).resolves.toEqual(trailing)
+    await expect(b).resolves.toEqual(trailing)
+    await expect(c).resolves.toEqual(trailing)
+    expect(count((c2) => isLaunchctl(c2, 'unload'))).toBe(2)
+    expect(count((c2) => isLaunchctl(c2, 'load'))).toBe(1) // the trailing one failed at its unload
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(count((c2) => isLaunchctl(c2, 'unload'))).toBe(2)
+  })
+
+  it('no call during a run, no trailing restart', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers()
+    const only = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(only).resolves.toEqual({ ok: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(1)
+    expect(scheduleHardRestartVerify).toHaveBeenCalledTimes(1)
+    expect(mainRespawnInFlight()).toBe(false)
+  })
+
+  it('a call during the trailing run queues the next one behind it', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers()
+    const first = hardRestartMarveenChannels()
+    const second = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await first // the trailing one is running now
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
+    const third = hardRestartMarveenChannels()
+    expect(third).not.toBe(second)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(second).resolves.toEqual({ ok: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(third).resolves.toEqual({ ok: true })
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(3)
+    expect(indexOfNth((c) => isLaunchctl(c, 'unload'), 3)).toBeGreaterThan(indexOfNth((c) => isLaunchctl(c, 'load'), 2))
+  })
+
+  it('after it settled, the next call is a new restart, started straight away', async () => {
     vi.useFakeTimers()
     paneAnswers('100', '200')
     const first = hardRestartMarveenChannels()
@@ -231,6 +329,8 @@ describe('(b) single flight', () => {
     paneAnswers('200', '300')
     const next = hardRestartMarveenChannels()
     expect(next).not.toBe(first)
+    await vi.advanceTimersByTimeAsync(0) // past the pane-pid read, no timer involved
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2) // not queued behind anything
     await vi.advanceTimersByTimeAsync(2_000)
     await expect(next).resolves.toEqual({ ok: true })
     expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
@@ -307,6 +407,35 @@ describe('(d) what the other respawners see while a restart is in flight', () =>
     await expect(restart).resolves.toEqual({ ok: true })
     expect(mainRespawnInFlight()).toBe(false)
     // The launchd leg never had a settle window; it does not get one now.
+    expect(mainRespawnHold(Date.now())).toBeNull()
+  })
+
+  it('the grace and the scheduler hold cover the whole chain, the hand-off between the runs included', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers((n) => (n === 2 ? 'pending' : '')) // hold the trailing run at its unload
+    const first = hardRestartMarveenChannels()
+    // A caller of the first run resumes between the two runs: it must still see a respawn in flight.
+    let atHandOff: { inFlight: boolean; hold: string | null; grace: number; now: number } | null = null
+    first.then(() => {
+      atHandOff = { inFlight: mainRespawnInFlight(), hold: mainRespawnHold(Date.now()), grace: lastMainRespawnAt(), now: Date.now() }
+    })
+    const second = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await first
+    expect(atHandOff).not.toBeNull()
+    expect(atHandOff!.inFlight).toBe(true)
+    expect(atHandOff!.hold).toBe('in-flight')
+    expect(atHandOff!.grace).toBe(atHandOff!.now)
+    // Inside the trailing run.
+    expect(h.pending.map((p) => p.call.args[0])).toEqual(['unload'])
+    expect(mainRespawnInFlight()).toBe(true)
+    expect(mainRespawnHold(Date.now())).toBe('in-flight')
+    expect(lastMainRespawnAt()).toBe(Date.now())
+    h.pending[0].resolve('')
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(second).resolves.toEqual({ ok: true })
+    // The chain is over: released once, no settle on the launchd path.
+    expect(mainRespawnInFlight()).toBe(false)
     expect(mainRespawnHold(Date.now())).toBeNull()
   })
 })
