@@ -219,6 +219,14 @@ describe('patch-discord-plugin.py', () => {
     setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_TTS_VOICE: '../../x' })
     run()
     expect(ext().voice.ttsVoice).toBe('hu_HU-anna-medium')
+    expect(ext().voice).toMatchObject({ endSilenceMs: 1500, conversationIdleMs: 120_000 })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_END_SILENCE_MS: '2000', DISCORD_VOICE_CONVERSATION_IDLE_S: '300' })
+    run()
+    expect(ext().voice).toMatchObject({ endSilenceMs: 2000, conversationIdleMs: 300_000 })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_END_SILENCE_MS: '90000', DISCORD_VOICE_CONVERSATION_IDLE_S: '-5' })
+    const bad = run()
+    expect(ext().voice).toMatchObject({ enabled: true, endSilenceMs: 1500, conversationIdleMs: 120_000 })
+    expect(bad.stderr).toContain('DISCORD_VOICE_END_SILENCE_MS is not a whole number from 500 to 5000 -- using 1500')
   })
 
   it('the owner and the switch are overrides-only: a .env line never names an owner or turns the overlay off', () => {

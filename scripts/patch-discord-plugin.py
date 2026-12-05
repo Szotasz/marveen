@@ -203,8 +203,22 @@ def voice_settings(install_dir, tg):
         log(f"LOUD: DISCORD_VOICE_TTS_VOICE is not a voice model name -- using {VOICE_DEFAULT_TTS}")
         tts = VOICE_DEFAULT_TTS
     voice_dir = os.environ.get("MARVEEN_VOICE_DIR") or os.path.expanduser("~/.local/share/marveen-voice")
+    end_ms = voice_number(install_dir, "DISCORD_VOICE_END_SILENCE_MS", 500, 5000, 1500, tg)
+    idle_s = voice_number(install_dir, "DISCORD_VOICE_CONVERSATION_IDLE_S", 15, 1800, 120, tg)
     return {"enabled": True, "channels": channels, "wakeWord": wake, "ttsVoice": tts, "voiceDir": voice_dir,
-            "daemonScript": os.path.join(install_dir, "scripts", "voice", "voice-daemon.py")}
+            "daemonScript": os.path.join(install_dir, "scripts", "voice", "voice-daemon.py"),
+            "endSilenceMs": end_ms, "conversationIdleMs": idle_s * 1000}
+
+
+def voice_number(install_dir, key, lo, hi, default, tg):
+    """A voice timing: an integer in [lo, hi]; anything else is named once and the default is used."""
+    raw = (override_value(install_dir, key) or "").strip(tg.JS_TRIM)
+    if not raw:
+        return default
+    if raw.isdigit() and lo <= int(raw) <= hi:
+        return int(raw)
+    log(f"LOUD: {key} is not a whole number from {lo} to {hi} -- using {default}")
+    return default
 
 
 def slash_commands(install_dir):

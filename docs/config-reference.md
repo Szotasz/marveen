@@ -203,6 +203,8 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_VOICE_CHANNELS` | csatorna-ID lista | üres | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_WAKE_WORD` | szó vagy `off` | a `BOT_NAME` első szava | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_TTS_VOICE` | Piper hangnév | `hu_HU-anna-medium` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_END_SILENCE_MS` | int (min 500, max 5000) | `1500` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_CONVERSATION_IDLE_S` | int (min 15, max 1800) | `120` | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
 
@@ -439,7 +441,11 @@ felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alap
 - Csak a párosított felhasználók (`allowFrom`, és ha a csatornának saját listája van, az is) hangja jut el a
   felismerőig; másé nem is fogadódik.
 - Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
-  `BOT_NAME` első szava). Az eldobott mondat szövege nem kerül naplóba. `off`: minden mondat átmegy (kifejezett
+  `BOT_NAME` első szava). A név beszélgetést nyit az illetővel: amíg nyitva van, a mondatai név nélkül is
+  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás leáll. A beszélgetést az ágens zárja, ha a
+  beszélő a nevével elköszön (a megfogalmazást az ágens ítéli meg, nincs szólista), vagy magától zárul
+  `DISCORD_VOICE_CONVERSATION_IDLE_S` másodperc csend után. Egy mondat `DISCORD_VOICE_END_SILENCE_MS` csendnél
+  zárul. Az eldobott mondat szövege nem kerül naplóba. `off`: minden mondat átmegy (kifejezett
   beállítás kell hozzá).
 - A hangcsatorna szöveges csevegője a csatorna minden tagjának látszik: oda a leirat helyett csak a válasz megy,
   sima szövegként (fájl, gomb, embed nem), és ugyanezt fel is olvassa (`DISCORD_VOICE_TTS_VOICE`). Belépéskor egy

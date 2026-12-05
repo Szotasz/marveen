@@ -61,7 +61,7 @@ function fakeVoiceLib() {
   const subscribed: string[] = []
   const streams = new Map<string, PassThrough>()
   const speakings: EventEmitter[] = []
-  const players: Array<{ played: number }> = []
+  const players: Array<{ played: number; stopped: number; state: { status: string } } & EventEmitter> = []
   const joins: Array<Record<string, unknown>> = []
   const lib = {
     joinVoiceChannel: (o: Record<string, unknown>) => {
@@ -74,7 +74,7 @@ function fakeVoiceLib() {
       })
     },
     createAudioPlayer: () => {
-      const p = Object.assign(new EventEmitter(), { state: { status: 'idle' }, played: 0, play() { p.played++ }, stop() {} })
+      const p = Object.assign(new EventEmitter(), { state: { status: 'idle' }, played: 0, stopped: 0, play() { p.played++ }, stop() { p.stopped++ } })
       players.push(p); return p
     },
     createAudioResource: (x: unknown) => x,
@@ -131,7 +131,12 @@ describe('voice settings (marveen-ext.json "voice")', () => {
   it('off unless enabled is literally true; channel ids filtered and deduplicated', () => {
     expect(ext.parseVoiceSettings(undefined).enabled).toBe(false)
     expect(ext.parseVoiceSettings({ ...good, enabled: 'yes' }).enabled).toBe(false)
-    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], reason: '' })
+    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], endSilenceMs: 1500, conversationIdleMs: 120_000, reason: '' })
+  })
+  it('the sentence-end silence and the conversation idle limit: in range they are used, anything else is the default', () => {
+    expect(ext.parseVoiceSettings({ ...good, endSilenceMs: 2000, conversationIdleMs: 300_000 })).toMatchObject({ endSilenceMs: 2000, conversationIdleMs: 300_000 })
+    for (const [a, b] of [[100, 1_000], [9_000, 99_000_000], ['2000', '300000'], [1500.5, null]])
+      expect(ext.parseVoiceSettings({ ...good, endSilenceMs: a, conversationIdleMs: b }), String([a, b])).toMatchObject({ enabled: true, endSilenceMs: 1500, conversationIdleMs: 120_000 })
   })
   it('a missing or malformed wake word turns voice OFF, it never opens the gate; "" is the explicit off', () => {
     for (const w of [undefined, 42, 'x'.repeat(41), 'Etelka; rm', 'E1'])
@@ -145,6 +150,28 @@ describe('voice settings (marveen-ext.json "voice")', () => {
   })
 })
 
+describe('the voice instructions', () => {
+  it('name the configured wake word (none is built in) and the idle limit; say an unfinished transcript needs no reply', () => {
+    for (const name of ['Etelka', 'Nova']) {
+      const s = ext.voiceInstructions({ wakeWord: name, conversationIdleMs: 90_000 })
+      expect(s).toContain(`(${name})`)
+      expect(s).toContain('After 90 s with nothing said')
+      expect(s).toContain('end_voice_conversation')
+      expect(s).toMatch(/plainly unfinished.*do not reply/)
+      expect(s).not.toContain(name === 'Nova' ? 'Etelka' : 'Nova')
+    }
+    const off = ext.voiceInstructions({ wakeWord: '', conversationIdleMs: 120_000 })
+    expect(off).toContain('no name needed')
+    expect(off).not.toContain('end_voice_conversation')
+  })
+  it('the overlay code carries no built-in name and no word list for ending a conversation', () => {
+    for (const v of ['0.0.4', '0.0.6']) for (const f of ['marveen-voice.ts', 'marveen-ext.ts']) {
+      const code = readFileSync(join(VENDOR, v, 'overlay', f), 'utf-8').split('\n').filter(l => !/^\s*(\/\/|\*|\/\*\*)/.test(l)).join('\n')
+      expect(code, `${v}/${f}`).not.toMatch(/etelka|köszönöm|koszonom|viszlát|szia\b/i)
+    }
+  })
+})
+
 describe('a reply to a voice channel', () => {
   it('carries plain text only: files, buttons, embed or select are refused', () => {
     expect(ext.voiceReplyRefusal({ files: 0, buttons: false, embed: false, select: false })).toBeNull()
@@ -153,14 +180,14 @@ describe('a reply to a voice channel', () => {
   })
 })
 
-async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number } = {}) {
+async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number } = {}) {
   const h = await fakeHelper({ text: o.text, texts: o.texts, delayMs: o.delayMs })
   const f = fakeVoiceLib()
   const utts: Array<Record<string, unknown>> = []
   const logs: string[] = []
   const s = new mv.VoiceSession(f.lib, { socketPath: h.path, isAllowed: (id: string) => (o.allowed ?? [PAIRED]).includes(id),
     onUtterance: (u: unknown) => utts.push(u as Record<string, unknown>), log: (m: string) => logs.push(m),
-    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs }, GUILD, VC, {})
+    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs }, GUILD, VC, {})
   const speak = (userId: string, ms: number) => {
     f.speakings[0]!.emit('start', userId)
     const st = f.streams.get(userId)
@@ -248,63 +275,110 @@ describe('VoiceSession', () => {
     expect(t.utts).toEqual([])
     t.h.close()
   })
-  it('follow-up: after a reply, the same speaker passes without the name for 30 s; another speaker does not', async () => {
-    const t = await session({ allowed: [PAIRED, PAIRED2],
-      texts: ['Etelka, kérdezhetek?', 'mi a mai időjárás', 'és holnap', 'mi a mai időjárás', 'és holnapután'] })
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-05T08:15:00Z'))
-    t.speak(PAIRED, 1000); await tick(120)
-    expect(t.utts).toMatchObject([{ userId: PAIRED, followUp: false }])
-    t.s.openFollowUp(); await t.s.speak('Mondd a kérdést.')
-    vi.setSystemTime(Date.now() + 5_000)
-    t.speak(PAIRED, 1000); await tick(120)
-    expect(t.utts[1]).toMatchObject({ userId: PAIRED, text: 'mi a mai időjárás', followUp: true })
-    expect(t.logs).toContain(`voice: delivered user=${PAIRED} audio_ms=1000 len=17 stt_ms=5 via=follow-up`)
-    // The window is still open for PAIRED, never for PAIRED2.
-    vi.setSystemTime(Date.now() + 5_000)
-    t.speak(PAIRED2, 1000); await tick(120)
-    expect(t.utts).toHaveLength(2)
-    expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED2} audio_ms=1000 len=9`)
-    // 30 s after the reply the name is needed again.
-    vi.setSystemTime(Date.now() + 21_000)
-    t.speak(PAIRED, 1000); await tick(120)
-    expect(t.utts).toHaveLength(2)
-    expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED} audio_ms=1000 len=17`)
-    t.h.close()
+  // The conversation rules run with two names: nothing may depend on a built-in one.
+  for (const NAME of ['Etelka', 'Nova']) {
+    const T0 = new Date('2026-12-05T08:15:00Z')
+    it(`${NAME}: the name opens a conversation; its sentences pass without the name, another speaker's do not`, async () => {
+      const t = await session({ wakeWord: NAME, allowed: [PAIRED, PAIRED2],
+        texts: [`${NAME}, kérdezhetek?`, 'mi a mai időjárás', 'és holnap', 'mi a mai időjárás'] })
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(t.logs).toContain(`voice: conversation opened user=${PAIRED}`)
+      // No reply is needed for the conversation to go on: an unfinished sentence can go unanswered.
+      vi.setSystemTime(Date.now() + 60_000)
+      t.speak(PAIRED, 1000); await tick(120)
+      t.speak(PAIRED2, 1000); await tick(120)
+      vi.setSystemTime(Date.now() + 100_000)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(t.utts.map(u => [u.userId, u.via])).toEqual([[PAIRED, 'name'], [PAIRED, 'conversation'], [PAIRED, 'conversation']])
+      expect(t.logs).toContain(`voice: dropped reason=not-addressed user=${PAIRED2} audio_ms=1000 len=9`)
+      t.h.close()
+    })
+    it(`${NAME}: the conversation closes after the idle limit, and the name opens it again`, async () => {
+      const t = await session({ wakeWord: NAME, idleMs: 30_000, texts: [`${NAME}, szia`, 'név nélkül', `${NAME}, újra`, 'megint név nélkül'] })
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0)
+      t.speak(PAIRED, 1000); await tick(120)
+      vi.setSystemTime(Date.now() + 31_000)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(t.logs).toContain(`voice: conversation closed reason=idle user=${PAIRED}`)
+      t.speak(PAIRED, 1000); await tick(120)
+      vi.setSystemTime(Date.now() + 29_000)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(t.utts.map(u => u.via)).toEqual(['name', 'name', 'conversation'])
+      t.h.close()
+    })
+    it(`${NAME}: a reply keeps the conversation alive; a reply with end closes it`, async () => {
+      const t = await session({ wakeWord: NAME, idleMs: 30_000, texts: [`${NAME}, szia`, 'kérdés', 'még egy', 'név nélkül'] })
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0)
+      t.speak(PAIRED, 1000); await tick(120)
+      vi.setSystemTime(Date.now() + 25_000); t.s.onReply(false); await t.s.speak('Válasz.')
+      vi.setSystemTime(Date.now() + 25_000) // 50 s after the name, 25 s after the reply
+      t.speak(PAIRED, 1000); await tick(120)
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(true); await t.s.speak('Viszlát.')
+      expect(t.logs).toContain(`voice: conversation closed reason=end user=${PAIRED}`)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(t.utts.map(u => u.via)).toEqual(['name', 'conversation', 'conversation'])
+      t.h.close()
+    })
+    it(`${NAME}: barge-in: the speaker of an open conversation talking over the reply stops it, and the sentence goes through`, async () => {
+      const t = await session({ wakeWord: NAME, allowed: [PAIRED, PAIRED2], texts: [`${NAME}, szia`, 'várj, mást kérdezek', 'közbeszólok', 'rövid'] })
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      // Another paired speaker, outside the conversation, cannot cut the bot off.
+      t.speak(PAIRED2, 1000); await tick(120)
+      expect(player.stopped).toBe(0)
+      // A blip under the barge-in length does not stop it either.
+      t.speak(PAIRED, 200); await tick(40)
+      expect(player.stopped).toBe(0)
+      t.speak(PAIRED, 1000); await tick(120)
+      expect(player.stopped).toBe(1)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback stopped`)
+      expect(t.utts.map(u => [u.userId, u.via])).toEqual([[PAIRED, 'name'], [PAIRED, 'conversation']])
+      t.h.close()
+    })
+    it(`${NAME}: no barge-in while nothing plays, and none without an open conversation`, async () => {
+      const t = await session({ wakeWord: NAME, texts: ['név nélkül', `${NAME}, szia`, 'még'] })
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.speak(PAIRED, 1000); await tick(120) // no conversation yet
+      expect(player.stopped).toBe(0)
+      player.state.status = 'idle'
+      t.speak(PAIRED, 1000); await tick(120) // opens it
+      t.speak(PAIRED, 1000); await tick(120) // nothing playing
+      expect(player.stopped).toBe(0)
+      t.h.close()
+    })
+  }
+  it('the conversation tracker: open, touch, close, idle limit (touch never reopens a closed one)', () => {
+    const c = new mv.Conversations(30_000)
+    expect(c.isOpen(PAIRED, 0)).toBe(false)
+    c.touch(PAIRED, 0); expect(c.isOpen(PAIRED, 0)).toBe(false)
+    c.open(PAIRED, 1_000)
+    expect(c.isOpen(PAIRED, 31_000)).toBe(true)
+    expect(c.isOpen(PAIRED2, 2_000)).toBe(false)
+    c.touch(PAIRED, 20_000)
+    expect(c.isOpen(PAIRED, 50_000)).toBe(true)
+    expect(c.state(PAIRED, 50_001)).toBe('expired')
+    expect(c.state(PAIRED, 50_001)).toBe('none')
+    c.touch(PAIRED, 50_002); expect(c.isOpen(PAIRED, 50_002)).toBe(false)
+    c.open(PAIRED, 60_000); expect(c.close(PAIRED)).toBe(true); expect(c.isOpen(PAIRED, 60_000)).toBe(false)
   })
-  it('follow-up: without a reply no window opens; the join notice opens none either', async () => {
-    const t = await session({ texts: ['Etelka, szia', 'név nélkül'] })
-    await t.s.speak('Beléptem.')
-    t.s.openFollowUp() // nobody addressed the bot yet: no-op
-    t.speak(PAIRED, 1000); await tick(120)
-    t.speak(PAIRED, 1000); await tick(120)
-    expect(t.utts.map(u => u.followUp)).toEqual([false])
-    t.h.close()
-  })
-  it('follow-up: the 30 s run from the end of the reply playback, and an utterance before the reply is not one', () => {
-    const w = new mv.FollowUpWindow()
-    expect(w.admits(PAIRED, 0)).toBe(false)
-    w.open(PAIRED, 1_000)
-    expect(w.admits(PAIRED, 999)).toBe(false)
-    expect(w.admits(PAIRED, 31_000)).toBe(true)
-    expect(w.admits(PAIRED, 31_001)).toBe(false)
-    expect(w.admits(PAIRED2, 2_000)).toBe(false)
-    w.extend(21_000) // playback ended 20 s after the reply started
-    expect(w.admits(PAIRED, 51_000)).toBe(true)
-    expect(w.admits(PAIRED, 51_001)).toBe(false)
-    w.extend(60_000) // an expired window is not revived
-    expect(w.admits(PAIRED, 61_000)).toBe(false)
-  })
-  it('follow-up: the player going idle after the reply restarts the 30 s', async () => {
-    const t = await session({ texts: ['Etelka, szia', 'még valami'] })
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-05T08:15:00Z'))
-    t.speak(PAIRED, 1000); await tick(120)
-    t.s.openFollowUp(); await t.s.speak('Hosszú válasz.')
-    vi.setSystemTime(Date.now() + 20_000)
-    t.f.players[0]!.emit('stateChange', { status: 'playing' }, { status: 'idle' })
-    vi.setSystemTime(Date.now() + 25_000)
-    t.speak(PAIRED, 1000); await tick(120)
-    expect(t.utts.map(u => u.followUp)).toEqual([false, true])
-    t.h.close()
+  it('the sentence-end silence is the configured one (default 1500 ms)', async () => {
+    const f = fakeVoiceLib()
+    const durations: unknown[] = []
+    const lib = { ...f.lib, joinVoiceChannel: (o: Record<string, unknown>) => {
+      const c = f.lib.joinVoiceChannel(o) as { receiver: { subscribe: (u: string, o2: { end: { duration: number } }) => unknown } }
+      const sub = c.receiver.subscribe.bind(c.receiver)
+      c.receiver.subscribe = (u, o2) => { durations.push(o2.end.duration); return sub(u, o2) }
+      return c
+    } }
+    const base = { socketPath: '/nonexistent', isAllowed: () => true, onUtterance: () => {}, log: () => {}, wakeWord: 'Nova' }
+    new mv.VoiceSession(lib, base, GUILD, VC, {}); f.speakings[0]!.emit('start', PAIRED)
+    new mv.VoiceSession(lib, { ...base, silenceMs: 2_000 }, GUILD, VC, {}); f.speakings[1]!.emit('start', PAIRED)
+    expect(durations).toEqual([1_500, 2_000])
   })
   it('speak() synthesizes through the helper and plays it', async () => {
     const t = await session()
@@ -359,7 +433,7 @@ async function controller(o: { texts?: string[]; channels?: string[]; groups?: s
   const delivered: unknown[] = []
   const logs: string[] = []
   const groups = Object.fromEntries((o.groups ?? [VC]).map(id => [id, { allowFrom: [] }]))
-  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d' }
+  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d', endSilenceMs: 2000, conversationIdleMs: 120_000 }
   const ctl = new mv.VoiceController(f.lib, cfg, client, { ready: true, socketPath: h.path }, {
     access: () => ({ allowFrom: [PAIRED, PAIRED2], groups }),
     ownerId: () => (o.owner === undefined ? PAIRED : o.owner),
@@ -446,8 +520,8 @@ describe('VoiceController', () => {
     expect(t.ctl.isActive(VC)).toBe(false)
     t.h.close()
   })
-  it('the reply path (speak) opens the follow-up window for the speaker who was answered', async () => {
-    const t = await controller({ texts: ['Etelka, szia', 'név nélkül', 'név nélkül'], members: { [VC]: [{ id: PAIRED }, { id: PAIRED2 }] } })
+  it('the reply path: speak() keeps the conversation, speak(..., true) ends it for the speaker who was answered', async () => {
+    const t = await controller({ texts: ['Etelka, szia', 'név nélkül', 'név nélkül', 'köszi', 'név nélkül'], members: { [VC]: [{ id: PAIRED }, { id: PAIRED2 }] } })
     t.ctl.reconcile(); await tick(80)
     const say = async (uid: string) => {
       t.f.speakings[0]!.emit('start', uid)
@@ -457,7 +531,13 @@ describe('VoiceController', () => {
     await t.ctl.speak(VC, 'Mondd.')
     await say(PAIRED2)
     await say(PAIRED)
-    expect(t.delivered.map(u => [(u as { userId: string }).userId, (u as { followUp: boolean }).followUp])).toEqual([[PAIRED, false], [PAIRED, true]])
+    await say(PAIRED)
+    await t.ctl.speak(VC, 'Szia.', true)
+    await say(PAIRED)
+    expect(t.delivered.map(u => [(u as { userId: string }).userId, (u as { via: string }).via]))
+      .toEqual([[PAIRED, 'name'], [PAIRED, 'conversation'], [PAIRED, 'conversation']])
+    expect(t.logs).toContain(`voice: conversation closed reason=end user=${PAIRED}`)
+    expect(t.ctl.status()).toContain('sentence end: 2000 ms of silence')
     t.h.close()
   })
 })
@@ -473,13 +553,15 @@ describe('server.ts wiring (both versions)', () => {
     it(`${v}: the intent, the tools and the instructions are added only with voice on`, () => {
       expect(S).toContain('...(VOICE.enabled ? [GatewayIntentBits.GuildVoiceStates] : [])')
       expect(S).toContain('...(VOICE.enabled ? VOICE_TOOLS : [])')
-      expect(S).toContain("...(VOICE.enabled ? [VOICE_INSTRUCTIONS, ''] : [])")
+      expect(S).toContain("...(VOICE.enabled ? [voiceInstructions(VOICE), ''] : [])")
+      expect(S).toContain('...(VOICE.enabled ? { end_voice_conversation: VOICE_REPLY_END_PARAM } : {})')
+      expect(S).toContain('voiceCtl?.speak(chat_id, text, args.end_voice_conversation === true)')
       expect(S.match(/GuildVoiceStates/g)).toHaveLength(1)
     })
     it(`${v}: a transcript is delivered marked discord_voice="1", with no message_id`, () => {
       const deliver = S.slice(S.indexOf('function deliverVoice('), S.indexOf('function deliverVoice(') + 900)
       expect(deliver).toContain("discord_voice: '1'")
-      expect(deliver).toContain("...(u.followUp ? { voice_followup: '1' } : {})")
+      expect(deliver).toContain("...(u.via === 'conversation' ? { voice_conversation: '1' } : {})")
       expect(deliver).not.toContain('message_id')
     })
     it(`${v}: the voice log goes to STATE_DIR/voice.log as well as stderr`, () => {

@@ -19,7 +19,8 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
-export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string }
+export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
+  endSilenceMs?: number; conversationIdleMs?: number }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type VoiceLib = any
@@ -31,13 +32,18 @@ export interface Utterance {
   text: string
   audioMs: number
   sttMs: number
-  /** Passed without the name: the same speaker within followUpMs of a spoken reply to them. */
-  followUp: boolean
+  /** How it got through: the speaker said the name, or went on in a conversation the name opened. */
+  via: 'name' | 'conversation'
 }
 
 export const VOICE = {
   frameMs: 20,
-  silenceMs: 900,
+  // Silence that ends a sentence. Measured 2026-12-05: at 900 ms a thinking pause split a sentence
+  // and the bot answered the first half.
+  silenceMs: 1_500,
+  conversationIdleMs: 120_000,
+  // A barge-in needs this much speech, so a click or a cough does not cut the reply off.
+  bargeInMs: 300,
   minSpeechMs: 500,
   maxUtteranceMs: 15_000,
   staleMs: 15_000,
@@ -45,7 +51,6 @@ export const VOICE = {
   leaveGraceMs: 30_000,
   daemonReadyMs: 120_000,
   daemonCallMs: 60_000,
-  followUpMs: 30_000,
   logMaxBytes: 1_000_000,
 } as const
 
@@ -145,17 +150,24 @@ export function voiceFileLog(path: string, echo: (m: string) => void, maxBytes: 
   }
 }
 
-/** After a spoken reply, the speaker it answered may go on without the name for followUpMs. Only
- *  that user, and only an utterance that ended inside the window. */
-export class FollowUpWindow {
-  private userId: string | null = null
-  private from = 0
-  private until = 0
-  open(userId: string, now: number, ms: number = VOICE.followUpMs): void { this.userId = userId; this.from = now; this.until = now + ms }
-  /** The reply finished playing: the window runs ms from now (never shorter than it already was). */
-  extend(now: number, ms: number = VOICE.followUpMs): void { if (this.userId && now <= this.until) this.until = Math.max(this.until, now + ms) }
-  admits(userId: string, utteranceEnd: number): boolean {
-    return this.userId === userId && utteranceEnd >= this.from && utteranceEnd <= this.until
+/** Open conversations, per speaker. Saying the name opens one; it stays open while either side
+ *  speaks, closes when the session ends it (the reply's end_voice_conversation) or after idleMs with
+ *  nothing said. Which words end a conversation is the session's call, in any language: no word
+ *  list here. */
+export class Conversations {
+  private readonly last = new Map<string, number>()
+  constructor(private readonly idleMs: number = VOICE.conversationIdleMs) {}
+  open(userId: string, now: number): void { this.last.set(userId, now) }
+  /** Activity in an open conversation; a closed one stays closed. */
+  touch(userId: string, now: number): void { if (this.state(userId, now) === 'open') this.last.set(userId, Math.max(now, this.last.get(userId)!)) }
+  close(userId: string): boolean { return this.last.delete(userId) }
+  isOpen(userId: string, at: number): boolean { return this.state(userId, at) === 'open' }
+  /** 'expired' once, when the idle limit is found passed; the conversation is closed from then on. */
+  state(userId: string, at: number): 'open' | 'expired' | 'none' {
+    const t = this.last.get(userId)
+    if (t === undefined) return 'none'
+    if (at - t > this.idleMs) { this.last.delete(userId); return 'expired' }
+    return 'open'
   }
 }
 
@@ -206,6 +218,7 @@ export interface SessionOptions {
   log(msg: string): void
   wakeWord: string
   silenceMs?: number
+  conversationIdleMs?: number
   minSpeechMs?: number
   maxUtteranceMs?: number
   staleMs?: number
@@ -222,12 +235,13 @@ export class VoiceSession {
   private sttBusy = false
   private destroyed = false
   private lastAddressed: string | null = null
-  private readonly followUp = new FollowUpWindow()
-  private followUpArmed = false
+  private readonly conversations: Conversations
+  private replyPlaying: string | null = null // the speaker the reply now playing answers
 
   constructor(private voice: VoiceLib, private opts: SessionOptions, readonly guildId: string,
     readonly channelId: string, adapterCreator: unknown) {
     const v = voice
+    this.conversations = new Conversations(opts.conversationIdleMs ?? VOICE.conversationIdleMs)
     this.connection = v.joinVoiceChannel({ guildId, channelId, adapterCreator, selfDeaf: false, selfMute: false, debug: true })
     // Debug output carries raw voice-gateway payloads (the session secret_key, the token): only the
     // DAVE status lines may pass, and never one that mentions a key.
@@ -243,8 +257,8 @@ export class VoiceSession {
     this.player.on('error', (e: Error) => opts.log(`voice: player error ${e.message}`))
     this.player.on('stateChange', (_a: unknown, b: { status: string }) => {
       if (b.status !== v.AudioPlayerStatus.Idle) return
-      // The reply finished playing: the follow-up window runs from here.
-      if (this.followUpArmed && this.playQueue.length === 0) { this.followUpArmed = false; this.followUp.extend(Date.now()) }
+      // The reply finished playing: the idle limit of the conversation counts from here.
+      if (this.replyPlaying && this.playQueue.length === 0) { this.conversations.touch(this.replyPlaying, Date.now()); this.replyPlaying = null }
       this.playNext()
     })
     this.connection.subscribe(this.player)
@@ -271,8 +285,10 @@ export class VoiceSession {
     })
     const packets: Buffer[] = []
     const maxPackets = (this.opts.maxUtteranceMs ?? VOICE.maxUtteranceMs) / VOICE.frameMs
+    const bargeInPackets = VOICE.bargeInMs / VOICE.frameMs
     stream.on('data', (packet: Buffer) => {
       if (packets.length < maxPackets && packet.length > 0 && packet.length < 65536) packets.push(Buffer.from(packet))
+      if (packets.length === bargeInPackets) this.bargeIn(userId)
     })
     let finished = false
     const finish = () => {
@@ -321,12 +337,19 @@ export class VoiceSession {
       if (!text) return this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${Number(reply.ms)}`)
       // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
       const named = mentionsWakeWord(text, this.opts.wakeWord)
-      const followUp = !named && this.followUp.admits(job.userId, job.tClosed)
-      if (!named && !followUp) return this.drop('not-addressed', job.userId, job.audioMs, `len=${text.length}`)
+      const conv = named ? 'none' : this.conversations.state(job.userId, job.tClosed)
+      if (conv === 'expired') this.opts.log(`voice: conversation closed reason=idle user=${job.userId}`)
+      if (!named && conv !== 'open') return this.drop('not-addressed', job.userId, job.audioMs, `len=${text.length}`)
+      const now = Date.now()
+      if (named) {
+        if (this.opts.wakeWord && !this.conversations.isOpen(job.userId, now)) this.opts.log(`voice: conversation opened user=${job.userId}`)
+        this.conversations.open(job.userId, now)
+      } else this.conversations.touch(job.userId, now)
       this.lastAddressed = job.userId
-      this.opts.log(`voice: delivered user=${job.userId} audio_ms=${job.audioMs} len=${text.length} stt_ms=${Number(reply.ms)} via=${followUp ? 'follow-up' : 'name'}`)
+      const via = named ? 'name' : 'conversation'
+      this.opts.log(`voice: delivered user=${job.userId} audio_ms=${job.audioMs} len=${text.length} stt_ms=${Number(reply.ms)} via=${via}`)
       this.opts.onUtterance({ guildId: this.guildId, channelId: this.channelId, userId: job.userId, text,
-        audioMs: job.audioMs, sttMs: Number(reply.ms), followUp })
+        audioMs: job.audioMs, sttMs: Number(reply.ms), via })
     } catch (e) { this.opts.log(`voice: stt failed user=${job.userId} audio_ms=${job.audioMs}: ${(e as Error).message}`) }
   }
 
@@ -334,11 +357,33 @@ export class VoiceSession {
     this.opts.log(`voice: dropped reason=${reason} user=${userId} audio_ms=${audioMs}${extra ? ` ${extra}` : ''}`)
   }
 
-  /** A reply to this channel is about to be spoken: the last addressed speaker may follow up without the name. */
-  openFollowUp(now = Date.now()): void {
-    if (!this.lastAddressed) return
-    this.followUp.open(this.lastAddressed, now)
-    this.followUpArmed = true
+  private get playing(): boolean {
+    return this.playQueue.length > 0 || this.player.state?.status !== this.voice.AudioPlayerStatus.Idle
+  }
+
+  /** A speaker in an open conversation talks over the reply: the reply stops, and what they say goes
+   *  through like any sentence of the conversation. Nobody else can cut the bot off. */
+  private bargeIn(userId: string): void {
+    if (this.destroyed || !this.playing || !this.conversations.isOpen(userId, Date.now())) return
+    this.playQueue.length = 0
+    this.replyPlaying = null
+    this.conversations.touch(userId, Date.now())
+    try { this.player.stop(true) } catch {}
+    this.opts.log(`voice: barge-in user=${userId}, playback stopped`)
+  }
+
+  /** The session replied to this channel. It answers the last speaker who got through: their
+   *  conversation goes on, or, with end, it is closed and the name is needed again. */
+  onReply(end: boolean, now = Date.now()): void {
+    const u = this.lastAddressed
+    if (!u) return
+    if (end) {
+      if (this.conversations.close(u)) this.opts.log(`voice: conversation closed reason=end user=${u}`)
+      this.replyPlaying = null
+      return
+    }
+    this.conversations.touch(u, now)
+    this.replyPlaying = u
   }
 
   async speak(text: string): Promise<void> {
@@ -526,6 +571,8 @@ export class VoiceController {
         onUtterance: (u) => this.hooks.deliver(u),
         log: this.hooks.log,
         wakeWord: this.cfg.wakeWord,
+        silenceMs: this.cfg.endSilenceMs,
+        conversationIdleMs: this.cfg.conversationIdleMs,
       }, ch.guildId, channelId, ch.guild.voiceAdapterCreator)
       this.sessions.set(channelId, s)
       try { await s.ready() } catch (e) { this.leave(channelId); throw e }
@@ -548,10 +595,11 @@ export class VoiceController {
 
   isActive(channelId: string): boolean { return this.sessions.get(channelId)?.alive === true }
 
-  async speak(channelId: string, text: string): Promise<void> {
+  /** The reply path: speaks text; endConversation closes the conversation with the speaker it answers. */
+  async speak(channelId: string, text: string, endConversation = false): Promise<void> {
     const s = this.sessions.get(channelId)
     if (!s?.alive) throw new Error(`not in voice channel ${channelId}`)
-    s.openFollowUp()
+    s.onReply(endConversation)
     await s.speak(text)
   }
 
@@ -560,6 +608,8 @@ export class VoiceController {
   status(): string {
     const lines = [`helper: ${this.helper.ready ? 'running' : 'not running'}`,
       `wake word: ${this.cfg.wakeWord || '(off)'}`,
+      `sentence end: ${this.cfg.endSilenceMs ?? VOICE.silenceMs} ms of silence`,
+      `conversation idle limit: ${Math.round((this.cfg.conversationIdleMs ?? VOICE.conversationIdleMs) / 1000)} s`,
       `auto-join channels: ${this.cfg.channels.length ? this.cfg.channels.join(', ') : '(none)'}`]
     for (const [id, s] of this.sessions) lines.push(`in ${id} (guild ${s.guildId}, DAVE ${s.daveProtocol() ?? 'none'})`)
     if (this.sessions.size === 0) lines.push('not in any voice channel')
