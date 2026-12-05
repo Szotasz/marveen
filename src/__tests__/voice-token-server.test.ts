@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { MxdDashError, type MxdDashReply } from '../web/mxd-dash.js'
 import { VoiceTokenError, type VoiceTokenGrant } from '../web/voice-token.js'
 import { serveOneVoiceRequest, startVoiceTokenServer, voicePauseMs, VOICE_BACKOFF_MS, VOICE_BUSY_MS, VOICE_WAIT_TIMEOUT_MS, type VoiceServeDeps } from '../web/voice-token-server.js'
@@ -42,11 +43,23 @@ describe('serveOneVoiceRequest', () => {
     expect(JSON.stringify(r.recorded)).not.toContain(TOKEN)
   })
 
-  it('decides `main` from the agent slug itself, and passes a named provider on', async () => {
-    const r = rig([wait({ id: ID, agent: 'marveen', provider: 'elevenlabs' }), { ok: true }, wait({ id: ID, agent: 'marveen2' }), { ok: true }])
-    await serveOneVoiceRequest(r.deps)
-    await serveOneVoiceRequest(r.deps)
-    expect(r.issued).toEqual([{ agent: 'marveen', main: true, provider: 'elevenlabs' }, { agent: 'marveen2', main: false }])
+  it('`main` needs both: mxd names the agent its main one AND it is this install\'s main agent; a named provider is passed on', async () => {
+    const asks = [
+      { id: ID, agent: 'marveen', main: true, provider: 'elevenlabs' }, // both
+      { id: ID, agent: 'marveen' }, // mxd did not say so
+      { id: ID, agent: 'marveen', main: false },
+      { id: ID, agent: 'marveen', main: 'true' }, // only the boolean counts
+      { id: ID, agent: 'marveen', main: 1 },
+      { id: ID, agent: 'lucy', main: true }, // mxd's main agent is not this install's
+      { id: ID, agent: 'marveen2', main: true },
+    ]
+    const r = rig(asks.flatMap((a) => [wait(a), { ok: true }]))
+    for (const _ of asks) await serveOneVoiceRequest(r.deps)
+    expect(r.issued).toEqual([
+      { agent: 'marveen', main: true, provider: 'elevenlabs' },
+      { agent: 'marveen', main: false }, { agent: 'marveen', main: false }, { agent: 'marveen', main: false }, { agent: 'marveen', main: false },
+      { agent: 'lucy', main: false }, { agent: 'marveen2', main: false },
+    ])
   })
 
   it('leaves expires_in out when the grant has none', async () => {
@@ -106,6 +119,20 @@ describe('serveOneVoiceRequest', () => {
       expect(r.issued).toEqual([])
       expect(r.calls).toHaveLength(1)
     }
+  })
+})
+
+describe('the wiring', () => {
+  it('the dashboard starts the live server once, with its services, and stops it on shutdown (Dani 38092 P8)', () => {
+    const web = readFileSync(new URL('../web.ts', import.meta.url), 'utf8')
+    expect(web).toContain("import { startLiveVoiceTokenServer } from './web/voice-token-live.js'\n")
+    expect(web).toContain('  const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()\n')
+    expect(web).toContain('    voiceTokenServer?.stop()\n')
+    expect(web.split('startLiveVoiceTokenServer(').length - 1).toBe(1)
+    const live = readFileSync(new URL('../web/voice-token-live.ts', import.meta.url), 'utf8')
+    expect(live).toContain('    mainAgentId: MAIN_AGENT_ID,\n')
+    expect(live).toContain('    enabled: () => liveVoiceProviders(base).length > 0,\n')
+    expect(live).toContain("recordAction('voice_token_issued', `Live voice token issued for ${agent} (${provider})`, { agent, provider }, agent)")
   })
 })
 

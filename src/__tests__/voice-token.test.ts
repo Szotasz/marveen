@@ -5,7 +5,7 @@ import {
   ELEVENLABS_API, ELEVENLABS_KEY_HEADER, VOICE_PROVIDER_ADAPTERS, VoiceTokenError, elevenLabsVoice, issueVoiceToken,
   jwtSecondsLeft, liveVoiceProviders, pickVoiceProvider, type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenGrant,
 } from '../web/voice-token.js'
-import { getSettingDefinition, validateSettingValue } from '../config-registry.js'
+import { envValueTightens, getSettingDefinition, isOverridesOnly, validateSettingValue } from '../config-registry.js'
 
 const KEY = 'fixture-vault-value-0123456789' // not a key shape on purpose (the commit gate scans fixtures too)
 const AGENT = 'agent_0123456789abcdefghij'
@@ -171,11 +171,15 @@ describe('the ElevenLabs adapter', () => {
 })
 
 describe('the settings', () => {
-  it('are owner-gated, not secret, and validated', () => {
+  it('are owner-gated, overrides-only (a .env line never sets them), not secret, and validated', () => {
     for (const key of ['VOICE_LIVE_PROVIDER', 'VOICE_LIVE_ELEVENLABS_AGENT_ID', 'VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID', 'VOICE_LIVE_ELEVENLABS_VAULT_ID']) {
       const def = getSettingDefinition(key)
       expect(def, key).toBeDefined()
       expect(def!.ownerGated, key).toBe(true)
+      // Dani 38092 K1: the .env is a file a process can write without the owner check.
+      expect(isOverridesOnly(def!), key).toBe(true)
+      expect(def!.envStillApplies, key).toBeUndefined()
+      expect(envValueTightens(def!, 'anything'), key).toBe(false)
       expect(def!.secret, key).toBe(false)
       expect(validateSettingValue(def!, '').ok, key).toBe(true)
     }

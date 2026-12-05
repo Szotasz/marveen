@@ -1904,7 +1904,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     ownerGated: true,
   },
   // --- Live voice mode in the app (VOICES2-1204): which provider, which key. Owner-gated: whoever sets these
-  // decides whose account hears the owner's conversations. ---
+  // decides whose account hears the owner's conversations. Overrides-only as well (Dani 38092 K1): a `.env` line is
+  // a file a process can write without the owner check, and the vault id decides which vault secret is sent to the
+  // provider; no install has a `.env` form of these to keep working. ---
   {
     key: 'VOICE_LIVE_PROVIDER',
     type: 'string',
@@ -1914,6 +1916,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
     ownerGated: true,
+    overridesOnly: true,
     validate: (v) => (v === '' || /^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? null : 'Kisbetűs szolgáltató-név kell (betű, szám, kötőjel), vagy üres.'),
   },
   {
@@ -1925,6 +1928,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
     ownerGated: true,
+    overridesOnly: true,
     validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
   },
   {
@@ -1936,6 +1940,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
     ownerGated: true,
+    overridesOnly: true,
     validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
   },
   {
@@ -1947,6 +1952,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
     ownerGated: true,
+    overridesOnly: true,
     validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) ? null : 'A vault-bejegyzés azonosítója kell (betű, szám, pont, kötőjel, aláhúzás).'),
   },
 ]

@@ -35,7 +35,7 @@ export interface VoiceServeDeps {
   call: (request: Parameters<MxdDashCall>[0], timeoutMs: number) => Promise<MxdDashReply>
   /** Whether any provider is live (configured, with a key in the vault). */
   enabled: () => boolean
-  /** Mints a grant; throws a VoiceTokenError. `main` is decided HERE, from the agent's slug. */
+  /** Mints a grant; throws a VoiceTokenError. `main` is decided HERE: mxd's flag AND the agent's slug. */
   issue: (req: { agent: string; main: boolean; provider?: string }) => Promise<VoiceTokenGrant>
   mainAgentId: string
   /** The action-log row of a delivered grant: the agent and the provider, never the token. */
@@ -46,7 +46,7 @@ const REQUEST_ID_RE = /^[0-9a-f]{16}$/
 const SLUG_RE = /^[a-z0-9_-]{1,50}$/
 const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 
-interface VoiceRequest { id: string; agent: string; provider?: string }
+interface VoiceRequest { id: string; agent: string; main: boolean; provider?: string }
 
 /** mxd's `request` object, checked: anything else is not served (and not answered: there is no id to answer). */
 function readRequest(v: unknown): VoiceRequest | null {
@@ -54,9 +54,11 @@ function readRequest(v: unknown): VoiceRequest | null {
   const r = v as Record<string, unknown>
   if (typeof r.id !== 'string' || !REQUEST_ID_RE.test(r.id)) return null
   if (typeof r.agent !== 'string' || !SLUG_RE.test(r.agent)) return null
-  if (r.provider === undefined || r.provider === null) return { id: r.id, agent: r.agent }
+  // mxd's own word on whether this agent is ITS main agent: anything but `true` is no.
+  const main = r.main === true
+  if (r.provider === undefined || r.provider === null) return { id: r.id, agent: r.agent, main }
   if (typeof r.provider !== 'string' || !PROVIDER_RE.test(r.provider)) return null
-  return { id: r.id, agent: r.agent, provider: r.provider }
+  return { id: r.id, agent: r.agent, main, provider: r.provider }
 }
 
 /** One round: wait for a request, serve it, answer it. Never throws. */
@@ -80,7 +82,9 @@ export async function serveOneVoiceRequest(deps: VoiceServeDeps): Promise<VoiceR
   let answer: Record<string, unknown>
   let grant: VoiceTokenGrant | null = null
   try {
-    grant = await deps.issue({ agent: req.agent, main: req.agent === deps.mainAgentId, ...(req.provider === undefined ? {} : { provider: req.provider }) })
+    // The main agent's voice agent (with the decision tool) only when BOTH sides name this agent as the main one:
+    // mxd's config and this install's MAIN_AGENT_ID. Where they differ, the shared voice agent is used (Dani 38092 K2).
+    grant = await deps.issue({ agent: req.agent, main: req.main && req.agent === deps.mainAgentId, ...(req.provider === undefined ? {} : { provider: req.provider }) })
     answer = { provider: grant.provider, token: grant.token, connect: grant.connect, ...(grant.expiresInS === undefined ? {} : { expires_in: grant.expiresInS }) }
   } catch (err) {
     // A fixed code only: an unexpected error (never a provider's bytes) becomes one code too.
