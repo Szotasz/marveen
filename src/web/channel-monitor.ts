@@ -1772,9 +1772,22 @@ export function mainChannelsSessionExists(): boolean {
 // collapsed both into a silent false success (PR #779 review).
 export type MainSessionCreateResult = 'started' | 'grace' | 'script-missing' | 'spawn-failed'
 
-export function createMainChannelsSession(): MainSessionCreateResult {
+export function createMainChannelsSession(opts: { fromFreshRespawn?: boolean } = {}): MainSessionCreateResult {
   const now = Date.now()
   if (marveenLastSessionCreate && now - marveenLastSessionCreate < MAIN_SESSION_CREATE_GRACE_MS) {
+    return 'grace'
+  }
+  // ASYNCHARDRESTART1205 (review F1): while a hard restart chain is in flight it owns bringing the
+  // session back. On its launchd leg the session is missing ON PURPOSE between the unload and the
+  // load (~2 s), and the channels.sh that the load starts is invisible to the grace above, so a
+  // caller that saw "absent" there (the onboarding launch, a vanished-session recovery) would start
+  // a second supervisor next to it. 'grace' is the existing answer for "a launch is already in
+  // flight, the session is booting": the onboarding route reports it as starting, and
+  // relaunchGoneMainSession and the fresh respawn count it as success. The one start that stays
+  // allowed is the chain's own pane-gone fallback (respawn-pane found no pane to respawn into):
+  // the launchd leg is over by then, and this function's own grace dedups any other start.
+  if (hardRestartChainInFlight() && !(opts.fromFreshRespawn && hardRestartFallbackActive)) {
+    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Main channels session absent while a hard restart is in progress -- not starting channels.sh; the restart brings the session back (ASYNCHARDRESTART1205)')
     return 'grace'
   }
   if (!existsSync(CHANNELS_SCRIPT)) {
@@ -1891,7 +1904,7 @@ async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: stri
         { session: MAIN_CHANNELS_SESSION },
         'Fresh respawn: pane gone -- falling back to full session recreate (channels.sh)',
       )
-      const result = createMainChannelsSession()
+      const result = createMainChannelsSession({ fromFreshRespawn: true })
       return { ok: result === 'started' || result === 'grace' }
     }
     // RESPAWNREASON1125: a custom provider that cannot be used stopped the respawn before anything was killed; the
@@ -1938,6 +1951,13 @@ export function shouldEscalateAfterResume(f: { claudePid: number | null; pluginA
 function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
   setTimeout(async () => {
     try {
+      // ASYNCHARDRESTART1205: a fresh restart or respawn of the main session already in flight
+      // replaces this resumed session with a fresh one; escalating now would respawn the pane in
+      // the middle of it. Nothing to decide about a session that is being replaced.
+      if (mainRespawnsInFlight > 0) {
+        logger.info({ provider }, 'Post-resume guard: a main session restart is already in progress -- it replaces the resumed session, no escalation (ASYNCHARDRESTART1205)')
+        return
+      }
       const claudePid = getClaudePidForSession(MAIN_CHANNELS_SESSION)
       const pluginAlive = claudePid != null && hasChannelPluginAlive(claudePid, provider)
       if (!shouldEscalateAfterResume({ claudePid, pluginAlive })) {
@@ -2047,6 +2067,14 @@ let hardRestartTrailing: Promise<HardRestartResult> | null = null
 // End function of the current run's scheduler hold; non-null for as long as a chain
 // (the running restart plus a queued trailing one) is in flight.
 let hardRestartHoldEnd: (() => void) | null = null
+// True while the running restart is in its respawn-pane fallback (review F1, see
+// createMainChannelsSession). Runs never overlap, so one flag is enough.
+let hardRestartFallbackActive = false
+
+/** A hard restart is running, or one is queued behind it (ASYNCHARDRESTART1205). */
+function hardRestartChainInFlight(): boolean {
+  return hardRestartRunning !== null || hardRestartTrailing !== null
+}
 
 export function hardRestartMarveenChannels(): Promise<HardRestartResult> {
   if (hardRestartTrailing) {
@@ -2169,7 +2197,14 @@ async function runHardRestartMarveenChannels(): Promise<HardRestartResult> {
   // restart no longer takes the fleet down (it did under the old
   // control-group mode, 2026-06-26), but it reruns all of channels.sh.
   // respawn-pane replaces only the claude process in the main channels pane.
-  const fresh = await respawnMarveenSessionFresh()
+  // Review F1: the pane-gone fallback inside this call may start channels.sh; mark it as the chain's own.
+  hardRestartFallbackActive = true
+  let fresh: { ok: boolean; error?: string }
+  try {
+    fresh = await respawnMarveenSessionFresh()
+  } finally {
+    hardRestartFallbackActive = false
+  }
   if (fresh.ok) {
     marveenLastHardRestart = Date.now()
     noteOwnHardRestartStamp(marveenLastHardRestart) // respawnMarveenSessionFresh wrote the stamp
@@ -2185,6 +2220,7 @@ async function runHardRestartMarveenChannels(): Promise<HardRestartResult> {
 export function restartMainForRotationContinue(): Promise<ContinueRestartResult> {
   return runMainContinueRestart({
     stampConsent: stampFableOverageConsentSharedRoots,
+    restartInFlight: mainRespawnInFlight,
     resume: resumeMarveenSession,
     fresh: hardRestartMarveenChannels,
     warn: (message) => logger.warn(message),

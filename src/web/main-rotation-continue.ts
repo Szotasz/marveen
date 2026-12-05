@@ -70,16 +70,29 @@ export type ContinueRestartResult =
  * respawned claude boots from the same shared roots either way. When the resume
  * fails (e.g. the pane is gone) the fresh hard restart is the fallback: it still
  * lands on the new plan, only the conversation is not kept, and the result says so.
+ *
+ * ASYNCHARDRESTART1205: when a fresh restart of the main session is already in flight (the
+ * hard restart is async now, so a rotation can arrive in the middle of one), the resume is
+ * skipped and the fresh restart is called directly. The resume would run its reaps and its
+ * respawn-pane into the middle of the running restart, and there is no conversation left to
+ * keep: the running restart starts a fresh one (channels.sh never passes --continue), so a
+ * --continue after it would only resume that. The fresh call queues behind the running
+ * restart (coalesced), so it still starts after this rotation wrote the new plan.
  */
 export async function runMainContinueRestart(steps: {
   stampConsent: () => void
+  restartInFlight: () => boolean
   resume: () => Promise<boolean>
   fresh: () => Promise<{ ok: boolean; error?: string }>
   warn: (message: string) => void
 }): Promise<ContinueRestartResult> {
   try { steps.stampConsent() } catch { /* backstop handlers remain, as in hardRestartMarveenChannels */ }
-  if (await steps.resume()) return { ok: true, mode: 'continue' }
-  steps.warn('Claude plan rotation: the --continue resume failed, falling back to a fresh restart (the new plan still applies)')
+  if (steps.restartInFlight()) {
+    steps.warn('Claude plan rotation: a fresh restart of the main session is already in progress, so the --continue resume is skipped and the rotation queues a fresh restart behind it (the new plan still applies)')
+  } else {
+    if (await steps.resume()) return { ok: true, mode: 'continue' }
+    steps.warn('Claude plan rotation: the --continue resume failed, falling back to a fresh restart (the new plan still applies)')
+  }
   const r = await steps.fresh()
   return r.ok
     ? { ok: true, mode: 'fresh-fallback' }

@@ -15,10 +15,15 @@
 //   (c) the fallback still runs: a reload with no effect falls through to respawn-pane;
 //   (d) while a restart (or a running + trailing chain) is in flight, the cross-path grace
 //       (lastMainRespawnAt) reads "now", and the scheduler hold is in flight without adding a settle
-//       window on the launchd path -- across the hand-off between the two runs too.
+//       window on the launchd path -- across the hand-off between the two runs too;
+//   (e) review F1: while a restart chain is in flight, createMainChannelsSession (the onboarding
+//       launch's path for an absent session) starts no second channels.sh -- the chain's own
+//       pane-gone fallback still can, and with nothing in flight the create path is unchanged;
+//   (f) the other restart paths that can now run during a restart look at it first.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 type Call = { file: string; args: string[] }
 
@@ -127,13 +132,21 @@ vi.mock('../web/main-extra-plugins-settings.js', async (importOriginal) => {
   return { ...real, writeMainExtraPluginsSettings: vi.fn(() => null) }
 })
 
+// The create path announces a recreate; nothing may leave the test.
+vi.mock('../web/routine-alert.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/routine-alert.js')>()
+  return { ...real, sendRoutineAlert: vi.fn(), sendOwnerActionAlert: vi.fn() }
+})
+
 const scheduleHardRestartVerify = vi.fn()
 vi.mock('../web/hard-restart-verify.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../web/hard-restart-verify.js')>()
   return { ...real, scheduleHardRestartVerify }
 })
 
-const { hardRestartMarveenChannels, lastMainRespawnAt, mainRespawnInFlight } = await import('../web/channel-monitor.js')
+const { hardRestartMarveenChannels, lastMainRespawnAt, mainRespawnInFlight, createMainChannelsSession } = await import('../web/channel-monitor.js')
+const cp = await import('node:child_process')
+const { logger } = await import('../logger.js')
 const { mainRespawnHold, _resetMainRespawnHoldForTest } = await import('../web/main-respawn-hold.js')
 
 const realPlatform = process.platform
@@ -184,9 +197,14 @@ beforeEach(() => {
 
 afterEach(async () => {
   // Isolation: a test that failed midway must not leave a restart running (or queued) for the next
-  // test to queue behind. Fail what is still pending and let the fake clock run the rest out.
-  for (const p of h.pending.splice(0)) p.reject(new Error('test ended'))
-  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(60_000)
+  // test to queue behind. Fail what is still pending and let the fake clock run the rest out; a
+  // queued trailing run only reaches its first child process after that, so repeat (bounded).
+  for (let round = 0; round < 5; round++) {
+    for (const p of h.pending.splice(0)) p.reject(new Error('test ended'))
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(60_000)
+    else await new Promise((r) => setTimeout(r, 0))
+    if (h.pending.length === 0 && !mainRespawnInFlight()) break
+  }
   vi.useRealTimers()
 })
 
@@ -437,5 +455,102 @@ describe('(d) what the other respawners see while a restart is in flight', () =>
     // The chain is over: released once, no settle on the launchd path.
     expect(mainRespawnInFlight()).toBe(false)
     expect(mainRespawnHold(Date.now())).toBeNull()
+  })
+})
+
+// Must stay the LAST describes of this file: a successful create starts the 6-minute create grace
+// (module state), which would answer every later create call with 'grace' on its own.
+describe('(e) review F1: no second channels.sh while a restart chain is in flight', () => {
+  const GUARD_LINE = 'Main channels session absent while a hard restart is in progress -- not starting channels.sh; the restart brings the session back (ASYNCHARDRESTART1205)'
+  const guardLogged = () => vi.mocked(logger.info).mock.calls.filter((c) => c[1] === GUARD_LINE).length
+  const channelsSpawns = () => vi.mocked(cp.spawn).mock.calls.filter((c) => c[0] === '/bin/bash' && String((c[1] as string[] | undefined)?.[0]).endsWith('channels.sh'))
+  const fakeChild = (() => ({ unref() {} })) as unknown as typeof cp.spawn
+
+  beforeEach(() => {
+    vi.mocked(cp.spawn).mockClear()
+    vi.mocked(logger.info).mockClear()
+  })
+
+  it('a launch click in the unload -> load gap gets "grace" and starts nothing', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers()
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(1_000) // unloaded, not loaded yet: the session is missing on purpose
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(0)
+    expect(createMainChannelsSession()).toBe('grace')
+    expect(channelsSpawns()).toHaveLength(0)
+    expect(guardLogged()).toBe(1) // the guard answered, not the create grace (no create has happened yet)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(restart).resolves.toEqual({ ok: true })
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(1)
+  })
+
+  it('the same while a trailing restart is queued, and inside the trailing run', async () => {
+    vi.useFakeTimers()
+    perLoadAnswers((n) => (n === 2 ? 'pending' : ''))
+    const first = hardRestartMarveenChannels()
+    const second = hardRestartMarveenChannels()
+    expect(createMainChannelsSession()).toBe('grace') // running + queued
+    await vi.advanceTimersByTimeAsync(2_000)
+    await first
+    expect(createMainChannelsSession()).toBe('grace') // the trailing run, at its unload
+    expect(channelsSpawns()).toHaveLength(0)
+    expect(guardLogged()).toBe(2)
+    h.pending[0].resolve('')
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(second).resolves.toEqual({ ok: true })
+  })
+
+  it("the chain's own pane-gone fallback still recreates the session via channels.sh", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'))
+    vi.mocked(cp.spawn).mockImplementationOnce(fakeChild)
+    h.respond = (_file, args) => {
+      if (args[0] === 'respawn-pane') throw new Error("can't find pane: main")
+      return args[0] === 'list-panes' ? '777\n' : '' // the reload has no effect -> respawn-pane fallback
+    }
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(restart).resolves.toEqual({ ok: true })
+    expect(channelsSpawns()).toHaveLength(1)
+    expect(guardLogged()).toBe(0)
+  })
+
+  it('normal path unchanged: with nothing in flight, an absent session is created via channels.sh', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2030-01-01T01:00:00Z')) // past the create grace of the previous test
+    vi.mocked(cp.spawn).mockImplementationOnce(fakeChild)
+    expect(mainRespawnInFlight()).toBe(false)
+    expect(createMainChannelsSession()).toBe('started')
+    expect(channelsSpawns()).toHaveLength(1)
+    expect(channelsSpawns()[0][2]).toMatchObject({ detached: true, stdio: 'ignore' })
+    expect(guardLogged()).toBe(0)
+  })
+})
+
+describe('(f) the other restart paths that can now run during a restart look at it first (source)', () => {
+  const src = readFileSync(fileURLToPath(new URL('../web/channel-monitor.ts', import.meta.url)), 'utf-8')
+  const fnBody = (header: string) => {
+    const a = src.indexOf(header)
+    expect(a, header).toBeGreaterThan(0)
+    return src.slice(a, src.indexOf('\n}\n', a))
+  }
+
+  it('the post-resume plugin guard does not escalate while a main respawn is in flight', () => {
+    const body = fnBody('function schedulePostResumePluginGuard')
+    const check = body.indexOf('if (mainRespawnsInFlight > 0) {')
+    expect(check).toBeGreaterThan(0)
+    expect(check).toBeLessThan(body.indexOf('getClaudePidForSession('))
+    expect(check).toBeLessThan(body.indexOf('await respawnMarveenSessionFresh()'))
+  })
+
+  it('the plan-rotation continue restart reads the in-flight state (runMainContinueRestart skips the resume then)', () => {
+    expect(fnBody('export function restartMainForRotationContinue')).toMatch(/^    restartInFlight: mainRespawnInFlight,$/m)
+  })
+
+  it("the session create's guard lets only the chain's own fallback through", () => {
+    expect(fnBody('export function createMainChannelsSession')).toContain('if (hardRestartChainInFlight() && !(opts.fromFreshRespawn && hardRestartFallbackActive)) {')
+    expect(fnBody('async function respawnMarveenSessionFresh')).toContain('createMainChannelsSession({ fromFreshRespawn: true })')
   })
 })
