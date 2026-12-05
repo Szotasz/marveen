@@ -20158,7 +20158,7 @@ function renderCreateLoginForm(body) {
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
       const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
-      if (sent.cancelled) return
+      if (sent.cancelled) { msg.textContent = ''; return }
       const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.created'); renderAuthCard(); initAuthBanner() }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
@@ -20190,7 +20190,7 @@ function renderSessionPanel(body, status) {
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
       const sent = await postPasswordWithResetPathConfirm('/api/auth/password', { current_password: cur, new_password: p1 })
-      if (sent.cancelled) return
+      if (sent.cancelled) { msg.textContent = ''; return }
       const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.password_changed') }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
