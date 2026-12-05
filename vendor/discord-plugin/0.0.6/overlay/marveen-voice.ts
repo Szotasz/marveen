@@ -234,11 +234,29 @@ export interface SessionOptions {
   mergeMs?: number
 }
 
-/** One speaker's turn: the stretches of speech with pauses under mergeMs between them. Transcribed
- *  stretch by stretch as they end, delivered once, as one text, when no more speech came in time and
- *  every stretch is transcribed. The wake word gate applies to the whole turn. */
-interface Turn {
-  userId: string
+// ---------------------------------------------------------------- where a turn ends
+
+/** What a speaker said in one go, ready for the wake word gate. */
+export interface FinishedTurn { userId: string; parts: string[]; audioMs: number; sttMs: number; firstEnd: number }
+
+/** A stretch handed to STT; its transcript goes back to the detector with it. */
+export interface TurnPart { readonly userId: string }
+
+/** Decides where a speaker's turn ends. The session reports speech events and transcripts; the
+ *  detector calls onTurn once per turn. This is the seam for a different end-of-turn detector (a
+ *  semantic or model-based one): swap the class, keep these calls. */
+export interface TurnDetector {
+  speechStarted(userId: string, now: number): void
+  /** A stretch to transcribe ended; goingOn: cut at the chunk cap while the speaker goes on. */
+  stretchEnded(userId: string, audioMs: number, now: number, goingOn: boolean): TurnPart
+  /** Speech ended with nothing to transcribe (under the minimum length). */
+  speechStopped(userId: string, now: number): void
+  /** The transcript of a stretch: '' when it was empty or dropped. */
+  transcribed(part: TurnPart, text: string, sttMs: number): void
+  clear(): void
+}
+
+interface Turn extends TurnPart {
   parts: string[]
   audioMs: number
   sttMs: number
@@ -249,7 +267,75 @@ interface Turn {
   timer: ReturnType<typeof setTimeout> | null
 }
 
-interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number; turn: Turn }
+/** The pause rule: stretches with pauses under mergeMs between them are one turn. Each stretch is
+ *  transcribed as it ends; the turn is finished when no speech came within mergeMs of the last one
+ *  (by the clock, not only by the timer) and every stretch is transcribed, or at maxTurnMs of audio. */
+export class PauseMergeTurns implements TurnDetector {
+  private readonly turns = new Map<string, Turn>() // userId -> the turn still taking stretches
+  constructor(private readonly mergeMs: number, private readonly isSpeaking: (userId: string) => boolean,
+    private readonly onTurn: (t: FinishedTurn) => void, private readonly maxTurnMs: number = VOICE.maxTurnMs) {}
+
+  speechStarted(userId: string, now: number): void {
+    const t = this.turns.get(userId)
+    if (!t) return
+    if (t.timer) { clearTimeout(t.timer); t.timer = null }
+    if (now - t.lastEnd > this.mergeMs) this.close(t)
+  }
+
+  stretchEnded(userId: string, audioMs: number, now: number, goingOn: boolean): TurnPart {
+    let t = this.turns.get(userId)
+    if (!t) {
+      t = { userId, parts: [], audioMs: 0, sttMs: 0, firstEnd: now, lastEnd: now, pending: 0, open: true, timer: null }
+      this.turns.set(userId, t)
+    }
+    t.audioMs += audioMs
+    t.lastEnd = now
+    t.pending++
+    if (t.audioMs >= this.maxTurnMs) this.close(t)
+    else if (!goingOn) this.arm(t, now)
+    return t
+  }
+
+  speechStopped(userId: string, now: number): void {
+    const t = this.turns.get(userId)
+    if (t) this.arm(t, now)
+  }
+
+  transcribed(part: TurnPart, text: string, sttMs: number): void {
+    const t = part as Turn
+    t.pending--
+    if (text) t.parts.push(text)
+    t.sttMs += sttMs
+    this.finish(t)
+  }
+
+  clear(): void {
+    for (const t of this.turns.values()) if (t.timer) clearTimeout(t.timer)
+    this.turns.clear()
+  }
+
+  private arm(t: Turn, now: number): void {
+    if (!t.open || this.isSpeaking(t.userId)) return
+    if (t.timer) clearTimeout(t.timer)
+    t.timer = setTimeout(() => { t.timer = null; this.close(t) }, Math.max(0, t.lastEnd + this.mergeMs - now))
+  }
+
+  private close(t: Turn): void {
+    if (!t.open) return
+    t.open = false
+    if (t.timer) { clearTimeout(t.timer); t.timer = null }
+    if (this.turns.get(t.userId) === t) this.turns.delete(t.userId)
+    this.finish(t)
+  }
+
+  private finish(t: Turn): void {
+    if (t.open || t.pending > 0) return
+    t.pending = -1 // finished: never again
+    if (t.parts.length) this.onTurn({ userId: t.userId, parts: t.parts, audioMs: t.audioMs, sttMs: t.sttMs, firstEnd: t.firstEnd })
+  }
+}
+
+interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number; part: TurnPart }
 
 export class VoiceSession {
   readonly connection: any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -257,7 +343,7 @@ export class VoiceSession {
   private readonly listening = new Set<string>()
   private readonly playQueue: Buffer[] = []
   private readonly sttQueue: SttJob[] = []
-  private readonly turns = new Map<string, Turn>() // userId -> the turn still taking stretches
+  private readonly turns: TurnDetector
   private sttBusy = false
   private destroyed = false
   private lastAddressed: string | null = null
@@ -268,7 +354,8 @@ export class VoiceSession {
     readonly channelId: string, adapterCreator: unknown) {
     const v = voice
     this.conversations = new Conversations(opts.conversationIdleMs ?? VOICE.conversationIdleMs)
-    this.connection = v.joinVoiceChannel({ guildId, channelId, adapterCreator, selfDeaf: false, selfMute: false, debug: true })
+    this.turns = new PauseMergeTurns(opts.mergeMs ?? VOICE.mergeMs, (u) => this.listening.has(u), (t) => this.gateTurn(t))
+    this.connection =v.joinVoiceChannel({ guildId, channelId, adapterCreator, selfDeaf: false, selfMute: false, debug: true })
     // Debug output carries raw voice-gateway payloads (the session secret_key, the token): only the
     // DAVE status lines may pass, and never one that mentions a key.
     this.connection.on('debug', (m: string) => {
@@ -305,10 +392,7 @@ export class VoiceSession {
     // Unpaired speakers are never subscribed: their audio is not received, decoded or transcribed.
     if (this.destroyed || this.listening.has(userId) || !this.opts.isAllowed(userId)) return
     this.listening.add(userId)
-    // Speech again within mergeMs: the turn waits for this stretch too.
-    const t = this.turns.get(userId)
-    if (t && t.timer) { clearTimeout(t.timer); t.timer = null }
-    if (t && Date.now() - t.lastEnd > (this.opts.mergeMs ?? VOICE.mergeMs)) this.closeTurn(t)
+    this.turns.speechStarted(userId, Date.now())
     const v = this.voice
     const stream = this.connection.receiver.subscribe(userId, {
       end: { behavior: v.EndBehaviorType.AfterSilence, duration: this.opts.silenceMs ?? VOICE.silenceMs },
@@ -333,63 +417,29 @@ export class VoiceSession {
     stream.once('error', (e: Error) => { this.opts.log(`voice: receive error ${e.message}`); finish() })
   }
 
-  /** A stretch of speech ended (silence, or the chunk cap with goingOn): it joins the speaker's open
-   *  turn, or starts one, and goes to STT. */
+  /** A stretch of speech ended (silence, or the chunk cap with goingOn): the turn detector learns of
+   *  it, and it goes to STT. */
   private endStretch(userId: string, packets: Buffer[], goingOn: boolean): void {
     const audioMs = packets.length * VOICE.frameMs
     const now = Date.now()
-    let t = this.turns.get(userId)
     if (audioMs < (this.opts.minSpeechMs ?? VOICE.minSpeechMs)) {
       this.drop('too-short', userId, audioMs)
-      if (t) this.armTurn(t)
+      this.turns.speechStopped(userId, now)
       return
     }
-    if (!t) {
-      t = { userId, parts: [], audioMs: 0, sttMs: 0, firstEnd: now, lastEnd: now, pending: 0, open: true, timer: null }
-      this.turns.set(userId, t)
-    }
-    t.audioMs += audioMs
-    t.lastEnd = now
-    t.pending++
-    this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: now, turn: t })
-    if (t.audioMs >= VOICE.maxTurnMs) this.closeTurn(t)
-    else if (!goingOn) this.armTurn(t)
+    const part = this.turns.stretchEnded(userId, audioMs, now, goingOn)
+    this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs, tClosed: now, part })
     if (this.sttQueue.length > VOICE.maxQueue) {
       const dropped = this.sttQueue.shift()!
       this.drop('queue-full', dropped.userId, dropped.audioMs)
-      this.partDone(dropped.turn)
+      this.turns.transcribed(dropped.part, '', 0)
     }
     void this.pumpStt()
   }
 
-  /** The turn takes no more speech once mergeMs passed after its last stretch with nobody talking. */
-  private armTurn(t: Turn): void {
-    if (!t.open || this.listening.has(t.userId)) return
-    if (t.timer) clearTimeout(t.timer)
-    t.timer = setTimeout(() => { t.timer = null; this.closeTurn(t) },
-      Math.max(0, t.lastEnd + (this.opts.mergeMs ?? VOICE.mergeMs) - Date.now()))
-  }
-
-  private closeTurn(t: Turn): void {
-    if (!t.open) return
-    t.open = false
-    if (t.timer) { clearTimeout(t.timer); t.timer = null }
-    if (this.turns.get(t.userId) === t) this.turns.delete(t.userId)
-    this.flushTurn(t)
-  }
-
-  private partDone(t: Turn, text = '', sttMs = 0): void {
-    t.pending--
-    if (text) t.parts.push(text)
-    t.sttMs += sttMs
-    this.flushTurn(t)
-  }
-
-  /** A closed turn whose every stretch is transcribed: through the gate, then one delivery. */
-  private flushTurn(t: Turn): void {
-    if (t.open || t.pending > 0 || this.destroyed) return
-    t.pending = -1 // delivered or dropped: never again
-    if (t.parts.length === 0) return
+  /** A finished turn: through the wake word gate, then one delivery. */
+  private gateTurn(t: FinishedTurn): void {
+    if (this.destroyed) return
     const text = t.parts.join(' ')
     // Not addressed to the bot: dropped here; the text is neither logged nor passed on.
     const named = mentionsWakeWord(text, this.opts.wakeWord)
@@ -419,7 +469,7 @@ export class VoiceSession {
       while (this.sttQueue.length && !this.destroyed) {
         const job = this.sttQueue.shift()!
         const age = Date.now() - job.tClosed
-        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); this.partDone(job.turn); continue }
+        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); this.turns.transcribed(job.part, '', 0); continue }
         await this.transcribe(job, Date.now() + staleMs - age)
       }
     } finally { this.sttBusy = false }
@@ -442,7 +492,7 @@ export class VoiceSession {
         if (!text) this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${sttMs}`)
       }
     } catch (e) { this.opts.log(`voice: stt failed user=${job.userId} audio_ms=${job.audioMs}: ${(e as Error).message}`) }
-    this.partDone(job.turn, text, sttMs)
+    this.turns.transcribed(job.part, text, sttMs)
   }
 
   private drop(reason: string, userId: string, audioMs: number, extra = ''): void {
@@ -495,7 +545,6 @@ export class VoiceSession {
     if (this.destroyed) return
     this.destroyed = true
     this.sttQueue.length = 0
-    for (const t of this.turns.values()) if (t.timer) clearTimeout(t.timer)
     this.turns.clear()
     this.playQueue.length = 0
     try { this.player.stop(true) } catch {}
