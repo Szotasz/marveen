@@ -4,7 +4,7 @@
 // threw or for a channel-inbound row (no envelope msg_id to look for). The
 // check's own behaviour is pinned in delivery-turn-check.test.ts; this file
 // pins only that the router CALLS it, in the right place and shape.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockGetPendingMessages = vi.fn()
 const mockMarkDelivered = vi.fn((..._a: unknown[]) => true)
@@ -90,6 +90,11 @@ vi.mock('../web/batch-inject.js', () => ({
 }))
 
 const mockScheduleTurnCheck = vi.fn((..._a: unknown[]) => undefined)
+const mockScheduleProgressCheck = vi.fn((..._a: unknown[]) => undefined)
+vi.mock('../web/delivery-progress-runtime.js', () => ({
+  scheduleDeliveryProgressCheck: (...a: unknown[]) => mockScheduleProgressCheck(...a),
+}))
+afterEach(() => expect(mockScheduleProgressCheck.mock.calls).toEqual(mockScheduleTurnCheck.mock.calls))
 vi.mock('../web/delivery-turn-check.js', () => ({
   scheduleDeliveryTurnCheck: (...a: unknown[]) => mockScheduleTurnCheck(...a),
 }))
