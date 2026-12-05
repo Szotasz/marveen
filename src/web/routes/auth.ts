@@ -27,7 +27,8 @@ import { isIP } from 'node:net'
 import { readBody, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
-import { notifySecurityEvent, sendOwnerPrivate } from '../../notify.js'
+import { notifySecurityEvent, sendOwnerPrivate, ownerPrivateRoute } from '../../notify.js'
+import { noResetPathText, resetCodeNotSentText, resetPathProblem } from '../reset-path-text.js'
 import { parseCookies, SESSION_COOKIE_NAME, messengerNameTaken, companionRecipientInvalid } from '../auth-gate.js'
 import { isKnownAgent } from '../agent-config.js'
 import { MAIN_AGENT_ID, RESERVED_AGENT_IDS, SYSTEM_SENDER_IDS, parseSystemSenderIds, DASHBOARD_PUBLIC_URL } from '../../config.js'
@@ -427,6 +428,21 @@ export const TOTP_NOT_ENABLED = { error: 'Two-step sign-in is off.', code: 'totp
 export const TOTP_SETUP_MISSING = { error: 'Start the setup first (or again: it expired).', code: 'totp_setup_missing' }
 export const TOTP_CODE_REQUIRED = { error: 'A code is required.', code: 'totp_code_required' }
 export const APPROVER_TOTP_REQUIRED = { error: 'An approver login signs in only with two-step sign-in, and it is not set up for this login. Ask the owner to create the approver again.', code: 'approver_totp_required' }
+
+/**
+ * PWRESETPATH1205 (customer case JUDITBRIDGEPW1205): a password set while the reset code has nowhere to go (no private
+ * chat with the owner) is a password with no way back but the machine. Before one takes effect, the route asks
+ * ownerPrivateRoute (nothing is sent); with no route it answers 428 no_reset_path, naming the reason and the fix, and
+ * the page asks the owner to confirm and sends the request again with confirm_no_reset_path: true. A warning the owner
+ * confirms, never a refusal: the machine-side recovery stays. True when it answered.
+ */
+async function refuseUnconfirmedNoResetPath(res: http.ServerResponse, body: Record<string, unknown>): Promise<boolean> {
+  if (body.confirm_no_reset_path === true) return false
+  const route = await ownerPrivateRoute()
+  if (route.ok) return false
+  noStoreJson(res, { error: noResetPathText(route.reason, dashboardLang()), code: 'no_reset_path', reason: route.reason }, 428)
+  return true
+}
 
 function noStoreJson(res: http.ServerResponse, body: unknown, status: number): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' })
@@ -912,6 +928,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password' }, 400)
       return true
     }
+    if (await refuseUnconfirmedNoResetPath(res, body)) return true
     const hash = await hashPassword(newPassword)
     updateDashboardUserPassword(user.id, hash)
     // Revoke every other session of this user; keep the caller's own if present.
@@ -928,6 +945,18 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   // ---- DASHUSERGATE1123: a forgotten password, reset with a one-time code (../password-reset-code.ts) ----------------
   // The request is made by an agent (or the owner) and sends the code ONLY to the owner's private chat; the answer
   // never carries it. The member types it into the dashboard's sign-in window, which reaches the second route.
+  // PWRESETPATH1205: whether a forgotten password's reset code has a private chat to go to, and which channel (never a
+  // chat id); the Security card shows it. Read only: nothing is sent. The same principals as the request below.
+  if (path === '/api/auth/reset-path' && method === 'GET') {
+    if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
+      json(res, FORBIDDEN_KIND, 403)
+      return true
+    }
+    const route = await ownerPrivateRoute()
+    noStoreJson(res, route.ok ? route : { ...route, problem: resetPathProblem(route.reason, dashboardLang()) }, 200)
+    return true
+  }
+
   if (path === '/api/auth/password-reset/request' && method === 'POST') {
     if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
       json(res, FORBIDDEN_KIND, 403)
@@ -967,7 +996,10 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       dropResetCode(user.id, code)
       logConfigChange('security.password_reset_not_delivered', null, user.username, sent.reason)
       if (sent.reason === 'no_private_channel') {
-        json(res, { error: 'No private chat with the owner is set up (Slack DM or Telegram), so the code cannot be sent. Use the recovery on the machine: docs/dashboard-auth-recovery.md.', code: 'no_private_channel' }, 409)
+        // PWRESETPATH1205: the reason and the fix, read without sending anything (a chat id never goes in the answer).
+        const route = await ownerPrivateRoute()
+        const reason = route.ok ? 'no_channel' : route.reason
+        json(res, { error: resetCodeNotSentText(reason, dashboardLang()), code: 'no_private_channel', reason }, 409)
       } else {
         json(res, { error: 'The code could not be sent to the owner\'s private chat. Nothing changed; try again later.', code: 'delivery_failed' }, 502)
       }
@@ -1111,6 +1143,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password' }, 400)
       return true
     }
+    if (await refuseUnconfirmedNoResetPath(res, body)) return true
     const hash = await hashPassword(password)
     // ONBOARDOWNERPW1107: the first-run pass was decided when the request arrived; the body read and the hash were
     // awaited since. It holds only while no login exists, so count again here, AFTER the last await and right before

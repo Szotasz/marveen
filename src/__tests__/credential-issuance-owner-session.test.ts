@@ -34,7 +34,7 @@ async function call(handler: Handler, method: string, path: string, auth: RouteC
   return { status: out.status, json: () => JSON.parse(out.body || '{}') as Record<string, unknown> }
 }
 const mint = (auth: RouteContext['auth'], name = 'agent-made', headers: Record<string, string> = {}) => call(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name }, headers)
-const addUser = (auth: RouteContext['auth'], username: string) => call(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: GOOD_PW })
+const addUser = (auth: RouteContext['auth'], username: string) => call(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: GOOD_PW, confirm_no_reset_path: true })
 const pair = (auth: RouteContext['auth']) => call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', auth, { key_line: 'x', name: '' })
 
 beforeAll(() => {

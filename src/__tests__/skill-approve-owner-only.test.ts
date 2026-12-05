@@ -48,7 +48,7 @@ function queue(name: string) {
 const TOKEN: Auth = { kind: 'token', agent: 'soma' }
 const SESSION: Auth = { kind: 'session', user: 'owner' }
 const hashOf = async (id: string) => (await call('GET', `/api/skills/pending/${id}`, undefined, TOKEN)).body.hash
-const addOwner = () => call('POST', '/api/auth/users', { username: 'owner', password: 'super-secret-pw' }, TOKEN, {}, tryHandleAuth)
+const addOwner = () => call('POST', '/api/auth/users', { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }, TOKEN, {}, tryHandleAuth)
 
 beforeAll(() => { process.env.NODE_ENV = 'test'; initDatabase(':memory:') })
 beforeEach(() => {

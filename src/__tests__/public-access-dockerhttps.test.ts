@@ -341,7 +341,7 @@ describe('POST /api/auth/setup-code', () => {
     const before = await call('GET', '/api/auth/status', undefined, { publicListener: true })
     expect(before.json().setup_code).toBe(true)
     expect((await call('GET', '/api/auth/status', undefined)).json().setup_code).toBeUndefined()
-    const created = await call('POST', '/api/auth/users', { kind: 'setup' }, { publicListener: true, body: { username: 'owner', password: GOOD_PW } })
+    const created = await call('POST', '/api/auth/users', { kind: 'setup' }, { publicListener: true, body: { username: 'owner', password: GOOD_PW, confirm_no_reset_path: true } })
     expect(created.status).toBe(201)
     // the second login is the owner's business, not the setup session's
     const second = await call('POST', '/api/auth/users', { kind: 'setup' }, { publicListener: true, body: { username: 'other', password: GOOD_PW } })

@@ -16,7 +16,14 @@ bash scripts/marveen-api.sh password-reset-request [<felhasznalo>]   # név nél
 
 - **A kódot csak a gazda privát csevegése kapja** (a Slack DM-je, vagy a privát Telegram-chatje; csoportba vagy
   csatornába soha). A kérő válasza csak azt mondja meg, hogy kiment-e (`sent`, `via`), a kódot sosem. Ha nincs ilyen
-  privát csevegés bekötve, a válasz 409 `no_private_channel`, és marad a lenti terminálos visszaút.
+  privát csevegés bekötve, a válasz 409 `no_private_channel`, és marad a lenti terminálos visszaút. A 409 `reason`
+  mezője megnevezi az okot (`several_private_chats`: több ember van privátban párosítva, és a szerver nem találgat;
+  `no_private_chat`: csak csoport, vagy senki; `group_chat`: a gazda chatjeként csoport van megadva; `no_channel`),
+  az `error` pedig a teendőt; chat-azonosító nincs benne.
+- **Jelszó beállításakor előre szól** (PWRESETPATH1205): ha a kódnak nincs hova mennie, a belépés létrehozása és a
+  jelszócsere 428 `no_reset_path` választ ad (ok és teendő), és csak megerősítés után (`confirm_no_reset_path: true`)
+  lép életbe. Semmit nem küld, csak kiszámolja a célt. A Beállítások, Biztonság, Dashboard belépés kártya mutatja,
+  hova menne a kód (`GET /api/auth/reset-path`).
 - **A tag a dashboard belépő ablakában** a "Visszaállító kódom van" gombbal adja meg a felhasználónevét, a kódot és
   kétszer az új jelszót. A Bridge-ben (ahol a dashboard eszközkulccsal, belépő ablak nélkül nyílik) ugyanez a gomb a
   Beállítások, Biztonság, Dashboard belépés kártyán van. Ha a szerver ismeri a saját külső címét

@@ -18035,8 +18035,9 @@ function wireOnboardingLogin(auth) {
     if (p1 !== p2) { onbMsg(t('auth.card.err_mismatch'), true); return }
     createBtn.disabled = true; onbMsg(t('onboarding.saving'))
     try {
-      const r = await fetch('/api/auth/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: p1 }) })
-      const d = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
+      if (sent.cancelled) { createBtn.disabled = false; onbMsg(''); return }
+      const { r, d } = sent
       if (r.ok) {
         // DOCKERHTTPS1119: the optional two-step step comes right after this new login, past the sign-in's reload.
         setOnbTotpOffer(true)
@@ -19638,6 +19639,8 @@ async function renderAuthCard() {
   if (status.setup_required) { renderCreateLoginForm(body) }
   else if (status.method === 'session') { renderSessionPanel(body, status) }
   else renderTokenModePanel(body, status)
+  // PWRESETPATH1205: where a forgotten password's reset code would go (the same principals the server answers).
+  if (status.method === 'session' || status.method === 'token' || status.method === 'device') renderResetPathLine(body)
   // DOCKERHTTPS1119: two-step sign-in, only where the owner's session rides on this window.
   if (status.owner_session === true && !status.setup_required) renderTotpSection(body)
   // Device keys are managed by token/session operators only (a device key
@@ -20099,6 +20102,42 @@ async function mintCompanionKey() {
   } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
 }
 
+// PWRESETPATH1205: a password set while a forgotten password's reset code has nowhere to go answers 428 no_reset_path
+// (the reason and the fix in `error`); the owner confirms, and the same request goes again with confirm_no_reset_path.
+// Resolves { r, d }, or { cancelled: true } when the owner did not confirm.
+async function postPasswordWithResetPathConfirm(url, payload) {
+  const send = async (p) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
+    return { r, d: await r.json().catch(() => ({})) }
+  }
+  const first = await send(payload)
+  if (first.r.status !== 428 || first.d.code !== 'no_reset_path') return first
+  if (!window.confirm(`${first.d.error || t('auth.reset_path.missing')}\n\n${t('auth.reset_path.confirm')}`)) return { cancelled: true }
+  return send({ ...payload, confirm_no_reset_path: true })
+}
+
+// PWRESETPATH1205: the Security card says where a forgotten password's reset code would go (no chat id), or why it
+// has nowhere to, with the fix. Read only: the server sends nothing for it.
+async function renderResetPathLine(body) {
+  const el = document.createElement('p')
+  el.id = 'authResetPath'
+  el.className = 'auth-muted'
+  el.hidden = true
+  body.prepend(el)
+  try {
+    const r = await fetch('/api/auth/reset-path')
+    if (!r.ok) return
+    const d = await r.json()
+    if (d.ok) {
+      el.textContent = t(d.via === 'slack' ? 'auth.reset_path.ok_slack' : 'auth.reset_path.ok_telegram')
+    } else {
+      el.className = 'auth-form-msg err'
+      el.textContent = `${t('auth.reset_path.missing')} ${d.problem || ''}`.trim()
+    }
+    el.hidden = false
+  } catch { /* the card works without the line */ }
+}
+
 function renderCreateLoginForm(body) {
   body.innerHTML =
     `<p class="auth-muted">${t('auth.card.setup_desc')}</p>` +
@@ -20118,11 +20157,9 @@ function renderCreateLoginForm(body) {
     if (!username || !p1) { msg.classList.add('err'); msg.textContent = t('auth.login.err_empty'); return }
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
-      const r = await fetch('/api/auth/users', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password: p1 }),
-      })
-      const data = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
+      if (sent.cancelled) { msg.textContent = ''; return }
+      const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.created'); renderAuthCard(); initAuthBanner() }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
     } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -20152,11 +20189,9 @@ function renderSessionPanel(body, status) {
     msg.className = 'auth-form-msg'
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
-      const r = await fetch('/api/auth/password', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_password: cur, new_password: p1 }),
-      })
-      const data = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/password', { current_password: cur, new_password: p1 })
+      if (sent.cancelled) { msg.textContent = ''; return }
+      const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.password_changed') }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
     } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }

@@ -27,7 +27,7 @@ vi.mock('../web/agent-process.js', () => ({
 }))
 vi.mock('../web/agent-config.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-config.js')>()), listAgentNames: () => ['samu', 'zara', 'iris', 'marveen', 'kint'], readAgentRemoteHost: (n: string) => (n === 'kint' ? 'vps.example' : null) }))
 const notifySpy = vi.hoisted(() => vi.fn(async (_text: string) => {}))
-vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyOwner: notifySpy }))
+vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyOwner: notifySpy, ownerPrivateRoute: async () => ({ ok: true, via: 'telegram' }) }))
 
 const { initDatabase, getDb } = await import('../db.js')
 const { tryHandleFleetFreeze } = await import('../web/routes/fleet-freeze.js')
