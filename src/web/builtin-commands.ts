@@ -3,14 +3,23 @@
 // Every reply is measured state with its source; what cannot be measured says
 // so. The writes of this list (/model, /model default, /context clear, /new,
 // /clear) are registered as PLANNED here and replaced by the next release with
-// the same `usage`; the nonce writes (/runs stop, /jobs on|off|run|skip,
-// /approvals approve|reject|renew) stay planned (CMD920 2.).
+// the same `usage`; the nonce writes (/runs stop, /jobs on|off|run|skip) stay
+// planned (CMD920 2.).
+//
+// EXCEPTION, owner request 2026-10-15: `/approvals <n> approve|reject` is
+// implemented here, because the dashboard is localhost and away from the
+// machine a pending approval was unresolvable -- see approvalDecisionText for
+// why this delivers the owner's decision rather than widening it. `renew`
+// stays planned. The confirmation token is the approval's id prefix, not a
+// generated nonce: it is stable, readable off the /approvals list, and it
+// pins the decision to a request rather than to a list position.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_ROOT, MAIN_AGENT_ID, OWNER_NAME, APP_TZ, BOT_NAME } from '../config.js'
 import {
   listApprovals,
+  resolveApproval,
   listKanbanCards,
   getKanbanCard,
   getKanbanComments,
@@ -384,11 +393,157 @@ export function approvalsListText(now = Date.now()): string {
   const nowSec = Math.floor(now / 1000)
   const list = listApprovals({ status: 'pending', limit: 50 })
   if (list.length === 0) return 'nincs jóváhagyásra váró tétel'
+  // IDLATHATO1118 (owner, Telegram 14604: "Ezt az azonosító részletet én sehol
+  // sem látom, magamtól nem tudom beírni"). A decision needs the id's first
+  // digits, and until now NO channel output printed them -- only the confirm
+  // step did. So an owner whose two-word call never reached the dispatcher was
+  // asked for an argument nothing had ever shown him. Every row now carries its
+  // own ready-to-paste command, which also makes the confirm round unnecessary.
+  //
+  // ONETAP1202: the command is now ONE WORD, because a tap on `/approvals 1
+  // reject 9ab6` sent only `/approvals` and re-listed (measured on the owner's
+  // phone, 2026-12-02 11:37) -- Telegram drops a linked command's arguments, so
+  // the pasteable form was typing work, not a tap. `/reject_<prefix>` carries
+  // the action and the request in the token itself, so one tap decides.
   return [
-    ...list.map((a, i) => `${i + 1}. ${a.category} · ${clip(a.action_description, 60)} · ${approvalRecipients(a)} · kérve ${formatDayClock(a.requested_at * 1000)} · ${windowText(a, nowSec)}`),
+    ...list.flatMap((a, i) => [
+      `${i + 1}. ${a.category} · ${clip(a.action_description, 60)} · ${approvalRecipients(a)} · kérve ${formatDayClock(a.requested_at * 1000)} · ${windowText(a, nowSec)}`,
+      `   jóváhagy: /approve_${decisionTag(a)}  ·  elutasít: /reject_${decisionTag(a)}`,
+    ]),
     '',
     'Részletek: /approvals <n>',
   ].join('\n')
+}
+
+// The id prefix that a one-tap decision carries. Six hex digits of a uuid: long
+// enough that two pending requests practically never share it, short enough to
+// read back off the phone before tapping.
+export function decisionTag(a: Approval): string {
+  return a.id.slice(0, 6).toLowerCase()
+}
+
+// The owner's decision, delivered over the channel (owner request 2026-10-15:
+// the dashboard is localhost, so away from the machine a pending approval
+// could not be resolved at all -- a letter waited three rounds for a click
+// that was physically unreachable).
+//
+// This is the approval gate's missing DELIVERY path, not a way around it:
+//   - the decision is still the owner's, per request, never the agent's. The
+//     requesting agent cannot reach it: PATCH /api/approvals refuses
+//     resolved_by == agent_id, and this path does not go through the API at
+//     all -- the dashboard process writes the row itself.
+//   - a WRITE command only runs with inbound evidence that the owner's chat
+//     really sent this exact message (write-evidence.ts), which an agent
+//     holding the shared bearer token cannot forge.
+//   - the id prefix is the confirmation token. The list index alone is not
+//     enough on purpose: the pending list reorders as requests expire, so a
+//     stale `/approvals` output could otherwise approve the wrong letter.
+// The reply echoes WHAT was decided (category, recipients, description), so a
+// wrong target is visible immediately rather than after the letter is out.
+export function approvalDecisionText(args: string[], now = Date.now()): string {
+  const action = (args[1] ?? '').toLowerCase()
+  if (action === 'renew') {
+    return 'A megújítás még nincs megírva. Ha egy kérés lejárt, szólj, és a kérő ágens újra kéri.'
+  }
+  if (action !== 'approve' && action !== 'reject') {
+    return 'Így hívd: /approvals <n> approve|reject <az id első jegyei>'
+  }
+  // ONETAP1202: the tappable one-word form arrives here with `id:<prefix>` in
+  // place of the list index (parseCommand), because a tap carries no list.
+  const tagged = /^id:([0-9a-z]{4,16})$/.exec((args[0] ?? '').toLowerCase())
+  if (tagged) return approvalDecisionByTag(tagged[1], action, now)
+  const n = parseIndex(args[0])
+  if (n === null) {
+    return 'Így hívd: /approvals <n> approve|reject <az id első jegyei>. A sorszám a /approvals listából jön.'
+  }
+  const list = listApprovals({ status: 'pending', limit: 50 })
+  const a = list[n - 1]
+  if (!a) return `Nincs ${n}. várakozó jóváhagyás. Lásd /approvals.`
+
+  const token = (args[2] ?? '').trim().toLowerCase()
+  if (!token) {
+    return [
+      `Megerősítés kell. A ${n}. kérés most ez:`,
+      `${a.category} · kérte: ${a.agent_id} · ${approvalRecipients(a)}`,
+      clip(a.action_description, 200),
+      '',
+      `Ha ez az: /approvals ${n} ${action} ${a.id.slice(0, 4)}`,
+    ].join('\n')
+  }
+  if (token.length < 4 || !a.id.toLowerCase().startsWith(token)) {
+    return [
+      `Ez nem a ${n}. kérés azonosítója, ezért nem döntöttem.`,
+      `A ${n}. kérés id-je ezzel kezdődik: ${a.id.slice(0, 8)}`,
+      'Nézd meg a /approvals listát, hátha közben változott a sorrend.',
+    ].join('\n')
+  }
+
+  const nowSec = Math.floor(now / 1000)
+  if (a.timeout_at !== null && a.timeout_at <= nowSec) {
+    return [
+      `A ${n}. kérés ablaka lejárt, ezért nem döntöttem rajta.`,
+      'A kérő ágens újra tudja kérni; szólj neki.',
+    ].join('\n')
+  }
+
+  const ok = resolveApproval(a.id, action === 'approve' ? 'approved' : 'rejected', OWNER_NAME)
+  if (!ok) {
+    return `Nem sikerült: a ${n}. kérésen közben más döntés született. Lásd /approvals.`
+  }
+  return decidedText(a, action)
+}
+
+// The decision's own receipt: WHAT was decided (category, requester, recipients,
+// description), so a wrong target shows up here rather than after the letter is
+// out. Shared by the typed form and the one-tap form.
+function decidedText(a: Approval, action: 'approve' | 'reject'): string {
+  return [
+    action === 'approve' ? 'JÓVÁHAGYVA' : 'ELUTASÍTVA',
+    `${a.category} · kérte: ${a.agent_id} · id ${a.id.slice(0, 8)}`,
+    `címzettek: ${approvalRecipients(a)}`,
+    '',
+    clip(a.action_description, 400),
+    '',
+    action === 'approve'
+      ? 'A kérő ágens innen folytatja. Ha pár percen belül nem jelez, kérdezz rá.'
+      : 'A kérő ágens nem fogja elvégezni.',
+  ].join('\n')
+}
+
+// ONETAP1202: `/approve_<prefix>` and `/reject_<prefix>`, the form a TAP can
+// send (parseCommand maps it here with an `id:` first argument). There is no
+// list index to trust, so the request is found by its id prefix, and an
+// ambiguous prefix decides NOTHING: with two matches the right answer is to
+// name them, not to guess which letter goes out.
+function approvalDecisionByTag(prefix: string, action: 'approve' | 'reject', now: number): string {
+  const list = listApprovals({ status: 'pending', limit: 50 })
+  const hits = list.filter(a => a.id.toLowerCase().startsWith(prefix))
+  if (hits.length === 0) {
+    return [
+      `Nincs ${prefix} kezdetű várakozó kérés, ezért nem döntöttem.`,
+      'Lehet, hogy közben lejárt vagy már eldőlt. Lásd /approvals.',
+    ].join('\n')
+  }
+  if (hits.length > 1) {
+    return [
+      `A ${prefix} kezdet ${hits.length} várakozó kérésre is illik, ezért nem döntöttem.`,
+      ...hits.map(a => `${a.category} · ${clip(a.action_description, 60)} · id ${a.id.slice(0, 8)}`),
+      'Döntsd el a dashboardon, vagy a hosszabb alakkal: /approvals <n> ' + action + ' <az id több jegye>',
+    ].join('\n')
+  }
+  const a = hits[0]
+  const nowSec = Math.floor(now / 1000)
+  if (a.timeout_at !== null && a.timeout_at <= nowSec) {
+    return [
+      `A ${prefix} kezdetű kérés ablaka lejárt, ezért nem döntöttem rajta.`,
+      'A kérő ágens újra tudja kérni; szólj neki.',
+    ].join('\n')
+  }
+  const ok = resolveApproval(a.id, action === 'approve' ? 'approved' : 'rejected', OWNER_NAME)
+  if (!ok) {
+    return `Nem sikerült: a ${prefix} kezdetű kérésen közben más döntés született. Lásd /approvals.`
+  }
+  return decidedText(a, action)
 }
 
 // Read-only: never changes the approval's state.
@@ -404,6 +559,7 @@ export function approvalDetailText(n: number, now = Date.now()): string {
     `címzettek: ${approvalRecipients(a)}`,
     `ablak: ${windowText(a, nowSec)}`,
     `hash: ${a.content_hash ? a.content_hash.slice(0, 12) : 'nincs'}`,
+    `döntés: /approve_${decisionTag(a)}  ·  /reject_${decisionTag(a)}`,
     '',
     a.action_description,
     '',
@@ -860,7 +1016,8 @@ export function registerBuiltinCommands(): void {
     matches: args => args.length >= 2 && ['on', 'off', 'run', 'skip'].includes(args[1].toLowerCase()),
   })
   registerCommand({
-    name: 'approvals', kind: 'write', confirm: true, planned: true, usage: '/approvals <n> approve|reject|renew <nonce>', description: 'jóváhagyás, elutasítás, megújítás',
+    name: 'approvals', kind: 'write', confirm: true, usage: '/approve_<id eleje> · /reject_<id eleje> · /approvals <n> approve|reject <id eleje>', description: 'jóváhagyás vagy elutasítás a csatornáról; az egyszavas alak egy érintéssel megy (a megújítás még tervezett)',
     matches: args => args.length >= 2 && ['approve', 'reject', 'renew'].includes(args[1].toLowerCase()),
+    run: (ctx, args) => reply(ctx, approvalDecisionText(args, ctx.now)),
   })
 }
