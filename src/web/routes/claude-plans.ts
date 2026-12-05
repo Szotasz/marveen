@@ -270,7 +270,7 @@ export async function rotatePlan(input: { agentId: string; targetPlanId: string;
       }
       mode = restarted.mode
     } else {
-      const result = hardRestartMarveenChannels()
+      const result = await hardRestartMarveenChannels()
       if (!result.ok) {
         return { status: 500, payload: { error: result.error || 'Main agent restart failed' } }
       }

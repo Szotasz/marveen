@@ -540,7 +540,7 @@ export async function tryHandleFederation(ctx: RouteContext): Promise<boolean> {
       const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
       if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
     }
-    const r = hardRestartMarveenChannels()
+    const r = await hardRestartMarveenChannels()
     if (r.ok) { json(res, { ok: true }); return true }
     json(res, { error: r.error || 'Restart failed' }, 500)
     return true
