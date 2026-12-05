@@ -665,7 +665,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     // longer issues credentials or approves, so every main-token call above
     // runs while there is still no login.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
-      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 201 },
+      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026', confirm_no_reset_path: true }, mainStatus: 201 },
   ]
 
   for (const b of bypasses) {
