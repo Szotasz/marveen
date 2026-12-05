@@ -137,3 +137,20 @@ describe('the words (hu and en)', () => {
     expect(noResetPathText('no_channel', 'en')).toMatch(/^If you forget this password/)
   })
 })
+
+describe('slackSendReady (the Slack half of the check, without a send)', () => {
+  it('needs both a target it can resolve and the main bot token', async () => {
+    const { slackSendReady } = await import('../slack-notify.js')
+    const files = (env: string | null, accessJson: string | null) => (p: string) =>
+      p.endsWith('/.env') ? env : p.endsWith('/access.json') ? accessJson : null
+    const token = 'SLACK_BOT_TOKEN=xoxb-test\n'
+    const oneUser = JSON.stringify({ allowFrom: ['U0OWNER01'] })
+    const twoUsers = JSON.stringify({ allowFrom: ['U0OWNER01', 'U0OTHER02'] })
+    expect(slackSendReady('dm', undefined, { readFile: files(token, oneUser) })).toBe(true)
+    expect(slackSendReady('dm', undefined, { readFile: files(token, twoUsers) })).toBe(false)
+    expect(slackSendReady('dm', 'U0OWNER01', { readFile: files(token, twoUsers) })).toBe(true)
+    expect(slackSendReady('dm', 'U0OWNER01', { readFile: files(null, oneUser) })).toBe(false)
+    expect(slackSendReady('dm', 'U0OWNER01', { readFile: files('SLACK_BOT_TOKEN=not-a-bot-token\n', oneUser) })).toBe(false)
+    expect(slackSendReady('D0C74N9SAF6', undefined, { readFile: files(token, null) })).toBe(true)
+  })
+})
