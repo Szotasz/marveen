@@ -534,7 +534,7 @@ Since MCPUNTRUSTED1114 the same default group also covers the catalog's
 `gmail`, `gmail-v2`, `google-calendar`, `google-drive` and `playwright` MCP
 servers, a `stripe` server (payment descriptions and metadata are written by
 customers and third parties), and since CLAUDEAICONN1205 the hosted claude.ai
-Gmail, Google Calendar and Google Drive connectors (`mcp__claude_ai_Gmail__...`,
+Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai_Gmail__...`,
 `mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
 `mcp__claude_ai_Claude_Docs__...`) and the
 two logged-in browser servers `Claude_Browser` and `claude-in-chrome`

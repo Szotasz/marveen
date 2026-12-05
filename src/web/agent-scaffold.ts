@@ -2940,7 +2940,7 @@ export function agentGetsDestructiveGate(name: string, profile?: ProfileTemplate
 // untrusted directory (`.playwright-mcp` and the operator's list) and returns silently on every other Read.
 export const WEBSEARCH_ENVELOPE_SCRIPT = 'browser-content-notice.py'
 export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
-// CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive) reach the agent as
+// CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive, Claude Docs) reach the agent as
 // mcp__claude_ai_<Server>__<tool> (measured 2026-12-05 in live transcripts: mcp__claude_ai_Gmail__,
 // mcp__claude_ai_Google_Calendar__, mcp__claude_ai_Google_Drive__, mcp__claude_ai_Claude_Docs__). They carry the same mail, invites and shared
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.

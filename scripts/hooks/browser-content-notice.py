@@ -21,8 +21,10 @@ WHERE IT IS WIRED
 On WebSearch by default (MARVEENGAPS1020): every sub-agent through the
 scaffold, the main agent through the repo-shipped .claude/settings.json.
 Since MCPUNTRUSTED1114 the same group also covers the catalog's gmail,
-gmail-v2, google-calendar, google-drive and playwright MCP servers: mail,
-invites, shared docs and pages are text anyone can author. Other MCP servers
+gmail-v2, google-calendar, google-drive and playwright MCP servers, and since
+CLAUDEAICONN1205 the hosted claude.ai Gmail, Google Calendar, Google Drive and
+Claude Docs connectors and the Claude_Browser and claude-in-chrome browsers:
+mail, invites, shared docs and pages are text anyone can author. Other MCP servers
 stay operator-wired: operators add their matcher to their PostToolUse hooks
 (see docs/security-hardening.md).
 
