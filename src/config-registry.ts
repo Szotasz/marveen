@@ -1903,6 +1903,58 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     ownerGated: true,
   },
+  // --- Live voice mode in the app (VOICES2-1204): which provider, which key. Owner-gated: whoever sets these
+  // decides whose account hears the owner's conversations. Overrides-only as well (Dani 38092 K1): a `.env` line is
+  // a file a process can write without the owner check, and the vault id decides which vault secret is sent to the
+  // provider; no install has a `.env` form of these to keep working. ---
+  {
+    key: 'VOICE_LIVE_PROVIDER',
+    type: 'string',
+    default: '',
+    description: 'Az app élő hangmódjának alapértelmezett szolgáltatója (például elevenlabs). Üresen az első olyan szolgáltató az alapértelmezett, amelyikhez van beállítás és kulcs. Ha egyikhez sincs, az élő hangmód ki van kapcsolva.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? null : 'Kisbetűs szolgáltató-név kell (betű, szám, kötőjel), vagy üres.'),
+  },
+  {
+    key: 'VOICE_LIVE_ELEVENLABS_AGENT_ID',
+    type: 'string',
+    default: '',
+    description: 'Az ElevenLabs-fiókban létrehozott hang-ügynök azonosítója (agent_...). Üresen az ElevenLabs nem választható az élő hangmódban.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
+  },
+  {
+    key: 'VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID',
+    type: 'string',
+    default: '',
+    description: 'A fő ügynök hangmódjához tartozó ElevenLabs hang-ügynök azonosítója (agent_...): ezen van rajta a döntés-javaslat eszköz is. Üresen a fő ügynök is a közös hang-ügynököt kapja, döntés-javaslat nélkül.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
+  },
+  {
+    key: 'VOICE_LIVE_ELEVENLABS_VAULT_ID',
+    type: 'string',
+    default: '',
+    description: 'Melyik vault-bejegyzés az ElevenLabs-kulcs az élő hangmódhoz (a bejegyzés azonosítója, nem a kulcs). Üresen az ElevenLabs nem választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) ? null : 'A vault-bejegyzés azonosítója kell (betű, szám, pont, kötőjel, aláhúzás).'),
+  },
 ]
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {
