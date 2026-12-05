@@ -206,7 +206,7 @@ describe('startInboundProber', () => {
     const info = vi.spyOn(logger, 'info')
     const P = Date.parse('2026-10-01T00:00:00.000Z')
     let now = 0
-    const restart = vi.fn(() => ({ ok: true }))
+    const restart = vi.fn(async () => ({ ok: true }))
     vi.spyOn(defaultProbeTickDeps, 'sessionExists').mockReturnValue(true)
     vi.spyOn(defaultProbeTickDeps, 'readMarker').mockReturnValue(P)
     vi.spyOn(defaultProbeTickDeps, 'now').mockImplementation(() => now)

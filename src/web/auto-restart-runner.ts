@@ -12,7 +12,7 @@ import {
   capturePane,
 } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
-import { respawnMainSessionFresh } from './channel-monitor.js'
+import { mainRespawnInFlight, respawnMainSessionFresh } from './channel-monitor.js'
 import { paneLooksIdle } from '../pane-state.js'
 import { readAutoRestartConfig } from './auto-restart-store.js'
 import { restartDue, dailyDueAtMs, localMidnightMs, parseHHMM, mainRestartMechanism, restartBlockedBy, deferralOverride, restartFailureAction, MAX_RESTART_ATTEMPTS, type AutoRestartConfig } from '../auto-restart.js'
@@ -189,6 +189,16 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
   const dueAt = computeDueAt(cfg, name, nowMs)
   if (dueAt === null) return
   if (!restartDue(lastRestart.get(name) ?? null, nowMs, dueAt)) return
+
+  // ASYNCHARDRESTART1205: the dashboard's main restarts are async now, so this sweep can run in
+  // the middle of one (before, the synchronous hard restart held the loop and the sweep could not
+  // run). A kickstart there would hit the launchd job between its unload and its load (or restart
+  // the channels.sh the load just started), and the tmux path would respawn-pane into the
+  // restart. Defer like the guard interlock above: the slot stays due, the next tick decides.
+  if (name === MAIN_AGENT_ID && mainRespawnInFlight()) {
+    logger.info({ name }, 'auto-restart: a main session restart is already in progress, deferring to next tick (ASYNCHARDRESTART1205)')
+    return
+  }
 
   const session = sessionFor(name)
   const host = name === MAIN_AGENT_ID ? null : readAgentRemoteHost(name)

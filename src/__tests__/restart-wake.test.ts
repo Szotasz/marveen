@@ -527,7 +527,8 @@ describe('wiring: the fresh main wake is owed by the two manual restart routes o
 
   it('hardRestartMarveenChannels() drops a pending main wake FIRST, before any of its restart paths (review C3)', () => {
     const mon = src('web/channel-monitor.ts')
-    const start = mon.indexOf('export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {')
+    // ASYNCHARDRESTART1205: the single-flight wrapper, then runHardRestartMarveenChannels (its body), up to the next export.
+    const start = mon.indexOf('export function hardRestartMarveenChannels(): Promise<HardRestartResult> {')
     expect(start).toBeGreaterThan(-1)
     const body = mon.slice(start, mon.indexOf('\nexport ', start + 1))
     const cancel = body.indexOf('cancelRestartWake(MAIN_AGENT_ID)')

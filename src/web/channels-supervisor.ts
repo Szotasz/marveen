@@ -10,7 +10,8 @@
 // The answer here is read from `ps`, not from a pid file: a supervisor that died without
 // cleaning up must not block a recreate, and one started outside the dashboard (launchd,
 // systemd, start.sh) must still be seen.
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 
 export interface ChannelsSupervisor {
   pid: number
@@ -52,6 +53,18 @@ export function runningChannelsSupervisors(script: string, psBin = '/bin/ps'): C
   try {
     const psOut = execFileSync(psBin, ['-axo', 'pid=,etime=,args='], { encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] })
     return supervisorsFromPs(psOut, script)
+  } catch {
+    return []
+  }
+}
+
+const execFileAsync = promisify(execFile)
+
+/** Async twin of runningChannelsSupervisors (ASYNCHARDRESTART1205): the same ps read, off the event loop. */
+export async function runningChannelsSupervisorsAsync(script: string, psBin = '/bin/ps'): Promise<ChannelsSupervisor[]> {
+  try {
+    const { stdout } = await execFileAsync(psBin, ['-axo', 'pid=,etime=,args='], { encoding: 'utf-8', timeout: 3000 })
+    return supervisorsFromPs(stdout, script)
   } catch {
     return []
   }
