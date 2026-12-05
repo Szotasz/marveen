@@ -1,5 +1,5 @@
 import { CHANNEL_PROVIDER, CHANNEL_TOKEN, CHANNEL_CHAT_ID, ALERT_CHAT_ID, STORE_DIR } from './config.js'
-import { normalizeChatId, resolveAlertDeliveryChat } from './owner-chat.js'
+import { normalizeChatId, ownerAlertCcChatIds, resolveAlertDeliveryChat } from './owner-chat.js'
 import { getProvider } from './channel-provider.js'
 import { logger } from './logger.js'
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -367,7 +367,32 @@ async function telegramOwner(text: string, meta?: AlertMeta): Promise<boolean> {
     if (CHANNEL_TOKEN) signalOwnerChatMissing(text, owner.reason ?? 'ismeretlen ok')
     return false
   }
-  return (await sendToChat(owner.chatId, text, 'owner', { meta, recipient: 'owner' })).sent
+  const sent = (await sendToChat(owner.chatId, text, 'owner', { meta, recipient: 'owner' })).sent
+  await copyAlertToCc(owner.chatId, text, meta)
+  return sent
+}
+
+/**
+ * OWNERCC1204: the same alert to the owner's named second readers, after the primary send.
+ *
+ * Order and independence are the whole point. The primary send happens FIRST and its result is what
+ * telegramOwner returns, so a copy that fails -- a blocked bot, a deleted chat, an id that passed the
+ * shape check but names nothing -- can never turn a delivered alert into a failed one, and can never
+ * stop the next copy either. The primary chat is filtered out, so naming it in both settings sends
+ * one message, not two.
+ *
+ * ONLY this path copies. sendOwnerPrivate is deliberately not touched (it is private by name and by
+ * purpose), and neither are the approval request, the daily log or the welcome messages.
+ */
+async function copyAlertToCc(primaryChatId: string, text: string, meta?: AlertMeta): Promise<void> {
+  for (const chatId of ownerAlertCcChatIds(CHANNEL_PROVIDER)) {
+    if (chatId === primaryChatId) continue
+    try {
+      await sendToChat(chatId, text, 'owner', { meta, recipient: 'owner' })
+    } catch (err) {
+      logger.warn({ err, chatId }, 'owner alert copy could not be delivered; the primary send is unaffected')
+    }
+  }
 }
 
 // PR1655 review, ask 2: this used to return void and swallow every provider

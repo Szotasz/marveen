@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { CLAUDE_CONFIG_DIR_ALLOWED, expandAndValidateConfigDir, hasParentTraversal } from './config-dir-path.js'
-import { alertChatFormatError, alertChatProviderOf, OWNER_ALERT_CHAT_KEY } from './alert-chat-format.js'
+import { alertChatFormatError, alertChatProviderOf, OWNER_ALERT_CHAT_KEY, OWNER_ALERT_CC_KEY } from './alert-chat-format.js'
 import { readEnvFile } from './env.js'
 // Single source of truth for settings the dashboard's "Beallitasok" page can
 // show and edit. Each entry describes one .env-backed config key: its type
@@ -1273,7 +1273,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'TELEGRAM_OWNER_USER_ID',
     type: 'string',
     default: '',
-    description: 'A gazda Telegram-felhasználói azonosítója (pozitív szám, a saját chated száma): ő futtathatja a chat-parancsokat (/status, /model ...). Üresen a régi szabály marad: egy pozitív ALLOWED_CHAT_ID, vagy ha az nincs, a fő bot egyetlen párosított DM-je. Ha több DM van párosítva (pl. gazda és családtag) és az ALLOWED_CHAT_ID nincs kitöltve, a rendszer nem találgat: a chat-parancsok addig nem futnak, amíg ezt be nem állítod. Csak azt dönti el, ki a gazda a parancsoknál: hova menjenek a riasztások, azt az OWNER_ALERT_CHAT_ID mondja meg, az emlékek pedig változatlanok.',
+    description: 'A gazda Telegram-felhasználói azonosítója (pozitív szám, a saját chated száma): ő futtathatja a chat-parancsokat (/status, /model ...), és az ő üzenete számít a gazda utasításának, amikor egy friss munkamenet visszatölti az előzményt (másé idézetként, adatként jön vissza). Üresen a régi szabály marad: egy pozitív ALLOWED_CHAT_ID, vagy ha az nincs, a fő bot egyetlen párosított DM-je. Ha több DM van párosítva (pl. gazda és családtag) és az ALLOWED_CHAT_ID nincs kitöltve, a rendszer nem találgat: a chat-parancsok addig nem futnak, amíg ezt be nem állítod. Azt dönti el, KI a gazda: hova menjenek a riasztások, azt az OWNER_ALERT_CHAT_ID mondja meg, az emlékek kulcsa pedig változatlanul az ALLOWED_CHAT_ID marad, ezt a beállítás nem mozdítja.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
@@ -1434,6 +1434,34 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: (v: string) => alertChatFormatError(alertChatProviderOf(readEnvFile(['CHANNEL_PROVIDER'])['CHANNEL_PROVIDER']), v),
     // Where the owner's alerts go: any change re-routes them (a security alert included), so it is overrides-only and
     // a .env line never counts, as SCHEDULED_DELIVERY_CHANNEL (Samu 71763).
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
+    // OWNERCC1204: on a handed-over install the person who built it is often still the only one who can fix a stuck
+    // session or an expired token, but every resolver answers with exactly ONE chat, so naming the new owner as the
+    // alert target silently cuts off everyone who can act. This copies the ALERT -- and only the alert -- to named
+    // second readers. Delivery only, like the key above: it makes nobody the owner, and the approval REQUEST is
+    // deliberately not copied (owner-chat.ts ownerAlertCcChatIds).
+    key: OWNER_ALERT_CC_KEY,
+    type: 'string',
+    default: '',
+    description: 'Kik kapjanak MASOLATOT a rendszer-riasztasokrol (kvota, lemez, beragadt munkamenet, biztonsagi esemeny), a sajat chatjuk azonositojaval, vesszovel elvalasztva. Akkor kell, ha a gepet atadtad valaki masnak, de muszaki baj eseten neked is latnod kell: az elsodleges cimzett marad az, akit az OWNER_ALERT_CHAT_ID vagy a regi szabaly megad, a felsoroltak pedig masolatot kapnak. Csoport vagy csatorna itt sem lehet, ugyanazzal az alakkal, mint az OWNER_ALERT_CHAT_ID. Uresen (alapertelmezes) semmilyen masolat nem megy, minden pontosan ugy mukodik, mint eddig. Csak a kezbesitest allitja: senkit nem tesz gazdava, a chat-parancsokat es a jovahagyasi dontest nem adja meg, es a jovahagyasi KERESROL szandekosan nem kuld masolatot.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    // Every entry must be a PERSONAL chat of the install's provider, the same shape as the key above. One bad entry
+    // refuses the whole value here, at the gate, rather than being dropped silently at send time.
+    validate: (v: string) => {
+      const provider = alertChatProviderOf(readEnvFile(['CHANNEL_PROVIDER'])['CHANNEL_PROVIDER'])
+      for (const part of v.split(',')) {
+        if (part.trim() === '') continue
+        const err = alertChatFormatError(provider, part)
+        if (err) return err
+      }
+      return null
+    },
+    // A second reader of every security alert: any change is a routing change, so it is overrides-only exactly as
+    // OWNER_ALERT_CHAT_ID, and a .env line never counts.
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
