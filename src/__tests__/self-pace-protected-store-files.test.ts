@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 
 const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'email-standing-recipients.json',
-  'agent-send-exceptions.json', '.approval-bot-token', '.approval-bot-key']
+  'agent-send-exceptions.json', '.approval-bot-token', '.approval-bot-key', 'bash-egress-download.jsonl']
 
 let root: string
 let store: string
