@@ -507,7 +507,7 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
-  'api-helper': 'ef9b6257ec9e285f',
+  'api-helper': '8a10c6a3c36cd469',
   'autonomy': '909f1d98acff1d70',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '7c2b382610a519b6',
@@ -522,7 +522,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'message-close': 'e29b78836bf9a895',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
-  'strict-api': 'd1974e62b2327fc7',
+  'strict-api': 'dc821dc824d6f22c',
   'system-directive-auth': '0160fd06ac666254',
 }
 
@@ -554,11 +554,12 @@ describe('the vault-login recipe: delegation for the main agent, the recipe for 
       for (const build of [sc.buildApiHelperBody, sc.buildStrictApiBody]) {
         const main = build(MAIN)
         expect(main).not.toContain(' vault-login ')
-        expect(main).toContain('vault-logins`')
+        expect(main).toContain(`vault-logins ${MAIN}\``)
         expect(main).toContain(delegate)
         for (const sub of [OWN, SHARED]) {
           const body = build(sub)
           expect(body).toContain(` vault-login ${sub} <id>\``)
+          expect(body).toContain(`vault-logins ${sub}\``)
           expect(body).not.toContain(delegate)
         }
       }

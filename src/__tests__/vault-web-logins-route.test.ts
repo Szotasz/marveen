@@ -289,6 +289,23 @@ describe('the list: the owner sees all, an agent only its own entries, without t
     await create({ allowedAgents: ['geri'] })
     expect((await call('GET', '/api/vault/web-logins', TOKEN)).json().logins).toEqual([])
   })
+
+  it('COMTEXHELPER1205: the main agent (the shared token naming it) sees every entry with its allowed agents, to delegate; still no username', async () => {
+    const { MAIN_AGENT_ID } = await import('../config.js')
+    const a = await create({ allowedAgents: ['geri'], userSelector: '#u' })
+    const b = await create({ origin: 'https://other.example.com', allowedAgents: ['dani'] })
+    const c = await create({ origin: 'https://nobody.example.com' })
+    const r = await call('GET', '/api/vault/web-logins', claims(MAIN_AGENT_ID))
+    const logins = r.json().logins as Array<Record<string, unknown>>
+    expect(logins.map((e) => e.id).sort()).toEqual([a.id, b.id, c.id].sort())
+    expect(Object.keys(logins[0]!).sort()).toEqual(['allowedAgents', 'id', 'locked', 'origin'])
+    expect(logins.find((e) => e.id === b.id)!.allowedAgents).toEqual(['dani'])
+    expect(r.text).not.toContain('owner@example.com')
+    expect(r.text).not.toContain('#u')
+    // a sub-agent's OWN token cannot get this view by naming the main agent: the token's agent wins
+    const own = await call('GET', '/api/vault/web-logins', { kind: 'token', agent: MAIN_AGENT_ID, tokenAgent: 'geri' })
+    expect((own.json().logins as Array<Record<string, unknown>>).map((e) => e.id)).toEqual([a.id])
+  })
 })
 
 describe('the second sweep of the output folder (N4)', () => {

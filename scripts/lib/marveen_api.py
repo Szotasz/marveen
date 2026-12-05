@@ -116,7 +116,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (prints the answer without the echoed content; --json prints it whole)
   kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
-  vault-logins                         (the web logins: id, origin, username, allowed agents; never a password)
+  vault-logins <agent>
+                (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
+                 delegate; never a username or a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
   kanban-project <card-id> <project>
   note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
@@ -781,8 +783,11 @@ def build_request(verb, args):
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
     if verb == 'vault-logins':
-        positional(args, 0, verb)
-        return 'GET', '/api/vault/web-logins', None, headers, {}
+        # COMTEXHELPER1205: the caller names itself in X-Agent-Id (as vault-login does). Without it the shared token
+        # names no agent, and the server answers such a caller with an empty list: every agent saw no entries.
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        return 'GET', '/api/vault/web-logins', None, {**headers, 'X-Agent-Id': agent}, {}
     if verb == 'promise-add':
         # Promise log v1: POST /api/promises. The promiser is the credential itself, so the body carries no identity
         # (the server ignores a spoofed one); <agent> only goes in X-Agent-Id. The promised work comes from a file,

@@ -699,7 +699,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
     '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
-    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": [],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
@@ -792,5 +792,25 @@ describe('marveen-api.sh: schedules are read only', () => {
       expect(r.stdout, base).toMatch(/only reads schedules/)
     }
     expect((await py(['guard-base', 'http://127.0.0.1:1', '/api/kanban/c-1/comments'])).stdout.trim()).toBe('ALLOWED')
+  })
+})
+
+describe('vault-logins names the caller (COMTEXHELPER1205)', () => {
+  it('a GET of the list with X-Agent-Id: without it the shared token names no agent, and the server answers []', async () => {
+    const r = await run(['vault-logins', 'geri'])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].method).toBe('GET')
+    expect(seen[0].url).toBe('/api/vault/web-logins')
+    expect(seen[0].headers['x-agent-id']).toBe('geri')
+  })
+
+  it('no agent, two, or a malformed name: exit 2, nothing sent, and the usage names the argument', async () => {
+    for (const args of [['vault-logins'], ['vault-logins', 'geri', 'dani'], ['vault-logins', 'Geri X']]) {
+      const r = await run(args)
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('vault-logins <agent>')
+    }
+    expect(seen).toHaveLength(0)
   })
 })

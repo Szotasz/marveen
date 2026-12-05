@@ -16,6 +16,7 @@ import { logger } from '../../logger.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
+import { MAIN_AGENT_ID } from '../../config.js'
 import { listAgentNames } from '../agent-config.js'
 import {
   attemptRefusal,
@@ -73,6 +74,11 @@ function toAgentApi(e: WebLogin) {
   }
 }
 
+/** What the main agent sees of every entry (COMTEXHELPER1205): enough to delegate a login to an allowed sub-agent. */
+function toMainAgentApi(e: WebLogin) {
+  return { id: e.id, origin: e.origin, allowedAgents: e.allowedAgents, locked: e.lockedAt !== null }
+}
+
 /** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted). */
 function callerAgent(ctx: RouteContext): string | null {
   return ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : claimedAgentOf(ctx.auth)
@@ -112,6 +118,13 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     // agent it names (its own token, or the X-Agent-Id claim), without the username and the selectors: enough to call
     // vault-login with the id, nothing about the account. A caller that names no agent gets an empty list.
     if (mayActAsOwner(ctx.auth, ctx.req)) { json(res, { logins: listWebLogins().map(toApi) }); return true }
+    // COMTEXHELPER1205: the main agent (the shared token naming it) may not log in itself (an entry allows sub-agents
+    // only), so its own-entries list was always empty. It delegates instead: every entry with the agents it allows,
+    // still without the username and the selectors. A sub-agent's own token never reaches this (tokenAgent wins).
+    if (!(ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) && claimedAgentOf(ctx.auth) === MAIN_AGENT_ID) {
+      json(res, { logins: listWebLogins().map(toMainAgentApi) })
+      return true
+    }
     const agent = callerAgent(ctx)
     const own = agent ? listWebLogins().filter((e) => e.allowedAgents.includes(agent)) : []
     json(res, { logins: own.map(toAgentApi) })
