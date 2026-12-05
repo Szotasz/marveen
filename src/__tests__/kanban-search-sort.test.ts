@@ -52,6 +52,8 @@ function setup() {
         dueLabel: kanbanDueLabel,
         dueDay: kanbanDueDay,
         dropSortOrder: kanbanDropSortOrder,
+        dropLeavesBucket: kanbanDropLeavesBucket,
+        storedSort: kanbanStoredSort,
       }`,
     ctx,
   )
@@ -71,6 +73,8 @@ function setup() {
     dueLabel: (dueSec: number) => string
     dueDay: (dueSec: number) => string
     dropSortOrder: (prevId: string | undefined, nextId: string | undefined, fallback: number, cardId: string) => number
+    dropLeavesBucket: (prevId: string | undefined, nextId: string | undefined, cardId: string) => boolean
+    storedSort: (stored: string | null) => string | null
   }
   return { api, hint }
 }
@@ -150,9 +154,10 @@ describe('kanbanCardSorter', () => {
     expect(values[0]).toBe('manual')
     expect(values.slice(1)).toEqual([...api.sorts])
   })
-  it('the default is priority_due, and the dropdown preselects it', () => {
-    expect(setup().api.getSort()).toBe('priority_due')
-    expect(INDEX_HTML).toMatch(/<option value="priority_due" selected/)
+  it('the default is manual (drag order), and the dropdown preselects nothing else', () => {
+    expect(setup().api.getSort()).toBe('manual')
+    const select = [...INDEX_HTML.matchAll(/<select id="kanbanSortBy"[\s\S]*?<\/select>/g)][0][0]
+    expect(select).not.toContain(' selected')
   })
   it('priority_due goes through kanbanPriorityDueCompare', () => {
     api.setSort('priority_due')
@@ -333,6 +338,52 @@ describe('renderKanbanSearchHint', () => {
     api.setQuery('weekly')
     api.hint()
     expect(hint.textContent).toBe('kanban.filter.search_some_hidden {"n":2,"h":1}')
+  })
+})
+
+describe('kanbanStoredSort (the remembered choice, legacy key)', () => {
+  const { api } = setup()
+  it('a stored manual stays manual: an update never re-sorts an existing board', () => {
+    expect(api.storedSort('manual')).toBe('manual')
+  })
+  it('priority_due and the other sorts are restored once picked', () => {
+    for (const s of ['priority_due', 'seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']) {
+      expect(api.storedSort(s)).toBe(s)
+    }
+  })
+  it('nothing or garbage stored keeps the default', () => {
+    expect(api.storedSort(null)).toBeNull()
+    expect(api.storedSort('bogus')).toBeNull()
+    expect(api.storedSort('')).toBeNull()
+  })
+  it('the board reads and writes the same, pre-existing key (no .v2 key that would drop a stored manual)', () => {
+    expect(APP_JS).toContain("kanbanStoredSort(localStorage.getItem('marveen.kanbanSortBy'))")
+    expect(APP_JS).toContain("localStorage.setItem('marveen.kanbanSortBy', kanbanSortBy)")
+    expect(APP_JS).not.toContain('marveen.kanbanSortBy.v2')
+  })
+})
+
+describe('kanbanDropLeavesBucket (priority_due)', () => {
+  const { api } = setup()
+  const cards: Card[] = [
+    { id: 'U', priority: 'urgent', due_date: null, sort_order: 1 },
+    { id: 'H1', priority: 'high', due_date: null, sort_order: 1 },
+    { id: 'H2', priority: 'high', due_date: null, sort_order: 2 },
+    { id: 'L', priority: 'low', due_date: null, sort_order: 1 },
+  ]
+  it('a drop inside the own group does not leave it', () => {
+    api.setSort('priority_due'); api.setCards(cards)
+    expect(api.dropLeavesBucket('H2', undefined, 'H1')).toBe(false)
+    expect(api.dropLeavesBucket('U', 'H2', 'H1')).toBe(false)
+  })
+  it('dropped below a lower group or above a higher one: it leaves (and snaps back)', () => {
+    api.setSort('priority_due'); api.setCards(cards)
+    expect(api.dropLeavesBucket('L', undefined, 'H1')).toBe(true)
+    expect(api.dropLeavesBucket(undefined, 'U', 'H1')).toBe(true)
+  })
+  it('never under manual sort', () => {
+    api.setSort('manual'); api.setCards(cards)
+    expect(api.dropLeavesBucket('L', undefined, 'H1')).toBe(false)
   })
 })
 

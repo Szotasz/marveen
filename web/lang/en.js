@@ -368,6 +368,7 @@ window._i18n.en = {
   'kanban.modal.delete_btn':     'Delete',
   'kanban.modal.breakdown_btn':  'Auto-breakdown',
   'kanban.toast.move_error':     'Error moving card',
+  'kanban.toast.drop_kept_in_group': 'Under "Priority, then due date" a card stays in its own priority and due-date group. To move it elsewhere, change its priority or due date.',
   'kanban.toast.save_error':     'Error saving',
   'kanban.toast.comment_error':  'Error saving comment',
   'kanban.toast.archive_error':  'Error archiving card',

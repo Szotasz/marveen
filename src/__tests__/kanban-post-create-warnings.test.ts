@@ -1,10 +1,13 @@
 // POST /api/kanban -- a card without project or due date is still created, and the
-// response carries a soft `warnings` array (+ Hungarian `warning_text`). POST is
+// response carries a soft `warnings` array (+ `warning_text` in the install's agent-text language). POST is
 // warn-only by design (see the unknown-key comment in routes/kanban.ts): a
 // missing field must never refuse the card.
 //
 // Same postCtx shape as kanban-post-agent-alias.test.ts.
 import { describe, it, expect, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { initDatabase, getKanbanCard } from '../db.js'
 import { tryHandleKanban, kanbanCreateWarnings, kanbanCreateWarningText } from '../web/routes/kanban.js'
@@ -77,5 +80,17 @@ describe('kanbanCreateWarnings / kanbanCreateWarningText', () => {
     expect(kanbanCreateWarnings({ project: 'X', due_date: null })).toEqual(['missing_due_date'])
     expect(kanbanCreateWarnings({ project: 'X', due_date: '2026-12-15' })).toEqual([])
     expect(kanbanCreateWarningText([])).toBe('')
+  })
+  it('warning_text follows the language: Hungarian by default, English on request', () => {
+    expect(kanbanCreateWarningText(['missing_project', 'missing_due_date'])).toContain('projekt és határidő')
+    expect(kanbanCreateWarningText(['missing_project', 'missing_due_date'], 'en')).toBe(
+      'The card was created, but it has no project or due date. Worth adding: the board can be ordered by priority and due date.')
+    expect(kanbanCreateWarningText(['missing_project'], 'en')).toContain('has no project.')
+    expect(kanbanCreateWarningText(['missing_due_date'], 'en')).toContain('has no due date.')
+    expect(kanbanCreateWarningText([], 'en')).toBe('')
+  })
+  it('the route passes the install language (agentTextLang), not a fixed Hungarian text', () => {
+    const route = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'routes', 'kanban.ts'), 'utf-8')
+    expect(route).toContain('kanbanCreateWarningText(warnings, agentTextLang())')
   })
 })

@@ -368,6 +368,7 @@ window._i18n.hu = {
   'kanban.modal.delete_btn':     'Törlés',
   'kanban.modal.breakdown_btn':  'Auto-bontás',
   'kanban.toast.move_error':     'Hiba az áthelyezés során',
+  'kanban.toast.drop_kept_in_group': 'A "Prioritás, majd határidő" rendezésben a kártya a saját prioritás- és határidő-csoportjában marad. Máshová a prioritás vagy a határidő módosításával kerül.',
   'kanban.toast.save_error':     'Hiba a mentésnél',
   'kanban.toast.comment_error':  'Hiba a megjegyzés mentése során',
   'kanban.toast.archive_error':  'Hiba az archiválás során',

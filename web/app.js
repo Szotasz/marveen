@@ -1266,15 +1266,23 @@ let kanbanGroupByInitialized = false
 // persisted: a filter that survives a reload and hides most of the board is a
 // trap, and this one is typed in a second.
 let kanbanSearchQuery = ''
-// Card order inside a column: 'priority_due' (the default: priority, then
-// nearest due date, then sort_order -- see kanbanPriorityDueCompare) |
-// 'manual' (sort_order only, i.e. the pure drag order) | 'seq_asc' |
-// 'seq_desc' | 'created_asc' | 'created_desc' | 'updated_desc'. Drag & drop
-// works in 'manual' and 'priority_due' (there it reorders inside one
-// priority + due bucket). Persisted in localStorage.
-let kanbanSortBy = 'priority_due'
+// Card order inside a column: 'manual' (sort_order only, i.e. the pure drag
+// order -- the default, so an existing board is never re-sorted by an update) |
+// 'priority_due' (opt-in: priority, then nearest due date, then sort_order --
+// see kanbanPriorityDueCompare) | 'seq_asc' | 'seq_desc' | 'created_asc' |
+// 'created_desc' | 'updated_desc'. Drag & drop works in 'manual' and
+// 'priority_due' (there it reorders inside one priority + due bucket).
+// Persisted in localStorage (kanbanStoredSort).
+let kanbanSortBy = 'manual'
 // Every value the sort dropdown offers besides 'manual'.
 const KANBAN_SORTS = ['priority_due', 'seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']
+// The stored sort choice (localStorage 'marveen.kanbanSortBy', the same key as
+// before 'priority_due' existed) as a sort to apply, or null to keep the
+// default. A stored 'manual' is kept as it is: it is the default, and an
+// install that has it must not be moved to another order by an update.
+function kanbanStoredSort(stored) {
+  return stored === 'manual' || KANBAN_SORTS.includes(stored) ? stored : null
+}
 // The sorts under which a drop changes the visible order (both read sort_order).
 function kanbanSortAllowsDrag() {
   return kanbanSortBy === 'manual' || kanbanSortBy === 'priority_due'
@@ -1344,15 +1352,7 @@ async function loadKanban() {
         const storedHiddenCols = JSON.parse(localStorage.getItem('marveen.kanbanHiddenColumns') || '[]')
         if (Array.isArray(storedHiddenCols)) kanbanHiddenColumns = new Set(storedHiddenCols)
       } catch { /* ignore malformed storage */ }
-      // '.v2' since 'priority_due' became the default. The legacy key's
-      // 'manual' was the old default (also written by any touch of the
-      // dropdown), so it is NOT carried over: it would silently keep the board
-      // in drag order. A legacy non-default choice (seq/created/updated) is.
-      const storedV2 = localStorage.getItem('marveen.kanbanSortBy.v2')
-      const storedLegacy = localStorage.getItem('marveen.kanbanSortBy')
-      const storedSort = (storedV2 === 'manual' || KANBAN_SORTS.includes(storedV2))
-        ? storedV2
-        : (KANBAN_SORTS.includes(storedLegacy) ? storedLegacy : null)
+      const storedSort = kanbanStoredSort(localStorage.getItem('marveen.kanbanSortBy'))
       if (storedSort) {
         kanbanSortBy = storedSort
         const sortSel = document.getElementById('kanbanSortBy')
@@ -1491,7 +1491,7 @@ document.getElementById('kanbanGroupBy').addEventListener('change', (e) => {
 
 document.getElementById('kanbanSortBy')?.addEventListener('change', (e) => {
   kanbanSortBy = e.target.value
-  localStorage.setItem('marveen.kanbanSortBy.v2', kanbanSortBy)
+  localStorage.setItem('marveen.kanbanSortBy', kanbanSortBy)
   renderKanban()
 })
 
@@ -2755,10 +2755,12 @@ function wireKanbanColumnDnD(col) {
     const cards = [...col.querySelectorAll('.kanban-card')]
     const idx = cards.findIndex((c) => c.dataset.id === cardId)
     const sortOrder = kanbanDropSortOrder(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, idx, cardId)
+    const leavesBucket = kanbanDropLeavesBucket(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, cardId)
 
     try {
       const card = kanbanCards.find((candidate) => candidate.id === cardId)
       if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
+      if (leavesBucket) showToast(t('kanban.toast.drop_kept_in_group'), 'warn')
       loadKanban()
     } catch {
       showToast(t('kanban.toast.move_error'), 'error')
@@ -2983,6 +2985,7 @@ async function kanbanTouchEnd(e) {
   // counting itself when it is dropped back into its own column.
   let sortOrder = 0
   let newStatus = null
+  let leavesBucket = false
   if (chip) {
     // Dropped on the status bar: no position information, so append.
     newStatus = chip.dataset.status
@@ -2993,6 +2996,7 @@ async function kanbanTouchEnd(e) {
     const others = [...col.querySelectorAll('.kanban-card:not(.dragging)')]
     const pos = after ? others.indexOf(after) : others.length
     sortOrder = kanbanDropSortOrder(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, pos, cardId)
+    leavesBucket = kanbanDropLeavesBucket(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, cardId)
   }
   endTouchDrag()
   // Released outside any target: treat as a cancelled drag, not a move.
@@ -3002,6 +3006,7 @@ async function kanbanTouchEnd(e) {
   try {
     const card = kanbanCards.find((candidate) => candidate.id === cardId)
     if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
+    if (leavesBucket) showToast(t('kanban.toast.drop_kept_in_group'), 'warn')
     loadKanban()
   } catch {
     showToast(t('kanban.toast.move_error'), 'error')
@@ -3068,6 +3073,23 @@ function kanbanDropSortOrder(prevId, nextId, fallback, cardId) {
   if (n !== null) return n - 1
   const own = dragged && Number.isFinite(Number(dragged.sort_order)) ? Number(dragged.sort_order) : null
   return own !== null ? own : fallback
+}
+
+// Under 'priority_due' a drop cannot override priority or due date: after the
+// re-render the card sits in its own priority + due group, not where it was
+// dropped. True when that happens, i.e. the card was dropped below a card that
+// sorts after its group or above one that sorts before it; the drop handlers
+// then say so in a toast, so the jump back does not look like a failed drag.
+function kanbanDropLeavesBucket(prevId, nextId, cardId) {
+  if (kanbanSortBy !== 'priority_due') return false
+  const find = (id) => (id ? kanbanCards.find((x) => x.id === id) : null) || null
+  const dragged = find(cardId)
+  if (!dragged) return false
+  const bucket = (c) => ({ priority: c.priority, due_date: c.due_date, sort_order: 0 })
+  const prev = find(prevId), next = find(nextId)
+  if (prev && kanbanPriorityDueCompare(bucket(prev), bucket(dragged)) > 0) return true
+  if (next && kanbanPriorityDueCompare(bucket(dragged), bucket(next)) > 0) return true
+  return false
 }
 
 function getDragAfterElement(col, y) {
