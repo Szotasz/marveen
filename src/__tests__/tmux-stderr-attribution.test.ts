@@ -56,7 +56,8 @@ describe('tmux stderr attribution (TMUXWINDOWATTR920)', () => {
   // Every converted site must pipe stderr AND log with a `site`. Pinned per
   // file so a regression names the file.
   const SITES: Array<[file: string, call: RegExp, site: string]> = [
-    ['channel-monitor.ts', /\['list-panes', '-t', exactTmuxTarget\(MAIN_CHANNELS_SESSION\), '-F', '#\{pane_pid\}'\],\s*\{[^}]*stdio: \['ignore', 'pipe', 'pipe'\]/, 'channel-monitor.mainPaneClaudePid'],
+    // ASYNCHARDRESTART1205: mainPaneClaudePid is async now; the async execFile pipes stderr by default (see (c) below).
+    ['channel-monitor.ts', /await execFileAsyncCm\(tmuxBin\(\), \['list-panes', '-t', exactTmuxTarget\(MAIN_CHANNELS_SESSION\), '-F', '#\{pane_pid\}'\],/, 'channel-monitor.mainPaneClaudePid'],
     ['channel-monitor.ts', /\['has-session', '-t', exactTmuxTarget\(MAIN_CHANNELS_SESSION\)\], \{[^}]*stdio: \['ignore', 'pipe', 'pipe'\]/, 'channel-monitor.mainChannelsSessionExists'],
     ['context-restart-gate-runner.ts', /\['list-panes', '-t', exactTmuxTarget\(session\), '-F', '#\{pane_pid\}'\],\s*\{[^}]*stdio: \['ignore', 'pipe', 'pipe'\]/, 'context-restart-gate-runner.getPanePid'],
     ['channel-plugin-unlock.ts', /\['list-panes', '-t', exactTmuxTarget\(session\), '-F', '#\{pane_pid\}'\], \{[^}]*stdio: \['ignore', 'pipe', 'pipe'\]/, 'channel-plugin-unlock.getSessionClaudePid'],
@@ -90,7 +91,8 @@ describe('tmux stderr attribution (TMUXWINDOWATTR920)', () => {
     { file: 'agent-worker.ts', sub: 'send-keys', count: 3, why: 'worker start/restart key injection; a missing worker session is caught by the caller' },
     { file: 'channel-mcp-reconnect.ts', sub: 'send-keys', count: 3, why: 'the typed /mcp command, its Enter and the dialog-dismiss Escape; the module reads the reply off the pane' },
     { file: 'channel-monitor.ts', sub: 'send-keys', count: 3, why: 'Enter/Escape nudges into a pane the monitor has just measured as present' },
-    { file: 'channel-monitor.ts', sub: 'respawn-pane', count: 3, why: 'respawn-pane -k is the hard-restart action itself; its failure is reported by the caller' },
+    // ASYNCHARDRESTART1205: 3 -> 2, the hard restart's fresh respawn-pane runs through the async execFile (pipes by default).
+    { file: 'channel-monitor.ts', sub: 'respawn-pane', count: 2, why: 'respawn-pane -k is the hard-restart action itself; its failure is reported by the caller' },
     { file: 'channel-plugin-unlock.ts', sub: 'send-keys', count: 8, why: 'consent-dialog keystrokes; the caller captures the pane between steps' },
     { file: 'channel-plugin-unlock.ts', sub: 'capture-pane', count: 2, why: 'pane capture around the keystrokes above; failure returns null to the caller' },
     { file: 'context-restart-gate-runner.ts', sub: 'send-keys', count: 2, why: '/clear + Enter into a gated session the runner has just verified' },
@@ -169,7 +171,7 @@ describe('tmux stderr attribution (TMUXWINDOWATTR920)', () => {
     // and a leak fixed WITHOUT updating the list fails too (count down) -- the
     // list is the debt ledger and must stay true.
     expect(measured).toEqual(allowed)
-    expect(allowed.reduce((n, e) => n + e.count, 0)).toBe(24)
+    expect(allowed.reduce((n, e) => n + e.count, 0)).toBe(23)
   })
 
   it('the converted sites are NOT in the leak scan (positive control on the real tree)', () => {

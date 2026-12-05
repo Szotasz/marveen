@@ -44,7 +44,7 @@ import { sendSystemDirective } from './system-directive.js'
 import { isRestartInFlight, beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake } from './restart-wake.js'
 import { paneRunsClaude, scheduleHardRestartVerify } from './hard-restart-verify.js'
-import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
+import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, runningChannelsSupervisorsAsync, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
 import { resolveMainConfigDecision, type MainConfigDecision } from './main-config-decision.js'
 import { cfgKindFromDecision, mainAuthConflictText, prepareMainAuth } from './main-auth.js'
 import { mainCustomProviderLaunchEnv, MainCustomProviderBroken } from './main-custom-provider-env.js'
@@ -1619,7 +1619,27 @@ export const MARVEEN_POST_RESPAWN_GRACE_MS = 360_000
  * KEEPALIVE_RESPAWN_GRACE_MS of each other.
  */
 export function lastMainRespawnAt(): number {
+  // ASYNCHARDRESTART1205: a respawn still in flight is one happening NOW. The
+  // stamps above are written only at the END of a successful respawn; while the
+  // event loop was blocked for the whole restart nobody could look in between,
+  // but the async restart lets the other respawners tick meanwhile, and every one
+  // of them must defer to it exactly as they defer right after it.
+  if (mainRespawnsInFlight > 0) return Date.now()
   return Math.max(marveenLastKeepaliveRespawn, marveenLastHardRestart, fileRespawnStampMs())
+}
+
+// ASYNCHARDRESTART1205: the main-session respawns this process runs asynchronously
+// (the hard restart and the fresh respawn-pane) that have started and not yet
+// settled. Measured 2026-12-05: the synchronous launchctl unload / sleep / load and
+// the pid poll held the dashboard's event loop ~5.7 s on every hard restart (71 of
+// 78 loop stalls over 3 s from 11-17 to 12-04), and 131 s once when it fell through
+// to respawn-pane under memory pressure. Async, nothing else is blocked; this count
+// keeps the cross-path grace (lastMainRespawnAt above) and the monitor tick
+// (check() skips while it is non-zero) behaving as if they still waited.
+let mainRespawnsInFlight = 0
+/** True while an async main-session respawn of this process is in flight (ASYNCHARDRESTART1205). */
+export function mainRespawnInFlight(): boolean {
+  return mainRespawnsInFlight > 0
 }
 
 // Cross-LAYER coordination with the independent systemd-timer watchdog
@@ -1808,11 +1828,14 @@ export function createMainChannelsSession(): MainSessionCreateResult {
 // but starts a clean session -- exactly what scripts/channels.sh does -- so a
 // wedged plugin gets a brand-new process even on pure-tmux installs. Distinct
 // from the stage-3 resume (which keeps --continue) by clearing session state.
-function respawnMarveenSessionFresh(): { ok: boolean; error?: string } {
+// ASYNCHARDRESTART1205: async, so the respawn-pane (bounded at 15 s) no longer holds
+// the event loop; the steps, their order and the fallbacks are unchanged.
+async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: string }> {
   const provider = getProvider(getMainAgentProvider())
   // #1954: mark the respawn for the schedule-runner from the START, not the
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
+  mainRespawnsInFlight++ // ASYNCHARDRESTART1205: released in the same finally
   try {
     // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
     // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
@@ -1837,7 +1860,7 @@ function respawnMarveenSessionFresh(): { ok: boolean; error?: string } {
       config: respawnConfig,
       customProviderEnv,
     })
-    execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
+    await execFileAsyncCm(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
     // MXDAGENTSOCKID1106 (b): the old claude's gromzo plugin outlives it (it ignores a closed stdin); sweep it once the respawn landed.
     scheduleGromzoOrphanReap('main-respawn', tmuxBin())
     logger.warn({ provider: provider.type }, 'Hard restart: marveen session respawned fresh (no --continue)')
@@ -1882,6 +1905,7 @@ function respawnMarveenSessionFresh(): { ok: boolean; error?: string } {
     return { ok: false }
   } finally {
     endRespawn()
+    mainRespawnsInFlight--
   }
 }
 
@@ -1912,7 +1936,7 @@ export function shouldEscalateAfterResume(f: { claudePid: number | null; pluginA
 // respawn stamp, so lastMainRespawnAt() suppresses the down-cascade's redundant
 // stage-4 hard restart during the ensuing cold boot.
 function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
-  setTimeout(() => {
+  setTimeout(async () => {
     try {
       const claudePid = getClaudePidForSession(MAIN_CHANNELS_SESSION)
       const pluginAlive = claudePid != null && hasChannelPluginAlive(claudePid, provider)
@@ -1922,7 +1946,7 @@ function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
       }
       logger.warn({ provider }, 'Post-resume guard: --continue resume came up WITHOUT the channels plugin (CC 2.1.193) -- escalating to fresh respawn (context dropped, memory persists)')
       sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
-      respawnMarveenSessionFresh()
+      await respawnMarveenSessionFresh()
     } catch (err) {
       logger.warn({ err }, 'Post-resume guard probe failed (leaving recovery to the down-cascade)')
     }
@@ -1966,10 +1990,12 @@ export function launchdRestartTookEffect(before: number | null, after: number | 
 // tmux's "can't find window/session: ..." landed in dashboard.error.log
 // undated and unattributed (133 + ~3000 such lines measured 2026-09-20). The
 // message now goes through the logger with the call site and the session.
-function mainPaneClaudePid(): number | null {
+// ASYNCHARDRESTART1205: async (the hard restart polls it), same command, timeout and
+// log line; the async execFile always pipes stderr, so the TMUXWINDOWATTR920 rule holds.
+async function mainPaneClaudePid(): Promise<number | null> {
   try {
-    const raw = execFileSync(tmuxBin(), ['list-panes', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), '-F', '#{pane_pid}'],
-      { timeout: 3000, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const { stdout: raw } = await execFileAsyncCm(tmuxBin(), ['list-panes', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), '-F', '#{pane_pid}'],
+      { timeout: 3000, encoding: 'utf-8' })
     const pid = parseInt(raw.trim().split('\n')[0] ?? '', 10)
     return Number.isFinite(pid) && pid > 0 ? pid : null
   } catch (err) {
@@ -2003,7 +2029,44 @@ function verifyHardRestartLater(): void {
   )
 }
 
-export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
+export type HardRestartResult = { ok: boolean; error?: string }
+
+// ASYNCHARDRESTART1205: single flight. While the restart ran synchronously, two of
+// them could never overlap (the second caller simply ran after the first, on a
+// loop that had been frozen meanwhile). Async, a second caller (a route click, the
+// context guard, the down cascade, the stuck-input ladder) can arrive mid-restart:
+// it joins the restart in flight and gets its result, instead of unloading the
+// launchd job or respawning the pane under the first one.
+let hardRestartInFlight: Promise<HardRestartResult> | null = null
+
+export function hardRestartMarveenChannels(): Promise<HardRestartResult> {
+  if (hardRestartInFlight) {
+    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already in progress -- joining it instead of starting a second one (ASYNCHARDRESTART1205)')
+    return hardRestartInFlight
+  }
+  const run = (async () => {
+    // #1954: the scheduler could not fire into the main pane while the synchronous
+    // restart held the loop. Hold it for the restart's own span only: no settle
+    // window is added, so the launchd path keeps its old after-restart behaviour
+    // (the respawn-pane fallback marks its own, with the settle, as before).
+    const endHold = beginMainRespawn(Date.now, { settle: false })
+    mainRespawnsInFlight++
+    try {
+      return await runHardRestartMarveenChannels()
+    } finally {
+      endHold()
+      mainRespawnsInFlight--
+    }
+  })().finally(() => {
+    if (hardRestartInFlight === run) hardRestartInFlight = null
+  })
+  hardRestartInFlight = run
+  return run
+}
+
+// The restart itself: the same steps, order, fallbacks, timeouts and log lines as the
+// synchronous version, with every child process and sleep awaited (ASYNCHARDRESTART1205).
+async function runHardRestartMarveenChannels(): Promise<HardRestartResult> {
   // MAINRESTARTWAKE1115 (review C3): a manual restart may have left a wake pending for the main
   // session. Any restart of that session drops it here; the two manual routes schedule their own
   // AFTER this call, so a guard or recovery restart inside the grace gets its own directive only.
@@ -2019,12 +2082,12 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
   // The previous unconditional launchctl call was a silent no-op: launchctl
   // accepts a non-existent plist with exit 0, leaving the session untouched.
   if (process.platform !== 'linux' && existsSync(MAIN_CHANNELS_PLIST)) {
-    const pidBefore = mainPaneClaudePid()
+    const pidBefore = await mainPaneClaudePid()
     const reloadAt = Date.now()
     try {
-      execFileSync('/bin/launchctl', ['unload', MAIN_CHANNELS_PLIST], { timeout: 5000 })
-      execFileSync('/bin/sleep', ['2'], { timeout: 4000 })
-      execFileSync('/bin/launchctl', ['load', MAIN_CHANNELS_PLIST], { timeout: 5000 })
+      await execFileAsyncCm('/bin/launchctl', ['unload', MAIN_CHANNELS_PLIST], { timeout: 5000 })
+      await delay(2000)
+      await execFileAsyncCm('/bin/launchctl', ['load', MAIN_CHANNELS_PLIST], { timeout: 5000 })
     } catch (err) {
       logger.error({ err }, 'Hard restart failed (launchctl)')
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -2032,11 +2095,11 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     // The command returned 0. Now measure whether anything actually restarted:
     // launchd needs a moment to tear the old process down and spawn the new one,
     // so poll rather than read once.
-    let pidAfter = mainPaneClaudePid()
+    let pidAfter = await mainPaneClaudePid()
     const deadline = Date.now() + LAUNCHD_EFFECT_TIMEOUT_MS
     while (!launchdRestartTookEffect(pidBefore, pidAfter) && Date.now() < deadline) {
-      try { execFileSync('/bin/sleep', [String(LAUNCHD_EFFECT_POLL_MS / 1000)], { timeout: 4000 }) } catch { break }
-      pidAfter = mainPaneClaudePid()
+      await delay(LAUNCHD_EFFECT_POLL_MS)
+      pidAfter = await mainPaneClaudePid()
     }
     if (launchdRestartTookEffect(pidBefore, pidAfter)) {
       logger.warn({ pidBefore, pidAfter }, `Hard restart: launchctl reload of com.${SERVICE_ID}.channels`)
@@ -2051,7 +2114,7 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     // (kill-session, then a cold start that outlasts the poll), so the reload took effect and
     // falling through would launch a second supervisor on top of it.
     if (pidBefore !== null && pidAfter === null) {
-      const fresh = freshSupervisor(runningChannelsSupervisors(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))
+      const fresh = freshSupervisor(await runningChannelsSupervisorsAsync(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))
       if (launchdReloadVerdict(pidBefore, pidAfter, fresh?.pid ?? null) === 'rebuilding') {
         logger.warn({ pidBefore, supervisor: fresh }, `Hard restart: launchctl reload of com.${SERVICE_ID}.channels -- a fresh channels.sh is rebuilding the session (the pane is not readable yet)`)
         marveenLastHardRestart = Date.now()
@@ -2080,7 +2143,7 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
   // restart no longer takes the fleet down (it did under the old
   // control-group mode, 2026-06-26), but it reruns all of channels.sh.
   // respawn-pane replaces only the claude process in the main channels pane.
-  const fresh = respawnMarveenSessionFresh()
+  const fresh = await respawnMarveenSessionFresh()
   if (fresh.ok) {
     marveenLastHardRestart = Date.now()
     noteOwnHardRestartStamp(marveenLastHardRestart) // respawnMarveenSessionFresh wrote the stamp
@@ -2106,7 +2169,7 @@ export function restartMainForRotationContinue(): Promise<ContinueRestartResult>
 // restart (respawn-pane). Driven by the pure decideStuckInputRestart; this
 // wrapper owns the I/O + counters. Called once per monitor tick right after the
 // main stuck-input recovery.
-function maybeRestartWedgedMainChannel(state: StuckInputState): void {
+async function maybeRestartWedgedMainChannel(state: StuckInputState): Promise<void> {
   const parked = state.parkedSig !== null
   // The STUCKFRAGMENT915 record keeps its own lifecycle, unchanged: it is
   // forgotten on every tick without a parked signature.
@@ -2182,7 +2245,7 @@ function maybeRestartWedgedMainChannel(state: StuckInputState): void {
     return
   }
   logger.warn({ session: MAIN_CHANNELS_SESSION, attempts: state.attempts, restart: stuckLadder.count() + 1 }, 'Stuck main channel input survived soft recovery -- escalating to hard restart (respawn-pane)')
-  const r = hardRestartMarveenChannels()
+  const r = await hardRestartMarveenChannels()
   lastStuckRestartAt = Date.now()
   monitorMainRespawnAt = lastStuckRestartAt
   if (r.ok) {
@@ -2528,7 +2591,7 @@ function refreshKeepaliveFromInbound(): void {
   }
 }
 
-function checkMainKeepaliveStaleness(): void {
+async function checkMainKeepaliveStaleness(): Promise<void> {
   // SAFETY NET first: let any fresh inbound traffic warm the file before we
   // judge staleness, so a busy-but-alive session is never seen as stale-deaf.
   refreshKeepaliveFromInbound()
@@ -2639,7 +2702,7 @@ function checkMainKeepaliveStaleness(): void {
   if (!staleDueToSleep) {
     sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
   }
-  if (respawnMarveenSessionFresh().ok) {
+  if ((await respawnMarveenSessionFresh()).ok) {
     marveenLastKeepaliveRespawn = now
     monitorMainRespawnAt = Date.now()
     // Suppress the process-down handler during the respawn window (reuses the
@@ -2766,7 +2829,7 @@ async function handleMarveenDown(): Promise<void> {
     marveenDownState.lastAlertAt = now
     logger.warn({ provider: providerLabel }, 'Marveen channel plugin still down -- stage 4 (hard restart)')
     const svcName = process.platform === 'linux' ? 'systemctl' : 'launchctl'
-    const r = hardRestartMarveenChannels()
+    const r = await hardRestartMarveenChannels()
     monitorMainRespawnAt = Date.now()
     if (!r.ok) logger.error({ provider: providerLabel, err: r.error }, 'Stage-4 hard restart failed')
     sendAlert(hardRestartStageAlertText(svcName, MAIN_CHANNELS_SESSION, r))
@@ -2936,6 +2999,16 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       } else {
         logger.debug('channel-monitor: previous check still running, skipping this tick')
       }
+      return
+    }
+    // ASYNCHARDRESTART1205: a main respawn started outside this sweep (a route, the
+    // context guard, the inbound probe, the post-resume guard) is in flight. The
+    // synchronous restart froze the loop, so no sweep ever saw the session halfway
+    // (unloaded, its pane gone, channels.sh not yet started) and acted on it. Skip
+    // this tick instead; the next one sees the settled session. A restart this
+    // sweep started itself is awaited inside it, so the guard above covers that one.
+    if (mainRespawnsInFlight > 0) {
+      logger.info({ session: MAIN_CHANNELS_SESSION }, 'channel-monitor: main session respawn in progress -- skipping this tick (ASYNCHARDRESTART1205)')
       return
     }
     skipTrace = { consecutive: 0 }
@@ -3169,7 +3242,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
     // Reliable backstop: if the soft recovery is exhausted and the input is
     // STILL parked, the TUI is hard-wedged -- escalate to a respawn-pane (the
     // automated form of the manual `systemctl restart channels`). Rate-limited.
-    maybeRestartWedgedMainChannel(mainStuckInput)
+    await maybeRestartWedgedMainChannel(mainStuckInput)
     // Same recovery for every running sub-agent session: a parked channel
     // message wedges a sub-agent ("nem válaszol") exactly as it would the main
     // session. Per-session state lives in agentStuckInput; drop it once the
@@ -3208,7 +3281,11 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
           // with no supervising service, and every scheduled main-agent task
           // silently skips (scheduler !sessionExists branch).
           if (!mainChannelsSessionExists()) {
-            if (shouldEscalateMarveenDown() && createMainChannelsSession() === 'started') {
+            // ASYNCHARDRESTART1205: a respawn that began after this sweep passed its entry check
+            // can have the session down on purpose (the launchd reload's 2 s gap between unload and
+            // load, before its channels.sh exists): starting channels.sh here would put a second
+            // supervisor next to the one launchd is about to start. The next sweep decides.
+            if (mainRespawnsInFlight === 0 && shouldEscalateMarveenDown() && createMainChannelsSession() === 'started') {
               // The cascade restarts from scratch on the new session, but an
               // outage that was already open stays open until the plugin is
               // seen alive, so the closing message still goes out with the
@@ -3269,7 +3346,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
           }
           // Process-alive does NOT prove the inbound MCP pipe is healthy (the
           // deafness blind spot). Cross-check the keep-alive freshness.
-          checkMainKeepaliveStaleness()
+          await checkMainKeepaliveStaleness()
           // BOOTSTAGGER1007 (b): the primary is alive -- now the co-listen ones.
           await checkMainColistenChannels(claudePid)
         } else {

@@ -74,13 +74,13 @@ export type ContinueRestartResult =
 export async function runMainContinueRestart(steps: {
   stampConsent: () => void
   resume: () => Promise<boolean>
-  fresh: () => { ok: boolean; error?: string }
+  fresh: () => Promise<{ ok: boolean; error?: string }>
   warn: (message: string) => void
 }): Promise<ContinueRestartResult> {
   try { steps.stampConsent() } catch { /* backstop handlers remain, as in hardRestartMarveenChannels */ }
   if (await steps.resume()) return { ok: true, mode: 'continue' }
   steps.warn('Claude plan rotation: the --continue resume failed, falling back to a fresh restart (the new plan still applies)')
-  const r = steps.fresh()
+  const r = await steps.fresh()
   return r.ok
     ? { ok: true, mode: 'fresh-fallback' }
     : { ok: false, mode: 'fresh-fallback', error: r.error || 'Main agent restart failed' }

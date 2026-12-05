@@ -496,7 +496,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
           logger.warn('onboarding: the channel was paired during the language switch; the main agent is not restarted')
           json(res, { ...result, ok: false, restarted: false, error: 'The install language was switched, but the channel was paired meanwhile, so the main agent was not restarted. Restart it to load the new language.', reason: 'paired_during_switch' }, 409)
         } else {
-          const r = hardRestartMarveenChannels()
+          const r = await hardRestartMarveenChannels()
           if (r.ok) {
             langRestartOwed = false
             logger.info('onboarding: channels restarted so the main agent loads the switched language')
@@ -597,7 +597,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     const plan = identitySavePlan(servicesUp, freshSetup, nameChanged)
     const restartNeeded = plan.restartNeeded
     if (plan.restart) {
-      const r = hardRestartMarveenChannels()
+      const r = await hardRestartMarveenChannels()
       restarted = r.ok
       if (!r.ok) restartError = r.error || 'restart failed'
       if (r.ok) logger.info('onboarding: channels restarted so the new identity is picked up')
@@ -663,7 +663,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       let routerRestarted = false
       let routerRestartError: string | null = null
       if (!hadAuthBeforeRouter && agentsRunning()) {
-        const r = hardRestartMarveenChannels()
+        const r = await hardRestartMarveenChannels()
         routerRestarted = r.ok
         if (!r.ok) routerRestartError = r.error || 'restart failed'
       }
@@ -736,7 +736,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     let restarted = false
     let restartError: string | null = null
     if (!hadAuthBefore && agentsRunning()) {
-      const r = hardRestartMarveenChannels()
+      const r = await hardRestartMarveenChannels()
       restarted = r.ok
       if (!r.ok) restartError = r.error || 'restart failed'
       if (r.ok) logger.info('onboarding: channels restarted so the fresh auth is picked up')
@@ -794,7 +794,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       json(res, { ok: true, starting: true })
       return true
     }
-    const r = hardRestartMarveenChannels()
+    const r = await hardRestartMarveenChannels()
     if (!r.ok) { json(res, { error: r.error || 'Nem sikerult eletre kelteni az agenteket.', reason: 'launch-failed' }, 500); return true }
     logger.info('onboarding: fleet launched (channels session)')
     json(res, { ok: true, started: true })

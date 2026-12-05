@@ -1313,7 +1313,7 @@ function sim(opts: SimOpts) {
     respawnSide: async () => ({
       lastCrossPathRespawnAt: () => opts.crossPathAt?.() ?? 0,
       paneState: () => (opts.pane ? opts.pane(now) : 'idle'),
-      restart: () => {
+      restart: async () => {
         restarts.push(now)
         return opts.restartOk === false ? { ok: false, error: 'boom' } : { ok: true }
       },
@@ -1880,7 +1880,7 @@ describe('re-arming after a dashboard restart', () => {
       countWriters: defaultProbeTickDeps.countWriters,
       loadState: () => state,
       saveState: (x) => { state = x },
-      respawnSide: async () => ({ lastCrossPathRespawnAt: () => 0, paneState: () => 'idle', restart: () => { restarts.push(now); return { ok: true } } }),
+      respawnSide: async () => ({ lastCrossPathRespawnAt: () => 0, paneState: () => 'idle', restart: async () => { restarts.push(now); return { ok: true } } }),
       log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     }
     for (let k = 1; k <= 5; k++) {

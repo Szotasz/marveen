@@ -80,7 +80,7 @@ describe('runMainContinueRestart', () => {
     const s = {
       stampConsent: vi.fn(() => { order.push('stamp') }),
       resume: vi.fn(async () => { order.push('resume'); return resumeOk }),
-      fresh: vi.fn(() => { order.push('fresh'); return freshResult }),
+      fresh: vi.fn(async () => { order.push('fresh'); return freshResult }),
       warn: vi.fn((_m: string) => {}),
     }
     return { s, order }

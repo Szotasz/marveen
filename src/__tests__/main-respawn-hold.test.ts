@@ -126,6 +126,27 @@ describe('beginMainRespawn: the end function', () => {
     expect(mainRespawnHold(clock + MAIN_RESPAWN_SETTLE_MS)).toBeNull()
   })
 
+  it('{ settle: false } (ASYNCHARDRESTART1205): holds while in flight, adds no settle after the end', () => {
+    let clock = T0
+    const end = beginMainRespawn(() => clock, { settle: false })
+    expect(mainRespawnHold(clock)).toBe('in-flight')
+    clock += 5_000
+    end()
+    expect(mainRespawnHold(clock)).toBeNull()
+  })
+
+  it('{ settle: false } around a respawn that settles: the inner settle is kept, the outer end does not clear it', () => {
+    let clock = T0
+    const endOuter = beginMainRespawn(() => clock, { settle: false }) // the async hard restart
+    clock += 1_000
+    const endInner = beginMainRespawn(() => clock) // its respawn-pane fallback
+    clock += 1_000
+    endInner()
+    endOuter()
+    expect(mainRespawnHold(clock)).toBe('settling')
+    expect(mainRespawnHold(clock + MAIN_RESPAWN_SETTLE_MS)).toBeNull()
+  })
+
   it('is idempotent, and an earlier respawn ending cannot clear a later one', () => {
     let clock = T0
     const endFirst = beginMainRespawn(() => clock)
@@ -217,6 +238,16 @@ describe('wiring: every in-process respawn of the main session is marked', () =>
         .filter((i) => i >= 0),
     )
     expect(beginAt).toBeLessThan(firstWork)
-    expect(fn.trimEnd()).toMatch(/\} finally \{\n\s+endRespawn\(\)\n\s+\}\n\}$/)
+    // ASYNCHARDRESTART1205: the async fresh respawn releases its in-flight count in the same finally.
+    expect(fn.trimEnd()).toMatch(/\} finally \{\n\s+endRespawn\(\)\n(\s+mainRespawnsInFlight--\n)?\s+\}\n\}$/)
+  })
+
+  it('the async hard restart (ASYNCHARDRESTART1205): held for its own span, without a settle, released in a finally', () => {
+    const fn = body('export function hardRestartMarveenChannels')
+    const holdAt = fn.indexOf('const endHold = beginMainRespawn(Date.now, { settle: false })')
+    const runAt = fn.indexOf('return await runHardRestartMarveenChannels()')
+    expect(holdAt, 'hold missing').toBeGreaterThan(0)
+    expect(holdAt).toBeLessThan(runAt)
+    expect(fn.slice(runAt)).toMatch(/\} finally \{\n\s+endHold\(\)\n\s+mainRespawnsInFlight--\n\s+\}/)
   })
 })

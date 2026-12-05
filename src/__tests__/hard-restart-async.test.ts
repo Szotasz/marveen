@@ -1,0 +1,312 @@
+// ASYNCHARDRESTART1205: hardRestartMarveenChannels no longer holds the dashboard's event loop.
+//
+// Measured 2026-12-05 on a live install: the dashboard (same Node process as the HTTP server)
+// froze ~5.7 s on every hard restart of the main channels session -- 71 of the 78 loop stalls
+// over 3 s between 11-17 and 12-04 fell on "Hard restart: launchctl reload" -- and 131 s once,
+// when the restart fell through to respawn-pane under memory pressure. The cause: launchctl
+// unload, `sleep 2`, launchctl load, a 1 s sleep-poll of `tmux list-panes`, and the respawn-pane
+// fallback all ran as execFileSync on the main thread.
+//
+// What is pinned here, driven through the real function (child_process is stubbed, so nothing
+// reaches launchd or tmux):
+//   (a) a timer fires while a restart's child process is still pending -- the loop is free;
+//   (b) single flight: a second call during a restart joins it instead of starting another;
+//   (c) the fallback still runs: a reload with no effect falls through to respawn-pane;
+//   (d) while a restart is in flight, the cross-path grace (lastMainRespawnAt) reads "now", and the
+//       scheduler hold is in flight without adding a settle window on the launchd path.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+
+type Call = { file: string; args: string[] }
+
+const h = vi.hoisted(() => {
+  const state = {
+    calls: [] as Array<{ file: string; args: string[] }>,
+    // Decides each async child process: return a string (stdout), throw, or return 'pending' to
+    // hold it until the test settles it through `pending`.
+    respond: (_file: string, _args: string[]): string => '',
+    pending: [] as Array<{ call: { file: string; args: string[] }; resolve: (stdout: string) => void; reject: (err: Error) => void }>,
+    plist: '',
+  }
+  return state
+})
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  const { promisify: p } = await import('node:util')
+  const execFile = vi.fn(() => { throw new Error('callback execFile is not used by this path') }) as unknown as typeof real.execFile
+  // The code under test calls promisify(execFile); answer through the same custom hook the real
+  // execFile carries, so it resolves to { stdout, stderr } exactly as in production.
+  ;(execFile as unknown as Record<symbol, unknown>)[p.custom] = (file: string, args: string[] = []) => {
+    const call = { file, args }
+    h.calls.push(call)
+    return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+      let out: string
+      try {
+        out = h.respond(file, args)
+      } catch (err) {
+        reject(err)
+        return
+      }
+      if (out === 'pending') {
+        h.pending.push({ call, resolve: (stdout) => resolve({ stdout, stderr: '' }), reject })
+        return
+      }
+      resolve({ stdout: out, stderr: '' })
+    })
+  }
+  return {
+    ...real,
+    execFile,
+    execFileSync: vi.fn(() => { throw new Error('execFileSync is not expected on the hard-restart path') }),
+    execSync: vi.fn((cmd: string, opts?: unknown) => /^which [a-z-]+$/.test(cmd) ? real.execSync(cmd, opts as never) : ''),
+    spawnSync: vi.fn(() => ({ status: 1, stdout: '', stderr: '', pid: 0, output: [], signal: null })),
+    exec: vi.fn(() => { throw new Error('exec is not allowed in this test') }),
+    spawn: vi.fn(() => { throw new Error('spawn is not allowed in this test') }),
+  }
+})
+
+vi.mock('../platform.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../platform.js')>()
+  return { ...real, makeLazyBinResolver: (name: string) => () => `/nonexistent/fake-${name}` }
+})
+
+vi.mock('../logger.js', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+}))
+
+// The launchd leg needs a plist that exists; point it at a temp file.
+vi.mock('../web/main-agent.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-agent.js')>()
+  const { mkdtempSync: mk, writeFileSync: wf } = await import('node:fs')
+  const { tmpdir: td } = await import('node:os')
+  const { join: j } = await import('node:path')
+  h.plist = j(mk(j(td(), 'hr-async-')), 'com.test.channels.plist')
+  wf(h.plist, '<plist/>')
+  return { ...real, MAIN_CHANNELS_PLIST: h.plist }
+})
+
+vi.mock('../web/agent-process.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/agent-process.js')>()
+  return {
+    ...real,
+    stampFableOverageConsentSharedRoots: vi.fn(),
+    ensureSharedClaudeOnboarded: vi.fn(),
+    scheduleIdentitySetup: vi.fn(async () => {}),
+  }
+})
+
+vi.mock('../web/main-auth.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-auth.js')>()
+  return {
+    ...real,
+    prepareMainAuth: vi.fn(() => ({ decision: { configured: 'subscription', effective: 'subscription', conflict: null }, result: { ok: true, failed: [] } })),
+  }
+})
+
+vi.mock('../web/main-custom-provider-env.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-custom-provider-env.js')>()
+  return { ...real, mainCustomProviderLaunchEnv: vi.fn(() => null) }
+})
+
+vi.mock('../web/channel-poller-reap.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/channel-poller-reap.js')>()
+  return { ...real, scheduleGromzoOrphanReap: vi.fn() }
+})
+
+vi.mock('../web/channel-plugin-unlock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/channel-plugin-unlock.js')>()
+  return { ...real, schedulePluginUnlockAfterRespawn: vi.fn() }
+})
+
+vi.mock('../web/main-extra-plugins-settings.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-extra-plugins-settings.js')>()
+  return { ...real, writeMainExtraPluginsSettings: vi.fn(() => null) }
+})
+
+const scheduleHardRestartVerify = vi.fn()
+vi.mock('../web/hard-restart-verify.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/hard-restart-verify.js')>()
+  return { ...real, scheduleHardRestartVerify }
+})
+
+const { hardRestartMarveenChannels, lastMainRespawnAt, mainRespawnInFlight } = await import('../web/channel-monitor.js')
+const { mainRespawnHold, _resetMainRespawnHoldForTest } = await import('../web/main-respawn-hold.js')
+
+const realPlatform = process.platform
+beforeAll(() => { Object.defineProperty(process, 'platform', { value: 'darwin' }) }) // the launchd leg
+afterAll(() => {
+  Object.defineProperty(process, 'platform', { value: realPlatform })
+  rmSync(join(h.plist, '..'), { recursive: true, force: true })
+})
+
+const isListPanes = (c: Call) => c.args[0] === 'list-panes'
+const isLaunchctl = (c: Call, verb: string) => c.file === '/bin/launchctl' && c.args[0] === verb
+const count = (pred: (c: Call) => boolean) => h.calls.filter(pred).length
+
+// The pane pid before the reload, then the pid after it (a different one = the reload took effect).
+function paneAnswers(before: string, after: string): void {
+  let reloaded = false
+  h.respond = (file, args) => {
+    if (file === '/bin/launchctl' && args[0] === 'load') reloaded = true
+    if (args[0] === 'list-panes') return (reloaded ? after : before) + '\n'
+    return ''
+  }
+}
+
+beforeEach(() => {
+  h.calls.length = 0
+  h.pending.length = 0
+  h.respond = () => ''
+  scheduleHardRestartVerify.mockClear()
+  _resetMainRespawnHoldForTest()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('(a) the event loop keeps running while a restart waits on its child process', () => {
+  it('a timer fires while launchctl unload is still pending; the restart then finishes on its own', async () => {
+    h.respond = (file, args) => {
+      if (file === '/bin/launchctl' && args[0] === 'unload') return 'pending'
+      if (args[0] === 'list-panes') return '4242\n'
+      return ''
+    }
+    let settled = false
+    const restart = hardRestartMarveenChannels().then((r) => { settled = true; return r })
+
+    // A real timer, on the real loop. With the synchronous restart this callback could not run
+    // until launchctl returned (the 5.7 s / 131 s freezes).
+    const fired = await new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20))
+    expect(fired).toBe(true)
+    expect(settled).toBe(false)
+    expect(h.pending.map((p) => p.call.args[0])).toEqual(['unload'])
+    expect(mainRespawnInFlight()).toBe(true)
+
+    // The child fails: the same launchctl-failure answer as before.
+    h.pending[0].reject(new Error('launchctl: unload failed'))
+    await expect(restart).resolves.toEqual({ ok: false, error: 'launchctl: unload failed' })
+    expect(mainRespawnInFlight()).toBe(false)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(0)
+  })
+
+  it('the 2 s gap between unload and load is a timer, not a blocking sleep', async () => {
+    vi.useFakeTimers()
+    paneAnswers('100', '200')
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(1)
+    await expect(restart).resolves.toEqual({ ok: true })
+    // No /bin/sleep child at all any more.
+    expect(h.calls.some((c) => c.file === '/bin/sleep')).toBe(false)
+    expect(scheduleHardRestartVerify).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('(b) single flight', () => {
+  it('a second call during a restart joins it: one unload/load, the same result for both', async () => {
+    vi.useFakeTimers()
+    paneAnswers('100', '200')
+    const first = hardRestartMarveenChannels()
+    const second = hardRestartMarveenChannels()
+    expect(second).toBe(first)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(first).resolves.toEqual({ ok: true })
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(1)
+    expect(count((c) => isLaunchctl(c, 'load'))).toBe(1)
+  })
+
+  it('after it settled, the next call is a new restart', async () => {
+    vi.useFakeTimers()
+    paneAnswers('100', '200')
+    const first = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await first
+    paneAnswers('200', '300')
+    const next = hardRestartMarveenChannels()
+    expect(next).not.toBe(first)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(next).resolves.toEqual({ ok: true })
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
+  })
+
+  it('a failed restart releases the slot too', async () => {
+    h.respond = (file, args) => {
+      if (file === '/bin/launchctl' && args[0] === 'unload') throw new Error('boom')
+      return '100\n'
+    }
+    const failed = hardRestartMarveenChannels()
+    await expect(failed).resolves.toMatchObject({ ok: false })
+    expect(mainRespawnInFlight()).toBe(false)
+    const again = hardRestartMarveenChannels()
+    expect(again).not.toBe(failed)
+    await expect(again).resolves.toMatchObject({ ok: false })
+    expect(count((c) => isLaunchctl(c, 'unload'))).toBe(2)
+  })
+})
+
+describe('(c) the fallback still runs', () => {
+  it('a reload whose pane pid never changes polls for the full window, then falls through to respawn-pane', async () => {
+    vi.useFakeTimers()
+    h.respond = (_file, args) => (args[0] === 'list-panes' ? '777\n' : '')
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(2_000) // unload -> load
+    const pollsAfterLoad = () => h.calls.slice(h.calls.findIndex((c) => isLaunchctl(c, 'load'))).filter(isListPanes).length
+    expect(pollsAfterLoad()).toBe(1) // the first read right after load
+    expect(h.calls.some((c) => c.args[0] === 'respawn-pane')).toBe(false)
+    await vi.advanceTimersByTimeAsync(8_000) // LAUNCHD_EFFECT_TIMEOUT_MS, polled every 1 s
+    await expect(restart).resolves.toEqual({ ok: true })
+    expect(pollsAfterLoad()).toBeGreaterThanOrEqual(8)
+    const respawn = h.calls.find((c) => c.args[0] === 'respawn-pane')
+    expect(respawn, 'respawn-pane fallback did not run').toBeDefined()
+    expect(respawn!.args.slice(0, 3)).toEqual(['respawn-pane', '-k', '-t'])
+    expect(scheduleHardRestartVerify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a respawn-pane that fails reports the same not-ok answer as before', async () => {
+    vi.useFakeTimers()
+    h.respond = (_file, args) => {
+      if (args[0] === 'respawn-pane') throw new Error('respawn-pane: server exited unexpectedly')
+      return args[0] === 'list-panes' ? '777\n' : ''
+    }
+    const restart = hardRestartMarveenChannels()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(restart).resolves.toEqual({ ok: false, error: 'hard restart failed: tmux respawn-pane failed' })
+    expect(scheduleHardRestartVerify).not.toHaveBeenCalled()
+  })
+})
+
+describe('(d) what the other respawners see while a restart is in flight', () => {
+  it('lastMainRespawnAt() reads now, and the scheduler hold is in flight -- with no settle after a launchd reload', async () => {
+    let releaseUnload: (() => void) | null = null
+    let reloaded = false
+    h.respond = (file, args) => {
+      if (file === '/bin/launchctl' && args[0] === 'unload' && !releaseUnload) return 'pending'
+      if (file === '/bin/launchctl' && args[0] === 'load') reloaded = true
+      if (args[0] === 'list-panes') return reloaded ? '200\n' : '100\n'
+      return ''
+    }
+    const restart = hardRestartMarveenChannels()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.pending).toHaveLength(1)
+    // In flight, the grace reads the current time itself (the stamps are written only at the end).
+    const now = Date.now()
+    expect(Math.abs(lastMainRespawnAt() - now)).toBeLessThan(5)
+    expect(mainRespawnHold(now)).toBe('in-flight')
+
+    vi.useFakeTimers()
+    releaseUnload = () => {}
+    h.pending[0].resolve('')
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(restart).resolves.toEqual({ ok: true })
+    expect(mainRespawnInFlight()).toBe(false)
+    // The launchd leg never had a settle window; it does not get one now.
+    expect(mainRespawnHold(Date.now())).toBeNull()
+  })
+})

@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SUPERVISOR_STUCK_MS, SUPERVISOR_WAIT_GAP_MS, etimeSeconds, freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, supervisorWaitDecision, supervisorsFromPs } from '../web/channels-supervisor.js'
+import { SUPERVISOR_STUCK_MS, SUPERVISOR_WAIT_GAP_MS, etimeSeconds, freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, runningChannelsSupervisorsAsync, supervisorWaitDecision, supervisorsFromPs } from '../web/channels-supervisor.js'
 
 // CHANNELSDUP1023 (measured 2026-10-22 13:10): the hard restart read an unreadable pane after
 // the launchd reload as "no effect" and launched a second channels.sh next to the one launchd
@@ -84,6 +84,9 @@ describe('runningChannelsSupervisors when ps cannot run (Dani, #2203 review)', (
   it('answers an empty list, so a ps failure never blocks a recreate', () => {
     expect(runningChannelsSupervisors('/opt/inst/scripts/channels.sh', '/nonexistent/bin/ps')).toEqual([])
   })
+  it('the async twin (ASYNCHARDRESTART1205) answers the same empty list', async () => {
+    await expect(runningChannelsSupervisorsAsync('/opt/inst/scripts/channels.sh', '/nonexistent/bin/ps')).resolves.toEqual([])
+  })
 })
 
 describe('supervisorWaitDecision (#2203 follow-up: a supervisor is waited on, but not forever)', () => {
@@ -136,6 +139,8 @@ describe('runningChannelsSupervisors on a real process', () => {
     const found = runningChannelsSupervisors(script)
     expect(found.map((s) => s.pid)).toEqual([sup.pid])
     expect(freshSupervisor(found, 5)?.pid).toBe(sup.pid)
+    // ASYNCHARDRESTART1205: the async twin the hard restart uses reads the same list.
+    expect(await runningChannelsSupervisorsAsync(script)).toEqual(found.map((s) => ({ ...s, elapsedSec: expect.any(Number) })))
   })
 })
 
@@ -193,7 +198,7 @@ describe('the two call sites in channel-monitor.ts', () => {
     const body = fn('hardRestartMarveenChannels')
     const reloadAt = body.indexOf('const reloadAt = Date.now()')
     const unload = body.indexOf("'unload'")
-    const fresh = body.indexOf('freshSupervisor(runningChannelsSupervisors(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))')
+    const fresh = body.indexOf('freshSupervisor(await runningChannelsSupervisorsAsync(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))')
     const fallThrough = body.indexOf('falling through to respawn-pane')
     expect(reloadAt).toBeGreaterThan(0)
     expect(reloadAt).toBeLessThan(unload)

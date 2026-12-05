@@ -186,7 +186,7 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
       if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
     }
-    const result = hardRestartMarveenChannels()
+    const result = await hardRestartMarveenChannels()
     if (!result.ok) { json(res, { error: result.error || 'Restart failed' }, 500); return true }
     // MAINRESTARTWAKE1115: the fresh session gets no prompt from anyone, so a restart that took
     // owes it one wake ({"wake": false} switches it off). Only here, after ok: a refused or failed
