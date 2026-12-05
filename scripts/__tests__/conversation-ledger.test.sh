@@ -1096,6 +1096,30 @@ assert_eq "gromzo inbound: source recorded" "plugin:gromzo-channel:gromzo" \
 assert_eq "gromzo inbound: the channel ts kept" "2026-11-04T06:48:17.123Z" \
     "$(db_scalar "$DB_G" "SELECT ts FROM conversation_log WHERE direction='in'")"
 
+# A voice-marked owner message (VOICES2-1204) is never logged, whatever its
+# voice value and even when the envelope carries the ledger keys: the row has
+# no place for the mark, so a replay would show it as the owner's typed words.
+DB_GV="$(case_db gv)"
+# First the unmarked twin of the envelope: it IS logged, so the refusal below is the mark's, not the shape's.
+python3 - "$GZ_CHAT" <<'PYEOF' | run_hook ledger-capture.py "$DB_GV"
+import json, sys
+env = (f'<channel source="plugin:gromzo-channel:gromzo" sender_role="owner" verified="true" '
+       f'chat_id="{sys.argv[1]}" message_id="gze3244e20d0b3c09f6edb" ts="2026-11-04T06:49:17.123Z">\nask Lucy for the report\n</channel>')
+print(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": env}))
+PYEOF
+assert_eq "gromzo inbound: the unmarked twin of the voice envelope is logged" "1" \
+    "$(db_scalar "$DB_GV" "SELECT COUNT(*) FROM conversation_log WHERE direction='in'")"
+for VOICE in task decision transcript unknown ""; do
+python3 - "$GZ_CHAT" "$VOICE" <<'PYEOF' | run_hook ledger-capture.py "$DB_GV"
+import json, sys
+env = (f'<channel source="plugin:gromzo-channel:gromzo" sender_role="owner" verified="true" voice="{sys.argv[2]}" '
+       f'chat_id="{sys.argv[1]}" message_id="gze3244e20d0b3c09f6edc" ts="2026-11-04T06:50:17.123Z">\nask Lucy for the report\n</channel>')
+print(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": env}))
+PYEOF
+done
+assert_eq "gromzo inbound: a voice-marked owner message is not logged (any voice value, keys present)" "1" \
+    "$(db_scalar "$DB_GV" "SELECT COUNT(*) FROM conversation_log WHERE direction='in'")"
+
 # The reply: the key in the result wins over a (stale, guessed) chat_id in the input.
 python3 - "$GZ_CHAT" <<'PYEOF' | run_hook ledger-outbound.py "$DB_G"
 import json, sys
