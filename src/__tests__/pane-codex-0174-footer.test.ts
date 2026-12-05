@@ -28,8 +28,11 @@ describe('Codex 0.174.0 captured footer', () => {
   })
 
   it('does not turn a quoted Working message into a live busy signal', () => {
-    const pane = ['The log said: • Working (1s • esc to interrupt)', separator, '› ', separator, footer].join('\n')
-    expect(detectPaneState(pane)).toBe('idle')
+    // Keep the quote outside the existing five-line generic interrupt window,
+    // but inside the twelve-line status window whose new pattern is tested.
+    const pane = (tail: string) => ['The log said: • Working (1s • esc to interrupt)', '', separator, '› ', separator, '  model info', tail].join('\n')
+    expect(detectPaneState(pane('  ? for shortcuts'))).toBe('idle')
+    expect(detectPaneState(pane(footer))).toBe('idle')
   })
 
   it('ignores a historical Working frame outside the live region', () => {
