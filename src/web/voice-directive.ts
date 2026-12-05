@@ -128,7 +128,10 @@ export function buildTtsDirective(opts: {
       `Amikor megvan a válaszod szövege, írd a Write eszközzel ebbe a fájlba, szó szerint, escape nélkül (több sor is lehet; ha a fájl már létezik, előbb olvasd be a Read eszközzel): ` +
       `${textFile}\nUtána futtasd le ezt a parancsot:\n` +
       `\`\`\`bash\n${command}\n\`\`\`\n` +
-      `Szöveges választ NE küldj -- CSAK a fenti parancsot futtasd le a hangküldéshez.`
+      `Szöveges választ NE küldj -- CSAK a fenti parancsot futtasd le a hangküldéshez.\n` +
+      // The helper's timeout (exit 3, "did not answer"): the request may already have been processed, so a rerun could
+      // send the voice twice. "could not be reached" is also exit 3, but there nothing went out.
+      `Ha a parancs 3-as kóddal és "did not answer" üzenettel lép ki, NE futtasd újra: a hang ettől még elmehetett, az újrafuttatás kétszer küldené el.`
     )
   } catch {
     return null
