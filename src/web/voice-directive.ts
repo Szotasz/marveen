@@ -130,7 +130,8 @@ export function buildTtsDirective(opts: {
       `\`\`\`bash\n${command}\n\`\`\`\n` +
       `Szöveges választ NE küldj -- CSAK a fenti parancsot futtasd le a hangküldéshez.\n` +
       // The helper's timeout (exit 3, "did not answer"): the request may already have been processed, so a rerun could
-      // send the voice twice. "could not be reached" is also exit 3, but there nothing went out.
+      // send the voice twice. "could not be reached" is also exit 3: usually nothing went out, but a connection that
+  // drops after the request was sent (the dashboard restarting) lands there too.
       `Ha a parancs 3-as kóddal és "did not answer" üzenettel lép ki, NE futtasd újra: a hang ettől még elmehetett, az újrafuttatás kétszer küldené el.`
     )
   } catch {
