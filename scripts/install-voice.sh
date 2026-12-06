@@ -178,9 +178,16 @@ if [[ "${DISCORD_VOICE_DEPS:-}" == "1" ]]; then
   # Lockfile-pinned, and no install scripts run: the DAVE encryption binding ships as a prebuilt package.
   npm ci --ignore-scripts --no-audit --no-fund --prefix "$DEST/js" >/dev/null \
     || _fail "npm ci failed in $DEST/js"
-  (cd "$DEST/js" && node -e "require('@discordjs/voice'); require('@snazzah/davey'); require('opusscript')") \
-    || _fail "the Discord voice libraries do not load from $DEST/js"
-  _pass "@discordjs/voice, DAVE and Opus encoder in $DEST/js"
+  # The Opus encoder checked is the copy prism-media (under @discordjs/voice) loads, and it must be the pinned one.
+  (cd "$DEST/js" && node -e "
+    const p = require('path'), voice = p.dirname(require.resolve('@discordjs/voice'));
+    const prism = p.dirname(require.resolve('prism-media', { paths: [voice] }));
+    const opus = require.resolve('opusscript/package.json', { paths: [prism] });
+    require('@snazzah/davey'); require(p.dirname(opus));
+    const got = require(opus).version, want = require('./package.json').dependencies.opusscript;
+    if (got !== want) { console.error('opusscript loaded by prism-media is ' + got + ', pinned ' + want); process.exit(1) }") \
+    || _fail "the Discord voice libraries do not load from $DEST/js (or the Opus encoder is not the pinned one)"
+  _pass "@discordjs/voice, DAVE and Opus encoder (the pinned opusscript) in $DEST/js"
 fi
 
 # --- Done ---
