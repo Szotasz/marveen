@@ -147,8 +147,16 @@ const FOOTER_SHELL_TAIL_RX = new RegExp(
 // command) does not start like this.
 const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 
+// Codex CLI 0.174.0, after its first turn, draws its whole idle footer as exactly
+// `  ← for agents · ? for shortcuts` (captured at 120, 80, 60 and 40 columns).
+// IDLE_FOOTER_RX finds the shortcuts words, but the arrow lead is not a
+// FOOTER_START_RX shape. The COMPLETE row only, blanks allowed at its edges: a
+// sentence that carries the row's words, or a partial hint, is not a footer.
+const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts\s*$/
+
 function isLiveFooterLine(line: string): boolean {
-  return IDLE_FOOTER_RX.test(line) && FOOTER_START_RX.test(stripAllAnsi(line))
+  const stripped = stripAllAnsi(line)
+  return IDLE_FOOTER_RX.test(line) && (FOOTER_START_RX.test(stripped) || CODEX_IDLE_FOOTER_RX.test(stripped))
 }
 
 /**
@@ -306,6 +314,10 @@ export function hasBackgroundWork(pane: string | null): boolean {
 // edit rather than a hunt for copies.
 const TURN_ELAPSED = String.raw`(?:\d+h\s*)?(?:\d+m\s*)?\d+s`
 
+// Codex-only copy of TURN_ELAPSED whose `\s` classes are `[ \t]`: `\s` also
+// spans line breaks, so a row split across two lines read as one live status.
+const CODEX_TURN_ELAPSED = TURN_ELAPSED.replace(/\\s/g, '[ \t]')
+
 const BUSY_INDICATORS: RegExp[] = [
   // NOTE: /\besc to interrupt\b/ is NOT in this list.
   // It is checked separately via BUSY_ESC_TO_INTERRUPT_RX scoped to the
@@ -347,6 +359,12 @@ const BUSY_INDICATORS: RegExp[] = [
     String.raw`^\s*\S \S+… \(running [A-Za-z]+ hooks(?:…|\.\.\.)\s*\d+/\d+\s*·\s*${TURN_ELAPSED}(?=\s*[·)])`,
     'm',
   ),
+  // Codex CLI 0.174.0 during a turn: `• Working (1s • esc to interrupt)`, the
+  // whole row, drawn directly above the framed input. On the real capture it sits
+  // seven lines above the idle footer, so the five-line `esc to interrupt` window
+  // below never sees it. Anchored at both ends: a message that quotes the row is
+  // prose, not a live status.
+  new RegExp(String.raw`^[ \t]*• Working \([ \t]*${CODEX_TURN_ELAPSED}[ \t]*•[ \t]*esc to interrupt\)[ \t]*$`, 'm'),
 ]
 
 // `esc to interrupt` is a footer-region-only busy signal: Claude Code
