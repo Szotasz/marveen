@@ -13128,8 +13128,11 @@ function renderDesktops() {
 function _renderDesktopAgentChecks(checked) {
   const box = document.getElementById('desktopAgents')
   if (!box) return
-  if (_desktopAgents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.desktop.form.no_agents'))}</span>`; return }
-  box.innerHTML = _desktopAgents.map(a => {
+  // The save sends exactly the ticked boxes, so an agent already allowed keeps its ticked box even when the agent
+  // list failed to load or no longer names it: an unrelated edit must not drop it from the allowlist.
+  const agents = [..._desktopAgents, ...checked.filter(a => !_desktopAgents.includes(a))]
+  if (agents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.desktop.form.no_agents'))}</span>`; return }
+  box.innerHTML = agents.map(a => {
     const main = a === mainAgentId()
     return `
     <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}${main ? ` ${escapeHtml(t('vault.desktop.form.main_agent'))}` : ''}</span></label>`
