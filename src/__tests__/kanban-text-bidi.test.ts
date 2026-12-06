@@ -140,6 +140,22 @@ describe('writers that carry text nobody retypes clean it (KANBANTEXTBIDI1203)',
     expect(child).toEqual({ title: 'Rész egy', description: 'leírás\n\tkész' })
   })
 
+  it.each(['title', 'description'])('auto-breakdown accept: a subtask %s that is not a string is refused, no card created', async (field) => {
+    createKanbanCard({ id: 'parent', title: 'Szülő' })
+    const n = cardCount()
+    for (const value of [['x'], [['x']], ['x', 'y'], true, 42, {}]) {
+      const out = await kanban('POST', '/api/kanban/parent/breakdown/accept', {
+        subtasks: [
+          { title: 'Jó', description: 'jó', assignee: null, priority: 'normal' },
+          { title: 'Rész', description: 'leírás', assignee: null, priority: 'normal', [field]: value },
+        ],
+      })
+      expect(out.status, JSON.stringify(value)).toBe(400)
+      expect(cardCount()).toBe(n)
+      expect(getKanbanComments('parent')).toEqual([])
+    }
+  })
+
   const idea = (id: string) => createIdea({
     id, title: 'Ötlet\u202E cím', description: 'leírás\u001b\nmásodik', category: 'Egyéb', scope: 'munka', status: 'new',
     source: 'marveen', kanban_id: null, impact: null, effort: null,
