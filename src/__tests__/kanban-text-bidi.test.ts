@@ -90,6 +90,29 @@ describe('/api/kanban routes refuse a new disallowed character (KANBANTEXTBIDI12
     expect((await kanban('PUT', '/api/kanban/old', { title: 'Más\u2066' })).status).toBe(400)
   })
 
+  it.each(['title', 'description', 'test_steps'])('a %s that is not a string: POST and PUT are refused, nothing stored', async (field) => {
+    createKanbanCard({ id: 'c3', title: 'C3', description: 'régi', test_steps: 'régi' })
+    const before = getKanbanCard('c3')
+    for (const value of [['x'], [['x']], ['x', 'y'], true, 42, {}]) {
+      const post = await kanban('POST', '/api/kanban', { id: 'new-card', title: 'Rendben', [field]: value })
+      expect(post.status, JSON.stringify(value)).toBe(400)
+      expect(post.body.error).toContain(field)
+      expect(getKanbanCard('new-card')).toBeUndefined()
+      const put = await kanban('PUT', '/api/kanban/c3', { [field]: value })
+      expect(put.status, JSON.stringify(value)).toBe(400)
+      expect(getKanbanCard('c3')).toEqual(before)
+    }
+  })
+
+  it('a null description or test_steps still passes on the whole-card round trip', async () => {
+    createKanbanCard({ id: 'c4', title: 'C4' })
+    const card = getKanbanCard('c4')!
+    expect(card.description ?? null).toBeNull()
+    const out = await kanban('PUT', '/api/kanban/c4', { ...card, description: null, test_steps: null, assignee: 'samu' })
+    expect(out.status).toBe(200)
+    expect(getKanbanCard('c4')).toMatchObject({ title: 'C4', assignee: 'samu' })
+  })
+
   it('a comment with a bidi or control character: 400 and nothing stored; newline and tab pass', async () => {
     createKanbanCard({ id: 'c2', title: 'C2' })
     const bad = await kanban('POST', '/api/kanban/c2/comments', { author: 'Geri', content: 'x\u202Ey' })

@@ -1165,6 +1165,8 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const boardTextRefusal = (fields: Record<string, unknown>, before: Record<string, unknown> | null): string | null => {
     for (const f of ['title', 'description', 'test_steps']) {
       const v = fields[f]
+      // The rule below runs on a string only, so a value that is present has to be one.
+      if (v !== undefined && v !== null && typeof v !== 'string') return `A(z) ${f} mező csak szöveg lehet`
       if (typeof v !== 'string' || (before && before[f] === v)) continue
       const cp = firstDisallowedBoardTextChar(v)
       if (cp) return `A(z) ${f} mező nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})`
