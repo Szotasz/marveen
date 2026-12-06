@@ -113,7 +113,7 @@ import { loadProfileTemplate, decideStartProfile, profileWantsThinChiefHandoff, 
 import { resolveAgentSecurityProfile } from './agent-team.js'
 import { dashboardTokenPathFor, helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
 import { agentVendorHostsEnv } from './agent-egress-env.js'
-import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
+import { scaffoldAgentDir, enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetBaseRulesSection, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureTimeHandlingSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureStrictApiSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, agentEffortLevel, setEffortEnv } from './agent-scaffold.js'
 import { packageStartRefusal, reportPackageLayersAtStart, prepareFallbackClaudeMd } from './agent-package/install.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
 import { recordInjectedPrompt, forgetInjectedPrompt } from './injected-prompt-registry.js'
@@ -2727,6 +2727,8 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureAutonomySection(name)
   ensureSkillsPathTrapSection(name)
   ensureSkillSectionCurrent(name)
+  // SCAFFOLDTZBLOCK1206: the time section, replaced only as a marked block or where it is a shipped text unedited.
+  ensureTimeHandlingSection(name)
   ensureSystemDirectiveAuthSection(name)
   ensureAgentIdHeaderSection(name)
   // OPT-IN, DEFAULT OFF (PR #1357 review). The THIN CHIEF handoff is this
