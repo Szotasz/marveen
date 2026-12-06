@@ -1164,6 +1164,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
     }
+    // DESKTOPLEASE1206: the same door, so a desktop endpoint is refused here too, before anything is read or written.
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && isDesktopSecretId(imp.vaultId))) {
+      json(res, { error: 'A desktop endpoint is managed by /api/desktops' }, 403)
+      return true
+    }
     // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
     if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {
       refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')

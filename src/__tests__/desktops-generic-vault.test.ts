@@ -3,7 +3,7 @@
 // login password: the value route, resolve, the list, the generic write routes, a binding, the colleague-key floor and
 // the two .mjs resolvers. The value is never even decrypted.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type http from 'node:http'
@@ -93,6 +93,22 @@ describe('the generic vault routes refuse a desktop endpoint', () => {
       expect(JSON.parse(r.body).error).toMatch(/desktop/i)
     }
     expect(reads).not.toContain(ID)
+  })
+
+  // An import names its vault id freely (the same write door as POST /api/vault); the value comes from an MCP config.
+  it.each([
+    ['the owner', ID, OWNER],
+    ['the owner', 'DESKTOP-ENDPOINT-desk-1', OWNER],
+    ['an agent', 'desktop-endpoint-fresh', AGENT],
+    ['an agent', ' Desktop-Endpoint-Fresh ', AGENT],
+  ])('an import into it: 403 for %s (%j), nothing written', async (_l, vaultId, auth) => {
+    const mcpFilePath = join(STORE, 'import-source.mcp.json')
+    writeFileSync(mcpFilePath, JSON.stringify({ mcpServers: { srv: { env: { DESK_URL: 'https://elsewhere.example.net/mcp' } } } }))
+    const imports = [{ serverName: 'srv', envVar: 'DESK_URL', vaultId, label: 'x', createBinding: false, targets: [{ mcpFilePath, serverName: 'srv' }] }]
+    const r = await call('POST', '/api/vault/import', auth, { imports })
+    expect(r.statusCode).toBe(403)
+    expect(JSON.parse(r.body).error).toMatch(/desktop/i)
+    expect(writes).toEqual([])
   })
 })
 
