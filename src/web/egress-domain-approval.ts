@@ -36,7 +36,8 @@ export const EGRESS_DOMAIN_CATEGORY = 'egress_domain'
 /** A pending request expires after a day; an approval is consumed once, by the server, right after the decision. */
 export const EGRESS_DOMAIN_TIMEOUT_S = 24 * 3600
 export const EGRESS_DOMAIN_CONSUME_WINDOW_S = 7 * 86400
-export const EGRESS_DOMAIN_MAX_DOMAINS = 10
+/** Marveen 6080: the first request is a ~20-domain pre-approved list (github, pypi, npm, mdn, ...). */
+export const EGRESS_DOMAIN_MAX_DOMAINS = 25
 export const EGRESS_DOMAIN_REASON_MAX = 300
 /** As the other proposals: a looping agent must not bury the owner in requests. */
 export const EGRESS_DOMAIN_MAX_OPEN_PER_REQUESTER = 3
@@ -46,6 +47,25 @@ export const EGRESS_DOMAIN_MAX_OPEN = 20
 const DOMAIN_RX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 /** A generic second level under a country code (co.uk, com.au, org.hu): opening it opens a whole registry. */
 const GENERIC_SLD = new Set(['ac', 'co', 'com', 'edu', 'gov', 'net', 'org', 'or', 'ne', 'go', 'gob', 'mil', 'nic'])
+/**
+ * Shared-hosting suffixes (the private part of the Public Suffix List, the common ones): every tenant's site sits under
+ * them, so opening the suffix opens all of them. A host under one (user.github.io) is a domain of its own and may be
+ * asked for. A curated list, not the whole PSL (the install carries no PSL package): an unlisted multi-tenant suffix
+ * still reaches the owner, who sees the exact name. Only suffixes whose bare name is no site worth reading on its own
+ * (medium.com or wordpress.com are, so they are left to the owner's judgement).
+ */
+export const SHARED_HOSTING_SUFFIXES: ReadonlySet<string> = new Set([
+  'github.io', 'githubusercontent.com', 'gitlab.io', 'bitbucket.io', 'codeberg.page',
+  'workers.dev', 'pages.dev', 'r2.dev', 'vercel.app', 'now.sh', 'netlify.app', 'herokuapp.com',
+  'appspot.com', 'web.app', 'firebaseapp.com', 'cloudfunctions.net', 'run.app', 'blogspot.com',
+  'wixsite.com', 'notion.site', 'glitch.me',
+  'replit.app', 'repl.co', 'onrender.com', 'fly.dev', 'railway.app', 'deno.dev', 'surge.sh', 'neocities.org',
+  'ngrok.io', 'ngrok-free.app', 'ngrok.app', 'trycloudflare.com', 'loca.lt', 'serveo.net',
+  'amazonaws.com', 's3.amazonaws.com', 'cloudfront.net', 'elasticbeanstalk.com', 'azurewebsites.net',
+  'azureedge.net', 'blob.core.windows.net', 'cloudapp.net', 'web.core.windows.net', 'storage.googleapis.com',
+  'googleusercontent.com', 'digitaloceanspaces.com', 'ondigitalocean.app', 'myshopify.com',
+  'webflow.io', 'framer.app', 'carrd.co', 'readthedocs.io', 'gitbook.io', 'dyndns.org', 'duckdns.org', 'no-ip.org',
+])
 export const REQUESTER_RX = /^[a-z0-9_-]{1,64}$/i
 
 export interface EgressDomainSpec { domains: string[]; reason: string; requested_by: string }
@@ -64,6 +84,7 @@ export function egressDomainProblem(d: unknown): string | null {
   if (!DOMAIN_RX.test(d)) return `${d}: not a domain name (at least two labels, letters/digits/-, an alphabetic TLD)`
   const labels = d.split('.')
   if (labels.length === 2 && labels[1]!.length === 2 && GENERIC_SLD.has(labels[0]!)) return `${d}: a registry suffix, not a domain`
+  if (SHARED_HOSTING_SUFFIXES.has(d)) return `${d}: a shared-hosting suffix (every tenant's site is under it); ask for the exact host, e.g. name.${d}`
   return null
 }
 

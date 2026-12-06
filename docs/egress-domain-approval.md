@@ -16,8 +16,11 @@ de már nem kell hozzá terminál.
    ```
    (`POST /api/egress-domain-requests`, törzs: `{"domains": [...], "reason": "..."}`.)
    A szerver minden domaint ellenőriz. Nem mehet: wildcard, puszta TLD, regiszter-utótag (`co.uk`, `com.au`,
-   `org.hu`), IP-cím, séma, út, port, nagybetű. Egy kérésben legfeljebb 10 domain lehet. Ha minden domain
-   már mindkét listán van, a válasz 409.
+   `org.hu`), IP-cím, séma, út, port, nagybetű, és a gyakori közös tárhely-utótagok (`github.io`, `workers.dev`,
+   `vercel.app`, `s3.amazonaws.com` stb.). Ezek alatt minden bérlő oldala ott van, ezért a pontos hosztot kell kérni
+   (`nev.github.io`). Ez egy válogatott lista, nem a teljes Public Suffix List: a listán kívüli, több bérlős
+   utótagot a gazda a pontos névvel együtt látja, és ő dönt róla. Egy kérésben legfeljebb 25 domain lehet. Ha
+   minden domain már mindkét listán van, a válasz 409.
 2. A szerver `egress_domain` jóváhagyást nyit, a tárolt kérés hash-éhez kötve. Lejárat: 24 óra.
    A kategória a szerveré: a `POST /api/approvals` 403-mal utasítja el, a "chatben már jóváhagyta" úttal együtt.
 3. A gazda dönt:
