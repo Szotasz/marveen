@@ -304,7 +304,7 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
 
   it('a configured shared Drive folder: the English rule names it, as the Hungarian one does', () => {
     const f = sc.scaffoldFrags(OWN)
-    const p = en.buildClaudeMdPromptEn({ name: OWN, description: 'd', model: 'm', ownerName: 'TestOwner', appTz: 'Europe/Budapest',
+    const p = en.buildClaudeMdPromptEn({ name: OWN, description: 'd', model: 'm', ownerName: 'TestOwner', appTz: 'Europe/Budapest', hostTz: 'Europe/Budapest',
       driveFolder: 'FOLDER123', agentsDir: join(tmpRoot, 'agents'), helper: true, R: en.strictPromptRecipesEn(false, f), skillSection: '', f })
     expect(p).toContain('https://drive.google.com/drive/folders/FOLDER123 - write here')
     expect(p).not.toContain('ask TestOwner for the right Drive folder')
@@ -376,8 +376,16 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
 
   it('creation prompt staleness guard: the Hungarian prompt is the one the English twin was written against', async () => {
     setLang(null)
+    // The prompt names the host zone (SCAFFOLDTZ1206): pinned to the mocked APP_TZ, so the digest is the same on every host.
+    const savedTz = process.env.TZ
+    process.env.TZ = 'Europe/Budapest'
     const h = createHash('sha256')
-    for (const n of [OWN, SHARED, CURL, STRICT]) h.update(`${n}\n${(await claudeMdPrompt(n)).split(tmpRoot).join('<ROOT>')}\n`)
+    try {
+      for (const n of [OWN, SHARED, CURL, STRICT]) h.update(`${n}\n${(await claudeMdPrompt(n)).split(tmpRoot).join('<ROOT>')}\n`)
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ
+      else process.env.TZ = savedTz
+    }
     await sc.generateSoulMd('x', 'x'); h.update(captured.prompt)
     await sc.generateSkillMd('x', 'x'); h.update(captured.prompt)
     const digest = h.digest('hex').slice(0, 16)
@@ -514,7 +522,7 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': 'd0f8662ee1b4bdf6',
+  'claude-md-prompt': 'ea433dee6719884d',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',
@@ -565,4 +573,50 @@ describe('the vault-login recipe: delegation for the main agent, the recipe for 
       }
     })
   }
+})
+
+// SCAFFOLDTZ1206: a bare `date` in the agent's shell prints the host zone, which differs from APP_TZ when SCHEDULER_TZ
+// is set elsewhere. The creation prompt names the two clocks apart in both languages, says when they differ, and has
+// the agent ask for local time with the zone named. APP_TZ is the mocked Europe/Budapest; the host zone is TZ.
+describe('the time section names the scheduling zone and the machine clock apart (SCAFFOLDTZ1206)', () => {
+  async function withHostTz(tz: string, lang: 'hu' | 'en'): Promise<string> {
+    const saved = process.env.TZ
+    process.env.TZ = tz
+    setLang(lang === 'en' ? 'en' : null)
+    try {
+      return await claudeMdPrompt(OWN)
+    } finally {
+      if (saved === undefined) delete process.env.TZ
+      else process.env.TZ = saved
+      setLang(null)
+    }
+  }
+
+  it('Hungarian, host in another zone: it says the two differ and names both', async () => {
+    const p = await withHostTz('UTC', 'hu')
+    expect(p).toContain('- **Jelenlegi idő**: `TZ=Europe/Budapest date` Bash első lépés')
+    expect(p).toContain('Az ütemezés zónája Europe/Budapest; a csupasz `date` viszont a gép órájának zónáját adja (a létrehozáskor UTC volt, ez ELTÉR az ütemezés zónájától), ezért a zónát mindig add meg kifejezetten.')
+    expect(p).toContain('kötelező: `TZ=Europe/Budapest date` Bash parancs az elemzés ELŐTT.')
+    expect(p).not.toContain('a rendszeróra is')
+  })
+
+  it('Hungarian, host in the same zone: no difference claimed, but it may differ', async () => {
+    const p = await withHostTz('Europe/Budapest', 'hu')
+    expect(p).toContain('(a létrehozáskor ez is Europe/Budapest volt, de a gép zónája ettől eltérhet)')
+    expect(p).not.toContain('ELTÉR')
+  })
+
+  it('English, host in another zone: it says the two differ and names both', async () => {
+    const p = await withHostTz('America/New_York', 'en')
+    expect(p).toContain('- **Current time**: `TZ=Europe/Budapest date` in Bash as the first step')
+    expect(p).toContain('The scheduling zone is Europe/Budapest; a bare `date` gives the machine clock\'s zone instead (at creation it was America/New_York, which DIFFERS from the scheduling zone), so always name the zone explicitly.')
+    expect(p).toContain('mandatory: the `TZ=Europe/Budapest date` Bash command BEFORE the analysis.')
+    expect(p).not.toContain('the system clock is')
+  })
+
+  it('English, host in the same zone: no difference claimed, but it may differ', async () => {
+    const p = await withHostTz('Europe/Budapest', 'en')
+    expect(p).toContain('(at creation it was Europe/Budapest too, but the machine\'s zone can differ from it)')
+    expect(p).not.toContain('DIFFERS')
+  })
 })
