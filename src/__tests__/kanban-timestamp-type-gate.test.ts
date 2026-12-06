@@ -125,6 +125,18 @@ describe('kanban_cards_timestamp_type_gate triggers', () => {
 // history, so a TEXT one sorts above every integer sibling and the "newest"
 // comment becomes whichever one went in wrong.
 describe('kanban_comments_timestamp_type_gate triggers', () => {
+  // KANBANCARDEXISTS3211: since the card-exists gate, a comment INSERT aborts
+  // unless its card is here, so these fixtures create the cards they
+  // comment on -- the same every real writer always had.
+  beforeEach(() => {
+    for (const id of ['c-1', 'c-2', 'c-3']) {
+      getDb().prepare(
+        `INSERT INTO kanban_cards (id, title, status, priority, created_at, updated_at)
+         VALUES (?, 'card', 'planned', 'normal', ?, ?)`
+      ).run(id, NOW - 5000, NOW - 5000)
+    }
+  })
+
   function commentType(id: number): { t: string; created_at: number } {
     const row = getDb().prepare('SELECT typeof(created_at) t, created_at FROM kanban_comments WHERE id = ?')
       .get(id) as { t: string; created_at: number }

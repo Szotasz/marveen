@@ -1052,6 +1052,16 @@ export function boardTextWarning(counts: BoardTextPlan['counts']): string | null
   return parts.length ? `Kanban: ${parts.join('; ')}.` : null
 }
 
+// KANBANCARDEXISTS3211 (#3211): the card-exists gates on kanban_comments and
+// kanban_card_events abort a write whose card is not there, so both the dry
+// run's promise and the apply's write must see the same card set: a card that
+// is already on this host, or one the import itself will write. The import
+// writes a card only when its required fields are all present, so that rule
+// lives here, once, between the two readers.
+function importableKanbanCard(c: any): boolean {
+  return !!(c.id && c.title && c.status && c.priority && c.sort_order != null)
+}
+
 function buildDiffReport(fleet: FleetJson): DiffReport {
   const db = getDb()
   const warnings: string[] = []
@@ -1084,9 +1094,19 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   }
 
   let newComments = 0
+  // KANBANCARDEXISTS3211: the cards the apply will be able to write rows for:
+  // what is already here plus what the import itself will write. A comment
+  // whose card is in neither set cannot land (the gate aborts it), so the dry
+  // run must not promise it either.
+  const wouldLandCards = new Set<string>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    if (importableKanbanCard(card as any)) wouldLandCards.add(String((card as any).id))
+  }
   for (const c of fleet.kanban?.comments ?? []) {
+    const cardId = (c as any).card_id
+    if (!wouldLandCards.has(String(cardId)) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(cardId)) continue
     if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?')
-      .get((c as any).card_id, (c as any).content)) newComments++
+      .get(cardId, (c as any).content)) newComments++
   }
 
   if (!fleet.vault) {
@@ -1386,7 +1406,7 @@ export function importFleet(
 
       for (const card of fleet.kanban?.cards ?? []) {
         const c = card as any
-        if (!c.id || !c.title || !c.status || !c.priority || c.sort_order == null) {
+        if (!importableKanbanCard(c)) {
           logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with missing required fields'); continue
         }
         db.prepare(
@@ -1423,6 +1443,16 @@ export function importFleet(
         // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
         const content = boardPlan.cleanComment(c.content)
         if (!c.card_id || !content) continue
+        // KANBANCARDEXISTS3211: the card-exists trigger on kanban_comments aborts
+        // an INSERT whose card is not here, and the whole import is one
+        // transaction -- one such row would roll the entire restore back. A
+        // card skipped above (missing required fields) leaves exactly that
+        // shape behind, so its comments are skipped visibly, like the card
+        // itself, not fatally.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(c.card_id)) {
+          logger.warn({ id: c.card_id }, 'Fleet import: skipping kanban comment whose card is not on this host')
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
             .run(c.card_id, c.author, content, c.created_at)
@@ -1433,6 +1463,13 @@ export function importFleet(
       for (const ev of fleet.kanban?.cardEvents ?? []) {
         const e = ev as any
         if (!e.card_id || !e.to_status) continue
+        // KANBANCARDEXISTS3211: same skip as the comments above. deleteKanbanCard
+        // keeps a deleted card's event rows (the audit trail outlives its card),
+        // so an honest export can carry events for cards this host never had.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(e.card_id)) {
+          logger.warn({ id: e.card_id }, 'Fleet import: skipping kanban card event whose card is not on this host')
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_card_events WHERE card_id = ? AND created_at = ? AND to_status = ?')
           .get(e.card_id, e.created_at, e.to_status)) {
           db.prepare('INSERT INTO kanban_card_events (card_id, from_status, to_status, actor, created_at) VALUES (?, ?, ?, ?, ?)')

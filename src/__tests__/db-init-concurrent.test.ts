@@ -145,6 +145,9 @@ describe('initDatabase: concurrent startups on one migrated file', () => {
     initDatabase(dbPath)
     const d = new Database(dbPath)
     try {
+      // KANBANCARDEXISTS3211: since the card-exists gate, a comment INSERT aborts
+      // unless its card is here, so the fixture writes the card it comments on.
+      d.prepare("INSERT INTO kanban_cards (id, title, status, created_at, updated_at) VALUES ('c-1', 'card', 'planned', 1, 1)").run()
       const ins = d.prepare("INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, 1)")
       const flagged = Number(ins.run('c-1', 'test', 'Cyrillic \u0430 comment').lastInsertRowid)
       ins.run('c-1', 'test', 'plain ascii comment')
