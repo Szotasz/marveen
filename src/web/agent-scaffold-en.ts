@@ -143,7 +143,7 @@ export function buildAutonomyBodyEn(name: string, helper: boolean, strict: boole
   return [
     '## Autonomy and approval',
     '',
-    'The levels of autonomous actions are set in store/autonomy-config.json (level: 1=flag only, 2=propose+approval, 3=autonomous+report). Before you act on your own, check the level of the category in question.',
+    'The levels of autonomous actions are set in store/autonomy-config.json (level: 1=flag only, 2=propose+approval, 3=autonomous+report). Before you act on your own, check the level of the category in question: with the Read tool, or with grep in a separate Bash call (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`). A command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030), because the file is one of the install\'s gate files.',
     '',
     '**Level 1 (flag only)**: send an inter-agent notice to the main agent, but do NOT carry out the action. Then STOP.',
     ...(helper ? autonomyLevel1HelperEn(name, strict, f) : [
@@ -1137,7 +1137,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
   switch (id) {
     case 'autonomy-wiring': return [
       '## Autonomy and approval',
-      'Before acting on your own, check the category\'s level in store/autonomy-config.json.',
+      'Before acting on your own, check the category\'s level in store/autonomy-config.json: with the Read tool or grep (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030).',
       '- 1: only notify the main agent in an inter-agent message, do not perform the action, and stop.',
       '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself.',
       '- 3: do it, then report to the main agent.',
