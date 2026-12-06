@@ -144,6 +144,20 @@ describe('1. filing: an agent asks for one or more domains with a reason; nothin
     expect([readFileSync(ALLOW, 'utf-8'), readFileSync(VENDOR, 'utf-8')]).toEqual(before)
   })
 
+  it('a ~20-domain pre-approved list (Marveen 6080) is one request; a host under a shared-hosting suffix is fine', async () => {
+    const list = ['github.com', 'githubusercontent.com', 'pypi.org', 'pythonhosted.org', 'npmjs.com', 'npmjs.org', 'developer.mozilla.org',
+      'w3.org', 'stackoverflow.com', 'wikipedia.org', 'google.com', 'anthropic.com', 'cloudflare.com', 'ksh.hu', 'nav.gov.hu',
+      'europa.eu', 'python.org', 'nodejs.org', 'mdn.dev', 'example.github.io']
+    const r = await file(list)
+    expect(r.status, JSON.stringify(r.body)).toBe(400) // githubusercontent.com is a shared-hosting suffix: ask the exact host
+    const fixed = list.map((d) => (d === 'githubusercontent.com' ? 'raw.githubusercontent.com' : d))
+    const ok = await file(fixed)
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201)
+    expect(ok.body.domains).toHaveLength(20)
+    const p = await postToBot(ok.body.approvalId)
+    expect(p.text.length).toBeLessThan(bot.TELEGRAM_TEXT_LIMIT)
+  })
+
   it('409 when every domain is already open in both lists', async () => {
     const r = await file(['already.hu'])
     expect(r.status).toBe(409)
@@ -171,7 +185,9 @@ describe('5. a wrong domain or reason is never filed (400, no approval row)', ()
     ['not a string', [42]],
     ['empty list', []],
     ['not a list', 'example.org'],
-    ['eleven domains', Array.from({ length: 11 }, (_, i) => `d${i}.example.org`)],
+    ['twenty-six domains', Array.from({ length: 26 }, (_, i) => `d${i}.example.org`)],
+    ['shared-hosting suffix', ['github.io']],
+    ['shared-hosting suffix among good ones', ['example.org', 'workers.dev']],
   ]
   for (const [what, domains] of bad) {
     it(`domains: ${what}`, async () => {
@@ -406,5 +422,11 @@ describe('the domain rule itself', () => {
   it('accepts ordinary and deep domains, refuses the rest', () => {
     for (const ok of ['example.org', 'api.example.net', 'xn--bcsi-5qa.hu', 'a-b.co.uk', 'dentalsalon.hu']) expect([ok, egress.egressDomainProblem(ok)]).toEqual([ok, null])
     for (const no of ['*.x.org', 'org', '10.0.0.1', 'co.uk', 'org.hu', 'EXAMPLE.org', 'ex ample.org', 'example.org.', '-a.org']) expect(egress.egressDomainProblem(no)).not.toBeNull()
+    for (const suffix of ['github.io', 'workers.dev', 'vercel.app', 's3.amazonaws.com', 'blob.core.windows.net', 'ngrok-free.app']) {
+      expect(egress.egressDomainProblem(suffix)).toMatch(/shared-hosting suffix/)
+      expect(egress.egressDomainProblem(`me.${suffix}`)).toBeNull()
+    }
+    // a real site whose subdomains are tenants is the owner's call, not refused
+    for (const site of ['medium.com', 'wordpress.com', 'substack.com']) expect(egress.egressDomainProblem(site)).toBeNull()
   })
 })
