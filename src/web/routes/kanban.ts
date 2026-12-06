@@ -1789,7 +1789,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
         const id = randomUUID().slice(0, 8).toUpperCase()
         createKanbanCard({
           id,
-          // KANBANTEXTBIDI1203: the subtasks are model output nobody retypes: cleaned, not refused
+          // KANBANTEXTBIDI1203: a subtask's text is usually model output nobody retypes, so a string is cleaned, not refused
           title: typeof st.title === 'string' ? stripDisallowedBoardTextChars(st.title) : st.title,
           description: typeof st.description === 'string' ? stripDisallowedBoardTextChars(st.description) : st.description,
           // The breakdown prompt allows a null assignee, and an ownerless child
