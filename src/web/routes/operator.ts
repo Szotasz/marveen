@@ -400,7 +400,7 @@ export async function tryHandleOperator(ctx: RouteContext, webDir: string): Prom
     if (!requireCapability(ctx, access, 'vaultWrite')) return true
     json(res, {
       secrets: listSecrets()
-        .filter(s => !s.id.startsWith(SSH_KEY_PREFIX) && !s.id.startsWith(WEB_LOGIN_SECRET_PREFIX) && !s.id.startsWith(DESKTOP_SECRET_PREFIX))
+        .filter(s => !s.id.startsWith(SSH_KEY_PREFIX) && !s.id.startsWith(WEB_LOGIN_SECRET_PREFIX) && !s.id.trim().toLowerCase().startsWith(DESKTOP_SECRET_PREFIX))
         .map(s => ({ id: s.id, label: s.label, createdAt: s.createdAt, updatedAt: s.updatedAt })),
     })
     return true
