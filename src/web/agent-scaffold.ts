@@ -6421,7 +6421,8 @@ Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`TZ=${ap
 // it never appends. The LLM-written body of a CLAUDE.md usually carries its own time section, so a block appended
 // next to it would leave the old sentence in place, twice the text, and two rules that disagree. It therefore writes
 // only where it can name what it replaces:
-//   1. a marked block: replaced, and nothing outside the markers is touched;
+//   1. a marked block: what is between the markers is replaced, and nothing outside them (the heading above the
+//      opening marker included) is touched;
 //   2. no block, but a section under the time heading whose text equals, apart from whitespace, the current section
 //      or one this scaffold shipped before (time-section-retired.ts): that section is replaced in place by the
 //      marked block, so the old sentence moves into the block instead of staying beside it;
@@ -6438,17 +6439,30 @@ const TIME_SECTION_HEADING_EN = '## Time handling'
 
 export { timeSectionRetiredHu, timeSectionRetiredEn } from './time-section-retired.js'
 
-/** The marked time block for this install, as ensureTimeHandlingSection writes it. */
-export function timeHandlingBlock(appTz: string, hostTz: string): string {
-  const body = agentTextLang() === 'en' ? timeHandlingSectionEn(appTz, hostTz) : timeHandlingSectionHu(appTz, hostTz)
+// The heading stays a plain line ABOVE the opening marker, so the marker is never the last line of the section before
+// it: findSection ends a section at the next "## " line, and a marker in front of the heading became the last line of
+// a skill section placed right before it, which ensureSkillSectionCurrent then took for an edited one (Dani, 38228).
+function timeHandlingHeading(): string {
+  return agentTextLang() === 'en' ? TIME_SECTION_HEADING_EN : TIME_SECTION_HEADING_HU
+}
+
+/** The markers and what is between them: the section below its heading line. */
+function timeHandlingMarked(appTz: string, hostTz: string): string {
+  const section = agentTextLang() === 'en' ? timeHandlingSectionEn(appTz, hostTz) : timeHandlingSectionHu(appTz, hostTz)
+  const body = section.slice(timeHandlingHeading().length).replace(/^\n+/, '')
   return `${TIME_SECTION_BEGIN}\n${body}\n${TIME_SECTION_END}`
+}
+
+/** The time section as ensureTimeHandlingSection writes it: the heading, then the marked block. */
+export function timeHandlingBlock(appTz: string, hostTz: string): string {
+  return `${timeHandlingHeading()}\n${timeHandlingMarked(appTz, hostTz)}`
 }
 
 /** The CLAUDE.md text with its time section brought current under the rules above, or null when nothing changes. */
 export function upgradeTimeHandlingSection(text: string, appTz: string, hostTz: string): string | null {
-  const block = timeHandlingBlock(appTz, hostTz)
   if (TIME_SECTION_BLOCK_RE.test(text)) {
-    const updated = text.replace(TIME_SECTION_BLOCK_RE, () => block)
+    const marked = timeHandlingMarked(appTz, hostTz)
+    const updated = text.replace(TIME_SECTION_BLOCK_RE, () => marked)
     return updated === text ? null : updated
   }
   // Never cross-language, as in ensureSkillSectionCurrent: a section in the other language is left alone.
@@ -6456,7 +6470,7 @@ export function upgradeTimeHandlingSection(text: string, appTz: string, hostTz: 
   const known = english
     ? [timeHandlingSectionEn(appTz, hostTz), ...timeSectionRetiredEn(appTz)]
     : [timeHandlingSectionHu(appTz, hostTz), ...timeSectionRetiredHu(appTz)]
-  return upgradeRetiredSkillSection(text, known, block, english ? TIME_SECTION_HEADING_EN : TIME_SECTION_HEADING_HU)
+  return upgradeRetiredSkillSection(text, known, timeHandlingBlock(appTz, hostTz), timeHandlingHeading())
 }
 
 // Called on every startAgentProcess(), like the sections above. The host zone is read here, as at creation.

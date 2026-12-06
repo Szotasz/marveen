@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-time-block-'))
 // readEnvFile (src/env.ts) takes its folder from this at import time; AGENT_TEXT_LANG is read from that .env.
@@ -49,6 +50,7 @@ const read = (name: string) => readFileSync(claudeMd(name), 'utf-8')
 // The block as the writer renders it on this host, so the tests hold under any host zone.
 const block = () => sc.timeHandlingBlock(TZ, Intl.DateTimeFormat().resolvedOptions().timeZone)
 const count = (s: string, sub: string) => s.split(sub).length - 1
+const normalize = (s: string) => sc.normalizeSectionWhitespace(s)
 
 // The form 7 of this fleet's 16 sub-agents carried on 2026-12-06 (the #1833 template, " - " before the old sentence).
 const FLEET_FORM = sc.timeSectionRetiredHu(TZ).find((f) => f.includes(') - a rendszeróra is') && !f.includes('fleet-timer') && !f.includes('"once": true'))!
@@ -139,11 +141,19 @@ describe('ensureTimeHandlingSection on hand-edited files (condition 3)', () => {
   })
 
   it('a marked block is replaced, with an edit inside it; edits outside the markers stay', () => {
-    const stale = `${sc.TIME_SECTION_BEGIN}\n## Időkezelés\n\nRégi, kézzel átírt blokk-tartalom.\n${sc.TIME_SECTION_END}`
+    const stale = `## Időkezelés\n${sc.TIME_SECTION_BEGIN}\nRégi, kézzel átírt blokk-tartalom.\n${sc.TIME_SECTION_END}`
     const before = BEFORE.replace('Csináld.', 'Csináld, kézzel kiegészítve.')
     seed('marked', before + stale + AFTER)
     expect(sc.ensureTimeHandlingSection('marked')).toBe(true)
     expect(read('marked')).toBe(before + block() + AFTER)
+  })
+
+  it('the heading above the markers is outside the block: a hand-edited heading stays', () => {
+    const heading = '## Időkezelés (saját cím)'
+    const marked = block().slice('## Időkezelés\n'.length)
+    seed('heading', BEFORE + `${heading}\n${sc.TIME_SECTION_BEGIN}\nRégi tartalom.\n${sc.TIME_SECTION_END}` + AFTER)
+    expect(sc.ensureTimeHandlingSection('heading')).toBe(true)
+    expect(read('heading')).toBe(BEFORE + `${heading}\n${marked}` + AFTER)
   })
 
   it('a hand-written short section, another heading, or no time section at all: nothing is written', () => {
@@ -158,6 +168,31 @@ describe('ensureTimeHandlingSection on hand-edited files (condition 3)', () => {
       expect([name, read(name)]).toEqual([name, text])
     }
     expect(writes).toEqual([])
+  })
+})
+
+describe('the block does not end the section before it (Dani 38228)', () => {
+  // findSection ends a section at the next "## " line. With the opening marker in front of the heading, a skill section
+  // placed right before the time section (as the creation prompt places them, and as 7 of this fleet's agents carry
+  // them) got the marker as its last line, and ensureSkillSectionCurrent took it for an edited section: the next skill
+  // template change silently never reached that agent. The order here is that later start: the time block is already
+  // written, the skill section is still a shipped one that has since been retired.
+  const retiredPath = fileURLToPath(new URL('../../templates/retired-claude-md-sections.json', import.meta.url))
+
+  it('a retired skill section right before the time section is still migrated after the block is written', () => {
+    const [retiredSkill] = sc.readRetiredSkillSections(retiredPath)
+    expect(retiredSkill).toBeDefined()
+    seed('pair', BEFORE + retiredSkill.replace(/\n+$/, '') + '\n\n' + FLEET_FORM + AFTER)
+    expect(sc.ensureTimeHandlingSection('pair')).toBe(true)
+    const withBlock = read('pair')
+    expect(withBlock).toContain(block())
+    expect(sc.ensureSkillSectionCurrent('pair', retiredPath)).toBe(true)
+    const out = read('pair')
+    expect(out.startsWith(BEFORE)).toBe(true)
+    expect(out.endsWith(block() + AFTER)).toBe(true)
+    expect(normalize(out)).not.toContain(normalize(retiredSkill))
+    expect(count(out, '## Öntanulás és Skill rendszer')).toBe(1)
+    expect(count(out, sc.TIME_SECTION_BEGIN)).toBe(1)
   })
 })
 
@@ -193,7 +228,10 @@ describe('ensureTimeHandlingSection: scope', () => {
 
   it('the block body is the creation prompt\'s own section (one source)', () => {
     const host = Intl.DateTimeFormat().resolvedOptions().timeZone
-    expect(block()).toBe(`${sc.TIME_SECTION_BEGIN}\n${sc.timeHandlingSectionHu(TZ, host)}\n${sc.TIME_SECTION_END}`)
+    const section = sc.timeHandlingSectionHu(TZ, host)
+    expect(section.startsWith('## Időkezelés\n\n')).toBe(true)
+    // The heading line above the opening marker, the rest of the section between the markers.
+    expect(block()).toBe(`## Időkezelés\n${sc.TIME_SECTION_BEGIN}\n${section.slice('## Időkezelés\n\n'.length)}\n${sc.TIME_SECTION_END}`)
     expect(sc.timeHandlingSectionHu(TZ, host)).not.toContain(OLD_SENTENCE)
   })
 })
