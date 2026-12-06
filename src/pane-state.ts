@@ -359,12 +359,6 @@ const BUSY_INDICATORS: RegExp[] = [
     String.raw`^\s*\S \S+… \(running [A-Za-z]+ hooks(?:…|\.\.\.)\s*\d+/\d+\s*·\s*${TURN_ELAPSED}(?=\s*[·)])`,
     'm',
   ),
-  // Codex CLI 0.174.0 during a turn: `• Working (1s • esc to interrupt)`, the
-  // whole row, drawn directly above the framed input. On the real capture it sits
-  // seven lines above the idle footer, so the five-line `esc to interrupt` window
-  // below never sees it. Anchored at both ends: a message that quotes the row is
-  // prose, not a live status.
-  new RegExp(String.raw`^[ \t]*• Working \([ \t]*${CODEX_TURN_ELAPSED}[ \t]*•[ \t]*esc to interrupt\)[ \t]*$`, 'm'),
 ]
 
 // `esc to interrupt` is a footer-region-only busy signal: Claude Code
@@ -374,6 +368,90 @@ const BUSY_INDICATORS: RegExp[] = [
 // in the scrollback from permanently pinning the session as busy
 // (observed incident: 81 consecutive scheduler retries on a report that
 // contained the phrase in its body).
+// Codex CLI 0.174.0 during a turn draws a status widget directly above the
+// framed composer: optional glyph (•, or the blinking ◦ frame, or none with
+// reduced motion), a variable header, a parenthesized elapsed timer, an
+// optional `• esc to interrupt`, and an optional ` · ...` inline suffix. Up to
+// three `└` detail rows may follow it. Each of those degrees of freedom made
+// the former single-literal pattern miss and the pane read idle mid-turn.
+// Both are anchored at both ends and apply to ONE row only: the caller hands
+// in the row it found at the composer, so a timer split across two rows never
+// joins, and a sentence that merely carries the words stays prose.
+const CODEX_STATUS_ROW_RX = new RegExp(
+  String.raw`^(?:[•◦][ \t]+)?[^\n•◦()]*[^\n•◦() \t][ \t]*\([ \t]*${CODEX_TURN_ELAPSED}[ \t]*(?:•[ \t]*esc to interrupt)?\)[ \t]*(?:·[ \t]*[^\n]*)?[ \t]*$`,
+)
+// Leading glyph + header + an opening parenthesis that never closes on the
+// row: an unknown or width-clipped status shape. Conservatively busy.
+const CODEX_STATUS_CLIPPED_ROW_RX = /^[•◦][ \t]+[^\n•◦()]*[^\n•◦() \t][ \t]*\([^\n)]*$/
+// A wrapped status (`• Working (1m` / `16s • esc to interrupt)`) has its
+// second fragment at the composer, so position anchoring alone keeps it idle
+// without whitelisting the first fragment: an unknown or clipped shape sitting
+// directly above the composer is always busy.
+
+function isCodexStatusRow(row: string): boolean {
+  row = row.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (CODEX_STATUS_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_CLIPPED_ROW_RX.test(row)) return true
+  return false
+}
+
+/**
+ * Is a Codex turn-status row drawn immediately above the live Codex composer?
+ *
+ * Position contract, not a text search: the pane is located, never scanned.
+ *  - The footer, when present, must be the exact Codex idle hint
+ *    (CODEX_IDLE_FOOTER_RX); any other engine's footer makes this false.
+ *  - The composer is the current framed input box (the pair of separators the
+ *    footer sits under, or the last two when a parked draft hides the hint)
+ *    and its first non-blank inner row must start with the Codex `›` prompt,
+ *    never the Claude `❯`.
+ *  - Walking up from the composer's top separator over blank padding, at most
+ *    three `└`-led detail rows are skipped; the next row up must be a status.
+ *    A fourth adjacent detail row means an unclassified status block, which
+ *    is busy. Ordinary output between the status and the composer breaks
+ *    adjacency.
+ *  - Matching and positioning read ANSI-stripped lines.
+ */
+function codexStatusAboveComposer(pane: string): boolean {
+  const lines = pane.split('\n').map(stripAllAnsi)
+  const footerIdx = idleFooterIndex(lines)
+  let topSep = -1
+  let bottomSep = -1
+  if (footerIdx >= 0) {
+    if (!CODEX_IDLE_FOOTER_RX.test(lines[footerIdx])) return false
+    for (let i = footerIdx - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
+    }
+    if (bottomSep <= 0) return false
+    for (let i = bottomSep - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { topSep = i; break }
+    }
+    if (topSep < 0) return false
+  } else {
+    const seps: number[] = []
+    for (let i = 0; i < lines.length; i++) if (BOX_SEP_RX.test(lines[i])) seps.push(i)
+    if (seps.length < 2) return false
+    topSep = seps[seps.length - 2]
+    bottomSep = seps[seps.length - 1]
+  }
+  const firstInner = lines.slice(topSep + 1, bottomSep).find(l => l.trim() !== '')
+  if (firstInner == null || !/^[ \t]*›/.test(firstInner)) return false
+
+  let i = topSep - 1
+  while (i >= 0 && lines[i].trim() === '') i--
+  let details = 0
+  while (i >= 0 && details < 3 && /^[ \t]*└/.test(lines[i])) {
+    details++
+    i--
+    while (i >= 0 && lines[i].trim() === '') i--
+  }
+  if (i < 0) return false
+  // The detail budget is spent and another detail row is still adjacent: the
+  // block above the composer is an unclassified status block. Never idle.
+  if (details === 3 && /^[ \t]*└/.test(lines[i])) return true
+  return isCodexStatusRow(lines[i])
+}
+
 const BUSY_ESC_TO_INTERRUPT_RX = /\besc to interrupt\b/
 const LIVE_FOOTER_REGION_LINES = 5
 
@@ -1700,6 +1778,8 @@ export function detectPaneState(
   // an 18-line blank tail appended, detectPaneState went busy -> idle, and the router
   // would have delivered into a live turn. #1205 fixed this shape for the prompt
   // probes; these two windows are the same shape in the function that routes.
+  if (codexStatusAboveComposer(pane)) return 'busy'
+
   const busyRegion = liveTailRegion(paneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(busyRegion)) return 'busy'
@@ -1957,6 +2037,8 @@ export function shouldRetrySubmit(
   // Busy pane: the turn is mid-flight, no retry needed. Region-scoped (same
   // as detectPaneState) so a stale token-counter line does not suppress a
   // legitimate retry on an idle pane.
+  if (codexStatusAboveComposer(pane)) return false
+
   const retryBusyRegion = liveTailRegion(retryPaneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(retryBusyRegion)) return false
@@ -2270,6 +2352,7 @@ export function paneTurnInFlight(pane: string): boolean {
 // reply line or deep scrollback cannot trigger a false recovery.
 export function parkedPasteSignature(pane: string): string | null {
   if (!pane || !pane.trim()) return null
+  if (codexStatusAboveComposer(pane)) return null
   const lines = pane.split('\n')
   const busyRegion = lines.slice(-BUSY_LIVE_REGION_LINES).join('\n')
   for (const rx of BUSY_INDICATORS) {
