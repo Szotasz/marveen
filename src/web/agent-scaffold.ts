@@ -29,7 +29,7 @@ import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
   buildMemorySearchLabelBodyEn, buildMemoryFactChangeBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn,
-  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn,
+  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
@@ -6390,7 +6390,161 @@ Minden kontextus-tömörítés előtt (PreCompact hook) automatikusan vizsgáld 
 export function hostClockHu(appTz: string, hostTz: string): string {
   return hostTz === appTz
     ? `a létrehozáskor ez is ${appTz} volt, de a gép zónája ettől eltérhet`
-    : `a létrehozáskor ${hostTz || 'ismeretlen'} volt, ez ELTÉR az ütemezés zónájától`
+    : `a létrehozáskor ${hostTz} volt, ez ELTÉR az ütemezés zónájától`
+}
+
+/**
+ * SCAFFOLDTZBLOCK1206: the time section of a sub-agent's CLAUDE.md, one source for the creation prompt and the
+ * start-time block (ensureTimeHandlingSection).
+ */
+export function timeHandlingSectionHu(appTz: string, hostTz: string): string {
+  return `## Időkezelés
+
+MINDIG az install időzónáját használd: **${appTz}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
+
+- **Jelenlegi idő**: \`TZ=${appTz} date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis). Az ütemezés zónája ${appTz}; a csupasz \`date\` viszont a gép órájának zónáját adja (${hostClockHu(appTz, hostTz)}), ezért a zónát mindig add meg kifejezetten.
+- **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${appTz}-re
+- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
+- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
+- **Cron expressions** (scheduled-tasks): a scheduler ${appTz} időben értelmezi (SCHEDULER_TZ). Egy dátumos cron (pl. \`0 5 22 9 *\`) évente ismétlődik; egyszeri futáshoz a task-config \`"once": true\` mezője kell: az első sikeres futás után a runner maga kapcsolja ki
+
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`TZ=${appTz} date\` Bash parancs az elemzés ELŐTT.`
+}
+
+// ---- The time section as a start-time block (SCAFFOLDTZBLOCK1206) ----
+//
+// The time section was rendered once, at creation (timeHandlingSectionHu/En in the prompt), so an existing agent kept
+// whatever its creation-time template said: measured 2026-12-06, 7 of this fleet's 16 sub-agents still read "the
+// system clock is APP_TZ too", which SCAFFOLDTZ1206 (#3344) corrected only for new agents. This writer brings the
+// corrected section to existing agents on their next start, like the other generated sections, with one difference:
+// it never appends. The LLM-written body of a CLAUDE.md usually carries its own time section, so a block appended
+// next to it would leave the old sentence in place, twice the text, and two rules that disagree. It therefore writes
+// only where it can name what it replaces:
+//   1. a marked block: replaced, and nothing outside the markers is touched;
+//   2. no block, but a section under the time heading whose text equals, apart from whitespace, the current section
+//      or one this scaffold shipped before (TIME_SECTION_RETIRED_HU/EN): that section is replaced in place by the
+//      marked block, so the old sentence moves into the block instead of staying beside it;
+//   3. anything else (a hand-edited section, another heading, no section): left as it is.
+// Sub-agents only, like ensureSkillSectionCurrent: the main agent's CLAUDE.md belongs to its owner.
+// Do NOT change the marker strings without a migration: agents carry them after their first start.
+export const TIME_SECTION_BEGIN = '<!-- BEGIN GENERATED: time-handling (auto-generated, do not edit by hand) -->'
+export const TIME_SECTION_END = '<!-- END GENERATED: time-handling -->'
+const TIME_SECTION_BLOCK_RE = new RegExp(
+  `${TIME_SECTION_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${TIME_SECTION_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+)
+const TIME_SECTION_HEADING_HU = '## Időkezelés'
+const TIME_SECTION_HEADING_EN = '## Time handling'
+
+// The separator before "a rendszeróra is" as the shipped texts wrote it (an em dash until #3311, a colon after it),
+// and as agents' own copies carry it: measured 2026-12-06, every one of the 7 agents on that sentence had " - " there.
+const CLAIM_SEPARATORS = [') \u2014 a rendszeróra is', ') - a rendszeróra is', '): a rendszeróra is']
+
+/** The time sections this scaffold shipped before, as a creation prompt rendered them for `appTz` (git history of the
+ *  creation prompt: #92, #619, #1833, #1806, #3311). A section equal to one of them was not edited by hand. */
+export function timeSectionRetiredHu(appTz: string): string[] {
+  const claimForms = [
+    `## Időkezelés
+
+MINDIG az install időzónáját használd: **${appTz}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
+
+- **Jelenlegi idő**: \`date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis) \u2014 a rendszeróra is ${appTz}
+- **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${appTz}-re
+- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
+- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
+- **Cron expressions** (scheduled-tasks + fleet-timer): a scheduler ${appTz} időben értelmezi (SCHEDULER_TZ); a fleet-timer \`once --at\` = ${appTz} fali óra
+
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`date\` Bash parancs az elemzés ELŐTT.`,
+    `## Időkezelés
+
+MINDIG az install időzónáját használd: **${appTz}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
+
+- **Jelenlegi idő**: \`date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis) \u2014 a rendszeróra is ${appTz}
+- **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${appTz}-re
+- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
+- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
+- **Cron expressions** (scheduled-tasks): a scheduler ${appTz} időben értelmezi (SCHEDULER_TZ)
+
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`date\` Bash parancs az elemzés ELŐTT.`,
+    `## Időkezelés
+
+MINDIG az install időzónáját használd: **${appTz}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
+
+- **Jelenlegi idő**: \`date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis) \u2014 a rendszeróra is ${appTz}
+- **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${appTz}-re
+- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
+- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
+- **Cron expressions** (scheduled-tasks): a scheduler ${appTz} időben értelmezi (SCHEDULER_TZ). Egy dátumos cron (pl. \`0 5 22 9 *\`) évente ismétlődik; egyszeri futáshoz a task-config \`"once": true\` mezője kell: az első sikeres futás után a runner maga kapcsolja ki
+
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`date\` Bash parancs az elemzés ELŐTT.`,
+  ]
+  return [
+    // #92: before SCHEDULER_TZ the zone was written out, not rendered.
+    `## Időkezelés
+
+MINDIG a megfelelő lokális időt használd (Europe/Budapest CEST/CET).
+
+- **Jelenlegi idő**: \`date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis)
+- **Telegram channel \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni Europe/Budapest-re (CEST = UTC+2 nyáron, CET = UTC+1 télen)
+- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 (\`+02:00\` offset Budapestnek), OK
+- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
+- **Cron expressions** (scheduled-tasks task-config.json): node lokális TZ, Europe/Budapest
+
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`date\` Bash parancs az elemzés ELŐTT.`,
+    ...claimForms.flatMap((form) => CLAIM_SEPARATORS.map((sep) => form.replace(CLAIM_SEPARATORS[0], sep))),
+  ]
+}
+
+/** timeSectionRetiredHu's English twin: the one English time section before #3344 (#2599, unchanged by #3311). */
+export function timeSectionRetiredEn(appTz: string): string[] {
+  return [`## Time handling
+
+ALWAYS use the install's time zone: **${appTz}** (the whole install works in this ONE zone: scheduling AND display).
+
+- **Current time**: \`date\` in Bash as the first step of time-related tasks (heartbeat, calendar action, scheduled-task analysis); the system clock is ${appTz} too
+- **Channel message \`ts\`**: comes in UTC (suffix \`Z\`), convert it to ${appTz}
+- **Google Calendar list_events \`dateTime\`**: already local ISO 8601 with an offset, OK
+- **SQLite \`unixepoch()\`**: UTC, for human display it needs the \`localtime\` modifier
+- **Cron expressions** (scheduled-tasks): the scheduler reads them in ${appTz} time (SCHEDULER_TZ). A dated cron (e.g. \`0 5 22 9 *\`) repeats every year; a one-off run needs the task-config's \`"once": true\` field: after the first successful run the runner switches it off itself
+
+For heartbeats and every task that handles a point in time this is mandatory: the \`date\` Bash command BEFORE the analysis.`]
+}
+
+/** The marked time block for this install, as ensureTimeHandlingSection writes it. */
+export function timeHandlingBlock(appTz: string, hostTz: string): string {
+  const body = agentTextLang() === 'en' ? timeHandlingSectionEn(appTz, hostTz) : timeHandlingSectionHu(appTz, hostTz)
+  return `${TIME_SECTION_BEGIN}\n${body}\n${TIME_SECTION_END}`
+}
+
+/** The CLAUDE.md text with its time section brought current under the rules above, or null when nothing changes. */
+export function upgradeTimeHandlingSection(text: string, appTz: string, hostTz: string): string | null {
+  const block = timeHandlingBlock(appTz, hostTz)
+  if (TIME_SECTION_BLOCK_RE.test(text)) {
+    const updated = text.replace(TIME_SECTION_BLOCK_RE, () => block)
+    return updated === text ? null : updated
+  }
+  // Never cross-language, as in ensureSkillSectionCurrent: a section in the other language is left alone.
+  const english = agentTextLang() === 'en'
+  const known = english
+    ? [timeHandlingSectionEn(appTz, hostTz), ...timeSectionRetiredEn(appTz)]
+    : [timeHandlingSectionHu(appTz, hostTz), ...timeSectionRetiredHu(appTz)]
+  return upgradeRetiredSkillSection(text, known, block, english ? TIME_SECTION_HEADING_EN : TIME_SECTION_HEADING_HU)
+}
+
+// Called on every startAgentProcess(), like the sections above. The host zone is read here, as at creation.
+export function ensureTimeHandlingSection(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
+  if (!existsSync(claudeMdPath)) return false
+  let existing: string
+  try {
+    existing = readFileSync(claudeMdPath, 'utf-8')
+  } catch {
+    return false
+  }
+  const updated = upgradeTimeHandlingSection(existing, APP_TZ, Intl.DateTimeFormat().resolvedOptions().timeZone)
+  if (updated === null || updated === existing) return false
+  atomicWriteFileSync(claudeMdPath, updated)
+  return true
 }
 
 export async function generateClaudeMd(name: string, description: string, model: string): Promise<string> {
@@ -6416,8 +6570,9 @@ export async function generateClaudeMd(name: string, description: string, model:
     ? ', és a szerver is érvényesíti: a te tokeneddel minden nem-GET hívás a /api/schedules alatt 403-at ad ("only the main agent writes schedules")'
     : ''
   const ownerDriveFolder = String(getEffectiveSettingValue('OWNER_DRIVE_FOLDER') || '')
-  // SCAFFOLDTZ1206: the zone a bare `date` prints in the agent's shell. Agents inherit the dashboard host's zone (the
-  // tmux server's env), never SCHEDULER_TZ, so it can differ from APP_TZ; the time section names both.
+  // SCAFFOLDTZ1206: the dashboard process's zone, as a stand-in for the zone a bare `date` prints in the agent's shell.
+  // The agent's shell takes its zone from the tmux server's environment, not from SCHEDULER_TZ; that matches this
+  // process only when the tmux server was started from the same environment. The time section names both zones.
   const hostTz = Intl.DateTimeFormat().resolvedOptions().timeZone
   // The profile is written before this runs (routes/agents.ts), so the new agent's mode is known.
   const strict = agentRunsStrict(name)
@@ -6517,17 +6672,7 @@ NE szerkeszd kézzel a ~/.claude/scheduled-tasks/ fájljait: a runner csak az AP
 
 ${buildSkillSection(helper ? name : undefined, tokenPath)}
 
-## Időkezelés
-
-MINDIG az install időzónáját használd: **${APP_TZ}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
-
-- **Jelenlegi idő**: \`TZ=${APP_TZ} date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis). Az ütemezés zónája ${APP_TZ}; a csupasz \`date\` viszont a gép órájának zónáját adja (${hostClockHu(APP_TZ, hostTz)}), ezért a zónát mindig add meg kifejezetten.
-- **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${APP_TZ}-re
-- **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
-- **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
-- **Cron expressions** (scheduled-tasks): a scheduler ${APP_TZ} időben értelmezi (SCHEDULER_TZ). Egy dátumos cron (pl. \`0 5 22 9 *\`) évente ismétlődik; egyszeri futáshoz a task-config \`"once": true\` mezője kell: az első sikeres futás után a runner maga kapcsolja ki
-
-Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`TZ=${APP_TZ} date\` Bash parancs az elemzés ELŐTT.
+${timeHandlingSectionHu(APP_TZ, hostTz)}
 
 ## MCP-toolok deferred betöltése (FLEETDEFER809)
 

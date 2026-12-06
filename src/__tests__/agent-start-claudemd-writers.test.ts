@@ -32,6 +32,7 @@ const SEQUENCE = [
   'ensureAutonomySection(name)',
   'ensureSkillsPathTrapSection(name)',
   'ensureSkillSectionCurrent(name)',
+  'ensureTimeHandlingSection(name)',
   'ensureSystemDirectiveAuthSection(name)',
   'ensureAgentIdHeaderSection(name)',
   'ensureThinChiefHandoffSection(name)',
