@@ -6382,6 +6382,17 @@ Minden kontextus-tömörítés előtt (PreCompact hook) automatikusan vizsgáld 
 - Van-e meglévő skill amit javítani kellene?`
 }
 
+/**
+ * SCAFFOLDTZ1206: what a new agent's CLAUDE.md says about the machine clock. The scheduler runs in APP_TZ, but a bare
+ * `date` prints the zone the agent's shell inherits from the host, so the two are named apart; when they differ at
+ * creation, the text says so.
+ */
+export function hostClockHu(appTz: string, hostTz: string): string {
+  return hostTz === appTz
+    ? `a létrehozáskor ez is ${appTz} volt, de a gép zónája ettől eltérhet`
+    : `a létrehozáskor ${hostTz || 'ismeretlen'} volt, ez ELTÉR az ütemezés zónájától`
+}
+
 export async function generateClaudeMd(name: string, description: string, model: string): Promise<string> {
   // Distribution-safe default-drive line: only emit a concrete folder when this
   // install has one configured (OWNER_DRIVE_FOLDER). A fresh install with no
@@ -6405,6 +6416,9 @@ export async function generateClaudeMd(name: string, description: string, model:
     ? ', és a szerver is érvényesíti: a te tokeneddel minden nem-GET hívás a /api/schedules alatt 403-at ad ("only the main agent writes schedules")'
     : ''
   const ownerDriveFolder = String(getEffectiveSettingValue('OWNER_DRIVE_FOLDER') || '')
+  // SCAFFOLDTZ1206: the zone a bare `date` prints in the agent's shell. Agents inherit the dashboard host's zone (the
+  // tmux server's env), never SCHEDULER_TZ, so it can differ from APP_TZ; the time section names both.
+  const hostTz = Intl.DateTimeFormat().resolvedOptions().timeZone
   // The profile is written before this runs (routes/agents.ts), so the new agent's mode is known.
   const strict = agentRunsStrict(name)
   const R = strictPromptRecipes(name, strict)
@@ -6412,7 +6426,7 @@ export async function generateClaudeMd(name: string, description: string, model:
   const helper = agentUsesApiHelper(name)
   const prompt = agentTextLang() === 'en'
     ? buildClaudeMdPromptEn({
-        name, description, model, ownerName: OWNER_NAME, appTz: APP_TZ, driveFolder: ownerDriveFolder,
+        name, description, model, ownerName: OWNER_NAME, appTz: APP_TZ, hostTz, driveFolder: ownerDriveFolder,
         agentsDir: join(PROJECT_ROOT, 'agents'), helper, R, skillSection: buildSkillSection(helper ? name : undefined, tokenPath),
         f: scaffoldFrags(name),
       })
@@ -6507,13 +6521,13 @@ ${buildSkillSection(helper ? name : undefined, tokenPath)}
 
 MINDIG az install időzónáját használd: **${APP_TZ}** (a teljes telepítés ebben az EGY zónában dolgozik: ütemezés ÉS megjelenítés).
 
-- **Jelenlegi idő**: \`date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis): a rendszeróra is ${APP_TZ}
+- **Jelenlegi idő**: \`TZ=${APP_TZ} date\` Bash első lépés időponti feladatoknál (heartbeat, naptár-művelet, scheduled-task analízis). Az ütemezés zónája ${APP_TZ}; a csupasz \`date\` viszont a gép órájának zónáját adja (${hostClockHu(APP_TZ, hostTz)}), ezért a zónát mindig add meg kifejezetten.
 - **Channel message \`ts\`**: UTC-ben jön (postfix \`Z\`), átkonvertálni ${APP_TZ}-re
 - **Google Calendar list_events \`dateTime\`**: már lokál ISO 8601 offszettel, OK
 - **SQLite \`unixepoch()\`**: UTC, humán-megjelenítéshez \`localtime\` modifier kell
 - **Cron expressions** (scheduled-tasks): a scheduler ${APP_TZ} időben értelmezi (SCHEDULER_TZ). Egy dátumos cron (pl. \`0 5 22 9 *\`) évente ismétlődik; egyszeri futáshoz a task-config \`"once": true\` mezője kell: az első sikeres futás után a runner maga kapcsolja ki
 
-Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`date\` Bash parancs az elemzés ELŐTT.
+Heartbeat-eknél és minden időpontot kezelő feladatnál kötelező: \`TZ=${APP_TZ} date\` Bash parancs az elemzés ELŐTT.
 
 ## MCP-toolok deferred betöltése (FLEETDEFER809)
 
