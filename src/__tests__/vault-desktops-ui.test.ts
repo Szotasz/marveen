@@ -104,6 +104,35 @@ describe('the desktops section of the Vault page', () => {
     expect(none.html).toContain('vault.desktop.form.no_agents')
   })
 
+  it('the main agent is offered first even when the agent list fails, and the desktops are still shown', async () => {
+    // Run the real load function with a stubbed fetch: a failed agent list must not leave the form without the main
+    // agent (U4), and must not keep the desktops from being drawn.
+    const src = between(JS, 'async function loadDesktops(', '\nfunction renderDesktops')
+    expect(src.length).toBeGreaterThan(100)
+    const load = async (agents: () => Promise<unknown>) => {
+      let drawn = 0
+      const fetchStub = (url: string) => url === '/api/desktops'
+        ? Promise.resolve({ ok: true, json: async () => ({ desktops: [{ id: 'd1' }] }) })
+        : agents()
+      const run = new Function('fetch', 'mainAgentId', 'renderDesktops',
+        `let _desktops = []\nlet _desktopAgents = []\n${src}\nreturn loadDesktops().then(() => ({ _desktops, _desktopAgents }))`)
+      const out = await run(fetchStub, () => 'main', () => { drawn++ })
+      return { ...out, drawn }
+    }
+    const ok = await load(() => Promise.resolve({ ok: true, json: async () => [{ name: 'a' }, { name: 'main' }] }))
+    expect(ok._desktopAgents).toEqual(['main', 'a'])
+    for (const failing of [
+      () => Promise.resolve({ ok: false, json: async () => ({ error: 'x' }) }),
+      () => Promise.reject(new Error('network')),
+      () => Promise.resolve({ ok: true, json: async () => { throw new Error('bad json') } }),
+    ]) {
+      const r = await load(failing)
+      expect(r._desktopAgents).toEqual(['main'])
+      expect(r._desktops).toEqual([{ id: 'd1' }])
+      expect(r.drawn).toBe(1)
+    }
+  })
+
   it('the disabled flag is a checkbox the save always sends', () => {
     expect(SECTION).toMatch(/<input type="checkbox" id="desktopDisabledInput"/)
     expect(JS).toContain("disabled: document.getElementById('desktopDisabledInput').checked")
