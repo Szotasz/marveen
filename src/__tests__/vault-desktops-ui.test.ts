@@ -1,0 +1,107 @@
+// DESKTOPLEASE1206 (phase 2): the Vault page's desktops section, the owner's view of /api/desktops. Pinned: it sits on
+// the Vault page between the web logins and the SSH key store with its texts in both languages; the endpoint URL is a
+// new-password field the page never fills back and sends only when one was typed; a new desktop allows nobody until
+// an agent is ticked, and the main agent can be ticked too; the id is set once; every value on a card is escaped; the
+// lease expiry (unix seconds from the API) is shown as a date; revoke and delete use the owner routes; no dash in copy.
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+
+const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+const HTML = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf-8')
+const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
+const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
+
+const between = (src: string, from: string, to: string) => {
+  const i = src.indexOf(from)
+  const j = i < 0 ? -1 : src.indexOf(to, i)
+  return i < 0 || j < 0 ? '' : src.slice(i, j)
+}
+const PAGE = between(HTML, '<div class="page" id="vaultPage"', '<!-- === Token Usage Page === -->')
+const SECTION = between(HTML, '<!-- === Desktops section (DESKTOPLEASE1206) === -->', '<!-- === SSH Key Store section === -->')
+const JS = between(APP, '// --- Desktops (DESKTOPLEASE1206) ---', '// --- Web logins (VAULTLOGIN1112) ---')
+const keysOf = (lang: string) => new Map([...lang.matchAll(/^  '(vault\.desktop\.[^']+)':\s*'((?:[^'\\]|\\.)*)'/gm)].map((m) => [m[1]!, m[2]!]))
+
+describe('the desktops section of the Vault page', () => {
+  it('is on the Vault page after the web logins, and its JS was found and is loaded with the page', () => {
+    expect(SECTION.length).toBeGreaterThan(500)
+    expect(PAGE).toContain('id="desktopSection"')
+    const web = PAGE.indexOf('id="webLoginSection"')
+    const desk = PAGE.indexOf('id="desktopSection"')
+    expect(web).toBeGreaterThan(0)
+    expect(desk).toBeGreaterThan(web)
+    expect(JS.length).toBeGreaterThan(1000)
+    expect(APP).toContain('loadSshKeys(), loadSshServers(), loadWebLogins(), loadDesktops()')
+  })
+
+  it('every key the section and its JS use exists in Hungarian and in English, and the two sets are equal', () => {
+    const used = new Set([...(SECTION + JS).matchAll(/vault\.desktop\.[a-z0-9_.-]+/g)].map((m) => m[0]))
+    const hu = keysOf(HU)
+    const en = keysOf(EN)
+    expect(used.size).toBeGreaterThan(15)
+    for (const k of used) {
+      expect(hu.has(k), `hu ${k}`).toBe(true)
+      expect(en.has(k), `en ${k}`).toBe(true)
+    }
+    expect([...hu.keys()].sort()).toEqual([...en.keys()].sort())
+  })
+
+  it('no em or en dash in the copy', () => {
+    const copy = [...keysOf(HU).values(), ...keysOf(EN).values(), SECTION].join('\n')
+    expect(copy).not.toMatch(/[–—]/)
+  })
+
+  it('the endpoint is a new-password field that the page never fills back and clears on close', () => {
+    expect(SECTION).toMatch(/<input type="password" id="desktopEndpointInput"[^>]*autocomplete="new-password"/)
+    expect(JS).toContain("endpoint.value = ''")
+    // Nothing the page fetched is ever read as an endpoint: the owner view has no endpoint, only hasEndpoint.
+    expect(JS).not.toMatch(/(?:entry|d|desktop|e)\.endpointUrl/)
+    expect(JS).toContain("document.getElementById('desktopEndpointInput').value = ''")
+  })
+
+  it('a save sends the endpoint only when one was typed, and the id only for a new desktop', () => {
+    expect(JS).toContain('if (endpointUrl) body.endpointUrl = endpointUrl')
+    expect(JS).toContain('if (!isEdit) body.id = id')
+    expect(JS).not.toMatch(/body\s*=\s*\{[^}]*(?:endpointUrl|\bid\b)/)
+    expect(JS).toContain("method: isEdit ? 'PATCH' : 'POST'")
+  })
+
+  it('the id is set once: the field is locked on edit', () => {
+    expect(SECTION).toMatch(/<input type="text" id="desktopIdInput"/)
+    expect(JS).toContain('idInput.disabled = !!entry')
+  })
+
+  it('the agent checkboxes start unchecked for a new desktop, the main agent is offered first, and the hint says an empty list means nobody', () => {
+    expect(JS).toContain('_renderDesktopAgentChecks(entry ? entry.allowedAgents || [] : [])')
+    expect(JS).toContain('_desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]')
+    expect(JS).not.toContain('!== mainAgentId())\n')
+    expect(keysOf(HU).get('vault.desktop.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, az asztalt senki nem bérelheti.')
+  })
+
+  it('the disabled flag is a checkbox the save always sends', () => {
+    expect(SECTION).toMatch(/<input type="checkbox" id="desktopDisabledInput"/)
+    expect(JS).toContain("disabled: document.getElementById('desktopDisabledInput').checked")
+  })
+
+  it('every value a card shows is escaped', () => {
+    for (const v of ['d.id', 'd.label', 'd.lease.agent']) expect(JS, v).toContain(`escapeHtml(${v}`)
+    // No value of a desktop goes into the markup unescaped (a condition such as `${d.lease ? ... : ''}` is fine).
+    expect(JS).not.toMatch(/\$\{\s*\(?\s*d(?:\.\w+)+\s*\)?\s*(?:\}|\|\||\?\?)/)
+  })
+
+  it('the lease expiry comes in unix seconds and is shown as a date; a missing endpoint and a disabled desktop are marked', () => {
+    expect(JS).toContain('new Date(d.lease.expiresAt * 1000)')
+    expect(JS).toContain("t('vault.desktop.card.no_endpoint')")
+    expect(JS).toContain("t('vault.desktop.card.disabled')")
+    expect(JS).toContain("t('vault.desktop.card.free')")
+  })
+
+  it('the owner routes: list, create, change, delete and revoke after a confirm, revoke only on a leased desktop', () => {
+    expect(JS).toContain("fetch('/api/desktops')")
+    expect(JS).toContain("isEdit ? `/api/desktops/${encodeURIComponent(_desktopEditingId)}` : '/api/desktops'")
+    expect(JS).toMatch(/fetch\(`\/api\/desktops\/\$\{encodeURIComponent\(btn\.dataset\.id\)\}`, \{ method: 'DELETE' \}\)/)
+    expect(JS).toMatch(/fetch\(`\/api\/desktops\/\$\{encodeURIComponent\(btn\.dataset\.id\)\}\/revoke`, \{ method: 'POST' \}\)/)
+    expect(JS).toMatch(/confirmDialog\(\{\s*title: t\('vault\.desktop\.confirm\.delete_title'\)/)
+    expect(JS).toMatch(/confirmDialog\(\{\s*title: t\('vault\.desktop\.confirm\.revoke_title'\)/)
+    expect(JS).toMatch(/\$\{\s*d\.lease\s*\?[\s\S]{0,600}?desktop-revoke-btn/)
+  })
+})
