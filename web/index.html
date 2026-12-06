@@ -1852,6 +1852,66 @@
         </div>
       </div>
 
+      <!-- === Desktops section (DESKTOPLEASE1206) === -->
+      <div class="ssh-section web-login-section" id="desktopSection">
+        <div class="ssh-section-header">
+          <div>
+            <h2 class="ssh-section-title">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <span data-i18n="vault.desktop.title">Távoli asztalok</span>
+            </h2>
+            <p class="ssh-section-sub" data-i18n="vault.desktop.sub">Gépek, amelyeket egy ügynök korlátozott ideig bérelhet és vezérelhet</p>
+          </div>
+          <div class="ssh-section-actions">
+            <button class="btn-primary btn-compact" id="desktopNewBtn" title="Új távoli asztal felvétele" data-i18n-title="vault.desktop.new_btn_title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span data-i18n="vault.desktop.new_btn">Új asztal</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="vault-add-panel" id="desktopPanel" hidden>
+          <div class="vault-add-panel-header">
+            <h3 id="desktopPanelTitle" data-i18n="vault.desktop.form.add_title">Asztal hozzáadása</h3>
+            <button class="modal-close" id="desktopPanelClose">&times;</button>
+          </div>
+          <div class="vault-add-fields web-login-fields">
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopIdInput" data-i18n="vault.desktop.form.id">Azonosító</label>
+              <input type="text" id="desktopIdInput" class="input" placeholder="iroda-pc" data-i18n-placeholder="vault.desktop.form.id_ph" autocomplete="off">
+              <p class="web-login-hint" data-i18n="vault.desktop.form.id_hint">Kisbetű, szám és kötőjel, legfeljebb 64 karakter. Később nem módosítható.</p>
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopLabelInput" data-i18n="vault.desktop.form.label">Megnevezés</label>
+              <input type="text" id="desktopLabelInput" class="input" autocomplete="off">
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopEndpointInput" data-i18n="vault.desktop.form.endpoint">Végpont címe (URL)</label>
+              <input type="password" id="desktopEndpointInput" class="input" autocomplete="new-password">
+              <p class="web-login-hint" data-i18n="vault.desktop.form.endpoint_hint">A cím titokként a Vaultba kerül, az oldal soha nem mutatja meg újra.</p>
+            </div>
+          </div>
+          <div class="vault-field-group web-login-agents-group">
+            <span class="vault-field-label" data-i18n="vault.desktop.form.agents">Ügynökök, akik bérelhetik</span>
+            <div class="web-login-agents" id="desktopAgents"></div>
+            <p class="web-login-hint" data-i18n="vault.desktop.form.agents_hint">Ha egy ügynök sincs bejelölve, az asztalt senki nem bérelheti.</p>
+          </div>
+          <div class="vault-field-group web-login-agents-group">
+            <label class="web-login-agent"><input type="checkbox" id="desktopDisabledInput"> <span data-i18n="vault.desktop.form.disabled">Letiltva, senki nem bérelheti</span></label>
+          </div>
+          <div class="vault-add-actions">
+            <button class="btn-primary" id="desktopSaveBtn" data-i18n="vault.desktop.form.save">Asztal mentése</button>
+          </div>
+        </div>
+
+        <div class="ssh-cards" id="desktopCards"></div>
+        <div id="desktopEmpty" class="vault-empty" hidden>
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <p data-i18n="vault.desktop.empty">Még nincs távoli asztal</p>
+          <p class="vault-empty-hint" data-i18n="vault.desktop.empty_hint">Adj hozzá egyet az „Új asztal” gombbal</p>
+        </div>
+      </div>
+
       <!-- === SSH Key Store section === -->
       <div class="ssh-section ssh-key-store-section">
         <div class="ssh-section-header">

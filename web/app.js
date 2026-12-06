@@ -13010,6 +13010,190 @@ function openSshInfoModal(preselectedServerId, { keyOnly = false } = {}) {
   })
 })()
 
+// --- Desktops (DESKTOPLEASE1206) ---
+// The owner's view of /api/desktops: machines an agent may lease and control for a limited time. The endpoint URL
+// is a secret: it is typed once into a password field, sent only when one was typed, and never read back.
+let _desktops = []
+let _desktopAgents = []
+let _desktopEditingId = null
+
+async function loadDesktops() {
+  try {
+    const [res, agentsRes] = await Promise.all([fetch('/api/desktops'), fetch('/api/agents')])
+    if (res.ok) _desktops = (await res.json()).desktops || []
+    if (agentsRes.ok) {
+      const list = await agentsRes.json()
+      const names = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(Boolean)
+      // Unlike a web login, the main agent may lease a desktop, so it is offered first.
+      _desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]
+    }
+    renderDesktops()
+  } catch { /* ignore */ }
+}
+
+function renderDesktops() {
+  const cards = document.getElementById('desktopCards')
+  const empty = document.getElementById('desktopEmpty')
+  if (!cards || !empty) return
+  if (_desktops.length === 0) { cards.innerHTML = ''; empty.hidden = false; return }
+  empty.hidden = true
+  cards.innerHTML = _desktops.map(d => {
+    const agentList = d.allowedAgents || []
+    const agents = agentList.length ? agentList.join(', ') : t('vault.desktop.card.no_agents')
+    const agentsLine = agentList.length
+      ? t('vault.desktop.card.agents', { agents })
+      : t('vault.desktop.card.no_agents')
+    const time = d.lease ? new Date(d.lease.expiresAt * 1000).toLocaleString(window._lang === 'en' ? 'en-GB' : 'hu-HU') : ''
+    const lease = d.lease
+      ? t('vault.desktop.card.leased', { agent: escapeHtml(d.lease.agent), time })
+      : t('vault.desktop.card.free')
+    return `
+    <div class="ssh-card web-login-card" data-id="${escapeHtml(d.id)}">
+      <div class="ssh-card-head">
+        <div class="ssh-card-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        </div>
+        <div class="ssh-card-title">
+          <div class="ssh-card-name" title="${escapeHtml(d.label || d.id)}">${escapeHtml(d.label || d.id)}</div>
+          <div class="ssh-card-desc">${escapeHtml(d.id)}</div>
+        </div>
+        ${d.disabled ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.disabled'))}</span>` : ''}
+      </div>
+      <div class="ssh-card-meta">
+        <div class="ssh-card-row web-login-agents-row">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>${escapeHtml(agentsLine)}</span>
+        </div>
+        <div class="ssh-card-row web-login-last"><span>${lease}</span></div>
+        ${!d.hasEndpoint ? `<div class="ssh-card-row web-login-last"><span class="web-login-hint">${escapeHtml(t('vault.desktop.card.no_endpoint'))}</span></div>` : ''}
+      </div>
+      <div class="ssh-card-footer">
+        <div class="ssh-card-actions web-login-actions">
+          ${d.lease ? `<button class="btn-secondary btn-compact desktop-revoke-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.revoke'))}">${escapeHtml(t('vault.desktop.card.revoke'))}</button>` : ''}
+          <button class="btn-secondary btn-compact desktop-edit-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.edit'))}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+          </button>
+          <button class="btn-secondary btn-compact desktop-delete-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.delete'))}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>`
+  }).join('')
+
+  // Event delegation: the cards are re-rendered on every load, so the handler sits on the container.
+  cards.onclick = async ev => {
+    const btn = ev.target.closest('button[data-id]')
+    if (!btn || !cards.contains(btn)) return
+    const d = _desktops.find(x => x.id === btn.dataset.id)
+    const name = d ? (d.label || d.id) : btn.dataset.id
+    try {
+      if (btn.classList.contains('desktop-edit-btn')) {
+        openDesktopForm(btn.dataset.id)
+        return
+      }
+      if (btn.classList.contains('desktop-delete-btn')) {
+        const confirmed = await confirmDialog({
+          title: t('vault.desktop.confirm.delete_title'),
+          message: t('vault.desktop.confirm.delete', { name }),
+          okLabel: t('vault.desktop.confirm.delete_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
+        const res = await fetch(`/api/desktops/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
+        showToast(t('vault.desktop.toast.deleted'), 'success')
+        await loadDesktops()
+        return
+      }
+      if (btn.classList.contains('desktop-revoke-btn')) {
+        const confirmed = await confirmDialog({
+          title: t('vault.desktop.confirm.revoke_title'),
+          message: t('vault.desktop.confirm.revoke', { name, agent: d && d.lease ? d.lease.agent : '' }),
+          okLabel: t('vault.desktop.confirm.revoke_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
+        const res = await fetch(`/api/desktops/${encodeURIComponent(btn.dataset.id)}/revoke`, { method: 'POST' })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
+        showToast(t('vault.desktop.toast.revoked'), 'success')
+        await loadDesktops()
+      }
+    } catch { showToast(t('vault.desktop.toast.error'), 'error') }
+  }
+}
+
+function _renderDesktopAgentChecks(checked) {
+  const box = document.getElementById('desktopAgents')
+  if (!box) return
+  if (_desktopAgents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.desktop.form.no_agents'))}</span>`; return }
+  box.innerHTML = _desktopAgents.map(a => {
+    const main = a === mainAgentId()
+    return `
+    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}${main ? ` ${escapeHtml(t('vault.desktop.form.main_agent'))}` : ''}</span></label>`
+  }).join('')
+}
+
+function openDesktopForm(id) {
+  const entry = id ? _desktops.find(x => x.id === id) : null
+  _desktopEditingId = entry ? entry.id : null
+  const idInput = document.getElementById('desktopIdInput')
+  idInput.value = entry ? entry.id : ''
+  // The id is the desktop's identity: it is set once and locked on edit.
+  idInput.disabled = !!entry
+  document.getElementById('desktopLabelInput').value = entry ? entry.label || '' : ''
+  const endpoint = document.getElementById('desktopEndpointInput')
+  endpoint.value = ''
+  endpoint.placeholder = entry ? t('vault.desktop.form.endpoint_keep_ph') : ''
+  document.getElementById('desktopDisabledInput').checked = entry ? !!entry.disabled : false
+  _renderDesktopAgentChecks(entry ? entry.allowedAgents || [] : [])
+  document.getElementById('desktopPanelTitle').textContent = entry
+    ? t('vault.desktop.form.edit_title', { name: entry.label || entry.id })
+    : t('vault.desktop.form.add_title')
+  document.getElementById('desktopPanel').hidden = false
+  ;(entry ? document.getElementById('desktopLabelInput') : idInput).focus()
+}
+
+function closeDesktopForm() {
+  // The endpoint URL never stays in the DOM once the form is closed or saved.
+  document.getElementById('desktopEndpointInput').value = ''
+  document.getElementById('desktopPanel').hidden = true
+  _desktopEditingId = null
+}
+
+;(function wireDesktops() {
+  const newBtn = document.getElementById('desktopNewBtn')
+  if (!newBtn) return
+  newBtn.addEventListener('click', () => openDesktopForm(null))
+  document.getElementById('desktopPanelClose')?.addEventListener('click', closeDesktopForm)
+  document.getElementById('desktopSaveBtn')?.addEventListener('click', async () => {
+    const isEdit = !!_desktopEditingId
+    const id = document.getElementById('desktopIdInput').value.trim()
+    const endpointUrl = document.getElementById('desktopEndpointInput').value.trim()
+    if (!isEdit && !endpointUrl) { showToast(t('vault.desktop.toast.endpoint_required'), 'warn'); return }
+    const allowedAgents = [...document.querySelectorAll('#desktopAgents input[type="checkbox"]:checked')].map(c => c.value)
+    const body = {
+      label: document.getElementById('desktopLabelInput').value.trim(),
+      allowedAgents,
+      disabled: document.getElementById('desktopDisabledInput').checked,
+    }
+    if (!isEdit) body.id = id
+    // On edit an empty field keeps the stored endpoint: the URL is only sent when the owner typed a new one.
+    if (endpointUrl) body.endpointUrl = endpointUrl
+    try {
+      const res = await fetch(isEdit ? `/api/desktops/${encodeURIComponent(_desktopEditingId)}` : '/api/desktops', {
+        method: isEdit ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
+      closeDesktopForm()
+      showToast(t('vault.desktop.toast.saved'), 'success')
+      await loadDesktops()
+    } catch { showToast(t('vault.desktop.toast.error'), 'error') }
+  })
+})()
+
 // --- Web logins (VAULTLOGIN1112) ---
 // The vault's web logins: an exact origin, a username and a password the dashboard types into an agent's own
 // browser. The password is write-only here: it is sent once on save and never rendered or read back.
@@ -13216,7 +13400,7 @@ async function loadVaultPage() {
     document.getElementById('vaultStatTotal').textContent = String(_vaultSecrets.length)
     document.getElementById('vaultStatBindings').textContent = String(_vaultBindings.length)
     renderVaultGrid(_vaultSecrets)
-    await Promise.all([loadSshKeys(), loadSshServers(), loadWebLogins()])
+    await Promise.all([loadSshKeys(), loadSshServers(), loadWebLogins(), loadDesktops()])
   } catch { /* ignore */ }
 }
 
