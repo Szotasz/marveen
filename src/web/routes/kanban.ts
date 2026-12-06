@@ -1764,6 +1764,17 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'Subtask lista kötelező' }, 400)
       return true
     }
+    // The subtasks come from the request body: the cleaning below runs on a string only,
+    // so a title or description that is present has to be one. Checked before anything is stored.
+    for (const st of subtasks) {
+      for (const f of ['title', 'description'] as const) {
+        const v = (st as Record<string, unknown> | null)?.[f]
+        if (v !== undefined && v !== null && typeof v !== 'string') {
+          json(res, { error: `A subtask ${f} mezője csak szöveg lehet` }, 400)
+          return true
+        }
+      }
+    }
     const db = getDb()
     const created = db.transaction(() => {
       const ids: string[] = []
