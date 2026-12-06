@@ -22,7 +22,7 @@ const row = (id: number) => db().prepare('SELECT * FROM agent_messages WHERE id 
 const lease = (id: number) => db().prepare('SELECT * FROM inbox_delivery_leases WHERE message_id = ?').get(id) as
   { message_id: number; recipient: string; receipt_hash: string; expires_at: number; attempt: number } | undefined
 const sigLog = (id: number) => db().prepare('SELECT delivered FROM inbound_sig_log WHERE msg_id = ?').get(id) as { delivered: number } | undefined
-const leaseCount = () => Number(db().prepare('SELECT count(*) AS n FROM inbox_delivery_leases').get()!.n)
+const leaseCount = () => Number((db().prepare('SELECT count(*) AS n FROM inbox_delivery_leases').get() as { n: number }).n)
 // The test's own stand-in for "a signed row": only the column being non-null decides whether a delivery counts.
 const T0 = Date.UTC(2026, 0, 1, 0, 0, 0)
 
@@ -69,7 +69,7 @@ describe('reserveInboxForAgent', () => {
     expect(leaseCount()).toBe(2)
     expect(lease(high.id)).toMatchObject({ recipient: 'main', expires_at: T0 / 1000 + 30, attempt: 1 })
     expect(lease(low.id)!.receipt_hash).not.toBe(r.receipt)
-    expect(db().prepare('SELECT receipt_hash FROM inbox_delivery_leases WHERE message_id = ?').get(high.id)!.receipt_hash)
+    expect((db().prepare('SELECT receipt_hash FROM inbox_delivery_leases WHERE message_id = ?').get(high.id) as { receipt_hash: string }).receipt_hash)
       .toMatch(/^[0-9a-f]{64}$/)
   })
 
