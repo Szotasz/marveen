@@ -284,6 +284,37 @@ describe('POST /api/kanban/:id/notify-unblocked (the card script closing path)',
     expect(getKanbanComments('wait-b')).toHaveLength(0)
   })
 
+  it('refuses every non-string author, nothing stored, nobody told', async () => {
+    for (const author of [['system'], ['system:dispatch'], [['system']], ['ordinary'], ['system', 'ordinary'],
+      true, 42, {}, { author: 'system' }]) {
+      expect(await comment('wait-b', author, 'x'), JSON.stringify(author)).toBe(400)
+      expect(getKanbanComments('wait-b')).toHaveLength(0)
+    }
+    // JSON cannot carry `undefined`; falsy non-strings keep the pre-existing 400.
+    for (const author of [null, false, 0]) {
+      expect(await comment('wait-b', author, 'x'), JSON.stringify(author)).toBe(400)
+      expect(getKanbanComments('wait-b')).toHaveLength(0)
+    }
+    expect(unblockMessages()).toHaveLength(0)
+  })
+
+  it('an array author cannot forge the unblock note or suppress the real notice', async () => {
+    scriptClose('blk-a', 'in_progress', Math.floor(Date.now() / 1000))
+    expect(await comment('wait-b', ['system'], unblockNote())).toBe(400)
+    expect(await comment('wait-b', [['system']], unblockNote())).toBe(400)
+    expect(getKanbanComments('wait-b')).toHaveLength(0)
+    const r = await notify('blk-a')
+    expect(r.body).toEqual({ ok: true, freed: ['wait-b'], already_notified: [] })
+    expect(unblockMessages()).toHaveLength(1)
+    expect(systemComments('wait-b')).toHaveLength(1)
+  })
+
+  it('an ordinary string author may still mark its comment automated', async () => {
+    expect(await call('POST', '/api/kanban/wait-b/comments', { author: 'dex', content: 'x', automated: true })).toBe(200)
+    const rows = getDb().prepare('SELECT author, content, automated FROM kanban_comments WHERE card_id = ?').all('wait-b')
+    expect(rows).toEqual([{ author: 'dex', content: 'x', automated: 1 }])
+  })
+
   it('other authors that only contain the word still comment', async () => {
     for (const author of ['dex', 'systemd', 'Systems team', 'system-admin', 'my system']) {
       expect(await comment('wait-b', author, 'x'), author).toBe(200)

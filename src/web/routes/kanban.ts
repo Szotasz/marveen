@@ -1677,6 +1677,13 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { author, content, automated } = JSON.parse(body.toString())
     if (!author || !content) { json(res, { error: 'Szerző és tartalom kötelező' }, 400); return true }
+    // KANBANSYSCOMMENT1130: the reserved-author check below is a string comparison, and
+    // SQLite spreads an array when binding, so author: ["system"] was stored as 'system'.
+    // The author has to be a string before any author rule applies.
+    if (typeof author !== 'string') {
+      json(res, { error: 'author must be a string' }, 400)
+      return true
+    }
     if (typeof content === 'string') {
       const cp = firstDisallowedBoardTextChar(content)
       if (cp) { json(res, { error: `A komment nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})` }, 400); return true }
