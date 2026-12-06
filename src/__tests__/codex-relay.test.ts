@@ -59,7 +59,7 @@ describe('renderCodexConfig relay profile', () => {
       '[permissions.marveen-relay.filesystem]',
       ...codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`),
       '',
-      '[features]', 'apps = false', '',
+      '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(WORKSPACE)}]`,
       'trust_level = "trusted"',
       '',
@@ -108,7 +108,7 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 11)).toEqual([
+    expect(overrides.slice(0, 12)).toEqual([
       'sandbox_mode="workspace-write"',
       'approval_policy="on-request"',
       'default_permissions="marveen-relay"',
@@ -119,6 +119,7 @@ describe('renderCodexOverrides relay profile', () => {
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
       `permissions.marveen-relay.filesystem={${codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
+      'features.daemon_auto_start=false',
       `projects.${WORKSPACE}.trust_level="trusted"`,
     ])
     expect(overrides.some(line => line.startsWith('notice.'))).toBe(false)
