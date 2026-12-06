@@ -315,6 +315,18 @@ describe('POST /api/kanban/:id/notify-unblocked (the card script closing path)',
     expect(rows).toEqual([{ author: 'dex', content: 'x', automated: 1 }])
   })
 
+  it('refuses every non-string content, nothing stored', async () => {
+    for (const content of [['x'], [['x']], ['x', 'y'], true, 42, {}, { content: 'x' }]) {
+      expect(await call('POST', '/api/kanban/wait-b/comments', { author: 'dex', content }), JSON.stringify(content)).toBe(400)
+      expect(getKanbanComments('wait-b')).toHaveLength(0)
+    }
+    // Falsy non-strings keep the pre-existing 400.
+    for (const content of [null, false, 0]) {
+      expect(await call('POST', '/api/kanban/wait-b/comments', { author: 'dex', content }), JSON.stringify(content)).toBe(400)
+      expect(getKanbanComments('wait-b')).toHaveLength(0)
+    }
+  })
+
   it('other authors that only contain the word still comment', async () => {
     for (const author of ['dex', 'systemd', 'Systems team', 'system-admin', 'my system']) {
       expect(await comment('wait-b', author, 'x'), author).toBe(200)

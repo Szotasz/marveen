@@ -1684,6 +1684,11 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'author must be a string' }, 400)
       return true
     }
+    // The content rules below run on a string only, so the content has to be one too.
+    if (typeof content !== 'string') {
+      json(res, { error: 'content must be a string' }, 400)
+      return true
+    }
     if (typeof content === 'string') {
       const cp = firstDisallowedBoardTextChar(content)
       if (cp) { json(res, { error: `A komment nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})` }, 400); return true }
