@@ -95,6 +95,17 @@ describe('routing', () => {
     }
   })
 
+  it('a path id that is not a desktop id is 404 not_found before the caller, the owner or the body is looked at', async () => {
+    await create()
+    for (const bad of ['Desk-1', 'desk_1', '-desk', 'a'.repeat(65), 'desk-1%2Fx']) {
+      const lease = await call('POST', `/api/desktops/${bad}/lease`, TOKEN, '{not json')
+      expect([bad, lease.status, lease.json().code]).toEqual([bad, 404, 'not_found'])
+      const del = await call('DELETE', `/api/desktops/${bad}`, claims('geri'))
+      expect([bad, del.status, del.json().code]).toEqual([bad, 404, 'not_found'])
+    }
+    expect(auditTypes()).toEqual(['desktop.create'])
+  })
+
   it('web.ts registers the route and the 60 s sweep', () => {
     const src = readFileSync(join(process.cwd(), 'src', 'web.ts'), 'utf-8')
     expect(src).toMatch(/await tryHandleDesktops\(routeCtx\)/)
