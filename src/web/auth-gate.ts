@@ -430,6 +430,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll; the route shows the caller only its own or granted rows' },
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
   { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; the owner\'s approval or his INTERNAL_APPROVALS setting applies it (SCHEDPROPOSAL1126)' },
+  { methods: ['POST'], pattern: /^\/api\/egress-domain-requests$/, why: 'ask for domains to be opened; only the owner\'s approval writes the egress lists (EGRESSDOMAINAPPROVE1206)' },
   { methods: ['POST'], pattern: /^\/api\/voice-actions$/, why: 'propose a text for the owner to approve; nothing runs, an approval only tells the main agent (VOICEACTION1204)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },

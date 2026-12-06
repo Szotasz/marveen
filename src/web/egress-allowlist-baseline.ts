@@ -37,9 +37,14 @@ export interface BaselineResult {
   previous: string | null
   /** true when a new history entry was written */
   recorded: boolean
-  /** the report sent (null when nothing changed or on the first baseline) */
+  /** the report sent (null when nothing changed, on the first baseline, or for an approved change) */
   report: string | null
+  /** EGRESSDOMAINAPPROVE1206: the owner-approved request this exact change is, when it is one (no alarm then) */
+  approved?: { approvalId: string; domains: string[] } | null
 }
+
+/** EGRESSDOMAINAPPROVE1206: the owner-approved request whose write is exactly this transition, or null. */
+export type ApprovedChangeLookup = (previousSha: string, currentSha: string) => { approvalId: string; domains: string[] } | null
 
 function sha256(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex')
@@ -106,6 +111,7 @@ export function checkEgressAllowlistBaseline(
   storeDir: string,
   notify: (report: string) => void,
   now: Date = new Date(),
+  approvedChange?: ApprovedChangeLookup,
 ): BaselineResult {
   const file = join(storeDir, 'egress-allowlist.json')
   const historyDir = join(storeDir, HISTORY_DIRNAME)
@@ -115,11 +121,27 @@ export function checkEgressAllowlistBaseline(
   if (prev && prev.sha === sha) return { sha, previous: prev.sha, recorded: false, report: null }
 
   mkdirSync(historyDir, { recursive: true })
-  const name = `${stamp(now)}-${sha.slice(0, 12)}${bytes ? '.json' : '.missing'}`
+  // The name sorts after the last entry even within the same millisecond (EGRESSDOMAINAPPROVE1206: the approved write
+  // records right after a flush), or the next check would compare with the wrong "last" entry.
+  let at = stamp(now)
+  if (prev && prev.name.slice(0, 19) >= at) {
+    const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z/.exec(prev.name)
+    if (m) at = stamp(new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!, +m[7]!) + 1))
+  }
+  const name = `${at}-${sha.slice(0, 12)}${bytes ? '.json' : '.missing'}`
   writeFileSync(join(historyDir, name), bytes ?? '')
   appendFileSync(join(historyDir, 'history.log'), `${now.toISOString()} ${sha} ${bytes ? bytes.length : 0} ${name}\n`)
 
   if (!prev) return { sha, previous: null, recorded: true, report: null }
+
+  // EGRESSDOMAINAPPROVE1206: the server's own write of an owner-approved egress_domain request, recorded on its spec row
+  // (before -> after sha) before the write. Only that exact transition is quiet; the history entry is kept as for any.
+  let approved: BaselineResult['approved'] = null
+  try { approved = approvedChange ? approvedChange(prev.sha, sha) : null } catch { approved = null }
+  if (approved) {
+    logger.info({ approvalId: approved.approvalId, domains: approved.domains, sha: sha.slice(0, 12) }, 'egress-allowlist.json changed by an owner-approved egress_domain request')
+    return { sha, previous: prev.sha, recorded: true, report: null, approved }
+  }
 
   const before = prev.sha === MISSING ? null : readFileSync(join(historyDir, prev.name), 'utf-8')
   const report =
@@ -128,7 +150,7 @@ export function checkEgressAllowlistBaseline(
     'If you did not make or approve this change, restore the previous version and find out who wrote it: ' +
     'sub-agents may not edit this file (EGRESSSELFEDIT824).'
   try { notify(report) } catch { /* the record above stands even if the report fails */ }
-  return { sha, previous: prev.sha, recorded: true, report }
+  return { sha, previous: prev.sha, recorded: true, report, approved: null }
 }
 
 /**
@@ -140,10 +162,11 @@ export function watchEgressAllowlistBaseline(
   storeDir: string,
   notify: (report: string) => void,
   intervalMs = 5000,
+  approvedChange?: ApprovedChangeLookup,
 ): () => void {
   const file = join(storeDir, 'egress-allowlist.json')
   const run = () => {
-    try { checkEgressAllowlistBaseline(storeDir, notify) } catch { /* a failed check must not crash the server */ }
+    try { checkEgressAllowlistBaseline(storeDir, notify, new Date(), approvedChange) } catch { /* a failed check must not crash the server */ }
   }
   run()
   watchFile(file, { interval: intervalMs }, run)
