@@ -803,6 +803,8 @@ export interface ClaudeMdPromptInput {
   model: string
   ownerName: string
   appTz: string
+  /** The zone a bare `date` prints in the agent's shell (the host's), which can differ from appTz (SCAFFOLDTZ1206). */
+  hostTz: string
   /** OWNER_DRIVE_FOLDER as set, or '' when none is configured. */
   driveFolder: string
   /** PROJECT_ROOT/agents */
@@ -813,9 +815,16 @@ export interface ClaudeMdPromptInput {
   f: ScaffoldFrags
 }
 
+/** hostClockHu's twin (SCAFFOLDTZ1206): the machine clock named apart from the scheduling zone. */
+export function hostClockEn(appTz: string, hostTz: string): string {
+  return hostTz === appTz
+    ? `at creation it was ${appTz} too, but the machine's zone can differ from it`
+    : `at creation it was ${hostTz || 'unknown'}, which DIFFERS from the scheduling zone`
+}
+
 /** The English creation prompt of a new sub-agent's CLAUDE.md (generateClaudeMd's twin). */
 export function buildClaudeMdPromptEn(i: ClaudeMdPromptInput): string {
-  const { name, description, model, ownerName, appTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
+  const { name, description, model, ownerName, appTz, hostTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
   const tokenPath = f.tokenPath
   const main = f.mainAgentId
   const bot = f.botName
@@ -916,13 +925,13 @@ ${skillSection}
 
 ALWAYS use the install's time zone: **${appTz}** (the whole install works in this ONE zone: scheduling AND display).
 
-- **Current time**: \`date\` in Bash as the first step of time-related tasks (heartbeat, calendar action, scheduled-task analysis); the system clock is ${appTz} too
+- **Current time**: \`TZ=${appTz} date\` in Bash as the first step of time-related tasks (heartbeat, calendar action, scheduled-task analysis). The scheduling zone is ${appTz}; a bare \`date\` gives the machine clock's zone instead (${hostClockEn(appTz, hostTz)}), so always name the zone explicitly.
 - **Channel message \`ts\`**: comes in UTC (suffix \`Z\`), convert it to ${appTz}
 - **Google Calendar list_events \`dateTime\`**: already local ISO 8601 with an offset, OK
 - **SQLite \`unixepoch()\`**: UTC, for human display it needs the \`localtime\` modifier
 - **Cron expressions** (scheduled-tasks): the scheduler reads them in ${appTz} time (SCHEDULER_TZ). A dated cron (e.g. \`0 5 22 9 *\`) repeats every year; a one-off run needs the task-config's \`"once": true\` field: after the first successful run the runner switches it off itself
 
-For heartbeats and every task that handles a point in time this is mandatory: the \`date\` Bash command BEFORE the analysis.
+For heartbeats and every task that handles a point in time this is mandatory: the \`TZ=${appTz} date\` Bash command BEFORE the analysis.
 
 ## Deferred loading of MCP tools (FLEETDEFER809)
 
