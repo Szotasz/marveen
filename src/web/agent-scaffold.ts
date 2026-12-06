@@ -152,7 +152,7 @@ function compactLines(id: string, name: string): string[] {
   switch (id) {
     case 'autonomy-wiring': return [
       '## Autonómia és jóváhagyás',
-      'Önálló lépés előtt nézd meg a kategória szintjét a store/autonomy-config.json-ban.',
+      'Önálló lépés előtt nézd meg a kategória szintjét a store/autonomy-config.json-ban: a Read eszközzel vagy grep-pel (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a fájl útját pythonnak vagy más értelmezőnek átadó parancsot a db-write-gate (APPROVALDBGATE1030) tiltja.',
       '- 1: csak jelzel a fő ágensnek inter-agent üzenetben, a műveletet nem végzed el, és megállsz.',
       '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
       '- 3: elvégzed, majd jelented a fő ágensnek.',
@@ -4427,7 +4427,7 @@ export function buildAutonomyBody(name: string, helper = true, strict = false): 
   return [
     '## Autonómia és jóváhagyás',
     '',
-    'Az autonóm műveletek fokozatait a store/autonomy-config.json szabályozza (level: 1=csak jelez, 2=javasol+jóváhagyás, 3=autonóm+jelent). Mielőtt önállóan cselekszel, nézd meg az adott kategória szintjét.',
+    'Az autonóm műveletek fokozatait a store/autonomy-config.json szabályozza (level: 1=csak jelez, 2=javasol+jóváhagyás, 3=autonóm+jelent). Mielőtt önállóan cselekszel, nézd meg az adott kategória szintjét: a Read eszközzel, vagy külön Bash-hívásban grep-pel (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`). A fájl útját pythonnak vagy más értelmezőnek átadó parancsot a db-write-gate (APPROVALDBGATE1030) tiltja, mert a kapu-fájlok közé tartozik.',
     '',
     '**Level 1 (csak jelez)**: küldj inter-agent értesítést a főágensnek, de NE végezd el a műveletet. Ezután ÁLLJ MEG.',
     ...(helper ? autonomyLevel1Strict(name, strict) : [
