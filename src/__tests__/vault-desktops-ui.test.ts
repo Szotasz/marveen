@@ -77,6 +77,33 @@ describe('the desktops section of the Vault page', () => {
     expect(keysOf(HU).get('vault.desktop.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, az asztalt senki nem bérelheti.')
   })
 
+  it('an edit keeps every agent already allowed: one the agent list no longer names, or all of them when the list failed, stays a ticked box', () => {
+    // Run the real render function: the save sends exactly the ticked boxes, so an allowed agent without a box
+    // would be dropped from the allowlist by any unrelated edit (a new label, the disabled flag, a new endpoint).
+    const src = between(JS, 'function _renderDesktopAgentChecks(', '\nfunction openDesktopForm')
+    expect(src.length).toBeGreaterThan(100)
+    const esc = (s: unknown) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    const render = (agents: string[], checked: string[]) => {
+      const box = { innerHTML: '' }
+      const run = new Function('document', '_desktopAgents', 'mainAgentId', 'escapeHtml', 't', 'checked',
+        `${src}\n_renderDesktopAgentChecks(checked)`)
+      run({ getElementById: () => box }, agents, () => 'main', esc, (k: string) => k, checked)
+      const boxes = [...box.innerHTML.matchAll(/<input type="checkbox" value="([^"]*)"( checked)?>/g)]
+      return { html: box.innerHTML, all: boxes.map((m) => m[1]), ticked: boxes.filter((m) => m[2]).map((m) => m[1]) }
+    }
+    const gone = render(['main', 'a'], ['a', 'ghost'])
+    expect(gone.all).toEqual(['main', 'a', 'ghost'])
+    expect(gone.ticked).toEqual(['a', 'ghost'])
+    const failed = render([], ['a', 'b'])
+    expect(failed.ticked).toEqual(['a', 'b'])
+    const fresh = render(['main', 'a'], [])
+    expect(fresh.all).toEqual(['main', 'a'])
+    expect(fresh.ticked).toEqual([])
+    const none = render([], [])
+    expect(none.all).toEqual([])
+    expect(none.html).toContain('vault.desktop.form.no_agents')
+  })
+
   it('the disabled flag is a checkbox the save always sends', () => {
     expect(SECTION).toMatch(/<input type="checkbox" id="desktopDisabledInput"/)
     expect(JS).toContain("disabled: document.getElementById('desktopDisabledInput').checked")
