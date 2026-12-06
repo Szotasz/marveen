@@ -377,12 +377,28 @@ const BUSY_INDICATORS: RegExp[] = [
 // Both are anchored at both ends and apply to ONE row only: the caller hands
 // in the row it found at the composer, so a timer split across two rows never
 // joins, and a sentence that merely carries the words stays prose.
+// The header may itself carry parentheses (measured: "• Inspecting config
+// (TOML) (12s • esc to interrupt)"), at any depth or even unmatched ("•
+// Inspecting config (TOML (12s • esc to interrupt)"), so it is NOT parsed as a
+// parenthesis language: the header is any run free of newlines and the •/◦
+// quote glyphs, separated by horizontal whitespace, and the elapsed group is
+// simply the LAST `(elapsed)` group before the optional inline suffix.
+// Glyphs stay excluded from the header: a quoted bullet never becomes status.
+// The header is nonempty and carries no trailing whitespace of its own.
+const CODEX_STATUS_HEADER = String.raw`[^\n•◦]*[^\n•◦ \t]`
 const CODEX_STATUS_ROW_RX = new RegExp(
-  String.raw`^(?:[•◦][ \t]+)?[^\n•◦()]*[^\n•◦() \t][ \t]*\([ \t]*${CODEX_TURN_ELAPSED}[ \t]*(?:•[ \t]*esc to interrupt)?\)[ \t]*(?:·[ \t]*[^\n]*)?[ \t]*$`,
+  String.raw`^(?:[•◦][ \t]+)?${CODEX_STATUS_HEADER}[ \t]*\([ \t]*${CODEX_TURN_ELAPSED}[ \t]*(?:•[ \t]*esc to interrupt)?\)[ \t]*(?:·[ \t]*[^\n]*)?[ \t]*$`,
 )
 // Leading glyph + header + an opening parenthesis that never closes on the
 // row: an unknown or width-clipped status shape. Conservatively busy.
-const CODEX_STATUS_CLIPPED_ROW_RX = /^[•◦][ \t]+[^\n•◦()]*[^\n•◦() \t][ \t]*\([^\n)]*$/
+const CODEX_STATUS_CLIPPED_ROW_RX = new RegExp(
+  String.raw`^[•◦][ \t]+${CODEX_STATUS_HEADER}[ \t]*\([^\n)]*$`,
+)
+const CODEX_STATUS_ELLIPSIS_ROW_RX = /^[•◦][ \t]+[^\n•◦]*[^\n•◦ \t]…[ \t]*$/
+// A detail row's wrapped continuation: four spaces of indent (two under the
+// marker's column, or the same under ordinary terminal left padding).
+const CODEX_DETAIL_HEAD_RX = /^[ \t]*└/
+const CODEX_DETAIL_CONTINUATION_RX = /^[ \t]{4,}(?!└)\S/
 // A wrapped status (`• Working (1m` / `16s • esc to interrupt)`) has its
 // second fragment at the composer, so position anchoring alone keeps it idle
 // without whitelisting the first fragment: an unknown or clipped shape sitting
@@ -392,6 +408,7 @@ function isCodexStatusRow(row: string): boolean {
   row = row.replace(/^[ \t]+|[ \t]+$/g, '')
   if (CODEX_STATUS_ROW_RX.test(row)) return true
   if (CODEX_STATUS_CLIPPED_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_ELLIPSIS_ROW_RX.test(row)) return true
   return false
 }
 
@@ -437,18 +454,42 @@ function codexStatusAboveComposer(pane: string): boolean {
   const firstInner = lines.slice(topSep + 1, bottomSep).find(l => l.trim() !== '')
   if (firstInner == null || !/^[ \t]*›/.test(firstInner)) return false
 
+  // Walking UP from the composer, a wrapped continuation row (four-space
+  // indent) is met before the `└` row that heads it, so the rows are collected
+  // bottom-up and judged once the block ends: a continuation counts only
+  // inside a block whose TOPMOST row is a `└` row. Every physical nonblank row
+  // counts, continuations included. The inspection is BOUNDED: at most three
+  // candidate rows are collected and a fourth candidate is only the overflow
+  // check -- at overflow this returns busy immediately, even when the marker
+  // that heads a pending continuation may sit above the bound, rather than
+  // scanning the whole preceding indented output block for it. A four-space
+  // row with no `└` row above it inside the block is ordinary output and
+  // breaks adjacency. A row is tested as a status row BEFORE its leading
+  // terminal padding can make it look like a continuation.
+  const block: boolean[] = [] // true = `└`-led row, bottom-up order
   let i = topSep - 1
-  while (i >= 0 && lines[i].trim() === '') i--
-  let details = 0
-  while (i >= 0 && details < 3 && /^[ \t]*└/.test(lines[i])) {
-    details++
+  let candidate = 0
+  while (i >= 0) {
+    const row = lines[i]
+    if (row.trim() === '') { i--; continue }
+    if (isCodexStatusRow(row)) break
+    const head = CODEX_DETAIL_HEAD_RX.test(row)
+    const continuation = !head && CODEX_DETAIL_CONTINUATION_RX.test(row)
+    // A row that is not detail-shaped at all is ordinary output: it breaks
+    // adjacency and is never counted as a candidate or as overflow.
+    if (!head && !continuation) break
+    candidate++
+    // The detail budget is spent and another detail-shaped row is still
+    // adjacent: an unclassified status block. Never idle.
+    if (candidate > 3) return true
+    block.push(head)
     i--
-    while (i >= 0 && lines[i].trim() === '') i--
   }
+  const details = block.length
+  // A four-space row with no `└` row above it inside the block is ordinary
+  // output and breaks adjacency.
+  if (details > 0 && !block[block.length - 1]) return false
   if (i < 0) return false
-  // The detail budget is spent and another detail row is still adjacent: the
-  // block above the composer is an unclassified status block. Never idle.
-  if (details === 3 && /^[ \t]*└/.test(lines[i])) return true
   return isCodexStatusRow(lines[i])
 }
 
