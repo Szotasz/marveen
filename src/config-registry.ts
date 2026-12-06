@@ -475,6 +475,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  // --- Kanban owner-comment notice (opt-in, hot-reload via settings-store) ---
+  {
+    key: 'KANBAN_OWNER_COMMENT_NOTIFY',
+    type: 'boolean',
+    default: '0',
+    description: 'Tulajdonos-megjegyzés értesítés. Bekapcsolva, ha a tulajdonos (bejelentkezett dashboard-munkamenet, vagy a közös token mellett az ő munkamenet-sütije, vagy teljes Bridge-kulcs az ő sütijével) megjegyzést ír egy kártyára, a kártya felelőse és a főágens egy-egy ügynökök közötti üzenetet kap (megjegyzésenként legfeljebb kettő, összevonás nélkül). Kikapcsolva (alapértelmezés) a megjegyzés csak tárolódik, üzenet nem megy. A megjegyzés `author` mezője soha nem számít.',
+    module: 'kanban',
+    secret: false,
+    requiresRestart: false,
+  },
   // --- Kanban aging thresholds and colours (hot-reload via settings-store) ---
   {
     key: 'KANBAN_AGING_WARN_H',
