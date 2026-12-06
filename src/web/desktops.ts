@@ -1,0 +1,325 @@
+// DESKTOPLEASE1206: remote desktops an agent leases for a limited time.
+//
+// The owner registers a desktop: an id, a label, the agents allowed to lease it, and its endpoint URL. The endpoint
+// is a secret: it lives in the vault as desktop-endpoint-<id> and is NEVER returned by any route, put in a log line
+// or written to an audit row (isDesktopSecretId closes every generic vault path to it). The row in desktops holds
+// what is not secret.
+//
+// A lease: at most one live lease per desktop (the partial unique index). It is live while ended_at IS NULL and
+// expires_at > now; it ends by the holder (released), by the owner (revoked), by the clock (expired: lazily, by the
+// next lease call, and by the 60 s sweep), or with the desktop (deleted). allowed_agents: an empty list (the default)
+// means NO agent may lease the desktop.
+//
+// Every time in this feature comes from desktopDeps.now() (milliseconds); stored and answered as unix seconds.
+import { getDb } from '../db.js'
+import { recordAction } from '../action-log.js'
+import { deleteSecret, listSecrets, setSecret } from './vault.js'
+import { DESKTOP_SECRET_PREFIX } from './vault-acl.js'
+import { MAIN_AGENT_ID } from '../config.js'
+import { listAgentNames } from './agent-config.js'
+
+/** Test seam: the clock. Never call Date.now() directly in this feature. */
+export const desktopDeps: { now: () => number } = { now: () => Date.now() }
+
+export const DESKTOP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const DESKTOP_LABEL_MAX = 200
+export const DESKTOP_ENDPOINT_MAX = 2048
+export const DESKTOP_TTL_DEFAULT = 1800
+export const DESKTOP_TTL_MIN = 60
+export const DESKTOP_TTL_MAX = 28800
+
+export interface DesktopRow {
+  id: string
+  label: string
+  allowed_agents: string
+  disabled: number
+  created_at: number
+  updated_at: number
+}
+
+export interface LeaseRow {
+  id: number
+  desktop_id: string
+  agent: string
+  created_at: number
+  expires_at: number
+  ended_at: number | null
+  end_reason: string | null
+}
+
+/** A refusal of a write: an English sentence and a code. */
+export type DesktopInputError = { error: string; code: string }
+
+function nowSec(): number {
+  return Math.floor(desktopDeps.now() / 1000)
+}
+
+export function desktopSecretId(id: string): string {
+  return `${DESKTOP_SECRET_PREFIX}${id}`
+}
+
+export function parseDesktopAgents(raw: string): string[] {
+  try {
+    const v = JSON.parse(raw) as unknown
+    return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function listDesktops(): DesktopRow[] {
+  return getDb().prepare('SELECT * FROM desktops ORDER BY id ASC').all() as DesktopRow[]
+}
+
+export function getDesktop(id: string): DesktopRow | null {
+  return (getDb().prepare('SELECT * FROM desktops WHERE id = ?').get(id) as DesktopRow | undefined) ?? null
+}
+
+/** Whether the vault holds the endpoint of a desktop. Judged on the id list: the value is not even decrypted. */
+export function desktopHasEndpoint(id: string): boolean {
+  const sid = desktopSecretId(id)
+  return listSecrets().some((s) => s.id === sid)
+}
+
+function isLive(l: LeaseRow, now: number): boolean {
+  return l.ended_at === null && l.expires_at > now
+}
+
+/** The lease row that is not ended, live or stale. */
+export function openLease(desktopId: string): LeaseRow | null {
+  return (getDb().prepare('SELECT * FROM desktop_leases WHERE desktop_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1')
+    .get(desktopId) as LeaseRow | undefined) ?? null
+}
+
+/** The live lease of a desktop, or null (none, or a stale one the clock already ended). */
+export function liveLease(desktopId: string, now = nowSec()): LeaseRow | null {
+  const l = openLease(desktopId)
+  return l && isLive(l, now) ? l : null
+}
+
+/** Every lease the clock ended (not ended in the table, expires_at <= now). */
+function staleLeases(now: number): LeaseRow[] {
+  return getDb().prepare('SELECT * FROM desktop_leases WHERE ended_at IS NULL AND expires_at <= ? ORDER BY id ASC').all(now) as LeaseRow[]
+}
+
+function expireLease(l: LeaseRow, now: number): void {
+  getDb().prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'expired' WHERE id = ? AND ended_at IS NULL").run(now, l.id)
+}
+
+/** The audit row of an expiry: the desktop and the holder, never anything else. */
+function auditExpired(l: LeaseRow): void {
+  recordAction('desktop.expired', `Desktop ${l.desktop_id}: the lease of ${l.agent} expired`, { desktop: l.desktop_id, agent: l.agent }, l.agent)
+}
+
+/** End every lease at or past its expiry (end_reason 'expired'), one audit row each. Returns how many it ended. */
+export function sweepExpiredDesktopLeases(): number {
+  const now = nowSec()
+  const stale = staleLeases(now)
+  const db = getDb()
+  db.transaction(() => { for (const l of stale) expireLease(l, now) })()
+  for (const l of stale) auditExpired(l)
+  return stale.length
+}
+
+// ---------------------------------------------------------------------------
+// Validation (pure)
+// ---------------------------------------------------------------------------
+
+function validateLabel(v: unknown): string | null {
+  if (v === undefined) return ''
+  if (typeof v !== 'string' || v.length > DESKTOP_LABEL_MAX) return null
+  return v
+}
+
+/** An http(s) URL without whitespace. Anything else is refused: file:, javascript:, a bare host name. */
+export function validDesktopEndpoint(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > DESKTOP_ENDPOINT_MAX) return false
+  if (/\s/.test(v)) return false
+  let u: URL
+  try { u = new URL(v) } catch { return false }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname !== ''
+}
+
+/** Agent names the desktop allows: known sub-agents or the main agent, no duplicates. */
+export function validateDesktopAgents(v: unknown, known: readonly string[]): string[] | null {
+  if (v === undefined) return []
+  if (!Array.isArray(v)) return null
+  const out: string[] = []
+  for (const a of v) {
+    if (typeof a !== 'string' || !(known.includes(a) || a === MAIN_AGENT_ID)) return null
+    if (!out.includes(a)) out.push(a)
+  }
+  return out
+}
+
+export interface DesktopInput {
+  label?: unknown
+  endpointUrl?: unknown
+  allowedAgents?: unknown
+  disabled?: unknown
+}
+
+/** The fields of a write in their fixed order; null where a field is not valid. */
+interface ValidatedDesktopFields {
+  label: string | undefined
+  endpointUrl: string | undefined
+  allowedAgents: string[] | undefined
+  disabled: boolean | undefined
+}
+
+function validatedFields(input: DesktopInput, known: readonly string[]): DesktopInputError | ValidatedDesktopFields {
+  const has = (k: keyof DesktopInput): boolean => input[k] !== undefined
+  let label: string | undefined
+  let endpointUrl: string | undefined
+  let allowedAgents: string[] | undefined
+  let disabled: boolean | undefined
+  if (has('label')) {
+    const l = validateLabel(input.label)
+    if (l === null) return { error: 'label must be a string of at most 200 characters', code: 'bad_label' }
+    label = l
+  }
+  if (has('endpointUrl')) {
+    if (!validDesktopEndpoint(input.endpointUrl)) return { error: 'endpointUrl must be an http or https URL without whitespace', code: 'bad_endpoint' }
+    endpointUrl = input.endpointUrl
+  }
+  if (has('allowedAgents')) {
+    const a = validateDesktopAgents(input.allowedAgents, known)
+    if (!a) return { error: 'allowedAgents must list known agents only', code: 'bad_agents' }
+    allowedAgents = a
+  }
+  if (has('disabled')) {
+    if (typeof input.disabled !== 'boolean') return { error: 'disabled must be a boolean', code: 'bad_disabled' }
+    disabled = input.disabled
+  }
+  return { label, endpointUrl, allowedAgents, disabled }
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+export function createDesktop(input: DesktopInput & { id?: unknown }, known: readonly string[]):
+  DesktopInputError | { desktop: DesktopRow } {
+  if (typeof input.id !== 'string' || !DESKTOP_ID_RE.test(input.id)) {
+    return { error: 'id must match a-z, 0-9 and dashes, start with a letter or a digit, and be at most 64 characters', code: 'bad_id' }
+  }
+  const f = validatedFields(input, known)
+  if ('code' in f) return f
+  if (f.endpointUrl === undefined) return { error: 'endpointUrl must be an http or https URL without whitespace', code: 'bad_endpoint' }
+  if (getDesktop(input.id)) return { error: 'A desktop with this id exists', code: 'exists' }
+
+  // The endpoint goes to the vault first; a refused insert (a race on the id) takes it back out.
+  setSecret(desktopSecretId(input.id), `Desktop ${input.id} endpoint`, f.endpointUrl)
+  const now = nowSec()
+  try {
+    getDb().prepare('INSERT INTO desktops (id, label, allowed_agents, disabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(input.id, f.label ?? '', JSON.stringify(f.allowedAgents ?? []), (f.disabled ?? false) ? 1 : 0, now, now)
+  } catch (err) {
+    deleteSecret(desktopSecretId(input.id))
+    throw err
+  }
+  return { desktop: getDesktop(input.id)! }
+}
+
+/** Changes the fields the body names. Returns the row and the field names that were set (never their values). */
+export function updateDesktop(id: string, input: DesktopInput, known: readonly string[]):
+  DesktopInputError | { desktop: DesktopRow; fields: string[] } {
+  if (!getDesktop(id)) return { error: 'Desktop not found', code: 'not_found' }
+  const f = validatedFields(input, known)
+  if ('code' in f) return f
+  const sets: string[] = []
+  const vals: unknown[] = []
+  const fields: string[] = []
+  if (f.label !== undefined) { sets.push('label = ?'); vals.push(f.label); fields.push('label') }
+  if (f.allowedAgents !== undefined) { sets.push('allowed_agents = ?'); vals.push(JSON.stringify(f.allowedAgents)); fields.push('allowedAgents') }
+  if (f.disabled !== undefined) { sets.push('disabled = ?'); vals.push(f.disabled ? 1 : 0); fields.push('disabled') }
+  sets.push('updated_at = ?'); vals.push(nowSec())
+  getDb().transaction(() => {
+    if (f.endpointUrl !== undefined) {
+      // A new endpoint replaces the vault value; the row has no endpoint column.
+      setSecret(desktopSecretId(id), `Desktop ${id} endpoint`, f.endpointUrl)
+      fields.push('endpointUrl')
+    }
+    getDb().prepare('UPDATE desktops SET ' + sets.join(', ') + ' WHERE id = ?').run(...vals, id)
+  })()
+  return { desktop: getDesktop(id)!, fields }
+}
+
+/** Deletes the desktop, ends its open lease ('deleted') and takes the endpoint out of the vault. */
+export function deleteDesktop(id: string): boolean {
+  const db = getDb()
+  const gone = db.transaction(() => {
+    if (!getDesktop(id)) return false
+    db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'deleted' WHERE desktop_id = ? AND ended_at IS NULL").run(nowSec(), id)
+    db.prepare('DELETE FROM desktops WHERE id = ?').run(id)
+    deleteSecret(desktopSecretId(id))
+    return true
+  })()
+  return gone
+}
+
+export const DESKTOP_TTL_VALID = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= DESKTOP_TTL_MIN && v <= DESKTOP_TTL_MAX
+
+export type LeaseOutcome =
+  | { kind: 'granted' | 'renewed'; lease: LeaseRow }
+  | { kind: 'refused'; reason: 'not_allowed' | 'disabled' | 'busy'; holder?: string; expiresAt?: number }
+
+/**
+ * Lease (or renew) a desktop for an agent, in one transaction: a stale lease (the clock ended it) is ended first,
+ * then renewed when the caller is the holder, granted when nobody holds it, refused otherwise. The audit rows are
+ * written after the transaction: one 'desktop.expired' per stale lease (returned in expired), none for the outcome
+ * itself (the route writes it).
+ */
+export function leaseDesktop(desktopId: string, agent: string, ttl: number): { outcome: LeaseOutcome; expired: LeaseRow[] } {
+  const db = getDb()
+  const r = db.transaction((): { outcome: LeaseOutcome; expired: LeaseRow[] } => {
+    const now = nowSec()
+    const expired: LeaseRow[] = []
+    let open = openLease(desktopId)
+    if (open && !isLive(open, now)) {
+      expireLease(open, now)
+      expired.push(open)
+      open = null
+    }
+    if (open) {
+      if (open.agent !== agent) return { outcome: { kind: 'refused', reason: 'busy', holder: open.agent, expiresAt: open.expires_at }, expired }
+      db.prepare('UPDATE desktop_leases SET expires_at = ? WHERE id = ?').run(now + ttl, open.id)
+      return { outcome: { kind: 'renewed', lease: { ...open, expires_at: now + ttl } }, expired }
+    }
+    const info = db.prepare('INSERT INTO desktop_leases (desktop_id, agent, created_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(desktopId, agent, now, now + ttl)
+    const row = db.prepare('SELECT * FROM desktop_leases WHERE id = ?').get(info.lastInsertRowid) as LeaseRow
+    return { outcome: { kind: 'granted', lease: row }, expired }
+  })()
+  for (const l of r.expired) auditExpired(l)
+  return r
+}
+
+export type ReleaseOutcome = { kind: 'released'; lease: LeaseRow } | { kind: 'not_holder' }
+
+/** The holder ends its live lease ('released'); anyone else, or with no live lease, is not_holder. */
+export function releaseDesktop(desktopId: string, agent: string): ReleaseOutcome {
+  const db = getDb()
+  return db.transaction((): ReleaseOutcome => {
+    const now = nowSec()
+    const open = openLease(desktopId)
+    if (!open || !isLive(open, now) || open.agent !== agent) return { kind: 'not_holder' }
+    db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'released' WHERE id = ?").run(now, open.id)
+    return { kind: 'released', lease: { ...open, ended_at: now, end_reason: 'released' } }
+  })()
+}
+
+export type RevokeOutcome = { kind: 'revoked'; lease: LeaseRow } | { kind: 'none' }
+
+/** The owner ends the live lease ('revoked'). No live lease: nothing happens. */
+export function revokeDesktop(desktopId: string): RevokeOutcome {
+  const db = getDb()
+  return db.transaction((): RevokeOutcome => {
+    const now = nowSec()
+    const open = openLease(desktopId)
+    if (!open || !isLive(open, now)) return { kind: 'none' }
+    db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'revoked' WHERE id = ?").run(now, open.id)
+    return { kind: 'revoked', lease: { ...open, ended_at: now, end_reason: 'revoked' } }
+  })()
+}
