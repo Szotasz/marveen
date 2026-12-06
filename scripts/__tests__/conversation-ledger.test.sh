@@ -1393,6 +1393,96 @@ assert_eq "telegram outbound: the numeric id is unchanged" "3461" \
     "$(db_scalar "$DB_GC11" "SELECT message_id FROM conversation_log WHERE direction='out'")"
 
 # ---------------------------------------------------------------------------
+# OWNERKEYSPLIT1204 -- the settings page decides who the owner is here too
+#
+# src/owner-identity.ts and scripts/hooks/marveen-commands.py both read
+# TELEGRAM_OWNER_USER_ID ahead of ALLOWED_CHAT_ID to decide who the owner is;
+# this hook read ALLOWED_CHAT_ID alone, so on an install whose owner is not the
+# chat id in .env the answers split: the chat commands moved to the person named
+# on the settings page, and every prompt of theirs was still replayed as
+# 'paired', i.e. "not the owner", as data. Rewriting the .env line is not the
+# fix -- it is also the memory key, with no migration -- so the settings key is
+# simply read first.
+# ---------------------------------------------------------------------------
+echo ""
+echo "(ok) TELEGRAM_OWNER_USER_ID decides the replay role"
+
+# An install dir whose .env names $2 as ALLOWED_CHAT_ID and whose overrides file
+# names $3 as TELEGRAM_OWNER_USER_ID ("" writes no overrides file at all).
+owner_split_install() {
+    local dir="$TMPDIR_BASE/ok-$1" env_owner="$2" setting="$3"
+    mkdir -p "$dir/store"
+    printf 'ALLOWED_CHAT_ID=%s\n' "$env_owner" > "$dir/.env"
+    if [ -n "$setting" ]; then
+        printf '{"TELEGRAM_OWNER_USER_ID":"%s"}' "$setting" > "$dir/store/config-overrides.json"
+    fi
+    printf '%s' "$dir"
+}
+
+# (ok1) the live case: .env still carries the INSTALLING person's chat id, and
+#       the settings page names the real owner. The owner's own message must
+#       come back as the owner's words, not as data.
+OK1="$(owner_split_install 1 "$COLLEAGUE_UID" "$OWNER_UID")"
+DB_OK1="$(case_db ok1)"
+emit_env plugin:telegram:telegram "$OWNER_UID" 9401 "$OWNER_UID" "a beallitott tulaj kerdese" \
+    | T_OWNER_INSTALL="$OK1" run_hook ledger-capture.py "$DB_OK1"
+assert_eq "TELEGRAM_OWNER_USER_ID names the owner, .env names someone else: 'owner'" \
+    "owner" "$(role_of "$DB_OK1" 9401)"
+
+# (ok1b) and the chat the .env names is NOT the owner any more: the setting
+#        decides alone, it does not merely add a second owner. Both chats are
+#        allowlisted so the gate lets the row in and the ROLE is what is measured.
+OK1STATE="$TMPDIR_BASE/ok1-telegram"; mkdir -p "$OK1STATE"
+printf '{"dmPolicy":"allowlist","allowFrom":["%s","%s"],"groups":{},"channels":{}}' \
+    "$OWNER_UID" "$COLLEAGUE_UID" > "$OK1STATE/access.json"
+DB_OK1B="$(case_db ok1b)"
+emit_env plugin:telegram:telegram "$COLLEAGUE_UID" 9402 "$COLLEAGUE_UID" "a regi env-beli chat" \
+    | T_OWNER_INSTALL="$OK1" T_TELEGRAM_STATE_DIR="$OK1STATE" run_hook ledger-capture.py "$DB_OK1B"
+assert_eq "the former owner's row IS logged (the gate let it in)" "1" "$(in_rows "$DB_OK1B")"
+assert_eq "the chat named only by .env is no longer the owner: 'paired'" \
+    "paired" "$(role_of "$DB_OK1B" 9402)"
+
+# (ok2) NO LOOSENING: a group id on the settings page names no person. It must
+#       be SKIPPED, and the next key (a good ALLOWED_CHAT_ID) must still answer
+#       -- a bad setting may not silence a working one behind it.
+OK2="$(owner_split_install 2 "$OWNER_UID" "-1001234567890")"
+DB_OK2="$(case_db ok2)"
+emit_env plugin:telegram:telegram "$OWNER_UID" 9403 "$OWNER_UID" "csoport-azonosito a beallitasban" \
+    | T_OWNER_INSTALL="$OK2" run_hook ledger-capture.py "$DB_OK2"
+assert_eq "a group id in the setting is skipped, ALLOWED_CHAT_ID still answers: 'owner'" \
+    "owner" "$(role_of "$DB_OK2" 9403)"
+
+# (ok3) the same for the "0" placeholder in the setting (#2965): skipped.
+OK3="$(owner_split_install 3 "$OWNER_UID" "0")"
+DB_OK3="$(case_db ok3)"
+emit_env plugin:telegram:telegram "$OWNER_UID" 9404 "$OWNER_UID" "nullas beallitas" \
+    | T_OWNER_INSTALL="$OK3" run_hook ledger-capture.py "$DB_OK3"
+assert_eq "a '0' setting is skipped, ALLOWED_CHAT_ID still answers: 'owner'" \
+    "owner" "$(role_of "$DB_OK3" 9404)"
+
+# (ok4) OVERRIDES-ONLY: every change of the key needs the owner's session, so a
+#       hand-written .env line must NOT count. Here .env names the colleague as
+#       TELEGRAM_OWNER_USER_ID and the real owner as ALLOWED_CHAT_ID.
+OK4="$TMPDIR_BASE/ok-envline"; mkdir -p "$OK4/store"
+printf 'ALLOWED_CHAT_ID=%s\nTELEGRAM_OWNER_USER_ID=%s\n' "$OWNER_UID" "$COLLEAGUE_UID" > "$OK4/.env"
+DB_OK4="$(case_db ok4)"
+emit_env plugin:telegram:telegram "$OWNER_UID" 9405 "$OWNER_UID" "env-ben allo beallitas" \
+    | T_OWNER_INSTALL="$OK4" run_hook ledger-capture.py "$DB_OK4"
+assert_eq "a TELEGRAM_OWNER_USER_ID line in .env does not count (overrides-only): 'owner'" \
+    "owner" "$(role_of "$DB_OK4" 9405)"
+
+# (ok5) UNSET: an empty override is "not set", never an owner of its own -- the
+#       install behaves exactly as before this change.
+OK5="$TMPDIR_BASE/ok-empty"; mkdir -p "$OK5/store"
+printf 'ALLOWED_CHAT_ID=%s\n' "$OWNER_UID" > "$OK5/.env"
+printf '{"TELEGRAM_OWNER_USER_ID":""}' > "$OK5/store/config-overrides.json"
+DB_OK5="$(case_db ok5)"
+emit_env plugin:telegram:telegram "$OWNER_UID" 9406 "$OWNER_UID" "ures beallitas" \
+    | T_OWNER_INSTALL="$OK5" run_hook ledger-capture.py "$DB_OK5"
+assert_eq "an empty setting changes nothing: ALLOWED_CHAT_ID answers, 'owner'" \
+    "owner" "$(role_of "$DB_OK5" 9406)"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 echo ""

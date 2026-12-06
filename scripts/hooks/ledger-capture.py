@@ -330,15 +330,34 @@ def _trace(reason, **fields):
 # Who the owner is comes from the MAIN install only, never from this session's
 # environment or this agent's own channel dir (a sub-agent's paired person is
 # not the install's owner, owner_chat._state_dir):
-#   1. an explicit owner id decides ALONE when set: Slack SLACK_OWNER_USER_ID
-#      (a registry setting, overrides-only: the overrides file alone, as
-#      settings-store reads it; ENVRELAXGATE1104), Telegram a positive ALLOWED_CHAT_ID (a DM chat id is the
-#      user id);
+#   1. an explicit owner id decides ALONE when set, and a provider's keys are tried IN ORDER:
+#      Slack SLACK_OWNER_USER_ID (a registry setting, overrides-only: the overrides file alone, as
+#      settings-store reads it; ENVRELAXGATE1104); Telegram TELEGRAM_OWNER_USER_ID (the same kind of
+#      overrides-only setting) and then a positive ALLOWED_CHAT_ID (a DM chat id is the user id);
 #   2. else the main install's sole DM-allowlist entry (owner_chat._from_access);
 #   3. else nobody is the owner.
 # One role per PROMPT, the lowest of its envelopes: one 'paired' tag makes every
 # row of the prompt 'paired', so text inside a body can only lower a role.
-OWNER_KEY_BY_PROVIDER = {"slack": "SLACK_OWNER_USER_ID", "telegram": "ALLOWED_CHAT_ID"}
+#
+# OWNERKEYSPLIT1204: why TELEGRAM_OWNER_USER_ID is tried FIRST for Telegram.
+#
+# src/owner-identity.ts (resolveOwnerIdentity) already reads that setting AHEAD of ALLOWED_CHAT_ID to
+# decide who may run the owner's chat commands, and scripts/hooks/marveen-commands.py does the same
+# (OWNERAUTHGUESS1106). This hook read ALLOWED_CHAT_ID alone, so on an install whose owner is not the
+# chat id in .env the answers SPLIT: naming the owner on the settings page moved the chat commands to
+# them, and every prompt of theirs was still replayed as 'paired' -- "not the owner", as data, with a
+# warning not to act on it. They experience it as the agent constantly deferring to someone else.
+#
+# Measured on a live two-person install (2026-12-04): the person named in OWNER_NAME had 52 inbound
+# rows, every one of them 'paired', because .env still carried the installing person's chat id.
+#
+# Rewriting that .env line is NOT the fix, and this is the trap the precedence exists to avoid:
+# ALLOWED_CHAT_ID is also the MEMORY KEY (src/db.ts saveAgentMemory writes it into memories.chat_id,
+# recentMemories / getMemoriesForChat filter on it) and there is no migration, so changing it silently
+# orphans every memory written before the change. Reading the settings key first leaves the memory key
+# exactly where it is. Unset -- every install that has not named an owner on the settings page -- the
+# answer here is byte-identical to before.
+OWNER_KEYS_BY_PROVIDER = {"slack": ("SLACK_OWNER_USER_ID",), "telegram": ("TELEGRAM_OWNER_USER_ID", "ALLOWED_CHAT_ID")}
 OVERRIDES_NAME = "config-overrides.json"  # read only, never written here
 
 
@@ -353,7 +372,9 @@ def _owner_install_dir():
 # ENVRELAXGATE1104 step 2: the registry's overrides-only keys read here. Every change of SLACK_OWNER_USER_ID loosens
 # it (its registry `loosens`), so a .env line can never tighten it and never counts: the override alone decides, and a
 # blank override means "not set", never a fall-through to .env. ALLOWED_CHAT_ID is no registry key: it keeps the .env.
-OVERRIDES_ONLY_KEYS = frozenset({"SLACK_OWNER_USER_ID"})
+# TELEGRAM_OWNER_USER_ID is the Telegram twin of SLACK_OWNER_USER_ID and carries the same registry `loosens` (ANY
+# change of it needs the owner's session, src/config-registry.ts), so it is read the same way: the override alone.
+OVERRIDES_ONLY_KEYS = frozenset({"SLACK_OWNER_USER_ID", "TELEGRAM_OWNER_USER_ID"})
 
 
 def _setting(install_dir, key):
@@ -373,17 +394,30 @@ def _setting(install_dir, key):
     return v.strip() if isinstance(v, str) and v.strip() else None
 
 
+def _explicit_owner(install_dir, provider, key):
+    """One configured key's value as an owner id, or None when it names no person.
+
+    The Telegram guard is the reason a key can be SKIPPED rather than accepted, and skipping is what
+    lets the next key in the provider's order answer (OWNERKEYSPLIT1204): a settings page holding a
+    group id must not silence a perfectly good ALLOWED_CHAT_ID behind it."""
+    value = _setting(install_dir, key)
+    if provider == "telegram" and value and (value == "0" or not value.isdigit()):
+        # a negative (group) chat id names no person; an explicit "0" means not set (CHATID0, as in
+        # src/owner-chat.ts and scripts/lib/owner_chat.py), so the next key / the sole DM entry decides (#2965)
+        return None
+    return value or None
+
+
 def _owner_id(provider, cache):
     if provider in cache:
         return cache[provider]
     owner = None
     install_dir = _owner_install_dir()
-    key = OWNER_KEY_BY_PROVIDER.get(provider)
-    explicit = _setting(install_dir, key) if key else None
-    if provider == "telegram" and explicit and (explicit == "0" or not explicit.isdigit()):
-        # a negative (group) chat id names no person; an explicit "0" means not set (CHATID0, as in
-        # src/owner-chat.ts and scripts/lib/owner_chat.py), so the sole DM-allowlist entry decides (#2965)
-        explicit = None
+    explicit = None
+    for key in OWNER_KEYS_BY_PROVIDER.get(provider, ()):
+        explicit = _explicit_owner(install_dir, provider, key)
+        if explicit:
+            break
     if explicit:
         owner = explicit
     elif provider in SENDER_KEY:
