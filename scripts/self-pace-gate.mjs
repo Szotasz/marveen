@@ -1803,6 +1803,9 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // it could swap the agent the owner approved for another one, or mark a spec consumed so it never runs.
 // schedule_change_specs (SCHEDPROPOSAL1126): the same for a proposed scheduled-task change (preCheck included).
 // voice_action_specs (VOICEACTION1204): the same for a text the owner approves word for word.
+// egress_domain_specs (EGRESSDOMAINAPPROVE1206): the same for the domains the owner opens for direct fetches; it also
+// holds the allowlist transition the baseline treats as approved, so an agent that could write it could silence the
+// alarm on its own allowlist edit.
 // support_consents and support_password_state (SUPPORTKULCS1109, D5): the owner's consent to support access, with
 // how and why it ended, and the support password bucket. An agent that could write them could forge or erase the
 // trail of an enabling, or lift the lock that stands in front of enabling.
@@ -1813,7 +1816,7 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // voice the next time the owner runs that command. The dashboard's owner-gated CRUD is the only writer.
 // inbound_sig_log (HMACINBOUND1125): how many times each server-signed agent_messages row was delivered and how many
 // times the server allowed; an agent that could write it could re-arm a delivered owner-voiced row or an old STOP.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'egress_domain_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the

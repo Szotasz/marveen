@@ -473,6 +473,26 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(seen).toHaveLength(1)
   })
 
+  // EGRESSDOMAINAPPROVE1206: the domains on the command line (checked here), the reason from a file; one POST.
+  it('egress-request sends the domains and the reason to /api/egress-domain-requests; a bad domain or an empty reason sends nothing', async () => {
+    const r = await run(['egress-request', 'dani', file('er.txt', 'Az árlista kell\n'), 'example.org', 'api.example.net'])
+    expect(r.code, r.stderr).toBe(0)
+    const last = seen[seen.length - 1]!
+    expect([last.method, last.url]).toEqual(['POST', '/api/egress-domain-requests'])
+    expect(JSON.parse(last.body)).toEqual({ domains: ['example.org', 'api.example.net'], reason: 'Az árlista kell' })
+    expect(last.headers['x-agent-id']).toBe('dani')
+    const before = seen.length
+    for (const args of [
+      ['egress-request', 'dani', file('er2.txt', 'x'), '*.example.org'],
+      ['egress-request', 'dani', file('er3.txt', 'x'), '10.0.0.1'],
+      ['egress-request', 'dani', file('er4.txt', 'x'), 'com'],
+      ['egress-request', 'dani', file('er5.txt', 'x'), 'https://example.org'],
+      ['egress-request', 'dani', file('er6.txt', ' \n'), 'example.org'],
+      ['egress-request', 'dani', file('er7.txt', 'x')],
+    ]) expect((await run(args)).code, args.join(' ')).toBe(2)
+    expect(seen.length).toBe(before)
+  })
+
   // APPROVALSLACK1030 (2): the letter goes with the request, so the server can recompute its anchor.
   it('approval-request --payload-file sends the JSON object as action_payload; a broken file sends nothing', async () => {
     const env = { envelope: { to: ['a@example.com'], cc: [], text: 'Szia' } }
@@ -695,6 +715,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "memory-list": ["dani", "hot"], "memory-move": ["5", "cold", "dani"],',
     '        "memory-update": ["5", "dani", f], "daily-log": ["dani", f], "taskstate-save": ["dani", j],',
     '        "approval-request": ["dani", "memory_maintenance", "60", f], "approval-status": ["ap-1"],',
+    '        "egress-request": ["dani", f, "example.org"],',
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',

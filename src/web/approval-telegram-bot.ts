@@ -36,6 +36,7 @@ import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
+import { verifiedEgressDomainSpec, renderEgressDomain, egressDomainOutcome, EGRESS_DOMAIN_CATEGORY } from './egress-domain-approval.js'
 import { getApproval } from '../db.js'
 import type { ApprovalLang } from './approval-texts.js'
 
@@ -154,6 +155,13 @@ const T = {
       approved: 'Jóváhagyva. Pontosan ez a levél mehet ki, egyszer, 30 percen belül.',
       rejected: 'Elutasítva. A levél nem megy ki.',
     },
+    egressTitle: (id: string) => `Jóváhagyás kell: kimenő domain engedélyezése (${id})`,
+    egressTooLong: (id: string) => `Jóváhagyás kell: kimenő domain engedélyezése (${id}). A kérés túl hosszú egy Telegram-üzenethez, ezért csak a dashboardon dönthető el.`,
+    egressResult: {
+      approved: 'Jóváhagyva. A domainek felkerültek mindkét listára (WebFetch és Bash-curl).',
+      rejected: 'Elutasítva. Egyik lista sem változik.',
+      notApplied: (outcome: string) => `Jóváhagyva, de a domaineket a szerver NEM írta be (${outcome}). Nézd meg a dashboardon.`,
+    },
   },
   en: {
     approve: 'Approve', reject: 'Reject',
@@ -173,6 +181,13 @@ const T = {
     emailResult: {
       approved: 'Approved. Exactly this email may go out, once, within 30 minutes.',
       rejected: 'Rejected. The email does not go out.',
+    },
+    egressTitle: (id: string) => `Approval needed: open outbound domains (${id})`,
+    egressTooLong: (id: string) => `Approval needed: open outbound domains (${id}). The request is too long for one Telegram message, so it can be decided on the dashboard only.`,
+    egressResult: {
+      approved: 'Approved. The domains are in both lists now (WebFetch and Bash curl).',
+      rejected: 'Rejected. Neither list changes.',
+      notApplied: (outcome: string) => `Approved, but the server did NOT write the domains (${outcome}). Check the dashboard.`,
     },
   },
 } as const
@@ -204,6 +219,14 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
       tooLong: t.emailTooLong(approval.id),
     } : null
   }
+  if (approval.category === EGRESS_DOMAIN_CATEGORY) {
+    // EGRESSDOMAINAPPROVE1206: the stored request, only while it still hashes to the approval
+    const spec = verifiedEgressDomainSpec(approval)
+    return spec ? {
+      text: `${t.egressTitle(approval.id)}\n\n${renderEgressDomain(spec, approval.content_hash, lang)}\n\n${t.footer}`,
+      tooLong: t.egressTooLong(approval.id),
+    } : null
+  }
   return null
 }
 
@@ -211,7 +234,7 @@ function verifiedPostText(approval: Approval, lang: ApprovalLang): { text: strin
  *  says why it did not go out. */
 export async function postApprovalToTelegramBot(approval: Approval, lang: ApprovalLang, deps: TelegramApprovalDeps): Promise<TelegramPostOutcome> {
   try {
-    if (approval.category !== 'agent_create' && approval.category !== 'email_send') return 'not_supported'
+    if (approval.category !== 'agent_create' && approval.category !== 'email_send' && approval.category !== EGRESS_DOMAIN_CATEGORY) return 'not_supported'
     const route = telegramApprovalRoute(deps)
     if (!route.ok) {
       reportSetupError(route, deps)
@@ -315,8 +338,14 @@ export async function handleTelegramUpdate(u: Update, ctx: { token: string; owne
   const status = match[1] === 'a' ? 'approved' as const : 'rejected' as const
   const d = decideApprovalFromTelegram({ approvalId: post.approval_id, status, updateId: u.update_id, ownerUserId: ctx.owner })
   // EMAILTGBOT1201: the outcome in the words of the request's category
-  const isEmail = (d.approval ?? getApproval(post.approval_id))?.category === 'email_send'
-  const word = d.outcome === 'decided' ? (isEmail ? t.emailResult[status] : t.result[status])
+  const category = (d.approval ?? getApproval(post.approval_id))?.category
+  const isEmail = category === 'email_send'
+  // EGRESSDOMAINAPPROVE1206: the consumer ran inside the decision; an approval it could not apply is said as such
+  const egressOutcome = d.outcome === 'decided' && status === 'approved' && category === EGRESS_DOMAIN_CATEGORY ? egressDomainOutcome(post.approval_id) : null
+  const word = d.outcome === 'decided'
+    ? (category === EGRESS_DOMAIN_CATEGORY
+        ? (status === 'approved' && egressOutcome !== 'applied' ? t.egressResult.notApplied(egressOutcome ?? 'no outcome') : t.egressResult[status])
+        : isEmail ? t.emailResult[status] : t.result[status])
     : d.outcome === 'post_already_used' || d.outcome === 'update_already_used' ? t.result.used
     : t.result[d.outcome]
   answer(word)

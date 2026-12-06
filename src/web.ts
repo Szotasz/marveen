@@ -126,6 +126,7 @@ import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionS
 import { registerAgentCreateConsumer, sweepAgentCreateOnStart } from './web/agent-create-approval.js'
 import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './web/schedule-change-approval.js'
 import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
+import { registerEgressDomainConsumer, sweepEgressDomainOnStart, approvedAllowlistChange } from './web/egress-domain-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
@@ -744,6 +745,9 @@ export function startWebServer(port = 3420): http.Server {
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
+  // EGRESSDOMAINAPPROVE1206: the same for egress_domain requests (the owner opens domains for direct fetches)
+  registerEgressDomainConsumer()
+  try { sweepEgressDomainOnStart() } catch (err) { logger.error({ err }, 'egress_domain start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
   // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
@@ -939,7 +943,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       // EGRESSSELFEDIT824: hash baseline + a report of every change to the allowlist, by any
       // route. Same placement as the re-render watcher: only the instance that owns the hooks
       // watches the shared store, a worktree / sandbox instance does not.
-      watchEgressAllowlistBaseline(STORE_DIR, queueAllowlistReport)
+      // EGRESSDOMAINAPPROVE1206: the server's own write of an owner-approved egress_domain request is no alarm.
+      watchEgressAllowlistBaseline(STORE_DIR, queueAllowlistReport, 5000, approvedAllowlistChange)
       if (pruned.length) logger.info({ pruned }, 'Stale hook entries pruned from agent settings.json')
       if (patched.length) logger.info({ patched }, 'PreCompact hook backfilled into agent settings.json')
       if (rootPatched.length) logger.info({ patched: rootPatched }, 'CLAUDE.md install-anchored paths re-anchored on the current PROJECT_ROOT (HOSTMOVE923)')

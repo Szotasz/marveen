@@ -33,6 +33,7 @@ import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
 import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
+import { fileEgressDomainRequest, egressDomainOutcome, EGRESS_DOMAIN_CATEGORY } from '../egress-domain-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -260,6 +261,12 @@ export const telegramApprovalDeps: TelegramApprovalDeps = {
 let emailSendTelegramPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps)
 export function _setEmailSendTelegramPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
   emailSendTelegramPoster = fn ?? ((approval, lang) => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps))
+}
+
+/** EGRESSDOMAINAPPROVE1206: the egress_domain post to the Telegram approval bot (a seam for the tests). */
+let egressDomainTelegramPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps)
+export function _setEgressDomainTelegramPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
+  egressDomainTelegramPoster = fn ?? ((approval, lang) => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps))
 }
 
 /** APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's posts, read by the server (idle while off). */
@@ -640,6 +647,36 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/egress-domain-requests -- EGRESSDOMAINAPPROVE1206: an agent (a sub-agent's own token too: nothing is
+  // written to the egress lists here) asks for domains to be opened, with a reason. The server validates and stores the
+  // request and opens an egress_domain approval bound to its hash; only the owner's approval (the approval bot's button
+  // or the dashboard with the owner's session) writes the lists, through the category's consumer.
+  if (path === '/api/egress-domain-requests' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 16 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const header = req.headers['x-agent-id']
+    const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) && isKnownAgent(header) ? header : 'unknown'
+    const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? declared) : declared
+    const lang = approvalTextLang()
+    const r = fileEgressDomainRequest(requestedBy, body, lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) {
+          notifyOwner(approval, null, true, lang)
+          // The approval bot's buttons when it is switched on (never blocks; otherwise the dashboard decides).
+          void egressDomainTelegramPoster(approval, lang).catch((err: unknown) => logger.error({ approvalId: approval.id, err: err instanceof Error ? err.message : String(err) }, 'egress_domain: the Telegram approval post failed'))
+        }
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'egress_domain request filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/voice-actions -- VOICEACTION1204: an agent (a sub-agent's own token too: nothing is executed here) files a
   // short text from a conversation for the owner to approve word for word. The server validates and stores it and opens
   // a voice_action approval bound to its hash; only the owner's approval delivers it, once, to the main agent as data.
@@ -691,7 +728,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // exact call as payload. A caller-filed row could carry a call's hash under a harmless text.
     // SCHEDPROPOSAL1126: likewise schedule_change (filed by POST /api/schedule-proposals with its stored spec).
     // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
-    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY) {
+    // EGRESSDOMAINAPPROVE1206: likewise egress_domain (filed by POST /api/egress-domain-requests with its stored spec).
+    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY || category.trim() === EGRESS_DOMAIN_CATEGORY) {
       json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }
@@ -984,7 +1022,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // gate above), and only through the decision core with the hash the dashboard showed the owner: never by a plain
     // status write. Rejecting it stays a status write.
     // SCHEDPROPOSAL1126: a schedule_change proposal the same way. VOICEACTION1204: a voice_action proposal too.
-    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY) && status === 'approved') {
+    // EGRESSDOMAINAPPROVE1206: an egress_domain request too.
+    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY || target?.category === EGRESS_DOMAIN_CATEGORY) && status === 'approved') {
       const shown = body.content_hash
       if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
         json(res, { error: `content_hash (the hash the owner was shown) is required to approve this ${target.category} request` }, 400)
@@ -1003,6 +1042,14 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       }
       // VOICEACTION1204 (Geri's review of #3322): likewise an approved text the main agent was not told about. The
       // approval is spent once and nothing delivers it again, so a 200 here would be a false success.
+      // EGRESSDOMAINAPPROVE1206: an approved domain that is not in the lists is no success either.
+      if (target.category === EGRESS_DOMAIN_CATEGORY) {
+        const outcome = egressDomainOutcome(target.id)
+        if (outcome !== 'applied') {
+          json(res, { error: `Approved, but the domains were NOT written: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
       if (target.category === VOICE_ACTION_CATEGORY) {
         const outcome = voiceActionOutcome(target.id)
         if (outcome !== 'delivered') {
