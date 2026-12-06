@@ -44,7 +44,7 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -1320,6 +1320,40 @@ export function sharedEnvAuthKeysCopiedTo(name: string): string[] {
   return shared.filter((k) => present.has(k))
 }
 
+// HOOKSTRIPOWNDIR1206: the keys the #1305 hook strip and the ENVRELAXGATE1104 follow-up drop from an isolated
+// settings.json (provisionIsolatedConfigDir below deletes the same two).
+const OWN_CONFIG_DIR_STRIPPED_KEYS = ['hooks', 'disableAllHooks'] as const
+
+// HOOKSTRIPOWNDIR1206: an agent whose agent-config.json (or plan) sets claudeConfigDir to its OWN isolated dir
+// (agents/<name>/.claude-config) never reaches provisionIsolatedConfigDir: the launcher treats every configured dir
+// as operator-owned and skips the auto-isolation. So the hook strip never ran on it, and a settings.json written
+// before #1305 kept the old user-global hooks next to the project-scope ones: every gate fired twice (measured
+// 2026-12-06 on dipike, a custom-provider agent configured this way: 7 hooks double-registered). Only that dir is
+// touched: any other configured dir is an operator login dir whose hooks are the operator's own. Returns true
+// when the file was rewritten.
+export function stripHookKeysFromOwnConfigDir(name: string, configDir: string): boolean {
+  const own = agentIsolatedConfigDir(name)
+  let same = false
+  try { same = realpathSync(configDir) === realpathSync(own) } catch { same = false }
+  if (!same) return false
+  const path = join(own, 'settings.json')
+  let parsed: unknown
+  try { parsed = JSON.parse(readFileSync(path, 'utf-8')) } catch { return false }
+  if (!isPlainObject(parsed)) return false
+  const dropped = OWN_CONFIG_DIR_STRIPPED_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(parsed, k))
+  if (dropped.length === 0) return false
+  for (const k of dropped) delete parsed[k]
+  try {
+    writeJsonAtomic(path, parsed)
+  } catch (err) {
+    logger.warn({ err, name, path }, 'configured-config-dir: could not rewrite the own settings.json without its hook keys')
+    return false
+  }
+  // Key names only: a settings.json may hold secrets.
+  logger.info({ name, path, keys: dropped }, 'configured-config-dir: dropped hook keys from the agent\'s own config dir (HOOKSTRIPOWNDIR1206)')
+  return true
+}
+
 function provisionIsolatedConfigDir(
   cfg: string,
   cwd: string,
@@ -1922,7 +1956,7 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
     }
   }
 
-  const envPrefix = `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && `
+  const envPrefix = `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(readAgentCustomProviderContextTokens(agentName))}`
   return { envPrefix, customApiKeyForApproval, model }
 }
 
@@ -2043,11 +2077,25 @@ export function shSingleQuote(value: string): string {
  */
 export type ProviderKind = 'claude' | 'deepseek' | 'minimax' | 'openrouter' | 'ollama' | 'custom'
 
+/**
+ * SPLASHCTX1206: the context window Claude Code is told for a custom provider's model, from the agent's
+ * customProviderContextTokens. Claude Code assumes 1M tokens for a model id it does not know, so a server with a smaller
+ * window fails before compaction. Digits only, so the value is safe in the command string; '' when none is set.
+ * The context guard reads the same field (context-guard-runner.ts customProviderWindow): the two are a pair.
+ */
+export function customProviderContextExport(tokens: number | null | undefined): string {
+  return typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 && /^\d+$/.test(String(tokens))
+    ? `export CLAUDE_CODE_MAX_CONTEXT_TOKENS=${tokens} && `
+    : ''
+}
+
 export function resolveProviderEnv(
   model: string,
   /** A titok SHELL-HIVATKOZASA (pl. `"$(cat '/ut')"`), NEM az erteke. Lasd `launchSecretRef`. */
   secretShellRef: (id: string) => string | null,
   customProviderDef?: CustomProviderDef | null,
+  /** The agent's customProviderContextTokens; only the custom-provider branch uses it. */
+  customContextTokens?: number | null,
 ): { provider: ProviderKind; exportsStr: string } {
   // Generic custom-provider env: built from the provider definition stored in
   // store/custom-providers.json. Only Anthropic-Messages-compatible endpoints
@@ -2075,7 +2123,7 @@ export function resolveProviderEnv(
     }
     return {
       provider: 'custom',
-      exportsStr: `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && `,
+      exportsStr: `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(customContextTokens)}`,
     }
   }
   const isClaude = model.startsWith('claude-')
@@ -3231,7 +3279,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       providerEnv = resolveProviderEnv(model, (id) => {
         const ertek = (getSecret(id) ?? '').trim()
         return ertek ? launchSecretRef(`${name}.${id}`, ertek) : null
-      }, customProviderDef).exportsStr
+      }, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null).exportsStr
     } catch (err) {
       // Custom-provider vault key missing (deleted from the vault after the
       // provider was configured). Abort launch with a clear error rather than
@@ -3515,6 +3563,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     let claudeConfigDir = planResolution.configDir
     // Operator-configured, before any auto-isolation below (BYOSUBUNSET1018).
     const configuredConfigDir = claudeConfigDir !== null
+    // HOOKSTRIPOWNDIR1206: a configured dir that is the agent's own isolated dir skips provisioning, so it gets the
+    // hook strip here (a no-op for any other dir and for a file without the keys).
+    if (claudeConfigDir !== null && name !== MAIN_AGENT_ID) stripHookKeysFromOwnConfigDir(name, claudeConfigDir)
     let oauthTokenEnv = ''
     // SUBPLANTOKEN1110: a token-mode plan. Decided and checked BEFORE the
     // launch: the agent either runs on the plan's own token in its isolated

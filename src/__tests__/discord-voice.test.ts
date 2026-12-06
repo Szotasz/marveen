@@ -695,3 +695,19 @@ describe('server.ts wiring (both versions)', () => {
     expect(readFileSync(join(VENDOR, '0.0.6', 'overlay', 'marveen-voice.ts'), 'utf-8')).toBe(readFileSync(join(VENDOR, '0.0.4', 'overlay', 'marveen-voice.ts'), 'utf-8'))
   })
 })
+
+describe('the voice libraries\' lockfile (scripts/voice/discord-js)', () => {
+  const D = join(__dirname, '..', '..', 'scripts', 'voice', 'discord-js')
+  const pkg = JSON.parse(readFileSync(join(D, 'package.json'), 'utf-8'))
+  const lock = JSON.parse(readFileSync(join(D, 'package-lock.json'), 'utf-8'))
+  it('the only opusscript in the lock is the pinned one, so prism-media under @discordjs/voice encodes with it', () => {
+    const copies = Object.entries(lock.packages as Record<string, { version: string }>).filter(([k]) => k.endsWith('node_modules/opusscript'))
+    expect(copies).toEqual([['node_modules/opusscript', expect.objectContaining({ version: pkg.dependencies.opusscript })]])
+    expect(pkg.overrides).toEqual({ opusscript: '$opusscript' })
+  })
+  it('install-voice.sh checks the copy prism-media loads against the pin', () => {
+    const s = readFileSync(join(__dirname, '..', '..', 'scripts', 'install-voice.sh'), 'utf-8')
+    expect(s).toContain("require.resolve('opusscript/package.json', { paths: [prism] })")
+    expect(s).toContain("want = require('./package.json').dependencies.opusscript")
+  })
+})
