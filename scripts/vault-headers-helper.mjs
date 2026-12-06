@@ -41,6 +41,11 @@ for (const arg of process.argv.slice(2)) {
   const vaultId = (sep >= 0 ? rest.slice(sep + 3) : rest).trim()
   if (!headerName || !vaultId) continue
   // VAULTLOGIN1112: a web login password never leaves as a header either.
+  // GMAILSENDDRAFT1201: a mail sending credential never leaves as a header (isMailSendSecretId in vault-acl.ts).
+  if (vaultId.toLowerCase().startsWith('mail-send-')) {
+    process.stderr.write(`vault-headers-helper: refused, mail sending credentials are not sent as headers: "${vaultId}"\n`)
+    continue
+  }
   if (vaultId.toLowerCase().startsWith('web-login-')) {
     process.stderr.write(`vault-headers-helper: refused, web login passwords are not sent as headers: "${vaultId}"\n`)
     continue

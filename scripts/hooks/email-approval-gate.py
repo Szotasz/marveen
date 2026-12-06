@@ -1371,7 +1371,8 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
 #   python3 <SENDER.py> FLAGS...   or   [npx] tsx <SENDER.ts> send FLAGS...
 #   [<<'EOF' ... EOF | < FILE] [2>&1] [| tail -N | head -N]
 #
-#   SENDER  literally <root>/scripts/support-mail/send.py or
+#   SENDER  literally <root>/scripts/support-mail/send.py,
+#           <root>/scripts/gmail-send-draft.py (GMAILSENDDRAFT1201, python3) or
 #           <root>/scripts/graph-mail.ts (<root> = this hook's own project,
 #           a path that is its own realpath), or the same relative path when
 #           the payload's cwd IS <root>. No `cd`, no other path semantics: a
@@ -1398,8 +1399,14 @@ _SENDER_FLAGS = {
     # flags like --html; without them here a signed or threaded send of the
     # project's own sender was denied as non-canonical.
     "graph-mail.ts": ({"--to", "--cc", "--subject", "--body", "--attach", "--reply-to"}, {"--html", "--signature"}),
+    # GMAILSENDDRAFT1201: the draft sender reads the draft itself (drafts.get),
+    # checks the letter it read with sender_check.py and sends those bytes; its
+    # one flag names the draft.
+    "gmail-send-draft.py": ({"--draft-id"}, set()),
 }
-_CANONICAL_RELATIVE = {"scripts/support-mail/send.py": "send.py", "scripts/graph-mail.ts": "graph-mail.ts"}
+_CANONICAL_RELATIVE = {"scripts/support-mail/send.py": "send.py", "scripts/graph-mail.ts": "graph-mail.ts",
+                       "scripts/gmail-send-draft.py": "gmail-send-draft.py"}
+_PYTHON_SENDERS = frozenset({"send.py", "gmail-send-draft.py"})
 
 
 class _NotCanonical(ValueError):
@@ -1508,7 +1515,7 @@ def canonical_sender_send(cmd: str, cwd) -> bool:
         if k >= len(words):
             return False
         short = _canonical_sender(words[k], cwd)
-        if not short or (short == "send.py") != (words[0] == "python3"):
+        if not short or (short in _PYTHON_SENDERS) != (words[0] == "python3"):
             return False
         value_flags, bool_flags = _SENDER_FLAGS[short]
         args = words[k + 1:]
@@ -1607,7 +1614,7 @@ def names_own_sender(cmd: str, cwd) -> bool:
             elif here:
                 bases.append(os.path.join(here, d))
     for w in words:
-        if os.path.basename(w) not in ("send.py", "graph-mail.ts", "graph-mail.js"):
+        if os.path.basename(w) not in ("send.py", "graph-mail.ts", "graph-mail.js", "gmail-send-draft.py"):
             continue
         cands = [w] if os.path.isabs(w) else [os.path.join(b, w) for b in bases if os.path.isabs(b)]
         if any(os.path.realpath(c) in targets for c in cands):
@@ -1618,7 +1625,8 @@ def names_own_sender(cmd: str, cwd) -> bool:
 def canonical_forms_text() -> str:
     """The Bash send forms whose level-2 approval the SENDER consumes."""
     return ("`python3 scripts/support-mail/send.py --flag 'ertek' ...` vagy "
-            "`npx tsx scripts/graph-mail.ts send --flag 'ertek' ...` a projekt gyokerebol, cd "
+            "`npx tsx scripts/graph-mail.ts send --flag 'ertek' ...` vagy "
+            "`python3 scripts/gmail-send-draft.py --draft-id <id>` a projekt gyokerebol, cd "
             "nelkul, vagy ugyanez a projekt abszolut (szimlink nelkuli) utvonalaval; a torzs "
             "literal, vagy <<'EOF' heredoc, utana semmi mas parancs")
 
