@@ -447,6 +447,10 @@ export function allowlistBashSegmentAllowed(seg, ctx) {
 //                                     sub-agent must not write for itself (card f2ccb0bb)
 //   .approval-bot-token, .approval-bot-key -- the owner's approval bot and the key its button data is
 //                                     signed with (src/approval-bot.ts, #2160)
+//   bash-egress-download.jsonl     -- the download-only class's record (EGRESSDOWNLOAD1201): the hourly
+//                                     threshold is counted from it, so an agent that could empty,
+//                                     unread or forge it would lift its own threshold. Its writer is
+//                                     the bash-egress-parser hook process, which this gate never sees.
 // Their writers are the owner, the main agent and, for config-overrides.json, the dashboard
 // process; none of them runs this gate. Unlike the allowlist, these have no hash baseline yet,
 // so what this gate cannot see (a path built at runtime) is not reported after the fact.
@@ -460,6 +464,7 @@ export const PROTECTED_STORE_FILES = new Set([
   'agent-send-exceptions.json',
   '.approval-bot-token',
   '.approval-bot-key',
+  'bash-egress-download.jsonl',
 ])
 // The file, or a glob that starts on its name. The prefixes are long enough that this gate's
 // and the features' own sources (bash-sandbox.ts, config-registry.ts) stay out of it; the
@@ -472,7 +477,7 @@ export const PROTECTED_STORE_FILES = new Set([
 // word, so a glob over the store file (store/agent-send*) is caught -- a glob over the fixture
 // (agent-send-exception-*) is then caught too, the same trade the email-standing prefix makes.
 const PROTECTED_MENTION_RX =
-  /(?:egress[-_]?vendor[-_]?hosts(?:[-_][\w.-]*)?|config[-_]?overrides|bash[-_]?sandbox[-_]?write[-_]?paths|email[-_]?standing[-_]?recipients|agent[-_]?send[-_]?exceptions)\.json|\.approval[-_]?bot[-_]?(?:token|key)\b|(?:egress[-_]?vendor|config[-_]?overrid|bash[-_]?sandbox[-_]?write|email[-_]?standing|\.approval[-_]?bot|agent[-_]?send)[\w.-]*[*?[]/i
+  /(?:egress[-_]?vendor[-_]?hosts(?:[-_][\w.-]*)?|config[-_]?overrides|bash[-_]?sandbox[-_]?write[-_]?paths|email[-_]?standing[-_]?recipients|agent[-_]?send[-_]?exceptions)\.json|\.approval[-_]?bot[-_]?(?:token|key)\b|bash[-_]?egress[-_]?download\.jsonl|(?:egress[-_]?vendor|config[-_]?overrid|bash[-_]?sandbox[-_]?write|email[-_]?standing|\.approval[-_]?bot|agent[-_]?send|bash[-_]?egress[-_]?download)[\w.-]*[*?[]/i
 
 // One rule for every protected store object: a segment that mentions it may only be a plain
 // READ, and no output redirect in it may point at it (or at a target built at runtime).
@@ -5463,8 +5468,8 @@ const INBOUND_SIG_KEY_GATE_MSG =
 const PROTECTED_STORE_GATE_MSG =
   'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a ' +
   'store/egress-vendor-hosts.json, store/egress-vendor-hosts-<agent>.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, ' +
-  'store/email-standing-recipients.json, store/agent-send-exceptions.json, store/.approval-bot-token es store/.approval-bot-key ' +
-  'fajlt: mindegyik RAD vonatkozo kapu beallitasa. ' +
+  'store/email-standing-recipients.json, store/agent-send-exceptions.json, store/.approval-bot-token, store/.approval-bot-key ' +
+  'es store/bash-egress-download.jsonl fajlt: mindegyik RAD vonatkozo kapu beallitasa vagy nyilvantartasa. ' +
   'Ha valtoztatas kell, kerd a fo agenst (inter-agent uzenet: mit es miert); o a gazda ' +
   'jovahagyasaval irja. Olvasni szabad: cat / grep / jq a fajlra (ertelmezo -- python, node -- nem).'
 
