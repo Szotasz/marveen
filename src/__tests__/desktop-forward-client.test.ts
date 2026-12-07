@@ -140,6 +140,7 @@ describe('forwardToDesktop with a bearer key (phase 4)', () => {
     otherAuth.length = 0
     const out = await forwardToDesktop(`${base}/hop`, { kind: 'tools' }, { ...BOUNDS, bearerKey: KEY })
     expect(out).toEqual({ ok: false, code: 'upstream_error' })
-    for (const a of otherAuth) expect(a ?? '').not.toContain(KEY)
+    // the SDK's same-origin policy: the other origin gets no request at all (fetch alone would follow and only drop the header)
+    expect(otherAuth).toEqual([])
   })
 })
