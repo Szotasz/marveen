@@ -2,7 +2,8 @@
 // It offers five tools (desktop_list, desktop_lease, desktop_release, desktop_tools, desktop_call) and turns each
 // into a request to the dashboard of this install (the marveen-desktop entry in the agent's .mcp.json names this
 // script and the agent). It talks only to the dashboard on this machine: a dashboard address that is not a
-// loopback address is refused before any request.
+// loopback address is refused before any request. Every local refusal names a code ("<code>: <message>"), like
+// the dashboard's refusals; an answer to a refused dashboard request keeps the dashboard's code as before.
 //
 // The lease key of a granted lease lives in this process's memory only: never in a tool answer, never on stdout
 // or stderr, never in a file. An agent whose session restarts loses its key; such a lease ends at its expiry or
@@ -43,11 +44,12 @@ async function request(method, path, { body, key } = {}) {
 function text(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] }
 }
-function failure(message) {
-  return { content: [{ type: 'text', text: message }], isError: true }
+function failure(code, message) {
+  return { content: [{ type: 'text', text: `${code}: ${message}` }], isError: true }
 }
+// A dashboard refusal keeps the dashboard's own code in its text, so it is not prefixed with a local one.
 function refused(tool, r) {
-  return failure(`${tool} refused: ${r.code}` + (r.error ? ` (${r.error})` : ''))
+  return { content: [{ type: 'text', text: `${tool} refused: ${r.code}` + (r.error ? ` (${r.error})` : '') }], isError: true }
 }
 
 const DESKTOP_PROP = { type: 'string', description: 'The desktop id, as desktop_list answers it.' }
@@ -90,12 +92,12 @@ const TOOLS = [
 const NO_KEY = (id) => `No lease key for ${id} in this session: lease the desktop with desktop_lease first.`
 
 async function callTool(name, args) {
-  if (!TOOLS.some((t) => t.name === name)) return failure(`Unknown tool: ${name}`)
-  if (!isLoopbackUrl(BASE)) return failure('The dashboard address is not a loopback address on this machine; nothing was sent.')
+  if (!TOOLS.some((t) => t.name === name)) return failure('unknown_tool', `Unknown tool: ${name}`)
+  if (!isLoopbackUrl(BASE)) return failure('not_loopback', 'The dashboard address is not a loopback address on this machine; nothing was sent.')
   let id = ''
   if (name !== 'desktop_list') {
     id = args.desktop
-    if (typeof id !== 'string' || !DESKTOP_ID_RE.test(id)) return failure('desktop must be a desktop id (lowercase letters, digits and hyphens, at most 64)')
+    if (typeof id !== 'string' || !DESKTOP_ID_RE.test(id)) return failure('bad_desktop_id', 'desktop must be a desktop id (lowercase letters, digits and hyphens, at most 64)')
   }
   switch (name) {
     case 'desktop_list': {
@@ -104,7 +106,7 @@ async function callTool(name, args) {
     }
     case 'desktop_lease': {
       const ttl = args.ttlSeconds
-      if (ttl !== undefined && !Number.isInteger(ttl)) return failure('ttlSeconds must be a whole number of seconds')
+      if (ttl !== undefined && !Number.isInteger(ttl)) return failure('bad_ttl', 'ttlSeconds must be a whole number of seconds')
       const r = await request('POST', `/api/desktops/${id}/lease`, { body: ttl === undefined ? {} : { ttlSeconds: ttl } })
       if (!r.ok) return refused('desktop_lease', r)
       if (typeof r.data.leaseKey === 'string') keys.set(id, r.data.leaseKey)
@@ -121,24 +123,24 @@ async function callTool(name, args) {
     }
     case 'desktop_tools': {
       const key = keys.get(id)
-      if (!key) return failure(NO_KEY(id))
+      if (!key) return failure('no_lease_key', NO_KEY(id))
       const r = await request('POST', `/api/desktops/${id}/tools`, { key })
       return r.ok ? text(r.data.tools ?? []) : refused('desktop_tools', r)
     }
     case 'desktop_call': {
       const key = keys.get(id)
-      if (!key) return failure(NO_KEY(id))
+      if (!key) return failure('no_lease_key', NO_KEY(id))
       const tool = args.tool
-      if (typeof tool !== 'string' || tool === '') return failure('tool must be the name of a tool on the desktop')
+      if (typeof tool !== 'string' || tool === '') return failure('bad_tool', 'tool must be the name of a tool on the desktop')
       const a = args.arguments
-      if (a !== undefined && (typeof a !== 'object' || a === null || Array.isArray(a))) return failure('arguments must be a JSON object')
+      if (a !== undefined && (typeof a !== 'object' || a === null || Array.isArray(a))) return failure('bad_arguments', 'arguments must be a JSON object')
       const r = await request('POST', `/api/desktops/${id}/call`, { key, body: { name: tool, arguments: a === undefined ? {} : a } })
       if (!r.ok) return refused('desktop_call', r)
       const result = r.data.result
       return { content: Array.isArray(result?.content) ? result.content : [], ...(result?.isError === true ? { isError: true } : {}) }
     }
   }
-  return failure(`Unknown tool: ${name}`)
+  return failure('unknown_tool', `Unknown tool: ${name}`)
 }
 
 const server = new Server({ name: 'marveen-desktop', version: '1.0.0' }, { capabilities: { tools: {} } })
@@ -148,7 +150,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
     return await callTool(req.params.name, req.params.arguments ?? {})
   } catch {
-    return failure('The desktop proxy failed on this request')
+    return failure('proxy_error', 'The desktop proxy failed on this request')
   }
 })
 

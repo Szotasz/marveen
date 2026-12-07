@@ -247,19 +247,27 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (method !== 'POST') return fail('method_not_allowed', 'Method not allowed', 405)
     const agent = callerAgent(ctx)
     if (!agent) return fail('agent_required', 'Name the agent (X-Agent-Id): a desktop is used in that agent\'s name', 403)
-    const desktop = getDesktop(id)
-    if (!desktop) return fail('not_found', 'Desktop not found', 404)
-    const lease = liveLease(id, nowSec())
-    if (!lease || lease.agent !== agent) return refuse('not_holder', 'This agent holds no live lease of this desktop', 403)
-    if (!leaseKeyMatches(lease, ctx.req.headers['x-desktop-lease-key'])) return refuse('bad_lease_key', 'The lease key is missing or does not match this lease', 403)
-    if (desktop.disabled !== 0) return refuse('disabled', 'This desktop is disabled', 403)
-    if (!allowedAgentsOf(desktop).includes(agent)) return refuse('not_allowed', 'This agent is not allowed to use this desktop', 403)
+
+    // 3 to 7. The holder checks run before the body is read, and for a call again once the call body is in,
+    // before the vault is read: the lease, the desktop and its allowed agents can change while the body arrives.
+    const holderRefusal = (): true | null => {
+      const desktop = getDesktop(id)
+      if (!desktop) return fail('not_found', 'Desktop not found', 404)
+      const lease = liveLease(id, nowSec())
+      if (!lease || lease.agent !== agent) return refuse('not_holder', 'This agent holds no live lease of this desktop', 403)
+      if (!leaseKeyMatches(lease, ctx.req.headers['x-desktop-lease-key'])) return refuse('bad_lease_key', 'The lease key is missing or does not match this lease', 403)
+      if (desktop.disabled !== 0) return refuse('disabled', 'This desktop is disabled', 403)
+      if (!allowedAgentsOf(desktop).includes(agent)) return refuse('not_allowed', 'This agent is not allowed to use this desktop', 403)
+      return null
+    }
+    if (holderRefusal()) return true
 
     // 8. The call body: a tool name and its arguments. The body of tools is not read.
     let name = ''
     let args: Record<string, unknown> = {}
     if (op === 'call') {
       const body = await readJson(ctx, CALL_BODY_MAX_BYTES)
+      if (holderRefusal()) return true
       if (!body) return fail('bad_json', 'Invalid JSON body', 400)
       const n = body.name
       if (typeof n !== 'string' || n.trim().length < 1 || n.trim().length > TOOL_NAME_MAX) {
