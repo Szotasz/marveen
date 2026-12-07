@@ -55,7 +55,11 @@ describe('validateBridgeServicePorts (policy -- decided server-side)', () => {
 describe('restrictOptionsWithServices (the grant shape)', () => {
   it('keeps restrict + forced command, webPort first, explicit ports only', () => {
     expect(restrictOptionsWithServices(WEB, [4007, 8443])).toBe(
-      'restrict,port-forwarding,permitopen="127.0.0.1:3420",permitopen="127.0.0.1:4007",permitopen="127.0.0.1:8443",command="/bin/false"',
+      'restrict,port-forwarding,permitopen="127.0.0.1:3420",permitopen="127.0.0.1:4007",permitopen="127.0.0.1:8443",permitlisten="127.0.0.1:1",command="/bin/false"',
+    )
+    // Below sshd 7.8 only: the same grant without the listen limit.
+    expect(restrictOptionsWithServices(WEB, [4007], false)).toBe(
+      'restrict,port-forwarding,permitopen="127.0.0.1:3420",permitopen="127.0.0.1:4007",command="/bin/false"',
     )
   })
 
@@ -76,6 +80,14 @@ describe('extractServicePorts', () => {
   })
   it('multi-port options yield the sorted service set minus webPort', () => {
     expect(extractServicePorts(restrictOptionsWithServices(WEB, [8443, 4007]), WEB)).toEqual([4007, 8443])
+  })
+  it('never reads the listen limit as a port', () => {
+    const opts = restrictOptionsWithServices(WEB, [4007])
+    expect(opts).toContain('permitlisten="127.0.0.1:1"')
+    expect(extractServicePorts(opts, WEB)).toEqual([4007])
+    expect(extractServicePorts(restrictOptions(WEB), WEB)).toEqual([])
+    // Even a listen entry on a port that looks like a service is not a grant to tunnel to.
+    expect(extractServicePorts(`${restrictOptions(WEB)},permitlisten="127.0.0.1:8443"`, WEB)).toEqual([])
   })
 })
 

@@ -153,6 +153,7 @@ import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
+import { upgradeBridgeKeyLinesOnStart } from './bridge-listen-limit.js'
 
 const WEB_DIR = join(PROJECT_ROOT, 'web')
 
@@ -741,6 +742,9 @@ export function startWebServer(port = 3420): http.Server {
   // SCHEDPROPOSAL1126: the same for schedule_change proposals
   registerScheduleChangeConsumer()
   try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // BRIDGEPERMITLISTENFIX1207: the Bridge key lines written before the listen limit get it once. Not on a second
+  // instance: it shares this user's ~/.ssh, and the live install's own start does the job.
+  if (!servicesOff) void upgradeBridgeKeyLinesOnStart()
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
