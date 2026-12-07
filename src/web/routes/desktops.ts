@@ -7,6 +7,11 @@
 //   POST   /api/desktops/:id/lease        an AGENT leases, or renews its lease
 //   POST   /api/desktops/:id/release      the holder ends its lease
 //   POST   /api/desktops/:id/revoke       the owner ends the lease
+//   POST   /api/desktops/:id/tools        the HOLDER lists the leased desktop's MCP tools
+//   POST   /api/desktops/:id/call         the HOLDER calls one tool on it: { name, arguments? }
+//
+// A granted lease answers a lease key once (the database keeps only its sha256); release, tools and call need it in
+// X-Desktop-Lease-Key; the key, the arguments and the result are in no log line and no audit row.
 //
 // The endpoint URL is in the vault only: it is in no answer, no log line and no audit row. Log lines carry the
 // desktop id and the agent only. Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the
@@ -18,6 +23,7 @@ import { recordAction } from '../../action-log.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
+import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
 import { listAgentNames } from '../agent-config.js'
 import {
   DESKTOP_ID_RE,
@@ -26,9 +32,11 @@ import {
   createDesktop,
   deleteDesktop,
   desktopDeps,
+  desktopEndpoint,
   desktopHasEndpoint,
   getDesktop,
   leaseDesktop,
+  leaseKeyMatches,
   listDesktops,
   liveLease,
   parseDesktopAgents,
@@ -40,6 +48,8 @@ import {
 } from '../desktops.js'
 
 const BODY_MAX_BYTES = 16 * 1024
+const CALL_BODY_MAX_BYTES = 64 * 1024
+const TOOL_NAME_MAX = 200
 
 function nowSec(): number {
   return Math.floor(desktopDeps.now() / 1000)
@@ -80,9 +90,9 @@ function callerAgent(ctx: RouteContext): string | null {
   return ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : claimedAgentOf(ctx.auth)
 }
 
-async function readJson(ctx: RouteContext): Promise<Record<string, unknown> | null> {
+async function readJson(ctx: RouteContext, maxBytes = BODY_MAX_BYTES): Promise<Record<string, unknown> | null> {
   try {
-    const v = JSON.parse((await readBody(ctx.req, { maxBytes: BODY_MAX_BYTES })).toString() || '{}') as unknown
+    const v = JSON.parse((await readBody(ctx.req, { maxBytes })).toString() || '{}') as unknown
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
   } catch {
     return null
@@ -140,7 +150,7 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
   const action = slash === -1 ? '' : rest.slice(slash + 1)
   // A path id that is not a desktop id is 404; an unknown sub-path under a desktop is 405.
   if (!DESKTOP_ID_RE.test(id)) return fail('not_found', 'Desktop not found', 404)
-  if (action !== '' && action !== 'lease' && action !== 'release' && action !== 'revoke') {
+  if (action !== '' && action !== 'lease' && action !== 'release' && action !== 'revoke' && action !== 'tools' && action !== 'call') {
     return fail('method_not_allowed', 'Method not allowed', 405)
   }
 
@@ -195,16 +205,81 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
       }
       logger.info({ event: 'desktop-leased', id, agent }, 'desktop: leased')
       audit('desktop.lease', id, 'leased', agent, { ttl: String(ttl) })
-      json(res, { renewed: false, lease: fullLease(outcome.lease) }, 201)
+      json(res, { renewed: false, lease: fullLease(outcome.lease), leaseKey: outcome.key }, 201)
       return true
     }
 
-    const r = releaseDesktop(id, agent)
+    const r = releaseDesktop(id, agent, ctx.req.headers['x-desktop-lease-key'])
     if (r.kind === 'not_holder') return fail('not_holder', 'This agent holds no live lease of this desktop', 409)
+    if (r.kind === 'bad_key') {
+      logger.info({ event: 'desktop-release-refused', id, agent, reason: 'bad_lease_key' }, 'desktop: release refused')
+      audit('desktop.release_refused', id, 'the release was refused: the lease key is missing or wrong', agent, { reason: 'bad_lease_key' })
+      return fail('bad_lease_key', 'The lease key is missing or does not match this lease', 403)
+    }
     logger.info({ event: 'desktop-released', id, agent }, 'desktop: lease released')
     audit('desktop.release', id, 'the lease was released', r.lease.agent)
     json(res, { released: true })
     return true
+  }
+
+  if (action === 'tools' || action === 'call') {
+    const op = action
+    const refuse = (code: string, error: string, status: number): true => {
+      logger.info({ event: 'desktop-call-refused', id, agent, op, reason: code }, 'desktop: call refused')
+      audit('desktop.call_refused', id, 'a ' + op + ' request was refused: ' + code, agent, { op, reason: code })
+      return fail(code, error, status)
+    }
+
+    // 1 to 7. Every check on every call, before the vault is read and before anything is forwarded.
+    if (method !== 'POST') return fail('method_not_allowed', 'Method not allowed', 405)
+    const agent = callerAgent(ctx)
+    if (!agent) return fail('agent_required', 'Name the agent (X-Agent-Id): a desktop is used in that agent\'s name', 403)
+    const desktop = getDesktop(id)
+    if (!desktop) return fail('not_found', 'Desktop not found', 404)
+    const lease = liveLease(id, nowSec())
+    if (!lease || lease.agent !== agent) return refuse('not_holder', 'This agent holds no live lease of this desktop', 403)
+    if (!leaseKeyMatches(lease, ctx.req.headers['x-desktop-lease-key'])) return refuse('bad_lease_key', 'The lease key is missing or does not match this lease', 403)
+    if (desktop.disabled !== 0) return refuse('disabled', 'This desktop is disabled', 403)
+    if (!allowedAgentsOf(desktop).includes(agent)) return refuse('not_allowed', 'This agent is not allowed to use this desktop', 403)
+
+    // 8. The call body: a tool name and its arguments. The body of tools is not read.
+    let name = ''
+    let args: Record<string, unknown> = {}
+    if (op === 'call') {
+      const body = await readJson(ctx, CALL_BODY_MAX_BYTES)
+      if (!body) return fail('bad_json', 'Invalid JSON body', 400)
+      const n = body.name
+      if (typeof n !== 'string' || n.trim().length < 1 || n.trim().length > TOOL_NAME_MAX) {
+        return fail('bad_tool', 'name must be a tool name of 1 to 200 characters', 400)
+      }
+      name = n.trim()
+      const a = body.arguments
+      if (a !== undefined) {
+        if (typeof a !== 'object' || a === null || Array.isArray(a)) return fail('bad_arguments', 'arguments must be a JSON object', 400)
+        args = a as Record<string, unknown>
+      }
+    }
+
+    // 9. The endpoint: the only vault read of this path.
+    const endpoint = desktopEndpoint(id)
+    if (!endpoint) return refuse('no_endpoint', 'This desktop has no endpoint', 409)
+
+    // 10 and 11. Forward; the outcome (never the upstream text) is logged and audited.
+    let out: Awaited<ReturnType<typeof desktopForwardDeps.forward>>
+    try {
+      out = await desktopForwardDeps.forward(endpoint, op === 'tools' ? { kind: 'tools' } : { kind: 'call', name, args }, { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES })
+    } catch {
+      out = { ok: false, code: 'upstream_error' }
+    }
+    const outcome = out.ok ? 'ok' : out.code
+    logger.info({ event: 'desktop-call', id, agent, op, ...(op === 'call' ? { tool: name } : {}), outcome }, 'desktop: call forwarded')
+    audit(op === 'tools' ? 'desktop.tools' : 'desktop.call', id, op === 'tools' ? 'the tool list was forwarded' : 'a tool call was forwarded', agent, op === 'call' ? { op, tool: name, outcome } : { op, outcome })
+
+    // 12. The answer.
+    if (out.ok) { json(res, op === 'tools' ? { tools: out.value } : { result: out.value }); return true }
+    if (out.code === 'upstream_timeout') return fail('upstream_timeout', 'The desktop did not answer in time', 504)
+    if (out.code === 'too_large') return fail('too_large', 'The desktop answer is too large', 502)
+    return fail('upstream_error', 'The desktop could not be reached or answered with an error', 502)
   }
 
   if (action === 'revoke') {

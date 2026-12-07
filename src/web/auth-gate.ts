@@ -440,7 +440,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
   // DESKTOPLEASE1206: the route checks the desktop's allowed agents and the holder; the endpoint is never in an answer.
   { methods: ['GET'], pattern: /^\/api\/desktops$/, why: 'desktop list: only the desktops that allow the caller, never the endpoint (DESKTOPLEASE1206)' },
-  { methods: ['POST'], pattern: /^\/api\/desktops\/[a-z0-9-]{1,64}\/(?:lease|release)$/, why: 'lease or release a desktop; the route checks the allowed agents and the holder (DESKTOPLEASE1206)' },
+  { methods: ['POST'], pattern: /^\/api\/desktops\/[a-z0-9-]{1,64}\/(?:lease|release|tools|call)$/, why: 'lease, release or use a leased desktop; the route checks the allowed agents, the holder and the lease key (DESKTOPLEASE1206)' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },

@@ -11,9 +11,10 @@
 // means NO agent may lease the desktop.
 //
 // Every time in this feature comes from desktopDeps.now() (milliseconds); stored and answered as unix seconds.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { getDb } from '../db.js'
 import { recordAction } from '../action-log.js'
-import { deleteSecret, listSecrets, setSecret } from './vault.js'
+import { deleteSecret, getSecret, listSecrets, setSecret } from './vault.js'
 import { DESKTOP_SECRET_PREFIX } from './vault-acl.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { listAgentNames } from './agent-config.js'
@@ -27,6 +28,10 @@ export const DESKTOP_ENDPOINT_MAX = 2048
 export const DESKTOP_TTL_DEFAULT = 1800
 export const DESKTOP_TTL_MIN = 60
 export const DESKTOP_TTL_MAX = 28800
+
+/** A lease key: 32 random bytes as base64url, answered once to the holder. The table keeps only its sha256. */
+export const DESKTOP_LEASE_KEY_RE = /^[A-Za-z0-9_-]{43}$/
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 
 export interface DesktopRow {
   id: string
@@ -45,6 +50,7 @@ export interface LeaseRow {
   expires_at: number
   ended_at: number | null
   end_reason: string | null
+  key_hash: string | null
 }
 
 /** A refusal of a write: an English sentence and a code. */
@@ -262,7 +268,8 @@ export const DESKTOP_TTL_VALID = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= DESKTOP_TTL_MIN && v <= DESKTOP_TTL_MAX
 
 export type LeaseOutcome =
-  | { kind: 'granted' | 'renewed'; lease: LeaseRow }
+  | { kind: 'granted'; lease: LeaseRow; key: string }
+  | { kind: 'renewed'; lease: LeaseRow }
   | { kind: 'refused'; reason: 'not_allowed' | 'disabled' | 'busy'; holder?: string; expiresAt?: number }
 
 /**
@@ -287,24 +294,43 @@ export function leaseDesktop(desktopId: string, agent: string, ttl: number): { o
       db.prepare('UPDATE desktop_leases SET expires_at = ? WHERE id = ?').run(now + ttl, open.id)
       return { outcome: { kind: 'renewed', lease: { ...open, expires_at: now + ttl } }, expired }
     }
-    const info = db.prepare('INSERT INTO desktop_leases (desktop_id, agent, created_at, expires_at) VALUES (?, ?, ?, ?)')
-      .run(desktopId, agent, now, now + ttl)
+    const key = randomBytes(32).toString('base64url')
+    const info = db.prepare('INSERT INTO desktop_leases (desktop_id, agent, created_at, expires_at, key_hash) VALUES (?, ?, ?, ?, ?)')
+      .run(desktopId, agent, now, now + ttl, sha256Hex(key))
     const row = db.prepare('SELECT * FROM desktop_leases WHERE id = ?').get(info.lastInsertRowid) as LeaseRow
-    return { outcome: { kind: 'granted', lease: row }, expired }
+    return { outcome: { kind: 'granted', lease: row, key }, expired }
   })()
   for (const l of r.expired) auditExpired(l)
   return r
 }
 
-export type ReleaseOutcome = { kind: 'released'; lease: LeaseRow } | { kind: 'not_holder' }
+export type ReleaseOutcome = { kind: 'released'; lease: LeaseRow } | { kind: 'not_holder' } | { kind: 'bad_key' }
 
-/** The holder ends its live lease ('released'); anyone else, or with no live lease, is not_holder. */
-export function releaseDesktop(desktopId: string, agent: string): ReleaseOutcome {
+function sha256Hex(key: string): string {
+  return createHash('sha256').update(key).digest('hex')
+}
+
+/** Whether a key is the key of a lease: a lease key in shape, and its sha256 is the lease's key_hash. */
+export function leaseKeyMatches(lease: LeaseRow, key: unknown): boolean {
+  if (typeof key !== 'string' || !DESKTOP_LEASE_KEY_RE.test(key)) return false
+  if (typeof lease.key_hash !== 'string' || !SHA256_HEX_RE.test(lease.key_hash)) return false
+  return timingSafeEqual(Buffer.from(sha256Hex(key), 'hex'), Buffer.from(lease.key_hash, 'hex'))
+}
+
+/** The endpoint URL of a desktop, or null when the vault holds none. The only place the forwarding path reads the vault. */
+export function desktopEndpoint(id: string): string | null {
+  const v = getSecret(desktopSecretId(id))
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+/** The holder ends its live lease ('released') with its lease key; anyone else, or with no live lease, is not_holder; the holder with a wrong key is bad_key and the lease stays. */
+export function releaseDesktop(desktopId: string, agent: string, key: unknown): ReleaseOutcome {
   const db = getDb()
   return db.transaction((): ReleaseOutcome => {
     const now = nowSec()
     const open = openLease(desktopId)
     if (!open || !isLive(open, now) || open.agent !== agent) return { kind: 'not_holder' }
+    if (!leaseKeyMatches(open, key)) return { kind: 'bad_key' }
     db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'released' WHERE id = ?").run(now, open.id)
     return { kind: 'released', lease: { ...open, ended_at: now, end_reason: 'released' } }
   })()

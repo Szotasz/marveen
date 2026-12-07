@@ -151,6 +151,27 @@ describe('the lease key', () => {
     expect(r.json().code).toBe('bad_lease_key')
     expect(forwarded).toHaveLength(0)
   })
+
+  it('a live lease without a usable key hash (granted before the key existed, or damaged) opens nothing: 403 bad_lease_key, the lease stays', async () => {
+    await create()
+    const key = await lease('geri')
+    for (const stored of [null, 'zz', createHash('sha256').update(key).digest('hex').slice(0, 63)]) {
+      getDb().prepare('UPDATE desktop_leases SET key_hash = ?').run(stored)
+      for (const k of [key, 'x'.repeat(43)]) {
+        mark()
+        for (const r of [
+          await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, k),
+          await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, k),
+          await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, k),
+        ]) {
+          expect(r.status, String(stored)).toBe(403)
+          expect(r.json().code).toBe('bad_lease_key')
+        }
+        expect(forwarded).toHaveLength(0)
+      }
+    }
+    expect(getDb().prepare('SELECT ended_at FROM desktop_leases').get()).toEqual({ ended_at: null })
+  })
 })
 
 describe('tools and call forward to the leased desktop', () => {

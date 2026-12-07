@@ -1902,7 +1902,8 @@ export function initDatabase(dbPathOverride?: string): void {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       ended_at INTEGER,
-      end_reason TEXT
+      end_reason TEXT,
+      key_hash TEXT
     )
   `)
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_desktop_leases_live ON desktop_leases(desktop_id) WHERE ended_at IS NULL')
