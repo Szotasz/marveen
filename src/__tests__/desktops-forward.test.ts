@@ -366,6 +366,22 @@ describe('every check, on every call, before the vault is read and before anythi
     }
   })
 
+  it('an unknown sub-path under a desktop is 405 for every method, even for the owner: nothing is changed or deleted', async () => {
+    await create()
+    const key = await lease('geri')
+    for (const m of ['GET', 'POST', 'PATCH', 'DELETE']) {
+      mark()
+      const r = await call(m, '/api/desktops/desk-1/nope', SESSION, m === 'PATCH' ? { disabled: true } : {}, key)
+      expect(r.status, m).toBe(405)
+      expect(r.json().code, m).toBe('method_not_allowed')
+      expect(forwarded, m).toHaveLength(0)
+    }
+    const row = getDb().prepare('SELECT disabled FROM desktops WHERE id = ?').get('desk-1') as { disabled: number } | undefined
+    expect(row).toEqual({ disabled: 0 })
+    expect(h.vault.get(desktopSecretId('desk-1'))).toBe(ENDPOINT)
+    expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).status).toBe(200)
+  })
+
   it('no endpoint in the vault: 409 no_endpoint after one vault read, nothing forwarded', async () => {
     await create()
     const key = await lease('geri')
