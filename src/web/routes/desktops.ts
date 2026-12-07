@@ -10,6 +10,9 @@
 //   POST   /api/desktops/:id/tools        the HOLDER lists the leased desktop's MCP tools
 //   POST   /api/desktops/:id/call         the HOLDER calls one tool on it: { name, arguments? }
 //
+// Create, change and delete answer restartAgents, the sub-agents whose MCP config changed (they get the change at
+// their next start).
+//
 // A granted lease answers a lease key once (the database keeps only its sha256); release, tools and call need it in
 // X-Desktop-Lease-Key; the key, the arguments and the result are in no log line and no audit row.
 //
@@ -25,6 +28,7 @@ import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
 import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
 import { listAgentNames } from '../agent-config.js'
+import { desktopMcpDeps } from '../desktop-mcp.js'
 import {
   DESKTOP_ID_RE,
   DESKTOP_TTL_DEFAULT,
@@ -50,6 +54,14 @@ import {
 const BODY_MAX_BYTES = 16 * 1024
 const CALL_BODY_MAX_BYTES = 64 * 1024
 const TOOL_NAME_MAX = 200
+
+/** The owner's writes resync the marveen-desktop entry of the sub-agents' MCP config; a failure never fails the write. */
+function resyncDesktopMcp(): string[] {
+  try { return desktopMcpDeps.sync() } catch {
+    logger.warn({ event: 'desktop-mcp-sync-failed' }, 'desktop: MCP entry sync failed')
+    return []
+  }
+}
 
 function nowSec(): number {
   return Math.floor(desktopDeps.now() / 1000)
@@ -138,7 +150,8 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
       if ('code' in r) return fail(r.code, r.error, r.code === 'exists' ? 409 : 400)
       logger.info({ event: 'desktop-created', id: r.desktop.id }, 'desktop registered')
       audit('desktop.create', r.desktop.id, 'registered by the owner')
-      json(res, { desktop: toOwnerView(r.desktop) }, 201)
+      const restartAgents = resyncDesktopMcp()
+      json(res, { desktop: toOwnerView(r.desktop), restartAgents }, 201)
       return true
     }
     return fail('method_not_allowed', 'Method not allowed', 405)
@@ -305,7 +318,8 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     // The names of the fields that were set, never their values.
     logger.info({ event: 'desktop-updated', id, fields: r.fields }, 'desktop updated')
     audit('desktop.update', id, 'updated by the owner', null, r.fields.length > 0 ? { fields: r.fields.join(',') } : {})
-    json(res, { desktop: toOwnerView(r.desktop) })
+    const restartAgents = resyncDesktopMcp()
+    json(res, { desktop: toOwnerView(r.desktop), restartAgents })
     return true
   }
   if (method === 'DELETE') {
@@ -313,7 +327,8 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (!deleteDesktop(id)) return fail('not_found', 'Desktop not found', 404)
     logger.info({ event: 'desktop-deleted', id }, 'desktop deleted')
     audit('desktop.delete', id, 'deleted by the owner')
-    json(res, { deleted: true })
+    const restartAgents = resyncDesktopMcp()
+    json(res, { deleted: true, restartAgents })
     return true
   }
   return fail('method_not_allowed', 'Method not allowed', 405)

@@ -1949,6 +1949,7 @@ window._i18n.hu = {
   'vault.desktop.confirm.revoke_ok': 'Visszavonás',
   'vault.desktop.toast.saved': 'Asztal mentve',
   'vault.desktop.toast.deleted': 'Asztal törölve',
+  'vault.desktop.restart_note': 'Ezeket az ügynököket újra kell indítani, hogy megkapják a távoli asztal eszközét: {agents}',
   'vault.desktop.toast.revoked': 'Bérlés visszavonva',
   'vault.desktop.toast.error': 'A művelet nem sikerült',
   'vault.desktop.toast.endpoint_required': 'Új asztalhoz végpont kell',

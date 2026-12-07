@@ -84,7 +84,7 @@ function samePath(a, b) {
   try { return realpathSync(a) === realpathSync(b) } catch { return false }
 }
 
-function dashboardTokenFile(root) {
+export function dashboardTokenFile(root) {
   if (process.env.VAULT_RESOLVE_TOKEN_FILE) return process.env.VAULT_RESOLVE_TOKEN_FILE
   const agent = claimedAgentName()
   const session = process.env.CLAUDE_CONFIG_DIR || ''

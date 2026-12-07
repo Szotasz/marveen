@@ -1,5 +1,6 @@
 // DESKTOPLEASE1206 phase 3b: scripts/desktop-mcp/desktop-proxy.mjs, the stdio MCP server an allowed sub-agent runs.
-// It speaks to the dashboard on this machine only (a non-loopback DESKTOP_PROXY_URL is refused before any request),
+// It speaks to the dashboard on this machine only (a non-loopback DESKTOP_PROXY_URL is refused before any request, and
+// a redirect from the dashboard address is not followed),
 // with the dashboard token (VAULT_RESOLVE_TOKEN_FILE in tests, as the vault client) and the agent's name in
 // X-Agent-Id. Pinned: five tools in this order; the lease key from a granted lease is kept in the proxy's memory only
 // (never in a tool answer, never on stderr) and sent in X-Desktop-Lease-Key on tools, call and release; a renewal
@@ -41,7 +42,12 @@ function fakeDashboard(): http.Server {
       case 'POST /api/desktops/desk-1/lease': return leases === 1 ? send(201, { renewed: false, lease, leaseKey: KEY }) : send(200, { renewed: true, lease })
       case 'POST /api/desktops/desk-2/lease': return send(403, { error: 'This agent is not allowed to lease this desktop', code: 'not_allowed' })
       case 'POST /api/desktops/desk-1/tools': return h['x-desktop-lease-key'] === KEY ? send(200, { tools: [{ name: 'click', inputSchema: { type: 'object' } }] }) : send(403, { error: 'bad key', code: 'bad_lease_key' })
-      case 'POST /api/desktops/desk-1/call': return h['x-desktop-lease-key'] === KEY ? send(200, { result: { content: [{ type: 'text', text: 'clicked' }, IMAGE], isError: false } }) : send(403, { error: 'bad key', code: 'bad_lease_key' })
+      case 'POST /api/desktops/desk-1/call': {
+        if (h['x-desktop-lease-key'] !== KEY) return send(403, { error: 'bad key', code: 'bad_lease_key' })
+        // A tool the desktop fails: its own error result, which is a result (200), not a refusal.
+        if (JSON.parse(seen.at(-1)!.body).name === 'fail') return send(200, { result: { content: [{ type: 'text', text: 'no such window' }], isError: true } })
+        return send(200, { result: { content: [{ type: 'text', text: 'clicked' }, IMAGE], isError: false } })
+      }
       case 'POST /api/desktops/desk-1/release': return send(200, { released: true })
       default: return send(404, { error: 'nope', code: 'not_found' })
     }
@@ -129,6 +135,40 @@ describe('the marveen-desktop proxy', () => {
       expect(stderr()).not.toContain(TOKEN)
     } finally {
       await client.close()
+    }
+  })
+
+  it('a desktop tool that fails passes through as an isError answer with its content', async () => {
+    seen.length = 0
+    const { client } = await startProxy(base)
+    try {
+      expect((await client.callTool({ name: 'desktop_lease', arguments: { desktop: 'desk-1' } })).isError).toBeFalsy()
+      const r = await client.callTool({ name: 'desktop_call', arguments: { desktop: 'desk-1', tool: 'fail' } })
+      expect(seen.at(-1)).toMatchObject({ url: '/api/desktops/desk-1/call', key: KEY })
+      expect(r.isError).toBe(true)
+      expect(r.content).toEqual([{ type: 'text', text: 'no such window' }])
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('a redirect from the dashboard address is not followed: nothing reaches the other address', async () => {
+    const hits: string[] = []
+    const other = http.createServer((req, res) => { hits.push(req.url ?? ''); res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ desktops: [] })) })
+    await new Promise<void>((ok) => other.listen(0, '127.0.0.1', ok))
+    const target = `http://127.0.0.1:${(other.address() as AddressInfo).port}`
+    const redirecting = http.createServer((req, res) => { res.writeHead(307, { Location: target + (req.url ?? '/') }).end() })
+    await new Promise<void>((ok) => redirecting.listen(0, '127.0.0.1', ok))
+    const { client } = await startProxy(`http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`)
+    try {
+      const r = await client.callTool({ name: 'desktop_list', arguments: {} })
+      expect(r.isError).toBe(true)
+      expect(text(r)).toContain('dashboard_unreachable')
+      expect(hits).toEqual([])
+    } finally {
+      await client.close()
+      await new Promise<void>((ok) => redirecting.close(() => ok()))
+      await new Promise<void>((ok) => other.close(() => ok()))
     }
   })
 

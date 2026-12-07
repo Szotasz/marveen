@@ -1472,6 +1472,7 @@ window._i18n.en = {
   'vault.desktop.confirm.revoke_ok': 'Revoke',
   'vault.desktop.toast.saved': 'Desktop saved',
   'vault.desktop.toast.deleted': 'Desktop deleted',
+  'vault.desktop.restart_note': 'Restart these agents so they get the remote desktop tool: {agents}',
   'vault.desktop.toast.revoked': 'Lease revoked',
   'vault.desktop.toast.error': 'The action failed',
   'vault.desktop.toast.endpoint_required': 'A new desktop needs an endpoint',

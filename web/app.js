@@ -13103,6 +13103,7 @@ function renderDesktops() {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
         showToast(t('vault.desktop.toast.deleted'), 'success')
+        _showDesktopRestartNote(data.restartAgents)
         await loadDesktops()
         return
       }
@@ -13122,6 +13123,14 @@ function renderDesktops() {
       }
     } catch { showToast(t('vault.desktop.toast.error'), 'error') }
   }
+}
+
+function _showDesktopRestartNote(agents) {
+  const note = document.getElementById('desktopRestartNote')
+  if (!note) return
+  if (!Array.isArray(agents) || agents.length === 0) { note.hidden = true; note.textContent = ''; return }
+  note.textContent = t('vault.desktop.restart_note', { agents: agents.join(', ') })
+  note.hidden = false
 }
 
 function _renderDesktopAgentChecks(checked) {
@@ -13191,6 +13200,7 @@ function closeDesktopForm() {
       if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
       closeDesktopForm()
       showToast(t('vault.desktop.toast.saved'), 'success')
+      _showDesktopRestartNote(data.restartAgents)
       await loadDesktops()
     } catch { showToast(t('vault.desktop.toast.error'), 'error') }
   })
