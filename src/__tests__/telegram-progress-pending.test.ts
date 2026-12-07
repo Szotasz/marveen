@@ -91,11 +91,25 @@ describe('the Stop hook after a voice answer', () => {
   })
 })
 
+describe('a caller that does not wait', () => {
+  it('has every list trimmed when the call returns, while the deletes still hang', () => {
+    put('s1', [{ chat_id: 42, message_id: 7 }])
+    put('s2', [{ chat_id: '42', message_id: 8 }, { chat_id: 99, message_id: 9 }])
+    let started = 0
+    // A delete that never settles: the Bot API is down.
+    void clearTelegramProgressForChat(sd, '42', () => { started += 1; return new Promise<void>(() => {}) })
+    expect(existsSync(pending('s1'))).toBe(false)
+    expect(JSON.parse(readFileSync(pending('s2'), 'utf-8'))).toEqual([{ chat_id: 99, message_id: 9 }])
+    expect(started).toBe(1)
+    expect(stopHook('s1')).toBe('')
+  })
+})
+
 describe('the route', () => {
   it('clears only after a voice that went out, and before it answers', () => {
     const src = readFileSync(join(ROOT, 'src', 'web', 'routes', 'voice.ts'), 'utf-8')
     const sent = src.indexOf("const sent = okMatch?.[1]?.toLowerCase() === 'true'")
-    const clear = src.indexOf('if (sent) await clearTelegramProgressForChat(stateDir, chatId)')
+    const clear = src.indexOf('if (sent) void clearTelegramProgressForChat(stateDir, chatId)')
     const answer = src.indexOf('ok: sent,')
     expect(sent).toBeGreaterThan(-1)
     expect(clear).toBeGreaterThan(sent)

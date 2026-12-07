@@ -614,8 +614,10 @@ export async function tryHandleVoice(ctx: RouteContext): Promise<boolean> {
     const idMatch = result.stdout.match(/id=(\d+)/)
     const sent = okMatch?.[1]?.toLowerCase() === 'true'
     // VOICETTSPLACEHOLDER1207: the voice went out, so the chat's pending progress placeholder is answered. Before the
-    // reply, so the caller's turn cannot end (and its Stop hook ask for a text answer) while the entry is still there.
-    if (sent) await clearTelegramProgressForChat(stateDir, chatId)
+    // reply, so the caller's turn cannot end (and its Stop hook ask for a text answer) while the entry is still there:
+    // the lists are trimmed inside this call, synchronously. The message deletes are not waited for, so a slow Bot API
+    // cannot push this answer past the helper's timeout after the voice already went out.
+    if (sent) void clearTelegramProgressForChat(stateDir, chatId)
     json(res, {
       ok: sent,
       message_id: idMatch ? parseInt(idMatch[1], 10) : null,

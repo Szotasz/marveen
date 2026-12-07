@@ -31,13 +31,17 @@ const botApiDelete: TelegramDelete = async (token, chatId, messageId) => {
 }
 
 /** Removes the pending placeholders of `chatId` in `stateDir` (every session's list) and deletes their messages.
- *  Returns how many entries left the lists. Never throws. */
+ *  Returns how many entries left the lists. Never throws.
+ *  Every list is trimmed before the first await, so a caller that does not wait for the returned promise still has
+ *  the lists trimmed when this call returns; only the message deletes run later (Dani 91043: a waited delete of 8 s
+ *  per entry could outlast the voice helper's timeout after a slow synthesis, and the agent would send the voice again). */
 export async function clearTelegramProgressForChat(stateDir: string, chatId: string, del: TelegramDelete = botApiDelete): Promise<number> {
   let cleared = 0
+  const toDelete: Array<{ chat_id?: unknown; message_id?: unknown }> = []
+  let token = ''
   try {
     const dir = join(stateDir, 'progress')
     if (!existsSync(dir)) return 0
-    let token = ''
     try { token = (readFileSync(join(stateDir, '.env'), 'utf-8').match(TOKEN_RE)?.[1] ?? '').trim() } catch { /* no token: the lists are still trimmed */ }
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.json')) continue
@@ -60,11 +64,13 @@ export async function clearTelegramProgressForChat(stateDir: string, chatId: str
         }
       } catch { continue }
       cleared += drop.length
-      if (!token) continue
-      for (const p of drop) {
-        try { await del(token, p.chat_id, p.message_id) } catch { /* the placeholder message stays on screen; the turn is still answered */ }
-      }
+      toDelete.push(...drop)
     }
   } catch { /* best effort */ }
+  if (token) {
+    for (const p of toDelete) {
+      try { await del(token, p.chat_id, p.message_id) } catch { /* the placeholder message stays on screen; the turn is still answered */ }
+    }
+  }
   return cleared
 }
