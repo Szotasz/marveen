@@ -208,7 +208,7 @@ describe('the OpenAI adapter', () => {
     // Both live and none named: the adapter order keeps ElevenLabs the default, as before this adapter.
     const both = { adapters: VOICE_PROVIDER_ADAPTERS, setting: settings({ ...el, VOICE_LIVE_OPENAI_VAULT_ID: 'oa-voice' }), secret: vault({ 'el-voice': 'k1', 'oa-voice': 'k2' }) }
     expect(pickVoiceProvider(undefined, both)).toBe('elevenlabs')
-    expect(VOICE_PROVIDER_ADAPTERS.map((a) => a.id)).toEqual(['elevenlabs', 'openai'])
+    expect(VOICE_PROVIDER_ADAPTERS.map((a) => a.id).slice(0, 2)).toEqual(['elevenlabs', 'openai'])
     expect(openAiVoice.id).toBe('openai')
   })
 

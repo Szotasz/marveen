@@ -299,5 +299,118 @@ export const openAiVoice: VoiceProviderAdapter = {
   },
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Gemini Live (GROMZOVOICEGEMINI1207). A READING of the public documentation on 2026-12-07 (aistudio.google.com:
+// api-reference/generate-content/create-token, docs/live-api/ephemeral-tokens, api-reference/live,
+// docs/live-api/session-management, docs/live-api/capabilities; read through the fleet's quarantine reader, which
+// returns a summary, not the page bytes). NO call to the provider was made for this code, and no key was used:
+//   POST /v1beta/auth_tokens  with the key in `x-goog-api-key`  ->  200 { name, ... }   (`name` is the token)
+// The client opens the constrained Live method with the token (`access_token`, or `Authorization: Token ...`).
+//
+// THE SESSION CONFIG IS FIXED IN THE TOKEN, never by the app: the request carries the whole
+// `bidiGenerateContentSetup` and no `fieldMask`. Read: with an empty field mask and a setup in the token, "the setup
+// comes entirely from the token request, and the connection's setup is ignored". The page does not say what an
+// omitted mask means; in proto3 JSON an omitted FieldMask is the empty one (an inference, marked as such).
+//
+// THE SAME CALL as the OpenAI adapter: the same instructions, tools and call ceiling, from voice-call-script.ts
+// (voiceCallInstructions / voiceCallTools / VOICE_MAX_CALL_S); this adapter only puts them into its own shape.
+//
+// WHAT THIS PROVIDER NEEDS BESIDES: the documented limits are 15 minutes for an audio-only session without context
+// compression and about 10 minutes per connection. So the setup asks for context window compression (a session
+// then has no length limit) and session resumption (the app reconnects with the handle); the token stays usable for
+// resuming until the call ceiling (`expireTime`), while a NEW session may start with it only in the first
+// GEMINI_NEW_SESSION_S seconds (`newSessionExpireTime`), and only once (`uses`; resuming is documented not to count).
+// The owner's words are always transcribed (no model is named for it here: the setting is an empty object).
+// ---------------------------------------------------------------------------------------------------------------
+
+export const GEMINI_API = 'https://generativelanguage.googleapis.com'
+export const GEMINI_KEY_HEADER = 'x-goog-api-key'
+// NO model or voice name is written here: they come from the owner-gated settings, as for OpenAI.
+/** A model name as the settings take it, without the `models/` prefix. */
+export const GEMINI_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** A built-in voice name as the settings take it (the documentation spells them capitalised). */
+export const GEMINI_VOICE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/
+/** How long the token may START a session, as the OpenAI secret. */
+export const GEMINI_NEW_SESSION_S = 60
+
+/** The owner's choices for the session, from the owner-gated settings. */
+export interface GeminiSessionSettings { model: string; voice: string }
+
+/** The session settings, or null while the model or the voice is missing or malformed. */
+export function geminiSessionSettings(setting: (key: string) => string): GeminiSessionSettings | null {
+  const model = setting('VOICE_LIVE_GEMINI_MODEL').trim()
+  const voice = setting('VOICE_LIVE_GEMINI_VOICE').trim()
+  return GEMINI_MODEL_RE.test(model) && GEMINI_VOICE_RE.test(voice) ? { model, voice } : null
+}
+
+/** The shared tools in this provider's shape: one function declaration each, its parameters as JSON Schema. */
+export function geminiFunctionDeclarations(main: boolean): Array<Record<string, unknown>> {
+  return voiceCallTools(main).map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
+}
+
+/** The token's request body: everything the session may do is fixed here. */
+export function geminiTokenRequest(main: boolean, call: VoiceCallContext, chosen: GeminiSessionSettings): Record<string, unknown> {
+  const at = (s: number) => new Date(call.nowMs + s * 1000).toISOString()
+  return {
+    uses: 1,
+    expireTime: at(VOICE_MAX_CALL_S),
+    newSessionExpireTime: at(GEMINI_NEW_SESSION_S),
+    bidiGenerateContentSetup: {
+      model: `models/${chosen.model}`,
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } } },
+      },
+      systemInstruction: { parts: [{ text: voiceCallInstructions(call) }] },
+      tools: [{ functionDeclarations: geminiFunctionDeclarations(main) }],
+      // The provider's own activity detection, the end of speech at low sensitivity: as OpenAI's low eagerness, it
+      // waits longer for the owner to finish. No proactive audio is set: the field errors on some models.
+      realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      sessionResumption: {},
+      contextWindowCompression: { slidingWindow: {} },
+    },
+  }
+}
+
+/** Whole seconds until an RFC 3339 time, or undefined when it is not one or not ahead. */
+function secondsUntil(t: unknown, nowMs: number): number | undefined {
+  if (typeof t !== 'string') return undefined
+  const ms = Date.parse(t)
+  if (!Number.isFinite(ms)) return undefined
+  const left = Math.floor((ms - nowMs) / 1000)
+  return left > 0 ? left : undefined
+}
+
+export const geminiLiveVoice: VoiceProviderAdapter = {
+  id: 'gemini',
+  // The vault id, the model and the voice; the rest of the session config is this module's.
+  configured: (setting) => VAULT_ID_RE.test(setting('VOICE_LIVE_GEMINI_VAULT_ID').trim()) && geminiSessionSettings(setting) !== null,
+  secretId: (setting) => setting('VOICE_LIVE_GEMINI_VAULT_ID').trim(),
+  async mint({ key, main, setting, fetch, call }) {
+    const chosen = geminiSessionSettings(setting)
+    if (chosen === null) throw new VoiceTokenError('provider_not_enabled')
+    let res: { status: number; json: () => Promise<unknown> }
+    try {
+      res = await fetch(`${GEMINI_API}/v1beta/auth_tokens`, {
+        method: 'POST',
+        headers: { [GEMINI_KEY_HEADER]: key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(geminiTokenRequest(main, call, chosen)),
+      })
+    } catch {
+      throw new VoiceTokenError('provider_unreachable')
+    }
+    if (res.status !== 200) throw new VoiceTokenError('provider_refused')
+    let body: unknown
+    try { body = await res.json() } catch { throw new VoiceTokenError('provider_bad_reply') }
+    const b = body as { name?: unknown; newSessionExpireTime?: unknown } | null
+    if (!b || typeof b.name !== 'string' || b.name === '') throw new VoiceTokenError('provider_bad_reply')
+    // The start window as the reply states it; the reference documents only `name`, so without it the grant has none.
+    const left = secondsUntil(b.newSessionExpireTime, call.nowMs)
+    return { provider: 'gemini', token: b.name, ...(left !== undefined ? { expiresInS: left } : {}), connect: { max_call_s: String(VOICE_MAX_CALL_S) } }
+  },
+}
+
 /** Every provider this build knows, in the order the app's selector shows them. */
-export const VOICE_PROVIDER_ADAPTERS: readonly VoiceProviderAdapter[] = [elevenLabsVoice, openAiVoice]
+export const VOICE_PROVIDER_ADAPTERS: readonly VoiceProviderAdapter[] = [elevenLabsVoice, openAiVoice, geminiLiveVoice]
