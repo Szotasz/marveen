@@ -215,18 +215,34 @@ export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRoun
   const h = read.handed
   const written = writeHanded(h, deps)
   const answer = 'error' in written ? { error: written.error } : { fingerprint: written.fingerprint, replaced: written.replaced }
-  if (!('error' in written)) {
-    await deps.notify(savedNotice(h, written.fingerprint, written.replaced, written.settingNote, when(deps.now(), deps.timeZone))).catch(() => undefined)
-  }
-  let put: MxdDashReply
+  // The result goes back FIRST: mxd keeps a handed-out key's result place for a short time only, so a slow notice
+  // must not make the app report a saved key as failed (Samu's review on #3378, 1).
+  let delivered = false
   try {
-    put = await deps.call({ verb: 'vault_key_result', id: h.id, ...answer }, 15_000)
+    const put = await deps.call({ verb: 'vault_key_result', id: h.id, ...answer }, 15_000)
+    delivered = put.ok === true
   } catch {
-    return 'not_delivered'
+    delivered = false
   }
-  if (put.ok !== true) return 'not_delivered'
+  // The owner's notice for every write, whether or not the result reached mxd: the vault changed either way.
+  if (!('error' in written)) {
+    let sent: unknown
+    try {
+      sent = await deps.notify(savedNotice(h, written.fingerprint, written.replaced, written.settingNote, when(deps.now(), deps.timeZone)))
+    } catch {
+      sent = false
+    }
+    // A write without a delivered notice leaves a trace (Samu's review, 2): the id only, never the value.
+    if (sent === false) logger.warn({ event: 'vault-write-notice-undelivered', id: vaultIdFor(h.for) }, 'vault key server: the owner notice was not delivered')
+  }
+  if (!delivered) return 'not_delivered'
   return 'error' in written ? 'refused' : 'saved'
 }
+
+/** The shortest round: an `idle` that comes back faster than this (mxd answering at once instead of after its
+ *  wait) is followed by a pause of this length, so the loop cannot spin (Samu's review, 3). A normal idle round,
+ *  after mxd's 20 s wait, goes straight to the next wait: no window without a waiting connection. */
+export const VAULT_KEY_MIN_ROUND_MS = 1_000
 
 export function vaultKeyPauseMs(round: VaultKeyRound): number {
   switch (round) {
@@ -243,11 +259,13 @@ export function startVaultKeyServer(deps: VaultKeyDeps, sleep: (ms: number) => P
   void (async () => {
     while (!stopped) {
       let round: VaultKeyRound
+      const started = Date.now()
       try {
         round = await serveOneVaultKey(deps)
       } catch {
         round = 'bad_reply'
       }
+      if (round === 'idle' && Date.now() - started < VAULT_KEY_MIN_ROUND_MS && !stopped) await sleep(VAULT_KEY_MIN_ROUND_MS)
       if (round !== last && round !== 'idle') logger.info({ round }, 'vault key server: round')
       if (round !== 'idle') last = round
       const pause = vaultKeyPauseMs(round)
