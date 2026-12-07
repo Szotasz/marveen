@@ -36,7 +36,7 @@ import {
   RemoteEnrollError,
 } from '../remote-enroll-core.js'
 import { enrollAuthorizedKey, removeEnrolledKey, type EnrollResult } from '../remote-enroll-fs.js'
-import { mintBridgeDeviceKey } from './auth-device-keys.js'
+import { findDeviceKeyByInstallId, mintBridgeDeviceKey } from './auth-device-keys.js'
 
 export { RemoteEnrollError }
 
@@ -185,6 +185,10 @@ export async function bridgeEnroll(
   deps: BridgeEnrollDeps = defaultBridgeEnrollDeps(),
 ): Promise<BridgeEnrollOutcome> {
   const parsed = validatePublicKeyLine(input.keyLine)
+  // DESKTOPPAIR1207: a key paired as a desktop machine must not be turned into a full Bridge key by a paste.
+  if (findDeviceKeyByInstallId(parsed.installId)?.scope === 'desktop') {
+    throw new RemoteEnrollError('this key is paired as a desktop machine; a Bridge needs its own key', 'install_id_in_use')
+  }
 
   // Resolve the host key FIRST: a bundle without one is unusable by the
   // consuming side, and failing before any write keeps the operation atomic

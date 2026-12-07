@@ -1908,6 +1908,19 @@ export function initDatabase(dbPathOverride?: string): void {
   `)
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_desktop_leases_live ON desktop_leases(desktop_id) WHERE ended_at IS NULL')
   db.exec('CREATE INDEX IF NOT EXISTS idx_desktop_leases_open_expiry ON desktop_leases(expires_at) WHERE ended_at IS NULL')
+  // DESKTOPPAIR1207: a desktop paired from the dashboard (the machine dials out over SSH and exposes its MCP on
+  // 127.0.0.1:listen_port here). The machine is identified by its key's install id, never by a source address.
+  // last_seen_at: the last sweep that found the forward listening (null: never). All times are unix seconds.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS desktop_pairings (
+      desktop_id TEXT PRIMARY KEY,
+      install_id TEXT NOT NULL UNIQUE,
+      listen_port INTEGER NOT NULL UNIQUE,
+      device_key_id INTEGER,
+      created_at INTEGER NOT NULL,
+      last_seen_at INTEGER
+    )
+  `)
   // Migrations for installs that ran earlier schema versions. MUST run before
   // the ssh_key_id index below: on an install where vault_ssh_servers already
   // existed (pre-dating this column), CREATE TABLE IF NOT EXISTS above is a

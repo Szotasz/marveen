@@ -35,7 +35,8 @@ const KEY_PREFIX = 'mvdk_'
  * key: the gate lets it reach /api/operator/* only (operator-gate.ts), and it
  * must expire -- an operator key without an end date cannot be minted.
  */
-export type DeviceKeyScope = 'full' | 'operator' | 'messenger' | 'companion'
+export type DeviceKeyScope = 'full' | 'operator' | 'messenger' | 'companion' | 'desktop'
+/** The scopes the generic mint route accepts. 'desktop' is not among them: only desktop pairing mints one. */
 export const DEVICE_KEY_SCOPES: readonly DeviceKeyScope[] = ['full', 'operator', 'messenger', 'companion']
 /** MVDKSCOPE917: a 'messenger' key (the voice-robot relay) only sends messages as itself, marked with this
  *  origin_note, and reads the replies to its own messages (auth-gate.ts MESSENGER_ALLOWLIST). It must expire, with
@@ -96,6 +97,7 @@ function toScope(value: unknown): DeviceKeyScope {
   if (value === 'full') return 'full'
   if (value === 'messenger') return 'messenger'
   if (value === 'companion') return 'companion'
+  if (value === 'desktop') return 'desktop'
   return 'operator'
 }
 
@@ -240,6 +242,16 @@ export function mintBridgeDeviceKey(name: string, installId: string): { minted: 
   const prior = findDeviceKeyByInstallId(installId)
   if (prior) revokeDeviceKey(prior.id)
   const minted = createDeviceKey(name, { installId })
+  return { minted, replaced: prior !== null }
+}
+
+/** DESKTOPPAIR1207: the key of a paired desktop machine. Its scope is 'desktop': the gate lets it reach
+ *  POST /api/desktops/self/unpair and nothing else (auth-gate.ts), so the uninstaller can withdraw its own pairing.
+ *  It lives as long as the pairing (revoked with it). A prior key of the same install id is replaced, never kept. */
+export function mintDesktopDeviceKey(name: string, installId: string): { minted: MintedDeviceKey; replaced: boolean } {
+  const prior = findDeviceKeyByInstallId(installId)
+  if (prior) revokeDeviceKey(prior.id)
+  const minted = createDeviceKey(name, { installId, scope: 'desktop' })
   return { minted, replaced: prior !== null }
 }
 

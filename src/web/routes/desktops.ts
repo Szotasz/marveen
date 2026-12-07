@@ -29,6 +29,22 @@ import { claimedAgentOf } from '../vault-acl.js'
 import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
 import { listAgentNames } from '../agent-config.js'
 import { desktopMcpDeps } from '../desktop-mcp.js'
+import { logConfigChange } from '../../db.js'
+import { notifySecurityEvent } from '../../notify.js'
+import { isIP } from 'node:net'
+import { checkEnrollHost, RemoteEnrollError } from '../../remote-enroll-core.js'
+import { isSshDirGuardError } from '../../ssh-dir.js'
+import { DEVICE_NAME_RE, getDeviceKey } from '../auth-device-keys.js'
+import {
+  desktopEnroll,
+  desktopEnrollDeps,
+  findDesktopPairingByInstallId,
+  getDesktopPairing,
+  pairingStatus,
+  sweepDesktopPairings,
+  unpairDesktop,
+  type DesktopUnpairOutcome,
+} from '../desktop-enroll.js'
 import {
   DESKTOP_ID_RE,
   DESKTOP_TTL_DEFAULT,
@@ -70,10 +86,14 @@ function nowSec(): number {
 }
 
 
-/** The owner's view of a desktop: everything but the endpoint (hasEndpoint says whether the vault holds it). */
-function toOwnerView(r: DesktopRow): Record<string, unknown> {
+/** The owner's view of a desktop: everything but the endpoint (hasEndpoint says whether the vault holds it). A paired
+ *  machine (DESKTOPPAIR1207) also carries its pairing: the listen port, when it was seen, and online/offline/orphaned
+ *  (online from `online`, the sweep's probe; without it, from the stored last_seen_at only). */
+function toOwnerView(r: DesktopRow, online?: Map<string, boolean>): Record<string, unknown> {
   const l: LeaseRow | null = liveLease(r.id, nowSec())
+  const p = getDesktopPairing(r.id)
   return {
+    ...(p ? { pairing: { listenPort: p.listen_port, createdAt: p.created_at, lastSeenAt: p.last_seen_at, status: pairingStatus(p, online?.get(r.id) ?? false, nowSec()) } } : {}),
     id: r.id,
     label: r.label,
     allowedAgents: parseDesktopAgents(r.allowed_agents),
@@ -139,7 +159,11 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (method === 'GET') {
       // The owner sees every desktop with its allowed agents. An agent sees only the desktops whose allowedAgents
       // names it, without the allowed agents; a caller that names no agent gets an empty list. Never the endpoint.
-      if (mayActAsOwner(ctx.auth, ctx.req)) { json(res, { desktops: listDesktops().map(toOwnerView) }); return true }
+      if (mayActAsOwner(ctx.auth, ctx.req)) {
+        const online = await sweepDesktopPairings()
+        json(res, { desktops: listDesktops().map((r) => toOwnerView(r, online)) })
+        return true
+      }
       const agent = callerAgent(ctx)
       const own = agent ? listDesktops().filter((r) => allowedAgentsOf(r).includes(agent)) : []
       json(res, { desktops: own.map(toAgentView) })
@@ -160,13 +184,16 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     return fail('method_not_allowed', 'Method not allowed', 405)
   }
 
+  if (path === '/api/desktops/pair') return handlePair(ctx)
+  if (path === '/api/desktops/self/unpair') return handleSelfUnpair(ctx)
+
   const rest = path.slice('/api/desktops/'.length)
   const slash = rest.indexOf('/')
   const id = slash === -1 ? rest : rest.slice(0, slash)
   const action = slash === -1 ? '' : rest.slice(slash + 1)
   // A path id that is not a desktop id is 404; an unknown sub-path under a desktop is 405.
   if (!DESKTOP_ID_RE.test(id)) return fail('not_found', 'Desktop not found', 404)
-  if (action !== '' && action !== 'lease' && action !== 'release' && action !== 'revoke' && action !== 'tools' && action !== 'call') {
+  if (action !== '' && action !== 'lease' && action !== 'release' && action !== 'revoke' && action !== 'tools' && action !== 'call' && action !== 'pairing') {
     return fail('method_not_allowed', 'Method not allowed', 405)
   }
 
@@ -321,6 +348,16 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  if (action === 'pairing') {
+    if (method !== 'DELETE') return fail('method_not_allowed', 'Method not allowed', 405)
+    if (writeRefused(ctx, 'Unpairing a machine')) return true
+    if (!getDesktopPairing(id)) return fail('not_found', 'No paired machine with this desktop id', 404)
+    const r = await unpairDesktop(id, desktopEnrollDeps.make())
+    reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
+    json(res, unpairAnswer(r!))
+    return true
+  }
+
   // /api/desktops/:id
   if (method === 'PATCH') {
     if (writeRefused(ctx, 'Changing a desktop')) return true
@@ -337,6 +374,14 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
   }
   if (method === 'DELETE') {
     if (writeRefused(ctx, 'Removing a desktop')) return true
+    // A paired machine goes as a whole: removing only the desktop would leave its SSH line and key behind.
+    if (getDesktopPairing(id)) {
+      const r = await unpairDesktop(id, desktopEnrollDeps.make())
+      reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
+      const restartAgents = resyncDesktopMcp()
+      json(res, { deleted: true, restartAgents, unpaired: unpairAnswer(r!) })
+      return true
+    }
     if (!deleteDesktop(id)) return fail('not_found', 'Desktop not found', 404)
     logger.info({ event: 'desktop-deleted', id }, 'desktop deleted')
     audit('desktop.delete', id, 'deleted by the owner')
@@ -346,3 +391,120 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
   }
   return fail('method_not_allowed', 'Method not allowed', 405)
 }
+
+// ---------------------------------------------------------------------------
+// DESKTOPPAIR1207: pairing a machine, and withdrawing it.
+// ---------------------------------------------------------------------------
+
+function unpairAnswer(r: DesktopUnpairOutcome): Record<string, unknown> {
+  return {
+    unpaired: true,
+    desktopId: r.desktopId,
+    sshRemoved: r.sshRemoved,
+    deviceKeyRevoked: r.deviceKeyRevoked,
+    desktopDeleted: r.desktopDeleted,
+    // null: this platform cannot end the live session; it lasts until it drops (the line is gone, it cannot return).
+    sessionsEnded: r.sessionsEnded,
+  }
+}
+
+/** The ledger row, the log line and the owner notification of an unpairing. Metadata only. */
+export function reportUnpair(r: DesktopUnpairOutcome, actor: string, by: 'owner' | 'machine' | 'device-key'): void {
+  logConfigChange('security.desktop_unpair', null, `${r.desktopId} (${r.installId}) by=${by} ssh_removed=${r.sshRemoved} key_revoked=${r.deviceKeyRevoked} sessions_ended=${r.sessionsEnded ?? 'n/a'}`, actor)
+  logger.info({ event: 'desktop-unpaired', id: r.desktopId, installId: r.installId, by, sshRemoved: r.sshRemoved, sessionsEnded: r.sessionsEnded }, 'desktop machine unpaired')
+  audit('desktop.unpair', r.desktopId, `the paired machine was withdrawn (${by})`, null, { by })
+  void notifySecurityEvent(
+    `🖥️ Asztal-párosítás visszavonva: ${r.desktopId} (${by === 'machine' ? 'a gép eltávolítója kérte' : by === 'device-key' ? 'az eszközkulcs törlésével' : 'a dashboardról'}). ` +
+      (r.sessionsEnded === null ? 'Az élő kapcsolat a saját megszakadásáig él, újra nem épülhet fel.' : 'Az élő kapcsolatot a szerver bontotta.'),
+  )
+}
+
+async function handlePair(ctx: RouteContext): Promise<true> {
+  const { req, res, method, auth } = ctx
+  if (method !== 'POST') { json(res, { error: 'Method not allowed', code: 'method_not_allowed' }, 405); return true }
+  // Pairing grants an SSH line and puts a machine within reach of an agent: the owner's session only (as Bridge
+  // pairing after the first login), never a device key.
+  if (writeRefused(ctx, 'Pairing a machine')) return true
+  const body = await readJson(ctx)
+  if (!body) { json(res, { error: 'Invalid JSON body', code: 'bad_json' }, 400); return true }
+  const keyLine = typeof body.key_line === 'string' ? body.key_line.trim() : ''
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  if (!keyLine) { json(res, { error: 'key_line is required (the ssh-ed25519 ... marveen-remote:<uuid> line the desktop app shows)', code: 'key_line_required' }, 400); return true }
+  if (!DEVICE_NAME_RE.test(name)) { json(res, { error: 'Invalid machine name (1-64 chars: letters, digits, space, . _ -)', code: 'invalid_name' }, 400); return true }
+  const hostRaw = typeof body.host === 'string' ? body.host.trim() : ''
+  let host: string | undefined
+  if (hostRaw) {
+    const checked = checkEnrollHost(hostRaw, isIP)
+    if (!checked.ok) { json(res, { error: `Invalid host: ${checked.reason}`, code: checked.code, params: checked.params }, 400); return true }
+    host = checked.host
+  }
+  let sshPort: number | undefined
+  if (body.ssh_port !== undefined && body.ssh_port !== null && body.ssh_port !== '') {
+    const n = Number(body.ssh_port)
+    if (!Number.isInteger(n) || n < 1 || n > 65535) { json(res, { error: 'Invalid ssh_port (1-65535)', code: 'invalid_ssh_port' }, 400); return true }
+    sshPort = n
+  }
+  try {
+    const o = await desktopEnroll({ keyLine, name, host, sshPort }, desktopEnrollDeps.make())
+    logConfigChange('security.desktop_pair', null, `${name} ${o.desktopId} (${o.installId}) port=${o.listenPort} ${o.replaced ? 'replaced' : 'added'}`, auth?.kind ?? 'unknown')
+    logger.info({ event: 'desktop-paired', id: o.desktopId, installId: o.installId, listenPort: o.listenPort, replaced: o.replaced }, 'desktop machine paired')
+    audit('desktop.pair', o.desktopId, o.replaced ? 'the machine was paired again' : 'a machine was paired', null)
+    void notifySecurityEvent(
+      `🖥️ Asztal-párosítás a dashboardról: "${name}" (${o.replaced ? 'újrapárosítás' : 'új gép'}). A gép SSH-n kifelé kapcsolódik, ` +
+        'és a fő ügynök távvezérelheti (a gépen ülő ember jóváhagyásával). Ha nem te voltál, vond vissza az Asztalok listájában.',
+    )
+    const restartAgents = resyncDesktopMcp()
+    json(res, {
+      ok: true,
+      bundle: o.bundle,
+      desktopId: o.desktopId,
+      installId: o.installId,
+      listenPort: o.listenPort,
+      replaced: o.replaced,
+      host: o.host,
+      hostKeySource: o.hostKeySource,
+      warnings: o.warnings,
+      restartAgents,
+    }, 201)
+  } catch (err) {
+    if (err instanceof RemoteEnrollError) { json(res, { error: err.message, code: err.code, params: err.params }, 400); return true }
+    if (isSshDirGuardError(err)) {
+      logger.error({ err }, 'desktop pair refused by the ENROLL813 ssh-dir guard')
+      json(res, { error: 'Pairing is refused on this install (test signal on a live install)', code: 'enroll813' }, 500)
+      return true
+    }
+    logger.error({ err }, 'desktop pair failed')
+    json(res, { error: 'Pairing failed', code: 'pair_failed' }, 500)
+  }
+  return true
+}
+
+/** The machine's own uninstaller: its 'desktop' device key (the only path that key may call, auth-gate.ts) withdraws
+ *  the pairing the key belongs to. */
+async function handleSelfUnpair(ctx: RouteContext): Promise<true> {
+  const { res, method, auth } = ctx
+  if (method !== 'POST') { json(res, { error: 'Method not allowed', code: 'method_not_allowed' }, 405); return true }
+  if (auth?.kind !== 'device' || auth.scope !== 'desktop' || typeof auth.deviceId !== 'number') {
+    json(res, { error: 'Only a paired machine may withdraw its own pairing here', code: 'desktop_key_required' }, 403)
+    return true
+  }
+  const key = getDeviceKey(auth.deviceId)
+  const pairing = key?.installId ? findDesktopPairingByInstallId(key.installId) : null
+  if (!pairing) { json(res, { error: 'No pairing for this key', code: 'not_found' }, 404); return true }
+  // Everything but the live session is withdrawn BEFORE the answer, so a 200 means it happened. The session is ended
+  // after the answer has drained: it is the tunnel this very request rides on.
+  const live = desktopEnrollDeps.make()
+  const r = await unpairDesktop(pairing.desktop_id, { sshDir: live.sshDir, endSession: () => null })
+  if (!r) { json(res, { error: 'No pairing for this key', code: 'not_found' }, 404); return true }
+  const flushed = new Promise<void>((resolve) => { res.once('finish', () => resolve()); setTimeout(resolve, 2000).unref?.() })
+  json(res, { ...unpairAnswer(r), sessionsEnded: undefined })
+  await flushed
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  try { r.sessionsEnded = live.endSession(pairing.listen_port) } catch (err) {
+    logger.error({ err, id: pairing.desktop_id }, 'desktop self-unpair: ending the live session failed')
+  }
+  reportUnpair(r, 'device', 'machine')
+  resyncDesktopMcp()
+  return true
+}
+

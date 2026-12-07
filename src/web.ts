@@ -152,6 +152,7 @@ import { tryHandleVaultWebLogins } from './web/routes/vault-web-logins.js'
 // DESKTOPLEASE1206: remote desktops an agent leases (/api/desktops).
 import { tryHandleDesktops } from './web/routes/desktops.js'
 import { sweepExpiredDesktopLeases } from './web/desktops.js'
+import { sweepDesktopPairings } from './web/desktop-enroll.js'
 import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
@@ -757,6 +758,8 @@ export function startWebServer(port = 3420): http.Server {
 // desktop-driving round happens to be due.
 setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the loop */ } }, 60_000).unref?.()
 setInterval(() => { try { sweepExpiredDesktopLeases() } catch { /* never kill the loop */ } }, 60_000).unref?.()
+// DESKTOPPAIR1207: a paired machine's forward listening = seen now (the orphan flag reads last_seen_at).
+setInterval(() => { sweepDesktopPairings().catch(() => { /* never kill the loop */ }) }, 60_000).unref?.()
 
   // Hourly sweep of expired browser-login sessions (7d idle / 30d absolute).
   // Runs regardless of WEB_ONLY -- it is a cheap indexed delete on the shared DB

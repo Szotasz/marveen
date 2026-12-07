@@ -68,6 +68,8 @@ import {
   type DeviceKeyScope,
 } from '../auth-device-keys.js'
 import { removeBridgeSshAccess, sshDirOverride } from '../bridge-enroll.js'
+import { findDesktopPairingByInstallId, unpairDesktop } from '../desktop-enroll.js'
+import { reportUnpair } from './desktops.js'
 import {
   createDashboardUser,
   getDashboardUser,
@@ -1481,6 +1483,14 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // side; a failure there must not resurrect the already-revoked key, so it
     // is reported, not rolled back.
     let sshRemoved: boolean | undefined
+    // DESKTOPPAIR1207: a paired machine's key goes with its whole pairing (SSH line, desktop, live session).
+    const desktopPairing = key.installId ? findDesktopPairingByInstallId(key.installId) : null
+    if (desktopPairing) {
+      const r = await unpairDesktop(desktopPairing.desktop_id)
+      if (r) reportUnpair(r, auth!.kind, 'device-key')
+      json(res, { ok: true, ssh_removed: r?.sshRemoved ?? false, desktop_unpaired: r?.desktopId ?? null })
+      return true
+    }
     if (key.installId) {
       try {
         sshRemoved = await removeBridgeSshAccess(key.installId)
