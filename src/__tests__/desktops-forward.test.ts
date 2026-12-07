@@ -1,4 +1,4 @@
-// DESKTOPLEASE1206 phase 3a (fa92ef22, okostodor 163817: the lease key): a leasing agent reaches the leased desktop's
+// DESKTOPLEASE1206 phase 3a (fa92ef22: the lease key): a leasing agent reaches the leased desktop's
 // MCP endpoint only through the dashboard. Pinned: a granted lease answers a random lease key ONCE (the database keeps
 // only its sha256), a renewal answers none; release, tools and call need that key in X-Desktop-Lease-Key; an own agent
 // token must also be the holder's name. Every check runs on every call, before the vault is read and before anything is
