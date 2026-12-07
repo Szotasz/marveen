@@ -10,16 +10,47 @@
 //   closed   sshd's effective AllowStreamLocalForwarding for this user is local or no, and the listener runs with it
 //   open     it is yes/all/remote, or the files say local but the running listener has not read them yet
 //   unknown  sshd could not be asked, or its answer cannot be proven to be the one the listener uses
+//   placed   unknown as above, but this user's drop-in from scripts/sshd-streamlocal-lock.sh is in place, readable and
+//            letter for letter the script's text. The root step proved the effective value when it wrote it, so the
+//            hint stays silent: a file in sshd_config.d that only root can read makes every non-root `sshd -T` fail
+//            (measured, 9.6p1), and the hint would otherwise repeat on every update after the step was run.
 import { join } from 'node:path'
 import { checkDaemon, pidfileOf, SSHD_MAIN_CONFIG, walkIncludes } from './support-access-sshd-nonroot.js'
 import { SSH_KEYGEN_PROGRAM, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM, type SshdProbeDeps } from './support-access-sshd-run.js'
 
-export type StreamLocalStatus = 'none' | 'closed' | 'open' | 'unknown'
+export type StreamLocalStatus = 'none' | 'closed' | 'open' | 'unknown' | 'placed'
 
 /** The addresses asked about, as in scripts/sshd-streamlocal-lock.sh: a local one and an outside (TEST-NET) one. */
 export const STREAMLOCAL_ASK_ADDRESSES: readonly string[] = ['127.0.0.1', '198.51.100.7']
 const CLOSED_VALUES = new Set(['local', 'no'])
 const USER_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/
+
+/** Where scripts/sshd-streamlocal-lock.sh writes the drop-in for a user. */
+export function lockDropInPath(user: string): string {
+  return `/etc/ssh/sshd_config.d/00-marveen-streamlocal-${user}.conf`
+}
+
+/** The drop-in scripts/sshd-streamlocal-lock.sh writes for a user, byte for byte (pinned against the script by a test). */
+export function lockDropInText(user: string): string {
+  return (
+    '# Marveen installer (scripts/sshd-streamlocal-lock.sh, BRIDGESSHDSTREAMLOCAL1207): the installer user may not\n' +
+    '# open a unix-socket listener here through sshd. Remove only together with the Marveen install.\n' +
+    `Match User ${user}\n` +
+    '    AllowStreamLocalForwarding local\n' +
+    'Match all\n'
+  )
+}
+
+/** This user's drop-in is in place and exactly the script's text. Never throws. */
+function ownDropInIntact(deps: Deps): boolean {
+  try {
+    if (!USER_NAME.test(deps.user.name)) return false
+    const read = deps.fs.readText(lockDropInPath(deps.user.name), 4096)
+    return read.kind === 'ok' && read.text === lockDropInText(deps.user.name)
+  } catch {
+    return false
+  }
+}
 
 /** The first `allowstreamlocalforwarding` value of a `sshd -T` answer, lower case, or null. */
 export function streamLocalValue(sshdT: string): string | null {
@@ -34,11 +65,14 @@ type Deps = Pick<SshdProbeDeps, 'run' | 'user' | 'makePrivateDir' | 'removeDir' 
 
 /** Never rejects: anything that goes wrong is `unknown`. */
 export async function streamLocalStatus(deps: Deps): Promise<StreamLocalStatus> {
+  let status: StreamLocalStatus
   try {
-    return await ask(deps)
+    status = await ask(deps)
   } catch {
-    return 'unknown'
+    status = 'unknown'
   }
+  // Only an unprovable answer is softened; open stays open (also a drop-in the listener has not read yet).
+  return status === 'unknown' && ownDropInIntact(deps) ? 'placed' : status
 }
 
 async function ask(deps: Deps): Promise<StreamLocalStatus> {

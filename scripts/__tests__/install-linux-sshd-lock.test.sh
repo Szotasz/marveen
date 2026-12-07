@@ -107,7 +107,7 @@ OUT="$(upd open en)"
 assert_contains "update, open: the warning (en)" "$OUT" "Security: sshd still lets the user"
 OUT="$(upd unknown hu)"
 assert_contains "update, unknown: the soft hint" "$OUT" "rendszergazdai jog nélkül nem ellenőrizhető"
-for st in closed none ""; do
+for st in closed none placed ""; do
   OUT="$(upd "$st" hu)"
   assert_not_contains "update, ${st:-no answer}: silent" "$OUT" "sshd-streamlocal-lock.sh"
   assert_contains "update, ${st:-no answer}: goes on" "$OUT" "END"

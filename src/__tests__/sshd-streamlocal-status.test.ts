@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { STREAMLOCAL_ASK_ADDRESSES, streamLocalStatus, streamLocalValue } from '../sshd-streamlocal-status.js'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { lockDropInPath, lockDropInText, STREAMLOCAL_ASK_ADDRESSES, streamLocalStatus, streamLocalValue } from '../sshd-streamlocal-status.js'
 import type { ProgramResult, SshdProbeDeps } from '../support-access-sshd-run.js'
 import type { DirList, TextRead } from '../support-access-sshd-nonroot.js'
 
@@ -27,6 +30,8 @@ interface World {
   noListener?: boolean
   /** sshd -T fails */
   tFails?: boolean
+  /** the user's drop-in: the script's exact text, another text, or absent (default: another text) */
+  dropIn?: 'exact' | 'other' | 'absent'
 }
 
 function world(w: World) {
@@ -35,7 +40,9 @@ function world(w: World) {
   const t = (n: number) => BigInt(n) * 1_000_000_000n
   const files: Record<string, TextRead> = {
     '/etc/ssh/sshd_config': { kind: 'ok', text: MAIN, ctimeNs: t(10) },
-    '/etc/ssh/sshd_config.d/00-marveen-streamlocal-u.conf': { kind: 'ok', text: 'Match User u\n', ctimeNs: t(20) },
+    ...(w.dropIn === 'absent'
+      ? {}
+      : { [lockDropInPath('u')]: { kind: 'ok' as const, text: w.dropIn === 'exact' ? lockDropInText('u') : 'Match User u\n', ctimeNs: t(20) } }),
     '/run/sshd.pid': w.noListener ? { kind: 'missing' } : { kind: 'ok', text: '42\n', ctimeNs: w.reloadPending ? t(15) : t(30) },
     '/proc/42/comm': { kind: 'ok', text: 'sshd\n', ctimeNs: t(1) },
     '/proc/42/cmdline': { kind: 'ok', text: LISTENER, ctimeNs: t(1) },
@@ -143,6 +150,43 @@ describe('streamLocalStatus', () => {
     expect(await streamLocalStatus(w.deps)).toBe('closed')
     expect(w.calls.some((c) => c.file.endsWith('ssh-keygen'))).toBe(false)
     expect(w.calls.filter((c) => c.args[0] === '-T').every((c) => !c.args.includes('-h') && !c.args.includes('-f'))).toBe(true)
+  })
+  describe('placed: an unprovable answer with our own drop-in intact stays silent', () => {
+    it('sshd -T fails as non-root (a root-only file in sshd_config.d), our drop-in is exact: placed', async () => {
+      expect(await streamLocalStatus(world({ tFails: true, dropIn: 'exact' }).deps)).toBe('placed')
+    })
+    it('an unlistable folder or no listener, our drop-in is exact: placed', async () => {
+      expect(await streamLocalStatus(world({ unlistable: true, dropIn: 'exact' }).deps)).toBe('placed')
+      expect(await streamLocalStatus(world({ noListener: true, dropIn: 'exact' }).deps)).toBe('placed')
+    })
+    it('the drop-in is absent or not letter for letter ours: still unknown', async () => {
+      expect(await streamLocalStatus(world({ tFails: true, dropIn: 'absent' }).deps)).toBe('unknown')
+      expect(await streamLocalStatus(world({ tFails: true, dropIn: 'other' }).deps)).toBe('unknown')
+      const w = world({ tFails: true, dropIn: 'exact' })
+      const read = w.deps.fs.readText
+      const plusLine = { ...w.deps, fs: { ...w.deps.fs, readText: (p: string, m: number) => { const r = read(p, m); return r.kind === 'ok' && p === lockDropInPath('u') ? { ...r, text: r.text + 'AllowStreamLocalForwarding yes\n' } : r } } }
+      expect(await streamLocalStatus(plusLine)).toBe('unknown')
+    })
+    it('the drop-in of another user does not count', async () => {
+      const w = world({ tFails: true, dropIn: 'exact', name: 'v' })
+      expect(await streamLocalStatus(w.deps)).toBe('unknown')
+    })
+    it('open is never softened: an exact drop-in the listener has not read, or an earlier block that wins', async () => {
+      expect(await streamLocalStatus(world({ reloadPending: true, dropIn: 'exact' }).deps)).toBe('open')
+      expect(await streamLocalStatus(world({ values: { '127.0.0.1': 'yes' }, dropIn: 'exact' }).deps)).toBe('open')
+    })
+    it('closed stays closed', async () => {
+      expect(await streamLocalStatus(world({ dropIn: 'exact' }).deps)).toBe('closed')
+    })
+    it("lockDropInText is the lock script's text, letter for letter", () => {
+      const script = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'sshd-streamlocal-lock.sh'), 'utf8')
+      const m = /^text="([^"]*)"$/m.exec(script)
+      expect(m).not.toBeNull()
+      // the script writes it with printf '%s\n'
+      expect(lockDropInText('inst')).toBe((m as RegExpExecArray)[1].replace(/\$U/g, 'inst') + '\n')
+      expect(script).toContain('FILE="$DIR/00-marveen-streamlocal-$U.conf"')
+      expect(lockDropInPath('inst')).toBe('/etc/ssh/sshd_config.d/00-marveen-streamlocal-inst.conf')
+    })
   })
   it('a throwing dependency is unknown, never a rejection', async () => {
     const w = world({})
