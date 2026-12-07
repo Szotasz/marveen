@@ -379,7 +379,7 @@ def envelope_role(attrs, roles, sender_keys):
     # A voice-marked message (VOICEROLEGATE1207) is the owner's speech as a model wrote it down, not the owner's
     # typed turn: any value not on VOICE_OWNER_KINDS, exact match, is a member, whatever the keys say.
     if "voice" in attrs and attrs["voice"] not in VOICE_OWNER_KINDS:
-        return ("member", "it carries a voice-marked message from channel %s (voice=%s)" % (channel, attrs["voice"]))
+        return ("member", "it carries a voice-marked message from channel %s (voice=%s)" % (channel, attrs["voice"][:20]))
     key = sender_keys.get(channel)
     if not key:
         return ("member",

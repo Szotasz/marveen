@@ -736,6 +736,13 @@ class VoiceMarkTest(unittest.TestCase):
             with self.subTest(value=value, tool="reply"):
                 self.assert_allowed(self.run_gate(tool=GROMZO_REPLY, config=gromzo_list_config(), records=records))
 
+    def test_m2b_the_reason_names_at_most_20_characters_of_the_value(self):
+        value = "transcript" + "x" * 50
+        reason = self.assert_denied(self.run_gate(tool="Bash", config=gromzo_list_config(),
+                                                  records=[self.voice_turn(value)]))
+        self.assertIn("(voice=%s)" % value[:20], reason)
+        self.assertNotIn(value[:21], reason)
+
     def test_m3_the_same_owner_envelope_without_a_mark_stays_an_owner_turn(self):
         records = [channel_turn(GROMZO_OWNER + "\nask Lucy for the report", 3, 3, server=GROMZO_SERVER)]
         for tool in self.DENIED:
