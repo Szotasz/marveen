@@ -319,7 +319,8 @@ describe('every check, on every call, before the vault is read and before anythi
     expect(r.status).toBe(200)
     expect(forwarded).toHaveLength(1)
     expect(forwarded[0]!.op).toEqual({ kind: 'call', name: 'click', args: { note: ARG_MARK } })
-    expect(h.reads).toEqual([desktopSecretId('desk-1')])
+    // phase 4: the endpoint, then the bearer key (none stored here)
+    expect(h.reads).toEqual([desktopSecretId('desk-1'), desktopBearerSecretId('desk-1')])
   })
 
   it('a call whose body is still arriving is checked again once it is in: revoked, expired, taken over, disabled, no longer allowed, deleted', async () => {

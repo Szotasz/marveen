@@ -13057,6 +13057,7 @@ function renderDesktops() {
           <div class="ssh-card-desc">${escapeHtml(d.id)}</div>
         </div>
         ${d.disabled ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.disabled'))}</span>` : ''}
+        ${d.hasBearerKey ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.bearer_key'))}</span>` : ''}
       </div>
       <div class="ssh-card-meta">
         <div class="ssh-card-row web-login-agents-row">
@@ -13158,6 +13159,12 @@ function openDesktopForm(id) {
   const endpoint = document.getElementById('desktopEndpointInput')
   endpoint.value = ''
   endpoint.placeholder = entry ? t('vault.desktop.form.endpoint_keep_ph') : ''
+  // Phase 4: the bearer key is never filled back; the remove box is offered only when a key is stored.
+  const bearer = document.getElementById('desktopBearerInput')
+  bearer.value = ''
+  bearer.placeholder = entry && entry.hasBearerKey ? t('vault.desktop.form.bearer_keep_ph') : ''
+  document.getElementById('desktopBearerRemoveInput').checked = false
+  document.getElementById('desktopBearerRemoveRow').hidden = !(entry && entry.hasBearerKey)
   document.getElementById('desktopDisabledInput').checked = entry ? !!entry.disabled : false
   _renderDesktopAgentChecks(entry ? entry.allowedAgents || [] : [])
   document.getElementById('desktopPanelTitle').textContent = entry
@@ -13170,6 +13177,7 @@ function openDesktopForm(id) {
 function closeDesktopForm() {
   // The endpoint URL never stays in the DOM once the form is closed or saved.
   document.getElementById('desktopEndpointInput').value = ''
+  document.getElementById('desktopBearerInput').value = ''
   document.getElementById('desktopPanel').hidden = true
   _desktopEditingId = null
 }
@@ -13183,6 +13191,8 @@ function closeDesktopForm() {
     const isEdit = !!_desktopEditingId
     const id = document.getElementById('desktopIdInput').value.trim()
     const endpointUrl = document.getElementById('desktopEndpointInput').value.trim()
+    const bearerKey = document.getElementById('desktopBearerInput').value.trim()
+    const removeBearer = document.getElementById('desktopBearerRemoveInput').checked
     if (!isEdit && !endpointUrl) { showToast(t('vault.desktop.toast.endpoint_required'), 'warn'); return }
     const allowedAgents = [...document.querySelectorAll('#desktopAgents input[type="checkbox"]:checked')].map(c => c.value)
     const body = {
@@ -13193,6 +13203,9 @@ function closeDesktopForm() {
     if (!isEdit) body.id = id
     // On edit an empty field keeps the stored endpoint: the URL is only sent when the owner typed a new one.
     if (endpointUrl) body.endpointUrl = endpointUrl
+    // Phase 4: the key is sent only when one was typed; the remove box sends null.
+    if (bearerKey) body.bearerKey = bearerKey
+    else if (removeBearer) body.bearerKey = null
     try {
       const res = await fetch(isEdit ? `/api/desktops/${encodeURIComponent(_desktopEditingId)}` : '/api/desktops', {
         method: isEdit ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

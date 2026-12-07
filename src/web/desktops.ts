@@ -3,7 +3,8 @@
 // The owner registers a desktop: an id, a label, the agents allowed to lease it, and its endpoint URL. The endpoint
 // is a secret: it lives in the vault as desktop-endpoint-<id> and is NEVER returned by any route, put in a log line
 // or written to an audit row (isDesktopSecretId closes every generic vault path to it). The row in desktops holds
-// what is not secret.
+// what is not secret. An optional bearer key lives next to the endpoint at desktop-endpoint-<id>.bearer and is never
+// returned, logged or audited; it reaches the desktop only as an Authorization header.
 //
 // A lease: at most one live lease per desktop (the partial unique index). It is live while ended_at IS NULL and
 // expires_at > now; it ends by the holder (released), by the owner (revoked), by the clock (expired: lazily, by the
@@ -25,6 +26,8 @@ export const desktopDeps: { now: () => number } = { now: () => Date.now() }
 export const DESKTOP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 export const DESKTOP_LABEL_MAX = 200
 export const DESKTOP_ENDPOINT_MAX = 2048
+export const DESKTOP_BEARER_KEY_MAX = 4096
+export const DESKTOP_BEARER_KEY_RE = /^[\x21-\x7E]{1,4096}$/
 export const DESKTOP_TTL_DEFAULT = 1800
 export const DESKTOP_TTL_MIN = 60
 export const DESKTOP_TTL_MAX = 28800
@@ -64,6 +67,13 @@ export function desktopSecretId(id: string): string {
   return `${DESKTOP_SECRET_PREFIX}${id}`
 }
 
+/** The vault id of a desktop's bearer key. It shares the endpoint prefix on purpose: every generic vault path that
+ *  refuses the endpoint (isDesktopSecretId and the .mjs resolvers) refuses the key too, and a desktop id (a-z, 0-9,
+ *  dash) can never end in '.bearer'. */
+export function desktopBearerSecretId(id: string): string {
+  return `${desktopSecretId(id)}.bearer`
+}
+
 export function parseDesktopAgents(raw: string): string[] {
   try {
     const v = JSON.parse(raw) as unknown
@@ -84,6 +94,12 @@ export function getDesktop(id: string): DesktopRow | null {
 /** Whether the vault holds the endpoint of a desktop. Judged on the id list: the value is not even decrypted. */
 export function desktopHasEndpoint(id: string): boolean {
   const sid = desktopSecretId(id)
+  return listSecrets().some((s) => s.id === sid)
+}
+
+/** Whether the vault holds the bearer key of a desktop. Judged on the id list: the value is not even decrypted. */
+export function desktopHasBearerKey(id: string): boolean {
+  const sid = desktopBearerSecretId(id)
   return listSecrets().some((s) => s.id === sid)
 }
 
@@ -161,6 +177,7 @@ export function validateDesktopAgents(v: unknown, known: readonly string[]): str
 export interface DesktopInput {
   label?: unknown
   endpointUrl?: unknown
+  bearerKey?: unknown
   allowedAgents?: unknown
   disabled?: unknown
 }
@@ -169,6 +186,7 @@ export interface DesktopInput {
 interface ValidatedDesktopFields {
   label: string | undefined
   endpointUrl: string | undefined
+  bearerKey: string | null | undefined
   allowedAgents: string[] | undefined
   disabled: boolean | undefined
 }
@@ -177,6 +195,7 @@ function validatedFields(input: DesktopInput, known: readonly string[]): Desktop
   const has = (k: keyof DesktopInput): boolean => input[k] !== undefined
   let label: string | undefined
   let endpointUrl: string | undefined
+  let bearerKey: string | null | undefined
   let allowedAgents: string[] | undefined
   let disabled: boolean | undefined
   if (has('label')) {
@@ -188,6 +207,13 @@ function validatedFields(input: DesktopInput, known: readonly string[]): Desktop
     if (!validDesktopEndpoint(input.endpointUrl)) return { error: 'endpointUrl must be an http or https URL without whitespace', code: 'bad_endpoint' }
     endpointUrl = input.endpointUrl
   }
+  if (input.bearerKey === null) bearerKey = null
+  else if (input.bearerKey !== undefined) {
+    if (typeof input.bearerKey !== 'string' || !DESKTOP_BEARER_KEY_RE.test(input.bearerKey)) {
+      return { error: 'bearerKey must be 1 to 4096 visible ASCII characters without spaces, or null', code: 'bad_bearer_key' }
+    }
+    bearerKey = input.bearerKey
+  }
   if (has('allowedAgents')) {
     const a = validateDesktopAgents(input.allowedAgents, known)
     if (!a) return { error: 'allowedAgents must list known agents only', code: 'bad_agents' }
@@ -197,7 +223,7 @@ function validatedFields(input: DesktopInput, known: readonly string[]): Desktop
     if (typeof input.disabled !== 'boolean') return { error: 'disabled must be a boolean', code: 'bad_disabled' }
     disabled = input.disabled
   }
-  return { label, endpointUrl, allowedAgents, disabled }
+  return { label, endpointUrl, bearerKey, allowedAgents, disabled }
 }
 
 // ---------------------------------------------------------------------------
@@ -216,12 +242,16 @@ export function createDesktop(input: DesktopInput & { id?: unknown }, known: rea
 
   // The endpoint goes to the vault first; a refused insert (a race on the id) takes it back out.
   setSecret(desktopSecretId(input.id), `Desktop ${input.id} endpoint`, f.endpointUrl)
+  if (typeof f.bearerKey === 'string') {
+    setSecret(desktopBearerSecretId(input.id), `Desktop ${input.id} bearer key`, f.bearerKey)
+  }
   const now = nowSec()
   try {
     getDb().prepare('INSERT INTO desktops (id, label, allowed_agents, disabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(input.id, f.label ?? '', JSON.stringify(f.allowedAgents ?? []), (f.disabled ?? false) ? 1 : 0, now, now)
   } catch (err) {
     deleteSecret(desktopSecretId(input.id))
+    deleteSecret(desktopBearerSecretId(input.id))
     throw err
   }
   return { desktop: getDesktop(input.id)! }
@@ -246,6 +276,8 @@ export function updateDesktop(id: string, input: DesktopInput, known: readonly s
       setSecret(desktopSecretId(id), `Desktop ${id} endpoint`, f.endpointUrl)
       fields.push('endpointUrl')
     }
+    if (typeof f.bearerKey === 'string') { setSecret(desktopBearerSecretId(id), `Desktop ${id} bearer key`, f.bearerKey); fields.push('bearerKey') }
+    else if (f.bearerKey === null) { if (deleteSecret(desktopBearerSecretId(id))) fields.push('bearerKey') }
     getDb().prepare('UPDATE desktops SET ' + sets.join(', ') + ' WHERE id = ?').run(...vals, id)
   })()
   return { desktop: getDesktop(id)!, fields }
@@ -259,6 +291,7 @@ export function deleteDesktop(id: string): boolean {
     db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'deleted' WHERE desktop_id = ? AND ended_at IS NULL").run(nowSec(), id)
     db.prepare('DELETE FROM desktops WHERE id = ?').run(id)
     deleteSecret(desktopSecretId(id))
+    deleteSecret(desktopBearerSecretId(id))
     return true
   })()
   return gone
@@ -320,6 +353,12 @@ export function leaseKeyMatches(lease: LeaseRow, key: unknown): boolean {
 /** The endpoint URL of a desktop, or null when the vault holds none. The only place the forwarding path reads the vault. */
 export function desktopEndpoint(id: string): string | null {
   const v = getSecret(desktopSecretId(id))
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+/** The bearer key of a desktop, or null when the vault holds none. Read by the forwarding path right after the endpoint. */
+export function desktopBearerKey(id: string): string | null {
+  const v = getSecret(desktopBearerSecretId(id))
   return typeof v === 'string' && v !== '' ? v : null
 }
 

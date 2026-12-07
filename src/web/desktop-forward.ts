@@ -2,6 +2,8 @@
 // (routes/desktops.ts) does every check before it calls this; this module only connects, does one operation and
 // disconnects. It never throws and never hands out upstream error text: a failed desktop is a code, nothing more,
 // so the endpoint (a secret with a token in its query) cannot leak through a message or a log line. It logs nothing.
+// With opts.bearerKey every request carries Authorization: Bearer <key>, the SDK's same-origin redirect policy keeps
+// it from another origin, and the key is in no outcome.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -21,11 +23,11 @@ export const DESKTOP_FORWARD_MAX_BYTES = 8 * 1024 * 1024
  * (too_large); anything else that goes wrong (a bad URL, a refused connection, an HTTP or MCP error) is
  * upstream_error. Never throws.
  */
-export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { timeoutMs: number; maxBytes: number }): Promise<ForwardOutcome> {
+export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { timeoutMs: number; maxBytes: number; bearerKey?: string }): Promise<ForwardOutcome> {
   const client = new Client({ name: 'desktop-forward', version: '1.0.0' })
   let timer: NodeJS.Timeout | undefined
   const work = (async (): Promise<ForwardOutcome> => {
-    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)))
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), opts.bearerKey ? { requestInit: { headers: { Authorization: `Bearer ${opts.bearerKey}` } } } : undefined))
     const value = op.kind === 'tools'
       ? (await client.listTools(undefined, { timeout: opts.timeoutMs + 1000 })).tools
       : await client.callTool({ name: op.name, arguments: op.args }, undefined, { timeout: opts.timeoutMs + 1000 })

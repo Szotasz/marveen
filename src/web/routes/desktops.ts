@@ -36,7 +36,9 @@ import {
   createDesktop,
   deleteDesktop,
   desktopDeps,
+  desktopBearerKey,
   desktopEndpoint,
+  desktopHasBearerKey,
   desktopHasEndpoint,
   getDesktop,
   leaseDesktop,
@@ -77,6 +79,7 @@ function toOwnerView(r: DesktopRow): Record<string, unknown> {
     allowedAgents: parseDesktopAgents(r.allowed_agents),
     disabled: r.disabled !== 0,
     hasEndpoint: desktopHasEndpoint(r.id),
+    hasBearerKey: desktopHasBearerKey(r.id),
     lease: l ? { agent: l.agent, createdAt: l.created_at, expiresAt: l.expires_at } : null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -281,14 +284,16 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
       }
     }
 
-    // 9. The endpoint: the only vault read of this path.
+    // 9. The endpoint and the bearer key: the only two vault reads of this path.
     const endpoint = desktopEndpoint(id)
     if (!endpoint) return refuse('no_endpoint', 'This desktop has no endpoint', 409)
+    // Phase 4: the bearer key, the second and last vault read of this path; sent only as an Authorization header.
+    const bearerKey = desktopBearerKey(id)
 
     // 10 and 11. Forward; the outcome (never the upstream text) is logged and audited.
     let out: Awaited<ReturnType<typeof desktopForwardDeps.forward>>
     try {
-      out = await desktopForwardDeps.forward(endpoint, op === 'tools' ? { kind: 'tools' } : { kind: 'call', name, args }, { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES })
+      out = await desktopForwardDeps.forward(endpoint, op === 'tools' ? { kind: 'tools' } : { kind: 'call', name, args }, { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES, ...(bearerKey ? { bearerKey } : {}) })
     } catch {
       out = { ok: false, code: 'upstream_error' }
     }
