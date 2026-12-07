@@ -139,7 +139,8 @@ if [ -z "$running_pid" ]; then
   [ "$changed" = 1 ] && say "sshd-streamlocal-lock: drop-in written." || say "sshd-streamlocal-lock: nothing to change."
   exit 0
 fi
-if [ "$changed" = 0 ] && [ "$pidfile" -nt "$FILE" ]; then
+# find -newer compares the full timestamps (bash 3/4 -nt compares whole seconds and reloaded again in the same second).
+if [ "$changed" = 0 ] && [ -n "$(find "$pidfile" -newer "$FILE" 2>/dev/null)" ]; then
   say "= the running sshd (pid $running_pid) was reloaded after the drop-in was written"
   say "sshd-streamlocal-lock: nothing to change."
   exit 0
