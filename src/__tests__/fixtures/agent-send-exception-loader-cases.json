@@ -181,6 +181,16 @@
       "allowed": false
     },
     {
+      "name": "getBuiltinModule as a bracket literal",
+      "source": "process['getBuiltinModule']('node:fs');",
+      "allowed": false
+    },
+    {
+      "name": "getBuiltinModule next to an identifier character",
+      "source": "process['getBuiltinModule_'.slice(0, -1)]('node:child' + '_process');",
+      "allowed": false
+    },
+    {
       "name": "dlopen",
       "source": "process.dlopen;",
       "allowed": false
