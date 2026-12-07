@@ -286,6 +286,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // creates it, at boot (not a tool call); a written key would make the dashboard sign and verify with a key someone
   // else knows after its next start. A read by a sub-agent is the self-pace gate's (inboundSigKeyBashSegmentAllowed).
   { rel: 'store/.inbound-sig-key' },
+  // SLACKVAULTREAD1204: the rotated Slack config token pair, kept only between a rotation and its vault write (the
+  // dashboard's /api/slack/app-scopes writes and removes it). A written one would be stored into the vault as the pair.
+  { rel: 'store/.slack-config-rescue.json' },
   // The node the dashboard runs on, recorded at its start for scripts/watchdog.sh (WDSANDBOXNODE1119), which runs it
   // (the Bash sandbox helper, npm start). Only the dashboard's start writes it; an edited path would be run by the
   // watchdog, a deleted one only makes it fall back to the node on its PATH.

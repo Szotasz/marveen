@@ -1456,6 +1456,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (!denyList.includes(SUBAGENT_TOTP_STORE_DENY)) denyList.push(SUBAGENT_TOTP_STORE_DENY)
   for (const rule of SUBAGENT_VAULT_KEY_DENY) if (!denyList.includes(rule)) denyList.push(rule)
   for (const rule of SUBAGENT_INBOUND_SIG_KEY_DENY) if (!denyList.includes(rule)) denyList.push(rule)
+  for (const rule of SUBAGENT_SLACK_RESCUE_DENY) if (!denyList.includes(rule)) denyList.push(rule)
   if (profile.permissionMode === 'strict') {
     for (const rule of strictSelfProtectDeny(agentRoot)) if (!denyList.includes(rule)) denyList.push(rule)
   }
@@ -2315,6 +2316,8 @@ export const SUBAGENT_VAULT_KEY_DENY = ['Read(//**/store/.vault-key)', 'Read(//*
 // HMACINBOUND1125: the key the server signs agent_messages rows with (src/inbound-sig.ts). A sub-agent that could read
 // it could sign a row in the owner's voice; denied like the vault key, through the same merge below.
 export const SUBAGENT_INBOUND_SIG_KEY_DENY = ['Read(//**/store/.inbound-sig-key)']
+// SLACKVAULTREAD1204: the rotated Slack config token pair between a rotation and its vault write (slack-app-scopes.ts).
+export const SUBAGENT_SLACK_RESCUE_DENY = ['Read(//**/store/.slack-config-rescue.json)']
 
 // AGENTISO1123 (PR-A, Dani S3): a STRICT agent may not rewrite the files that define its own limits. Same OS user, so
 // this is a rule layer, not an OS boundary: it stops the file tools, not a script that opens the file itself. Covered:
