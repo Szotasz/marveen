@@ -7,7 +7,7 @@ import { logger } from '../logger.js'
 import { MxdDashError, type MxdDashReply } from '../web/mxd-dash.js'
 import {
   APP_KEYS_MAX, KEY_MAX_BYTES, LABEL_RE, VAULT_KEY_ALARM_EVERY_MS, VOICE_KEY_SETTINGS, fingerprintOf, readHanded, resetVaultKeyAlarmForTest, savedNotice,
-  serveOneVaultKey, vaultIdFor, vaultKeyPauseMs, type VaultKeyDeps,
+  VAULT_KEY_MIN_ROUND_MS, VAULT_KEY_WAIT_TIMEOUT_MS, serveOneVaultKey, startVaultKeyServer, vaultIdFor, vaultKeyPauseMs, type VaultKeyDeps,
 } from '../web/vault-key-server.js'
 
 const KEY = 'PLANTED-key-value-0123456789abcdef' // the pattern every output is searched for
@@ -201,6 +201,62 @@ describe('a key from the owner device', () => {
     expect(r.ok && r.handed.deviceName).toBe('SzabibiPhoneb')
     const n = readHanded(handed({ device_name: 7 }))
     expect(n.ok && n.handed.deviceName).toBe('-')
+  })
+})
+
+describe('Samu\'s review on #3378', () => {
+  it('1: the result goes back before the owner notice, and a result that did not reach mxd still gets the notice', async () => {
+    const order: string[] = []
+    const a = deps({ ok: true, key: handed() }, { notify: async () => { order.push('notice'); return true } })
+    const call = a.d.call
+    a.d.call = async (req, ms) => { if (req.verb === 'vault_key_result') order.push('result'); return call(req, ms) }
+    expect(await serveOneVaultKey(a.d)).toBe('saved')
+    expect(order).toEqual(['result', 'notice'])
+    const notices: string[] = []
+    const b = deps({ ok: true, key: handed() }, { notify: async (t) => { notices.push(t); return true } })
+    const callB = b.d.call
+    b.d.call = async (req, ms) => { if (req.verb === 'vault_key_result') throw new Error('timeout'); return callB(req, ms) }
+    expect(await serveOneVaultKey(b.d)).toBe('not_delivered')
+    expect(b.vault.get('voice-live-openai')).toBe(KEY)
+    expect(notices).toHaveLength(1)
+    noKeyAnywhere(b.sent, notices)
+  })
+
+  it('2: a notice that was not delivered (false or a rejection) leaves one trace line with the id, never the value', async () => {
+    for (const notify of [async () => false, async () => { throw new Error(`slack down ${KEY}`) }]) {
+      logged = []
+      const { d, sent } = deps({ ok: true, key: handed() }, { notify })
+      expect(await serveOneVaultKey(d)).toBe('saved')
+      const lines = logged.filter((l) => l.includes('vault-write-notice-undelivered'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('"id":"voice-live-openai"')
+      noKeyAnywhere(sent, [])
+    }
+    logged = []
+    await serveOneVaultKey(deps({ ok: true, key: handed() }).d)
+    expect(logged.filter((l) => l.includes('vault-write-notice-undelivered'))).toEqual([])
+  })
+
+  it('3: an idle round that comes back at once is followed by a pause; the loop cannot spin', async () => {
+    // Each round yields to the event loop (setImmediate), so a loop without the pause cannot starve the test: it
+    // runs a bounded number of rounds and the count check fails instead of hanging.
+    const pauses: number[] = []
+    let rounds = 0
+    const d = deps({ ok: true, key: null }).d
+    d.call = async () => { rounds += 1; await new Promise((r) => setImmediate(r)); return { ok: true, key: null } }
+    const server = startVaultKeyServer(d, async (ms) => { pauses.push(ms) })
+    while (rounds < 5) await new Promise((r) => setImmediate(r))
+    server.stop()
+    await new Promise((r) => setImmediate(r))
+    expect(pauses.length).toBeGreaterThanOrEqual(rounds - 1)
+    expect(pauses.every((ms) => ms === VAULT_KEY_MIN_ROUND_MS)).toBe(true)
+    expect(VAULT_KEY_MIN_ROUND_MS).toBeGreaterThanOrEqual(1_000)
+    expect(vaultKeyPauseMs('idle')).toBe(0)
+  })
+
+  it('Dani 6230173610: the call limit is above mxd\'s own wait, so an idle wait is never reported as an error', () => {
+    const MXD_WAIT_S = 20 // marveen-mxd src/vault_key.rs WAIT_S
+    expect(VAULT_KEY_WAIT_TIMEOUT_MS).toBeGreaterThan(MXD_WAIT_S * 1000)
   })
 })
 
