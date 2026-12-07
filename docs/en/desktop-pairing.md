@@ -129,7 +129,14 @@ What a session left over after a withdrawal can still do (measured on 10.0p2):
   not trust loopback, so that path reaches only what an unauthenticated client reaches.
 - Once it drops it cannot come back: the reconnect is refused (`Permission denied (publickey)`).
 
-To end it at once, an administrator can find the process with `sudo ss -tlnp 'sport = :<P>'` and end that
-`sshd` process.
+**In short: after a withdrawal an existing connection lives until it drops by itself, and it cannot be built
+again.** Ending it at once is an administrator's step on the server:
+
+```sh
+sudo ss -tlnp 'sport = :<P>'      # the users:(("sshd",pid=<PID>,...)) column names the session process
+sudo kill <PID>                   # only that PID: other sessions of the same user are left alone
+```
+
+Check that the process is `sshd` and that it holds `127.0.0.1:<P>` before ending it.
 
 Every pairing and withdrawal writes a config-change row, an audit row and an owner notification.
