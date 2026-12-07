@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { RUNTIME_OPTS, runtimeArgs, pythonArgs } from '../../scripts/email-send-gate.mjs'
+import { RUNTIME_OPTS, PNPM_OPTS, runtimeArgs, pythonArgs, pkgRunnerArgs } from '../../scripts/email-send-gate.mjs'
 
 const GATE_PY = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
 
@@ -28,6 +28,7 @@ describe('runtime option tables: the JS gate and the python twin hold the same o
       .map(([k, m]) => [k, Object.fromEntries([...m].sort())]))
     expect(Object.keys(pyTables).sort()).toEqual(Object.keys(js).sort())
     for (const k of Object.keys(js)) expect(pyTables[k], k).toEqual(js[k])
+    expect(py('g._PNPM_OPTS', null), 'pnpm').toEqual(Object.fromEntries([...(PNPM_OPTS as Map<string, string>)].sort()))
   })
 
   // the same command lines through both parsers: scripts, code, preloads, env files, package scripts, undecidable
@@ -45,6 +46,10 @@ describe('runtime option tables: the JS gate and the python twin hold the same o
     ['deno', ['eval', 'x']], ['deno', ['task', 'dev']], ['deno', ['check', 'a.ts']], ['deno', ['run', '--eval-file=a.ts,b.ts', 'c.ts']],
     ['bun', ['--smol', 'run', 'a.ts']], ['bun', ['dev']], ['bun', ['test', '--randomize', '--seed', '4', 'a.ts']],
     ['bun', ['exec', 'echo hi']], ['bun', ['x', 'tsx', 'a.ts']], ['bun', ['install']], ['bun', ['-e', 'x']],
+    ['bun', ['--cwd', 'd', '-c', 'b.toml', 'a.ts']], ['bun', ['--config=b.toml', 'run', 'dev']],
+    ['deno', ['run', '--lock', 'deno.lock', 'a.ts']], ['deno', ['run', '--lock', '-A', 'a.ts']], ['deno', ['run', '--lock=x', 'a.ts']],
+    ['bun', ['--config', 'b.mjs', 'a.ts']], ['bun', ['--timeout', '5', 'a.ts']], ['bun', ['test', '--timeout', '5', 'a.ts']],
+    ['bun', ['test', '--filter', 'x', 'a.ts']], ['bun', ['run', '--filter', 'x', 'dev']],
   ]
   it('runtimeArgs and _runtime_args agree on every command line', () => {
     const pyOut = py('[g._runtime_args(p, r) for p, r in inp]', runtimeLines) as Array<Record<string, unknown>>
@@ -53,9 +58,10 @@ describe('runtime option tables: the JS gate and the python twin hold the same o
       const p = pyOut[i]
       const label = `${prog} ${rest.join(' ')}`
       expect({ scripts: p.scripts, multi: p.multi, code: p.code, shell: p.shell, preloads: p.preloads, envFiles: p.env_files,
-        runNames: p.run_names, inner: p.inner, undecidable: p.undecidable }, label).toEqual({
+        runNames: p.run_names, configs: p.configs, cwdOpt: p.cwd_opt, inner: p.inner, undecidable: p.undecidable }, label).toEqual({
         scripts: j.scripts, multi: j.multi, code: j.code, shell: j.shell, preloads: j.preloads, envFiles: j.envFiles,
-        runNames: j.runNames, inner: j.inner ? [j.inner.prog, j.inner.rest] : null, undecidable: j.undecidable })
+        runNames: j.runNames, configs: j.configs, cwdOpt: j.cwdOpt, inner: j.inner ? [j.inner.prog, j.inner.rest] : null,
+        undecidable: j.undecidable })
     })
   })
 
@@ -72,6 +78,24 @@ describe('runtime option tables: the JS gate and the python twin hold the same o
       const p = pyOut[i]
       expect({ script: p.script, stdin: p.stdin, stdinRedirect: p.stdin_redirect, code: p.code, module: p.module,
         imports: p.imports, undecidable: p.undecidable }, rest.join(' ')).toEqual(j)
+    })
+  })
+
+  const pkgLines: Array<[string, string[]]> = [
+    ['bunx', ['tsx', 'a.ts']], ['bunx', ['--bun', 'tsx', '-e', 'x']], ['pnpm', ['exec', 'tsx', 'a.ts']],
+    ['pnpm', ['-C', '.', '--filter', 'app', 'exec', 'tsx', 'a.ts']], ['pnpm', ['dlx', '--package', 'tsx', 'tsx', 'a.ts']],
+    ['pnpm', ['exec', '-c', 'node a.mjs']], ['pnpm', ['exec', '--frobnicate', 'x']], ['pnpm', ['--frobnicate', 'install']],
+    ['pnpm', ['install']], ['npm', ['exec', '--', 'tsx', 'a.ts']], ['npm', ['x', '-y', 'tsx', 'a.ts']],
+    ['npm', ['exec', '-c', 'node a.mjs']], ['npm', ['--prefix', 'd', 'exec', 'tsx', 'a.ts']], ['npm', ['ci']],
+    ['yarn', ['dlx', 'tsx', 'a.ts']], ['yarn', ['exec', 'node', 'a.mjs']], ['yarn', ['dlx', '-q', 'tsx']], ['yarn', ['install']],
+  ]
+  it('pkgRunnerArgs and _pkg_runner_args agree on every package-manager command line', () => {
+    const pyOut = py('[g._pkg_runner_args(p, r) for p, r in inp]', pkgLines) as Array<Record<string, unknown>>
+    pkgLines.forEach(([prog, rest], i) => {
+      const j = pkgRunnerArgs(prog, rest)
+      const p = pyOut[i]
+      expect({ inner: p.inner, shell: p.shell, undecidable: p.undecidable }, `${prog} ${rest.join(' ')}`)
+        .toEqual({ inner: j.inner ? [j.inner.prog, j.inner.rest] : null, shell: j.shell, undecidable: j.undecidable })
     })
   })
 })

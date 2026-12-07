@@ -204,3 +204,58 @@ describe('the parsers (EMAILGATEOPT1207)', () => {
     expect(pythonArgs(['--', '-a.py']).script).toBe('-a.py')
   })
 })
+
+describe('review round (Dani 91432): NODE_OPTIONS for any program, bun preloads, package-manager runners', () => {
+  it('F1: NODE_OPTIONS on the command line is judged whatever program heads it (npx and npm are node too)', () => {
+    denies([
+      'NODE_OPTIONS="--import ./s.mjs" npx tsx ok.ts',
+      'export NODE_OPTIONS="--import ./s.mjs" && npx -y tsx ok.ts',
+      'NODE_OPTIONS="--require ./s.mjs" npm test',
+      'env NODE_OPTIONS=--import=./s.mjs pnpm exec eslint .',
+    ])
+    allows(['NODE_OPTIONS=--max-old-space-size=4096 npx tsx ok.ts', 'NODE_OPTIONS="--import tsx" npm test'])
+  })
+
+  it('F2: BUN_OPTIONS and a bunfig.toml preload are judged like bun -r', () => {
+    denies(['BUN_OPTIONS="--preload ./s.mjs" bun ok.mjs', 'BUN_OPTIONS="--frobnicate" bun ok.mjs'])
+    allows(['BUN_OPTIONS="--smol" bun ok.mjs'])
+    const withCfg = workdir({ 'ok.mjs': JS_OK, 'pre.mjs': JS_SENDER, 'bunfig.toml': 'preload = ["./pre.mjs"]\n',
+      'cfg/other.toml': '[test]\npreload = "../pre.mjs"\n', 'cfg/clean.toml': 'smol = true\n' })
+    const inCfg = (command: string) => gateDecision('Bash', { command }, null, withCfg).deny
+    expect(inCfg('bun ok.mjs'), 'bunfig.toml in the run directory').toBe(true)
+    expect(inCfg('bun run ok.mjs'), 'bun run, the same bunfig').toBe(true)
+    expect(inCfg('bun --config=cfg/other.toml ok.mjs'), 'an explicit --config=FILE with a preload').toBe(true)
+    expect(inCfg('bun --config=cfg/clean.toml ok.mjs'), 'an explicit --config=FILE without one replaces ./bunfig.toml').toBe(false)
+    expect(inCfg('bun install'), 'a bun command that runs no code').toBe(false)
+    const clean = workdir({ 'ok.mjs': JS_OK, 'bunfig.toml': 'smol = true\n' })
+    expect(gateDecision('Bash', { command: 'bun ok.mjs' }, null, clean).deny, 'a bunfig without preload').toBe(false)
+  })
+
+  it('F3: bunx, pnpm exec / dlx, npm exec / x and yarn dlx / exec run their runner like npx', () => {
+    denies([
+      'bunx tsx s.ts', 'bunx --bun tsx s.ts',
+      'pnpm exec tsx s.ts', 'pnpm -C . exec tsx s.ts', 'pnpm --filter app exec tsx s.ts', 'pnpm dlx tsx s.ts',
+      'pnpm dlx --package tsx tsx s.ts', 'pnpm exec -c "node s.mjs"', 'pnpm exec --frobnicate tsx ok.ts',
+      'npm exec -- tsx s.ts', 'npm x -y tsx s.ts', 'npm exec -c "node s.mjs"',
+      'yarn dlx tsx s.ts', 'yarn exec node s.mjs', 'yarn dlx -q tsx ok.ts',
+      `pnpm dlx tsx -e "${JS_CODE}"`,
+    ])
+    allows([
+      'bunx tsx ok.ts', 'pnpm exec tsx ok.ts', 'pnpm dlx prettier --check .', 'pnpm install --frozen-lockfile',
+      'pnpm --frobnicate install', 'npm exec -- tsx ok.ts', 'npm ci', 'yarn dlx tsx ok.ts', 'yarn install',
+    ])
+  })
+
+  it('round 2 (Samu 38648, Dani 38653): measured arity of deno --lock, bun -c / --config, bun subcommand options', () => {
+    denies([
+      'deno run --lock deno.lock s.ts', // --lock takes deno.lock; s.ts is the script
+      'bun --config s.mjs ok.mjs', // -c / --config take no word: bun runs s.mjs
+      'bun -c s.mjs ok.mjs',
+      'bun --timeout 5 ok.mjs', // a test option outside bun test takes no word: the script cannot be known
+      'bun test --filter x ok.ts', // a run option inside bun test
+      'bun -c=cfg.toml ok.mjs',
+      'deno run --tunnel ok.ts', // not measurable offline: its arity is unknown
+    ])
+    allows(['deno run --lock ok.ts', 'deno run --lock=deno.lock ok.ts', 'bun test --timeout 5000 ok.ts', 'bun run --filter app build'])
+  })
+})

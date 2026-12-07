@@ -1385,6 +1385,14 @@ function headIsSend(toks, depth) {
       if (a.code.some((c) => codeStringSends(c, 'js'))) return true
     }
   }
+  if (PKG_RUNNER.test(prog)) {
+    const p = pkgRunnerArgs(prog, rest)
+    if (p.inner) {
+      const a = runtimeArgs(p.inner.prog, p.inner.rest, 1)
+      const codes = [...a.code, ...(a.inner ? runtimeArgs(a.inner.prog, a.inner.rest, 2).code : [])]
+      if (codes.some((c) => codeStringSends(c, 'js'))) return true
+    }
+  }
   const candidates = [prog]
   if ((PYTHON.test(prog) || NODEISH.test(prog)) && rest.length) candidates.push(basename(rest[0]))
   // Issue #1853: `python3 -m send` (or -m pkg.send) is the same sender by module name.
@@ -3019,12 +3027,14 @@ const DENO_OPTS = optTable([
     --hide-stacktraces --parallel --clean --coverage-raw-data-only --doc --no-run --permit-no-files --sanitize-ops
     --sanitize-resources --trace-leaks -u --update-snapshots -p --print --hmr --open`],
   ['o', `-h --help --check --no-check --reload -r --watch --watch-hmr --watch-exclude --node-modules-dir --vendor --frozen
-    --inspect --inspect-brk --inspect-wait --env-file --lock --allow-scripts --permission-set -P --coverage --fail-fast
-    --shuffle --changed --tunnel -t --v8-flags --ignore-env --ignore-read -R -W -I -N -E -S
+    --inspect --inspect-brk --inspect-wait --env-file --allow-scripts --permission-set -P --coverage --fail-fast
+    --shuffle --changed --v8-flags --ignore-env --ignore-read -R -W -I -N -E -S
     --unsafely-ignore-certificate-errors`],
   ['v', `-c --config --import-map --cert --location --seed --ext --log-level -L --conditions --ignore --filter --reporter
     --junit-path --repeats --retry --shard --related --coverage-threshold --minimum-dependency-age --node-modules-linker
     --cpu-prof-dir --cpu-prof-interval --cpu-prof-name --port --host`],
+  ['ov', '--lock'], // measured (deno 2.9.5): the next word is its value unless it is an option
+  ['denyb', '--tunnel -t'], // a Deno Deploy tunnel: not measurable offline, its arity is unknown
   ['pre', '--preload --require'],
   ['code', '--eval'],
   ['pre', '--eval-file'],
@@ -3042,10 +3052,12 @@ const BUN_OPTS = optTable([
     --heap-prof-dir --install --port --conditions --fetch-preconnect --max-http-header-size --dns-result-order --title
     --unhandled-rejections --console-depth --user-agent --cron-title --cron-period --main-fields --extension-order
     --tsconfig-override -d --define --drop --feature -l --loader --jsx-factory --jsx-fragment --jsx-import-source
-    --jsx-runtime --env-file --cwd -c --config --timeout --rerun-each --retry --seed --coverage-reporter --coverage-dir
+    --jsx-runtime --env-file --timeout --rerun-each --retry --seed --coverage-reporter --coverage-dir
     -t --test-name-pattern --reporter --reporter-outfile --max-concurrency --path-ignore-patterns`],
   ['pre', '-r --preload --require --import'],
   ['code', '-e --eval -p --print'],
+  ['cfg', '-c --config'], // measured (bun 1.3.11): a value only after `=` (its preload runs); alone it takes no word
+  ['cwd', '--cwd'],
 ])
 const NPX_OPTS = optTable([
   ['b', `-y --yes --no --no-install --ignore-existing -q --quiet --silent --offline --prefer-offline --prefer-online
@@ -3054,6 +3066,9 @@ const NPX_OPTS = optTable([
   ['sh', '-c --call'],
   ['deny', '--node-options'],
 ])
+const BUN_TEST_ONLY = new Set(['--timeout', '--rerun-each', '--retry', '--seed', '--coverage-reporter', '--coverage-dir', '-t',
+  '--test-name-pattern', '--reporter', '--reporter-outfile', '--max-concurrency', '--path-ignore-patterns'])
+const BUN_RUN_ONLY = new Set(['--elide-lines', '-F', '--filter', '--shell'])
 export const RUNTIME_OPTS = { node: NODE_OPTS, nodejs: NODE_OPTS, tsx: TSX_OPTS, 'ts-node': TS_NODE_OPTS, deno: DENO_OPTS, bun: BUN_OPTS, npx: NPX_OPTS }
 const DENO_SCRIPT_SUBS = new Set(['run', 'serve'])
 const DENO_FILES_SUBS = new Set(['test', 'bench'])
@@ -3084,7 +3099,8 @@ function withoutRedirections(words) {
 export function runtimeArgs(progIn, restIn, nested = 0) {
   const prog = basename(progIn)
   const rest = withoutRedirections(restIn)
-  const out = { scripts: [], multi: false, code: [], shell: [], preloads: [], envFiles: [], runNames: [], inner: null, undecidable: false, why: '' }
+  const out = { scripts: [], multi: false, code: [], shell: [], preloads: [], envFiles: [], runNames: [], configs: [], cwdOpt: null,
+    inner: null, undecidable: false, why: '' }
   const table = RUNTIME_OPTS[prog]
   if (!table) return out
   const stop = (why) => { out.undecidable = true; out.why = why; return out }
@@ -3121,6 +3137,11 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     if (kind === undefined) return stop(`unknown option ${name}`)
     // a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
     if (kind === 'eq') { if (eq < 0) return stop(`${name} without =`); i++; continue }
+    // measured (bun 1.3.11): a test option's value is read only by `bun test`, a run option's only outside it; elsewhere
+    // the option takes no word, so the gate cannot tell which word is the script
+    if (prog === 'bun' && (sub === 'test' ? BUN_RUN_ONLY : BUN_TEST_ONLY).has(name)) return stop(`${name} outside its bun subcommand`)
+    if (kind === 'ov') { i += eq < 0 && rest[i + 1] !== undefined && !rest[i + 1].startsWith('-') ? 2 : 1; continue }
+    if (kind === 'cfg' && eq < 0) { i++; continue }
     if (kind === 'b' || kind === 'o' || kind === 'multi' || kind === 'print' || kind === 'denyb' || kind === 'check') {
       if (kind === 'multi') out.multi = true
       if (kind === 'check') checkOnly = true
@@ -3137,6 +3158,8 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     else if (kind === 'env') out.envFiles.push(val)
     else if (kind === 'run') out.runNames.push(val)
     else if (kind === 'sh') out.shell.push(val)
+    else if (kind === 'cfg') out.configs.push(val)
+    else if (kind === 'cwd') out.cwdOpt = val
     else if (kind === 'deny') return stop(`${name} loads a file this gate does not read`)
   }
   if (prog === 'npx') {
@@ -3262,20 +3285,140 @@ function optionLoadsSend(a, prog, cwd, readScript, depth, cmdWords, addressed) {
 }
 
 const NODE_OPTIONS_WORD = /^NODE_OPTIONS=([\s\S]*)$/
-const NODE_BASED = new Set(['node', 'nodejs', 'tsx', 'ts-node'])
+const BUN_OPTIONS_WORD = /^BUN_OPTIONS=([\s\S]*)$/
+
+// EMAILGATEOPT1207 (Dani 91432 F1): NODE_OPTIONS set on this command line (VAR=.. cmd, env VAR=.., export VAR=..) is read
+// by every node process the command starts, also one a package manager, npx or a tool starts (measured: npx runs the
+// preload in its own process and in the child). Its modules are judged whatever program heads the command.
+function envOptionsSend(cwd, readScript, depth, cmdWords) {
+  const addressed = !FAIL_CLOSED_NEEDS_ADDRESS || cmdWords.includes(SUBST_MARK) || runIsAddressed([], cmdWords)
+  for (const w of cmdWords) {
+    const m = NODE_OPTIONS_WORD.exec(w)
+    if (m && nodeOptionsSends(m[1], cwd, readScript, depth, cmdWords, addressed)) return true
+  }
+  return false
+}
+
+// EMAILGATEOPT1207 (Dani 91432 F2): bun's own preloads besides -r / --preload: BUN_OPTIONS on the command line (read
+// like bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and
+// the user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
+const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*(\[[^\]]*\]|"[^"\n]*"|'[^'\n]*')/gm
+function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
+  const text = readScript(file)
+  if (text === null) return false
+  if (!/\bpreload\b/.test(text)) return false
+  let found = false
+  for (const m of text.matchAll(BUNFIG_PRELOAD)) {
+    found = true
+    for (const q of m[1].matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)) {
+      const spec = q[1] ?? q[2]
+      const p = spec.startsWith('./') || spec.startsWith('../') ? join(dirname(file), spec) : spec
+      if (preloadSends(p, 'bun', cwd, readScript, cmdWords, addressed)) return true
+    }
+  }
+  return !found // a `preload` this reader cannot parse names code that cannot be known
+}
+function bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed) {
+  for (const w of cmdWords) {
+    const m = BUN_OPTIONS_WORD.exec(w)
+    if (!m) continue
+    const o = runtimeArgs('bun', m[1].split(/\s+/).filter(Boolean))
+    // BUN_OPTIONS holds options only: an operand in it cannot be read as one
+    if (o.undecidable || o.scripts.length || o.runNames.length) return true
+    if (optionLoadsSend(o, 'bun', cwd, readScript, depth, cmdWords, addressed)) return true
+    a = { ...a, configs: [...a.configs, ...o.configs] }
+  }
+  if (a.configs.length) {
+    return a.configs.some((c) => UNDECIDABLE_PATH.test(c)
+      || resolveScriptPaths(c, cwd, cmdWords).some((p) => bunfigSends(p, cwd, readScript, cmdWords, addressed)))
+  }
+  const { bases } = cdBases(cwd, cmdWords)
+  const home = [process.env.XDG_CONFIG_HOME, homedir()].filter(Boolean).map((d) => join(d, '.bunfig.toml'))
+  return [...bases.map((b) => join(b, 'bunfig.toml')), ...home].some((p) => bunfigSends(p, cwd, readScript, cmdWords, addressed))
+}
+
+// EMAILGATEOPT1207 (Dani 91432 F3): package-manager runners. bunx is `bun x`; npm exec / npm x read npx's options;
+// pnpm exec / dlx read pnpm's own (pnpm help exec / dlx, pnpm 10.32.1), -c (shell mode) runs the words as a shell line;
+// yarn is not installed here, so it has no option table: any yarn option with exec / dlx is undecidable. An option a table does not know hides
+// which program runs: undecidable (a send).
+const PKG_RUNNER = /^(bunx|pnpm|yarn|npm)$/i
+export const PNPM_OPTS = optTable([
+  ['b', `--color --no-color --aggregate-output -h --help --no-reporter-hide-prefix --parallel -r --recursive
+    --report-summary -c --shell-mode --stream --use-stderr -w --workspace-root --fail-if-no-match -s --silent
+    -v --version`],
+  ['v', `-C --dir --loglevel --resume-from -F --filter --filter-prod --changed-files-ignore-pattern --test-pattern
+    --allow-build --package --reporter --workspace-concurrency`],
+])
+export function pkgRunnerArgs(progIn, rest) {
+  const prog = basename(progIn).toLowerCase()
+  const out = { inner: null, shell: [], undecidable: false, why: '' }
+  const stop = (why) => { out.undecidable = true; out.why = why; return out }
+  const runs = (words) => words.some((w) => ['exec', 'dlx', 'x'].includes(w))
+  if (prog === 'bunx') {
+    const a = runtimeArgs('bun', ['x', ...rest])
+    return { inner: a.inner, shell: [], undecidable: a.undecidable, why: a.why }
+  }
+  const words = withoutRedirections(rest)
+  const table = prog === 'npm' ? NPX_OPTS : prog === 'pnpm' ? PNPM_OPTS : new Map()
+  // pnpm and npm take options before and after their command; collect them, find the command and its operands
+  const opts = []
+  const positionals = []
+  let shellMode = false
+  for (let i = 0; i < words.length; i++) {
+    const t = words[i]
+    if (t === '--') { positionals.push(...words.slice(i + 1)); break }
+    if (!t.startsWith('-') || t === '-') {
+      positionals.push(t)
+      // past the command and the program word, the rest belongs to the program
+      if (positionals.length >= 2 && ['exec', 'dlx', 'x'].includes(positionals[0])) { positionals.push(...words.slice(i + 1)); break }
+      continue
+    }
+    const eq = t.startsWith('--') ? t.indexOf('=') : -1
+    const name = eq > 0 ? t.slice(0, eq) : t
+    const kind = table.get(name)
+    if (kind === undefined) return runs(words) ? stop(`unknown ${prog} option ${name}`) : out
+    if (prog === 'pnpm' && (name === '-c' || name === '--shell-mode')) shellMode = true
+    if (kind === 'v' && eq < 0) { opts.push(t); if (words[i + 1] !== undefined) opts.push(words[i + 1]); i++; continue }
+    if (kind === 'sh') { if (eq > 0) out.shell.push(t.slice(eq + 1)); else { out.shell.push(words[i + 1] ?? ''); i++ } continue }
+    if (kind === 'deny') return stop(`${name} loads code this gate does not read`)
+    opts.push(t)
+  }
+  const sub = positionals[0]
+  const runWords = positionals.slice(1)
+  if (prog === 'npm') {
+    if (sub !== 'exec' && sub !== 'x') return out
+    const a = runtimeArgs('npx', [...opts, ...(runWords.length ? ['--', ...runWords] : [])])
+    return { inner: a.inner, shell: [...out.shell, ...a.shell], undecidable: a.undecidable, why: a.why }
+  }
+  if (prog === 'pnpm' && sub !== 'exec' && sub !== 'dlx') return out
+  if (prog === 'yarn') {
+    if (sub !== 'exec' && sub !== 'dlx') return out
+    if (sub === 'exec') { out.shell.push(runWords.join(' ')); return out }
+  }
+  if (shellMode) { out.shell.push(runWords.join(' ')); return out }
+  const bin = (runWords[0] ?? '').replace(/^(@?[^@]+)@.*$/, '$1')
+  if (NPX_RUNNERS.has(bin)) out.inner = { prog: bin, rest: runWords.slice(1) }
+  return out
+}
+function pkgRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed) {
+  const p = pkgRunnerArgs(prog, rest)
+  if (p.undecidable) return true
+  if (optionLoadsSend({ code: [], shell: p.shell, preloads: [], envFiles: [], runNames: [] }, 'node', cwd, readScript, depth, cmdWords, addressed)) return true
+  if (!p.inner) return false
+  if (addressFlagGiven(rest)) return true
+  return runtimeRunSends(p.inner.prog, p.inner.rest, cwd, readScript, depth, cmdWords, addressed, 1)
+}
 
 // The NODEISH branch of headRunsSenderScript.
 function runtimeRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed, nested = 0) {
   const a = runtimeArgs(prog, rest, nested)
   if (a.undecidable) return true
-  if (NODE_BASED.has(prog) && nested === 0) {
-    // NODE_OPTIONS set on this command line (VAR=.. node, env VAR=.., export VAR=..) loads its modules first
-    for (const w of cmdWords) {
-      const m = NODE_OPTIONS_WORD.exec(w)
-      if (m && nodeOptionsSends(m[1], cwd, readScript, depth, cmdWords, addressed)) return true
-    }
-  }
+  // NODE_OPTIONS on the command line is judged in scriptRunSends, for every program (Dani 91432 F1)
+  if (a.cwdOpt !== null) cmdWords = [...cmdWords, 'cd', a.cwdOpt] // bun --cwd DIR: the script and bunfig.toml are read there
   if (optionLoadsSend(a, prog, cwd, readScript, depth, cmdWords, addressed)) return true
+  // a bun command that runs code (a script, a package script, code, tests, a runner) loads bun's preloads first
+  const bunRuns = a.scripts.length || a.runNames.length || a.code.length || a.shell.length || a.preloads.length || a.multi || a.inner
+  if (prog === 'bun' && bunRuns && bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed)) return true
   if (a.inner) {
     if (addressFlagGiven(rest)) return true
     return runtimeRunSends(a.inner.prog, a.inner.rest, cwd, readScript, depth, cmdWords, addressed, nested + 1)
@@ -3524,6 +3667,9 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   } else if (NODEISH.test(prog)) {
     // EMAILGATEOPT1207: the runtime's own options are read, so the script is found past them
     return runtimeRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed)
+  } else if (PKG_RUNNER.test(prog)) {
+    // EMAILGATEOPT1207 (Dani 91432 F3): bunx / pnpm exec|dlx / yarn dlx|exec / npm exec|x run a runner like npx
+    return pkgRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed)
   } else if (substArtefact(toks[0])) {
     return false // Samu 69682: a piece of a cut command substitution, not a file that runs
   } else if (SCRIPT_FILE.test(toks[0]) || toks[0].includes('/')) {
@@ -4075,6 +4221,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
   const cmdWords = [...flat, ...envChdirDirs(flat).flatMap((d) => ['cd', d]), ...assignedCdDirs(segments).flatMap((d) => ['cd', d]),
     ...(SUBST_CD.test(cmd) ? ['cd', SUBST_MARK] : [])]
   if (segments.some((toks) => commandHeads(toks).some((h) => headRunsSenderScript(h, cwd, readScript, depth, cmdWords)))) return true
+  if (envOptionsSend(cwd, readScript, depth, cmdWords)) return true
   return flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords)
 }
 
