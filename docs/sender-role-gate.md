@@ -109,15 +109,17 @@ unverified device of the owner):
 }
 ```
 
-A voice-marked message is never an owner's turn (VOICEROLEGATE1207). The gromzo plugin puts `voice="task"`,
-`"decision"`, `"transcript"` or `"unknown"` on the verified owner's owner-DM message the app sent by voice: a model
-wrote that text from speech, so it is not the owner's typed request. An envelope with a `voice` attribute whose value
-is not on the gate's `VOICE_OWNER_KINDS` (exact match) is a member, whatever the sender keys say, on any channel. The
-list is empty: every voice-marked turn is a member turn, and a typed owner message in the same turn does not open it.
-Putting a kind on the list is a separate change, made only after the owner's decision on whether a spoken task starts
-at once, with the reason written here. Two limits: a gromzo-channel build without the voice mark (marveen-mxd
-before fb76039, for example 0.3.2) writes no `voice` attribute, so such a message reaches the gate as a typed owner
-message; and the gate acts only where a policy is wired (above).
+A voice-marked message counts as an owner's turn only for the kinds on the gate's `VOICE_OWNER_KINDS`
+(VOICEROLEGATE1207). The gromzo plugin puts `voice="task"`, `"decision"`, `"transcript"` or `"unknown"` on the
+verified owner's owner-DM message the app sent by voice: a model wrote that text from speech. An envelope with a
+`voice` attribute whose value is not on the list (exact match) is a member, whatever the sender keys say, on any
+channel: a transcript (the voice assistant's own sentences are in it too), an unknown or empty mark, any other value.
+The list is `task` and `decision`, by the owner's decision of 2026-12-07 (K1): a spoken task starts at once, without a
+confirming tap. In such a turn every tool stays open, so that nothing paid, irreversible or outward-facing starts from
+it is held only by the plugin's instruction to the model, not by this gate. A turn that also carries a transcript or
+any other closed mark is a member turn as a whole. Two limits: a gromzo-channel build without the voice mark
+(marveen-mxd before fb76039, for example 0.3.2) writes no `voice` attribute, so such a message reaches the gate as a
+typed owner message; and the gate acts only where a policy is wired (above).
 
 A `store/main-agent-config.json` that exists but is not a readable JSON object (a truncated write, a hand
 edit, not UTF-8) wires the gate anyway, with a policy the hook reads as malformed: in a non-owner's turn every

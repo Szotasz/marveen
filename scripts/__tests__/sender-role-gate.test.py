@@ -701,8 +701,9 @@ def gromzo_queued_command(envelope_text):
 
 
 class VoiceMarkTest(unittest.TestCase):
-    """VOICEROLEGATE1207 (Dani 38493, Samu 38498): a voice-marked message is the owner's speech as a model wrote it,
-    not the owner's typed turn. VOICE_OWNER_KINDS is empty, so every voice value is a member, exact match only."""
+    """VOICEROLEGATE1207 (Dani 38493/38509, Samu 38505): a voice-marked message is the owner's speech as a model wrote
+    it. Only VOICE_OWNER_KINDS, exact match, stays an owner's turn: task and decision (the owner's K1 decision,
+    2026-12-07). Every other value is a member, and it closes the whole turn."""
 
     setUp = SenderRoleGateTest.setUp
     write_transcript = SenderRoleGateTest.write_transcript
@@ -711,12 +712,23 @@ class VoiceMarkTest(unittest.TestCase):
     assert_denied = SenderRoleGateTest.assert_denied
     assert_allowed = SenderRoleGateTest.assert_allowed
 
-    VALUES = ("task", "decision", "transcript", "unknown", "", "Transcript", "task ", "taskX")
+    OWNER_VALUES = ("task", "decision")
+    CLOSED_VALUES = ("transcript", "unknown", "", "Transcript", "Task", "task ", " task", "taskX", "decision ")
     DENIED = ("Bash", "mcp__server-gmail-autoauth-mcp__send_email", "Write")
 
-    def test_m1_every_voice_value_closes_the_risky_tools_and_leaves_reply(self):
-        for value in self.VALUES:
-            records = [channel_turn(gromzo_voice(value) + "\nask Lucy for the report", 3, 3, server=GROMZO_SERVER)]
+    def voice_turn(self, value, ti=3):
+        return channel_turn(gromzo_voice(value) + "\nask Lucy for the report", ti, 3, server=GROMZO_SERVER)
+
+    def test_m1_task_and_decision_stay_an_owner_turn(self):
+        for value in self.OWNER_VALUES:
+            for tool in self.DENIED + (GROMZO_REPLY,):
+                with self.subTest(value=value, tool=tool):
+                    self.assert_allowed(self.run_gate(tool=tool, config=gromzo_list_config(),
+                                                      records=[self.voice_turn(value)]))
+
+    def test_m2_every_other_value_closes_the_risky_tools_and_leaves_reply(self):
+        for value in self.CLOSED_VALUES:
+            records = [self.voice_turn(value)]
             for tool in self.DENIED:
                 with self.subTest(value=value, tool=tool):
                     self.assert_denied(self.run_gate(tool=tool, config=gromzo_list_config(), records=records),
@@ -724,57 +736,67 @@ class VoiceMarkTest(unittest.TestCase):
             with self.subTest(value=value, tool="reply"):
                 self.assert_allowed(self.run_gate(tool=GROMZO_REPLY, config=gromzo_list_config(), records=records))
 
-    def test_m2_the_same_owner_envelope_without_a_mark_stays_an_owner_turn(self):
+    def test_m3_the_same_owner_envelope_without_a_mark_stays_an_owner_turn(self):
         records = [channel_turn(GROMZO_OWNER + "\nask Lucy for the report", 3, 3, server=GROMZO_SERVER)]
         for tool in self.DENIED:
             with self.subTest(tool=tool):
                 self.assert_allowed(self.run_gate(tool=tool, config=gromzo_list_config(), records=records))
 
-    def test_m3_a_mixed_turn_is_decided_by_the_voice_mark_on_every_record_shape(self):
+    def test_m4_a_closed_mark_anywhere_in_the_turn_decides_on_every_record_shape(self):
         typed = GROMZO_OWNER + "\nread my mail"
-        voice = gromzo_voice("task") + "\nask Lucy for the report"
-        shapes = {
-            "typed start, voice enqueued": [channel_turn(typed, 3, 3, server=GROMZO_SERVER), tool_use(),
-                                            enqueue(gromzo_voice("transcript"))],
-            "typed start, voice queued_command": [channel_turn(typed, 3, 3, server=GROMZO_SERVER), tool_use(),
-                                                  gromzo_queued_command(gromzo_voice("task"))],
-            "voice start, typed enqueued": [channel_turn(voice, 3, 3, server=GROMZO_SERVER), tool_use(),
-                                            enqueue(GROMZO_OWNER)],
-            "two starts in one batch": [channel_turn(typed, 3, 3, server=GROMZO_SERVER),
-                                        channel_turn(voice, 4, 3, server=GROMZO_SERVER)],
+        closed = {
+            "task start, transcript enqueued": [self.voice_turn("task"), tool_use(),
+                                                enqueue(gromzo_voice("transcript"))],
+            "decision start, unknown queued_command": [self.voice_turn("decision"), tool_use(),
+                                                       gromzo_queued_command(gromzo_voice("unknown"))],
+            "typed start, transcript queued_command": [channel_turn(typed, 3, 3, server=GROMZO_SERVER), tool_use(),
+                                                       gromzo_queued_command(gromzo_voice("transcript"))],
+            "transcript start, task enqueued": [self.voice_turn("transcript"), tool_use(),
+                                                enqueue(gromzo_voice("task"))],
+            "two starts in one batch": [self.voice_turn("task"), self.voice_turn("transcript", ti=4)],
         }
-        for name, records in shapes.items():
+        for name, records in closed.items():
             with self.subTest(shape=name):
                 self.assert_denied(self.run_gate(tool="Bash", config=gromzo_list_config(), records=records),
                                    "voice-marked message")
+        open_ = {
+            "typed start, task enqueued": [channel_turn(typed, 3, 3, server=GROMZO_SERVER), tool_use(),
+                                           enqueue(gromzo_voice("task"))],
+            "task start, decision queued_command": [self.voice_turn("task"), tool_use(),
+                                                    gromzo_queued_command(gromzo_voice("decision"))],
+        }
+        for name, records in open_.items():
+            with self.subTest(shape=name):
+                self.assert_allowed(self.run_gate(tool="Bash", config=gromzo_list_config(), records=records))
 
-    def test_m4_a_repeated_voice_attribute_is_a_member(self):
+    def test_m5_a_repeated_voice_attribute_is_a_member(self):
         env = GROMZO_OWNER.replace('verified="true">', 'verified="true" voice="task" voice="task">')
         self.assert_denied(self.run_gate(tool="Bash", config=gromzo_list_config(),
                                          records=[channel_turn(env + "\nhi", 3, 3, server=GROMZO_SERVER)]),
                            "repeated attribute")
 
-    def test_m5_a_risky_tools_policy_closes_a_voice_turn_too(self):
+    def test_m6_a_risky_tools_policy_reads_the_mark_the_same_way(self):
         cfg = gromzo_list_config()
         del cfg["senderRoleGate"]["allowTools"]
         cfg["senderRoleGate"]["riskyTools"] = ["Bash"]
-        records = [channel_turn(gromzo_voice("task") + "\nhi", 3, 3, server=GROMZO_SERVER)]
-        self.assert_denied(self.run_gate(tool="Bash", config=cfg, records=records), "voice-marked message")
-        self.assert_allowed(self.run_gate(tool="Read", config=cfg, records=records))
+        closed = [self.voice_turn("transcript")]
+        self.assert_denied(self.run_gate(tool="Bash", config=cfg, records=closed), "voice-marked message")
+        self.assert_allowed(self.run_gate(tool="Read", config=cfg, records=closed))
+        self.assert_allowed(self.run_gate(tool="Bash", config=cfg, records=[self.voice_turn("task")]))
 
-    def test_m6_a_voice_mark_closes_any_channel_not_only_gromzo(self):
-        env = TG_OWNER.replace('user_id="111111"', 'user_id="111111" voice="task"')
+    def test_m7_a_voice_mark_closes_any_channel_not_only_gromzo(self):
+        env = TG_OWNER.replace('user_id="111111"', 'user_id="111111" voice="transcript"')
         self.assert_allowed(self.run_gate(records=[channel_turn(TG_OWNER + "\nhi", 1, 1)]))
         self.assert_denied(self.run_gate(records=[channel_turn(env + "\nhi", 1, 1)]),
                            "voice-marked message from channel telegram")
 
-    def test_m7_the_list_starts_empty_and_the_doc_says_so(self):
+    def test_m8_the_list_and_its_reason_are_written_down(self):
         with open(GATE, encoding="utf-8") as fh:
-            self.assertIn("\nVOICE_OWNER_KINDS = ()\n", fh.read())
+            self.assertIn('\nVOICE_OWNER_KINDS = ("task", "decision")\n', fh.read())
         doc = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "sender-role-gate.md"),
                    encoding="utf-8").read()
-        self.assertIn("A voice-marked message is never an owner's turn (VOICEROLEGATE1207).", doc)
-        self.assertIn("every voice-marked turn is a member turn", doc)
+        self.assertIn("by the owner's decision of 2026-12-07 (K1)", doc)
+        self.assertIn("is held only by the plugin's instruction to the model, not by this gate", doc)
 
 
 if __name__ == "__main__":

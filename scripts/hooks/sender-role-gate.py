@@ -79,10 +79,10 @@ ENV_MAX_BYTES = "SENDER_ROLE_GATE_MAX_BYTES"
 # defaults always apply unless senderKeys overrides the channel.
 DEFAULT_SENDER_KEYS = {"telegram": "user_id", "teams": "aad_object_id"}
 
-# Voice marks (the gromzo plugin's voice="task|decision|transcript|unknown") that still count as an owner's turn.
-# Empty: every voice-marked turn is a member turn (VOICEROLEGATE1207). Adding a kind is a separate, owner-decided
-# change (K1), with its reason in docs/sender-role-gate.md.
-VOICE_OWNER_KINDS = ()
+# Voice marks (the gromzo plugin's voice="task|decision|transcript|unknown") that still count as an owner's turn,
+# exact match (VOICEROLEGATE1207). task and decision: the owner's decision of 2026-12-07 (K1), a spoken task starts at
+# once; see docs/sender-role-gate.md. Every other value, transcript and unknown included, is a member.
+VOICE_OWNER_KINDS = ("task", "decision")
 
 # An opening <channel ...> tag and its attributes (1.6 iv). The tag must
 # have at least one whitespace character before the attributes, so a word
