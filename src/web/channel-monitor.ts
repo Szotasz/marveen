@@ -86,7 +86,7 @@ import { getClaudePidForSession, getClaudePidForSessionAsync, hasChannelPluginAl
 import { colistenProviders, runColistenCheck, type ColistenState } from './main-colisten-health.js'
 import { runReconcileBurst, waitReconcileGap, RECONCILE_MAIN_FIRST_MAX_WAIT_MS } from './reconcile-stagger.js'
 import { getDesiredAgents } from './agent-desired-state.js'
-import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
+import { lastWakeAtMs, startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { exactTmuxTarget } from '../tmux-target.js'
 import { beginMainRespawn } from './main-respawn-hold.js'
@@ -2442,6 +2442,19 @@ const KEEPALIVE_RESPAWN_GRACE_MS = 15 * 60 * 1000 // let a respawned session re-
 // it never re-introduces idle false-positives, while bounding a silent deafness
 // to under an hour instead of days.
 const KEEPALIVE_LIVENESS_TRUST_CEILING_MS = 45 * 60 * 1000
+// POST-WAKE GRACE (KEEPALIVEWAKE1207): while the host sleeps, the keepalive
+// producer (the launchd/systemd probe, every 180 s) is suspended along with
+// everything else, so on wake the file is as old as the sleep. The monitor's
+// own timer fires within a second of the wake -- usually a few-second macOS
+// DarkWake that sleeps again before the probe gets its turn -- and read that
+// age as deafness. Measured on a laptop install 2026-12-04..07: 32 of 33 main
+// respawns fired within 1 s of a pmset wake, 89 of 90 logged with
+// staleDueToSleep=true, each one dropping the owner's conversation (7-11 a
+// day). So a stale keepalive that the sleep explains, with a live poller, gets
+// this long AWAKE after the last wake for the probe to run before a respawn:
+// three probe intervals plus slack. A genuine deafness that persists after
+// the grace still respawns exactly as before.
+const KEEPALIVE_POST_WAKE_GRACE_MS = 10 * 60 * 1000
 let marveenLastKeepaliveRespawn = 0
 
 // LOOP BREAKER (KEEPALIVELOOP923). Measured 2026-09-23: the keepalive producer
@@ -2590,6 +2603,22 @@ export function shouldRespawnForStaleKeepalive(opts: {
   return opts.keepaliveAgeMs > opts.stalenessThresholdMs
 }
 
+// Pure decision (KEEPALIVEWAKE1207): hold the stale-keepalive respawn because
+// the host has only just woken and the suspended producer has not had its
+// turn yet. All three must hold: the poller is alive (a dead poller is a real
+// outage, sleep or not), the staleness window contains a sleep, and the last
+// wake is less than graceMs ago. An unknown wake time means no hold, i.e. the
+// behaviour before this guard.
+export function shouldHoldRespawnAfterWake(opts: {
+  pollerAlive: boolean
+  staleDueToSleep: boolean
+  msSinceWake: number | null
+  graceMs: number
+}): boolean {
+  if (!opts.pollerAlive || !opts.staleDueToSleep || opts.msSinceWake == null) return false
+  return opts.msSinceWake >= 0 && opts.msSinceWake < opts.graceMs
+}
+
 // Pure decision (DEAFNESS-MASK FIX): when the keepalive is stale AND the bun
 // poller is alive, should we TRUST process-liveness and skip the respawn? Only
 // for a bounded window. A live poller proves the process runs, NOT that the MCP
@@ -2722,6 +2751,15 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
     respawnGraceMs: KEEPALIVE_RESPAWN_GRACE_MS,
   })
   if (!respawn) return
+  // KEEPALIVEWAKE1207: a sleep explains the age and the probe has not had its
+  // turn since the wake -- wait for it instead of dropping the conversation.
+  const staleDueToSleep = ageMs != null && systemSleptBetween(now - ageMs, now)
+  const wakeAt = lastWakeAtMs()
+  const msSinceWake = wakeAt != null ? now - wakeAt : null
+  if (shouldHoldRespawnAfterWake({ pollerAlive, staleDueToSleep, msSinceWake, graceMs: KEEPALIVE_POST_WAKE_GRACE_MS })) {
+    logger.info({ ageMs, msSinceWake }, 'Keepalive stale only because the host slept and the poller is alive -- holding the respawn for the post-wake grace (KEEPALIVEWAKE1207)')
+    return
+  }
   // Busy-guard: do not respawn a pane that is actively processing a turn.
   // capturePane returns null if the pane can't be read; detectPaneState
   // returns 'unknown' for null input — shouldDeferKeepaliveRespawn is
@@ -2759,7 +2797,6 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
   // Genuine wedge-while-running has no sleep gap in that window and alerts
   // as before. The loop-breaker alert above is NOT gated: a respawn loop is a
   // real fault whatever the clock did.
-  const staleDueToSleep = ageMs != null && systemSleptBetween(now - ageMs, now)
   logger.warn({ ageMs, paneState, staleDueToSleep }, 'Channel keep-alive stale -- main session likely wedged/deaf, respawning via respawn-pane')
   if (!staleDueToSleep) {
     sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
