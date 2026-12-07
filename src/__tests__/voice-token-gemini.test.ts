@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   GEMINI_API, GEMINI_KEY_HEADER, GEMINI_NEW_SESSION_S, VOICE_MAX_CALL_S, VOICE_PROVIDER_ADAPTERS, VoiceTokenError,
-  geminiFunctionDeclarations, geminiLiveVoice, geminiSessionSettings, geminiTokenRequest, issueVoiceToken,
+  geminiFunctionDeclarations, geminiLiveVoice, geminiSessionSettings, geminiSetupModel, geminiTokenRequest, issueVoiceToken,
   liveVoiceProviders, pickVoiceProvider,
   type GeminiSessionSettings, type VoiceCallContext, type VoiceFetch,
 } from '../web/voice-token.js'
@@ -44,7 +44,7 @@ describe('the Gemini Live adapter', () => {
       calls.push({ url, ...init })
       return { status: 200, json: async () => ({ name: 'auth_tokens/fixture', newSessionExpireTime: iso(60), expireTime: iso(7200) }) }
     })
-    expect(grant).toEqual({ provider: 'gemini', token: 'auth_tokens/fixture', expiresInS: 60, connect: { max_call_s: String(VOICE_MAX_CALL_S) } })
+    expect(grant).toEqual({ provider: 'gemini', token: 'auth_tokens/fixture', expiresInS: 60, connect: { max_call_s: String(VOICE_MAX_CALL_S), model: 'models/fixture-live-model' } })
     expect(calls).toHaveLength(1)
     expect(calls[0].url).toBe(`${GEMINI_API}/v1beta/auth_tokens`)
     expect(calls[0].method).toBe('POST')
@@ -167,6 +167,21 @@ describe('the Gemini settings', () => {
       expect(validateSettingValue(def!, '').ok, key).toBe(true)
       expect(validateSettingValue(def!, good).ok, key).toBe(true)
       expect(validateSettingValue(def!, bad).ok, key).toBe(false)
+    }
+  })
+})
+
+// Samu 38829 (decision B): the grant names the model the token's setup locks, so the app's first message can name it
+// without a model name of its own. One source: the two values can never differ.
+describe('the Gemini grant names the locked model', () => {
+  it('connect.model is always the model of the setup sent in the token', async () => {
+    for (const model of ['fixture-live-model', 'other.fixture-2']) {
+      const bodies: Array<{ bidiGenerateContentSetup: { model: string } }> = []
+      const fetch: VoiceFetch = async (_url, init) => { bodies.push(JSON.parse(init.body!)); return { status: 200, json: async () => ({ name: 't1' }) } }
+      const grant = await run(fetch, { agent: 'lucy' }, { VOICE_LIVE_GEMINI_MODEL: model })
+      expect(grant.connect.model).toBe(`models/${model}`)
+      expect(grant.connect.model).toBe(bodies[0].bidiGenerateContentSetup.model)
+      expect(geminiSetupModel({ ...CHOSEN, model })).toBe(grant.connect.model)
     }
   })
 })

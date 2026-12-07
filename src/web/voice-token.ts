@@ -348,6 +348,12 @@ export function geminiFunctionDeclarations(main: boolean): Array<Record<string, 
   return voiceCallTools(main).map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
 }
 
+/** The model as the setup names it. ONE source for the setup locked in the token and for the grant's `connect.model`:
+ *  the app sends it in its first message (Samu 38829, decision B), so the app holds no model name of its own. */
+export function geminiSetupModel(chosen: GeminiSessionSettings): string {
+  return `models/${chosen.model}`
+}
+
 /** The token's request body: everything the session may do is fixed here. */
 export function geminiTokenRequest(main: boolean, call: VoiceCallContext, chosen: GeminiSessionSettings): Record<string, unknown> {
   const at = (s: number) => new Date(call.nowMs + s * 1000).toISOString()
@@ -356,7 +362,7 @@ export function geminiTokenRequest(main: boolean, call: VoiceCallContext, chosen
     expireTime: at(VOICE_MAX_CALL_S),
     newSessionExpireTime: at(GEMINI_NEW_SESSION_S),
     bidiGenerateContentSetup: {
-      model: `models/${chosen.model}`,
+      model: geminiSetupModel(chosen),
       generationConfig: {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } } },
@@ -408,7 +414,8 @@ export const geminiLiveVoice: VoiceProviderAdapter = {
     if (!b || typeof b.name !== 'string' || b.name === '') throw new VoiceTokenError('provider_bad_reply')
     // The start window as the reply states it; the reference documents only `name`, so without it the grant has none.
     const left = secondsUntil(b.newSessionExpireTime, call.nowMs)
-    return { provider: 'gemini', token: b.name, ...(left !== undefined ? { expiresInS: left } : {}), connect: { max_call_s: String(VOICE_MAX_CALL_S) } }
+    // connect.model: not a secret, the same value the token's setup locks (the app's first message names it).
+    return { provider: 'gemini', token: b.name, ...(left !== undefined ? { expiresInS: left } : {}), connect: { max_call_s: String(VOICE_MAX_CALL_S), model: geminiSetupModel(chosen) } }
   },
 }
 
