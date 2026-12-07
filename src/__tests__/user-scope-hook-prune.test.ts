@@ -235,6 +235,93 @@ describe('pruneUserScopeDuplicateHooksFile', () => {
   })
 })
 
+describe('matcher coverage: a broader literal project matcher', () => {
+  const withProject = (matcher: string) =>
+    writeFileSync(projectSettings, JSON.stringify({ hooks: { PostToolUse: [group(projCmd('skill-usage-capture.py'), matcher)] } }))
+  const userWith = (matcher: string) => {
+    const user = { hooks: { PostToolUse: [group(tplCmd(root, 'skill-usage-capture.py'), matcher)] } }
+    writeFileSync(userSettingsPath, JSON.stringify(user))
+    return user
+  }
+
+  it('removes the user copy when the project tool list is a superset (old "Skill|Read" vs project "Skill|Read|Bash")', () => {
+    withProject('Skill|Read|Bash')
+    userWith('Skill|Read')
+    expect(run()).toHaveLength(1)
+    expect(readUser().hooks).toEqual({})
+  })
+
+  it('keeps the user copy when ITS tool list is the broader one', () => {
+    withProject('Skill|Read')
+    const user = userWith('Skill|Read|Bash')
+    expect(run()).toEqual([])
+    expect(readUser()).toEqual(user)
+  })
+
+  it('keeps the user copy when either side has a regex character in a tag', () => {
+    withProject('Skill|Read|Bash')
+    const user = userWith('Skill|Rea.*')
+    expect(run()).toEqual([])
+    expect(readUser()).toEqual(user)
+    withProject('Skill|Read|mcp__.*')
+    userWith('Skill|Read')
+    expect(run()).toEqual([])
+  })
+
+  it('keeps a match-all user copy next to a narrower literal project entry', () => {
+    withProject('Skill|Read|Bash')
+    const user = userWith('*')
+    expect(run()).toEqual([])
+    expect(readUser()).toEqual(user)
+  })
+})
+
+// The real pre-v1.38 template (templates/settings.json.template at 76fa2a61^, hooks only; the PreCompact agent
+// prompt is shortened, only its type matters here), plus what the two old installers merged into the same file
+// (install-telegram-progress-hook.sh: into the no-matcher groups and a "telegram.*reply" group;
+// install-channel-image-hook.sh: a "Read" group). The project side is this checkout's own .claude/settings.json.
+const PRE_V138_TEMPLATE_HOOKS = `{
+  "PreCompact": [{ "matcher": "auto", "hooks": [{ "type": "agent", "prompt": "(shortened)", "timeout": 180 }] }],
+  "SessionStart": [
+    { "matcher": "compact|resume|clear", "hooks": [{ "type": "command", "command": "python3 {{PROJECT_ROOT}}/scripts/hooks/taskstate-replay.py", "timeout": 15 }] },
+    { "matcher": "clear", "hooks": [{ "type": "command", "command": "python3 {{PROJECT_ROOT}}/scripts/hooks/clear-replay.py", "timeout": 15 }] }
+  ],
+  "SessionEnd": [{ "hooks": [{ "type": "command", "command": "python3 {{PROJECT_ROOT}}/scripts/hooks/clear-capture.py", "timeout": 15 }] }],
+  "PostToolUse": [
+    { "matcher": "Skill|Read", "hooks": [{ "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/skill-usage-capture.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/skill-usage-capture.py; exit 0'", "timeout": 10 }] },
+    { "matcher": "*", "hooks": [{ "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/tool-log-capture.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/tool-log-capture.py; exit 0'", "timeout": 10 }] }
+  ],
+  "UserPromptSubmit": [{ "hooks": [
+    { "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/staleness-guard.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/staleness-guard.py; exit 0'", "timeout": 10 },
+    { "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/provenance-gate.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/provenance-gate.py; exit 0'", "timeout": 10 },
+    { "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/channel-inbox-drain.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/channel-inbox-drain.py; exit 0'", "timeout": 5 },
+    { "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/voice-reply-directive.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/voice-reply-directive.py; exit 0'", "timeout": 60 },
+    { "type": "command", "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/claude-usage.py ] && exec python3 {{PROJECT_ROOT}}/scripts/hooks/claude-usage.py; exit 0'", "timeout": 45 }
+  ] }]
+}`
+
+describe('the real pre-v1.38 user file against the shipped project settings', () => {
+  it('removes every duplicate; keeps only the PreCompact agent prompt and claude-usage (not in the project)', () => {
+    const hooks = JSON.parse(PRE_V138_TEMPLATE_HOOKS.replaceAll('{{PROJECT_ROOT}}', root))
+    const py = '/usr/bin/python3'
+    hooks.UserPromptSubmit[0].hooks.push({ type: 'command', command: `${py} ${userHooksDir}/telegram_progress.py`, timeout: 15 })
+    hooks.Stop = [{ hooks: [{ type: 'command', command: `${py} ${userHooksDir}/telegram_progress_clear.py`, timeout: 15 }] }]
+    hooks.PostToolUse.push({ matcher: 'telegram.*reply', hooks: [{ type: 'command', command: `${py} ${userHooksDir}/telegram_progress_reply_clear.py`, timeout: 15 }] })
+    hooks.PreToolUse = [{ matcher: 'Read', hooks: [{ type: 'command', command: `${userHooksDir}/channel-image-resize.sh` }] }]
+    writeFileSync(userSettingsPath, JSON.stringify({ hooks }))
+    writeFileSync(projectSettings, readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8'))
+
+    const removed = run()
+    expect(removed).toHaveLength(13)
+    expect(removed.some((r) => r.command.includes('skill-usage-capture.py'))).toBe(true)
+    const after = readUser().hooks
+    expect(Object.keys(after).sort()).toEqual(['PreCompact', 'UserPromptSubmit'])
+    expect(after.PreCompact[0].hooks[0].type).toBe('agent')
+    expect(after.UserPromptSubmit[0].hooks).toHaveLength(1)
+    expect(after.UserPromptSubmit[0].hooks[0].command).toContain('claude-usage.py')
+  })
+})
+
 describe('wiring (web.ts)', () => {
   const src = readFileSync(join(__dirname, '..', 'web.ts'), 'utf-8')
   it('runs once per boot inside the hook-registration branch, on the main agent user settings, backups under store/', () => {

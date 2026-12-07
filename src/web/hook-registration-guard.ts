@@ -342,8 +342,11 @@ export function pruneStaleHooksFromSettingsFile(settingsPath: string, extraKnown
 //   - every script path in its command is ours: under THIS install's scripts/hooks (or scripts/, the launcher),
 //     or one of the four pre-v1.38 installer copies in the user's .claude/hooks dir;
 //   - it runs exactly one hook script (the gate launcher aside), and the project settings carry that same script
-//     on the SAME event with the SAME matcher. A different matcher may cover a tool the project entry does not,
-//     so it stays: a gate must never disappear because a narrower copy exists;
+//     on the SAME event with a matcher that covers the user entry's: the same matcher, or a BROADER literal tool
+//     list (both matchers plain "|"-separated tool names, the user's tags a subset of the project's; an old
+//     "Skill|Read" copy next to a project "Skill|Read|Bash"). Any other difference (a regex character, more tags on
+//     the user side, a match-all user entry next to a narrower project one) stays: a gate must never disappear
+//     because a narrower copy exists;
 //   - the project settings exist and parse (settings.json required, settings.local.json if present). Otherwise
 //     nothing is removed.
 // A hook of ours from ANOTHER root (a second install of the same user, a worktree, an old host path) stays even
@@ -378,6 +381,24 @@ function hookScriptBasenames(command: string): string[] {
 function matcherKey(m: unknown): string | null {
   if (m === undefined || m === null || m === '' || m === '*') return ''
   return typeof m === 'string' ? m : null
+}
+
+// A matcher Claude Code reads as an exact tool list: "|"-separated plain names. null for anything else (match-all,
+// a regex character), which then only ever matches itself.
+function literalToolList(key: string): Set<string> | null {
+  if (key === '') return null
+  const tags = key.split('|')
+  return tags.every((t) => /^[A-Za-z0-9_]+$/.test(t)) ? new Set(tags) : null
+}
+
+// Does a project matcher run on every tool the user matcher runs on?
+function projectMatcherCovers(projectKey: string, userKey: string): boolean {
+  if (projectKey === userKey) return true
+  const user = literalToolList(userKey)
+  const project = literalToolList(projectKey)
+  if (!user || !project) return false
+  for (const t of user) if (!project.has(t)) return false
+  return true
 }
 
 export interface UserScopeDuplicateResult {
@@ -430,11 +451,16 @@ export function pruneUserScopeDuplicateHookEntries(
     for (const group of groups as HookGroup[]) {
       if (!group || typeof group !== 'object' || !Array.isArray(group.hooks)) { keptGroups.push(group); continue }
       const key = matcherKey(group.matcher)
-      const projectHas = key === null ? undefined : projectIndex.get(event)?.get(key)
+      const projectHas = new Set<string>()
+      if (key !== null) {
+        for (const [projectKey, names] of projectIndex.get(event) ?? []) {
+          if (projectMatcherCovers(projectKey, key)) for (const n of names) projectHas.add(n)
+        }
+      }
       const keptHooks = group.hooks.filter((h) => {
         if (!h || typeof h !== 'object' || h.type !== 'command' || typeof h.command !== 'string') return true
         const names = hookScriptBasenames(h.command)
-        if (names.length !== 1 || !projectHas?.has(names[0])) return true
+        if (names.length !== 1 || !projectHas.has(names[0])) return true
         const paths = absoluteScriptPaths(h.command)
         if (paths.length === 0) return true
         if (paths.every(isOwnPath)) {
