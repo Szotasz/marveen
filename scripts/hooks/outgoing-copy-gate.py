@@ -3207,22 +3207,22 @@ def _env_options_send(cwd, read_script, depth, cmd_words) -> bool:
 # EMAILGATEOPT1207 (Dani 91432 F2): bun's own preloads besides -r / --preload: BUN_OPTIONS on the command line (read like
 # bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and the
 # user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
-_BUNFIG_PRELOAD = re.compile(r"^[ \t]*preload[ \t]*=[ \t]*(\[[^\]]*\]|\"[^\"\n]*\"|'[^'\n]*')", re.M)
+# The one shape read (Dani 38742), the JS twin's BUNFIG_PRELOAD: a `preload` word left outside it is a send.
+_BUNFIG_PRELOAD = re.compile(r"^[ \t]*preload[ \t]*=[ \t]*(\"[^\"\\\]\n]*\"|\[(?:[ \t\r\n,]|\"[^\"\\\]\n]*\")*\])", re.M)
 
 
 def _bunfig_sends(path, cwd, read_script, cmd_words, addressed) -> bool:
     text = read_script(path)
     if text is None or not re.search(r"\bpreload\b", text):
         return False
-    found = False
+    rest = text
     for m in _BUNFIG_PRELOAD.finditer(text):
-        found = True
-        for q in re.finditer(r"\"([^\"\n]*)\"|'([^'\n]*)'", m.group(1)):
-            spec = q.group(1) if q.group(1) is not None else q.group(2)
-            p = os.path.join(os.path.dirname(path), spec) if spec.startswith(("./", "../")) else spec
+        rest = rest[:m.start()] + " " * (m.end() - m.start()) + rest[m.end():]
+        for q in re.finditer(r"\"([^\"\n]*)\"", m.group(1)):
+            p = os.path.join(os.path.dirname(path), q.group(1)) if q.group(1).startswith(("./", "../")) else q.group(1)
             if _preload_sends(p, "bun", cwd, read_script, cmd_words, addressed):
                 return True
-    return not found  # a `preload` this reader cannot parse names code that cannot be known
+    return bool(re.search(r"\bpreload\b", re.sub(r"(?m)^[ \t]*#.*$", "", rest)))
 
 
 def _bun_loads_send(a, cwd, read_script, depth, cmd_words, addressed) -> bool:

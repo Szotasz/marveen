@@ -3302,21 +3302,23 @@ function envOptionsSend(cwd, readScript, depth, cmdWords) {
 // EMAILGATEOPT1207 (Dani 91432 F2): bun's own preloads besides -r / --preload: BUN_OPTIONS on the command line (read
 // like bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and
 // the user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
-const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*(\[[^\]]*\]|"[^"\n]*"|'[^'\n]*')/gm
+// The one shape read (Dani 38742): a bare `preload` key whose value is a "..." string or an array of them, the strings
+// without a backslash or "]", the array without a comment. Measured on bun 1.3.11: a comment holding "]", a quoted key,
+// a triple-quoted literal, a \u escape and a "]" in a string all ran. A `preload` word left outside this shape (a
+// whole-line comment aside) is code this reader cannot know: a send.
+const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*("[^"\\\]\n]*"|\[(?:[ \t\r\n,]|"[^"\\\]\n]*")*\])/gm
 function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
   const text = readScript(file)
-  if (text === null) return false
-  if (!/\bpreload\b/.test(text)) return false
-  let found = false
+  if (text === null || !/\bpreload\b/.test(text)) return false
+  let rest = text
   for (const m of text.matchAll(BUNFIG_PRELOAD)) {
-    found = true
-    for (const q of m[1].matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)) {
-      const spec = q[1] ?? q[2]
-      const p = spec.startsWith('./') || spec.startsWith('../') ? join(dirname(file), spec) : spec
+    rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length)
+    for (const q of m[1].matchAll(/"([^"\n]*)"/g)) {
+      const p = q[1].startsWith('./') || q[1].startsWith('../') ? join(dirname(file), q[1]) : q[1]
       if (preloadSends(p, 'bun', cwd, readScript, cmdWords, addressed)) return true
     }
   }
-  return !found // a `preload` this reader cannot parse names code that cannot be known
+  return /\bpreload\b/.test(rest.replace(/^[ \t]*#.*$/gm, ''))
 }
 function bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed) {
   for (const w of cmdWords) {

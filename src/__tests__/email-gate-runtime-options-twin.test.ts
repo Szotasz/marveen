@@ -4,9 +4,11 @@
 // other. Nothing is executed.
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { RUNTIME_OPTS, PNPM_OPTS, runtimeArgs, pythonArgs, pkgRunnerArgs } from '../../scripts/email-send-gate.mjs'
+import { RUNTIME_OPTS, PNPM_OPTS, runtimeArgs, pythonArgs, pkgRunnerArgs, gateDecision } from '../../scripts/email-send-gate.mjs'
 
 const GATE_PY = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
 
@@ -97,5 +99,56 @@ describe('runtime option tables: the JS gate and the python twin hold the same o
       expect({ inner: p.inner, shell: p.shell, undecidable: p.undecidable }, `${prog} ${rest.join(' ')}`)
         .toEqual({ inner: j.inner ? [j.inner.prog, j.inner.rest] : null, shell: j.shell, undecidable: j.undecidable })
     })
+  })
+})
+
+// Dani 38742 B2: the user's own bunfig ($XDG_CONFIG_HOME/.bunfig.toml, then ~/.bunfig.toml) is read by both gates.
+// Both read the environment at decision time, so each case sets XDG_CONFIG_HOME and HOME to its own temp folders.
+describe("the user's bunfig preload is judged by both gates", () => {
+  const sender = "import nodemailer from 'node" + "mailer'\nawait nodemailer.createTransport({}).sendMail({})\n"
+  function decide(env: { XDG_CONFIG_HOME?: string, HOME: string }, cwd: string, command: string): [boolean, boolean] {
+    const saved = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME }
+    const pyEnv: Record<string, string | undefined> = { ...process.env, ...env }
+    if (env.XDG_CONFIG_HOME === undefined) delete pyEnv.XDG_CONFIG_HOME
+    let sub: boolean
+    try {
+      if (env.XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = env.XDG_CONFIG_HOME
+      process.env.HOME = env.HOME
+      sub = gateDecision('Bash', { command }, null, cwd).deny
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+    const main = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)})
+g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
+inp = json.load(sys.stdin)
+print(json.dumps(bool(g.is_send_invocation(inp["cmd"], cwd=inp["cwd"]) or g.script_run_sends(inp["cmd"], inp["cwd"]))))
+`], { encoding: 'utf-8', input: JSON.stringify({ cmd: command, cwd }), env: pyEnv as NodeJS.ProcessEnv }).trim()
+    return [sub, JSON.parse(main) as boolean]
+  }
+  function dirWith(files: Record<string, string>): string {
+    const d = mkdtempSync(join(tmpdir(), 'email-gate-userbunfig-'))
+    for (const [n, b] of Object.entries(files)) {
+      mkdirSync(join(d, n, '..'), { recursive: true })
+      writeFileSync(join(d, n), b)
+    }
+    return d
+  }
+
+  it('$XDG_CONFIG_HOME/.bunfig.toml and ~/.bunfig.toml preloads are sends; clean folders are not', () => {
+    const lib = dirWith({ 'pre.mjs': sender })
+    const pre = join(lib, 'pre.mjs')
+    const cwd = dirWith({ 'ok.mjs': 'console.log(1)\n' })
+    const cleanHome = dirWith({})
+    const xdg = dirWith({ '.bunfig.toml': `preload = ["${pre}"]\n` })
+    const home = dirWith({ '.bunfig.toml': `preload = ["${pre}"]\n` })
+    expect(decide({ XDG_CONFIG_HOME: xdg, HOME: cleanHome }, cwd, 'bun ok.mjs'), 'XDG_CONFIG_HOME').toEqual([true, true])
+    expect(decide({ HOME: home }, cwd, 'bun ok.mjs'), 'HOME, no XDG_CONFIG_HOME').toEqual([true, true])
+    expect(decide({ XDG_CONFIG_HOME: cleanHome, HOME: cleanHome }, cwd, 'bun ok.mjs'), 'clean').toEqual([false, false])
   })
 })
