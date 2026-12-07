@@ -1863,6 +1863,10 @@
             <p class="ssh-section-sub" data-i18n="vault.desktop.sub">Gépek, amelyeket egy ügynök korlátozott ideig bérelhet és vezérelhet</p>
           </div>
           <div class="ssh-section-actions">
+            <button class="btn-secondary btn-compact" id="desktopPairBtn" title="Egy gép párosítása az asztali alkalmazással" data-i18n-title="vault.desktop.pair.btn_title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span data-i18n="vault.desktop.pair.btn">Gép párosítása</span>
+            </button>
             <button class="btn-primary btn-compact" id="desktopNewBtn" title="Új távoli asztal felvétele" data-i18n-title="vault.desktop.new_btn_title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               <span data-i18n="vault.desktop.new_btn">Új asztal</span>
@@ -1908,6 +1912,50 @@
           </div>
           <div class="vault-add-actions">
             <button class="btn-primary" id="desktopSaveBtn" data-i18n="vault.desktop.form.save">Asztal mentése</button>
+          </div>
+        </div>
+
+        <!-- DESKTOPPAIR1207: pair a machine running the desktop app -->
+        <div class="vault-add-panel" id="desktopPairPanel" hidden>
+          <div class="vault-add-panel-header">
+            <h3 data-i18n="vault.desktop.pair.title">Gép párosítása</h3>
+            <button class="modal-close" id="desktopPairClose">&times;</button>
+          </div>
+          <p class="web-login-hint" data-i18n="vault.desktop.pair.intro">Az asztali alkalmazás a gépen megmutat egy „ssh-ed25519 … marveen-remote:…” sort. Másold ide, és a kapott párosító kódot illeszd vissza az alkalmazásba. A gép kifelé kapcsolódik, a gépen nem kell portot nyitni.</p>
+          <div class="vault-add-fields web-login-fields" id="desktopPairForm">
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopPairName" data-i18n="vault.desktop.pair.name">A gép neve</label>
+              <input type="text" id="desktopPairName" class="input" placeholder="Zoli PC" data-i18n-placeholder="vault.desktop.pair.name_ph" autocomplete="off">
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopPairKey" data-i18n="vault.desktop.pair.key">A gép kulcssora</label>
+              <textarea id="desktopPairKey" class="input" rows="3" spellcheck="false" autocomplete="off"></textarea>
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopPairHost" data-i18n="vault.desktop.pair.host">A szerver címe a gép felől (nem kötelező)</label>
+              <input type="text" id="desktopPairHost" class="input" autocomplete="off">
+              <p class="web-login-hint" data-i18n="vault.desktop.pair.host_hint">Üresen a szerver saját címe (tailnet, ha van). Az SSH-port alapból 22.</p>
+            </div>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopPairSshPort" data-i18n="vault.desktop.pair.ssh_port">SSH-port (nem kötelező)</label>
+              <input type="number" id="desktopPairSshPort" class="input" min="1" max="65535" autocomplete="off">
+            </div>
+            <p class="web-login-hint web-login-warning" data-i18n="vault.desktop.pair.agent_warning">A párosított gépet alapból a fő ügynök vezérelheti, a gépen ülő ember jóváhagyásával. Más ügynököt utána, a gép szerkesztésénél vehetsz fel.</p>
+            <div class="vault-add-actions">
+              <button class="btn-primary" id="desktopPairSubmit" data-i18n="vault.desktop.pair.submit">Párosítás</button>
+            </div>
+          </div>
+          <div class="vault-add-fields web-login-fields" id="desktopPairResult" hidden>
+            <div class="vault-field-group">
+              <label class="vault-field-label" for="desktopPairBundle" data-i18n="vault.desktop.pair.bundle">Párosító kód (illeszd be az alkalmazásba)</label>
+              <textarea id="desktopPairBundle" class="input" rows="4" readonly spellcheck="false"></textarea>
+              <div id="desktopPairQr" class="desktop-pair-qr"></div>
+              <p class="web-login-hint web-login-warning" data-i18n="vault.desktop.pair.bundle_secret">Ez a kód titok, és csak most látszik. Ne küldd e-mailben vagy chaten.</p>
+              <p class="web-login-hint" data-i18n="vault.desktop.pair.sshd_note">A szerver sshd-jében legyen „AllowStreamLocalForwarding no”: a kulcssor ezt nem tudja kizárni.</p>
+            </div>
+            <div class="vault-add-actions">
+              <button class="btn-primary" id="desktopPairCopy" data-i18n="vault.desktop.pair.copy">Másolás</button>
+            </div>
           </div>
         </div>
 

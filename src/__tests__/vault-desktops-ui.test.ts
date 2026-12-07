@@ -170,8 +170,9 @@ describe('the desktops section of the Vault page', () => {
     expect(fn).toContain("note.textContent = t('vault.desktop.restart_note', { agents: agents.join(', ') })")
     expect(fn).toContain('note.hidden = false')
     expect(fn).not.toContain('innerHTML')
-    // Once after the save (create or change) and once after the delete, both on success only.
-    expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(2)
+    // Once after the save (create or change) and once after the delete, both on success only; DESKTOPPAIR1207 adds
+    // one after a machine is paired and one after its pairing is withdrawn.
+    expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(4)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.saved'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.deleted'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(keysOf(HU).get('vault.desktop.restart_note')).toContain('{agents}')

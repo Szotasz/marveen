@@ -353,8 +353,8 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (writeRefused(ctx, 'Unpairing a machine')) return true
     if (!getDesktopPairing(id)) return fail('not_found', 'No paired machine with this desktop id', 404)
     const r = await unpairDesktop(id, desktopEnrollDeps.make())
-    reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
-    json(res, unpairAnswer(r!))
+    const restartAgents = reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
+    json(res, { ...unpairAnswer(r!), restartAgents })
     return true
   }
 
@@ -377,8 +377,7 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     // A paired machine goes as a whole: removing only the desktop would leave its SSH line and key behind.
     if (getDesktopPairing(id)) {
       const r = await unpairDesktop(id, desktopEnrollDeps.make())
-      reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
-      const restartAgents = resyncDesktopMcp()
+      const restartAgents = reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
       json(res, { deleted: true, restartAgents, unpaired: unpairAnswer(r!) })
       return true
     }
@@ -408,8 +407,9 @@ function unpairAnswer(r: DesktopUnpairOutcome): Record<string, unknown> {
   }
 }
 
-/** The ledger row, the log line and the owner notification of an unpairing. Metadata only. */
-export function reportUnpair(r: DesktopUnpairOutcome, actor: string, by: 'owner' | 'machine' | 'device-key'): void {
+/** The ledger row, the log line and the owner notification of an unpairing (metadata only), and the resync of the
+ *  agents' MCP config, since the desktop is gone. Returns the agents to restart. */
+export function reportUnpair(r: DesktopUnpairOutcome, actor: string, by: 'owner' | 'machine' | 'device-key'): string[] {
   logConfigChange('security.desktop_unpair', null, `${r.desktopId} (${r.installId}) by=${by} ssh_removed=${r.sshRemoved} key_revoked=${r.deviceKeyRevoked} sessions_ended=${r.sessionsEnded ?? 'n/a'}`, actor)
   logger.info({ event: 'desktop-unpaired', id: r.desktopId, installId: r.installId, by, sshRemoved: r.sshRemoved, sessionsEnded: r.sessionsEnded }, 'desktop machine unpaired')
   audit('desktop.unpair', r.desktopId, `the paired machine was withdrawn (${by})`, null, { by })
@@ -417,6 +417,7 @@ export function reportUnpair(r: DesktopUnpairOutcome, actor: string, by: 'owner'
     `🖥️ Asztal-párosítás visszavonva: ${r.desktopId} (${by === 'machine' ? 'a gép eltávolítója kérte' : by === 'device-key' ? 'az eszközkulcs törlésével' : 'a dashboardról'}). ` +
       (r.sessionsEnded === null ? 'Az élő kapcsolat a saját megszakadásáig él, újra nem épülhet fel.' : 'Az élő kapcsolatot a szerver bontotta.'),
   )
+  return resyncDesktopMcp()
 }
 
 async function handlePair(ctx: RouteContext): Promise<true> {
@@ -504,7 +505,6 @@ async function handleSelfUnpair(ctx: RouteContext): Promise<true> {
     logger.error({ err, id: pairing.desktop_id }, 'desktop self-unpair: ending the live session failed')
   }
   reportUnpair(r, 'device', 'machine')
-  resyncDesktopMcp()
   return true
 }
 

@@ -317,6 +317,26 @@ describe('unpairing', () => {
     await expectGone(j.desktopId, k.installId, j.listenPort)
   })
 
+  it('every way of withdrawing resyncs the agents\' MCP config, since the desktop is gone', async () => {
+    let syncs = 0
+    desktopMcpDeps.sync = () => { syncs++; return ['bombe'] }
+    const a = (await pair()).r.json()
+    syncs = 0
+    const u = await call('DELETE', `/api/desktops/${a.desktopId}/pairing`, SESSION)
+    expect(syncs).toBe(1)
+    expect(u.json().restartAgents).toEqual(['bombe'])
+    const b = (await pair()).r.json()
+    syncs = 0
+    const d = await call('DELETE', `/api/desktops/${b.desktopId}`, SESSION)
+    expect(syncs).toBe(1)
+    expect(d.json().restartAgents).toEqual(['bombe'])
+    const { k } = await pair()
+    syncs = 0
+    const key = findDeviceKeyByInstallId(k.installId)!
+    await call('POST', '/api/desktops/self/unpair', { kind: 'device', device: key.name, deviceId: key.id, scope: 'desktop' })
+    await vi.waitFor(() => expect(syncs).toBe(1), { timeout: 3000 })
+  })
+
   it('self-unpair refuses any other credential', async () => {
     await pair()
     for (const a of [SESSION, TOKEN, { kind: 'device', device: 'x', deviceId: 1, scope: 'full' }] as RouteContext['auth'][]) {

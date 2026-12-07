@@ -1487,8 +1487,8 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     const desktopPairing = key.installId ? findDesktopPairingByInstallId(key.installId) : null
     if (desktopPairing) {
       const r = await unpairDesktop(desktopPairing.desktop_id)
-      if (r) reportUnpair(r, auth!.kind, 'device-key')
-      json(res, { ok: true, ssh_removed: r?.sshRemoved ?? false, desktop_unpaired: r?.desktopId ?? null })
+      const restartAgents = r ? reportUnpair(r, auth!.kind, 'device-key') : []
+      json(res, { ok: true, ssh_removed: r?.sshRemoved ?? false, desktop_unpaired: r?.desktopId ?? null, restartAgents })
       return true
     }
     if (key.installId) {

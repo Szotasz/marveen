@@ -13058,6 +13058,7 @@ function renderDesktops() {
         </div>
         ${d.disabled ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.disabled'))}</span>` : ''}
         ${d.hasBearerKey ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.bearer_key'))}</span>` : ''}
+        ${d.pairing ? `<span class="ssh-key-badge ${({ online: 'ok', offline: 'missing', orphaned: 'expired' })[d.pairing.status] || ''}">${escapeHtml(t(_DESKTOP_PAIRING_LABEL[d.pairing.status] || 'vault.desktop.card.pairing.offline'))}</span>` : ''}
       </div>
       <div class="ssh-card-meta">
         <div class="ssh-card-row web-login-agents-row">
@@ -13066,9 +13067,12 @@ function renderDesktops() {
         </div>
         <div class="ssh-card-row web-login-last"><span>${lease}</span></div>
         ${!d.hasEndpoint ? `<div class="ssh-card-row web-login-last"><span class="web-login-hint">${escapeHtml(t('vault.desktop.card.no_endpoint'))}</span></div>` : ''}
+        ${d.pairing ? `<div class="ssh-card-row web-login-last"><span>${escapeHtml(_desktopPairingLine(d.pairing))}</span></div>` : ''}
+        ${d.pairing && d.pairing.status === 'orphaned' ? `<div class="ssh-card-row web-login-last"><span class="web-login-hint web-login-warning">${escapeHtml(t('vault.desktop.card.pairing.orphaned_hint'))}</span></div>` : ''}
       </div>
       <div class="ssh-card-footer">
         <div class="ssh-card-actions web-login-actions">
+          ${d.pairing ? `<button class="btn-secondary btn-compact desktop-unpair-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.unpair_title'))}">${escapeHtml(t('vault.desktop.card.unpair'))}</button>` : ''}
           ${d.lease ? `<button class="btn-secondary btn-compact desktop-revoke-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.revoke'))}">${escapeHtml(t('vault.desktop.card.revoke'))}</button>` : ''}
           <button class="btn-secondary btn-compact desktop-edit-btn" data-id="${escapeHtml(d.id)}" title="${escapeHtml(t('vault.desktop.card.edit'))}">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -13108,6 +13112,22 @@ function renderDesktops() {
         await loadDesktops()
         return
       }
+      if (btn.classList.contains('desktop-unpair-btn')) {
+        const confirmed = await confirmDialog({
+          title: t('vault.desktop.confirm.unpair_title'),
+          message: t('vault.desktop.confirm.unpair', { name }),
+          okLabel: t('vault.desktop.confirm.unpair_ok'),
+          danger: true,
+        })
+        if (!confirmed) return
+        const res = await fetch(`/api/desktops/${encodeURIComponent(btn.dataset.id)}/pairing`, { method: 'DELETE' })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
+        showToast(t('vault.desktop.toast.unpaired'), 'success')
+        _showDesktopRestartNote(data.restartAgents)
+        await loadDesktops()
+        return
+      }
       if (btn.classList.contains('desktop-revoke-btn')) {
         const confirmed = await confirmDialog({
           title: t('vault.desktop.confirm.revoke_title'),
@@ -13125,6 +13145,91 @@ function renderDesktops() {
     } catch { showToast(t('vault.desktop.toast.error'), 'error') }
   }
 }
+
+const _DESKTOP_PAIRING_LABEL = {
+  online: 'vault.desktop.card.pairing.online',
+  offline: 'vault.desktop.card.pairing.offline',
+  orphaned: 'vault.desktop.card.pairing.orphaned',
+}
+
+// DESKTOPPAIR1207: the pairing line of a paired machine's card. Pure, so the tests can run it.
+function _desktopPairingLine(p) {
+  const locale = window._lang === 'en' ? 'en-GB' : 'hu-HU'
+  const seen = p.lastSeenAt ? new Date(p.lastSeenAt * 1000).toLocaleString(locale) : t('vault.desktop.card.pairing.never_seen')
+  return t('vault.desktop.card.pairing.line', { port: p.listenPort, seen })
+}
+
+function _clearDesktopPairResult() {
+  // The bundle carries the machine's bearer and its unpair key: it leaves the DOM as soon as the panel closes.
+  const bundle = document.getElementById('desktopPairBundle')
+  if (bundle) bundle.value = ''
+  const qr = document.getElementById('desktopPairQr')
+  if (qr) qr.innerHTML = ''
+  const result = document.getElementById('desktopPairResult')
+  if (result) result.hidden = true
+  const form = document.getElementById('desktopPairForm')
+  if (form) form.hidden = false
+}
+
+function openDesktopPairPanel() {
+  _clearDesktopPairResult()
+  for (const id of ['desktopPairName', 'desktopPairKey', 'desktopPairHost', 'desktopPairSshPort']) {
+    const el = document.getElementById(id)
+    if (el) el.value = ''
+  }
+  document.getElementById('desktopPairPanel').hidden = false
+  document.getElementById('desktopPairName').focus()
+}
+
+function closeDesktopPairPanel() {
+  _clearDesktopPairResult()
+  document.getElementById('desktopPairKey').value = ''
+  document.getElementById('desktopPairPanel').hidden = true
+}
+
+;(function wireDesktopPairing() {
+  const pairBtn = document.getElementById('desktopPairBtn')
+  if (!pairBtn) return
+  pairBtn.addEventListener('click', openDesktopPairPanel)
+  document.getElementById('desktopPairClose')?.addEventListener('click', closeDesktopPairPanel)
+  document.getElementById('desktopPairSubmit')?.addEventListener('click', async () => {
+    const name = document.getElementById('desktopPairName').value.trim()
+    const keyLine = document.getElementById('desktopPairKey').value.trim()
+    const host = document.getElementById('desktopPairHost').value.trim()
+    const sshPort = document.getElementById('desktopPairSshPort').value.trim()
+    if (!name || !keyLine) { showToast(t('vault.desktop.pair.toast.required'), 'warn'); return }
+    const body = { name, key_line: keyLine }
+    if (host) body.host = host
+    if (sshPort) body.ssh_port = Number(sshPort)
+    try {
+      const res = await fetch('/api/desktops/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
+      document.getElementById('desktopPairKey').value = ''
+      document.getElementById('desktopPairForm').hidden = true
+      document.getElementById('desktopPairBundle').value = data.bundle || ''
+      const qrBox = document.getElementById('desktopPairQr')
+      if (qrBox && typeof qrcode === 'function' && data.bundle) {
+        try {
+          const qr = qrcode(0, 'M')
+          qr.addData(data.bundle)
+          qr.make()
+          qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+        } catch { qrBox.innerHTML = '' }
+      }
+      document.getElementById('desktopPairResult').hidden = false
+      showToast(t(data.replaced ? 'vault.desktop.pair.toast.repaired' : 'vault.desktop.pair.toast.paired'), 'success')
+      _showDesktopRestartNote(data.restartAgents)
+      await loadDesktops()
+    } catch { showToast(t('vault.desktop.toast.error'), 'error') }
+  })
+  document.getElementById('desktopPairCopy')?.addEventListener('click', async () => {
+    const v = document.getElementById('desktopPairBundle').value
+    if (!v) return
+    try { await navigator.clipboard.writeText(v); showToast(t('common.toast.copied'), 'success') }
+    catch { showToast(t('vault.desktop.toast.error'), 'error') }
+  })
+})()
 
 function _showDesktopRestartNote(agents) {
   const note = document.getElementById('desktopRestartNote')
