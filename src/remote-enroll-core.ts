@@ -415,8 +415,7 @@ export function rewriteServicePorts(
   let found = false
   let before: number[] = []
   const out = lines.map((line) => {
-    const trimmed = line.trim()
-    const fields = trimmed.split(/\s+/)
+    const fields = keyLineFields(line)
     if (fields.length < 4 || fields[fields.length - 1] !== target) return line
     // Our lines are exactly: <options> ssh-ed25519 <base64> marveen-remote:<uuid>
     // (no spaces inside the options we author). Anything else with our comment
@@ -429,6 +428,16 @@ export function rewriteServicePorts(
   let content = out.join('\n')
   if (content.length > 0 && !content.endsWith('\n')) content += '\n'
   return { content, found, before, after: found ? [...ports].sort((a, b) => a - b) : [] }
+}
+
+/**
+ * The fields of an authorized_keys line as sshd sees them: only space and tab
+ * separate fields (a trailing CR goes with the line end). JS trim() and \s also
+ * take NBSP, VT, FF and other Unicode spaces, so a line sshd rejects could be
+ * read as ours and rebuilt into one it accepts.
+ */
+function keyLineFields(line: string): string[] {
+  return line.replace(/^[ \t]+/, '').replace(/[ \t\r]+$/, '').split(/[ \t]+/)
 }
 
 export interface ListenLimitUpgrade {
@@ -458,7 +467,7 @@ export function upgradeListenLimit(existing: string): ListenLimitUpgrade {
   const upgraded: string[] = []
   const skipped: string[] = []
   const out = lines.map((line) => {
-    const fields = line.trim().split(/\s+/)
+    const fields = keyLineFields(line)
     if (fields.length !== 4 || fields[1] !== ACCEPTED_KEY_TYPE) return line
     if (!fields[3].startsWith(COMMENT_PREFIX) || !isInstallId(fields[3].slice(COMMENT_PREFIX.length))) return line
     const installId = fields[3].slice(COMMENT_PREFIX.length)

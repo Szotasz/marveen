@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { logger } from '../logger.js'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { extractServicePorts, restrictOptions, restrictOptionsWithServices, upgradeListenLimit } from '../remote-enroll-core.js'
-import { decideListenLimit, upgradeBridgeKeyLines, upgradeBridgeKeyLinesOnStart } from '../bridge-listen-limit.js'
+import { decideListenLimit, readSshdVersionText, upgradeBridgeKeyLines, upgradeBridgeKeyLinesOnStart } from '../bridge-listen-limit.js'
 import { getRecentConfigChanges, initDatabase } from '../db.js'
 import { WEB_PORT } from '../config.js'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -100,6 +100,26 @@ describe('upgradeListenLimit (pure)', () => {
     expect(twice.content).toBe(once.content)
   })
 
+  it('splits the way sshd does: a line it rejects (NBSP, VT or FF between fields) is not ours and stays dead', () => {
+    for (const sep of ['\u00a0', '\v', '\f']) {
+      const dead = `${restrictOptions(3420, false)}${sep}ssh-ed25519 ${B64} marveen-remote:${ID}`
+      expect(upgradeListenLimit(`${dead}\n`)).toEqual({ content: `${dead}\n`, upgraded: [], skipped: [] })
+    }
+    // A leading NBSP glues onto the options field: the line is left as it is, and reported like a hand edit.
+    const leading = `\u00a0${OLD(3420)}\n`
+    expect(upgradeListenLimit(leading)).toEqual({ content: leading, upgraded: [], skipped: [ID] })
+  })
+
+  it('a tab between fields, leading blanks and a CRLF line end are what sshd accepts: such a line gets the limit', () => {
+    const tabbed = `${restrictOptions(3420, false)}\tssh-ed25519\t${B64} marveen-remote:${ID}`
+    const crlf = `${OLD(3421, ID2)}\r`
+    const r = upgradeListenLimit(`${tabbed}\n${crlf}\n`)
+    expect(r.upgraded).toEqual([ID, ID2])
+    expect(r.content).toBe(`${NEW(3420)}\n${NEW(3421, ID2)}\n`)
+    // Leading spaces and tabs are skipped by sshd too.
+    expect(upgradeListenLimit(` \t${OLD(3420)}\n`)).toEqual({ content: `${NEW(3420)}\n`, upgraded: [ID], skipped: [] })
+  })
+
   it('an empty file stays empty', () => {
     expect(upgradeListenLimit('')).toEqual({ content: '', upgraded: [], skipped: [] })
   })
@@ -129,6 +149,37 @@ describe('decideListenLimit (from what sshd -V printed)', () => {
   })
 })
 
+describe('readSshdVersionText (injected runner)', () => {
+  const runner = (code: number | null, stdout: string, stderr: string) => {
+    const calls: Array<{ file: string; args: readonly string[] }> = []
+    const run = async (file: string, args: readonly string[]) => {
+      calls.push({ file, args })
+      return { code, stdout, stderr }
+    }
+    return { run, calls }
+  }
+
+  it('runs /usr/sbin/sshd -V, and reads the version from stderr (where sshd -V writes it, measured on macOS)', async () => {
+    const r = runner(0, '', 'OpenSSH_10.2p1, LibreSSL 3.3.6\n')
+    const text = await readSshdVersionText(r.run)
+    expect(r.calls).toEqual([{ file: '/usr/sbin/sshd', args: ['-V'] }])
+    expect(decideListenLimit(text)).toEqual({ listenLimit: true, warning: null })
+  })
+
+  it('reads stdout too, and the usage text an older sshd prints with exit code 1', async () => {
+    expect(decideListenLimit(await readSshdVersionText(runner(0, 'OpenSSH_9.6p1 Ubuntu-3ubuntu13\n', '').run))).toEqual({
+      listenLimit: true,
+      warning: null,
+    })
+    const old = await readSshdVersionText(runner(1, '', 'unknown option -- V\nOpenSSH_7.7p1, LibreSSL 2.7.5\nusage: sshd [-46DdeiqTt]\n').run)
+    expect(decideListenLimit(old).listenLimit).toBe(false)
+  })
+
+  it('a program that could not run gives null (the unknown-version branch)', async () => {
+    expect(await readSshdVersionText(runner(null, 'OpenSSH_7.7p1\n', '').run)).toBeNull()
+  })
+})
+
 describe('the start-up rewrite on disk', () => {
   let dir: string
   const file = () => join(dir, 'authorized_keys')
@@ -149,12 +200,12 @@ describe('the start-up rewrite on disk', () => {
   it('writes once, 0600, leaves no lock behind, and a second run does not write', async () => {
     writeFileSync(file(), `${FOREIGN}\n${OLD(3420)}\n`, { mode: 0o600 })
     const first = await upgradeBridgeKeyLines(dir)
-    expect(first).toEqual({ upgraded: [ID], skipped: [], wrote: true })
+    expect(first).toEqual({ upgraded: [ID], skipped: [], wrote: true, warnings: [] })
     expect(readFileSync(file(), 'utf8')).toBe(`${FOREIGN}\n${NEW(3420)}\n`)
     expect(statSync(file()).mode & 0o777).toBe(0o600)
     expect(existsSync(join(dir, 'authorized_keys.lock'))).toBe(false)
     const second = await upgradeBridgeKeyLines(dir)
-    expect(second).toEqual({ upgraded: [], skipped: [], wrote: false })
+    expect(second).toEqual({ upgraded: [], skipped: [], wrote: false, warnings: [] })
   })
 
   it('keeps a foreign line\'s bytes even when they are not UTF-8', async () => {
@@ -190,11 +241,29 @@ describe('the start-up rewrite on disk', () => {
     const warn = vi.spyOn(logger, 'warn')
     try {
       const r = await upgradeBridgeKeyLinesOnStart({ sshDir: dir, versionText: current })
-      expect(r).toEqual({ upgraded: [], skipped: [ID], wrote: false })
+      expect(r).toEqual({ upgraded: [], skipped: [ID], wrote: false, warnings: [] })
       expect(readFileSync(file(), 'utf8')).toBe(`${hand}\n`)
       const call = warn.mock.calls.find((c) => typeof c[1] === 'string' && /NOT updated/.test(c[1]))
       expect(call?.[0]).toEqual({ installIds: [ID] })
       expect(call?.[1]).toMatch(/did not get the listen limit/)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a symlinked authorized_keys: the start-up step says in the log that the link became a regular file', async () => {
+    const target = join(dir, 'real_keys')
+    writeFileSync(target, `${OLD(3420)}\n`, { mode: 0o600 })
+    symlinkSync(target, file())
+    const warn = vi.spyOn(logger, 'warn')
+    try {
+      const r = await upgradeBridgeKeyLinesOnStart({ sshDir: dir, versionText: current })
+      expect(r?.wrote).toBe(true)
+      expect(r?.warnings.some((w) => /symbolic link/.test(w))).toBe(true)
+      expect(lstatSync(file()).isSymbolicLink()).toBe(false)
+      expect(readFileSync(target, 'utf8')).toBe(`${OLD(3420)}\n`)
+      const logged = warn.mock.calls.map((c) => c[0]).filter((m): m is string => typeof m === 'string')
+      expect(logged.some((m) => /Bridge key line upgrade: .*was a symbolic link; it is now a regular file/.test(m))).toBe(true)
     } finally {
       warn.mockRestore()
     }

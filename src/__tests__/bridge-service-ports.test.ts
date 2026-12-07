@@ -131,6 +131,15 @@ describe('rewriteServicePorts (only our line, options rebuilt from scratch)', ()
     expect(r.content).toBe(FILE)
   })
 
+  it('splits the way sshd does: a line it rejects (NBSP, VT or FF between fields) is not rebuilt into a live one', () => {
+    for (const sep of ['\u00a0', '\v', '\f']) {
+      const dead = `${restrictOptions(WEB)}${sep}ssh-ed25519 ${B64} marveen-remote:${ID}\n`
+      const r = rewriteServicePorts(dead, ID, WEB, [4007])
+      expect(r.found).toBe(false)
+      expect(r.content).toBe(dead)
+    }
+  })
+
   it('a line carrying our comment but a foreign shape is not ours to rewrite', () => {
     const odd = `command="uptime" ssh-rsa ${B64} extra marveen-remote:${ID}\n`
     const r = rewriteServicePorts(odd, ID, WEB, [4007])

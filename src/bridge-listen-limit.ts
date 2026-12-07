@@ -17,7 +17,7 @@ import { permitListenSupported, PERMITLISTEN_MIN_SSHD, upgradeListenLimit } from
 import { rewriteAuthorizedKeysLocked } from './remote-enroll-fs.js'
 import { resolveSshDir } from './ssh-dir.js'
 import { parseSshdVersion } from './support-access-sshd.js'
-import { createSshdProbeDeps, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM } from './support-access-sshd-run.js'
+import { createSshdProbeDeps, SSHD_PROBE_TIMEOUT_MS, SSHD_PROGRAM, type SshdProbeDeps } from './support-access-sshd-run.js'
 
 export interface ListenLimitDecision {
   listenLimit: boolean
@@ -50,8 +50,10 @@ export function decideListenLimit(versionText: string | null): ListenLimitDecisi
 }
 
 /** Run `sshd -V` without a shell; null when it could not be started or ran out of time. */
-export async function readSshdVersionText(): Promise<string | null> {
-  const out = await createSshdProbeDeps().run(SSHD_PROGRAM, ['-V'], SSHD_PROBE_TIMEOUT_MS)
+export async function readSshdVersionText(
+  run: SshdProbeDeps['run'] = createSshdProbeDeps().run,
+): Promise<string | null> {
+  const out = await run(SSHD_PROGRAM, ['-V'], SSHD_PROBE_TIMEOUT_MS)
   // An older sshd answers -V with "unknown option", exit code 1, and the version line in the usage text.
   return out.code === null ? null : out.stdout + '\n' + out.stderr
 }
@@ -66,6 +68,8 @@ export interface BridgeKeyLinesUpgrade {
   upgraded: string[]
   skipped: string[]
   wrote: boolean
+  /** From the shared rewrite (e.g. a symlinked authorized_keys replaced by a regular file). */
+  warnings: string[]
 }
 
 /** Add the listen limit to the lines this code wrote; nothing else changes. */
@@ -77,7 +81,12 @@ export async function upgradeBridgeKeyLines(sshDir: string): Promise<BridgeKeyLi
       return { content: result.upgraded.length > 0 ? result.content : null, result }
     },
   )
-  return { upgraded: outcome.result.upgraded, skipped: outcome.result.skipped, wrote: outcome.wrote }
+  return {
+    upgraded: outcome.result.upgraded,
+    skipped: outcome.result.skipped,
+    wrote: outcome.wrote,
+    warnings: outcome.warnings,
+  }
 }
 
 /**
@@ -92,6 +101,7 @@ export async function upgradeBridgeKeyLinesOnStart(
     if (decision.warning !== null) logger.warn(decision.warning)
     if (!decision.listenLimit) return null
     const result = await upgradeBridgeKeyLines(deps.sshDir ?? resolveSshDir())
+    for (const w of result.warnings) logger.warn(`Bridge key line upgrade: ${w}`)
     if (result.skipped.length > 0) {
       logger.warn(
         { installIds: result.skipped },
