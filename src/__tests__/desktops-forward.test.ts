@@ -36,6 +36,7 @@ const { initDatabase, getDb, listActionLog } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
 const { desktopDeps, desktopSecretId } = await import('../web/desktops.js')
 const { desktopForwardDeps, DESKTOP_FORWARD_TIMEOUT_MS, DESKTOP_FORWARD_MAX_BYTES } = await import('../web/desktop-forward.js')
+const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { isAgentAllowed } = await import('../web/auth-gate.js')
 
 const ENDPOINT = 'https://desk-1.example.net:8443/mcp?token=' + 'Dk7-endpoint-' + 'r9Qa'
@@ -95,7 +96,8 @@ beforeEach(() => {
   forwarded.length = 0
   nowMs = Date.UTC(2026, 11, 7, 1, 0, 0)
   desktopDeps.now = () => nowMs
-  answer = async (op: any) => op.kind === 'tools'
+  desktopMcpDeps.sync = () => []
+  answer =async (op: any) => op.kind === 'tools'
     ? { ok: true, value: [{ name: 'click', inputSchema: { type: 'object' } }] }
     : { ok: true, value: { content: [{ type: 'text', text: RESULT_MARK }] } }
   desktopForwardDeps.forward = (async (endpoint: string, op: unknown, opts: unknown) => {

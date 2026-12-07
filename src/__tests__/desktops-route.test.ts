@@ -33,6 +33,7 @@ vi.mock('../logger.js', async (orig) => {
 const { initDatabase, getDb, listActionLog } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
 const { desktopDeps, sweepExpiredDesktopLeases, desktopSecretId } = await import('../web/desktops.js')
+const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { isAgentAllowed } = await import('../web/auth-gate.js')
 const { isAgentReadableDecodedVaultId, isDesktopSecretId, isWebLoginSecretId } = await import('../web/vault-acl.js')
 
@@ -77,6 +78,8 @@ beforeEach(() => {
   h.vault.clear(); h.logs.length = 0
   nowMs = Date.UTC(2026, 11, 6, 22, 0, 0)
   desktopDeps.now = () => nowMs
+  // Phase 3b: no test here writes an agent's MCP config (desktops-mcp-route.test.ts pins the resync).
+  desktopMcpDeps.sync = () => []
 })
 
 async function create(extra: Record<string, unknown> = {}) {
@@ -184,7 +187,7 @@ describe('writes and revoke are the owner\'s', () => {
     expect(h.vault.get('desktop-endpoint-desk-1')).toBe('https://desk-2.example.net/mcp')
     const d = await call('DELETE', '/api/desktops/desk-1', SESSION)
     expect(d.status).toBe(200)
-    expect(d.json()).toEqual({ deleted: true })
+    expect(d.json()).toEqual({ deleted: true, restartAgents: [] })
     expect(h.vault.has('desktop-endpoint-desk-1')).toBe(false)
     expect((await call('GET', '/api/desktops', SESSION)).json().desktops).toEqual([])
     expect((await call('DELETE', '/api/desktops/desk-1', SESSION)).status).toBe(404)

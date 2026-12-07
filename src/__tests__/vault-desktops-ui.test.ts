@@ -160,4 +160,21 @@ describe('the desktops section of the Vault page', () => {
     expect(JS).toMatch(/confirmDialog\(\{\s*title: t\('vault\.desktop\.confirm\.revoke_title'\)/)
     expect(JS).toMatch(/\$\{\s*d\.lease\s*\?[\s\S]{0,600}?desktop-revoke-btn/)
   })
+
+  it('phase 3b: after a save or a delete the section names the agents to restart, as plain text', () => {
+    expect(SECTION).toMatch(/<div class="web-login-note" id="desktopRestartNote" hidden><\/div>/)
+    const fn = between(JS, 'function _showDesktopRestartNote(agents) {', '\n}\n')
+    expect(fn.length).toBeGreaterThan(100)
+    expect(fn).toContain("document.getElementById('desktopRestartNote')")
+    expect(fn).toContain('if (!Array.isArray(agents) || agents.length === 0) { note.hidden = true; note.textContent = \'\'; return }')
+    expect(fn).toContain("note.textContent = t('vault.desktop.restart_note', { agents: agents.join(', ') })")
+    expect(fn).toContain('note.hidden = false')
+    expect(fn).not.toContain('innerHTML')
+    // Once after the save (create or change) and once after the delete, both on success only.
+    expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(2)
+    expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.saved'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
+    expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.deleted'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
+    expect(keysOf(HU).get('vault.desktop.restart_note')).toContain('{agents}')
+    expect(keysOf(EN).get('vault.desktop.restart_note')).toContain('{agents}')
+  })
 })
