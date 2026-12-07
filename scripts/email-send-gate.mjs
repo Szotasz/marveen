@@ -197,15 +197,18 @@ export function readAgentSendExceptions() {
 // -- including the fallbacks: a missing category, an unreadable config or a
 // malformed level all yield level 2 (fail-closed but recoverable through the pinned
 // script's own approval), never a silent hard lockout. Where the two readings still
-// differ (listed in docs/agent-send-exceptions.md) this one is the stricter: it
-// never reads level 2 or 3 where the python gate reads level 1.
+// differ (listed in docs/agent-send-exceptions.md) this one never reads level 2 or
+// 3 where the python gate reads level 1.
 // Mirrors python int() for JSON-decoded values (read_email_level in
 // scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
 // finite numbers TRUNCATE toward zero (int(0.5)==0, int(-2.7)==-2 -- only
 // int('2.5') on a STRING raises), numeric strings convert ("2", " +2", "1_0"),
 // and everything else -- fractional strings, null, empty/blank/non-numeric
-// strings, arrays, objects, NaN/Infinity -- raises in python and yields null
-// here (caller returns 2).
+// strings, arrays, objects, NaN -- raises in python and yields null here
+// (caller returns 2). A number is +-Infinity here only for a literal beyond the
+// double range (the NaN/Infinity tokens are nulled before parsing): kept as
+// +-Infinity so the clamp gives 1 or 3, like python's exact int for an integer
+// literal (a float literal raises there: python 2, here 1 or 3).
 // A python int() string may carry its own whitespace and any Unicode decimal
 // digit: it strips ASCII \t\n\v\f\r and space plus the non-ASCII whitespace
 // below (\x85 yes, \ufeff no -- not String.prototype.trim's set), and reads
@@ -220,7 +223,7 @@ const ndToAscii = s => s.replace(/\p{Nd}/gu, d => {
 })
 function pyInt(v) {
   if (typeof v === 'boolean') return v ? 1 : 0
-  if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : null
+  if (typeof v === 'number') return Number.isNaN(v) ? null : Math.trunc(v)
   if (typeof v === 'string') {
     const t = ndToAscii(v.replace(PY_INT_SPACE, ''))
     if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
@@ -246,7 +249,7 @@ export function readEmailSendLevel() {
         // to 1 exactly like the py gate, instead of being silently ignored.
         const mx = cat.maxLevel
         const mxInt = typeof mx === 'boolean' ? (mx ? 1 : 0)
-          : (typeof mx === 'number' && Number.isInteger(mx) ? mx : null)
+          : (typeof mx === 'number' && (Number.isInteger(mx) || Math.abs(mx) === Infinity) ? mx : null)
         if (mxInt !== null) level = Math.min(level, mxInt)
         return Math.max(1, Math.min(3, level))
       }

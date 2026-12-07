@@ -330,6 +330,34 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     autonomy.content = '{"categories": [{"key": "email_send", "level": 1, "maxLevel": -NaN}]}'
     expect(readEmailSendLevel()).toBe(2) // not a python json token: the whole read fails
   })
+  // JSON.parse rounds an integer literal of 309+ digits to +-Infinity; python json keeps the exact int.
+  const huge = '1' + '0'.repeat(309)
+  itPositive('readEmailSendLevel: a level integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
+    file.content = JSON.stringify(config)
+    autonomy.content = `{"categories": [{"key": "email_send", "level": -${huge}}]}`
+    expect(readEmailSendLevel()).toBe(1) // python: max(1, min(3, -10**309)) == 1
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
+  })
+  itPositive('readEmailSendLevel: a maxLevel integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
+    file.content = JSON.stringify(config)
+    autonomy.content = `{"categories": [{"key": "email_send", "level": 3, "maxLevel": -${huge}}]}`
+    expect(readEmailSendLevel()).toBe(1) // python: isinstance(mx, int), min(3, -10**309) -> 1
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
+  })
+  itPositive('readEmailSendLevel: a positive integer literal beyond the double range reads 3 and clamps nothing', () => {
+    autonomy.content = `{"categories": [{"key": "email_send", "level": ${huge}}]}`
+    expect(readEmailSendLevel()).toBe(3) // python: max(1, min(3, 10**309)) == 3
+    autonomy.content = `{"categories": [{"key": "email_send", "level": 2, "maxLevel": ${huge}}]}`
+    expect(readEmailSendLevel()).toBe(2) // python: min(2, 10**309) == 2
+  })
+  itPositive('readEmailSendLevel: a float literal beyond the double range is the documented difference (python: int(float inf) raises, a float maxLevel is not an int)', () => {
+    autonomy.content = '{"categories": [{"key": "email_send", "level": -1e400}]}'
+    expect(readEmailSendLevel()).toBe(1) // python 2: stricter here
+    autonomy.content = '{"categories": [{"key": "email_send", "level": 1e400}]}'
+    expect(readEmailSendLevel()).toBe(3) // python 2: both allow
+    autonomy.content = '{"categories": [{"key": "email_send", "level": 3, "maxLevel": -1e400}]}'
+    expect(readEmailSendLevel()).toBe(1) // python 3: stricter here
+  })
   itPositive('reads the level from the install file through the default reader', () => {
     file.content = JSON.stringify(config)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 1 }] })

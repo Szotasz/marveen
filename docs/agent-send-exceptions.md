@@ -260,15 +260,19 @@ conversion mirrors the Python gate's `json.load` + `int()` semantics --
 booleans count as 0/1, numeric strings convert (with Python's own whitespace
 set and any Unicode decimal digit), `null`/blank/fractional values fail closed
 to 2, a boolean `maxLevel` clamps (Python `isinstance(True, int)`), and a
-`NaN`/`Infinity` token elsewhere in the file does not change the result. Where
-the two readings still differ, this gate is the stricter one: a float
-`maxLevel` such as `1.0` clamps here but not in Python (JSON cannot tell `1.0`
-from `1` after parsing), a non-object entry before `email_send` is skipped here
-but fails the Python read to level 2, a digit string longer than Python's
-4300-digit `int()` limit converts here, and a decimal digit newer than the
-Python interpreter's Unicode version counts here. So the gate never reads
-level 2 or 3 where the Python gate reads level 1; it can deny where Python
-would not.
+`NaN`/`Infinity` token elsewhere in the file does not change the result; an
+integer literal beyond the double range (`-1` followed by 309 zeros) clamps to
+1 or 3 like Python's exact int. Where the two readings still differ, this gate
+is the stricter one: a float `maxLevel` such as `1.0` clamps here but not in
+Python (JSON cannot tell `1.0` from `1` after parsing), a non-object entry
+before `email_send` is skipped here but fails the Python read to level 2, and
+a value Python cannot convert converts here -- a digit string longer than
+Python's 4300-digit `int()` limit, a decimal digit newer than the Python
+interpreter's Unicode version (this holds while node's Unicode version is not
+older than Python's), and a float literal beyond the double range. So the
+gate never reads level 2 or 3 where the Python gate reads level 1; an upward
+difference goes only from Python's level 2 (a failed read) to 3 here, which
+allows the send on both sides.
 
 The entry differs from an `agents` entry in these points only:
 
