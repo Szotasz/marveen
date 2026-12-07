@@ -5176,6 +5176,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-agents-group { margin-bottom: 16px; }
 .web-login-agents { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 4px 0; }
 .web-login-agent { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.web-login-agent[hidden] { display: none; }
 .web-login-hint { font-size: 12px; color: var(--text-muted); margin: 4px 0 0; }
 .web-login-note {
   background: var(--accent-soft);
