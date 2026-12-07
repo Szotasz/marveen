@@ -64,6 +64,17 @@ describe('the web logins section of the Vault page', () => {
     expect(JS).not.toMatch(/body\s*=\s*\{[^}]*password/)
   })
 
+  it('the extra field value is a new-password field the page never fills back, sent only when typed', () => {
+    expect(SECTION).toMatch(/<input type="password" id="webLoginExtraValueInput"[^>]*autocomplete="new-password"/)
+    expect(SECTION).toContain('id="webLoginExtraSelInput"')
+    expect(SECTION).toContain('id="webLoginExtraLabelInput"')
+    expect(JS).toContain("extraVal.value = ''")
+    expect(JS).not.toMatch(/\.extraValue\b(?!\s*=\s*null)/)
+    expect(JS).toContain('if (extraValue) Object.assign(body, { extraValue, extraSelector')
+    // Removing it is explicit: an emptied selector on an entry that has one.
+    expect(JS).toContain('else if (hadExtra && !extraSelector) body.extraValue = null')
+  })
+
   it('the agent checkboxes start unchecked for a new entry, and the hint says an empty list means nobody', () => {
     expect(JS).toContain('_renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])')
     expect(keysOf(HU).get('vault.weblogin.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, a belépést senki nem használhatja.')

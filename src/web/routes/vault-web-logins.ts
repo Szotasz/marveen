@@ -24,6 +24,7 @@ import {
   deleteWebLogin,
   getWebLogin,
   listWebLogins,
+  readWebLoginExtra,
   readWebLoginPassword,
   recordAttempt,
   unlockWebLogin,
@@ -54,6 +55,10 @@ function toApi(e: WebLogin) {
     loginUrl: e.loginUrl,
     userSelector: e.userSelector,
     passSelector: e.passSelector,
+    // The extra field: where it goes and its label, and whether a value is stored. Never the value.
+    extraSelector: e.extraSelector,
+    extraLabel: e.extraLabel,
+    hasExtra: e.extraSelector !== null,
     allowedAgents: e.allowedAgents,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
@@ -154,7 +159,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (!body) { json(res, { error: 'Invalid JSON body' }, 400); return true }
     const r = updateWebLogin(id, body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
-    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined }, 'vault web login updated')
+    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined, extra: body.extraValue !== undefined }, 'vault web login updated')
     const restart = await syncMcpQuietly()
     json(res, { login: toApi(r), restartAgents: restart })
     return true
@@ -201,7 +206,9 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
       if (!endpoint) outcome = 'browser-unavailable'
       else {
         const password = readWebLoginPassword(id)
-        if (password === null) outcome = 'unknown'
+        // An entry with an extra field whose value is missing cannot fill its form: unknown, nothing typed.
+        const extraValue = entry.extraSelector !== null ? readWebLoginExtra(id) : null
+        if (password === null || (entry.extraSelector !== null && extraValue === null)) outcome = 'unknown'
         else {
           const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
@@ -211,6 +218,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
             password,
             userSelector: entry.userSelector,
             passSelector: entry.passSelector,
+            extra: entry.extraSelector !== null && extraValue !== null ? { selector: entry.extraSelector, value: extraValue } : null,
           })
           outcome = r.outcome
           submitted = r.submitted

@@ -1,7 +1,7 @@
 // The filler of a vault web login (VAULTLOGIN1112). It runs in the DASHBOARD process: it attaches to the calling
-// agent's own browser over CDP (127.0.0.1), opens a new tab, checks the origin, types the username and the password,
-// submits, classifies the result, clears any password field still on the page, and closes the tab unless a second
-// factor is waiting for the owner. The password reaches the page only here: never an argv, a log line, a response or
+// agent's own browser over CDP (127.0.0.1), opens a new tab, checks the origin, types the username, the optional extra
+// field (a company id) and the password, submits, classifies the result, clears any password field (and the extra
+// field) still on the page, and closes the tab unless a second factor is waiting for the owner. The password reaches the page only here: never an argv, a log line, a response or
 // the agent's process.
 //
 // The limit, stated (owner decision A, Samu 83561): the agent's own browser tool can read the page while the password
@@ -10,7 +10,7 @@
 //
 // Errors are never passed on: a Playwright error message can quote what it was doing, so every failure is reduced to
 // an outcome here, and only the outcome leaves this module.
-import type { Browser, Frame, Locator, Page } from 'playwright-core'
+import type { Browser, ElementHandle, Frame, Locator, Page } from 'playwright-core'
 import type { LoginOutcome } from './vault-web-logins.js'
 
 export interface FillRequest {
@@ -21,6 +21,9 @@ export interface FillRequest {
   password: string
   userSelector?: string | null
   passSelector?: string | null
+  /** An optional third field of the same form (a company id): typed into the frame of the username, before the
+   *  password. A selector that matches nothing visible there is 'no-form'. */
+  extra?: { selector: string; value: string } | null
   /** Upper bound for the whole attempt. */
   timeoutMs?: number
 }
@@ -115,6 +118,11 @@ async function clearPasswordFields(page: Page): Promise<void> {
   }
 }
 
+/** Empty the extra field, if it is still in the page. Best effort, never throws. */
+async function clearField(field: ElementHandle | null): Promise<void> {
+  if (field) await field.fill('').catch(() => undefined)
+}
+
 async function settle(page: Page, ms: number): Promise<void> {
   await page.waitForLoadState('domcontentloaded', { timeout: ms }).catch(() => undefined)
   await page.waitForTimeout(Math.min(ms, 1500)).catch(() => undefined)
@@ -167,6 +175,18 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
 
   let page: Page | null = null
   let keepOpen = false
+  // The extra field once its value is in it, so it can be emptied after the submit and on every exit.
+  let extraField: ElementHandle | null = null
+  /** Find the extra field in the frame and type its value. False when it is not there (no-form). */
+  const fillExtra = async (frame: Frame): Promise<boolean> => {
+    if (!req.extra) return true
+    const l = await firstVisible(frame, req.extra.selector)
+    const h = l ? await l.elementHandle({ timeout: left() }) : null
+    if (!h) return false
+    extraField = h
+    await h.fill(req.extra.value, { timeout: left() })
+    return true
+  }
   try {
     const context = browser.contexts()[0] ?? await browser.newContext()
     page = await context.newPage()
@@ -181,7 +201,11 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       // A two-step login: the username first, then the password on the next view.
       const user = await firstVisible(page.mainFrame(), userSelector)
       if (!user) return result('no-form')
+      // The extra field goes with the username step; a form that asks for it only with the password gets it there.
+      const extraOnFirst = req.extra ? await firstVisible(page.mainFrame(), req.extra.selector) !== null : false
       await user.fill(req.username, { timeout: left() })
+      if (extraOnFirst && !await fillExtra(page.mainFrame())) return result('no-form')
+      if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
       if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
@@ -189,9 +213,13 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       pw = await findPasswordField(page, req.origin, passSelector)
       if (pw === 'foreign') return result('origin-mismatch')
       if (pw === null) return result('no-form')
+      if (req.extra && !extraOnFirst && !await fillExtra(pw.frame)) return result('no-form')
     } else {
+      // The extra field must be there before anything is typed: a form without it is not this entry's form.
+      if (req.extra && !await firstVisible(pw.frame, req.extra.selector)) return result('no-form')
       const user = await firstVisible(pw.frame, userSelector)
       if (user) await user.fill(req.username, { timeout: left() })
+      if (!await fillExtra(pw.frame)) return result('no-form')
     }
     // The last check before the password goes in: the field's frame is still on the entry's origin.
     if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) return result('origin-mismatch')
@@ -214,7 +242,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     submitted = true
     await field.press('Enter', { timeout: left() })
     await firstRequest
-    if (!page.isClosed()) await clearPasswordFields(page)
+    if (!page.isClosed()) { await clearPasswordFields(page); await clearField(extraField) }
     await settle(page, Math.min(left(), 8000))
     const outcome = await classifyAfterSubmit(page, req.origin, passSelector)
     if (outcome === '2fa') keepOpen = true
@@ -225,6 +253,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
   } finally {
     if (page && !page.isClosed()) {
       await clearPasswordFields(page)
+      await clearField(extraField)
       if (!keepOpen) await page.close().catch(() => undefined)
     }
     // Dropping the CDP connection does not stop a browser we attached to.

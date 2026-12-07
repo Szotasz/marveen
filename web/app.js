@@ -13098,6 +13098,7 @@ function renderWebLogins() {
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
           <span>${escapeHtml(t('vault.weblogin.card.agents', { agents }))}</span>
         </div>
+        ${e.hasExtra ? `<div class="ssh-card-row web-login-extra"><span>${escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))}</span></div>` : ''}
         <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
       </div>
       <div class="ssh-card-footer">
@@ -13173,6 +13174,14 @@ function openWebLoginForm(id) {
   document.getElementById('webLoginUrlInput').value = entry && entry.loginUrl ? entry.loginUrl : ''
   document.getElementById('webLoginUserSelInput').value = entry && entry.userSelector ? entry.userSelector : ''
   document.getElementById('webLoginPassSelInput').value = entry && entry.passSelector ? entry.passSelector : ''
+  // The extra field: label and selector are shown, the value never is (empty on edit keeps the stored one).
+  document.getElementById('webLoginExtraLabelInput').value = entry && entry.extraLabel ? entry.extraLabel : ''
+  document.getElementById('webLoginExtraSelInput').value = entry && entry.extraSelector ? entry.extraSelector : ''
+  const extraVal = document.getElementById('webLoginExtraValueInput')
+  extraVal.value = ''
+  extraVal.placeholder = entry && entry.hasExtra ? t('vault.weblogin.form.password_keep_ph') : ''
+  const adv = document.querySelector('#webLoginPanel .web-login-advanced')
+  if (adv) adv.open = !!(entry && (entry.hasExtra || entry.userSelector || entry.passSelector))
   _renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])
   document.getElementById('webLoginPanelTitle').textContent = entry
     ? t('vault.weblogin.form.edit_title', { name: entry.origin })
@@ -13184,6 +13193,7 @@ function openWebLoginForm(id) {
 function closeWebLoginForm() {
   // The password never stays in the DOM once the form is closed or saved.
   document.getElementById('webLoginPassInput').value = ''
+  document.getElementById('webLoginExtraValueInput').value = ''
   document.getElementById('webLoginPanel').hidden = true
   _webLoginEditingId = null
 }
@@ -13202,16 +13212,29 @@ function closeWebLoginForm() {
     const loginUrl = document.getElementById('webLoginUrlInput').value.trim()
     const userSelector = document.getElementById('webLoginUserSelInput').value.trim()
     const passSelector = document.getElementById('webLoginPassSelInput').value.trim()
+    const extraLabel = document.getElementById('webLoginExtraLabelInput').value.trim()
+    const extraSelector = document.getElementById('webLoginExtraSelInput').value.trim()
+    const extraEl = document.getElementById('webLoginExtraValueInput')
+    const extraValue = extraEl.value
+    const editing = isEdit ? _webLogins.find(e => e.id === _webLoginEditingId) : null
+    const hadExtra = !!(editing && editing.hasExtra)
     const allowedAgents = [...document.querySelectorAll('#webLoginAgents input[type="checkbox"]:checked')].map(c => c.value)
     const missing = !isEdit && !origin ? ['webLoginOriginInput', 'vault.weblogin.form.origin_required']
       : !username ? ['webLoginUserInput', 'vault.weblogin.form.user_required']
       : !isEdit && !password ? ['webLoginPassInput', 'vault.weblogin.form.pass_required']
+      : extraValue && !extraSelector ? ['webLoginExtraSelInput', 'vault.weblogin.form.extra_selector_required']
+      : !extraValue && !hadExtra && (extraSelector || extraLabel) ? ['webLoginExtraValueInput', 'vault.weblogin.form.extra_value_required']
       : null
     if (missing) { document.getElementById(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
     const body = { username, loginUrl: loginUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
     if (!isEdit) body.origin = origin
     // On edit an empty password field keeps the stored one: the key is only sent when the owner typed a new one.
     if (password) body.password = password
+    // The extra field: a typed value sets it; on edit an empty value keeps the stored one, and an emptied selector
+    // removes the whole extra field.
+    if (extraValue) Object.assign(body, { extraValue, extraSelector, extraLabel: extraLabel || null })
+    else if (hadExtra && !extraSelector) body.extraValue = null
+    else if (hadExtra) Object.assign(body, { extraSelector, extraLabel: extraLabel || null })
     try {
       const res = await fetch(isEdit ? `/api/vault/web-logins/${encodeURIComponent(_webLoginEditingId)}` : '/api/vault/web-logins', {
         method: isEdit ? 'PUT' : 'POST',
@@ -13221,6 +13244,7 @@ function closeWebLoginForm() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { showToast(data.error || t('common.error_save'), 'error'); return }
       passEl.value = ''
+      extraEl.value = ''
       closeWebLoginForm()
       showToast(t(isEdit ? 'vault.weblogin.toast.updated' : 'vault.weblogin.toast.added'), 'success')
       _showWebLoginRestartNote(data.restartAgents)
