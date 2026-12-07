@@ -35,6 +35,8 @@ describe('the written file reaching a program down a pipe', () => {
   })
   it('the text written to a descriptor an earlier process substitution holds is denied', () => {
     expect(decide('exec 3> >(bash); cat /tmp/f >&3').deny).toBe(true)
+    expect(decide('exec 3> >(bash); cat /tmp/f 1>&3').deny).toBe(true)
+    expect(decide('exec 3> >(bash); cat /tmp/f 2>&1 >&3').deny).toBe(true)
   })
   it('jq copying the file to one a shell runs is denied', () => {
     expect(decide('jq -Rr . < /tmp/f > /tmp/g; bash /tmp/g').deny).toBe(true)
@@ -43,6 +45,8 @@ describe('the written file reaching a program down a pipe', () => {
     expect(decide('cat /tmp/f | wc -l').deny).toBe(false)
     expect(decide('cat /tmp/f | grep x | wc -l').deny).toBe(false)
     expect(decide('cat /tmp/f 2>&1 | wc -l').deny).toBe(false)
+    expect(decide('cat /tmp/f >&2').deny).toBe(false)
+    expect(decide('cat /tmp/f >&1 | wc -l').deny).toBe(false)
     expect(decide('jq -Rr . < /tmp/f > /tmp/g; wc -l /tmp/g').deny).toBe(false)
   })
 })
@@ -60,6 +64,18 @@ describe('the written file reaching a shell through a heredoc', () => {
     expect(decide("bash <<'E'\nbash /tmp/f\nE").deny).toBe(true)
     expect(decide("bash <<'E'\n. /tmp/f\nE").deny).toBe(true)
     expect(decide("bash <<'E'\n$(cat /tmp/f)\nE").deny).toBe(true)
+  })
+  it('a shell with options, -s operands or a stdin path as its script still runs the heredoc', () => {
+    expect(decide("bash -o errexit <<'E'\nbash /tmp/f\nE").deny).toBe(true)
+    expect(decide("bash -s x <<'E'\nbash /tmp/f\nE").deny).toBe(true)
+    expect(decide("bash -s -- x <<'E'\n. /tmp/f\nE").deny).toBe(true)
+    expect(decide("sh /dev/stdin <<'E'\nsh /tmp/f\nE").deny).toBe(true)
+    expect(decide("bash /dev/fd/0 <<'E'\nbash /tmp/f\nE").deny).toBe(true)
+    expect(decide("bash -- /proc/self/fd/0 <<'E'\nbash /tmp/f\nE").deny).toBe(true)
+  })
+  it('controls: a shell given a script operand reads the heredoc as data', () => {
+    expect(decide("bash ./run.sh <<'E'\nbash /tmp/f\nE").deny).toBe(false)
+    expect(decide("bash -o errexit ./run.sh <<'E'\nbash /tmp/f\nE").deny).toBe(false)
   })
   it('controls: a heredoc read by a reader, a shell given a -c script, and no writer are allowed', () => {
     expect(decide('wc -l <<EOF2\n$(cat /tmp/f)\nEOF2').deny).toBe(false)

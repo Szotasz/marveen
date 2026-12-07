@@ -1725,7 +1725,7 @@ export function runsWrittenFile(segs, k, targets, cmd) {
       hasText[j] = true
       // a segment with the text whose output goes to a descriptor other than 1 and 2, or to a process substitution,
       // hands it to whatever holds that descriptor (an earlier `exec 3> >(bash)`)
-      if (/>&\s*\S|>\s*>\(/.test(String(s.own).replace(/[12]>&[12](?![0-9])/g, ''))) return true
+      if (/>&\s*\S|>\s*>\(/.test(String(s.own).replace(/(?<![0-9])[12]?>&[12](?![0-9])/g, ''))) return true
     }
     if (!all || !all.length) continue
     const { rest, assigns, splits, wrapped } = unwrapRun(all)
@@ -1737,7 +1737,7 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     }
     // GATEPIPERUNNER1202: a shell with no script operand reads its heredoc as commands, run at this point of the command:
     // the body's segments are judged here, after the writer (judged alone, the body does not see that the file was written)
-    if (SHELLS_ALL.has(name) && s.bodies.length && rest.slice(1).every((w) => w.value.startsWith('-'))) {
+    if (SHELLS_ALL.has(name) && s.bodies.length && shellStdinIsCode(rest)) {
       for (const body of s.bodies) {
         const inner = shellSegments(body, { surface: 'security' })
         if (inner === null) return true
@@ -2005,6 +2005,28 @@ const IMPLICIT_WRITER_RX = /(?:^|[\s;&|(/`"'])(?:tar|bsdtar|gtar|unzip|patch|cpi
 const SHELLS_ALL = new Set([...SHELL_RUNNERS, 'fish', 'mksh', 'ash', 'tcsh', 'csh'])
 const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
 const STDIN_SCRIPTS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+// GATEPIPERUNNER1202 (review, Samu): a shell reads its stdin as the script unless it has a script operand (-c's code takes
+// that place, so it is one). An option's value (a cluster with o, O or C, --rcfile, --init-file, --init-command) is not an
+// operand; with -s the operands are arguments; an operand that is the stdin, or an expansion that may name it, counts as
+// the stdin (fail closed).
+function shellStdinIsCode(rest) {
+  const words = rest.slice(1).map((w) => w.value)
+  let s = false
+  const stdinOp = (v) => v === undefined || s || STDIN_SCRIPTS.has(v) || /[$`]/.test(v) || v.includes(SUBST_MARK)
+  for (let i = 0; i < words.length; i++) {
+    const v = words[i]
+    if (v === '--' || v === '-') return stdinOp(words[i + 1])
+    if (v === '--rcfile' || v === '--init-file' || v === '--init-command') { i++; continue }
+    if (v.startsWith('--')) continue
+    if (/^[-+][A-Za-z]+$/.test(v)) {
+      if (v[0] === '-' && v.includes('s')) s = true
+      if (/[oOC]/.test(v)) i++
+      continue
+    }
+    return stdinOp(v)
+  }
+  return true
+}
 const writerWordIn = (text) => IMPLICIT_WRITER_RX.test(String(text ?? '').replace(/["'\\]/g, ''))
 function reshells(rest, splits) {
   if (splits && splits.length) return true
