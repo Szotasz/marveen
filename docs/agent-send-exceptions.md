@@ -241,14 +241,23 @@ content hash and loader scan on every invocation, the unwritable and
 symlink-free script path, the exact interpreter list, `--permission`, the
 macOS refusal and the Node version floor.
 
+The limit of this grant: the script's proof of approval (its stored draft,
+reply code or state under `readFiles`, `readDir` and `writeDir`) lives where
+the agent's own uid can read and write it with plain shell commands. A
+`selfGated` grant therefore stops an accidental send, not a send without the
+human: it does not hold against an agent that sets out to send on its own.
+Grant it only where catching an accidental send is the goal.
+
 The entry differs from an `agents` entry in these points only:
 
 - `modes` are any words of lowercase letters, digits and `-` (first a letter).
 - No envelope or recipient flag at all: `--to`, `--cc`, `--subject`,
   `--body-file`, `--attach` and the gate-reserved flags invalidate the entry.
-- `readDir` and `writeDir` (optional) each name ONE exact directory. Every
-  path in the entry is absolute and canonical: no empty, `.` or `..`
-  component, no trailing `/`, no `,`.
+- `readDir` and `writeDir` (optional) each name ONE exact directory. The
+  `readFiles`, `readDir` and `writeDir` paths are absolute and canonical: no
+  empty, `.` or `..` component, no trailing `/`, no `,`. A `scripts[].path`
+  only has to be absolute, but a non-canonical one never matches, because the
+  run's read grant for the script must itself be canonical.
 
 The matching invocation is `node --permission`, then `--allow-fs-read=<path>`
 and `--allow-fs-write=<path>` words in any order, then the script, one
