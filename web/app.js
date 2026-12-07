@@ -13019,14 +13019,13 @@ let _desktopEditingId = null
 
 async function loadDesktops() {
   try {
-    const [res, agentsRes] = await Promise.all([fetch('/api/desktops'), fetch('/api/agents')])
+    const [res, agentsRes] = await Promise.all([fetch('/api/desktops'), fetch('/api/agents').catch(() => null)])
     if (res.ok) _desktops = (await res.json()).desktops || []
-    if (agentsRes.ok) {
-      const list = await agentsRes.json()
-      const names = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(Boolean)
-      // Unlike a web login, the main agent may lease a desktop, so it is offered first.
-      _desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]
-    }
+    // A failed agent list still leaves the main agent to offer, and does not keep the desktops from being drawn.
+    const list = agentsRes && agentsRes.ok ? await agentsRes.json().catch(() => null) : null
+    const names = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(Boolean)
+    // Unlike a web login, the main agent may lease a desktop, so it is offered first.
+    _desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]
     renderDesktops()
   } catch { /* ignore */ }
 }
