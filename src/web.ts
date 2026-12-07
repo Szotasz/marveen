@@ -1,6 +1,6 @@
 import http from 'node:http'
 import { existsSync, mkdirSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runLsof } from './lsof.js'
 import { readPortHolder, selectReclaimVictims } from './port-reclaim.js'
@@ -34,7 +34,7 @@ import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
 import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
-import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
+import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
 import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
@@ -892,6 +892,20 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       // need the guard hooks MORE than visible agents, not less.
       // A hook the install moved into local-hooks/ counts as ours for the prune below.
       const extraHookNames = extraHookScriptNames(extraHooksConfigPath())
+      // HOOKGLOBALPRUNE1207: the pre-v1.38 copies of the main agent's hooks in the user-global settings, which
+      // the repo-shipped project settings now run too (each fired twice). Only our own, same event + same matcher.
+      const mainUserSettings = agentSettingsPath(MAIN_AGENT_ID)
+      try {
+        pruned.push(...pruneUserScopeDuplicateHooksFile({
+          userSettingsPath: mainUserSettings,
+          projectSettingsPaths: [join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json')],
+          liveRoot: PROJECT_ROOT,
+          userHooksDir: join(dirname(mainUserSettings), 'hooks'),
+          backupDir: join(STORE_DIR, 'hook-prune-backups'),
+        }).map((r) => r.command))
+      } catch (err) {
+        logger.warn({ err }, 'user-scope hook prune failed; the agent hook backfill continues')
+      }
       forEachAgentIsolated([MAIN_AGENT_ID, ...listAllAgentNames()], (agentName) => {
         // Self-heal FIRST: drop entries this app previously wrote whose script
         // file no longer exists (e.g. a deleted worktree instance's paths), so

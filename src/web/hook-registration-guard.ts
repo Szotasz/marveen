@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { atomicWriteFileSync } from './atomic-write.js'
+import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 
 // Guard + self-heal for hook registration into user-global settings.json.
@@ -38,6 +39,9 @@ export const KNOWN_HOOK_SCRIPTS: readonly string[] = [
   'mxd-path-gate.mjs',
   'telegram_progress.py',
   'telegram_progress_clear.py',
+  // HOOKGLOBALPRUNE1207: the pre-v1.38 installers also copied these two into the user's hooks dir.
+  'telegram_progress_reply_clear.py',
+  'channel-image-resize.sh',
   'telegram_progress_watchdog.py',
   // The Slack counterpart: the three settings hooks are repo-shipped in
   // .claude/settings.json (#1305); the watchdog comes from
@@ -322,5 +326,221 @@ export function pruneStaleHooksFromSettingsFile(settingsPath: string, extraKnown
     logger.error({ settingsPath, command }, 'boot-hook-prune: a fail-closed gate is missing where this install expects it; kept, it denies until the file is back')
   }
   if (changed) atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return removed
+}
+
+// HOOKGLOBALPRUNE1207: the global-prune round #1307 left for later.
+//
+// Before v1.38 the scaffold wrote the main agent's fleet hooks into the user-global settings.json, and the two
+// hook installers copied their scripts into the user's .claude/hooks dir and registered them there. Since #1307
+// the same hooks ship in the repo's project settings, so on an install older than v1.38 every such hook runs
+// TWICE: Claude Code merges both scopes and does not dedupe (a customer saw the voice directive injected twice).
+// hookScriptAlreadyEffectiveInOtherScope only stops a NEW duplicate; pruneStaleHookEntries only removes entries
+// whose script is gone. This pass removes the old copy, and only it.
+//
+// A user-scope command hook is removed only when ALL of these hold:
+//   - every script path in its command is ours: under THIS install's scripts/hooks (or scripts/, the launcher),
+//     or one of the four pre-v1.38 installer copies in the user's .claude/hooks dir;
+//   - it runs exactly one hook script (the gate launcher aside), and the project settings carry that same script
+//     on the SAME event with the SAME matcher. A different matcher may cover a tool the project entry does not,
+//     so it stays: a gate must never disappear because a narrower copy exists;
+//   - the project settings exist and parse (settings.json required, settings.local.json if present). Otherwise
+//     nothing is removed.
+// A hook of ours from ANOTHER root (a second install of the same user, a worktree, an old host path) stays even
+// when it duplicates a project entry: from here it cannot be told apart from a second install's only copy of a
+// gate. It is logged as a warning instead.
+
+/** The scripts the pre-v1.38 installers copied into the user's .claude/hooks dir (install-telegram-progress-hook.sh, install-channel-image-hook.sh at 76fa2a61^). */
+export const PRE_V138_INSTALLER_HOOK_COPIES: readonly string[] = [
+  'telegram_progress.py',
+  'telegram_progress_clear.py',
+  'telegram_progress_reply_clear.py',
+  'channel-image-resize.sh',
+]
+
+const GATE_LAUNCHER_BASENAME = 'gate-run.sh'
+// Same shape as agent-scaffold's _hookScriptBasename (not imported: that module pulls in the agent runtime).
+const SCRIPT_PATH_RE = /\/([^/\s'"]+\.(?:py|mjs|js|sh))\b/g
+
+// Absolute script paths a command names, the gate launcher included (it must be ours too).
+function absoluteScriptPaths(command: string): string[] {
+  return [...command.matchAll(/(?<![\w$}])(\/[^\s'"]+\.(?:py|mjs|js|sh))\b/g)].map((m) => normalizeSeparators(m[1]))
+}
+
+// The hook scripts a command runs, by basename, the gate launcher left out.
+function hookScriptBasenames(command: string): string[] {
+  const out = new Set<string>()
+  for (const m of command.matchAll(SCRIPT_PATH_RE)) if (m[1] !== GATE_LAUNCHER_BASENAME) out.add(m[1])
+  return [...out]
+}
+
+// '' / absent / '*' all match every tool in Claude Code: one key for the three spellings.
+function matcherKey(m: unknown): string | null {
+  if (m === undefined || m === null || m === '' || m === '*') return ''
+  return typeof m === 'string' ? m : null
+}
+
+export interface UserScopeDuplicateResult {
+  removed: Array<{ event: string; matcher: string; command: string }>
+  /** Ours by name, on a foreign root, duplicating a project entry: kept and reported. */
+  foreignKept: Array<{ event: string; basename: string; root: string }>
+}
+
+/**
+ * Pure: removes from `userSettings` (in place) the hook entries the project scope already runs, under the rules
+ * above. `projectHooks` is the merged `hooks` object of the project settings files.
+ */
+export function pruneUserScopeDuplicateHookEntries(
+  userSettings: Record<string, unknown>,
+  projectHooks: Record<string, unknown>,
+  opts: { liveRoot: string; userHooksDir: string },
+): UserScopeDuplicateResult {
+  const result: UserScopeDuplicateResult = { removed: [], foreignKept: [] }
+  const hooks = userSettings.hooks
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return result
+  const hooksRecord = hooks as Record<string, unknown>
+  const root = normalizeSeparators(opts.liveRoot).replace(/\/+$/, '')
+  const ownDirs = [`${root}/scripts/hooks`, `${root}/scripts`]
+  const userHooksDir = normalizeSeparators(opts.userHooksDir).replace(/\/+$/, '')
+  const isOwnPath = (p: string): boolean => {
+    const dir = dirname(p)
+    const base = p.slice(p.lastIndexOf('/') + 1)
+    if (ownDirs.includes(dir)) return true
+    return dir === userHooksDir && PRE_V138_INSTALLER_HOOK_COPIES.includes(base) && KNOWN_HOOK_SCRIPTS.includes(base)
+  }
+  // event -> matcher key -> basenames the project scope runs there
+  const projectIndex = new Map<string, Map<string, Set<string>>>()
+  for (const [event, groups] of Object.entries(projectHooks)) {
+    if (!Array.isArray(groups)) continue
+    const byMatcher = projectIndex.get(event) ?? new Map<string, Set<string>>()
+    for (const g of groups as HookGroup[]) {
+      const key = matcherKey(g?.matcher)
+      if (key === null || !Array.isArray(g?.hooks)) continue
+      const set = byMatcher.get(key) ?? new Set<string>()
+      for (const h of g.hooks) if (typeof h?.command === 'string') for (const b of hookScriptBasenames(h.command)) set.add(b)
+      byMatcher.set(key, set)
+    }
+    projectIndex.set(event, byMatcher)
+  }
+
+  for (const [event, groups] of Object.entries(hooksRecord)) {
+    if (!Array.isArray(groups)) continue
+    const keptGroups: HookGroup[] = []
+    let eventChanged = false
+    for (const group of groups as HookGroup[]) {
+      if (!group || typeof group !== 'object' || !Array.isArray(group.hooks)) { keptGroups.push(group); continue }
+      const key = matcherKey(group.matcher)
+      const projectHas = key === null ? undefined : projectIndex.get(event)?.get(key)
+      const keptHooks = group.hooks.filter((h) => {
+        if (!h || typeof h !== 'object' || h.type !== 'command' || typeof h.command !== 'string') return true
+        const names = hookScriptBasenames(h.command)
+        if (names.length !== 1 || !projectHas?.has(names[0])) return true
+        const paths = absoluteScriptPaths(h.command)
+        if (paths.length === 0) return true
+        if (paths.every(isOwnPath)) {
+          result.removed.push({ event, matcher: key ?? '', command: h.command })
+          return false
+        }
+        if (KNOWN_HOOK_SCRIPTS.includes(names[0])) {
+          const foreign = paths.find((p) => !isOwnPath(p) && p.endsWith(`/${names[0]}`)) ?? paths.find((p) => !isOwnPath(p))!
+          const at = foreign.lastIndexOf('/scripts/hooks/')
+          result.foreignKept.push({ event, basename: names[0], root: at > 0 ? foreign.slice(0, at) : dirname(foreign) })
+        }
+        return true
+      })
+      if (keptHooks.length !== group.hooks.length) {
+        eventChanged = true
+        if (keptHooks.length > 0) keptGroups.push({ ...group, hooks: keptHooks })
+      } else {
+        keptGroups.push(group)
+      }
+    }
+    if (eventChanged) {
+      if (keptGroups.length > 0) hooksRecord[event] = keptGroups
+      else delete hooksRecord[event]
+    }
+  }
+  return result
+}
+
+// The project scope's hooks, merged; null when it cannot be read (then nothing may be removed).
+function readProjectHooks(projectSettingsPaths: readonly string[]): Record<string, unknown> | null {
+  const merged: Record<string, unknown[]> = {}
+  for (const [i, p] of projectSettingsPaths.entries()) {
+    if (!existsSync(p)) {
+      if (i === 0) return null // the tracked settings.json is required
+      continue
+    }
+    let parsed: { hooks?: unknown }
+    try { parsed = JSON.parse(readFileSync(p, 'utf-8')) as { hooks?: unknown } } catch { return null }
+    const hooks = parsed?.hooks
+    if (hooks === undefined) continue
+    if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return null
+    for (const [event, groups] of Object.entries(hooks as Record<string, unknown>)) {
+      if (Array.isArray(groups)) (merged[event] ??= []).push(...groups)
+    }
+  }
+  return merged
+}
+
+/**
+ * File-level wrapper, run once per dashboard boot by the instance that owns hook registration. Writes the user
+ * settings only when something is removed: a timestamped backup goes into `backupDir` first, the written file is
+ * read back, and if it does not parse to exactly what was written the backup is restored. Returns what was
+ * removed (empty on any refusal).
+ */
+export function pruneUserScopeDuplicateHooksFile(opts: {
+  userSettingsPath: string
+  projectSettingsPaths: readonly string[]
+  liveRoot: string
+  userHooksDir: string
+  backupDir: string
+  now?: () => Date
+}): UserScopeDuplicateResult['removed'] {
+  const { userSettingsPath } = opts
+  if (!existsSync(userSettingsPath)) return []
+  const projectHooks = readProjectHooks(opts.projectSettingsPaths)
+  if (!projectHooks) {
+    logger.warn({ projectSettingsPaths: opts.projectSettingsPaths }, 'user-scope hook prune skipped: the project settings are missing or unreadable, nothing is removed')
+    return []
+  }
+  let raw: string
+  let settings: Record<string, unknown>
+  try {
+    raw = readFileSync(userSettingsPath, 'utf-8')
+    settings = JSON.parse(raw) as Record<string, unknown>
+  } catch { return [] }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return []
+  // A rewrite after JSON.parse would make a dropped duplicate block permanent: leave such a file alone.
+  if (findDuplicateJsonKeys(raw).length > 0) {
+    logger.warn({ userSettingsPath }, 'user-scope hook prune skipped: the user settings have duplicate JSON keys')
+    return []
+  }
+  const { removed, foreignKept } = pruneUserScopeDuplicateHookEntries(settings, projectHooks, {
+    liveRoot: opts.liveRoot, userHooksDir: opts.userHooksDir,
+  })
+  for (const f of foreignKept) {
+    logger.warn({ userSettingsPath, ...f }, 'user-scope hook prune: a hook of ours from another root duplicates a project entry; kept (it may be another install\'s only copy)')
+  }
+  if (removed.length === 0) return []
+  const stamp = (opts.now ?? (() => new Date()))().toISOString().replace(/[:.]/g, '-')
+  const backupPath = join(opts.backupDir, `user-settings-${stamp}.json`)
+  try {
+    mkdirSync(opts.backupDir, { recursive: true })
+    atomicWriteFileSync(backupPath, raw, { mode: 0o600 })
+  } catch (err) {
+    logger.warn({ err, backupPath }, 'user-scope hook prune skipped: the backup could not be written, nothing is removed')
+    return []
+  }
+  const written = JSON.stringify(settings, null, 2)
+  atomicWriteFileSync(userSettingsPath, written)
+  let ok = false
+  try { ok = JSON.stringify(JSON.parse(readFileSync(userSettingsPath, 'utf-8')), null, 2) === written } catch { ok = false }
+  if (!ok) {
+    atomicWriteFileSync(userSettingsPath, raw)
+    logger.error({ userSettingsPath, backupPath }, 'user-scope hook prune: the written file did not read back as written; restored from the backup')
+    return []
+  }
+  logger.info({ userSettingsPath, backupPath, removed }, 'user-scope hook prune: pre-v1.38 duplicates of project-scope hooks removed')
   return removed
 }
