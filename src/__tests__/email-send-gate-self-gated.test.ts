@@ -269,6 +269,10 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     expect(lvlOf(' ')).toBe(2)
     expect(lvlOf(2.5)).toBe(2)
     expect(lvlOf('2.5')).toBe(2)
+    // python int() TRUNCATES finite floats: int(0.5)==0 -> clamped to 1
+    expect(lvlOf(0.5)).toBe(1)
+    expect(lvlOf(-2.7)).toBe(1)
+    expect(lvlOf(3.9)).toBe(3)
     // int(True)==1, int(False)==0 -> clamped to 1 by max(1, ...)
     expect(lvlOf(true)).toBe(1)
     expect(lvlOf(false)).toBe(1)

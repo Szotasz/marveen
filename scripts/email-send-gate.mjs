@@ -199,12 +199,14 @@ export function readAgentSendExceptions() {
 // script's own approval), never a silent hard lockout.
 // Mirrors python int() for JSON-decoded values exactly (read_email_level in
 // scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
-// integers pass, numeric strings convert ("2", " +2", "1_0"), and everything
-// else -- floats, fractional strings, null, empty/blank/non-numeric strings,
-// arrays, objects -- raises in python and yields null here (caller returns 2).
+// finite numbers TRUNCATE toward zero (int(0.5)==0, int(-2.7)==-2 -- only
+// int('2.5') on a STRING raises), numeric strings convert ("2", " +2", "1_0"),
+// and everything else -- fractional strings, null, empty/blank/non-numeric
+// strings, arrays, objects, NaN/Infinity -- raises in python and yields null
+// here (caller returns 2).
 function pyInt(v) {
   if (typeof v === 'boolean') return v ? 1 : 0
-  if (typeof v === 'number') return Number.isInteger(v) ? v : null
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : null
   if (typeof v === 'string') {
     const t = v.trim()
     if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
