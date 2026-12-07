@@ -10,6 +10,11 @@
 //   - the token is never logged and never put in an error or in the action log;
 //   - every failure is a fixed code, never provider bytes.
 
+import { VOICE_MAX_CALL_S, voiceCallInstructions, voiceCallTools, type VoiceCallContext } from './voice-call-script.js'
+
+// The call script moved to voice-call-script.ts (shared with the Gemini adapter); these stay importable from here.
+export { TEAM_ANSWER_PREFIX, VOICE_MAX_CALL_S, buildCallContext, type VoiceCallContext } from './voice-call-script.js'
+
 /** What the app needs to open one live session. */
 export interface VoiceTokenGrant {
   provider: string
@@ -51,7 +56,7 @@ export interface VoiceProviderAdapter {
   secretId(setting: (key: string) => string): string
   /** `main`: the request is for the install's main agent's voice mode (the caller decides it from the agent's slug,
    *  never from anything the client sent besides that slug). */
-  mint(args: { key: string; agent: string; main: boolean; setting: (key: string) => string; fetch: VoiceFetch }): Promise<VoiceTokenGrant>
+  mint(args: { key: string; agent: string; main: boolean; setting: (key: string) => string; fetch: VoiceFetch; call: VoiceCallContext }): Promise<VoiceTokenGrant>
 }
 
 export const VOICE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -63,6 +68,8 @@ export interface VoiceTokenDeps {
   /** The vault: the secret under an id, or null. */
   secret: (id: string) => string | null
   fetch: VoiceFetch
+  /** The call's context for the agent (its slug): absent, the slug is the name and the team is empty. */
+  call?: (agent: string) => VoiceCallContext
 }
 
 /** The providers that are live on this install: configured AND with a key in the vault. In adapter order. */
@@ -97,7 +104,11 @@ export async function issueVoiceToken(req: { agent: string; main?: boolean; prov
   if (key === '') throw new VoiceTokenError('no_key')
   let grant: VoiceTokenGrant
   try {
-    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, setting: deps.setting, fetch: deps.fetch })
+    // Without a context (no caller passes none today but a test), the host zone: the live wiring passes APP_TZ.
+    const call: VoiceCallContext = deps.call
+      ? deps.call(req.agent)
+      : { agentName: req.agent, team: [], nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, setting: deps.setting, fetch: deps.fetch, call })
   } catch (err) {
     // Only this module's own codes leave; anything else (a network error with a URL in it) becomes one fixed code.
     throw err instanceof VoiceTokenError ? err : new VoiceTokenError('provider_unreachable')
@@ -180,5 +191,113 @@ export const elevenLabsVoice: VoiceProviderAdapter = {
   },
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// OpenAI Realtime (GROMZOVOICEPROVIDER1207, step 1). From the public API reference as read on 2026-12-07
+// (developers.openai.com: reference/resources/realtime/subresources/client_secrets, guides/realtime-webrtc,
+// guides/realtime-conversations, guides/realtime-vad); no call to the provider was made for this code:
+//   POST /v1/realtime/client_secrets  with the key as a Bearer  ->  200 { value, expires_at, session }
+// The client connects with `value` (WebRTC, POST /v1/realtime/calls). The secret only gates the START of a session.
+//
+// THE SESSION CONFIG IS BUILT HERE, never by the app (Dani 38703, 2b): model, instructions, tools, voice, the
+// transcription and the turn detection go into the secret's session. The provider lets a client change most of it
+// with session.update; the app never sends one (a later app PR pins the client events), and the tools the app runs
+// are its own closed list whatever the session says.
+//
+// THE CALL CEILING (Dani 38703, 2c): the provider does not limit a call's length, so the grant carries
+// `max_call_s` and the app hangs up there. One value today, the owner's (VOICEIDLECLOSE1207, 38680: 7200 s).
+//
+// THE TOOLS: team_task for every agent, propose_decision only for the main agent's voice mode (as on the
+// ElevenLabs side, where the tool is on the main provider agent only), and skip_turn / end_call under the names
+// of ElevenLabs' built-in tools, so both apps handle one set of names (Samu 38712). This provider has no built-in
+// way to stay silent or to hang up: those two are client tools the app carries out (end_call only when the model
+// asks; its handling comes with the app adapters). That the model stays silent after a skip_turn call is a guess
+// until a live call measures it.
+// ---------------------------------------------------------------------------------------------------------------
+
+export const OPENAI_API = 'https://api.openai.com'
+// NO model or voice name is written here (Samu 38721): the names in the provider's documentation are a reading, not
+// a measurement, until the owner's key lists them live. They come from the owner-gated settings below, and the
+// adapter is not configured until all of them are set.
+/** A model name as the settings take it. */
+export const OPENAI_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** A built-in voice name as the settings take it. */
+export const OPENAI_VOICE_RE = /^[a-z][a-z0-9_-]{0,31}$/
+/** How long the client secret may START a session (Dani 38703, 2b). */
+export const OPENAI_SECRET_TTL_S = 60
+
+/** The shared tools in this provider's shape. */
+export function openAiTools(main: boolean): Array<Record<string, unknown>> {
+  return voiceCallTools(main).map((t) => ({ type: 'function', ...t }))
+}
+
+/** The owner's choices for the session, from the owner-gated settings. */
+export interface OpenAiSessionSettings { model: string; voice: string; transcribeModel: string }
+
+/** The session settings, or null while the model, the voice or the transcription model is missing or malformed.
+ *  The transcription is required (Samu 38745): the app lets a new task out after a team answer only on the owner's
+ *  transcribed words, so without it the call could pass one task and no more. */
+export function openAiSessionSettings(setting: (key: string) => string): OpenAiSessionSettings | null {
+  const model = setting('VOICE_LIVE_OPENAI_MODEL').trim()
+  const voice = setting('VOICE_LIVE_OPENAI_VOICE').trim()
+  const transcribeModel = setting('VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL').trim()
+  if (!OPENAI_MODEL_RE.test(model) || !OPENAI_VOICE_RE.test(voice) || !OPENAI_MODEL_RE.test(transcribeModel)) return null
+  return { model, voice, transcribeModel }
+}
+
+/** The secret's request body: everything the session may do is fixed here. */
+export function openAiSecretRequest(main: boolean, call: VoiceCallContext, chosen: OpenAiSessionSettings): Record<string, unknown> {
+  return {
+    expires_after: { anchor: 'created_at', seconds: OPENAI_SECRET_TTL_S },
+    session: {
+      type: 'realtime',
+      model: chosen.model,
+      instructions: voiceCallInstructions(call),
+      output_modalities: ['audio'],
+      tools: openAiTools(main),
+      tool_choice: 'auto',
+      audio: {
+        input: {
+          transcription: { model: chosen.transcribeModel },
+          // Semantic turn detection, eager low: it waits longer for the owner to finish. No idle timeout: that one
+          // would make the model speak on its own after a silence.
+          turn_detection: { type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true },
+        },
+        output: { voice: chosen.voice },
+      },
+    },
+  }
+}
+
+/** A vault entry id as the settings take it. */
+const VAULT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/
+
+export const openAiVoice: VoiceProviderAdapter = {
+  id: 'openai',
+  // The vault id, the model, the voice and the transcription model (Samu 38721, 38745); the rest is this module's.
+  configured: (setting) => VAULT_ID_RE.test(setting('VOICE_LIVE_OPENAI_VAULT_ID').trim()) && openAiSessionSettings(setting) !== null,
+  secretId: (setting) => setting('VOICE_LIVE_OPENAI_VAULT_ID').trim(),
+  async mint({ key, main, setting, fetch, call }) {
+    const chosen = openAiSessionSettings(setting)
+    if (chosen === null) throw new VoiceTokenError('provider_not_enabled')
+    let res: { status: number; json: () => Promise<unknown> }
+    try {
+      res = await fetch(`${OPENAI_API}/v1/realtime/client_secrets`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(openAiSecretRequest(main, call, chosen)),
+      })
+    } catch {
+      throw new VoiceTokenError('provider_unreachable')
+    }
+    if (res.status !== 200) throw new VoiceTokenError('provider_refused')
+    let body: unknown
+    try { body = await res.json() } catch { throw new VoiceTokenError('provider_bad_reply') }
+    const b = body as { value?: unknown; expires_at?: unknown } | null
+    if (!b || typeof b.value !== 'string' || b.value === '') throw new VoiceTokenError('provider_bad_reply')
+    const left = typeof b.expires_at === 'number' && Number.isFinite(b.expires_at) ? Math.floor(b.expires_at - call.nowMs / 1000) : 0
+    return { provider: 'openai', token: b.value, ...(left > 0 ? { expiresInS: left } : {}), connect: { max_call_s: String(VOICE_MAX_CALL_S) } }
+  },
+}
+
 /** Every provider this build knows, in the order the app's selector shows them. */
-export const VOICE_PROVIDER_ADAPTERS: readonly VoiceProviderAdapter[] = [elevenLabsVoice]
+export const VOICE_PROVIDER_ADAPTERS: readonly VoiceProviderAdapter[] = [elevenLabsVoice, openAiVoice]
