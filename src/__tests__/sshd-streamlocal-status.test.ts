@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest'
+import { STREAMLOCAL_ASK_ADDRESSES, streamLocalStatus, streamLocalValue } from '../sshd-streamlocal-status.js'
+import type { ProgramResult, SshdProbeDeps } from '../support-access-sshd-run.js'
+import type { DirList, TextRead } from '../support-access-sshd-nonroot.js'
+
+// BRIDGESSHDSTREAMLOCAL1207: the non-root answer behind update.sh's hint. Fake sshd and a fake file tree; the real
+// sshd (8.9, 9.6) and a real listener are measured in a throwaway container (the card).
+
+const MAIN = 'Include /etc/ssh/sshd_config.d/*.conf\nUsePAM yes\n'
+const LISTENER = 'sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups'
+
+interface World {
+  platform?: string
+  isRoot?: boolean
+  name?: string
+  /** the value sshd -T prints, per address; a missing address answers like the first */
+  values?: Record<string, string | null>
+  versionCode?: number | null
+  keygenCode?: number
+  /** -f /etc/ssh/sshd_config answers differently */
+  namedDiffers?: boolean
+  /** the drop-in folder cannot be listed */
+  unlistable?: boolean
+  /** the pidfile is older than the drop-in (no reload since) */
+  reloadPending?: boolean
+  /** no listener behind the pidfile */
+  noListener?: boolean
+  /** sshd -T fails */
+  tFails?: boolean
+}
+
+function world(w: World) {
+  const calls: { file: string; args: readonly string[] }[] = []
+  const removed: string[] = []
+  const t = (n: number) => BigInt(n) * 1_000_000_000n
+  const files: Record<string, TextRead> = {
+    '/etc/ssh/sshd_config': { kind: 'ok', text: MAIN, ctimeNs: t(10) },
+    '/etc/ssh/sshd_config.d/00-marveen-streamlocal-u.conf': { kind: 'ok', text: 'Match User u\n', ctimeNs: t(20) },
+    '/run/sshd.pid': w.noListener ? { kind: 'missing' } : { kind: 'ok', text: '42\n', ctimeNs: w.reloadPending ? t(15) : t(30) },
+    '/proc/42/comm': { kind: 'ok', text: 'sshd\n', ctimeNs: t(1) },
+    '/proc/42/cmdline': { kind: 'ok', text: LISTENER, ctimeNs: t(1) },
+  }
+  const dirs: Record<string, DirList> = {
+    '/etc/ssh/sshd_config.d': w.unlistable ? { kind: 'unlistable' } : { kind: 'ok', names: ['00-marveen-streamlocal-u.conf'], ctimeNs: t(20) },
+  }
+  const answer = (addr: string): string => {
+    const pick = (a: string) => (w.values !== undefined && a in w.values ? w.values[a] : undefined)
+    const v = pick(addr) !== undefined ? pick(addr) : pick(STREAMLOCAL_ASK_ADDRESSES[0]) !== undefined ? pick(STREAMLOCAL_ASK_ADDRESSES[0]) : 'local'
+    return ['port 22', ...(v === null ? [] : [`allowstreamlocalforwarding ${v}`]), 'pidfile /run/sshd.pid', ''].join('\n')
+  }
+  const run = async (file: string, args: readonly string[]): Promise<ProgramResult> => {
+    calls.push({ file, args })
+    if (file.endsWith('ssh-keygen')) return { code: w.keygenCode ?? 0, stdout: '', stderr: '' }
+    if (args[0] === '-V') return { code: w.versionCode === undefined ? 0 : w.versionCode, stdout: '', stderr: 'OpenSSH_9.6p1' }
+    if (w.tFails) return { code: 255, stdout: '', stderr: 'no' }
+    const conn = args[args.indexOf('-C') + 1]
+    const addr = /addr=([^,]+)/.exec(conn)?.[1] ?? ''
+    let text = answer(addr)
+    if (w.namedDiffers && args.includes('-f')) text += 'x\n'
+    return { code: 0, stdout: text, stderr: '' }
+  }
+  const deps: Pick<SshdProbeDeps, 'run' | 'user' | 'makePrivateDir' | 'removeDir' | 'fs' | 'platform'> = {
+    run,
+    user: { name: w.name ?? 'u', isRoot: w.isRoot ?? false, home: '/home/u' },
+    makePrivateDir: () => '/tmp/probe-1',
+    removeDir: (p) => {
+      removed.push(p)
+    },
+    platform: w.platform ?? 'linux',
+    fs: {
+      readText: (p) => files[p] ?? { kind: 'missing' },
+      listDir: (p) => dirs[p] ?? { kind: 'missing' },
+      ctimeNs: (p) => (p === '/etc/ssh' ? t(5) : null),
+    },
+  }
+  return { deps, calls, removed }
+}
+
+describe('streamLocalValue', () => {
+  it('reads the first allowstreamlocalforwarding line, lower case', () => {
+    expect(streamLocalValue('port 22\nallowstreamlocalforwarding Local\nallowstreamlocalforwarding yes\n')).toBe('local')
+    expect(streamLocalValue('port 22\n')).toBeNull()
+  })
+})
+
+describe('streamLocalStatus', () => {
+  it('closed: local for both addresses, the listener read everything after its last change', async () => {
+    const { deps, removed } = world({})
+    expect(await streamLocalStatus(deps)).toBe('closed')
+    expect(removed).toEqual(['/tmp/probe-1'])
+  })
+  it('closed also with no', async () => {
+    expect(await streamLocalStatus(world({ values: { '127.0.0.1': 'no' } }).deps)).toBe('closed')
+  })
+  it('open: yes, all or remote', async () => {
+    for (const v of ['yes', 'all', 'remote']) expect(await streamLocalStatus(world({ values: { '127.0.0.1': v } }).deps)).toBe('open')
+  })
+  it('open: only the outside address is open (an earlier Match Address block)', async () => {
+    expect(await streamLocalStatus(world({ values: { '127.0.0.1': 'local', '198.51.100.7': 'yes' } }).deps)).toBe('open')
+  })
+  it('open: the files say local but the listener has not reloaded since', async () => {
+    expect(await streamLocalStatus(world({ reloadPending: true }).deps)).toBe('open')
+  })
+  it('unknown, never closed: an Include folder cannot be listed', async () => {
+    expect(await streamLocalStatus(world({ unlistable: true }).deps)).toBe('unknown')
+  })
+  it('unknown, never closed: -f /etc/ssh/sshd_config answers otherwise', async () => {
+    expect(await streamLocalStatus(world({ namedDiffers: true }).deps)).toBe('unknown')
+  })
+  it('unknown: no listener to prove the answer', async () => {
+    expect(await streamLocalStatus(world({ noListener: true }).deps)).toBe('unknown')
+  })
+  it('unknown: sshd -T fails, the value is missing, or the throwaway key cannot be made', async () => {
+    expect(await streamLocalStatus(world({ tFails: true }).deps)).toBe('unknown')
+    expect(await streamLocalStatus(world({ values: { '127.0.0.1': null } }).deps)).toBe('unknown')
+    const k = world({ keygenCode: 1 })
+    expect(await streamLocalStatus(k.deps)).toBe('unknown')
+    expect(k.removed).toEqual(['/tmp/probe-1'])
+  })
+  it('unknown: a user name that is not plain is not put into the -C argument', async () => {
+    const w = world({ name: 'a,addr=1.2.3.4' })
+    expect(await streamLocalStatus(w.deps)).toBe('unknown')
+    expect(w.calls.some((c) => c.args.includes('-T'))).toBe(false)
+  })
+  it('none: no sshd, or not Linux', async () => {
+    expect(await streamLocalStatus(world({ versionCode: null }).deps)).toBe('none')
+    const mac = world({ platform: 'darwin' })
+    expect(await streamLocalStatus(mac.deps)).toBe('none')
+    expect(mac.calls).toEqual([])
+  })
+  it('asks sshd with the throwaway host key, for this user, both addresses, and the named main file', async () => {
+    const w = world({})
+    await streamLocalStatus(w.deps)
+    const t = w.calls.filter((c) => c.args[0] === '-T')
+    expect(t.map((c) => c.args.join(' '))).toEqual([
+      '-T -h /tmp/probe-1/probe_host_key -C user=u,host=localhost,addr=127.0.0.1',
+      '-T -h /tmp/probe-1/probe_host_key -C user=u,host=localhost,addr=198.51.100.7',
+      '-T -h /tmp/probe-1/probe_host_key -f /etc/ssh/sshd_config -C user=u,host=localhost,addr=127.0.0.1',
+    ])
+  })
+  it('as root: no throwaway key, no -f check', async () => {
+    const w = world({ isRoot: true })
+    expect(await streamLocalStatus(w.deps)).toBe('closed')
+    expect(w.calls.some((c) => c.file.endsWith('ssh-keygen'))).toBe(false)
+    expect(w.calls.filter((c) => c.args[0] === '-T').every((c) => !c.args.includes('-h') && !c.args.includes('-f'))).toBe(true)
+  })
+  it('a throwing dependency is unknown, never a rejection', async () => {
+    const w = world({})
+    const deps = { ...w.deps, makePrivateDir: () => { throw new Error('no tmp') } }
+    expect(await streamLocalStatus(deps)).toBe('unknown')
+  })
+})
