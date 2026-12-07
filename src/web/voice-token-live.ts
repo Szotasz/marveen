@@ -8,7 +8,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { listAgentNames, readAgentDisplayName } from './agent-config.js'
 import { mxdDashCall } from './mxd-dash.js'
 import { getSecret } from './vault.js'
-import { issueVoiceToken, liveVoiceProviders, VOICE_PROVIDER_ADAPTERS, type VoiceCallContext, type VoiceFetch } from './voice-token.js'
+import { buildCallContext, issueVoiceToken, liveVoiceProviders, VOICE_PROVIDER_ADAPTERS, type VoiceCallContext, type VoiceFetch } from './voice-token.js'
 import { startVoiceTokenServer } from './voice-token-server.js'
 
 /** One provider call may take this long. */
@@ -21,14 +21,9 @@ const providerFetch: VoiceFetch = async (url, init) => {
   return { status: res.status, json: () => res.json() as Promise<unknown> }
 }
 
-/** The call's context, read at the mint: the agent's display name (the main agent's is the bot name) and the
- *  install's agents, the main agent first. A failed read leaves the team out, never the mint. */
-const callContext = (agent: string): VoiceCallContext => {
-  const name = (slug: string) => (slug === MAIN_AGENT_ID ? BOT_NAME : readAgentDisplayName(slug))
-  let team: string[] = []
-  try { team = [BOT_NAME, ...listAgentNames().map(name)] } catch { team = [] }
-  return { agentName: name(agent), team, nowMs: Date.now(), timeZone: APP_TZ }
-}
+/** The call's context, read at the mint (the rule is buildCallContext's, under test there). */
+const callContext = (agent: string): VoiceCallContext =>
+  buildCallContext(agent, { mainId: MAIN_AGENT_ID, botName: BOT_NAME, listAgents: listAgentNames, displayName: readAgentDisplayName, nowMs: Date.now(), timeZone: APP_TZ })
 
 /** Starts the loop for this dashboard process. With no provider configured it asks nobody and does nothing. */
 export function startLiveVoiceTokenServer(): { stop: () => void } {

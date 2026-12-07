@@ -1995,7 +1995,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL',
     type: 'string',
     default: '',
-    description: 'Az OpenAI élő hang átírómodellje a gazda szavaihoz. Üresen a hívás megy, csak a gazda szavai nem kerülnek átiratba.',
+    description: 'Az OpenAI élő hang átírómodellje a gazda szavaihoz. Üresen az OpenAI nem választható: az app a csapat válasza után csak a gazda átírt szavai után enged ki új feladatot.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
