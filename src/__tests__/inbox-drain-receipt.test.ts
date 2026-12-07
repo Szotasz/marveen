@@ -89,6 +89,18 @@ describe('drain-inbox protocol probe', () => {
     expect(row(m.id).status).toBe('pending')
     expectPending(m.id)
   })
+
+  // A reservation keeps the row 'pending' too, so the status alone cannot tell a probe from a reserve: a GET that
+  // reserved would hide the row from the hook's real reserve for the whole lease, and the inbox would stall.
+  it('GET reserves nothing: no lease row for the message, and the next reserve gets it at once', async () => {
+    const m = create('the probe must not hold me')
+    expect((await call('GET')).status).toBe(200)
+    expect(db().prepare('SELECT count(*) AS n FROM inbox_delivery_leases WHERE message_id = ?').get(m.id)).toEqual({ n: 0 })
+    const r = await reserve()
+    expect(r.body.count).toBe(1)
+    reserveOk(r.body)
+    expect(r.body.text).toContain('the probe must not hold me')
+  })
 })
 
 describe('reserve / ack', () => {
