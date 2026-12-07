@@ -164,7 +164,9 @@ export function listeningInodes(procNetTcp: string, port: number): string[] {
 }
 
 /** Signal the sshd session process(es) listening on 127.0.0.1:port. Only processes of this user whose command line
- *  starts with "sshd" are touched: the dashboard never signals anything else. */
+ *  starts with "sshd" are touched: the dashboard never signals anything else. Returns 0 when nothing listens, and null
+ *  when something does but no process could be signalled: a stock sshd marks its session processes non-dumpable, so
+ *  their /proc/<pid>/fd is root's and the listener cannot be traced to a process (measured, OpenSSH 9.6). */
 export function endSshSessionOnPort(port: number): number | null {
   if (process.platform !== 'linux') return null
   let inodes: string[]
@@ -184,7 +186,7 @@ export function endSshSessionOnPort(port: number): number | null {
     }
     try { process.kill(Number(pid), 'SIGTERM'); signalled++ } catch { /* gone already */ }
   }
-  return signalled
+  return signalled > 0 ? signalled : null
 }
 
 // --- Pairing -------------------------------------------------------------------

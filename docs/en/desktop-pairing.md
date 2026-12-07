@@ -113,10 +113,23 @@ config and answer with `restartAgents`.
 - `POST /api/desktops/self/unpair` with the machine's own key (the app's uninstaller does this). The answer
   is sent first, then the session is ended.
 
-sshd checks `authorized_keys` only at login, so removing the line alone would leave a running session alive.
-On Linux the server finds the process listening on `127.0.0.1:<P>` through `/proc/net/tcp` and `/proc/<pid>/fd`,
-checks that it is an `sshd` process, and sends it `SIGTERM`. **This works only on Linux and only when the
-per-session sshd process runs as the same user as the dashboard.** Elsewhere `sessionsEnded` is `null`: the
-session lasts until it drops, and it cannot come back because the line is gone.
+sshd checks `authorized_keys` only at login, so removing the line does not end a session that is already up.
+The server tries: on Linux it finds the socket listening on `127.0.0.1:<P>` in `/proc/net/tcp` and looks for the
+`sshd` process holding it, then sends it `SIGTERM`. **With a stock OpenSSH this does not succeed**: sshd marks its
+session processes non-dumpable, so their `/proc/<pid>/fd` belongs to root and the listener cannot be traced to a
+process (measured 2026-12-07 on OpenSSH 9.6p1 Ubuntu and 10.0p2 Alpine). The answer then says
+`"sessionsEnded": null` and the owner notification says the session lasts until it drops. `0` means nothing was
+listening.
+
+What a session left over after a withdrawal can still do (measured on 10.0p2):
+
+- It keeps its listener on `127.0.0.1:<P>` until the connection drops. The desktop and its vault entries are gone,
+  so no agent calls it, and a new pairing skips the port while it is in use.
+- Its `-L` to the dashboard web port stays allowed, but the machine's device key is revoked and the dashboard does
+  not trust loopback, so that path reaches only what an unauthenticated client reaches.
+- Once it drops it cannot come back: the reconnect is refused (`Permission denied (publickey)`).
+
+To end it at once, an administrator can find the process with `sudo ss -tlnp 'sport = :<P>'` and end that
+`sshd` process.
 
 Every pairing and withdrawal writes a config-change row, an audit row and an owner notification.
