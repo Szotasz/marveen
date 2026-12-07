@@ -1402,8 +1402,9 @@ export function copiedNames(segs, k, targets, subs = []) {
         continue
       }
       if (!COPY_PROGRAMS.has(prog)) {
-        // an interpreter or jq builds new text (the stated limit), and a sender's output is the reply: neither is a copy
-        if (LATER_RUNS_DECIDES_RX.test(prog) || SENDERS.has(prog) || prog === 'jq') continue
+        // an interpreter builds new text (the stated limit), and a sender's output is the reply: neither is a copy
+        // (GATEPIPERUNNER1202: jq is not excluded: `jq -Rr .` passes the file's text on as it is, as the readers do)
+        if (LATER_RUNS_DECIDES_RX.test(prog) || SENDERS.has(prog)) continue
         // the caller's own scripts and functions (a path, a .sh name) and the remote/container runners make output of
         // their own (a query result, a remote reply), not a copy of what they read
         const w0 = rest[0]?.value ?? ''
@@ -1709,12 +1710,42 @@ export function runsWrittenFile(segs, k, targets, cmd) {
   const tainted = new Set()
   const stdinNames = (own) => names.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}(?:['"\\s;|&)]|$)`).test(own))
   const refs = (v) => [...tainted].some((x) => new RegExp(`\\$\\{?${escapeRx(x)}(?![A-Za-z0-9_])`).test(v))
+  // GATEPIPERUNNER1202: the file's text also reaches a program down a pipe, not only on its own stdin. hasText[j]: segment
+  // j has the text (it names the file on its stdin or as an operand, takes a pipe from a segment that has it, or closes a
+  // compound command a segment with the text ran in). A segment that takes such a pipe is judged as if the file were its
+  // stdin, by the same rules (laterRuns, then the turned-around rule: a program not known to only read it runs it).
+  const hasText = []
+  const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`
   for (let j = k + 1; j < segs.length; j++) {
     const s = segs[j]
     const all = wordsOf(s.own)
+    const pipedIn = j > k + 1 && /^\|&?$/.test(segs[j - 1].sep ?? '') && hasText[j - 1] === true
+    const closesCompound = /^(?:fi|done|esac|\}|\))$/.test(String(s.own).trim()) && hasText.slice(k + 1, j).some(Boolean)
+    if (pipedIn || closesCompound || stdinNames(s.own) || (all ?? []).some((w) => names.some((t) => wordNamesFile(w.value, t)))) {
+      hasText[j] = true
+      // a segment with the text whose output goes to a descriptor other than 1 and 2, or to a process substitution,
+      // hands it to whatever holds that descriptor (an earlier `exec 3> >(bash)`)
+      if (/>&\s*\S|>\s*>\(/.test(String(s.own).replace(/[12]>&[12](?![0-9])/g, ''))) return true
+    }
     if (!all || !all.length) continue
     const { rest, assigns, splits, wrapped } = unwrapRun(all)
     const name = segCommand(rest)
+    if (pipedIn && rest.length) {
+      const fed = { ...s, own: `${s.own} < ${q(names[0])}` }
+      if (laterRuns([segs[k], fed], 0, names, { exactNames: true })) return true
+      if (namedByUnknownProgram(name, rest, fed.own, names, fns, madeFileParts(segs, j))) return true
+    }
+    // GATEPIPERUNNER1202: a shell with no script operand reads its heredoc as commands, run at this point of the command:
+    // the body's segments are judged here, after the writer (judged alone, the body does not see that the file was written)
+    if (SHELLS_ALL.has(name) && s.bodies.length && rest.slice(1).every((w) => w.value.startsWith('-'))) {
+      for (const body of s.bodies) {
+        const inner = shellSegments(body, { surface: 'security' })
+        if (inner === null) return true
+        // the body is code here, so a substitution in a quoted heredoc runs too: its text is read with the quotes dropped
+        const live = String(cmd).replace(/<<(-?)\s*(['"])([A-Za-z_]\w*)\2/g, '<<$1$3')
+        if (inner.length && runsWrittenFile([...segs.slice(0, j), ...inner], k, targets, live)) return true
+      }
+    }
     {
       const decl = DECLARERS.has(name) ? rest.slice(1).filter((w) => ASSIGN_RX.test(w.value)).map((w) => ({ name: w.value.slice(0, w.value.indexOf('=')), value: w.value.slice(w.value.indexOf('=') + 1) })) : []
       for (const a of [...assigns, ...decl]) if (subsName && a.value.includes(SUBST_MARK)) tainted.add(a.name)
@@ -1735,7 +1766,6 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if ([...assigns, ...declared].some(startup)) return true
     if (splits.some((v) => namesAny(v, names))) return true
     if (rest.length && wrapped) {
-      const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`
       const stdin = names.filter((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}`).test(s.own)).map((t) => ` < ${q(t)}`).join('')
       if (laterRuns([segs[k], { ...s, own: rest.map((w) => q(w.value)).join(' ') + stdin }], 0, names, { exactNames: true })) return true
     }
@@ -1750,6 +1780,9 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     // as one operator (self-pace-gate, 7d03a5e26) the gate decides it here, and fail-closed: denied unless every
     // program the text reaches is a known data-only reader.
     if (subsName && s.own.includes('<<<') && !hereStringOnlyReachesReaders(segs, j)) return true
+    // GATEPIPERUNNER1202: the same for an unquoted heredoc whose body holds such a substitution (its text is expanded
+    // into the body before the program reads it)
+    if (subsName && s.bodies.some((b) => b.includes(SUBST_MARK)) && !hereStringOnlyReachesReaders(segs, j)) return true
   }
   return false
 }
