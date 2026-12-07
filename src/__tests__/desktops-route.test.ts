@@ -47,10 +47,11 @@ const ownToken = (agent: string): RouteContext['auth'] => ({ kind: 'token', agen
 let nowMs = Date.UTC(2026, 11, 6, 22, 0, 0)
 const nowSec = () => Math.floor(nowMs / 1000)
 
-async function call(method: string, path: string, auth: RouteContext['auth'], body?: unknown) {
+async function call(method: string, path: string, auth: RouteContext['auth'], body?: unknown, key?: string) {
   const raw = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
   const req = Readable.from(raw) as unknown as http.IncomingMessage
-  req.headers = { 'content-type': 'application/json' }
+  // Phase 3a: the lease key travels in X-Desktop-Lease-Key (release, tools, call).
+  req.headers = { 'content-type': 'application/json', ...(key === undefined ? {} : { 'x-desktop-lease-key': key }) }
   const out = { status: 0, body: '' }
   const res = {
     writeHead(s: number) { out.status = s; return res },
@@ -130,7 +131,7 @@ describe('a desktop allows nobody until the owner names an agent', () => {
     expect((await call('POST', '/api/desktops/desk-1/lease', ownToken('dani'))).status).toBe(403)
     const r = await call('POST', '/api/desktops/desk-1/lease', claims('geri'))
     expect(r.status).toBe(201)
-    expect(r.json()).toEqual({ renewed: false, lease: { desktopId: 'desk-1', agent: 'geri', createdAt: nowSec(), expiresAt: nowSec() + 1800 } })
+    expect(r.json()).toEqual({ renewed: false, lease: { desktopId: 'desk-1', agent: 'geri', createdAt: nowSec(), expiresAt: nowSec() + 1800 }, leaseKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) })
   })
 
   it('a caller that names no agent is refused with agent_required', async () => {
@@ -294,17 +295,17 @@ describe('one live lease per desktop', () => {
 })
 
 describe('release, revoke and the sweep', () => {
-  it('only the holder releases; anyone else gets 409 not_holder', async () => {
+  it('only the holder releases, with its lease key; anyone else gets 409 not_holder', async () => {
     await create({ allowedAgents: ['geri', 'dani'] })
-    await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'))
-    const other = await call('POST', '/api/desktops/desk-1/release', ownToken('dani'))
+    const key = (await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'))).json().leaseKey as string
+    const other = await call('POST', '/api/desktops/desk-1/release', ownToken('dani'), undefined, key)
     expect(other.status).toBe(409)
     expect(other.json().code).toBe('not_holder')
-    const r = await call('POST', '/api/desktops/desk-1/release', ownToken('geri'))
+    const r = await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, key)
     expect(r.status).toBe(200)
     expect(r.json()).toEqual({ released: true })
     expect(getDb().prepare('SELECT end_reason FROM desktop_leases').get()).toEqual({ end_reason: 'released' })
-    expect((await call('POST', '/api/desktops/desk-1/release', ownToken('geri'))).json().code).toBe('not_holder')
+    expect((await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, key)).json().code).toBe('not_holder')
     expect((await call('POST', '/api/desktops/desk-1/lease', ownToken('dani'))).status).toBe(201)
   })
 
@@ -379,8 +380,11 @@ describe('the list: the owner sees all, an agent only the desktops that allow it
     texts.push((await call('GET', '/api/desktops', SESSION)).text)
     texts.push((await call('GET', '/api/desktops', ownToken('geri'))).text)
     texts.push((await call('PATCH', '/api/desktops/desk-1', SESSION, { endpointUrl: ENDPOINT + 'x' })).text)
-    texts.push((await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'))).text)
-    texts.push((await call('POST', '/api/desktops/desk-1/release', ownToken('geri'))).text)
+    const leased = (await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'))).text
+    texts.push(leased)
+    const released = await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, JSON.parse(leased).leaseKey)
+    expect(released.status).toBe(200)
+    texts.push(released.text)
     texts.push((await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT })).text)
     for (const t of texts) {
       expect(t).not.toContain(ENDPOINT_MARK)
@@ -398,10 +402,10 @@ describe('every step is an audit row', () => {
   it('create, update, lease, renew, refusals, release, revoke, expiry and delete each write one row with the desktop and the agent', async () => {
     await create({ allowedAgents: ['geri', 'dani'] })
     await call('PATCH', '/api/desktops/desk-1', SESSION, { label: 'x' })
-    await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 })
+    const key = (await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 })).json().leaseKey as string
     await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 })
     await call('POST', '/api/desktops/desk-1/lease', ownToken('dani'))
-    await call('POST', '/api/desktops/desk-1/release', ownToken('geri'))
+    await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, key)
     await call('POST', '/api/desktops/desk-1/lease', ownToken('dani'), { ttlSeconds: 60 })
     await call('POST', '/api/desktops/desk-1/revoke', SESSION)
     await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 })
