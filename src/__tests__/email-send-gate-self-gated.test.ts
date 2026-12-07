@@ -294,6 +294,41 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     expect(readEmailSendLevel()).toBe(3)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: '1' }] })
     expect(readEmailSendLevel()).toBe(3)
+    // Documented stricter divergence: JSON.parse cannot tell 2.0 from 2, so a float maxLevel clamps here (python: 3).
+    autonomy.content = '{"categories": [{"key": "email_send", "level": 3, "maxLevel": 2.0}]}'
+    expect(readEmailSendLevel()).toBe(2)
+    autonomy.content = '{"categories": [{"key": "email_send", "level": 3, "maxLevel": 1.0}]}'
+    expect(readEmailSendLevel()).toBe(1)
+  })
+  itPositive('readEmailSendLevel reads python int() strings: Unicode decimal digits and python whitespace', () => {
+    const lvlOf = (level: string) => {
+      autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level }] })
+      return readEmailSendLevel()
+    }
+    expect(lvlOf('١')).toBe(1) // ARABIC-INDIC DIGIT ONE: int() == 1
+    expect(lvlOf('１')).toBe(1) // FULLWIDTH DIGIT ONE
+    expect(lvlOf('\u{1d7cf}')).toBe(1) // MATHEMATICAL BOLD DIGIT ONE (inside a 50-digit run)
+    expect(lvlOf('\u{1d7f7}')).toBe(1) // MATHEMATICAL MONOSPACE DIGIT ONE (last set of that run)
+    expect(lvlOf('-١')).toBe(1)
+    expect(lvlOf('٢')).toBe(2)
+    expect(lvlOf('１２')).toBe(3) // 12
+    expect(lvlOf('١_٢')).toBe(3) // underscore between digits
+    expect(lvlOf('\x851')).toBe(1) // NEXT LINE is python whitespace
+    expect(lvlOf('1\x85')).toBe(1)
+    expect(lvlOf('　1')).toBe(1)
+    expect(lvlOf('﻿1')).toBe(2) // BOM is not python whitespace: int() raises
+    expect(lvlOf('\x1f1')).toBe(2) // ASCII \x1c-\x1f are not stripped by int() either
+    expect(lvlOf('¹')).toBe(2) // SUPERSCRIPT ONE is a digit but not decimal (No): int() raises
+  })
+  itPositive('readEmailSendLevel accepts python json NaN/Infinity tokens outside strings', () => {
+    autonomy.content = '{"x": NaN, "y": [-Infinity, Infinity], "categories": [{"key": "email_send", "level": 1}]}'
+    expect(readEmailSendLevel()).toBe(1)
+    autonomy.content = '{"x": "NaN \\" Infinity", "categories": [{"key": "email_send", "level": 1}]}'
+    expect(readEmailSendLevel()).toBe(1)
+    autonomy.content = '{"categories": [{"key": "email_send", "level": NaN}]}'
+    expect(readEmailSendLevel()).toBe(2) // int(nan) raises
+    autonomy.content = '{"categories": [{"key": "email_send", "level": 1, "maxLevel": -NaN}]}'
+    expect(readEmailSendLevel()).toBe(2) // not a python json token: the whole read fails
   })
   itPositive('reads the level from the install file through the default reader', () => {
     file.content = JSON.stringify(config)

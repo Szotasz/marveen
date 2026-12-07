@@ -194,29 +194,49 @@ export function readAgentSendExceptions() {
 
 // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
 // autonomy level, mirroring read_email_level() in scripts/hooks/email-approval-gate.py
-// exactly -- including the fallbacks: a missing category, an unreadable config or a
+// -- including the fallbacks: a missing category, an unreadable config or a
 // malformed level all yield level 2 (fail-closed but recoverable through the pinned
-// script's own approval), never a silent hard lockout.
-// Mirrors python int() for JSON-decoded values exactly (read_email_level in
+// script's own approval), never a silent hard lockout. Where the two readings still
+// differ (listed in docs/agent-send-exceptions.md) this one is the stricter: it
+// never reads level 2 or 3 where the python gate reads level 1.
+// Mirrors python int() for JSON-decoded values (read_email_level in
 // scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
 // finite numbers TRUNCATE toward zero (int(0.5)==0, int(-2.7)==-2 -- only
 // int('2.5') on a STRING raises), numeric strings convert ("2", " +2", "1_0"),
 // and everything else -- fractional strings, null, empty/blank/non-numeric
 // strings, arrays, objects, NaN/Infinity -- raises in python and yields null
 // here (caller returns 2).
+// A python int() string may carry its own whitespace and any Unicode decimal
+// digit: it strips ASCII \t\n\v\f\r and space plus the non-ASCII whitespace
+// below (\x85 yes, \ufeff no -- not String.prototype.trim's set), and reads
+// every category Nd digit as its value. Nd digits are assigned in runs of ten
+// from 0 to 9, so a digit's value is its offset from the start of its run.
+const PY_INT_SPACE = /^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
+const ND_DIGIT = /\p{Nd}/u
+const ndToAscii = s => s.replace(/\p{Nd}/gu, d => {
+  let zero = d.codePointAt(0)
+  while (ND_DIGIT.test(String.fromCodePoint(zero - 1))) zero--
+  return String((d.codePointAt(0) - zero) % 10)
+})
 function pyInt(v) {
   if (typeof v === 'boolean') return v ? 1 : 0
   if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : null
   if (typeof v === 'string') {
-    const t = v.trim()
+    const t = ndToAscii(v.replace(PY_INT_SPACE, ''))
     if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
     return Number(t.replace(/_/g, ''))
   }
   return null
 }
+// python json.load also accepts the NaN, Infinity and -Infinity tokens, which
+// JSON.parse rejects: read them as null outside strings, so a stray token
+// anywhere in the file cannot turn the py gate's level 1 into the fallback 2
+// here. null fails like them where it matters: int(nan) raises, and neither is
+// an int maxLevel.
+const pyJsonText = s => s.replace(/"(?:[^"\\]|\\.)*"|-?\bInfinity\b|\bNaN\b/g, m => (m[0] === '"' ? m : 'null'))
 export function readEmailSendLevel() {
   try {
-    const cfg = JSON.parse(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8'))
+    const cfg = JSON.parse(pyJsonText(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8')))
     for (const cat of cfg?.categories ?? []) {
       if (cat?.key === 'email_send') {
         const raw = pyInt(cat.level)
@@ -5167,7 +5187,7 @@ export function buildSelfGatedLevel1Msg() {
   return (
     'EMAIL-KAPU: TILTVA. A selfGated script-kivetel engedelyezne a kuldest, de az ' +
     'email_send autonomia-szint eppen 1 (csak jelzes): ezen a szinten sem az "agents", ' +
-    'sem a selfGated kivetel nem kuldhet levelet (a script sajat jovahagysa sem valt ' +
+    'sem a selfGated kivetel nem kuldhet levelet (a script sajat jovahagyasa sem valt ' +
     'erre). Javitas: az email_send szintet 2-re vagy 3-ra allitja a gazda az ' +
     'autonomy-configban; a draft-mode hivasokat ez nem erinti.'
   )

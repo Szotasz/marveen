@@ -256,10 +256,19 @@ level is read per invocation from `store/autonomy-config.json` with the same
 fail-closed-but-recoverable fallbacks as `email-approval-gate.py`: a missing
 category, an unreadable config or a malformed level all mean level 2, so a
 broken config keeps the grant usable instead of silently locking it out. The
-conversion mirrors the Python gate's `int()` semantics exactly -- booleans count
-as 0/1, numeric strings convert, `null`/blank/fractional values fail closed to
-2, and a boolean `maxLevel` clamps (Python `isinstance(True, int)`), so the two
-gates can never read a different level from the same config.
+conversion mirrors the Python gate's `json.load` + `int()` semantics --
+booleans count as 0/1, numeric strings convert (with Python's own whitespace
+set and any Unicode decimal digit), `null`/blank/fractional values fail closed
+to 2, a boolean `maxLevel` clamps (Python `isinstance(True, int)`), and a
+`NaN`/`Infinity` token elsewhere in the file does not change the result. Where
+the two readings still differ, this gate is the stricter one: a float
+`maxLevel` such as `1.0` clamps here but not in Python (JSON cannot tell `1.0`
+from `1` after parsing), a non-object entry before `email_send` is skipped here
+but fails the Python read to level 2, a digit string longer than Python's
+4300-digit `int()` limit converts here, and a decimal digit newer than the
+Python interpreter's Unicode version counts here. So the gate never reads
+level 2 or 3 where the Python gate reads level 1; it can deny where Python
+would not.
 
 The entry differs from an `agents` entry in these points only:
 
