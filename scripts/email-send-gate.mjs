@@ -196,7 +196,8 @@ export function scriptSourceLoadsOnlyBuiltins(buf) {
     '--loader', '--experimental-loader'].some(s => text.includes(s))) return false
   const wordStart = '(?<![A-Za-z0-9_$])'
   const wordEnd = '(?![A-Za-z0-9_$])'
-  if (new RegExp(`${wordStart}(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor)${wordEnd}`).test(text)) return false
+  // getBuiltinModule loads any builtin by a runtime string, so the node: name list above cannot see it.
+  if (new RegExp(`${wordStart}(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor|getBuiltinModule)${wordEnd}`).test(text)) return false
   const ws = '[ \\t\\r\\n]'
   const spec = `(?:'node:[a-z0-9_/]+'|"node:[a-z0-9_/]+")`
   const call = `${ws}*\\(${ws}*${spec}${ws}*\\)`

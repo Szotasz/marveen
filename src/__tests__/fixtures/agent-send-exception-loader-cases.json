@@ -166,6 +166,21 @@
       "allowed": false
     },
     {
+      "name": "getBuiltinModule with a computed name",
+      "source": "process.getBuiltinModule('node:child' + '_process');",
+      "allowed": false
+    },
+    {
+      "name": "getBuiltinModule with a literal node: name",
+      "source": "process.getBuiltinModule('node:fs');",
+      "allowed": false
+    },
+    {
+      "name": "getBuiltinModule destructured",
+      "source": "const { getBuiltinModule: g } = process; g(name);",
+      "allowed": false
+    },
+    {
       "name": "dlopen",
       "source": "process.dlopen;",
       "allowed": false

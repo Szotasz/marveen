@@ -244,7 +244,8 @@ def script_source_loads_only_builtins(data):
             "--loader", "--experimental-loader")):
         return False
     word_start, word_end = r"(?<![A-Za-z0-9_$])", r"(?![A-Za-z0-9_$])"
-    if re.search(word_start + r"(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor)" + word_end, text):
+    # getBuiltinModule loads any builtin by a runtime string, so the node: name list above cannot see it.
+    if re.search(word_start + r"(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor|getBuiltinModule)" + word_end, text):
         return False
     ws = r"[ \t\r\n]"
     spec = r"(?:'node:[a-z0-9_/]+'|\"node:[a-z0-9_/]+\")"
