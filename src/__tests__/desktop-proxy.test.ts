@@ -91,6 +91,7 @@ describe('the marveen-desktop proxy', () => {
       const early = await client.callTool({ name: 'desktop_call', arguments: { desktop: 'desk-1', tool: 'click' } })
       expect(early.isError).toBe(true)
       expect(text(early)).toContain('desktop_lease')
+      expect(text(early)).toContain('no_lease_key')
       expect(seen.filter((s) => s.url.endsWith('/call'))).toHaveLength(0)
 
       const list = await client.callTool({ name: 'desktop_list', arguments: {} })
@@ -129,6 +130,7 @@ describe('the marveen-desktop proxy', () => {
       const n = seen.length
       const after = await client.callTool({ name: 'desktop_tools', arguments: { desktop: 'desk-1' } })
       expect(after.isError).toBe(true)
+      expect(text(after)).toContain('no_lease_key')
       expect(seen.length).toBe(n)
 
       expect(stderr()).not.toContain(KEY)
@@ -147,6 +149,28 @@ describe('the marveen-desktop proxy', () => {
       expect(seen.at(-1)).toMatchObject({ url: '/api/desktops/desk-1/call', key: KEY })
       expect(r.isError).toBe(true)
       expect(r.content).toEqual([{ type: 'text', text: 'no such window' }])
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('a bad input is refused locally, without a request, as an isError answer that names its code', async () => {
+    const { client } = await startProxy(base)
+    try {
+      expect((await client.callTool({ name: 'desktop_lease', arguments: { desktop: 'desk-1' } })).isError).toBeFalsy()
+      seen.length = 0
+      const cases: Array<[string, Record<string, unknown>, string]> = [
+        ['desktop_lease', { desktop: 'desk-1', ttlSeconds: 1.5 }, 'bad_ttl'],
+        ['desktop_call', { desktop: 'desk-1', tool: '' }, 'bad_tool'],
+        ['desktop_call', { desktop: 'desk-1', tool: 'click', arguments: [1] }, 'bad_arguments'],
+        ['desktop_nope', { desktop: 'desk-1' }, 'unknown_tool'],
+      ]
+      for (const [name, args, code] of cases) {
+        const r = await client.callTool({ name, arguments: args })
+        expect(r.isError, code).toBe(true)
+        expect(text(r), code).toContain(code)
+      }
+      expect(seen).toHaveLength(0)
     } finally {
       await client.close()
     }
@@ -192,6 +216,7 @@ describe('the marveen-desktop proxy', () => {
           const r = await client.callTool({ name, arguments: { desktop, tool: 'click' } })
           expect(r.isError, `${name} ${desktop}`).toBe(true)
           expect(text(r)).toContain('desktop id')
+          expect(text(r)).toContain('bad_desktop_id')
         }
       }
       expect(seen).toHaveLength(0)
@@ -207,6 +232,7 @@ describe('the marveen-desktop proxy', () => {
       const r = await client.callTool({ name: 'desktop_list', arguments: {} })
       expect(r.isError).toBe(true)
       expect(text(r)).toContain('loopback')
+      expect(text(r)).toContain('not_loopback')
       expect(seen).toHaveLength(0)
     } finally {
       await client.close()

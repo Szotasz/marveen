@@ -7,7 +7,7 @@
 // forwarded call and every refusal that names a desktop and an agent is one audit row.
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -280,6 +280,70 @@ describe('every check, on every call, before the vault is read and before anythi
     await refused(both(key, ownToken('geri')), 403, 'disabled')
     expect((await call('PATCH', '/api/desktops/desk-1', SESSION, { disabled: false, allowedAgents: ['dani'] })).status).toBe(200)
     await refused(both(key, ownToken('geri')), 403, 'not_allowed')
+  })
+
+  // A call whose body is still arriving has passed the checks once; the route waits for the body, so the checks run
+  // again once it is in, before the vault is read: a change by the owner or the clock during the upload acts on it.
+  async function held(auth: RouteContext['auth'], key: string) {
+    const req = new PassThrough()
+    ;(req as unknown as http.IncomingMessage).headers = { 'content-type': 'application/json', 'x-desktop-lease-key': key }
+    const out = { status: 0, body: '' }
+    const res = {
+      writeHead(s: number) { out.status = s; return res },
+      setHeader() {},
+      end(d?: string | Buffer) { if (d !== undefined) out.body += d.toString() },
+    }
+    const url = new URL('http://127.0.0.1:3420/api/desktops/desk-1/call')
+    const done = tryHandleDesktops({ req: req as unknown as http.IncomingMessage, res: res as unknown as http.ServerResponse, path: url.pathname, method: 'POST', url, auth, fedPeer: null })
+    for (let i = 0; i < 5; i++) await new Promise<void>((ok) => setImmediate(ok))
+    req.write('{"name":"cli')
+    for (let i = 0; i < 5; i++) await new Promise<void>((ok) => setImmediate(ok))
+    expect(out.status, 'nothing is answered before the body is in').toBe(0)
+    expect(out.body).toBe('')
+    return async () => {
+      req.end(`ck","arguments":{"note":"${ARG_MARK}"}}`)
+      expect(await done).toBe(true)
+      return { status: out.status || 200, json: () => JSON.parse(out.body || '{}') as Record<string, any> }
+    }
+  }
+
+  it('a call whose body arrives slowly is forwarded when nothing changed meanwhile (the control of the next test)', async () => {
+    await create()
+    const key = await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 }).then((r) => r.json().leaseKey as string)
+    mark()
+    const finish = await held(ownToken('geri'), key)
+    expect(h.reads).toEqual([])
+    const r = await finish()
+    expect(r.status).toBe(200)
+    expect(forwarded).toHaveLength(1)
+    expect(forwarded[0]!.op).toEqual({ kind: 'call', name: 'click', args: { note: ARG_MARK } })
+    expect(h.reads).toEqual([desktopSecretId('desk-1')])
+  })
+
+  it('a call whose body is still arriving is checked again once it is in: revoked, expired, taken over, disabled, no longer allowed, deleted', async () => {
+    const cases: Array<[string, () => Promise<void>, number, string]> = [
+      ['revoked', async () => { expect((await call('POST', '/api/desktops/desk-1/revoke', SESSION)).json().revoked).toBe(true) }, 403, 'not_holder'],
+      ['expired', async () => { nowMs += 60_000 }, 403, 'not_holder'],
+      ['taken over', async () => { nowMs += 60_000; await lease('dani') }, 403, 'not_holder'],
+      ['disabled', async () => { expect((await call('PATCH', '/api/desktops/desk-1', SESSION, { disabled: true })).status).toBe(200) }, 403, 'disabled'],
+      ['no longer allowed', async () => { expect((await call('PATCH', '/api/desktops/desk-1', SESSION, { allowedAgents: ['dani'] })).status).toBe(200) }, 403, 'not_allowed'],
+      ['deleted', async () => { expect((await call('DELETE', '/api/desktops/desk-1', SESSION)).json().deleted).toBe(true) }, 404, 'not_found'],
+    ]
+    for (const [what, change, status, code] of cases) {
+      getDb().exec('DELETE FROM desktops; DELETE FROM desktop_leases')
+      h.vault.clear()
+      nowMs = Date.UTC(2026, 11, 7, 1, 0, 0)
+      await create()
+      const key = await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), { ttlSeconds: 60 }).then((r) => r.json().leaseKey as string)
+      const finish = await held(ownToken('geri'), key)
+      await change()
+      mark()
+      const r = await finish()
+      expect(r.status, what).toBe(status)
+      expect(r.json().code, what).toBe(code)
+      expect(h.reads, what).toEqual([])
+      expect(forwarded, what).toHaveLength(0)
+    }
   })
 
   it('a bad call body is 400 after the holder checks: bad_json, bad_tool, bad_arguments', async () => {
