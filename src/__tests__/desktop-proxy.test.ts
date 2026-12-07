@@ -155,9 +155,12 @@ describe('the marveen-desktop proxy', () => {
   })
 
   it('a bad input is refused locally, without a request, as an isError answer that names its code', async () => {
+    seen.length = 0
     const { client } = await startProxy(base)
     try {
+      // A fresh count makes the fake dashboard grant (with a key), so the call cases below get past the key check.
       expect((await client.callTool({ name: 'desktop_lease', arguments: { desktop: 'desk-1' } })).isError).toBeFalsy()
+      expect(seen.at(-1)).toMatchObject({ url: '/api/desktops/desk-1/lease' })
       seen.length = 0
       const cases: Array<[string, Record<string, unknown>, string]> = [
         ['desktop_lease', { desktop: 'desk-1', ttlSeconds: 1.5 }, 'bad_ttl'],
