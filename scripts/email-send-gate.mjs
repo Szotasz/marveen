@@ -61,6 +61,10 @@ try {
 
 // Install-local operator grants; never redirected by the checked agent's environment.
 export const AGENT_SEND_EXCEPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'agent-send-exceptions.json')
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the autonomy switch a selfGated
+// grant must follow. Same install-local resolution, never redirected by the checked
+// agent's environment.
+export const AUTONOMY_CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'autonomy-config.json')
 const EXCEPTION_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles']
 // REPEATENVELOPE (card f2ccb0bb, round 2): the parser below returns only the FIRST
 // value of a repeatable flag (values.get(flag)?.[0]), so an entry that makes an
@@ -186,6 +190,26 @@ export function readAgentSendExceptions() {
     }
     return out
   } catch { return {} }
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
+// autonomy level, mirroring read_email_level() in scripts/hooks/email-approval-gate.py
+// exactly -- including the fallbacks: a missing category, an unreadable config or a
+// malformed level all yield level 2 (fail-closed but recoverable through the pinned
+// script's own approval), never a silent hard lockout.
+export function readEmailSendLevel() {
+  try {
+    const cfg = JSON.parse(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8'))
+    for (const cat of cfg?.categories ?? []) {
+      if (cat?.key === 'email_send') {
+        let level = Number(cat.level)
+        if (!Number.isInteger(level)) return 2
+        if (Number.isInteger(cat.maxLevel)) level = Math.min(level, cat.maxLevel)
+        return Math.max(1, Math.min(3, level))
+      }
+    }
+    return 2
+  } catch { return 2 }
 }
 
 // EXACTAPPROVALBIND (card 90a639ef): the approval hook command exactly as the
@@ -4931,7 +4955,7 @@ function ledgerLookup() {
 // (the only path the thread-reply capability below can narrow),
 // 'unverified-recipient' is a draft/manage_email address with no recorded
 // source, and everything else is the sub-agent governance block.
-export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions) {
+export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions, readEmailLevel = readEmailSendLevel) {
   const name = String(toolName ?? '')
   // Lazy: only build the ledger lookup when a call actually carries addresses,
   // so a read-shaped tool call never pays a file read.
@@ -5023,7 +5047,12 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     const ex = agentScriptException(cmd, agentName, exceptionConfig)
     // SELFGATED: the pinned script is itself the approval gate (see validSelfGatedException), so there is
     // no recipient or approval-binding check here; an "agents" grant for the same name excludes this one.
-    if (!ex && agentSelfGatedException(cmd, agentName, exceptionConfig)) return { deny: false, kind: 'self-gated-script' }
+    // SELFGATEDLEVEL1: the grant follows the email_send autonomy level like an "agents"
+    // grant does (owner decision 2026-11-17): at level 1 (signal-only autonomy) there
+    // is no send, however self-gated the script is.
+    const selfGated = !ex && agentSelfGatedException(cmd, agentName, exceptionConfig)
+    if (selfGated && readEmailLevel() === 1) return { deny: true, kind: 'self-gated-level-1' }
+    if (selfGated) return { deny: false, kind: 'self-gated-script' }
     if (ex) {
       // SENDAPPROVALBIND: a SEND-mode pass requires the py approval gate to be
       // bound in this agent's settings file, verified FIRST (before the
@@ -5106,6 +5135,18 @@ export function buildApprovalGateUnboundMsg() {
     'ezert a kapu fail-closed: a kuldes tiltva. Javitas: az ugynokot ujra kell inditani ' +
     '(respawn), hogy a scaffold bekotse az email-approval-gate.py hookot; a draft-mode ' +
     'hivasokat ez nem erinti.'
+  )
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): mirror of the py gate's level-1
+// hard deny, for the selfGated path the py gate never sees.
+export function buildSelfGatedLevel1Msg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A selfGated script-kivetel engedelyezne a kuldest, de az ' +
+    'email_send autonomia-szint eppen 1 (csak jelzes): ezen a szinten sem az "agents", ' +
+    'sem a selfGated kivetel nem kuldhet levelet (a script sajat jovahagysa sem valt ' +
+    'erre). Javitas: az email_send szintet 2-re vagy 3-ra allitja a gazda az ' +
+    'autonomy-configban; a draft-mode hivasokat ez nem erinti.'
   )
 }
 
@@ -5371,6 +5412,7 @@ if (isInvokedDirectly()) {
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
     if (kind === 'approval-gate-unbound') deny(buildApprovalGateUnboundMsg())
+    if (kind === 'self-gated-level-1') deny(buildSelfGatedLevel1Msg())
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and

@@ -248,6 +248,15 @@ the agent's own uid can read and write it with plain shell commands. A
 human: it does not hold against an agent that sets out to send on its own.
 Grant it only where catching an accidental send is the goal.
 
+A `selfGated` grant follows the `email_send` autonomy level like an `agents`
+grant does (owner decision 2026-11-17): at level 1 (signal-only) the gate
+denies the run outright, however self-gated the script is -- the script being
+its own approval gate does not lift an install-wide signal-only setting. The
+level is read per invocation from `store/autonomy-config.json` with the same
+fail-closed-but-recoverable fallbacks as `email-approval-gate.py`: a missing
+category, an unreadable config or a malformed level all mean level 2, so a
+broken config keeps the grant usable instead of silently locking it out.
+
 The entry differs from an `agents` entry in these points only:
 
 - `modes` are any words of lowercase letters, digits and `-` (first a letter).

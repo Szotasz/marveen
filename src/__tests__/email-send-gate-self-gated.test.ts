@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 // (one path can be made writable), and the exceptions file is served from memory.
 const accessProbe = vi.hoisted(() => ({ writablePath: null as string | null }))
 const file = vi.hoisted(() => ({ content: '{}' }))
-afterEach(() => { accessProbe.writablePath = null; file.content = '{}' })
+const autonomy = vi.hoisted(() => ({ content: '{}' }))
+afterEach(() => { accessProbe.writablePath = null; file.content = '{}'; autonomy.content = '{}' })
 vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>()
   return { ...fs, accessSync: (...args: Parameters<typeof fs.accessSync>) => {
@@ -18,11 +19,12 @@ vi.mock('node:fs', async original => {
     throw Object.assign(new Error('permission probe'), { code: 'EACCES' })
   }, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
     if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) return file.content
+    if (String(args[0]).endsWith('/store/autonomy-config.json')) return autonomy.content
     return fs.readFileSync(...args)
   } }
 })
 // @ts-expect-error -- plain .mjs hook script, no types
-import { agentSelfGatedException, agentScriptException, gateDecision, readAgentSendExceptions, validSelfGatedException, setNodeVersionProbeOverride } from '../../scripts/email-send-gate.mjs'
+import { agentSelfGatedException, agentScriptException, gateDecision, readAgentSendExceptions, readEmailSendLevel, validSelfGatedException, setNodeVersionProbeOverride } from '../../scripts/email-send-gate.mjs'
 
 const itPositive = process.platform !== 'darwin' ? it : it.skip
 const agent = 'selfgated-agent'
@@ -226,5 +228,43 @@ describe('gateDecision with selfGated', () => {
   })
   it('a selfGated grant does not turn into a send exception', () => {
     expect(agentScriptException(command, agent, config)).toBeNull()
+  })
+})
+
+describe('gateDecision with selfGated and the email_send autonomy level', () => {
+  // SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): a selfGated grant follows the
+  // email_send autonomy level like an "agents" grant does (owner decision 2026-11-17):
+  // at level 1 (signal-only) there is no send; 2 and 3 keep the pinned-script pass.
+  const lvl = (level: number) => () => level
+  itPositive('level 1 (signal-only) denies the selfGated run', () => {
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(1)))
+      .toEqual({ deny: true, kind: 'self-gated-level-1' })
+  })
+  itPositive('level 2 and level 3 keep the selfGated pass', () => {
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(2)))
+      .toEqual({ deny: false, kind: 'self-gated-script' })
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(3)))
+      .toEqual({ deny: false, kind: 'self-gated-script' })
+  })
+  itPositive('readEmailSendLevel clamps and falls back like email-approval-gate.py', () => {
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: 1 }] })
+    expect(readEmailSendLevel()).toBe(1)
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 7 }] })
+    expect(readEmailSendLevel()).toBe(3)
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 'two' }] })
+    expect(readEmailSendLevel()).toBe(2)
+    autonomy.content = JSON.stringify({ categories: [] })
+    expect(readEmailSendLevel()).toBe(2)
+    autonomy.content = 'not json'
+    expect(readEmailSendLevel()).toBe(2)
+  })
+  itPositive('reads the level from the install file through the default reader', () => {
+    file.content = JSON.stringify(config)
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 1 }] })
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: 1 }] })
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
+    autonomy.content = '{}'
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-script')
   })
 })
