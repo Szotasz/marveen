@@ -2947,7 +2947,9 @@ export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome'] as const
+// DESKTOPLEASE1206 G1: the marveen-desktop proxy (mcp__marveen-desktop__desktop_call) brings a leased desktop's
+// screen and window text in, text anyone who can put it on that screen authors: enveloped like a browser page.
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'marveen-desktop'] as const
 // Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
@@ -2959,6 +2961,8 @@ const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
 // CLAUDEAICONN1205: the managed matcher before the claude.ai connectors joined it. Also ours, migrated in place.
 const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
+// DESKTOPLEASE1206 G1: the managed matcher before marveen-desktop joined it. Also ours, migrated in place.
+const PRE_DESKTOP_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3014,7 +3018,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   for (const g of prev) {
     const managed = typeof g?.matcher === 'string' && (
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_READ_ENVELOPE_MATCHER ||
-      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER ||
+      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_DESKTOP_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {

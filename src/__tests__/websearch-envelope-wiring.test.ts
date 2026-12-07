@@ -198,7 +198,9 @@ describe('WebSearch envelope: where it lands', () => {
       // CLAUDEAICONN1205: the hosted claude.ai connectors, names as measured in live transcripts
       'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events',
       'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text',
-      'mcp__claude-in-chrome__get_page_text']) {
+      'mcp__claude-in-chrome__get_page_text',
+      // G1 (fa92ef22): the marveen-desktop proxy brings a leased desktop's screen and window text in
+      'mcp__marveen-desktop__desktop_call', 'mcp__marveen-desktop__desktop_tools']) {
       expect(hit(tool), tool).toBe(true)
     }
     for (const tool of ['Bash', 'NotebookRead', 'mcp__x__ReadFile', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply',
@@ -219,6 +221,24 @@ describe('WebSearch envelope: where it lands', () => {
     // the defect: the previous matcher misses every hosted connector tool
     for (const tool of ['mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Drive__read_file_content',
       'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('G1 (fa92ef22): the managed group from before marveen-desktop joined is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+    // the defect: the previous matcher misses every marveen-desktop tool
+    for (const tool of ['mcp__marveen-desktop__desktop_call', 'mcp__marveen-desktop__desktop_tools', 'mcp__marveen-desktop__desktop_list']) {
       expect(new RegExp(prev).test(tool), tool).toBe(false)
       expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
     }
