@@ -25,6 +25,7 @@ import { getLastInboundModality, setLastInboundModality } from '../voice-modalit
 import { buildTtsDirective, resolveAgentChannelStateDir, inboundIsAudio, parseTtsRequest } from '../voice-directive.js'
 import { PROJECT_ROOT, MAIN_AGENT_ID, RESERVED_AGENT_IDS } from '../../config.js'
 import { buildVoiceStyleFilter, readVoiceSampleRate } from '../voice-style.js'
+import { clearTelegramProgressForChat } from '../telegram-progress-pending.js'
 import type { RouteContext } from './types.js'
 
 const VOICE_DIR = join(homedir(), '.local', 'share', 'marveen-voice')
@@ -611,8 +612,12 @@ export async function tryHandleVoice(ctx: RouteContext): Promise<boolean> {
     // _vtools.py prints "ok=True id=12345" or "ok=False id=None"
     const okMatch = result.stdout.match(/ok=(\w+)/)
     const idMatch = result.stdout.match(/id=(\d+)/)
+    const sent = okMatch?.[1]?.toLowerCase() === 'true'
+    // VOICETTSPLACEHOLDER1207: the voice went out, so the chat's pending progress placeholder is answered. Before the
+    // reply, so the caller's turn cannot end (and its Stop hook ask for a text answer) while the entry is still there.
+    if (sent) await clearTelegramProgressForChat(stateDir, chatId)
     json(res, {
-      ok: okMatch?.[1]?.toLowerCase() === 'true',
+      ok: sent,
       message_id: idMatch ? parseInt(idMatch[1], 10) : null,
     })
     return true
