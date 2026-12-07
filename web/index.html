@@ -3541,6 +3541,7 @@
             <select id="scheduleType">
               <option value="task" data-i18n="tasks.modal.type_task">Feladat (mindig szól)</option>
               <option value="heartbeat" data-i18n="tasks.modal.type_heartbeat">Heartbeat (csak ha fontos)</option>
+              <option value="command" data-i18n="tasks.modal.type_command" disabled hidden>Parancs (shell)</option>
             </select>
           </div>
           <div class="form-group form-half" id="heartbeatTemplateGroup" hidden>
@@ -3605,6 +3606,9 @@
             <input type="checkbox" id="scheduleForceSend"> <span data-i18n="tasks.modal.force_send">Mindig küldje (a foglaltság ellenére is)</span>
           </label>
           <input type="text" id="scheduleTargetSession" placeholder="Cél tmux session (opcionális, felülírja az alapértelmezettet)" data-i18n-placeholder="schedules.modal.target_ph" style="margin-top:8px">
+          <div id="scheduleCommandGroup" hidden>
+            <input type="text" id="scheduleCommand" placeholder="Shell parancs, command (csak a gazda belépésével menthető)" data-i18n-placeholder="schedules.modal.command_ph" style="margin-top:8px">
+          </div>
           <div id="schedulePreCheckGroup" hidden>
             <input type="text" id="schedulePreCheck" placeholder="Előszűrő szkript útja, preCheck (opcionális; csak a gazda belépésével menthető)" data-i18n-placeholder="schedules.modal.precheck_ph" style="margin-top:8px">
             <input type="number" id="schedulePreCheckTimeout" min="1" max="60" placeholder="Előszűrő időkorlátja mp-ben, preCheckTimeoutSeconds (1-60, alap 10)" data-i18n-placeholder="schedules.modal.precheck_timeout_ph" style="margin-top:8px">
