@@ -197,14 +197,35 @@ export function readAgentSendExceptions() {
 // exactly -- including the fallbacks: a missing category, an unreadable config or a
 // malformed level all yield level 2 (fail-closed but recoverable through the pinned
 // script's own approval), never a silent hard lockout.
+// Mirrors python int() for JSON-decoded values exactly (read_email_level in
+// scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
+// integers pass, numeric strings convert ("2", " +2", "1_0"), and everything
+// else -- floats, fractional strings, null, empty/blank/non-numeric strings,
+// arrays, objects -- raises in python and yields null here (caller returns 2).
+function pyInt(v) {
+  if (typeof v === 'boolean') return v ? 1 : 0
+  if (typeof v === 'number') return Number.isInteger(v) ? v : null
+  if (typeof v === 'string') {
+    const t = v.trim()
+    if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
+    return Number(t.replace(/_/g, ''))
+  }
+  return null
+}
 export function readEmailSendLevel() {
   try {
     const cfg = JSON.parse(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8'))
     for (const cat of cfg?.categories ?? []) {
       if (cat?.key === 'email_send') {
-        let level = Number(cat.level)
-        if (!Number.isInteger(level)) return 2
-        if (Number.isInteger(cat.maxLevel)) level = Math.min(level, cat.maxLevel)
+        const raw = pyInt(cat.level)
+        if (raw === null) return 2
+        let level = raw
+        // python isinstance(mx, int) is TRUE for booleans: maxLevel:true clamps
+        // to 1 exactly like the py gate, instead of being silently ignored.
+        const mx = cat.maxLevel
+        const mxInt = typeof mx === 'boolean' ? (mx ? 1 : 0)
+          : (typeof mx === 'number' && Number.isInteger(mx) ? mx : null)
+        if (mxInt !== null) level = Math.min(level, mxInt)
         return Math.max(1, Math.min(3, level))
       }
     }

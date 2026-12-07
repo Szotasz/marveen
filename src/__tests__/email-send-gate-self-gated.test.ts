@@ -258,6 +258,39 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     autonomy.content = 'not json'
     expect(readEmailSendLevel()).toBe(2)
   })
+  itPositive('readEmailSendLevel mirrors python int() edge semantics (bool, null, blank, fractional, numeric strings)', () => {
+    const lvlOf = (level: unknown) => {
+      autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level }] })
+      return readEmailSendLevel()
+    }
+    // int(None)/int("")/int(" ") raise in python -> fail-closed 2
+    expect(lvlOf(null)).toBe(2)
+    expect(lvlOf('')).toBe(2)
+    expect(lvlOf(' ')).toBe(2)
+    expect(lvlOf(2.5)).toBe(2)
+    expect(lvlOf('2.5')).toBe(2)
+    // int(True)==1, int(False)==0 -> clamped to 1 by max(1, ...)
+    expect(lvlOf(true)).toBe(1)
+    expect(lvlOf(false)).toBe(1)
+    // numeric strings convert like python int("2")
+    expect(lvlOf('2')).toBe(2)
+    expect(lvlOf(' +2 ')).toBe(2)
+    expect(lvlOf('-2')).toBe(1)
+    expect(lvlOf('1_0')).toBe(3)
+    expect(lvlOf([2])).toBe(2)
+    expect(lvlOf({})).toBe(2)
+  })
+  itPositive('readEmailSendLevel clamps maxLevel booleans like python isinstance(True, int)', () => {
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: true }] })
+    expect(readEmailSendLevel()).toBe(1)
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: false }] })
+    expect(readEmailSendLevel()).toBe(1)
+    // non-integer maxLevel is ignored by python isinstance -> no clamp
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: 2.5 }] })
+    expect(readEmailSendLevel()).toBe(3)
+    autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: '1' }] })
+    expect(readEmailSendLevel()).toBe(3)
+  })
   itPositive('reads the level from the install file through the default reader', () => {
     file.content = JSON.stringify(config)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 1 }] })

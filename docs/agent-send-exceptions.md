@@ -255,7 +255,11 @@ its own approval gate does not lift an install-wide signal-only setting. The
 level is read per invocation from `store/autonomy-config.json` with the same
 fail-closed-but-recoverable fallbacks as `email-approval-gate.py`: a missing
 category, an unreadable config or a malformed level all mean level 2, so a
-broken config keeps the grant usable instead of silently locking it out.
+broken config keeps the grant usable instead of silently locking it out. The
+conversion mirrors the Python gate's `int()` semantics exactly -- booleans count
+as 0/1, numeric strings convert, `null`/blank/fractional values fail closed to
+2, and a boolean `maxLevel` clamps (Python `isinstance(True, int)`), so the two
+gates can never read a different level from the same config.
 
 The entry differs from an `agents` entry in these points only:
 
