@@ -209,6 +209,65 @@ function readVerifiedEnvelope(ex) {
 
 Let a verification error terminate with a non-zero exit before any send.
 
+## Self-gated scripts
+
+Some scripts are themselves the approval gate: they refuse to send until the
+human they serve approved that exact message (for example a reply code bound
+to a stored draft). For such a script the operator can add a top-level
+`selfGated` map next to `agents`:
+
+```json
+{
+  "selfGated": {
+    "<agent-name>": {
+      "scripts": [
+        { "path": "/absolute/path/to/sender.mjs", "sha256": "<64 lowercase hex>" }
+      ],
+      "modes": ["code", "send"],
+      "valueArgs": ["--draft-id", "--code"],
+      "repeatableArgs": [],
+      "booleanArgs": [],
+      "readFiles": ["/absolute/path/to/config.json"],
+      "readDir": "/absolute/path/to/read-dir",
+      "writeDir": "/absolute/path/to/state-dir"
+    }
+  }
+}
+```
+
+The gate passes such a run without a recipient check, an envelope digest or
+an approval-hook binding. Everything else of the script grant stays: the
+content hash and loader scan on every invocation, the unwritable and
+symlink-free script path, the exact interpreter list, `--permission`, the
+macOS refusal and the Node version floor.
+
+The entry differs from an `agents` entry in these points only:
+
+- `modes` are any words of lowercase letters, digits and `-` (first a letter).
+- No envelope or recipient flag at all: `--to`, `--cc`, `--subject`,
+  `--body-file`, `--attach` and the gate-reserved flags invalidate the entry.
+- `readDir` and `writeDir` (optional) each name ONE exact directory. Every
+  path in the entry is absolute and canonical: no empty, `.` or `..`
+  component, no trailing `/`, no `,`.
+
+The matching invocation is `node --permission`, then `--allow-fs-read=<path>`
+and `--allow-fs-write=<path>` words in any order, then the script, one
+declared mode and the declared flags. The reads must include the script and
+may name only the script, `readFiles`, `readDir` and `writeDir`; the only
+write is `writeDir`. Each flag appears once, except a `repeatableArgs` flag,
+and no value starts with `-`. A granted directory must exist as a real
+directory that is its own real path; a `readFiles` path must be a regular
+file or absent, as for `agents`. Measured on Node 22.22: a directory grant
+covers its whole subtree, a write grant gives no read (hence `writeDir` may
+also be read), a `,` stays part of the path, and `node:sqlite` opens a
+database file without any read grant, so the read list does not bound
+database access.
+
+An agent named in `agents` (even by an invalid entry) gets no `selfGated`
+grant, so the py approval gate and the scaffold, which read `agents` only,
+never meet a self-gated run. Removing the `selfGated` entry revokes it on the
+next invocation; no respawn is involved.
+
 ## Revoke
 
 Remove the agent's entry. The next spawn rewrites its settings and removes

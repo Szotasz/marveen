@@ -135,11 +135,56 @@ export function validAgentSendException(entry) {
     && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
 }
 
+// SELFGATED: a pinned script that is ITSELF the approval gate (it refuses to send until the human
+// it serves approved that exact message), so the gate checks neither recipients nor an envelope
+// digest for it. Everything else of SCRIPTBIND stays: the content hash, the loader scan, the
+// unwritable and symlink-free path, the exact interpreter list, --permission and the version probe.
+// What it adds over a send exception: any declared mode words (not only draft/send), at most ONE
+// exact read directory and ONE exact write directory, and no envelope or recipient flag at all.
+// Top-level "selfGated" map, separate from "agents": an agent named in "agents" (even by an invalid
+// entry) gets no selfGated grant, so the py approval gate -- bound only for "agents" grants -- never
+// meets a selfGated run. agent-scaffold.ts and email-approval-gate.py read "agents" only.
+const SELF_GATED_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles', 'readDir', 'writeDir']
+const SELF_GATED_FORBIDDEN_FLAGS = new Set([...NON_REPEATABLE_FLAGS, '--attach', ...RESERVED_FLAGS])
+const MODE_WORD_RX = /^[a-z][a-z0-9-]*$/
+
+// No empty, '.' or '..' component and no ',' (Node 22.22 keeps a comma in the path, measured; refused so
+// that no Node version can read it as a list separator).
+function canonicalAbsolutePath(p) {
+  return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
+    && !p.split('/').slice(1).some(s => s === '' || s === '.' || s === '..')
+}
+
+export function validSelfGatedException(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+    || Object.keys(entry).some(k => !SELF_GATED_KEYS.includes(k))) return false
+  if (!['modes', 'valueArgs', 'repeatableArgs', 'booleanArgs'].every(k => Array.isArray(entry[k])
+    && entry[k].every(v => typeof v === 'string' && v.length > 0)
+    && new Set(entry[k]).size === entry[k].length)) return false
+  if (Object.hasOwn(entry, 'readFiles') && (!Array.isArray(entry.readFiles)
+    || !entry.readFiles.every(canonicalAbsolutePath)
+    || new Set(entry.readFiles).size !== entry.readFiles.length)) return false
+  if (['readDir', 'writeDir'].some(k => Object.hasOwn(entry, k) && !canonicalAbsolutePath(entry[k]))) return false
+  const flags = [...entry.valueArgs, ...entry.repeatableArgs, ...entry.booleanArgs]
+  return validExceptionScripts(entry.scripts)
+    && entry.modes.length > 0 && entry.modes.every(m => MODE_WORD_RX.test(m))
+    && !flags.some(f => SELF_GATED_FORBIDDEN_FLAGS.has(f))
+    && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
+}
+
 export function readAgentSendExceptions() {
   try {
     const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
-    if (!config?.agents || typeof config.agents !== 'object' || Array.isArray(config.agents)) return {}
-    return { agents: Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e))) }
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
+    const out = {}
+    const agentsOk = !!config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)
+    if (agentsOk) out.agents = Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e)))
+    const sg = config.selfGated
+    if (sg && typeof sg === 'object' && !Array.isArray(sg)) {
+      out.selfGated = Object.fromEntries(Object.entries(sg).filter(([name, e]) =>
+        !(agentsOk && Object.hasOwn(config.agents, name)) && validSelfGatedException(e)))
+    }
+    return out
   } catch { return {} }
 }
 
@@ -298,21 +343,11 @@ export function probeNodeVersion(interp) {
 let nodeVersionProbeOverride = null
 export function setNodeVersionProbeOverride(fn) { nodeVersionProbeOverride = fn }
 
-// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
-// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
-// The script is hash-bound; the text scanner is an early refusal only.
-// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
-// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
-// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
-// path component, not root -- or there is no exception, and it is never executed.
-// macOS fails closed because the permission model was not measured there.
-// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
-export function agentScriptException(cmd, agentName, config) {
-  if (process.platform === 'darwin') return null
-  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
-  const entry = config.agents[agentName]
-  if (!validAgentSendException(entry) || typeof cmd !== 'string'
-    || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
+// The literal prefix both pinned-script grants share (agentScriptException, agentSelfGatedException):
+// whole words only, one allowlisted interpreter, then --permission. Returns the interpreter and the words
+// after --permission, or null.
+function literalPermissionInvocation(cmd) {
+  if (typeof cmd !== 'string' || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
   const tokens = []
   const word = /(?:^|[ \t]+)(?:'([^']*)'|"([^"]*)"|([^ \t'"\n\r]+))(?=[ \t]|$)/gy
   let offset = 0
@@ -329,6 +364,26 @@ export function agentScriptException(cmd, agentName, config) {
   else if (NODE_INTERPRETERS.includes(tokens[0] ?? '')) interp = tokens.shift()
   else return null
   if (tokens.shift() !== '--permission') return null
+  return { interp, tokens }
+}
+
+// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
+// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
+// The script is hash-bound; the text scanner is an early refusal only.
+// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
+// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
+// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
+// path component, not root -- or there is no exception, and it is never executed.
+// macOS fails closed because the permission model was not measured there.
+// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
+export function agentScriptException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.agents[agentName]
+  if (!validAgentSendException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
   const reads = new Set()
   while (tokens[0]?.startsWith('--allow-fs-read=')) {
     const path = tokens.shift().slice('--allow-fs-read='.length)
@@ -374,6 +429,66 @@ export function agentScriptException(cmd, agentName, config) {
   if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
   return { script, mode, ...(mode === 'send' ? { envelopeSha256 } : {}), to: values.get('--to')?.[0] ?? '', cc: values.get('--cc')?.[0] ?? '',
     subject: values.get('--subject')?.[0] ?? '', bodyFile: values.get('--body-file')?.[0] ?? '', attach: values.get('--attach') ?? [] }
+}
+
+// A granted directory must be a real directory that is its own real path: Node grants the whole subtree,
+// so a symlinked or missing directory would open more (or something else) than the operator named.
+function grantedDirectoryAcceptable(path) {
+  try { return lstatSync(path).isDirectory() && realpathSync(path) === path }
+  catch { return false }
+}
+
+// SELFGATED matcher: the literal prefix of agentScriptException, then --allow-fs-read=<abs> and
+// --allow-fs-write=<abs> words in any order, the script, a declared mode word and the declared flags.
+// Reads: the script (required), readFiles, readDir and writeDir (a script that writes its state reads it
+// back; Node 22 grants no read for a write grant). Writes: writeDir only. Every flag once, except a
+// repeatableArgs flag; a value never starts with '-'. No envelope and no recipients: the pinned script is
+// the approval gate. Same SCRIPTBIND, loader scan, interpreter rule, darwin refusal and version probe.
+// Measured on Node 22.22: a directory grant covers its subtree, and ',' is part of the path, not a list.
+export function agentSelfGatedException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.selfGated ?? {}, agentName)) return null
+  // An "agents" grant for the same name wins; readAgentSendExceptions drops the selfGated entry as well.
+  if (Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.selfGated[agentName]
+  if (!validSelfGatedException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
+  const reads = new Set()
+  const writes = new Set()
+  for (;;) {
+    const t = tokens[0] ?? ''
+    const set = t.startsWith('--allow-fs-read=') ? reads : t.startsWith('--allow-fs-write=') ? writes : null
+    if (!set) break
+    tokens.shift()
+    const path = t.slice(t.indexOf('=') + 1)
+    if (!canonicalAbsolutePath(path) || set.has(path)) return null
+    set.add(path)
+  }
+  const [script, mode, ...args] = tokens
+  if (!reads.has(script)) return null
+  const grant = entry.scripts.find(s => s.path === script)
+  if (!grant || !entry.modes.includes(mode) || !scriptContentMatches(grant.path, grant.sha256)
+    || scriptPathWritable(grant.path)) return null
+  const seen = new Set()
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]
+    const repeat = entry.repeatableArgs.includes(flag)
+    if (!repeat && seen.has(flag)) return null
+    seen.add(flag)
+    if (entry.booleanArgs.includes(flag)) continue
+    if (!repeat && !entry.valueArgs.includes(flag)) return null
+    const value = args[++i]
+    if (!value || value.startsWith('-')) return null
+  }
+  const dirs = new Set([entry.readDir, entry.writeDir].filter(d => d !== undefined))
+  const readable = new Set([script, ...(entry.readFiles ?? []), ...dirs])
+  if ([...reads].some(p => !readable.has(p)) || [...writes].some(p => p !== entry.writeDir)) return null
+  if ([...reads, ...writes].some(p => (dirs.has(p) ? !grantedDirectoryAcceptable(p) : !readGrantPathAcceptable(p)))) return null
+  // Probe last: all shape, content and path checks must pass before spawning a process.
+  if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
+  return { script, mode, selfGated: true }
 }
 
 // Bash command patterns that send mail. SUBGATEPOZ822 (2026-08-22): these are
@@ -4904,7 +5019,11 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   }
   if (name === 'Bash') {
     const cmd = String(toolInput?.command ?? '')
-    const ex = agentScriptException(cmd, agentName, readExceptionConfig())
+    const exceptionConfig = readExceptionConfig()
+    const ex = agentScriptException(cmd, agentName, exceptionConfig)
+    // SELFGATED: the pinned script is itself the approval gate (see validSelfGatedException), so there is
+    // no recipient or approval-binding check here; an "agents" grant for the same name excludes this one.
+    if (!ex && agentSelfGatedException(cmd, agentName, exceptionConfig)) return { deny: false, kind: 'self-gated-script' }
     if (ex) {
       // SENDAPPROVALBIND: a SEND-mode pass requires the py approval gate to be
       // bound in this agent's settings file, verified FIRST (before the

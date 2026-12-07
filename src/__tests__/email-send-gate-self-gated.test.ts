@@ -1,0 +1,230 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+// after node:os / node:path on purpose: importing node:fs runs the vi.mock factory below
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+
+// SELFGATED: a pinned script that is itself the approval gate. Same fs mock pattern as
+// email-send-gate-script-exception.test.ts: accessSync is stubbed so the temp script counts as unwritable
+// (one path can be made writable), and the exceptions file is served from memory.
+const accessProbe = vi.hoisted(() => ({ writablePath: null as string | null }))
+const file = vi.hoisted(() => ({ content: '{}' }))
+afterEach(() => { accessProbe.writablePath = null; file.content = '{}' })
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>()
+  return { ...fs, accessSync: (...args: Parameters<typeof fs.accessSync>) => {
+    if (String(args[0]) === accessProbe.writablePath) return
+    throw Object.assign(new Error('permission probe'), { code: 'EACCES' })
+  }, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+    if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) return file.content
+    return fs.readFileSync(...args)
+  } }
+})
+// @ts-expect-error -- plain .mjs hook script, no types
+import { agentSelfGatedException, agentScriptException, gateDecision, readAgentSendExceptions, validSelfGatedException, setNodeVersionProbeOverride } from '../../scripts/email-send-gate.mjs'
+
+const itPositive = process.platform !== 'darwin' ? it : it.skip
+const agent = 'selfgated-agent'
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'self-gated-exception-')))
+afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+const script = join(root, 'sender.mjs')
+// A body that sends, and passes the builtins-only loader scan (the grant requires both).
+const scriptBody = "#!/usr/bin/env node\nawait fetch('https://graph.microsoft.com/v1.0/me/sendMail', { method: 'POST' })\n"
+writeFileSync(script, scriptBody)
+const sha = createHash('sha256').update(scriptBody).digest('hex')
+const readDir = join(root, 'channels')
+const writeDir = join(root, 'state')
+const configFile = join(root, 'config.json')
+mkdirSync(join(readDir, 'telegram'), { recursive: true })
+mkdirSync(writeDir)
+writeFileSync(configFile, '{}')
+const linkDir = join(root, 'channels-link')
+symlinkSync(readDir, linkDir)
+const plainFile = join(root, 'plain.txt')
+writeFileSync(plainFile, 'x')
+
+const entry = {
+  scripts: [{ path: script, sha256: sha }], modes: ['code', 'send'],
+  valueArgs: ['--draft-id', '--code'], repeatableArgs: ['--note'], booleanArgs: ['--dry-run'],
+  readFiles: [configFile], readDir, writeDir,
+}
+const config = { selfGated: { [agent]: entry } }
+const grants = `--allow-fs-read=${script} --allow-fs-read=${configFile} --allow-fs-read=${readDir} --allow-fs-read=${writeDir} --allow-fs-write=${writeDir}`
+const command = `node --permission ${grants} ${script} send --draft-id abc123 --code 654321`
+const match = (cmd: string, cfg: unknown = config, name: string | null = agent) => agentSelfGatedException(cmd, name, cfg)
+const decide = (cmd: string, cfg: unknown = config, name: string | null = agent) =>
+  gateDecision('Bash', { command: cmd }, () => true, process.cwd(), name, () => cfg)
+beforeEach(() => { setNodeVersionProbeOverride(() => 'v22.22.2') })
+afterEach(() => { setNodeVersionProbeOverride(null) })
+
+describe('validSelfGatedException', () => {
+  it('accepts the full entry and a minimal one', () => {
+    expect(validSelfGatedException(entry)).toBe(true)
+    expect(validSelfGatedException({ scripts: entry.scripts, modes: ['send'], valueArgs: [], repeatableArgs: [], booleanArgs: [] })).toBe(true)
+  })
+  it.each([
+    ['unknown key', { ...entry, extra: 1 }],
+    ['no modes', { ...entry, modes: [] }],
+    ['mode word shape', { ...entry, modes: ['Send'] }],
+    ['mode with a dash first', { ...entry, modes: ['-send'] }],
+    ['duplicate mode', { ...entry, modes: ['send', 'send'] }],
+    ['--to as value flag', { ...entry, valueArgs: ['--to'] }],
+    ['--cc as repeatable flag', { ...entry, repeatableArgs: ['--cc'] }],
+    ['--subject as boolean flag', { ...entry, booleanArgs: ['--subject'] }],
+    ['--body-file', { ...entry, valueArgs: ['--body-file'] }],
+    ['--attach', { ...entry, repeatableArgs: ['--attach'] }],
+    ['--bcc', { ...entry, valueArgs: ['--bcc'] }],
+    ['--envelope-sha256', { ...entry, valueArgs: ['--envelope-sha256'] }],
+    ['flag in two lists', { ...entry, booleanArgs: ['--code'] }],
+    ['flag shape', { ...entry, valueArgs: ['-x'] }],
+    ['relative readDir', { ...entry, readDir: 'channels' }],
+    ['readDir with a trailing slash', { ...entry, readDir: `${readDir}/` }],
+    ['writeDir with ..', { ...entry, writeDir: `${writeDir}/../state` }],
+    ['writeDir with a comma', { ...entry, writeDir: `${writeDir},${readDir}` }],
+    ['readDir not a string', { ...entry, readDir: [readDir] }],
+    ['readFiles with //', { ...entry, readFiles: [`${root}//config.json`] }],
+    ['duplicate readFiles', { ...entry, readFiles: [configFile, configFile] }],
+    ['bad script sha', { ...entry, scripts: [{ path: script, sha256: 'A'.repeat(64) }] }],
+    ['no scripts', { ...entry, scripts: [] }],
+  ])('rejects %s', (_name, bad) => {
+    expect(validSelfGatedException(bad)).toBe(false)
+  })
+})
+
+describe('readAgentSendExceptions with selfGated', () => {
+  it('returns valid selfGated entries next to the agents map', () => {
+    file.content = JSON.stringify({ agents: {}, selfGated: { [agent]: entry, broken: { ...entry, modes: [] } } })
+    expect(readAgentSendExceptions()).toEqual({ agents: {}, selfGated: { [agent]: entry } })
+  })
+  it('works without an agents map', () => {
+    file.content = JSON.stringify({ selfGated: { [agent]: entry } })
+    expect(readAgentSendExceptions()).toEqual({ selfGated: { [agent]: entry } })
+  })
+  it('drops the selfGated entry of a name the agents map holds, even by an invalid entry', () => {
+    file.content = JSON.stringify({ agents: { [agent]: { invalid: true } }, selfGated: { [agent]: entry } })
+    expect(readAgentSendExceptions()).toEqual({ agents: {}, selfGated: {} })
+  })
+  it('ignores a non-object selfGated', () => {
+    file.content = JSON.stringify({ selfGated: [entry] })
+    expect(readAgentSendExceptions()).toEqual({})
+    file.content = 'null'
+    expect(readAgentSendExceptions()).toEqual({})
+  })
+})
+
+describe('agentSelfGatedException', () => {
+  itPositive('matches the exact invocation', () => {
+    expect(match(command)).toEqual({ script, mode: 'send', selfGated: true })
+    expect(match(`node --permission ${grants} ${script} code --draft-id abc123`)).toEqual({ script, mode: 'code', selfGated: true })
+  })
+  itPositive('accepts the grants in any order, /usr/bin/env node, booleans and repeated repeatables', () => {
+    const shuffled = `--allow-fs-write=${writeDir} --allow-fs-read=${readDir} --allow-fs-read=${script}`
+    expect(match(`/usr/bin/env node --permission ${shuffled} ${script} send --dry-run --note a --note b --draft-id x`))
+      .toEqual({ script, mode: 'send', selfGated: true })
+    expect(match(`/usr/bin/node --permission --allow-fs-read=${script} ${script} send`)).toEqual({ script, mode: 'send', selfGated: true })
+  })
+  it.each([
+    ['no script read grant', `node --permission --allow-fs-read=${readDir} ${script} send`],
+    ['a read outside the entry', `node --permission ${grants} --allow-fs-read=${plainFile} ${script} send`],
+    ['a write to the read dir', `node --permission ${grants} --allow-fs-write=${readDir} ${script} send`],
+    ['a write to a file', `node --permission ${grants} --allow-fs-write=${configFile} ${script} send`],
+    ['a duplicate read', `node --permission ${grants} --allow-fs-read=${script} ${script} send`],
+    ['a duplicate write', `node --permission ${grants} --allow-fs-write=${writeDir} ${script} send`],
+    ['a trailing slash', `node --permission --allow-fs-read=${script} --allow-fs-read=${readDir}/ ${script} send`],
+    ['a dot-dot read', `node --permission --allow-fs-read=${script} --allow-fs-read=${readDir}/../channels ${script} send`],
+    ['a comma read list', `node --permission --allow-fs-read=${script},${root} ${script} send`],
+    ['an empty read', `node --permission --allow-fs-read= --allow-fs-read=${script} ${script} send`],
+    ['an undeclared mode', `node --permission ${grants} ${script} draft --draft-id x`],
+    ['no mode', `node --permission ${grants} ${script}`],
+    ['an unknown flag', `node --permission ${grants} ${script} send --to someone@example.invalid`],
+    ['a repeated value flag', `node --permission ${grants} ${script} send --code 1 --code 2`],
+    ['a repeated boolean', `node --permission ${grants} ${script} send --dry-run --dry-run`],
+    ['a value starting with a dash', `node --permission ${grants} ${script} send --code -1`],
+    ['a missing value', `node --permission ${grants} ${script} send --code`],
+    ['a positional word', `node --permission ${grants} ${script} send extra`],
+    ['a shell operator', `node --permission ${grants} ${script} send; true`],
+    ['a substitution', `node --permission ${grants} ${script} send --code $(id)`],
+    ['an interpreter off the list', `/tmp/x/node --permission ${grants} ${script} send`],
+    ['no --permission', `node ${grants} ${script} send`],
+    ['another node flag', `node --permission --allow-child-process ${grants} ${script} send`],
+    ['another script', `node --permission --allow-fs-read=${configFile} ${configFile} send`],
+  ])('refuses %s', (_name, cmd) => {
+    expect(match(cmd)).toBeNull()
+  })
+  it('refuses a changed script, a writable script, and the version probe below the floor', () => {
+    expect(match(command, { selfGated: { [agent]: { ...entry, scripts: [{ path: script, sha256: 'b'.repeat(64) }] } } })).toBeNull()
+    accessProbe.writablePath = root
+    expect(match(command)).toBeNull()
+    accessProbe.writablePath = null
+    setNodeVersionProbeOverride(() => 'v22.12.0')
+    expect(match(command)).toBeNull()
+  })
+  it('refuses a symlinked, missing or non-directory granted directory, and a directory read as a file', () => {
+    const withDirs = (over: object) => ({ selfGated: { [agent]: { ...entry, ...over } } })
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${linkDir} ${script} send`, withDirs({ readDir: linkDir }))).toBeNull()
+    const missing = join(root, 'missing')
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-write=${missing} ${script} send`, withDirs({ writeDir: missing }))).toBeNull()
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${plainFile} ${script} send`, withDirs({ readDir: plainFile }))).toBeNull()
+    // a real directory below a symlinked parent: lstat says directory, the real path differs
+    const viaLink = join(linkDir, 'telegram')
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${viaLink} ${script} send`, withDirs({ readDir: viaLink }))).toBeNull()
+    // a directory named in readFiles is held to the file rule
+    const { readDir: _omit, ...noReadDir } = entry
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${readDir} ${script} send`,
+      { selfGated: { [agent]: { ...noReadDir, readFiles: [readDir] } } })).toBeNull()
+  })
+  itPositive('positive controls for the directory cases above', () => {
+    const withDirs = (over: object) => ({ selfGated: { [agent]: { ...entry, ...over } } })
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${readDir} ${script} send`, withDirs({}))).not.toBeNull()
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-write=${writeDir} ${script} send`, withDirs({}))).not.toBeNull()
+    const inner = join(readDir, 'telegram')
+    expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${inner} ${script} send`, withDirs({ readDir: inner }))).not.toBeNull()
+  })
+  it('runs the version probe last, and never for a refused shape', () => {
+    const probe = vi.fn(() => 'v22.22.2')
+    setNodeVersionProbeOverride(probe)
+    expect(match(`node --permission ${grants} ${script} send --to x`)).toBeNull()
+    expect(probe).not.toHaveBeenCalled()
+    match(command)
+    if (process.platform !== 'darwin') expect(probe).toHaveBeenCalledWith('node')
+  })
+  it('is per agent, and an agents grant for the same name excludes it', () => {
+    expect(match(command, config, 'other-agent')).toBeNull()
+    expect(match(command, config, null)).toBeNull()
+    expect(match(command, { ...config, agents: { [agent]: {} } })).toBeNull()
+  })
+  it('refuses on darwin', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' })
+      expect(match(command)).toBeNull()
+    } finally { Object.defineProperty(process, 'platform', platform) }
+  })
+})
+
+describe('gateDecision with selfGated', () => {
+  // Without the grant the command goes to the normal judges; what they say about it is their own matter,
+  // asserted in their own suites. This suite pins only that no other path yields the selfGated pass.
+  it('red control: without the grant there is no selfGated pass', () => {
+    expect(decide(command, {}).kind).not.toBe('self-gated-script')
+    expect(decide(command, config, 'other-agent').kind).not.toBe('self-gated-script')
+    expect(decide(command, { ...config, agents: { [agent]: {} } }).kind).not.toBe('self-gated-script')
+  })
+  itPositive('passes the selfGated run without a recipient or approval-binding check', () => {
+    expect(decide(command)).toEqual({ deny: false, kind: 'self-gated-script' })
+  })
+  itPositive('reads the grant from the install file through the default reader', () => {
+    file.content = JSON.stringify(config)
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent)).toEqual({ deny: false, kind: 'self-gated-script' })
+    file.content = JSON.stringify({ agents: { [agent]: { invalid: true } }, ...config })
+    expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).not.toBe('self-gated-script')
+  })
+  it('a refused shape falls through to the normal judges', () => {
+    expect(decide(`node --permission ${grants} ${script} send --code 1 --code 2`).kind).not.toBe('self-gated-script')
+    expect(decide(`node --permission ${grants} ${script} send --to someone@example.invalid`).kind).not.toBe('self-gated-script')
+  })
+  it('a selfGated grant does not turn into a send exception', () => {
+    expect(agentScriptException(command, agent, config)).toBeNull()
+  })
+})
