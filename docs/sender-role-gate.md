@@ -115,8 +115,8 @@ verified owner's owner-DM message the app sent by voice: a model wrote that text
 `voice` attribute whose value is not on the list (exact match) is a member, whatever the sender keys say, on any
 channel: a transcript (the voice assistant's own sentences are in it too), an unknown or empty mark, any other value.
 The list is `task` and `decision`, by the owner's decision of 2026-12-07 (K1): a spoken task starts at once, without a
-confirming tap. In such a turn every tool stays open, so that nothing paid, irreversible or outward-facing starts from
-it is held only by the plugin's instruction to the model, not by this gate. A turn that also carries a transcript or
+confirming tap. In such a turn every tool stays open, so only the plugin's instruction to the model keeps a paid,
+irreversible or outward-facing step from starting there, not this gate. A turn that also carries a transcript or
 any other closed mark is a member turn as a whole. Two limits: a gromzo-channel build without the voice mark
 (marveen-mxd before fb76039, for example 0.3.2) writes no `voice` attribute, so such a message reaches the gate as a
 typed owner message; and the gate acts only where a policy is wired (above).

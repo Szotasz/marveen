@@ -803,7 +803,7 @@ class VoiceMarkTest(unittest.TestCase):
         doc = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "sender-role-gate.md"),
                    encoding="utf-8").read()
         self.assertIn("by the owner's decision of 2026-12-07 (K1)", doc)
-        self.assertIn("is held only by the plugin's instruction to the model, not by this gate", doc)
+        self.assertIn("step from starting there, not this gate", doc)
 
 
 if __name__ == "__main__":
