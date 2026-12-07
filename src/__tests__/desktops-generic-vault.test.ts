@@ -134,3 +134,17 @@ describe('the other floors', () => {
     expect((src.match(/DESKTOP_SECRET_PREFIX/g) ?? []).length).toBeGreaterThanOrEqual(3)
   })
 })
+
+// DESKTOPLEASE1206 phase 4 (fa92ef22): the bearer key of a desktop lives at desktop-endpoint-<id>.bearer, inside the
+// endpoint prefix: the value route refuses it for the owner and for an agent, and never decrypts it.
+describe('the generic vault routes refuse a desktop bearer key (phase 4)', () => {
+  it.each([['the owner', OWNER], ['an agent', AGENT]])('the value route: 403 for %s, nothing decrypted', async (_l, auth) => {
+    const BID = 'desktop-endpoint-desk-1.bearer'
+    const r = await call('GET', `/api/vault/${BID}`, auth)
+    expect(r.statusCode).toBe(403)
+    expect(reads).not.toContain(BID)
+    const u = await call('GET', `/api/vault/${BID.toUpperCase()}`, auth)
+    expect(u.statusCode).toBe(403)
+    expect(reads).not.toContain(BID.toUpperCase())
+  })
+})

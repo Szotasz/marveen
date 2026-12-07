@@ -34,7 +34,8 @@ vi.mock('../logger.js', async (orig) => {
 
 const { initDatabase, getDb, listActionLog } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
-const { desktopDeps, desktopSecretId } = await import('../web/desktops.js')
+const { desktopDeps, desktopSecretId, desktopBearerSecretId } = await import('../web/desktops.js')
+const { isDesktopSecretId } = await import('../web/vault-acl.js')
 const { desktopForwardDeps, DESKTOP_FORWARD_TIMEOUT_MS, DESKTOP_FORWARD_MAX_BYTES } = await import('../web/desktop-forward.js')
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { isAgentAllowed } = await import('../web/auth-gate.js')
@@ -185,7 +186,8 @@ describe('tools and call forward to the leased desktop', () => {
     expect(r.status).toBe(200)
     expect(r.json()).toEqual({ tools: [{ name: 'click', inputSchema: { type: 'object' } }] })
     expect(forwarded).toEqual([{ endpoint: ENDPOINT, op: { kind: 'tools' }, opts: { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES } }])
-    expect(h.reads).toEqual([desktopSecretId('desk-1')])
+    // phase 4: the endpoint, then the bearer key (none stored here)
+    expect(h.reads).toEqual([desktopSecretId('desk-1'), desktopBearerSecretId('desk-1')])
   })
 
   it('call: the tool name and the arguments go through, absent arguments are {}; the answer is the result; a claimed name with the key works', async () => {
@@ -453,5 +455,137 @@ describe('the agent-token allowlist', () => {
     expect(isAgentAllowed('/api/desktops/desk-1/call', 'GET', 'geri')).toBe(false)
     expect(isAgentAllowed('/api/desktops/desk-1/calls', 'POST', 'geri')).toBe(false)
     expect(isAgentAllowed('/api/desktops/desk-1/revoke', 'POST', 'geri')).toBe(false)
+  })
+})
+
+// DESKTOPLEASE1206 phase 4 (fa92ef22): a desktop's optional bearer key, a vault secret of its own. Pinned: the key lives
+// at desktopBearerSecretId(id) = desktop-endpoint-<id>.bearer, inside the endpoint prefix, so every generic vault path
+// that refuses the endpoint refuses the key too, and no desktop id (a-z, 0-9, dash) can name it; create and PATCH take
+// bearerKey (1 to 4096 visible ASCII characters, no space), PATCH null removes it and an absent field keeps it; a bad
+// key is 400 bad_bearer_key and nothing is written; the owner view says hasBearerKey, the agent view says nothing;
+// delete takes the key out with the endpoint; tools and call read it right after the endpoint (the only two vault reads)
+// and hand it to the forwarder as opts.bearerKey, and without a stored key no bearerKey is passed; the key is in no
+// answer, log line or audit row (the audit names the field only).
+const BEARER = 'Bk-' + 'desk-key-' + '5f'
+const BEARER_MARK = 'Bk-desk-key-5f'
+
+describe('phase 4: the optional bearer key of a desktop', () => {
+  it('create with a key: it is stored at desktopBearerSecretId, inside the endpoint prefix; the owner view says hasBearerKey, the agent view nothing', async () => {
+    const r = await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, allowedAgents: ['geri'], bearerKey: BEARER })
+    expect(r.status).toBe(201)
+    expect(desktopBearerSecretId('desk-1')).toBe('desktop-endpoint-desk-1.bearer')
+    expect(isDesktopSecretId(desktopBearerSecretId('desk-1'))).toBe(true)
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(BEARER)
+    expect(h.vault.get(desktopSecretId('desk-1'))).toBe(ENDPOINT)
+    expect(r.json().desktop).toMatchObject({ id: 'desk-1', hasEndpoint: true, hasBearerKey: true })
+    await create('desk-2', ['geri'])
+    const list = (await call('GET', '/api/desktops', SESSION)).json().desktops as Array<Record<string, unknown>>
+    expect(list.map((d) => [d.id, d.hasBearerKey])).toEqual([['desk-1', true], ['desk-2', false]])
+    const mine = (await call('GET', '/api/desktops', ownToken('geri'))).json().desktops as Array<Record<string, unknown>>
+    expect(mine).toHaveLength(2)
+    for (const d of mine) expect(d).not.toHaveProperty('hasBearerKey')
+  })
+
+  it('a bad key is 400 bad_bearer_key and nothing is written, on create and on PATCH; null on create is no key; 4096 visible ASCII characters are a key', async () => {
+    for (const bad of [42, true, {}, [], '', ' ', 'Bearer abc', 'a\nb', 'a\tb', 'a\u0000b', 'kulcsé', 'x'.repeat(4097)]) {
+      const r = await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, bearerKey: bad })
+      expect(r.status, JSON.stringify(bad)).toBe(400)
+      expect(r.json().code, JSON.stringify(bad)).toBe('bad_bearer_key')
+      expect(h.vault.size).toBe(0)
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM desktops').get()).toEqual({ n: 0 })
+    }
+    const n = await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, bearerKey: null })
+    expect(n.status).toBe(201)
+    expect(n.json().desktop.hasBearerKey).toBe(false)
+    expect(h.vault.has(desktopBearerSecretId('desk-1'))).toBe(false)
+    const long = '!~'.repeat(2048)
+    expect((await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: long })).status).toBe(200)
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(long)
+    for (const bad of ['a b', '', 5, 'x'.repeat(4097)]) {
+      const p = await call('PATCH', '/api/desktops/desk-1', SESSION, { label: 'changed', bearerKey: bad })
+      expect(p.status, JSON.stringify(bad)).toBe(400)
+      expect(p.json().code).toBe('bad_bearer_key')
+    }
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(long)
+    expect((await call('GET', '/api/desktops', SESSION)).json().desktops[0].label).toBe('')
+  })
+
+  it('PATCH: a key replaces the stored one, an absent field keeps it, null removes it; the audit names the field, never the key', async () => {
+    await create()
+    getDb().exec('DELETE FROM action_log')
+    let p = await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: BEARER })
+    expect(p.status).toBe(200)
+    expect(p.json().desktop.hasBearerKey).toBe(true)
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(BEARER)
+    await call('PATCH', '/api/desktops/desk-1', SESSION, { label: 'Office' })
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(BEARER)
+    await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: BEARER + '2' })
+    expect(h.vault.get(desktopBearerSecretId('desk-1'))).toBe(BEARER + '2')
+    p = await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: null })
+    expect(p.status).toBe(200)
+    expect(p.json().desktop.hasBearerKey).toBe(false)
+    expect(h.vault.has(desktopBearerSecretId('desk-1'))).toBe(false)
+    expect(h.vault.get(desktopSecretId('desk-1'))).toBe(ENDPOINT)
+    // removing a key that is not there changes nothing, so the audit row names no field
+    expect((await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: null })).status).toBe(200)
+    const rows = audit().filter((r) => r.type === 'desktop.update')
+    expect(rows.map((r) => JSON.parse(r.keys).fields)).toEqual(['bearerKey', 'label', 'bearerKey', 'bearerKey', undefined])
+  })
+
+  it('delete takes the key out of the vault with the endpoint', async () => {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, bearerKey: BEARER })
+    expect((await call('DELETE', '/api/desktops/desk-1', SESSION)).status).toBe(200)
+    expect(h.vault.has(desktopBearerSecretId('desk-1'))).toBe(false)
+    expect(h.vault.has(desktopSecretId('desk-1'))).toBe(false)
+  })
+
+  it('tools and call hand the stored key to the forwarder, read right after the endpoint; without a key no bearerKey is passed', async () => {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, allowedAgents: ['geri'], bearerKey: BEARER })
+    const key = await lease('geri')
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).status).toBe(200)
+    expect(forwarded).toEqual([{ endpoint: ENDPOINT, op: { kind: 'tools' }, opts: { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES, bearerKey: BEARER } }])
+    expect(h.reads).toEqual([desktopSecretId('desk-1'), desktopBearerSecretId('desk-1')])
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)).status).toBe(200)
+    expect((forwarded[0]!.opts as Record<string, unknown>).bearerKey).toBe(BEARER)
+    await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: null })
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).status).toBe(200)
+    expect(Object.keys(forwarded[0]!.opts as object).sort()).toEqual(['maxBytes', 'timeoutMs'])
+  })
+
+  it('a refused call reads no key: a caller that is not the holder reads nothing, a missing endpoint stops before the key', async () => {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, allowedAgents: ['geri', 'dani'], bearerKey: BEARER })
+    const key = await lease('geri')
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('dani'), undefined, key)).status).toBe(403)
+    expect(h.reads).toEqual([])
+    h.vault.delete(desktopSecretId('desk-1'))
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).status).toBe(409)
+    expect(h.reads).toEqual([desktopSecretId('desk-1')])
+    expect(forwarded).toHaveLength(0)
+  })
+
+  it('the key is in no answer, no log line and no audit row', async () => {
+    const texts: string[] = []
+    texts.push((await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, allowedAgents: ['geri'], bearerKey: BEARER })).text)
+    texts.push((await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: BEARER + 'Z' })).text)
+    texts.push((await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: 'a b' + BEARER })).text)
+    texts.push((await call('GET', '/api/desktops', SESSION)).text)
+    texts.push((await call('GET', '/api/desktops', ownToken('geri'))).text)
+    const lr = await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), {})
+    texts.push(lr.text)
+    const key = lr.json().leaseKey as string
+    texts.push((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).text)
+    texts.push((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)).text)
+    answer = async () => ({ ok: false, code: 'upstream_error' })
+    texts.push((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'type' }, key)).text)
+    texts.push((await call('PATCH', '/api/desktops/desk-1', SESSION, { bearerKey: null })).text)
+    texts.push((await call('DELETE', '/api/desktops/desk-1', SESSION)).text)
+    for (const t of texts) expect(t).not.toContain(BEARER_MARK)
+    expect(h.logs.join('\n')).not.toContain(BEARER_MARK)
+    expect(JSON.stringify(listActionLog(1000))).not.toContain(BEARER_MARK)
   })
 })

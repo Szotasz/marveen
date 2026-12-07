@@ -13,13 +13,23 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import { forwardToDesktop } from '../web/desktop-forward.js'
 
 const seenUrls: string[] = []
+// phase 4: the Authorization header of every request the fake desktop got, and of every request the other origin got
+const seenAuth: Array<string | undefined> = []
+const otherAuth: Array<string | undefined> = []
+const KEY = 'Bk-' + 'desk-key-' + '5f'
+let other: http.Server
+let otherBase = ''
 let desk: http.Server
 let base = ''
 
 function fakeDesktop(): http.Server {
   return http.createServer(async (req, res) => {
     seenUrls.push(req.url ?? '')
+    seenAuth.push(req.headers.authorization)
     if ((req.url ?? '').startsWith('/broken')) { res.writeHead(500).end('boom'); return }
+    // phase 4: a desktop that wants a bearer key, and one that sends every request to another origin
+    if ((req.url ?? '').startsWith('/locked') && req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401).end('no'); return }
+    if ((req.url ?? '').startsWith('/hop')) { res.writeHead(307, { location: `${otherBase}/mcp` }).end(); return }
     const server = new Server({ name: 'fake-desktop', version: '1.0.0' }, { capabilities: { tools: {} } })
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: [{ name: 'echo', inputSchema: { type: 'object' } }, { name: 'slow', inputSchema: { type: 'object' } }],
@@ -45,8 +55,14 @@ beforeAll(async () => {
   desk = fakeDesktop()
   await new Promise<void>((ok) => desk.listen(0, '127.0.0.1', ok))
   base = `http://127.0.0.1:${(desk.address() as AddressInfo).port}`
+  other = http.createServer((req, res) => { otherAuth.push(req.headers.authorization); res.writeHead(500).end('other') })
+  await new Promise<void>((ok) => other.listen(0, '127.0.0.1', ok))
+  otherBase = `http://127.0.0.1:${(other.address() as AddressInfo).port}`
 })
-afterAll(async () => { await new Promise<void>((ok) => desk.close(() => ok())) })
+afterAll(async () => {
+  await new Promise<void>((ok) => desk.close(() => ok()))
+  await new Promise<void>((ok) => other.close(() => ok()))
+})
 
 const BOUNDS = { timeoutMs: 5000, maxBytes: 1_000_000 }
 
@@ -89,5 +105,41 @@ describe('forwardToDesktop', () => {
     const broken = await forwardToDesktop(`${base}/broken?token=secret-q`, { kind: 'call', name: 'echo', args: {} }, BOUNDS)
     expect(broken).toEqual({ ok: false, code: 'upstream_error' })
     expect(JSON.stringify([refused, broken])).not.toContain('secret-q')
+  })
+})
+
+// DESKTOPLEASE1206 phase 4 (fa92ef22): a desktop's optional bearer key. Pinned: with opts.bearerKey every request to the
+// desktop carries `Authorization: Bearer <key>`, without it none carries an Authorization header; a desktop that wants
+// a key answers without it (or with a wrong one) and that is upstream_error, with it the call goes through; a redirect to
+// another origin is not followed, so the key never reaches that origin; the key is in no outcome.
+describe('forwardToDesktop with a bearer key (phase 4)', () => {
+  it('with a key every request carries Authorization: Bearer <key>; without one no request carries an Authorization header', async () => {
+    seenAuth.length = 0
+    const out = await forwardToDesktop(`${base}/mcp`, { kind: 'tools' }, { ...BOUNDS, bearerKey: KEY })
+    expect(out.ok).toBe(true)
+    expect(seenAuth.length).toBeGreaterThan(0)
+    for (const a of seenAuth) expect(a).toBe(`Bearer ${KEY}`)
+    seenAuth.length = 0
+    const plain = await forwardToDesktop(`${base}/mcp`, { kind: 'tools' }, BOUNDS)
+    expect(plain.ok).toBe(true)
+    expect(seenAuth.length).toBeGreaterThan(0)
+    for (const a of seenAuth) expect(a).toBeUndefined()
+  })
+
+  it('a desktop that wants a key: none or a wrong one is upstream_error, the right one goes through; the key is in no outcome', async () => {
+    const none = await forwardToDesktop(`${base}/locked`, { kind: 'call', name: 'echo', args: {} }, BOUNDS)
+    expect(none).toEqual({ ok: false, code: 'upstream_error' })
+    const wrong = await forwardToDesktop(`${base}/locked`, { kind: 'call', name: 'echo', args: {} }, { ...BOUNDS, bearerKey: KEY + 'x' })
+    expect(wrong).toEqual({ ok: false, code: 'upstream_error' })
+    const right = await forwardToDesktop(`${base}/locked`, { kind: 'call', name: 'echo', args: { y: 2 } }, { ...BOUNDS, bearerKey: KEY })
+    expect(right).toEqual({ ok: true, value: { content: [{ type: 'text', text: 'echo:{"y":2}' }] } })
+    expect(JSON.stringify([none, wrong, right])).not.toContain(KEY)
+  })
+
+  it('a redirect to another origin is not followed: upstream_error, and the key never reaches that origin', async () => {
+    otherAuth.length = 0
+    const out = await forwardToDesktop(`${base}/hop`, { kind: 'tools' }, { ...BOUNDS, bearerKey: KEY })
+    expect(out).toEqual({ ok: false, code: 'upstream_error' })
+    for (const a of otherAuth) expect(a ?? '').not.toContain(KEY)
   })
 })

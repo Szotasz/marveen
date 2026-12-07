@@ -178,3 +178,44 @@ describe('the desktops section of the Vault page', () => {
     expect(keysOf(EN).get('vault.desktop.restart_note')).toContain('{agents}')
   })
 })
+
+// DESKTOPLEASE1206 phase 4 (fa92ef22): the optional bearer key and the full-control warning on the Vault page. Pinned:
+// the key is a new-password field the page never fills back, clears on close and sends only when one was typed; a
+// "remove the stored key" checkbox, shown only for a desktop whose key is stored, sends null; a card marks a stored key;
+// the form warns, in both languages and next to the agent checkboxes, that an allowed agent controls the whole machine.
+describe('phase 4: the bearer key field and the full-control warning', () => {
+  it('the key is a new-password field the page never fills back and clears on close', () => {
+    expect(SECTION).toMatch(/<input type="password" id="desktopBearerInput"[^>]*autocomplete="new-password"/)
+    expect(JS).toContain("document.getElementById('desktopBearerInput').value = ''")
+    expect(JS).not.toMatch(/(?:entry|d|desktop|e)\.bearerKey/)
+    const close = between(JS, 'function closeDesktopForm()', '\n}\n')
+    expect(close).toContain("document.getElementById('desktopBearerInput').value = ''")
+  })
+
+  it('a save sends the key only when one was typed; the remove box sends null and is offered only for a stored key', () => {
+    expect(JS).toContain('if (bearerKey) body.bearerKey = bearerKey')
+    expect(JS).toContain('else if (removeBearer) body.bearerKey = null')
+    expect(JS).not.toMatch(/body\s*=\s*\{[^}]*bearerKey/)
+    expect(SECTION).toMatch(/<input type="checkbox" id="desktopBearerRemoveInput"/)
+    const open = between(JS, 'function openDesktopForm(id)', '\n}\n')
+    expect(open).toContain('entry.hasBearerKey')
+    expect(open).toContain('desktopBearerRemoveInput')
+  })
+
+  it('a card marks a desktop whose key is stored', () => {
+    const render = between(JS, 'function renderDesktops()', '\n}\n')
+    expect(render).toContain('d.hasBearerKey')
+    expect(render).toContain("t('vault.desktop.card.bearer_key')")
+  })
+
+  it('the form warns, in both languages and next to the agent checkboxes, that an allowed agent controls the whole machine', () => {
+    const agents = between(SECTION, 'data-i18n="vault.desktop.form.agents"', 'id="desktopDisabledInput"')
+    expect(agents).toContain('data-i18n="vault.desktop.form.control_warning"')
+    for (const lang of [HU, EN]) {
+      const w = keysOf(lang).get('vault.desktop.form.control_warning') ?? ''
+      for (const word of ['PowerShell', 'Registry']) expect(w, word).toContain(word)
+    }
+    expect(keysOf(HU).get('vault.desktop.form.control_warning')).toContain('teljes')
+    expect(keysOf(EN).get('vault.desktop.form.control_warning')).toContain('whole')
+  })
+})

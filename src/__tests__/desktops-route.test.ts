@@ -352,7 +352,7 @@ describe('the list: the owner sees all, an agent only the desktops that allow it
     const list = (await call('GET', '/api/desktops', SESSION)).json().desktops as Array<Record<string, any>>
     expect(list.map((d) => d.id)).toEqual(['desk-0', 'desk-1'])
     expect(list[1]).toEqual({
-      id: 'desk-1', label: 'Office PC', allowedAgents: ['geri'], disabled: false, hasEndpoint: true,
+      id: 'desk-1', label: 'Office PC', allowedAgents: ['geri'], disabled: false, hasEndpoint: true, hasBearerKey: false,
       lease: { agent: 'geri', createdAt: nowSec(), expiresAt: nowSec() + 600 }, createdAt: nowSec(), updatedAt: nowSec(),
     })
     expect(list[0].lease).toBeNull()
