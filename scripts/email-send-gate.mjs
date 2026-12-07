@@ -3054,7 +3054,7 @@ const NPX_OPTS = optTable([
   ['sh', '-c --call'],
   ['deny', '--node-options'],
 ])
-const RUNTIME_OPTS = { node: NODE_OPTS, nodejs: NODE_OPTS, tsx: TSX_OPTS, 'ts-node': TS_NODE_OPTS, deno: DENO_OPTS, bun: BUN_OPTS, npx: NPX_OPTS }
+export const RUNTIME_OPTS = { node: NODE_OPTS, nodejs: NODE_OPTS, tsx: TSX_OPTS, 'ts-node': TS_NODE_OPTS, deno: DENO_OPTS, bun: BUN_OPTS, npx: NPX_OPTS }
 const DENO_SCRIPT_SUBS = new Set(['run', 'serve'])
 const DENO_FILES_SUBS = new Set(['test', 'bench'])
 const DENO_QUIET_SUBS = new Set(['compile', 'check', 'fmt', 'lint', 'info', 'doc', 'install', 'uninstall', 'upgrade',
