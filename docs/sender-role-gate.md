@@ -109,6 +109,16 @@ unverified device of the owner):
 }
 ```
 
+A voice-marked message is never an owner's turn (VOICEROLEGATE1207). The gromzo plugin puts `voice="task"`,
+`"decision"`, `"transcript"` or `"unknown"` on the verified owner's owner-DM message the app sent by voice: a model
+wrote that text from speech, so it is not the owner's typed request. An envelope with a `voice` attribute whose value
+is not on the gate's `VOICE_OWNER_KINDS` (exact match) is a member, whatever the sender keys say, on any channel. The
+list is empty: every voice-marked turn is a member turn, and a typed owner message in the same turn does not open it.
+Putting a kind on the list is a separate change, made only after the owner's decision on whether a spoken task starts
+at once, with the reason written here. Two limits: a gromzo-channel build without the voice mark (marveen-mxd
+before fb76039, for example 0.3.2) writes no `voice` attribute, so such a message reaches the gate as a typed owner
+message; and the gate acts only where a policy is wired (above).
+
 A `store/main-agent-config.json` that exists but is not a readable JSON object (a truncated write, a hand
 edit, not UTF-8) wires the gate anyway, with a policy the hook reads as malformed: in a non-owner's turn every
 tool is denied. Only a missing file means no gate. (A sub-agent's unreadable `agent-config.json` still means no
