@@ -316,7 +316,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     expect(lvlOf('\x851')).toBe(1) // NEXT LINE is python whitespace
     expect(lvlOf('1\x85')).toBe(1)
     expect(lvlOf('　1')).toBe(1)
-    expect(lvlOf('﻿1')).toBe(2) // BOM is not python whitespace: int() raises
+    expect(lvlOf('\uFEFF1')).toBe(2) // BOM is not python whitespace: int() raises
     expect(lvlOf('\x1f1')).toBe(2) // ASCII \x1c-\x1f are not stripped by int() either
     expect(lvlOf('¹')).toBe(2) // SUPERSCRIPT ONE is a digit but not decimal (No): int() raises
   })
