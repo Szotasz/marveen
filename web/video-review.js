@@ -32,8 +32,8 @@
   async function api(path, opts) {
     opts = opts || {}
     var headers = new Headers(opts.headers || {})
-    var t = token()
-    if (t) headers.set('Authorization', 'Bearer ' + t)
+    var tok = token()
+    if (tok) headers.set('Authorization', 'Bearer ' + tok)
     if (opts.body !== undefined) headers.set('Content-Type', 'application/json')
     var res = await fetch(path, {
       method: opts.method || 'GET',
@@ -70,13 +70,13 @@
     el.className = 'vr-msg' + (isErr ? ' err' : '')
   }
 
-  function fmt(t) {
-    var m = Math.floor(t / 60)
-    var s = t - m * 60
+  function fmt(sec) {
+    var m = Math.floor(sec / 60)
+    var s = sec - m * 60
     return m + ':' + (s < 10 ? '0' : '') + s.toFixed(3)
   }
 
-  function frameOf(t) { return Math.round(t * state.fps) }
+  function frameOf(sec) { return Math.round(sec * state.fps) }
 
   function v1() { return $('vr-v1') }
   function v2() { return $('vr-v2') }
@@ -131,8 +131,8 @@
   function renderMarks() {
     var ov = $('vr-overlay')
     while (ov.firstChild) ov.removeChild(ov.firstChild)
-    var t = v1().currentTime || 0
-    var shown = state.notes.filter(function (n) { return n.x !== undefined && Math.abs(n.t - t) < 0.5 / state.fps + 0.0005 })
+    var now = v1().currentTime || 0
+    var shown = state.notes.filter(function (n) { return n.x !== undefined && Math.abs(n.t - now) < 0.5 / state.fps + 0.0005 })
     if (state.pending) shown = shown.concat([state.pending])
     shown.forEach(function (n) {
       var d = document.createElement('div')
