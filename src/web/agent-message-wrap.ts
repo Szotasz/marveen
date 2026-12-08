@@ -124,6 +124,13 @@ function freshnessNote(ageMs?: number, newerFromSameSender?: number): string {
 // sender-controlled may enter it. It comes after the freshness note when both apply.
 export const REDELIVERY_NOTE = ' [ujrakezbesites: a munkameneted ujraindult, ez egy friss session; ezt az uzenetet az elozo munkameneted egyszer mar megkapta, es el is kezdhette -- mielott ujra elvegzed, ellenorizd a kanban tablat, a munkafat es a mar elkuldott uzeneteidet]'
 
+// The same note for an owner-voice row (channel-inbound, companion-inbound). Those rows carry no freshness note,
+// but a signed owner row handed out again must not read as a new instruction: drain-inbox counts the signed
+// delivery only at the ACK, so a reservation that lapsed without one comes round as owner voice again, and the
+// router re-queue after a restart does the same. The wording names neither cause, because both reach this branch.
+// Same constraints as REDELIVERY_NOTE: fixed, ASCII, no at-sign, no angle bracket, one bracket pair.
+export const OWNER_REDELIVERY_NOTE = '[ujrakezbesites: ezt a gazda-uzenetet egyszer mar kiadtuk, de az atvetele nem zarult le (ujraindult munkamenet vagy nyugtazatlan behuzas); lehet, hogy mar lattad es el is kezdted -- mielott ujra elvegzed vagy valaszolsz, ellenorizd a kanban tablat, a munkafat es a mar elkuldott valaszaidat]'
+
 // D3(a): an untrusted or federated message that matches a known prompt-injection shape gets a
 // heads-up in its sender line. It names the matched rules only, never the matched text (that
 // would echo the attacker's words into the framing), and it only flags: the content is still
@@ -269,6 +276,8 @@ export function wrapAgentMessageForDelivery(
   freshness?: { ageMs?: number; newerFromSameSender?: number; redelivered?: boolean },
   opts?: { urgent?: boolean },
 ): { prefix: string; wrapped: string } {
+  // A redelivered owner-voice row says so on its own line, right before the block (see OWNER_REDELIVERY_NOTE).
+  const ownerRedelivery = freshness?.redelivered === true ? `${OWNER_REDELIVERY_NOTE}\n` : ''
   if (category === 'channel-inbound') {
     // The <channel> block IS the message, framed like the native plugin inbound.
     // No freshness annotation: these are user messages, not sender-superseded
@@ -278,13 +287,13 @@ export function wrapAgentMessageForDelivery(
     const preamble = safeFrom === VOICE_CHANNEL_AGENT_ID
       ? voiceChannelInboundPreamble(VOICE_CHANNEL_AGENT_ID)
       : CHANNEL_INBOUND_PREAMBLE
-    return { wrapped: wrapChannelInbound(content), prefix: `${preamble}\n` }
+    return { wrapped: wrapChannelInbound(content), prefix: `${preamble}\n${ownerRedelivery}` }
   }
   if (category === 'companion-inbound') {
     // FIGURAKULCS1125: the owner's typed message, as a user message (no freshness annotation, like channel-inbound).
     // The msg_id rides in the prefix, so the agent can close the row; the source names the key (server-written).
     const idSuffix = msgId != null ? ` [msg_id:${msgId}]` : ''
-    return { wrapped: wrapCompanionInbound(originNote, content), prefix: `${COMPANION_INBOUND_PREAMBLE}${idSuffix}\n` }
+    return { wrapped: wrapCompanionInbound(originNote, content), prefix: `${COMPANION_INBOUND_PREAMBLE}${idSuffix}\n${ownerRedelivery}` }
   }
   const idSuffix = msgId != null ? `, msg_id:${msgId}` : ''
   // Freshness/supersession heads-up appended AFTER the closing bracket of the
