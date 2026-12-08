@@ -353,11 +353,13 @@
     running_for: (p) => need(V + 'running_for', { duration: fmtSpan(p.seconds) }),
     session_missing: () => need(V + 'session_missing'),
     model: (p) => [
-      p.measured ? need(V + 'model_measured', { model: p.measured }) : need(V + 'model_unmeasured'),
+      p.measured ? need(V + 'model_measured', { model: p.measured })
+        : p.measured_other ? need(V + 'model_measured_other') : need(V + 'model_unmeasured'),
       need(V + 'model_configured', { model: p.configured, source: need(V + 'model_source.' + p.source) }),
       ...(p.differs ? [need(V + 'model_differs')] : []),
     ].join(' · '),
-    fallback: (p) => need(V + (p.enabled ? 'on' : 'off')) + ' · ' + p.chain.join(' -> '),
+    fallback: (p) => need(V + (p.enabled ? 'on' : 'off')) + ' · ' +
+      [p.chain.join(' -> '), ...(p.hidden ? [need(V + 'fallback_hidden', { n: p.hidden })] : [])].filter(Boolean).join(' '),
     auth: (p) => need(V + 'auth.' + p.mode),
     context: (p) => (p.tokens === null ? need(V + 'context_unmeasured') : fmtTokens(p.tokens)) + ' · ' +
       (p.gate ? need(V + 'context_gate', { threshold: fmtTokens(p.threshold) }) : need(V + 'context_gate_off')),

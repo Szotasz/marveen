@@ -3344,6 +3344,8 @@ window._i18n.hu = {
   'operator.health.value.session_missing': 'nem mérhető (a tmux session nem található)',
   'operator.health.value.model_measured': '{model} (mérve)',
   'operator.health.value.model_unmeasured': 'nem mérhető (nincs assistant-sor a transzkriptben)',
+  'operator.health.value.model_measured_other': 'a szolgáltató saját modellje (mérve; az azonosító ebben a nézetben nem látszik)',
+  'operator.health.value.fallback_hidden': '+ {n} további, ebben a nézetben nem látszó',
   'operator.health.value.model_configured': 'beállítva {model} ({source})',
   'operator.health.value.model_source.env': '.env MAIN_AGENT_MODEL',
   'operator.health.value.model_source.settings': '.claude/settings.json',

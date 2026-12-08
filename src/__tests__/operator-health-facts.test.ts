@@ -34,7 +34,7 @@ describe('the fact schema', () => {
     for (const bad of ['2.1.3/x', 'a@b', '2.1.3:9', '2.1 .3', '1.2.3-' + 'x'.repeat(80), 'srv1.example.com', '/home/u', '']) {
       expect(v(bad), bad).toBeUndefined()
     }
-    const m = (measured: unknown) => operatorFact({ code: 'model', params: { measured: measured as string, configured: 'claude-opus-5-5', source: 'env', differs: false } })
+    const m = (measured: unknown) => operatorFact({ code: 'model', params: { measured: measured as string, measured_other: false, configured: 'claude-opus-5-5', source: 'env', differs: false } })
     expect(m('claude-haiku-4-5-20251001')).toBeDefined()
     expect(m('claude-opus-5-5[1m]')).toBeDefined()
     expect(m(null)).toBeDefined()
@@ -53,10 +53,33 @@ describe('the fact schema', () => {
   it('lists hold only their closed names; runs needs as many counts as names', () => {
     expect(operatorFact({ code: 'patch_missing', params: { patches: ['d4', 'fwd'] } })).toBeDefined()
     expect(operatorFact({ code: 'patch_missing', params: { patches: ['d4', 'rm -rf'] } })).toBeUndefined()
-    expect(operatorFact({ code: 'fallback', params: { enabled: true, chain: ['claude-opus-5-5', 'srv1.example.com'] } })).toBeUndefined()
+    expect(operatorFact({ code: 'fallback', params: { enabled: true, chain: ['claude-opus-5-5', 'srv1.example.com'], hidden: 0 } })).toBeUndefined()
     expect(operatorFact({ code: 'runs', params: { done: 3, lost: 0, other: ['skipped'], other_n: [2] } })).toBeDefined()
     expect(operatorFact({ code: 'runs', params: { done: 3, lost: 0, other: ['nyitott'], other_n: [2] } })).toBeUndefined()
     expect(operatorFact({ code: 'runs', params: { done: 3, lost: 0, other: ['skipped'], other_n: [] } })).toBeUndefined()
+  })
+
+  it('model: measured_other only beside a null measured, and always a bool (Dani 92524 #1)', () => {
+    const f = (measured: unknown, other: unknown) => operatorFact({ code: 'model', params: { measured: measured as string, measured_other: other as boolean, configured: 'claude-opus-5-5', source: 'env', differs: true } })
+    expect(f(null, true)).toBeDefined()
+    expect(f(null, false)).toBeDefined()
+    expect(f('claude-opus-5-5', false)).toBeDefined()
+    expect(f('claude-opus-5-5', true)).toBeUndefined()
+    expect(f(null, 'yes')).toBeUndefined()
+    expect(f(null, 1)).toBeUndefined()
+    expect(operatorFact({ code: 'model', params: { measured: null, configured: 'claude-opus-5-5', source: 'env', differs: true } })).toBeUndefined()
+  })
+
+  it('fallback: hidden is a whole number, and chain plus hidden stay within the bound (Dani 92524 #2)', () => {
+    const f = (chain: string[], hidden: unknown) => operatorFact({ code: 'fallback', params: { enabled: true, chain, hidden: hidden as number } })
+    expect(f(['claude-opus-5-5'], 3)).toBeDefined()
+    expect(f(['claude-opus-5-5'], 19)).toBeDefined()
+    expect(f(['claude-opus-5-5'], 20)).toBeUndefined()
+    expect(f([], 21)).toBeUndefined()
+    expect(f([], 1.5)).toBeUndefined()
+    expect(f([], -1)).toBeUndefined()
+    expect(f(Array(21).fill('claude-opus-5-5'), 0)).toBeUndefined()
+    expect(operatorFact({ code: 'fallback', params: { enabled: true, chain: [] } })).toBeUndefined()
   })
 
   it('every schema field name is a plain key', () => {

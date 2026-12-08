@@ -3342,6 +3342,8 @@ window._i18n.en = {
   'operator.health.value.session_missing': 'cannot be measured (the tmux session was not found)',
   'operator.health.value.model_measured': '{model} (measured)',
   'operator.health.value.model_unmeasured': 'cannot be measured (no assistant line in the transcript)',
+  'operator.health.value.model_measured_other': 'the provider\'s own model (measured; the id is not shown in this view)',
+  'operator.health.value.fallback_hidden': '+ {n} more, not shown in this view',
   'operator.health.value.model_configured': 'set to {model} ({source})',
   'operator.health.value.model_source.env': '.env MAIN_AGENT_MODEL',
   'operator.health.value.model_source.settings': '.claude/settings.json',

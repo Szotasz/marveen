@@ -61,6 +61,14 @@ CASES.push(
   { row: 'model', name: 'not measured (default)', m: modelMeasure(null, { model: 'claude-opus-5-5', source: 'szállított alapérték', key: 'default' }), hu: 'same' },
   { row: 'fallback', name: 'on, a chain', m: fallbackMeasure({ enabled: true, chain: ['claude-opus-5-5', 'claude-sonnet-5-5'] }), hu: 'same' },
   { row: 'fallback', name: 'off', m: fallbackMeasure({ enabled: false, chain: ['claude-opus-5-5'] }), hu: 'same' },
+  // Dani 92524 (C): a provider id outside the model shape goes out as a flag or a count, never as text.
+  { row: 'model', name: 'a router id the shape does not take', m: modelMeasure('openai/gpt-5.1:free', { model: 'claude-sonnet-5-5', source: '.env MAIN_AGENT_MODEL', key: 'env' }),
+    hu: 'a szolgáltató saját modellje (mérve; az azonosító ebben a nézetben nem látszik) · beállítva claude-sonnet-5-5 (.env MAIN_AGENT_MODEL) · ELTÉR a beállítottól' },
+  { row: 'model', name: 'the router\'s dotted Claude id', m: modelMeasure('claude-sonnet-5.5', { model: 'claude-sonnet-5-5', source: '.env MAIN_AGENT_MODEL', key: 'env' }), hu: 'same' },
+  { row: 'fallback', name: 'chain entries the shape does not take', m: fallbackMeasure({ enabled: true, chain: ['claude-opus-5-5', 'MiniMax-M2', 'qwen3:8b'] }),
+    hu: 'be · claude-opus-5-5 + 2 további, ebben a nézetben nem látszó' },
+  { row: 'fallback', name: 'no entry in the shape', m: fallbackMeasure({ enabled: false, chain: ['Kimi/K2', 'srv1.example.com/x'] }),
+    hu: 'ki · + 2 további, ebben a nézetben nem látszó' },
   { row: 'auth', name: 'OAuth env', m: authMeasure('oauth_env'), hu: 'same' },
   { row: 'auth', name: 'API key env', m: authMeasure('api_key_env'), hu: 'same' },
   { row: 'auth', name: 'CLI login', m: authMeasure('cli_login'), hu: 'same' },
@@ -74,6 +82,8 @@ CASES.push(
 NO_FACT.push(
   { row: 'version', name: 'git answered in another shape', m: versionMeasure('1.47.0', 'fatal: not a git repository') },
   { row: 'version', name: 'package.json without a version', m: versionMeasure(undefined, 'a1b2c3d, 2026-12-08'), layer: 'schema' },
+  { row: 'fallback', name: 'a chain longer than the bound', m: fallbackMeasure({ enabled: true, chain: Array.from({ length: 21 }, (_, i) => `claude-m-${i}`) }) },
+  { row: 'model', name: 'a configured id outside the model shape', m: modelMeasure(null, { model: 'Custom/Model', source: '.env MAIN_AGENT_MODEL', key: 'env' }), layer: 'schema' },
 )
 
 // ---- KERET -------------------------------------------------------------------------------------------------------
@@ -240,6 +250,26 @@ describe('every row: text and fact from one input; the page writes the fact', ()
   }
 })
 
+describe('MARVEEN: a provider id never goes out as text (Dani 92524 (C))', () => {
+  it('the router id is in the sentence, never in the fact; the page writes the flag and the count', () => {
+    const m = modelMeasure('openai/gpt-5.1:free', { model: 'claude-sonnet-5-5', source: '.env MAIN_AGENT_MODEL', key: 'env' })
+    expect(m.text).toContain('openai/gpt-5.1:free (mérve)')
+    expect(operatorFact(m.fact)?.params).toMatchObject({ measured: null, measured_other: true, differs: true })
+    expect(JSON.stringify(operatorFact(m.fact))).not.toContain('gpt')
+    expect(shown('en', m)).toContain("the provider's own model (measured; the id is not shown in this view)")
+    const fb = fallbackMeasure({ enabled: true, chain: ['claude-opus-5-5', 'srv1.example.com/x', 'qwen3:8b'] })
+    expect(operatorFact(fb.fact)?.params).toEqual({ enabled: true, chain: ['claude-opus-5-5'], hidden: 2 })
+    expect(JSON.stringify(operatorFact(fb.fact))).not.toMatch(/srv1|qwen/)
+    expect(shown('en', fb)).toBe('on · claude-opus-5-5 + 2 more, not shown in this view')
+  })
+  it('the two new texts have keys in hu and en', () => {
+    for (const k of ['model_measured_other', 'fallback_hidden']) {
+      expect(LANG.hu![`operator.health.value.${k}`], k).toBeTruthy()
+      expect(LANG.en![`operator.health.value.${k}`], k).toBeTruthy()
+    }
+  })
+})
+
 describe('MARVEEN: the model mismatch is measured, not only carried', () => {
   it('a measured model other than the configured one says so in the text and in the fact', () => {
     const m = modelMeasure('claude-sonnet-5-5', { model: 'claude-opus-5-5[1m]', source: '.claude/settings.json', key: 'settings' })
@@ -348,6 +378,8 @@ describe('Samu 92473: coverage, listed', () => {
     expect(NO_FACT.map(c => `${c.row}: ${c.name}`)).toEqual([
       'version: git answered in another shape',
       'version: package.json without a version',
+      'fallback: a chain longer than the bound',
+      'model: a configured id outside the model shape',
       'runs: an outcome the page does not know (the column is free text)',
       'runs: a status the page does not know',
       'telegram_patch: a cache folder that is not a version',

@@ -33,6 +33,9 @@ const count = int(1e9)
 const bytes = int(2 ** 53 - 1)
 const percent = int(100_000)
 
+/** The longest fallback chain the operator learns about (the shown entries and the hidden count together). */
+export const FALLBACK_CHAIN_MAX = 20
+
 /** The run buckets the page names; any other outcome or status in the window drops the whole fact (Samu 92468 #2). */
 export const RUN_BUCKETS = ['abandoned', 'interrupted', 'unauth', 'failed', 'done-unverified', 'open', 'closed_no_outcome',
   'skipped', 'skipped-precheck', 'missed', 'error'] as const
@@ -46,8 +49,11 @@ export const HEALTH_FACT_SCHEMA: Readonly<Record<string, Readonly<Record<string,
   version: { version: semver, commit: nullable(sha), date: nullable(date) },
   running_for: { seconds },
   session_missing: {},
-  model: { measured: nullable(model), configured: model, source: oneOf('env', 'settings', 'default'), differs: bool },
-  fallback: { enabled: bool, chain: listOf(model, 8) },
+  // measured_other: the provider answered with an id outside the model shape (a router or other provider id); it is
+  // not sent, only that there was one (Dani 92524 (C)). Only with measured null, checked below.
+  model: { measured: nullable(model), measured_other: bool, configured: model, source: oneOf('env', 'settings', 'default'), differs: bool },
+  // chain: the entries in the model shape; hidden: how many were left out. Together at most FALLBACK_CHAIN_MAX.
+  fallback: { enabled: bool, chain: listOf(model, FALLBACK_CHAIN_MAX), hidden: int(FALLBACK_CHAIN_MAX) },
   auth: { mode: oneOf('oauth_env', 'api_key_env', 'cli_login') },
   context: { tokens: nullable(count), gate: bool, threshold: nullable(count) },
   cache: { percent },
@@ -90,6 +96,8 @@ export function operatorFact(f: HealthFact | undefined): HealthFact | undefined 
   if (keys.length !== want.length || !want.every(k => Object.hasOwn(params, k))) return undefined
   for (const k of want) if (!schema[k]!(params[k])) return undefined
   if (f.code === 'runs' && (params.other as unknown[]).length !== (params.other_n as unknown[]).length) return undefined
+  if (f.code === 'model' && params.measured_other === true && params.measured !== null) return undefined
+  if (f.code === 'fallback' && (params.chain as unknown[]).length + (params.hidden as number) > FALLBACK_CHAIN_MAX) return undefined
   const out: Record<string, unknown> = {}
   for (const k of want) out[k] = Array.isArray(params[k]) ? [...(params[k] as unknown[])] : params[k]
   return want.length ? { code: f.code, params: out as HealthFact['params'] } : { code: f.code }

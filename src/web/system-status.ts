@@ -37,7 +37,7 @@ import { getAgentRunningSince } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { listScheduledTasks } from './scheduled-tasks-io.js'
 import { computeNextRun } from './cron.js'
-import { RUN_BUCKETS, SEMVER_RE } from './operator-health-facts.js'
+import { RUN_BUCKETS, SEMVER_RE, MODEL_RE, FALLBACK_CHAIN_MAX } from './operator-health-facts.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -322,16 +322,25 @@ export function modelMeasure(measured: string | null, conf: { model: string; sou
   const m = measured ? `${measured} (mérve)` : notMeasurable('nincs assistant-sor a transzkriptben')
   return {
     text: `${m} · beállítva ${conf.model} (${conf.source})${differs ? ' · ELTÉR a beállítottól' : ''}`,
-    fact: { code: 'model', params: { measured: measured || null, configured: conf.model, source: conf.key, differs } },
+    fact: {
+      code: 'model',
+      params: {
+        // A provider id outside the model shape (router, openrouter, ollama...) stays in the sentence only.
+        measured: measured && MODEL_RE.test(measured) ? measured : null,
+        measured_other: !!measured && !MODEL_RE.test(measured),
+        configured: conf.model, source: conf.key, differs,
+      },
+    },
   }
 }
 
 // MARVEEN / Fallback.
+// The stored chain may hold any non-empty string: the entries outside the model shape go out only as a count.
 export function fallbackMeasure(cfg: { enabled: boolean; chain: string[] }): Measured {
-  return {
-    text: `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`,
-    fact: { code: 'fallback', params: { enabled: cfg.enabled, chain: [...cfg.chain] } },
-  }
+  const text = `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`
+  if (cfg.chain.length > FALLBACK_CHAIN_MAX) return { text }
+  const chain = cfg.chain.filter(m => MODEL_RE.test(m))
+  return { text, fact: { code: 'fallback', params: { enabled: cfg.enabled, chain, hidden: cfg.chain.length - chain.length } } }
 }
 
 // MARVEEN / Auth.
