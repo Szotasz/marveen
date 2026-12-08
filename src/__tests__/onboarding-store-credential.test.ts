@@ -50,6 +50,13 @@ const ENV = join(tmpRoot, '.env')
 const TOKEN = 'sk-ant-oat01-' + 'Tq8_-m'.repeat(16)
 
 const { tryHandleOnboarding } = await import('../web/routes/onboarding.js')
+// Every log call of the module, to show none carries the token (Dani 92114: a mutant that put it into the store's log
+// line survived the suite).
+const { logger } = await import('../logger.js')
+const logged: unknown[] = []
+for (const level of ['info', 'warn', 'error', 'debug'] as const) {
+  vi.spyOn(logger, level).mockImplementation(((...args: unknown[]) => { logged.push(args) }) as never)
+}
 // after the import: the module graph resolves tmux at load time; the running-session leg must not reach the host's
 H.noTmux = true
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -58,6 +65,7 @@ afterAll(() => { Object.defineProperty(process, 'platform', realPlatform); rmSyn
 beforeEach(() => {
   H.running = false
   H.restarts = 0
+  logged.length = 0
   rmSync(ENV, { recursive: true, force: true })
   rmSync(FLEET, { force: true })
 })
@@ -83,6 +91,8 @@ describe('POST /api/onboarding/claude-auth through storeClaudeCredential', () =>
     expect(readFileSync(ENV, 'utf-8')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}\n`)
     expect(readFileSync(FLEET, 'utf-8')).toBe(TOKEN)
     expect(JSON.stringify(r.body)).not.toContain(TOKEN)
+    expect(logged.length).toBeGreaterThan(0)
+    expect(JSON.stringify(logged)).not.toContain(TOKEN)
   })
 
   it('the same with no session running: stored, nothing restarted', async () => {
@@ -101,5 +111,6 @@ describe('POST /api/onboarding/claude-auth through storeClaudeCredential', () =>
     expect(existsSync(FLEET)).toBe(false)
     expect(H.restarts).toBe(0)
     expect(JSON.stringify(r.body)).not.toContain(TOKEN)
+    expect(JSON.stringify(logged)).not.toContain(TOKEN)
   })
 })

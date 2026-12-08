@@ -224,6 +224,19 @@ describe('where the wizard login puts the token', () => {
     noTokenAnywhere()
   })
 
+  it('the install\'s auth state is read before the probe, as on the paste route (Samu 92107 N1)', async () => {
+    // A credential that appears while the probe runs must not count as "had auth before": the restart rule reads the
+    // state before the save.
+    setClaudePlanLoginDepsForTest({
+      launch: fakeLaunch,
+      probe: async () => { fleetTokenPresent(); return 'ok' },
+      timeouts: { urlMs: 2000, codeMs: 5000, tokenMs: 2000, killMs: 100 },
+    })
+    await call('POST', '/api/claude-plans/login/start', TOKEN_AUTH, ONB)
+    await call('POST', '/api/claude-plans/login/code', TOKEN_AUTH, CODE)
+    expect(stored.map((s) => s.hadAuthBefore)).toEqual([false])
+  })
+
   it('an inconclusive probe stores it unverified', async () => {
     probeResult = 'inconclusive'
     await call('POST', '/api/claude-plans/login/start', TOKEN_AUTH, ONB)
