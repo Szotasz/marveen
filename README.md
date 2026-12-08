@@ -1,5 +1,7 @@
 # Marveen
 
+**English:** [README.en.md](README.en.md)
+
 ![Marveen Banner](banner.png)
 
 [![Node.js](https://img.shields.io/badge/Node.js-20+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
