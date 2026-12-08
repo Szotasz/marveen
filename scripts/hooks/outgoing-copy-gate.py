@@ -3208,12 +3208,14 @@ def _env_options_send(cwd, read_script, depth, cmd_words) -> bool:
 # bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and the
 # user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
 # The one shape read (Dani 38742), the JS twin's BUNFIG_PRELOAD: a `preload` word left outside it is a send.
+# Round 4 (Samu 91612, Dani 91614), as in the JS twin: a backslash outside a whole-line comment is a send too (a
+# quoted key with a \ escape ran the preload in bun 1.3.11, inline tables and the key-newline-= shape included).
 _BUNFIG_PRELOAD = re.compile(r"^[ \t]*preload[ \t]*=[ \t]*(\"[^\"\\\]\n]*\"|\[(?:[ \t\r\n,]|\"[^\"\\\]\n]*\")*\])", re.M)
 
 
 def _bunfig_sends(path, cwd, read_script, cmd_words, addressed) -> bool:
     text = read_script(path)
-    if text is None or not re.search(r"\bpreload\b", text):
+    if text is None or not re.search(r"\bpreload\b|\\", text):
         return False
     rest = text
     for m in _BUNFIG_PRELOAD.finditer(text):
@@ -3222,7 +3224,7 @@ def _bunfig_sends(path, cwd, read_script, cmd_words, addressed) -> bool:
             p = os.path.join(os.path.dirname(path), q.group(1)) if q.group(1).startswith(("./", "../")) else q.group(1)
             if _preload_sends(p, "bun", cwd, read_script, cmd_words, addressed):
                 return True
-    return bool(re.search(r"\bpreload\b", re.sub(r"(?m)^[ \t]*#.*$", "", rest)))
+    return bool(re.search(r"\bpreload\b|\\", re.sub(r"(?m)^[ \t]*#.*$", "", rest)))
 
 
 def _bun_loads_send(a, cwd, read_script, depth, cmd_words, addressed) -> bool:

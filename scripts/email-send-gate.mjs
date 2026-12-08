@@ -3306,10 +3306,15 @@ function envOptionsSend(cwd, readScript, depth, cmdWords) {
 // without a backslash or "]", the array without a comment. Measured on bun 1.3.11: a comment holding "]", a quoted key,
 // a triple-quoted literal, a \u escape and a "]" in a string all ran. A `preload` word left outside this shape (a
 // whole-line comment aside) is code this reader cannot know: a send.
+// Round 4 (Samu 91612, Dani 91614): a key can be spelled without the word, only through a \ escape in a quoted key
+// ("pre\u006coad"). Measured on bun 1.3.11, every one ran the preload: top level, under [test], as a dotted key, in a
+// one-line or multi-line inline table (test = { "pre\u006coad" = [...] }, the key AFTER the first =), and with the
+// = on the next line. So a backslash anywhere outside a whole-line comment is a send too, checked before the word.
+// The shape read above holds no backslash, so nothing this reader reads is lost by it.
 const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*("[^"\\\]\n]*"|\[(?:[ \t\r\n,]|"[^"\\\]\n]*")*\])/gm
 function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
   const text = readScript(file)
-  if (text === null || !/\bpreload\b/.test(text)) return false
+  if (text === null || !/\bpreload\b|\\/.test(text)) return false
   let rest = text
   for (const m of text.matchAll(BUNFIG_PRELOAD)) {
     rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length)
@@ -3318,7 +3323,7 @@ function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
       if (preloadSends(p, 'bun', cwd, readScript, cmdWords, addressed)) return true
     }
   }
-  return /\bpreload\b/.test(rest.replace(/^[ \t]*#.*$/gm, ''))
+  return /\bpreload\b|\\/.test(rest.replace(/^[ \t]*#.*$/gm, ''))
 }
 function bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed) {
   for (const w of cmdWords) {
