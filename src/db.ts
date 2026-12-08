@@ -3325,6 +3325,35 @@ export function updateMemory(id: number, content: string, category?: string, age
 
 // --- Daily logs ---
 
+/** The install's calendar day (APP_TZ) as YYYY-MM-DD. en-CA formats that way. */
+export function dailyLogToday(): string {
+  // Budapest calendar day, not UTC -- otherwise an entry written 00:00-02:00
+  // local time lands on the previous day and the "ma" recall query misses it.
+  return new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ })
+}
+
+/**
+ * Validate a backfill date. Returns the date, or an error string.
+ *
+ * Rejecting is the point. The route used to take only `content` and
+ * always stamped today, so a caller passing `date` for a past day got
+ * `{"ok":true}` and an entry filed under the wrong day -- and every later
+ * "is the log missing?" check still reported that day as empty. The content was
+ * there; the measurement looked elsewhere. A silent fallback to today would
+ * reproduce exactly that, so an unusable date is a 400, never a default.
+ */
+export function validateDailyLogDate(date: string): { date: string } | { error: string } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: 'date must be YYYY-MM-DD' }
+  // Catches 2026-02-31 and friends: Date normalises them to another day, so a
+  // round-trip that changes the string means the date never existed.
+  const parsed = new Date(`${date}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    return { error: `not a real date: ${date}` }
+  }
+  if (date > dailyLogToday()) return { error: `date is in the future: ${date}` }
+  return { date }
+}
+
 // Tier of the searchable copy of a log entry: cold, so the hot list (the
 // "what is in flight right now" list) does not fill up with diary lines that
 // would read as open tasks.
@@ -3352,21 +3381,20 @@ export function dailyLogMirrorText(date: string, createdAt: number, text: string
  * findable by the memory search the moment this returns (FTS comes from the
  * memories_ai trigger; the embedding follows asynchronously). Any DB error
  * rolls BOTH rows back and throws. Content-filter decisions are the caller's:
- * a refused entry is simply appended with `mirror: false`.
+ * a refused entry is simply appended with `mirror: false`. With `date` the
+ * entry is filed under that day (validated by the caller with
+ * validateDailyLogDate) instead of today.
  */
 export function appendDailyLog(
   agentId: string,
   content: string,
-  opts: { mirror?: boolean } = {},
+  opts: { mirror?: boolean; date?: string } = {},
 ): { id: number; memoryId: number | null } {
   const now = Math.floor(Date.now() / 1000)
-  // Budapest calendar day, not UTC -- otherwise an entry written 00:00-02:00
-  // local time lands on the previous day and the "ma" recall query misses it.
-  // en-CA formats as YYYY-MM-DD.
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ })
-  const mirror = opts.mirror === true ? dailyLogMirrorText(today, now, content) : null
+  const day = opts.date ?? dailyLogToday()
+  const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content) : null
   const result = db.transaction((): { id: number; memoryId: number | null } => {
-    const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, today, content, now)
+    const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, day, content, now)
     const id = Number(info.lastInsertRowid)
     if (!mirror) return { id, memoryId: null }
     const memoryId = insertMemoryRow(agentId, mirror.content, DAILY_LOG_MIRROR_CATEGORY, mirror.keywords, true, 'episodic', now)
