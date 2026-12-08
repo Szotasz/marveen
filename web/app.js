@@ -4619,11 +4619,27 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || t('common.unknown'))
+      // HOSTINGERAUTOSTART1208: the agent starts only with the owner's texts, so a failed save leaves it stopped.
+      throw new Error(t('agents.wizard.not_started_save_failed', { reason: err.error || t('common.unknown') }))
+    }
+
+    // HOSTINGERAUTOSTART1208: the new agent starts here, at the end of the wizard, with the texts saved above, through
+    // the same /start the agent page uses. A failed start is not a failed create: the agent exists, and the warning
+    // says why it did not start.
+    let notStarted = null
+    try {
+      const st = await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' })
+      if (!st.ok) {
+        const e = await st.json().catch(() => ({}))
+        if (e.error !== 'Agent is already running') notStarted = String(e.error || '') || t('common.unknown')
+      }
+    } catch (e) {
+      notStarted = (e && e.message) || t('common.unknown')
     }
 
     closeModal(agentWizardOverlay)
-    showToast(t('agents.wizard.created'), 'success')
+    if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
+    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : notStarted }), { kind: 'warn', duration: 12000 })
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.

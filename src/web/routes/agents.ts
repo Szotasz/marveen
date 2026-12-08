@@ -130,6 +130,7 @@ import {
 } from '../agent-scaffold.js'
 
 import {
+  type StartOpts,
   isAgentRunning,
   agentRunState,
   startAgentProcess,
@@ -879,6 +880,18 @@ export function applyAgentTeam(name: string, data: any): { ok: true; team: TeamC
   // displayName); only touched when the request carries it.
   if (typeof data.tagline === 'string') writeAgentTagline(name, data.tagline)
   return { ok: true, team: next, tagline: readAgentTagline(name), warnings, cycleRejected }
+}
+
+/** POST /api/agents/:name/start's start, lifted out (HOSTINGERAUTOSTART1208): the approved create starts its new agent
+ *  through it, so there is one start path. Never the main agent. A start that ran (or found the agent running) records the operator's
+ *  intent, so the monitor keeps the agent up across shared tmux-server restarts and reboots (agent-desired-state.ts). */
+export async function startAgentAndKeepUp(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
+  // The main agent's lifecycle is service-managed. The route refuses it before this call; the guard is here too, so no
+  // caller of the shared start can start it.
+  if (isMainChannelsAgent(name)) return { ok: false, error: 'Main agent lifecycle is service-managed' }
+  const result = await startAgentProcess(name, opts)
+  if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+  return result
 }
 
 /** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
@@ -2434,10 +2447,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const startBody = await readBodyOrRefuse(req, res)
     if (!startBody) return true
     try { startFresh = JSON.parse(startBody.toString() || '{}').fresh === true } catch {}
-    const result = await startAgentProcess(name, { fresh: startFresh })
-    // Record operator intent so the monitor keeps this agent up across shared
-    // tmux-server restarts / reboots (see agent-desired-state.ts).
-    if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+    const result = await startAgentAndKeepUp(name, { fresh: startFresh })
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
     return true
