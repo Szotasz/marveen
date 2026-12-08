@@ -1992,6 +1992,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: (v) => (v === '' || /^[a-z][a-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (kisbetű, szám, kötőjel, aláhúzás).'),
   },
   {
+    // GROMZOVOICEPROVIDER1207 5a (D1, Samu 38880; Dani 38891): the voices the owner may choose from the app. No voice
+    // name is in the code: the owner (Marveen) fills this from the provider's live source.
+    key: 'VOICE_LIVE_OPENAI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hang további választható hangjai az appban, vesszővel elválasztva (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[a-z][a-z0-9_-]{0,31}$/),
+  },
+  {
     key: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL',
     type: 'string',
     default: '',
@@ -2039,7 +2053,32 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     overridesOnly: true,
     validate: (v) => (v === '' || /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (betű, szám, kötőjel, aláhúzás).'),
   },
+  {
+    // GROMZOVOICEPROVIDER1207 5a: as VOICE_LIVE_OPENAI_VOICES, for Gemini Live.
+    key: 'VOICE_LIVE_GEMINI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'A Gemini Live további választható hangjai az appban, vesszővel elválasztva, ahogy a szolgáltató írja (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[A-Za-z][A-Za-z0-9_-]{0,31}$/),
+  },
 ]
+
+/** A voice list setting's check (GROMZOVOICEPROVIDER1207 5a): comma-separated, every item of the provider's voice
+ *  shape, at most 50, no duplicates. The same rule as parseVoiceList in web/voice-token.ts (pinned by a test). */
+function voiceListError(v: string, shape: RegExp): string | null {
+  const text = v.trim()
+  if (text === '') return null
+  const items = text.split(',').map((x) => x.trim())
+  if (items.length > 50) return 'Legfeljebb 50 hang adható meg.'
+  if (items.some((x) => !shape.test(x))) return 'Minden elem hangnév kell legyen (betű, szám, kötőjel, aláhúzás), vesszővel elválasztva.'
+  if (new Set(items).size !== items.length) return 'Egy hang csak egyszer szerepelhet.'
+  return null
+}
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {
   return SETTINGS_REGISTRY.find((s) => s.key === key)
