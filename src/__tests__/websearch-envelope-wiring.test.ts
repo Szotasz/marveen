@@ -127,6 +127,24 @@ describe('WebSearch envelope: where it lands', () => {
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })
 
+  it('GWSENVELOPEFLEET1208: the pre-stripe managed group and the Read group added beside it become the one managed group', () => {
+    // The shape measured on every sub-agent of a fleet installed before #2809: the pre-stripe group (kept as an
+    // operator group until now) and the single-tool Read group the UNTRUSTEDREAD1126 migration added beside it.
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright)__.*'
+    const env = () => ({ type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 })
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [env(), own] }, { matcher: 'Read', hooks: [env()] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    for (const tool of ['mcp__stripe__x', 'mcp__claude_ai_Gmail__x', 'mcp__Claude_Browser__x', 'mcp__google-workspace__manage_email', 'Read']) {
+      expect(new RegExp(String(groups[0].matcher)).test(tool), tool).toBe(true)
+    }
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
   it('empty settings get exactly one managed group, the full managed matcher', () => {
     const s: Record<string, any> = {}
     expect(injectWebSearchEnvelope(s)).toBe(true)

@@ -2958,6 +2958,10 @@ export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'go
 export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
+// GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
+// 2026-12-08: every sub-agent of a fleet installed before #2809 still held it, kept as an operator group, so none of
+// the servers added since (stripe, the claude.ai connectors, the browser MCPs, google-workspace) got the envelope.
+const PRE_STRIPE_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright)__.*'
 // UNTRUSTEDREAD1126: the managed matcher before Read joined it. Also ours: an existing sub-agent's group is replaced
 // in place by the new one, not kept beside it as an operator group (which would leave two envelope groups).
 const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
@@ -3019,7 +3023,8 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   const kept: G[] = []
   for (const g of prev) {
     const managed = typeof g?.matcher === 'string' && (
-      g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_READ_ENVELOPE_MATCHER ||
+      g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
+      g.matcher === PRE_READ_ENVELOPE_MATCHER ||
       g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
