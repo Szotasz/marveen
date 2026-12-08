@@ -11,9 +11,11 @@ import vm from 'node:vm'
 import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
   quotaMeasure, planMeasure, taskRunsMeasure, trafficMeasure, telegramPluginPatchMeasure, errorLogMeasure, ALL_PLUGIN_PATCHES,
-  claudeVersionMeasure, storageMeasure,
+  claudeVersionMeasure, storageMeasure, getSystemStatus, liveBlockSpecs,
   type Measured,
 } from '../web/system-status.js'
+import { projectSystemStatus, OPERATOR_HEALTH_ROWS } from '../web/routes/operator.js'
+import { initDatabase } from '../db.js'
 import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS, PLUGIN_PATCH_NAMES } from '../web/operator-health-facts.js'
 import type { HealthFact } from '../web/system-status.js'
 
@@ -271,6 +273,79 @@ describe('the codes and the page agree, both ways', () => {
     const pending = Object.keys(HEALTH_FACT_SCHEMA).filter(c => !covered.has(c))
     expect(pending).toEqual(PENDING_BLOCK_CODES)
   })
+})
+
+// ---- Samu 92473: every notMeasurable() call site, accounted for -------------------------------------------------
+// Each call's argument, as written in system-status.ts, with where its row stands for the operator. A new call
+// fails this test until it is placed here: either it has a code, or its row is not one the operator sees.
+type Place = { code: string } | { notOperator: string }
+const NOT_MEASURABLE_SITES: Array<[string, Place]> = [
+  ["'nincs ilyen ablak a leolvasásban'", { code: 'quota_window_missing' }],
+  ["'az ablak lejárt, azóta nincs új leolvasás'", { code: 'quota_window_expired' }],
+  ['why', { code: 'quota_missing' }],
+  ['`elavult leolvasás, ${formatDuration(age)}`', { code: 'quota_stale' }],
+  ["'a keret-leolvasás nem hordozza a csomag nevét'", { code: 'plan_unknown' }],
+  ["'a tmux session nem található'", { code: 'session_missing' }],
+  ["'nincs assistant-sor a transzkriptben'", { code: 'model' }],
+  ["'nincs env-token; a CLI saját bejelentkezése'", { code: 'auth' }],
+  ["'nincs usage a transzkriptben'", { code: 'context' }],
+  ["'nincs transzkript'", { code: 'cache_no_transcript' }],
+  ["'nincs usage az utolsó 24 órában'", { code: 'cache_no_usage' }],
+  ["'az állapotfájlban nincs cache-útvonal'", { code: 'patch_no_root' }],
+  ['store.error', { code: 'storage' }],
+  ["'stat hiba'", { code: 'storage' }],
+  ["'nincs bot-token a Discord csatorna .env-jében'", { notOperator: 'Párosítás' }],
+  ["'a token nem a szokott alakú'", { notOperator: 'Párosítás' }],
+  ["'nincs DISCORD_OWNER_USER_ID'", { notOperator: 'Párosítás' }],
+  ["'nincs bot-token a csatorna .env-jében'", { notOperator: 'Párosítás' }],
+  ["'a bot neve még nincs lekérdezve'", { notOperator: 'Párosítás' }],
+  ["'nincs ALLOWED_CHAT_ID'", { notOperator: 'Párosítás' }],
+  ["'nincs párosított gazda'", { notOperator: 'Chat-parancsok' }],
+]
+
+function notMeasurableCalls(): string[] {
+  const src = readFileSync(new URL('../web/system-status.ts', import.meta.url), 'utf-8')
+  const out: string[] = []
+  for (let i = src.indexOf('notMeasurable('); i >= 0; i = src.indexOf('notMeasurable(', i + 1)) {
+    let depth = 1
+    let j = i + 'notMeasurable('.length
+    const start = j
+    while (depth) { const c = src[j++]; if (c === '(') depth++; else if (c === ')') depth-- }
+    out.push(src.slice(start, j - 1))
+  }
+  return out.filter(a => a !== 'reason: string')
+}
+
+describe('Samu 92473: coverage, listed', () => {
+  it('every notMeasurable() call site has a code or a row the operator does not see', () => {
+    expect(notMeasurableCalls().sort()).toEqual(NOT_MEASURABLE_SITES.map(([a]) => a).sort())
+    const operatorLabels = new Set(Object.values(OPERATOR_HEALTH_ROWS).flatMap(b => Object.keys(b.rows)))
+    for (const [arg, place] of NOT_MEASURABLE_SITES) {
+      if ('code' in place) expect(Object.hasOwn(HEALTH_FACT_SCHEMA, place.code), arg).toBe(true)
+      else expect(operatorLabels.has(place.notOperator), arg).toBe(false)
+    }
+  })
+
+  it('the branches without a fact are exactly these (a new one has to be added here, on purpose)', () => {
+    expect(NO_FACT.map(c => `${c.row}: ${c.name}`)).toEqual([
+      'version: git answered in another shape',
+      'version: package.json without a version',
+      'runs: an outcome the page does not know (the column is free text)',
+      'runs: a status the page does not know',
+      'telegram_patch: a cache folder that is not a version',
+      'claude_code: an answer that is not a version',
+      'claude_code: a host name in the version place',
+    ])
+  })
+
+  it('the 17 operator rows each give a valid fact from the live collectors, here', async () => {
+    initDatabase(':memory:')
+    const blocks = projectSystemStatus(await getSystemStatus({ noCache: true, specs: liveBlockSpecs() }))
+    const rows = blocks.flatMap(b => b.rows.map(r => ({ key: `${b.key}.${r.key}`, code: r.fact?.code })))
+    expect(rows).toHaveLength(17)
+    expect(rows.filter(r => !r.code)).toEqual([])
+    for (const b of blocks) for (const r of b.rows) expect(PAGE.hu(r.fact), `${b.key}.${r.key}`).toBeTruthy()
+  }, 20_000)
 })
 
 /** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
