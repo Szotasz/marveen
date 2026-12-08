@@ -209,9 +209,12 @@ function ownedByCaller(t, key) {
 //     store/config-overrides.json (fleet review of #3064, condition (a): an opt-in per install, default off). Off, the
 //     pair is on the main agent's list as well and the operator writes it by hand. The switch file itself is on the
 //     common list above, so no agent flips it; the dashboard writes it through its owner-gated settings route.
-//   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse, no
-//     "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the file or of a
-//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list).
+//   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse,
+//     Elicitation, no "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the
+//     file or of a local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common
+//     list). Elicitation is more than the other two: with the switch on, the main agent can answer a NAMED MCP
+//     server's elicitation in every sub-agent (a literal server-name matcher is required, and the notice names the
+//     servers). The install owner accepted that deliberately.
 // What no extra can do, by construction (extra-hook-entries.ts): replace, remove or reorder a built-in gate, or point
 // outside local-hooks/.
 export const EXTRA_HOOKS_PAIR = [
