@@ -155,20 +155,44 @@ const run = (path: string, extra: Partial<Parameters<typeof fillWebLogin>[0]> = 
 
 describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   beforeAll(async () => {
-    const [pa, pb, pc] = [await freePort(), await freePort(), await freePort()]
+    const [pa, pb] = [await freePort(), await freePort()]
     A = `http://127.0.0.1:${pa}`
     B = `http://localhost:${pb}`
     servers = [siteA().listen(pa, '127.0.0.1'), siteB().listen(pb, '127.0.0.1')]
     profile = mkdtempSync(join(tmpdir(), 'vl-filler-profile-'))
     writePasswordManagerOff(profile)
-    // The product's own launch arguments, headless here and without the sandbox (CI runners).
-    const args = agentBrowserArgs(profile, pc, {}, 'darwin').filter((a) => a !== 'about:blank')
-    chrome = spawn(CHROME!, [...args, '--headless=new', '--no-sandbox', 'about:blank'], { stdio: 'ignore' })
-    cdp = `http://127.0.0.1:${pc}`
-    for (let i = 0; i < 80; i++) {
-      try { if ((await fetch(`${cdp}/json/version`)).ok) break } catch { /* not yet */ }
+    // The product's own launch arguments, headless here and without the sandbox (CI runners). Port 0: Chrome picks
+    // a free debugging port itself and writes it to DevToolsActivePort. A port picked here could be taken by another
+    // test before Chrome binds it, and Chrome does not exit then: it logs the bind error and keeps running.
+    const args = agentBrowserArgs(profile, 0, {}, 'darwin').filter((a) => a !== 'about:blank')
+    chrome = spawn(CHROME!, [...args, '--headless=new', '--no-sandbox', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+    // The start's stderr is kept for the error below; the pipe is drained for the whole run.
+    let startErr = ''
+    let starting = true
+    chrome.stderr!.on('data', (d: Buffer) => { if (starting) startErr = (startErr + d.toString()).slice(-2000) })
+    let exited: string | null = null
+    chrome.once('exit', (code, signal) => { exited = `exit code ${code}, signal ${signal}` })
+    chrome.once('error', (e) => { exited = `spawn error ${e.message}` })
+    const tail = (): string => startErr.trim().split('\n').slice(-5).join('\n')
+    // The wait runs to just under the hook's 60 s, and ends with a reason, not with the connect's ECONNREFUSED.
+    const deadline = Date.now() + 50_000
+    for (;;) {
+      if (exited) throw new Error(`Chrome exited before its DevTools came up (${exited}). Its stderr ended with:\n${tail()}`)
+      let port = ''
+      try { port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf-8').split('\n')[0]!.trim() } catch { /* not yet */ }
+      if (/^\d+$/.test(port)) {
+        cdp = `http://127.0.0.1:${port}`
+        try { if ((await fetch(`${cdp}/json/version`, { signal: AbortSignal.timeout(2000) })).ok) break } catch { /* not yet */ }
+      }
+      if (Date.now() > deadline) {
+        chrome.kill('SIGTERM')
+        throw new Error(port
+          ? `Chrome's DevTools did not answer on port ${port} within 50 s. Its stderr ended with:\n${tail()}`
+          : `Chrome did not write DevToolsActivePort into its profile within 50 s. Its stderr ended with:\n${tail()}`)
+      }
       await new Promise((r) => setTimeout(r, 250))
     }
+    starting = false
     observer = await chromium.connectOverCDP(cdp)
   }, 60_000)
 
