@@ -1,4 +1,5 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 // Claude Code stores a session's transcripts under
 // <config root>/projects/<encoded working dir>/. This module is the ONE
 // encoder for that directory name; every reader and launcher in the tree
@@ -41,5 +42,25 @@ export function projectDirHasSession(projectDir: string): boolean {
     return readdirSync(projectDir, { withFileTypes: true }).some((e) => e.isFile() && e.name.endsWith('.jsonl'))
   } catch {
     return false
+  }
+}
+
+/**
+ * The newest *.jsonl transcript directly in a Claude Code project folder (by mtime; a tie goes to the greater name):
+ * the one `claude --continue` would resume, named in the launch log. Null for a missing/unreadable folder or one
+ * without a transcript. Never throws.
+ */
+export function latestSession(projectDir: string): { id: string; mtimeMs: number } | null {
+  try {
+    let best: { name: string; mtimeMs: number } | null = null
+    for (const e of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!e.isFile() || !e.name.endsWith('.jsonl')) continue
+      let mtimeMs: number
+      try { mtimeMs = statSync(join(projectDir, e.name)).mtimeMs } catch { continue }
+      if (!best || mtimeMs > best.mtimeMs || (mtimeMs === best.mtimeMs && e.name > best.name)) best = { name: e.name, mtimeMs }
+    }
+    return best ? { id: best.name.slice(0, -'.jsonl'.length), mtimeMs: best.mtimeMs } : null
+  } catch {
+    return null
   }
 }
