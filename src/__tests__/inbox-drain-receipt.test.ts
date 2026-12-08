@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -19,6 +19,7 @@ vi.mock('../config.js', async (importOriginal) => ({
 
 const dbm = await import('../db.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
+const { OWNER_REDELIVERY_NOTE } = await import('../web/agent-message-wrap.js')
 
 const HEX64 = /^[0-9a-f]{64}$/
 let server: http.Server
@@ -190,6 +191,39 @@ describe('refused requests touch no message state', () => {
       expect(r.status).toBeGreaterThanOrEqual(400)
       expect(r.body).toHaveProperty('error')
       expectPending(m.id)
+    })
+  }
+})
+
+// B1 (#3355 review): the signed delivery is counted at the ACK, so a signed owner row whose lease lapsed is still
+// owner voice on the next reservation. It must then say that it was handed out once already.
+describe('a signed owner-voice row reserved again after its lease lapsed', () => {
+  const cases = [
+    ['telegram-coordinator', 'INBOUND MESSAGE NOTICE'],
+    ['desktop-companion', 'OWNER MESSAGE NOTICE'],
+  ] as const
+  for (const [from, notice] of cases) {
+    it(`${from}: the first reservation is unmarked owner voice, the second is owner voice marked as a redelivery`, async () => {
+      mkdirSync(join(TMP, 'store'), { recursive: true })
+      const m = dbm.createAgentMessage(from, 'main-fixture', 'send the offer to the customer once')
+      expect(m.inbound_sig).toMatch(HEX64)
+
+      const first = await reserve()
+      reserveOk(first.body)
+      expect(first.body.text).toContain(notice)
+      expect(first.body.text).toContain('send the offer to the customer once')
+      expect(first.body.text).not.toContain(OWNER_REDELIVERY_NOTE)
+
+      vi.setSystemTime(T0.getTime() + 31_000)
+      const second = await reserve()
+      reserveOk(second.body)
+      expect(second.body.text).toContain(notice)
+      const note = second.body.text.indexOf(OWNER_REDELIVERY_NOTE)
+      expect(note).toBeGreaterThan(-1)
+      expect(note).toBeLessThan(second.body.text.indexOf('send the offer to the customer once'))
+
+      expect((await ack(second.body.receipt)).body.acknowledged).toBe(1)
+      expect(row(m.id).status).toBe('delivered')
     })
   }
 })
