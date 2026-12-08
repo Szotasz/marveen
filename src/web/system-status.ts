@@ -37,6 +37,7 @@ import { getAgentRunningSince } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { listScheduledTasks } from './scheduled-tasks-io.js'
 import { computeNextRun } from './cron.js'
+import { RUN_BUCKETS } from './operator-health-facts.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -191,7 +192,16 @@ export interface TaskRunRow {
 // status. skipped-precheck stays apart from skipped. Empty window -> "nincs
 // adat", never "0 hiba".
 export function summarizeTaskRuns(rows: TaskRunRow[]): string {
-  if (rows.length === 0) return 'nincs adat (üres ablak)'
+  return taskRunsMeasure(rows).text
+}
+
+// The run buckets' names as the fact carries them; the two Hungarian bucket names get a plain id.
+const RUN_BUCKET_ID: Readonly<Record<string, string>> = { 'nyitott': 'open', 'lezárt, kimenet nélkül': 'closed_no_outcome' }
+
+// ÜTEMEZŐ / Körök. The outcome and status names come from the DB (a free TEXT column): a name outside the page's
+// closed list gives no fact at all, never a raw name in one (Samu 92468 #2, Dani 92470).
+export function taskRunsMeasure(rows: TaskRunRow[]): Measured {
+  if (rows.length === 0) return { text: 'nincs adat (üres ablak)', fact: { code: 'runs_empty' } }
   const buckets = new Map<string, number>()
   const add = (k: string) => buckets.set(k, (buckets.get(k) ?? 0) + 1)
   for (const r of rows) {
@@ -208,11 +218,17 @@ export function summarizeTaskRuns(rows: TaskRunRow[]): string {
   buckets.delete('lost')
   buckets.delete('lost-giveup')
   const parts = [`lefutott ${done}`]
+  const other: string[] = []
+  const otherN: number[] = []
   for (const [k, n] of [...buckets.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
     parts.push(`${k} ${n}`)
+    other.push(RUN_BUCKET_ID[k] ?? k)
+    otherN.push(n)
   }
   parts.push(`elveszett ${lost}`)
-  return parts.join(' · ')
+  const text = parts.join(' · ')
+  if (!other.every(k => (RUN_BUCKETS as readonly string[]).includes(k))) return { text }
+  return { text, fact: { code: 'runs', params: { done, lost, other, other_n: otherN } } }
 }
 
 // Cache hit ratio over a fixed window (CMD920 open question 2: last 24 h):
@@ -638,7 +654,7 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
             const rows = getDb().prepare(
               'SELECT status, outcome, completed_at FROM task_runs WHERE ts >= ?',
             ).all(now - 24 * 3600_000) as TaskRunRow[]
-            return summarizeTaskRuns(rows)
+            return taskRunsMeasure(rows)
           },
         },
         {

@@ -369,6 +369,13 @@
     quota_missing: (p) => need(V + 'quota_missing.' + p.reason),
     quota_stale: (p) => need(V + 'quota_stale', { age: fmtSpan(p.age_s) }),
     plan_unknown: () => need(V + 'plan_unknown'),
+    // ÜTEMEZŐ: every bucket name must have its text, or the whole line gives up (no raw name on the page)
+    runs_empty: () => need(V + 'runs_empty'),
+    runs: (p) => [
+      need(V + 'runs_done', { n: p.done }),
+      ...p.other.map((name, i) => need(V + 'runs_bucket.' + name, { n: p.other_n[i] })),
+      need(V + 'runs_lost', { n: p.lost }),
+    ].join(' · '),
   }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null

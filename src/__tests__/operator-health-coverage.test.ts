@@ -8,10 +8,10 @@ import vm from 'node:vm'
 
 import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
-  quotaMeasure, planMeasure,
+  quotaMeasure, planMeasure, taskRunsMeasure,
   type Measured,
 } from '../web/system-status.js'
-import { operatorFact, HEALTH_FACT_SCHEMA } from '../web/operator-health-facts.js'
+import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS } from '../web/operator-health-facts.js'
 import type { HealthFact } from '../web/system-status.js'
 
 // ---- the shipped page's factText(), with the shipped language files ----------------------------------------------
@@ -94,6 +94,38 @@ describe('KERET: a window with a reset time', () => {
   })
 })
 
+// ---- ÜTEMEZŐ ------------------------------------------------------------------------------------------------------
+type Run = Parameters<typeof taskRunsMeasure>[0][number]
+const fired = (outcome: string | null, completed = true): Run => ({ status: 'fired', outcome, completed_at: completed ? 1 : null }) as Run
+const marker = (status: string): Run => ({ status, outcome: null, completed_at: 1 }) as Run
+CASES.push(
+  { row: 'runs', name: 'an empty window', m: taskRunsMeasure([]), hu: 'same' },
+  { row: 'runs', name: 'done and lost only', m: taskRunsMeasure([fired('done'), fired('done'), fired('lost'), marker('lost-giveup')]), hu: 'same' },
+  { row: 'runs', name: 'every known bucket, the Hungarian ones included', m: taskRunsMeasure([
+    fired('done'), fired(null, false), fired(null), fired('abandoned'), fired('interrupted'), fired('unauth'), fired('failed'),
+    fired('done-unverified'), marker('skipped'), marker('skipped-precheck'), marker('missed'), marker('error'), marker('error'),
+  ]), hu: 'same' },
+)
+NO_FACT.push(
+  { row: 'runs', name: 'an outcome the page does not know (the column is free text)', m: taskRunsMeasure([fired('done'), fired('brand-new-outcome')]) },
+  { row: 'runs', name: 'a status the page does not know', m: taskRunsMeasure([marker('deferred')]) },
+)
+
+describe('ÜTEMEZŐ: the bucket list', () => {
+  it('every bucket the fact may name has a page text in both languages', () => {
+    for (const b of RUN_BUCKETS) {
+      for (const lang of ['hu', 'en'] as const) {
+        expect(PAGE[lang]({ code: 'runs', params: { done: 0, lost: 0, other: [b], other_n: [1] } }), `${lang} ${b}`).toBeTruthy()
+      }
+    }
+  })
+  it('a fact with an unknown name never reaches the operator, so no raw name can be shown', () => {
+    const m = taskRunsMeasure([fired('brand-new-outcome')])
+    expect(m.text).toContain('brand-new-outcome 1')
+    expect(m.fact).toBeUndefined()
+  })
+})
+
 describe('every row: text and fact from one input; the page writes the fact', () => {
   for (const c of CASES) {
     it(`${c.row}: ${c.name}`, () => {
@@ -145,7 +177,6 @@ describe('the codes and the page agree, both ways', () => {
 
 /** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
 const PENDING_BLOCK_CODES = [
-  'runs_empty', 'runs',
   'traffic', 'patch_no_state', 'patch_no_root', 'patch_no_plugin', 'patch_ok', 'patch_missing',
   'error_log_none', 'error_log_quiet', 'error_log_new',
   'claude_version', 'storage',
