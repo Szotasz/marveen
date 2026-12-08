@@ -274,12 +274,14 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
     }
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     const outcome = await current.login.submitCode(code, async (token) => {
+      // As the paste route: the install's auth state BEFORE the probe, which storeClaudeCredential's restart rule reads
+      // (Samu 92107 N1).
+      const hadAuthBefore = current.target === 'onboarding' ? await claudeAuthPresent() : false
       const probe = await deps.probe(token)
       if (probe === 'auth-rejected') {
         return { status: 400, payload: { error: 'The new token was rejected by a test call. Nothing was stored.', code: 'verify-failed' } }
       }
       if (current.target === 'onboarding') {
-        const hadAuthBefore = await claudeAuthPresent()
         return storeClaudeCredential({ token, apiKey: '' }, probe === 'ok', hadAuthBefore)
       }
       const out = commitNewPlan({ ...current.fields, token })
