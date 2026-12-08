@@ -230,7 +230,9 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   })
 
   // #3338 follow-up (decision B): an old daemon folder in a relay seat is only reported at start.
-  const seatState = (): string => JSON.stringify(readdirSync(home, { recursive: true }).map(String).sort()) + readFileSync(join(home, 'config.toml'), 'utf8')
+  // Every entry with its content, so a rewrite of any seat file is caught, not only a rename or a delete (Dani, #3389 N1).
+  const seatState = (): string => JSON.stringify(readdirSync(home, { recursive: true }).map(String).sort()
+    .map(p => [p, statSync(join(home, p)).isFile() ? readFileSync(join(home, p), 'utf8') : '<dir>']))
   const daemonWarnings = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(call => call[1] === RELAY_DAEMON_FOLDER_NOTICE)
 
   it('T8 a relay seat holding packages/app-server-daemon gets the start notice, and nothing in the seat changes', () => {
