@@ -142,11 +142,19 @@ export const OPERATOR_HEALTH_UNAVAILABLE = 'status_unavailable' as const
 export type OperatorHealthRow = { key: string; label: string; fact?: HealthFact }
 export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHealthRow[] }
 
-const loggedRowFailures = new Map<string, string>()
-function logRowFailure(key: string, error: string): void {
-  if (loggedRowFailures.get(key) === error) return
-  loggedRowFailures.set(key, error)
-  logger.warn({ healthRow: key, error }, 'operator health: a status row could not be measured')
+// Samu #3412 note 3: once per change of the text, and at most once per ROW_LOG_INTERVAL_MS per row, so a message
+// that differs on every read (a pid, a time in it) does not log at every status read. The skipped count goes along.
+export const ROW_LOG_INTERVAL_MS = 10 * 60_000
+const loggedRowFailures = new Map<string, { error: string; at: number; skipped: number }>()
+export function logRowFailure(key: string, error: string, now = Date.now()): void {
+  const last = loggedRowFailures.get(key)
+  if (last && (last.error === error || now - last.at < ROW_LOG_INTERVAL_MS)) {
+    if (last.error !== error) last.skipped++
+    return
+  }
+  loggedRowFailures.set(key, { error, at: now, skipped: 0 })
+  logger.warn({ healthRow: key, error, ...(last?.skipped ? { skippedSinceLast: last.skipped } : {}) },
+    'operator health: a status row could not be measured')
 }
 
 export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {

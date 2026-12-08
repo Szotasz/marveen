@@ -7,7 +7,7 @@ vi.mock('../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: 
 
 import { HEALTH_FACT_SCHEMA, operatorFact } from '../web/operator-health-facts.js'
 import { formatSystemStatus, runCollectors, type BlockSpec } from '../web/system-status.js'
-import { projectSystemStatus } from '../web/routes/operator.js'
+import { projectSystemStatus, logRowFailure, ROW_LOG_INTERVAL_MS } from '../web/routes/operator.js'
 import { logger } from '../logger.js'
 
 const SENTINEL = 'SENTINEL-7f3a /home/owner-name/secret-path'
@@ -100,6 +100,21 @@ describe('no sentence and no exception text reaches the operator', () => {
     expect(logger.warn).toHaveBeenCalledWith({ healthRow: 'version', error: SENTINEL }, expect.any(String))
     projectSystemStatus(status)
     expect(vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'version')).toHaveLength(1)
+  })
+
+  it('a row error that changes on every read is logged at most once per interval, with the skipped count', () => {
+    vi.mocked(logger.warn).mockClear()
+    const calls = () => vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'pidrow')
+    logRowFailure('pidrow', 'died pid 1', 1_000)
+    logRowFailure('pidrow', 'died pid 2', 2_000)
+    logRowFailure('pidrow', 'died pid 3', 3_000)
+    logRowFailure('pidrow', 'died pid 4', 1_000 + ROW_LOG_INTERVAL_MS - 1)
+    expect(calls()).toHaveLength(1)
+    logRowFailure('pidrow', 'died pid 5', 1_000 + ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
+    expect(calls()[1]![0]).toEqual({ healthRow: 'pidrow', error: 'died pid 5', skippedSinceLast: 3 })
+    logRowFailure('pidrow', 'died pid 5', 1_000 + 3 * ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
   })
 
   it('/status shows the same text with or without facts', async () => {

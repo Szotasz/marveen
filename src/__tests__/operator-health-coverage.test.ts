@@ -341,7 +341,10 @@ describe('Samu 92473: coverage, listed', () => {
     }
   })
 
-  it('the branches without a fact are exactly these (a new one has to be added here, on purpose)', () => {
+  // Samu #3412 note 2: the measure-level drops, plus the schema-level ones a usual input can reach. Other schema drops
+  // (a percent above the cap, a fraction where a whole number goes) are the schema's own guard, pinned in
+  // operator-health-facts.test.ts, not a branch of a collector.
+  it('the measure-level branches without a fact, and the listed schema-level ones, are exactly these', () => {
     expect(NO_FACT.map(c => `${c.row}: ${c.name}`)).toEqual([
       'version: git answered in another shape',
       'version: package.json without a version',
@@ -353,7 +356,9 @@ describe('Samu 92473: coverage, listed', () => {
     ])
   })
 
-  it('the 17 operator rows each give a valid fact from the live collectors, here', async () => {
+  // Samu #3412 note 5: collect_failed counts as a fact here, so on a machine without `claude` or `tmux` this pins the
+  // row count and that the page writes every row, not what each row measured; the per-branch cases above do that.
+  it('the 17 operator rows each give a fact the page writes, from the live collectors here (collect_failed counts)', async () => {
     initDatabase(':memory:')
     const blocks = projectSystemStatus(await getSystemStatus({ noCache: true, specs: liveBlockSpecs() }))
     const rows = blocks.flatMap(b => b.rows.map(r => ({ key: `${b.key}.${r.key}`, code: r.fact?.code })))
