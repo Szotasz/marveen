@@ -40,6 +40,8 @@ function renderHealth(lang: 'hu' | 'en', health: unknown): string[] {
   const document = { createElement: (tag: string) => node(tag) }
   const src = `${slice('  function tOr(key, fallback) {', '  function applyI18n() {')}
 ${slice('  function el(tag, text, cls) {', '  function show(id, on)')}
+${slice('  function fmtSpan(seconds) {', '  function kv(target, pairs)')}
+${slice('  // OPSERVERTEXTEN1208 part 2: a row', '  function renderHealth(health) {')}
 ${slice('  function renderHealth(health) {', '\n  }\n') }
   }
   return renderHealth`
@@ -101,9 +103,10 @@ describe('health keys', () => {
         { title: 'TITOK', rows: [{ label: 'Verzió', value: 'y', source: 's' }] },
       ],
     })
+    // Part 2 (Dani 92470): no value and no error text; a thrown collector is the fixed code collect_failed.
     expect(out).toEqual([
-      { key: 'marveen', title: 'MARVEEN', rows: [{ key: 'version', label: 'Verzió', value: '1.0' }, { key: 'main_session', label: 'Fő session', value: null, error: 'boom' }] },
-      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom', value: 'x' }] },
+      { key: 'marveen', title: 'MARVEEN', rows: [{ key: 'version', label: 'Verzió' }, { key: 'main_session', label: 'Fő session', fact: { code: 'collect_failed' } }] },
+      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom' }] },
     ])
   })
 
@@ -140,10 +143,28 @@ describe('the page draws the health titles and labels by key', () => {
     expect(renderHealth('hu', failed)).toEqual(['p:Nem mérhető: a rendszerállapot nem olvasható'])
   })
 
-  it('an unknown code, or an older server without one, shows the server\'s text, not the raw code', () => {
-    expect(renderHealth('en', { code: 'brand_new_code', error: 'db locked' })).toEqual(['p:Cannot be measured: db locked'])
+  it('an unknown code shows the page\'s own line, never a raw code or text; an older server without one, its text', () => {
+    expect(renderHealth('en', { code: 'brand_new_code', error: 'db locked' })).toEqual(['p:Cannot be measured: unknown error'])
     expect(renderHealth('en', { error: 'db locked' })).toEqual(['p:Cannot be measured: db locked'])
     expect(renderHealth('en', null)).toEqual(['p:Cannot be measured: unknown error'])
+  })
+
+  it('part 2: a row without a fact the page can write shows the page\'s fixed line; with one, the fact\'s line', () => {
+    const rows = [
+      { key: 'auth', label: 'Auth' },
+      { key: 'auth', label: 'Auth', fact: { code: 'brand_new_code' } },
+      { key: 'auth', label: 'Auth', fact: { code: 'auth', params: { mode: 'api_key_env' } } },
+      { key: 'version', label: 'Verzió', fact: { code: 'collect_failed' } },
+    ]
+    expect(renderHealth('hu', [{ key: 'marveen', title: 'MARVEEN', rows }])).toEqual([
+      'h3:MARVEEN',
+      'dt:Auth', 'dd:ebben a nézetben nem jeleníthető meg',
+      'dt:Auth', 'dd:ebben a nézetben nem jeleníthető meg',
+      'dt:Auth', 'dd:API kulcs (env)',
+      'dt:Verzió', 'dd:nem mérhető (a mérés hibát adott, a részlet a szerver naplójában)',
+    ])
+    expect(renderHealth('en', [{ key: 'marveen', title: 'MARVEEN', rows: [{ key: 'auth', label: 'Auth' }] }]))
+      .toEqual(['h3:MARVEEN', 'dt:Auth', 'dd:cannot be shown in this view'])
   })
 })
 

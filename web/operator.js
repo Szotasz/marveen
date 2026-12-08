@@ -105,7 +105,11 @@
 
   function fmtDuration(sinceSec) {
     if (!sinceSec) return '–'
-    let s = Math.max(0, Math.floor(Date.now() / 1000) - sinceSec)
+    return fmtSpan(Math.floor(Date.now() / 1000) - sinceSec)
+  }
+
+  function fmtSpan(seconds) {
+    let s = Math.max(0, Math.floor(seconds))
     const d = Math.floor(s / 86400); s -= d * 86400
     const h = Math.floor(s / 3600); s -= h * 3600
     const m = Math.floor(s / 60)
@@ -318,12 +322,102 @@
     ])
   }
 
+  // OPSERVERTEXTEN1208 part 2: a row's value by its code. Each entry returns the line, or null when it cannot write
+  // it (an unknown outcome, a missing param): then the row shows the server's text, never a raw code.
+  // need(): a key the language files do not know throws, so factText() gives up and the row shows the fixed line.
+  function need(key, vars) {
+    const s = t(key, vars)
+    if (s === key) throw new Error('missing text ' + key)
+    return s
+  }
+  function fmtMs(ms) {
+    return new Date(ms).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'hu-HU',
+      { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+  }
+  function fmtSize(bytes) {
+    if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GB'
+    return Math.round(bytes / 1024 ** 2) + ' MB'
+  }
+  function fmtTokens(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + 'm'
+    if (n >= 1000) return Math.round(n / 1000) + 'k'
+    return String(n)
+  }
+  const V = 'operator.health.value.'
+  const FACT_TEXT = {
+    collect_failed: () => need(V + 'collect_failed'),
+    // MARVEEN
+    version: (p) => p.commit && p.date
+      ? need(V + 'version', { version: p.version, commit: p.commit, date: p.date })
+      : need(V + 'version_no_commit', { version: p.version }),
+    running_for: (p) => need(V + 'running_for', { duration: fmtSpan(p.seconds) }),
+    session_missing: () => need(V + 'session_missing'),
+    model: (p) => [
+      p.measured ? need(V + 'model_measured', { model: p.measured })
+        : p.measured_other ? need(V + 'model_measured_other') : need(V + 'model_unmeasured'),
+      need(V + 'model_configured', { model: p.configured, source: need(V + 'model_source.' + p.source) }),
+      ...(p.differs ? [need(V + 'model_differs')] : []),
+    ].join(' · '),
+    fallback: (p) => need(V + (p.enabled ? 'on' : 'off')) + ' · ' +
+      [p.chain.join(' -> '), ...(p.hidden ? [need(V + 'fallback_hidden', { n: p.hidden })] : [])].filter(Boolean).join(' '),
+    auth: (p) => need(V + 'auth.' + p.mode),
+    context: (p) => (p.tokens === null ? need(V + 'context_unmeasured') : fmtTokens(p.tokens)) + ' · ' +
+      (p.gate ? need(V + 'context_gate', { threshold: fmtTokens(p.threshold) }) : need(V + 'context_gate_off')),
+    cache: (p) => need(V + 'cache', { percent: p.percent }),
+    cache_no_transcript: () => need(V + 'cache_no_transcript'),
+    cache_no_usage: () => need(V + 'cache_no_usage'),
+    // KERET
+    quota: (p) => p.resets_at === null
+      ? need(V + 'quota', { percent: p.percent })
+      : need(V + 'quota_resets', { percent: p.percent, at: fmtMs(p.resets_at) }),
+    quota_window_missing: () => need(V + 'quota_window_missing'),
+    quota_window_expired: () => need(V + 'quota_window_expired'),
+    quota_missing: (p) => need(V + 'quota_missing.' + p.reason),
+    quota_stale: (p) => need(V + 'quota_stale', { age: fmtSpan(p.age_s) }),
+    plan_unknown: () => need(V + 'plan_unknown'),
+    // ÜTEMEZŐ: every bucket name must have its text, or the whole line gives up (no raw name on the page)
+    runs_empty: () => need(V + 'runs_empty'),
+    runs: (p) => [
+      need(V + 'runs_done', { n: p.done }),
+      ...p.other.map((name, i) => need(V + 'runs_bucket.' + name, { n: p.other_n[i] })),
+      need(V + 'runs_lost', { n: p.lost }),
+    ].join(' · '),
+    // CSATORNA
+    traffic: (p) => need(V + 'traffic', {
+      in: p.last_in === null ? need(V + 'none') : fmtMs(p.last_in),
+      out: p.last_out === null ? need(V + 'none') : fmtMs(p.last_out),
+    }),
+    patch_no_state: () => need(V + 'patch_no_state'),
+    patch_no_root: () => need(V + 'patch_no_root'),
+    patch_no_plugin: () => need(V + 'patch_no_plugin'),
+    patch_ok: (p) => need(V + 'patch_ok', { versions: p.versions.join(', ') }),
+    patch_missing: (p) => p.patches.map((name) =>
+      need(V + 'patch_missing', { patch: need(V + 'patch_name.' + name), effect: need(V + 'patch_effect.' + name) })).join('; '),
+    error_log_none: () => need(V + 'error_log_none'),
+    error_log_quiet: () => need(V + 'error_log_quiet'),
+    error_log_new: (p) => need(V + 'error_log_new', { at: fmtMs(p.at) }),
+    // RENDSZER
+    claude_version: (p) => need(V + 'claude_version', { version: p.version }),
+    storage: (p) => need(V + 'storage', {
+      db: p.db_mb === null ? need(V + 'storage_db_unmeasured') : need(V + 'storage_mb', { mb: p.db_mb }),
+      store: p.store_bytes === null ? need(V + 'storage_store_unmeasured') : fmtSize(p.store_bytes),
+      free: fmtSize(p.free_bytes),
+    }),
+  }
+  function factText(fact) {
+    if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null
+    try {
+      const s = FACT_TEXT[fact.code](fact.params || {})
+      return typeof s === 'string' && s !== '' ? s : null
+    } catch { return null }
+  }
+
   function renderHealth(health) {
     const root = $('op-health')
     root.replaceChildren()
     if (!Array.isArray(health)) {
       const text = (health && health.error) || t('operator.health.unknown_error')
-      const reason = health && health.code ? tOr('operator.health.code.' + health.code, text) : text
+      const reason = health && health.code ? tOr('operator.health.code.' + health.code, t('operator.health.unknown_error')) : text
       root.append(el('p', t('operator.health.unmeasurable', { error: reason }), 'op-msg err'))
       return
     }
@@ -333,7 +427,10 @@
       dl.className = 'op-kv'
       for (const r of block.rows) {
         const label = r.key ? tOr('operator.health.row.' + r.key, r.label) : r.label
-        dl.append(el('dt', label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : r.value))
+        // Part 2 (Dani 92470): the server sends no value sentence; a row without a fact the page can write gets the
+        // page's own line. A server from before part 2 still sends value/error, shown as before.
+        const shown = factText(r.fact) ?? (r.error ? t('operator.health.row_error', { error: r.error }) : (typeof r.value === 'string' ? r.value : t('operator.health.value_hidden')))
+        dl.append(el('dt', label), el('dd', shown))
       }
       root.append(dl)
     }
