@@ -16258,6 +16258,17 @@ async function loadChatThread(agentName) {
   }
 }
 
+// HOSTINGERMSGREPLY1208: the state of the owner's own message under its bubble, while no reply is drawn after it.
+// The reply is the close's result (chatWithReplies), so a delivered message still waits for it, and a closed one with
+// an empty result will never get one. A reply bubble is sent by the agent, so it never matches the owner here.
+function chatReplyHint(m) {
+  const owner = chatOwnerName()
+  if (!owner || m.from_agent !== owner) return ''
+  if (m.status === 'delivered') return t('messages.reply_hint.waiting')
+  if ((m.status === 'done' || m.status === 'failed') && !String(m.result || '').trim()) return t('messages.reply_hint.none')
+  return ''
+}
+
 function buildBubbleHtml(m) {
   const isOutgoing = m.from_agent === mainAgentId()
   // senderName stays the routing id (avatar lookup keys off it); senderLabel is
@@ -16267,6 +16278,7 @@ function buildBubbleHtml(m) {
   const when = m.created_at ? new Date(m.created_at * 1000).toLocaleString('hu-HU', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : ''
   const statusMetaRaw = MSG_STATUS_META[m.status] || { label: m.status || '', cls: 'badge' }
   const statusMeta = { ...statusMetaRaw, label: typeof statusMetaRaw.label === 'function' ? statusMetaRaw.label() : statusMetaRaw.label }
+  const replyHint = chatReplyHint(m)
   return `<div class="chat-bubble-row ${isOutgoing ? 'outgoing' : 'incoming'}" data-msg-id="${m.id}">
     ${!isOutgoing ? `<div class="chat-bubble-avatar">${chatAvatarHtml(senderName, 28)}</div>` : ''}
     <div class="chat-bubble ${isOutgoing ? 'bubble-out' : 'bubble-in'}">
@@ -16275,6 +16287,7 @@ function buildBubbleHtml(m) {
         <span class="bubble-id-chip">#${m.id}</span>
         <span class="badge ${statusMeta.cls}" style="font-size:10px">${escapeHtml(statusMeta.label)}</span>
         ${m.status === 'pending' && m.to_agent === mainAgentId() ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(t('messages.pending_main_hint'))}</span>` : ''}
+        ${replyHint ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(replyHint)}</span>` : ''}
         ${m.origin_note ? `<span class="badge" style="font-size:10px" title="Self-declared by the sender, not verified (card 06f062e4)">origin: ${escapeHtml(m.origin_note)}</span>` : ''}
       </div>
       <div class="bubble-text">${escapeHtml(m.content || '')}</div>
