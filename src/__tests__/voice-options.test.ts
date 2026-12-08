@@ -111,7 +111,7 @@ describe('the options answer', () => {
   it('ElevenLabs items: a bad id is skipped, a duplicate once, a missing name is the id, the name cleaned', async () => {
     const el = elFetch({ voices: [
       elVoice('bad id', 'X'), elVoice('', 'X'), { name: 'no id' }, null, 'str',
-      elVoice('v1', 'One'), elVoice('v1', 'One again'), elVoice('v2', 42), elVoice('v3', '‮evil\u0007 name​'),
+      elVoice('v1', 'One'), elVoice('v1', 'One again'), elVoice('v2', 42), elVoice('v3', '\u202eevil\u0007 name\u200b'),
     ] })
     const out = await buildVoiceOptions(deps({ fetch: el.fetch }))
     expect(out.providers[0].voices).toEqual([{ id: 'v1', name: 'One' }, { id: 'v3', name: 'evil name' }, { id: 'v2', name: 'v2' }])
@@ -256,7 +256,7 @@ describe('the options answer', () => {
   })
 
   it('a voice name: control and format characters out, at most 64 code points', () => {
-    expect(cleanVoiceName('  A\u0000B‏C D  ')).toBe('ABCD')
+    expect(cleanVoiceName('  A\u0000B\u200fC\u2028D  ')).toBe('ABCD')
     expect(Array.from(cleanVoiceName('é'.repeat(100))).length).toBe(VOICE_NAME_MAX)
   })
 })
