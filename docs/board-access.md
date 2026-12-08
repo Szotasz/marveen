@@ -355,6 +355,9 @@ add a key; they can never read one back.
 ### Reaching it from the office network
 
 The dashboard listens on `WEB_HOST` (default `127.0.0.1`, this machine only).
+When `WEB_HOST` is one non-loopback address, it also listens on `127.0.0.1`, so
+the machine itself (the Marveen Bridge's tunnel, local tools) still reaches it
+there; `0.0.0.0` covers `127.0.0.1` already.
 For colleagues on the company LAN, set `WEB_HOST` in `.env` to the machine's
 LAN address (for example `WEB_HOST=192.168.1.10`), or `0.0.0.0` for every
 interface, and restart the dashboard. Know what that means:
