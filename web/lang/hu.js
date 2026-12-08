@@ -1451,6 +1451,8 @@ window._i18n.hu = {
   'messages.page_subtitle':      'Inter-agent kommunikáció',
   'messages.status.pending':     'függőben',
   'messages.pending_main_hint':  'a fő-ügynök automatikusan átveszi, amint szabad',
+  'messages.reply_hint.waiting': 'kézbesítve, még nincs válasz',
+  'messages.reply_hint.none':    'lezárva, válasz nélkül',
   'messages.status.delivered':   'panelbe írva',
   'messages.status.done':        'kész',
   'messages.status.failed':      'hibás',

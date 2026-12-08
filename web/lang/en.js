@@ -2021,6 +2021,8 @@ window._i18n.en = {
   'messages.status.failed':			'failed',
   'messages.status.pending':			'pending',
   'messages.pending_main_hint':			'the main agent picks this up automatically when idle',
+  'messages.reply_hint.waiting':		'delivered, no reply yet',
+  'messages.reply_hint.none':			'closed without a reply',
   'messages.error_send':         'Error: {msg}',
   'messages.loading_indicator':  'Loading...',
   'messages.sidebar_error':      'Error: {msg}',
