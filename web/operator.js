@@ -334,6 +334,10 @@
     return new Date(ms).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'hu-HU',
       { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
   }
+  function fmtSize(bytes) {
+    if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GB'
+    return Math.round(bytes / 1024 ** 2) + ' MB'
+  }
   function fmtTokens(n) {
     if (n >= 1000000) return (n / 1000000).toFixed(1) + 'm'
     if (n >= 1000) return Math.round(n / 1000) + 'k'
@@ -390,6 +394,13 @@
     error_log_none: () => need(V + 'error_log_none'),
     error_log_quiet: () => need(V + 'error_log_quiet'),
     error_log_new: (p) => need(V + 'error_log_new', { at: fmtMs(p.at) }),
+    // RENDSZER
+    claude_version: (p) => need(V + 'claude_version', { version: p.version }),
+    storage: (p) => need(V + 'storage', {
+      db: p.db_mb === null ? need(V + 'storage_db_unmeasured') : need(V + 'storage_mb', { mb: p.db_mb }),
+      store: p.store_bytes === null ? need(V + 'storage_store_unmeasured') : fmtSize(p.store_bytes),
+      free: fmtSize(p.free_bytes),
+    }),
   }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null

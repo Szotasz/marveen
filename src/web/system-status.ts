@@ -590,6 +590,22 @@ function mb(bytes: number): string {
   return `${Math.round(bytes / 1024 ** 2)} MB`
 }
 
+// RENDSZER / Claude Code: the first line of `claude --version`. Only a version-shaped answer gives a fact.
+export function claudeVersionMeasure(line: string): Measured {
+  const m = /^(\S+)(?: \(Claude Code\))?$/.exec(line)
+  return m && SEMVER_RE.test(m[1]!) ? { text: line, fact: { code: 'claude_version', params: { version: m[1]! } } } : { text: line }
+}
+
+// RENDSZER / Tárhely. store is the store folder's size, or the reason it could not be summed: that reason stays in
+// the /status sentence; the operator gets null (Dani 92470: the dirSizeBytes error can carry the store path).
+export function storageMeasure(dbMb: number | null, store: { bytes: number } | { error: string }, freeBytes: number): Measured {
+  const storeText = 'bytes' in store ? mb(store.bytes) : notMeasurable(store.error)
+  return {
+    text: `DB ${dbMb === null ? notMeasurable('stat hiba') : `${dbMb} MB`} · store ${storeText} · szabad ${mb(freeBytes)}`,
+    fact: { code: 'storage', params: { db_mb: dbMb, store_bytes: 'bytes' in store ? store.bytes : null, free_bytes: freeBytes } },
+  }
+}
+
 function msOf(v: number): number {
   return v > 1e12 ? v : v * 1000
 }
@@ -752,17 +768,16 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           label: 'Claude Code', source: 'claude --version',
           collect: async () => {
             const { stdout } = await execFileAsync(resolveFromPath('claude'), ['--version'], { timeout: 10_000 })
-            return stdout.trim().split('\n')[0]
+            return claudeVersionMeasure(stdout.trim().split('\n')[0] ?? '')
           },
         },
         {
           label: 'Tárhely', source: 'stat, statfs',
           collect: () => {
-            const db = getDbFileSizeMb()
             const fs = statfsSync(STORE_DIR)
-            let store: string
-            try { store = mb(dirSizeBytes(STORE_DIR)) } catch (err) { store = notMeasurable(err instanceof Error ? err.message : String(err)) }
-            return `DB ${db === null ? notMeasurable('stat hiba') : `${db} MB`} · store ${store} · szabad ${mb(Number(fs.bavail) * Number(fs.bsize))}`
+            let store: { bytes: number } | { error: string }
+            try { store = { bytes: dirSizeBytes(STORE_DIR) } } catch (err) { store = { error: err instanceof Error ? err.message : String(err) } }
+            return storageMeasure(getDbFileSizeMb(), store, Number(fs.bavail) * Number(fs.bsize))
           },
         },
       ],

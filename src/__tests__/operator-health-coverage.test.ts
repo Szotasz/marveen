@@ -11,6 +11,7 @@ import vm from 'node:vm'
 import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
   quotaMeasure, planMeasure, taskRunsMeasure, trafficMeasure, telegramPluginPatchMeasure, errorLogMeasure, ALL_PLUGIN_PATCHES,
+  claudeVersionMeasure, storageMeasure,
   type Measured,
 } from '../web/system-status.js'
 import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS, PLUGIN_PATCH_NAMES } from '../web/operator-health-facts.js'
@@ -199,6 +200,29 @@ describe('CSATORNA: times and free text', () => {
   })
 })
 
+// ---- RENDSZER -----------------------------------------------------------------------------------------------------
+const SENTINEL = 'ENOENT: /home/owner-name/store/x'
+CASES.push(
+  { row: 'claude_code', name: 'the usual --version line', m: claudeVersionMeasure('2.1.3 (Claude Code)'), hu: 'same' },
+  { row: 'claude_code', name: 'a bare version', m: claudeVersionMeasure('2.1.3'), hu: '2.1.3 (Claude Code)' },
+  { row: 'storage', name: 'all measured, MB and GB', m: storageMeasure(12.3, { bytes: 734_003_200 }, 53_687_091_200), hu: 'same' },
+  { row: 'storage', name: 'no DB stat', m: storageMeasure(null, { bytes: 1_048_576 }, 1_073_741_824), hu: 'same' },
+  { row: 'storage', name: 'the store could not be summed', m: storageMeasure(1, { error: SENTINEL }, 1_073_741_824),
+    hu: 'DB 1 MB · store nem mérhető (a részlet a szerver /status kimenetében) · szabad 1.0 GB' },
+)
+NO_FACT.push(
+  { row: 'claude_code', name: 'an answer that is not a version', m: claudeVersionMeasure('command not found: claude') },
+  { row: 'claude_code', name: 'a host name in the version place', m: claudeVersionMeasure('srv1.example.com (Claude Code)') },
+)
+
+describe('RENDSZER: the store error stays in /status', () => {
+  it('the dirSizeBytes reason is in the sentence, never in the operator fact', () => {
+    const m = storageMeasure(1, { error: SENTINEL }, 1)
+    expect(m.text).toContain(SENTINEL)
+    expect(JSON.stringify(operatorFact(m.fact))).not.toContain('owner-name')
+  })
+})
+
 describe('every row: text and fact from one input; the page writes the fact', () => {
   for (const c of CASES) {
     it(`${c.row}: ${c.name}`, () => {
@@ -250,6 +274,4 @@ describe('the codes and the page agree, both ways', () => {
 })
 
 /** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
-const PENDING_BLOCK_CODES = [
-  'claude_version', 'storage',
-]
+const PENDING_BLOCK_CODES: string[] = []
