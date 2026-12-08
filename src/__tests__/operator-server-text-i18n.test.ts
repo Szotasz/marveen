@@ -148,6 +148,24 @@ describe('the page draws the health titles and labels by key', () => {
     expect(renderHealth('en', { error: 'db locked' })).toEqual(['p:Cannot be measured: db locked'])
     expect(renderHealth('en', null)).toEqual(['p:Cannot be measured: unknown error'])
   })
+
+  it('part 2: a row without a fact the page can write shows the page\'s fixed line; with one, the fact\'s line', () => {
+    const rows = [
+      { key: 'auth', label: 'Auth' },
+      { key: 'auth', label: 'Auth', fact: { code: 'brand_new_code' } },
+      { key: 'auth', label: 'Auth', fact: { code: 'auth', params: { mode: 'api_key_env' } } },
+      { key: 'version', label: 'Verzió', fact: { code: 'collect_failed' } },
+    ]
+    expect(renderHealth('hu', [{ key: 'marveen', title: 'MARVEEN', rows }])).toEqual([
+      'h3:MARVEEN',
+      'dt:Auth', 'dd:ebben a nézetben nem jeleníthető meg',
+      'dt:Auth', 'dd:ebben a nézetben nem jeleníthető meg',
+      'dt:Auth', 'dd:API kulcs (env)',
+      'dt:Verzió', 'dd:nem mérhető (a mérés hibát adott, a részlet a szerver naplójában)',
+    ])
+    expect(renderHealth('en', [{ key: 'marveen', title: 'MARVEEN', rows: [{ key: 'auth', label: 'Auth' }] }]))
+      .toEqual(['h3:MARVEEN', 'dt:Auth', 'dd:cannot be shown in this view'])
+  })
 })
 
 describe('the refused main restart by its code', () => {

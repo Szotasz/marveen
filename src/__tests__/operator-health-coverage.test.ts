@@ -46,7 +46,8 @@ const HUNGARIAN = /[áéíóöőúüű]/i
 type Case = { row: string; name: string; m: Measured; hu: 'same' | string | RegExp }
 const CASES: Case[] = []
 /** Branches that give no operator fact, on purpose: the page shows its fixed line. Keep this list honest and short. */
-const NO_FACT: Array<{ row: string; name: string; m: Measured }> = []
+// layer: 'measure' = the row's own *Measure() gives no fact; 'schema' = it gives one and operatorFact() drops it.
+const NO_FACT: Array<{ row: string; name: string; m: Measured; layer?: 'schema' }> = []
 
 // ---- MARVEEN -----------------------------------------------------------------------------------------------------
 CASES.push(
@@ -72,7 +73,7 @@ CASES.push(
 )
 NO_FACT.push(
   { row: 'version', name: 'git answered in another shape', m: versionMeasure('1.47.0', 'fatal: not a git repository') },
-  { row: 'version', name: 'package.json without a version', m: versionMeasure(undefined, 'a1b2c3d, 2026-12-08') },
+  { row: 'version', name: 'package.json without a version', m: versionMeasure(undefined, 'a1b2c3d, 2026-12-08'), layer: 'schema' },
 )
 
 // ---- KERET -------------------------------------------------------------------------------------------------------
@@ -239,9 +240,23 @@ describe('every row: text and fact from one input; the page writes the fact', ()
   }
 })
 
+describe('MARVEEN: the model mismatch is measured, not only carried', () => {
+  it('a measured model other than the configured one says so in the text and in the fact', () => {
+    const m = modelMeasure('claude-sonnet-5-5', { model: 'claude-opus-5-5[1m]', source: '.claude/settings.json', key: 'settings' })
+    expect(m.text).toContain(' · ELTÉR a beállítottól')
+    expect(operatorFact(m.fact)?.params?.differs).toBe(true)
+    expect(shown('en', m)).toContain('DIFFERS from the setting')
+    const same = modelMeasure('claude-opus-5-5', { model: 'claude-opus-5-5[1m]', source: '.env MAIN_AGENT_MODEL', key: 'env' })
+    expect(operatorFact(same.fact)?.params?.differs).toBe(false)
+    expect(same.text).not.toContain('ELTÉR')
+  })
+})
+
 describe('the listed branches without a fact', () => {
   for (const c of NO_FACT) {
     it(`${c.row}: ${c.name} -> the page's fixed line`, () => {
+      if (c.layer === 'schema') expect(c.m.fact).toBeDefined()
+      else expect(c.m.fact, 'the measure itself gives no fact').toBeUndefined()
       expect(operatorFact(c.m.fact)).toBeUndefined()
       expect(shown('hu', c.m)).toBeNull()
     })
