@@ -3,7 +3,7 @@
 // process supervisor starts); it is never in a log line, a command line, the .env or the settings API; a stored key is
 // never overwritten. The real docker/entrypoint.sh and docker/first-boot.sh run in a temp tree with stubs around them.
 // The values below are made up in the router key's shape; none is a key.
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -83,6 +83,23 @@ describe('importRouterKeyFromEnv', () => {
     expect(env.PATH).toBe('/usr/bin')
   })
 
+  it('condition 2: the import itself prints nothing that carries the value (stdout, stderr, console)', () => {
+    // Dani 92197 (#3392 review): a mutant that printed the raw value from runRouterKeyImport passed the suite.
+    const out: string[] = []
+    const grab = (...a: unknown[]) => { out.push(a.map(String).join(' ')); return true }
+    const spies = [
+      vi.spyOn(process.stdout, 'write').mockImplementation(grab as never),
+      vi.spyOn(process.stderr, 'write').mockImplementation(grab as never),
+      ...(['log', 'info', 'warn', 'error', 'debug'] as const).map((l) => vi.spyOn(console, l).mockImplementation(grab)),
+    ]
+    try {
+      expect(runRouterKeyImport({ [ROUTER_KEY_ENV]: KEY }, '/x', fakeVault().deps)).toBe('stored')
+      expect(runRouterKeyImport({ [ROUTER_KEY_ENV]: KEY }, '/x', fakeVault(OTHER).deps)).not.toBe('stored')
+      expect(runRouterKeyImport({ [ROUTER_KEY_ENV]: KEY }, '/x', fakeVault(null, { setThrows: true }).deps)).toBe('write-failed')
+    } finally { for (const sp of spies) sp.mockRestore() }
+    expect(out.join('\n')).not.toContain(KEY)
+  })
+
   it('condition 2: no outcome line carries a value', () => {
     for (const line of Object.values(ROUTER_KEY_IMPORT_LINES)) {
       expect(line).not.toMatch(/sk-hstgr-[A-Za-z0-9]/)
@@ -111,6 +128,7 @@ function recorder(dir: string, name: string, report: string, opts: { child?: boo
 rec() { v="\${${ROUTER_KEY_ENV}-<unset>}"; if [ "$v" = "<unset>" ]; then s=absent; elif [ -z "$v" ]; then s=empty; elif [ "$v" = "${KEY}" ]; then s=equal; else s=other; fi
   a=no; case "$*" in *sk-hstgr-*) a=yes ;; esac; printf '%s env=%s argv=%s\\n' "$1" "$s" "$a" >> "${report}"; }
 rec "${name}" "$@"
+env | grep -v '^${ROUTER_KEY_ENV}=' | grep -qF '${KEY}' && printf '%s carries the value under another name\\n' "${name}" >> "${report}.leaks"
 ${opts.child ? `bash -c 'v="\${${ROUTER_KEY_ENV}-<unset>}"; if [ "$v" = "<unset>" ]; then s=absent; elif [ -z "$v" ]; then s=empty; else s=present; fi; printf "%s env=%s argv=no\\n" "${name}-child" "$s" >> "${report}"'` : ''}
 exit ${opts.exit ?? 0}
 `)
@@ -138,7 +156,8 @@ function runEntrypoint(withKey: boolean) {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: base }
   if (withKey) env[ROUTER_KEY_ENV] = KEY
   const r = spawnSync('bash', [script], { env, encoding: 'utf-8' })
-  return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? ''), lines: readFileSync(report, 'utf-8').trim().split('\n') }
+  const leaks = existsSync(report + '.leaks') ? readFileSync(report + '.leaks', 'utf-8').trim().split('\n') : []
+  return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? ''), lines: readFileSync(report, 'utf-8').trim().split('\n'), leaks }
 }
 
 describe('docker/entrypoint.sh (condition 1: only first-boot.sh gets it)', () => {
@@ -154,6 +173,9 @@ describe('docker/entrypoint.sh (condition 1: only first-boot.sh gets it)', () =>
       'supervisord-child env=absent argv=no',
     ])
     expect(r.out).not.toContain(KEY)
+    // By the value, not the name (Dani 92197): an `export` of the entrypoint's copy, or a `set -a`, would hand the
+    // value to the code sync and the seed snapshot under another name.
+    expect(r.leaks).toEqual([])
   })
 
   it('without the key: the same start, no value anywhere (first-boot.sh sees an empty variable and skips the import)', () => {

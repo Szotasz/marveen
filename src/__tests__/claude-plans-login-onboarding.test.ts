@@ -126,8 +126,10 @@ function fleetTokenPresent() { writeFileSync(FLEET_FILE, 'an-existing-fleet-cred
 
 function noTokenAnywhere() {
   for (const body of responses) expect(body).not.toContain(TOKEN)
-  expect(JSON.stringify(logged)).not.toContain(TOKEN)
-  expect(JSON.stringify(logged)).not.toContain(CODE.code)
+  // An Error serializes to "{}": its message and stack are written out (Dani 92197, M4).
+  const text = JSON.stringify(logged, (_k, v: unknown) => (v instanceof Error ? { message: v.message, stack: v.stack } : v))
+  expect(text).not.toContain(TOKEN)
+  expect(text).not.toContain(CODE.code)
 }
 
 describe('the gate of the wizard login (Samu 92036, condition 2)', () => {
