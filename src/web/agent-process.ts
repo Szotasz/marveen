@@ -85,7 +85,7 @@ import {
 } from './ssh-tmux.js'
 import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
-import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, decideContinueFlag, readContinueOptOut, verifyContinueLaunch } from './channel-continue-policy.js'
+import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
 import { measureClaudeCliVersion } from './claude-cli-version.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
@@ -3846,7 +3846,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // A config dir other than the last launch's holds another, possibly much older conversation: start fresh.
     // No record yet (first launch with this code) keeps today's decision.
     const launchedProjectsRoot = readAgentProjectsRootLaunched(name)
-    const configDirSwitched = launchedProjectsRoot !== null && launchedProjectsRoot !== projectsRoot
+    const configDirSwitched = configDirSwitchedSince(launchedProjectsRoot, projectsRoot)
     const resumeCandidate = hasPriorSession ? latestSession(join(projectsRoot, encodedProject)) : null
     // opts.fresh forces a brand-new conversation (auto-restart 'fresh' mode):
     // omit --continue so the heavy accumulated context is dropped. Without it

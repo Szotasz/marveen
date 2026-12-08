@@ -9,7 +9,7 @@ afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: tmpRoot }))
 
 const { readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched } = await import('../web/agent-config.js')
-const { decideContinueFlag, CONFIG_DIR_SWITCH_REASON } = await import('../web/channel-continue-policy.js')
+const { decideContinueFlag, CONFIG_DIR_SWITCH_REASON, configDirSwitchedSince } = await import('../web/channel-continue-policy.js')
 const { latestSession } = await import('../claude-project-dir.js')
 
 const SRC = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
@@ -89,6 +89,14 @@ describe('decideContinueFlag: a config dir switch is a fresh start', () => {
   })
 })
 
+describe('configDirSwitchedSince: only a recorded, different root is a switch', () => {
+  it('no record is not a switch (first launch keeps today\'s decision); same root is not; another root is', () => {
+    expect(configDirSwitchedSince(null, '/a/projects')).toBe(false)
+    expect(configDirSwitchedSince('/a/projects', '/a/projects')).toBe(false)
+    expect(configDirSwitchedSince('/a/projects', '/b/projects')).toBe(true)
+  })
+})
+
 describe('startAgentProcess source', () => {
   const call = FN.indexOf('const continueDecision = decideContinueFlag({')
   it('configDirSwitched is computed after hasPriorSession and before the decision', () => {
@@ -97,6 +105,8 @@ describe('startAgentProcess source', () => {
     expect(prior).toBeGreaterThan(-1)
     expect(sw).toBeGreaterThan(prior)
     expect(sw).toBeLessThan(call)
+    expect(FN).toContain('const launchedProjectsRoot = readAgentProjectsRootLaunched(name)')
+    expect(FN).toContain('const configDirSwitched = configDirSwitchedSince(launchedProjectsRoot, projectsRoot)')
   })
   it('configDirSwitched, is inside the decision call', () => {
     const body = FN.slice(call, FN.indexOf('\n    })', call))

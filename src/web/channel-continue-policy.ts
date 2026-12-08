@@ -75,6 +75,12 @@ export const CODE_MODE_SWITCH_REASON = 'Code Mode switched since the last launch
  *  agent's real last run (in the other dir), so the start is fresh. */
 export const CONFIG_DIR_SWITCH_REASON = 'Claude config dir switched since the last launch (a resume would pick up an older conversation of that dir)'
 
+/** Whether this launch's projects root differs from the recorded one. No record yet (null) is not a switch, so the
+ *  first launch with this code keeps today's decision. */
+export function configDirSwitchedSince(recorded: string | null, current: string): boolean {
+  return recorded !== null && recorded !== current
+}
+
 /** Per-agent opt-out from `--continue`. Only a literal JSON
  *  false counts: absent, true, a string, a broken or non-object config keep
  *  today's decision, so an install without the key is unchanged. */
