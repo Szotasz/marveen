@@ -102,9 +102,10 @@ describe('health keys', () => {
         { title: 'TITOK', rows: [{ label: 'Verzió', value: 'y', source: 's' }] },
       ],
     })
+    // Part 2 (Dani 92470): no value and no error text; a thrown collector is the fixed code collect_failed.
     expect(out).toEqual([
-      { key: 'marveen', title: 'MARVEEN', rows: [{ key: 'version', label: 'Verzió', value: '1.0' }, { key: 'main_session', label: 'Fő session', value: null, error: 'boom' }] },
-      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom', value: 'x' }] },
+      { key: 'marveen', title: 'MARVEEN', rows: [{ key: 'version', label: 'Verzió' }, { key: 'main_session', label: 'Fő session', fact: { code: 'collect_failed' } }] },
+      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom' }] },
     ])
   })
 
@@ -141,8 +142,8 @@ describe('the page draws the health titles and labels by key', () => {
     expect(renderHealth('hu', failed)).toEqual(['p:Nem mérhető: a rendszerállapot nem olvasható'])
   })
 
-  it('an unknown code, or an older server without one, shows the server\'s text, not the raw code', () => {
-    expect(renderHealth('en', { code: 'brand_new_code', error: 'db locked' })).toEqual(['p:Cannot be measured: db locked'])
+  it('an unknown code shows the page\'s own line, never a raw code or text; an older server without one, its text', () => {
+    expect(renderHealth('en', { code: 'brand_new_code', error: 'db locked' })).toEqual(['p:Cannot be measured: unknown error'])
     expect(renderHealth('en', { error: 'db locked' })).toEqual(['p:Cannot be measured: db locked'])
     expect(renderHealth('en', null)).toEqual(['p:Cannot be measured: unknown error'])
   })

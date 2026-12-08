@@ -3336,6 +3336,8 @@ window._i18n.hu = {
   'operator.health.unknown_error': 'ismeretlen hiba',
   'operator.health.row_error': 'hiba: {error}',
   'operator.health.code.status_unavailable': 'a rendszerállapot nem olvasható',
+  'operator.health.value_hidden': 'ebben a nézetben nem jeleníthető meg',
+  'operator.health.value.collect_failed': 'nem mérhető (a mérés hibát adott, a részlet a szerver naplójában)',
   'operator.agents.restart_blocked': 'A fő ügynök éppen dolgozik (vagy az állapota nem olvasható), ezért az újraindítás nem indult el. Próbáld újra később; a futó kört csak a gazda szakíthatja meg, a saját dashboardján.',
   'operator.health.block.marveen': 'MARVEEN',
   'operator.health.block.quota': 'KERET',

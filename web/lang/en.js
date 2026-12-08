@@ -3334,6 +3334,8 @@ window._i18n.en = {
   'operator.health.unknown_error': 'unknown error',
   'operator.health.row_error': 'error: {error}',
   'operator.health.code.status_unavailable': 'the system status cannot be read',
+  'operator.health.value_hidden': 'cannot be shown in this view',
+  'operator.health.value.collect_failed': 'cannot be measured (the measurement failed; the details are in the server log)',
   'operator.agents.restart_blocked': 'The main agent is working right now (or its state cannot be read), so the restart did not start. Try again later; only the owner can interrupt the running turn, on their own dashboard.',
   'operator.health.block.marveen': 'MARVEEN',
   'operator.health.block.quota': 'QUOTA',

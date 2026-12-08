@@ -320,7 +320,9 @@
 
   // OPSERVERTEXTEN1208 part 2: a row's value by its code. Each entry returns the line, or null when it cannot write
   // it (an unknown outcome, a missing param): then the row shows the server's text, never a raw code.
-  const FACT_TEXT = {}
+  const FACT_TEXT = {
+    collect_failed: () => t('operator.health.value.collect_failed'),
+  }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null
     try {
@@ -334,7 +336,7 @@
     root.replaceChildren()
     if (!Array.isArray(health)) {
       const text = (health && health.error) || t('operator.health.unknown_error')
-      const reason = health && health.code ? tOr('operator.health.code.' + health.code, text) : text
+      const reason = health && health.code ? tOr('operator.health.code.' + health.code, t('operator.health.unknown_error')) : text
       root.append(el('p', t('operator.health.unmeasurable', { error: reason }), 'op-msg err'))
       return
     }
@@ -344,7 +346,10 @@
       dl.className = 'op-kv'
       for (const r of block.rows) {
         const label = r.key ? tOr('operator.health.row.' + r.key, r.label) : r.label
-        dl.append(el('dt', label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : (factText(r.fact) ?? r.value)))
+        // Part 2 (Dani 92470): the server sends no value sentence; a row without a fact the page can write gets the
+        // page's own line. A server from before part 2 still sends value/error, shown as before.
+        const shown = factText(r.fact) ?? (r.error ? t('operator.health.row_error', { error: r.error }) : (typeof r.value === 'string' ? r.value : t('operator.health.value_hidden')))
+        dl.append(el('dt', label), el('dd', shown))
       }
       root.append(dl)
     }

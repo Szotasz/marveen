@@ -321,16 +321,19 @@ describe('status: a projection with no content field', () => {
   it('health keeps the listed rows only: no pairing row (bot + owner chat), no unlisted block', async () => {
     const r = await call('GET', '/api/operator/status')
     expect(r.body.health).toEqual([
-      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom', value: 'bejövő 10:00' }] },
-      { key: 'scheduler', title: 'ÜTEMEZŐ (24 óra)', rows: [{ key: 'runs', label: 'Körök', value: '3 ok' }] },
+      // Part 2 (Dani 92470): no value sentence; these mocked rows give text only, so no fact either.
+      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom' }] },
+      { key: 'scheduler', title: 'ÜTEMEZŐ (24 óra)', rows: [{ key: 'runs', label: 'Körök' }] },
     ])
   })
 
-  it('a failed health read answers the fixed code, the raw message only as the fallback text (OPSERVERTEXTEN1208)', async () => {
-    h.statusThrows = 'SQLITE_BUSY: database is locked'
+  it('a failed health read answers the fixed code only; the raw message never reaches the operator (OPSERVERTEXTEN1208)', async () => {
+    h.statusThrows = 'SQLITE_BUSY: /home/owner-name/store/claudeclaw.db is locked'
     const r = await call('GET', '/api/operator/status')
     expect(r.status).toBe(200)
-    expect(r.body.health).toEqual({ code: 'status_unavailable', error: 'SQLITE_BUSY: database is locked' })
+    expect(r.body.health).toEqual({ code: 'status_unavailable' })
+    expect(r.raw).not.toContain('SQLITE_BUSY')
+    expect(r.raw).not.toContain('owner-name')
   })
 
   it('status is always on (no capability), but closed while the whole surface is off is the GATE\'s job', async () => {

@@ -46,7 +46,7 @@ const execFileAsync = promisify(execFile)
  * (a time in ms, a span in seconds, a whole percent), a boolean, null, a short identifier or a list of short
  * identifiers (Samu 92468): never free text (a path, an error message, an account name).
  */
-export type HealthParam = string | number | boolean | null | string[]
+export type HealthParam = string | number | boolean | null | string[] | number[]
 export interface HealthFact {
   code: string
   params?: Record<string, HealthParam>

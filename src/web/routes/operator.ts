@@ -50,6 +50,7 @@ import { OPERATOR_API_PREFIX } from '../operator-gate.js'
 import { createOperatorSession, OPERATOR_COOKIE_NAME, revokeOperatorSession } from '../operator-sessions.js'
 import type { QuotaSnapshot, QuotaWindow } from '../quota.js'
 import { getSystemStatus, type HealthFact, type SystemStatus } from '../system-status.js'
+import { operatorFact } from '../operator-health-facts.js'
 import { getUpdateStatus, refreshUpdateStatus, type UpdateStatus } from '../update-checker.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
@@ -135,35 +136,18 @@ export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, { key: string; rows: 
 /** The one code a failed health read answers (operator.health.code.<code> on the page). */
 export const OPERATOR_HEALTH_UNAVAILABLE = 'status_unavailable' as const
 
-/**
- * OPSERVERTEXTEN1208 part 2: the closed list of value codes the operator page knows. A fact with another code, or a
- * param of another shape, is not sent: the row falls back to its text.
- */
-export const OPERATOR_HEALTH_CODES: ReadonlySet<string> = new Set<string>([])
-
-/** A short identifier: a model id, a semver, a short sha, a patch or outcome name. */
-export const HEALTH_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:+\-]{0,63}$/
-const HEALTH_LIST_MAX = 32
-
-function healthParamOk(v: unknown): boolean {
-  if (v === null || typeof v === 'boolean') return true
-  if (typeof v === 'number') return Number.isFinite(v)
-  if (typeof v === 'string') return HEALTH_IDENT_RE.test(v)
-  return Array.isArray(v) && v.length <= HEALTH_LIST_MAX && v.every(x => typeof x === 'string' && HEALTH_IDENT_RE.test(x))
-}
-
-/** The fact as the operator may see it, or undefined: a known code and only plain params. */
-export function operatorFact(f: HealthFact | undefined): HealthFact | undefined {
-  if (!f || !OPERATOR_HEALTH_CODES.has(f.code)) return undefined
-  const params = f.params ?? {}
-  for (const [k, v] of Object.entries(params)) {
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(k) || !healthParamOk(v)) return undefined
-  }
-  return Object.keys(params).length ? { code: f.code, params: { ...params } } : { code: f.code }
-}
-
-export type OperatorHealthRow = { key: string; label: string; value: string | null; error?: string; fact?: HealthFact }
+// OPSERVERTEXTEN1208 part 2 (Dani 92470): a row carries its key, its Hungarian label and, when it passes the schema,
+// its fact. Never the value sentence and never an error text: both can hold a path or a message. A row whose
+// collector threw gets the fact collect_failed; its text goes to the server log once per change, by row key.
+export type OperatorHealthRow = { key: string; label: string; fact?: HealthFact }
 export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHealthRow[] }
+
+const loggedRowFailures = new Map<string, string>()
+function logRowFailure(key: string, error: string): void {
+  if (loggedRowFailures.get(key) === error) return
+  loggedRowFailures.set(key, error)
+  logger.warn({ healthRow: key, error }, 'operator health: a status row could not be measured')
+}
 
 export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
   const out: OperatorHealthBlock[] = []
@@ -174,10 +158,10 @@ export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
     for (const r of block.rows) {
       if (!Object.hasOwn(allowed.rows, r.label)) continue
       const key = allowed.rows[r.label]!
-      const fact = operatorFact(r.fact)
-      const row: OperatorHealthRow = r.error ? { key, label: r.label, value: r.value, error: r.error } : { key, label: r.label, value: r.value }
-      if (fact) row.fact = fact
-      rows.push(row)
+      if (r.error !== undefined) logRowFailure(key, r.error)
+      else loggedRowFailures.delete(key)
+      const fact = r.error !== undefined ? { code: 'collect_failed' } : operatorFact(r.fact)
+      rows.push(fact ? { key, label: r.label, fact } : { key, label: r.label })
     }
     if (rows.length > 0) out.push({ key: allowed.key, title: block.title, rows })
   }
@@ -386,11 +370,13 @@ export async function tryHandleOperator(ctx: RouteContext, webDir: string): Prom
   if (path === '/api/operator/status' && method === 'GET') {
     // OPSERVERTEXTEN1208 (Samu 92411): a failed read answers a fixed code the page translates; the raw message stays
     // in `error` only as the fallback text an older page shows.
-    let health: ReturnType<typeof projectSystemStatus> | { code: typeof OPERATOR_HEALTH_UNAVAILABLE; error: string }
+    // Part 2 (Samu 92468 (a), Dani 92470): the raw message goes to the server log, never to the operator.
+    let health: ReturnType<typeof projectSystemStatus> | { code: typeof OPERATOR_HEALTH_UNAVAILABLE }
     try {
       health = projectSystemStatus(await getSystemStatus())
     } catch (err) {
-      health = { code: OPERATOR_HEALTH_UNAVAILABLE, error: err instanceof Error ? err.message : String(err) }
+      logger.warn({ error: err instanceof Error ? err.message : String(err) }, 'operator health: the system status could not be read')
+      health = { code: OPERATOR_HEALTH_UNAVAILABLE }
     }
     json(res, {
       agents: listAgentSummaries().map(projectAgentRow),
