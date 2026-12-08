@@ -144,17 +144,33 @@ export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHe
 
 // Samu #3412 note 3: once per change of the text, and at most once per ROW_LOG_INTERVAL_MS per row, so a message
 // that differs on every read (a pid, a time in it) does not log at every status read. The skipped count goes along.
+// A row that recovers keeps its entry, marked recovered (Samu 92533, Dani 6247342798): a failure after it is a new
+// episode, so it logs again even with the same text, but still at most once per interval. Deleting the entry let a
+// row that flaps between failing and measured log at every failing read.
+// pending: the text of a change (or a new episode) skipped inside the interval. It stays unlogged only until the
+// interval ends: a row that then still fails with it logs it, so an episode that began inside the interval and
+// lasts is not lost. skipped counts the changes and episodes, not the reads.
 export const ROW_LOG_INTERVAL_MS = 10 * 60_000
-const loggedRowFailures = new Map<string, { error: string; at: number; skipped: number }>()
+type RowLog = { error: string; at: number; skipped: number; recovered: boolean; pending?: string }
+const loggedRowFailures = new Map<string, RowLog>()
 export function logRowFailure(key: string, error: string, now = Date.now()): void {
   const last = loggedRowFailures.get(key)
-  if (last && (last.error === error || now - last.at < ROW_LOG_INTERVAL_MS)) {
-    if (last.error !== error) last.skipped++
-    return
+  if (last) {
+    if (last.error === error && !last.recovered && last.pending === undefined) return
+    if (now - last.at < ROW_LOG_INTERVAL_MS) {
+      if (last.recovered || last.pending !== error) last.skipped++
+      last.pending = error
+      last.recovered = false
+      return
+    }
   }
-  loggedRowFailures.set(key, { error, at: now, skipped: 0 })
+  loggedRowFailures.set(key, { error, at: now, skipped: 0, recovered: false })
   logger.warn({ healthRow: key, error, ...(last?.skipped ? { skippedSinceLast: last.skipped } : {}) },
     'operator health: a status row could not be measured')
+}
+export function markRowRecovered(key: string): void {
+  const last = loggedRowFailures.get(key)
+  if (last) last.recovered = true
 }
 
 export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
@@ -167,7 +183,7 @@ export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
       if (!Object.hasOwn(allowed.rows, r.label)) continue
       const key = allowed.rows[r.label]!
       if (r.error !== undefined) logRowFailure(key, r.error)
-      else loggedRowFailures.delete(key)
+      else markRowRecovered(key)
       const fact = r.error !== undefined ? { code: 'collect_failed' } : operatorFact(r.fact)
       rows.push(fact ? { key, label: r.label, fact } : { key, label: r.label })
     }
