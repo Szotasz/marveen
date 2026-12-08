@@ -1817,6 +1817,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agents',
     secret: false,
     requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
   },
   {
     key: 'WORKER_OAUTH_TOKEN_FILE_FAST',
@@ -1826,6 +1829,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agents',
     secret: false,
     requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
   },
   // --- Claude plans module (PR2b/PR2c) ---
   // Gates BOTH POST /api/claude-plans/rotate (returns 409 while off) and the

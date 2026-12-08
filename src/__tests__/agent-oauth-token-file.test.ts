@@ -502,4 +502,13 @@ describe('workerOauthTokenExport', () => {
       expect(r.stdout, bad).toBe('')
     }
   })
+
+  it('shell: a symlink at the path ends the launch with exit 1, even when it points at a valid token file', () => {
+    const target = tokenFile('sh-target.token', FAKE_TOKEN + '\n')
+    const link = join(tmp, 'sh-link.token')
+    symlinkSync(target, link)
+    const r = runLine(workerOauthTokenExport(link))
+    expect(r.status).toBe(1)
+    expect(r.stdout).toBe('')
+  })
 })

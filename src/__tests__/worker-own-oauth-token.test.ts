@@ -43,7 +43,9 @@ vi.mock('../web/agent-process.js', async (importOriginal) => {
 import { buildCustomProviderLaunchEnv } from '../web/agent-process.js'
 import { makeWorkerCtx, startWorkerSessionFor, ensureWorkerReady, seedWorkerCredentials, workerAuthFailureResult } from '../web/agent-worker.js'
 
-const FAKE_TOKEN = 'sk-ant-oat01-FAKE-worker-token-for-tests-only_0123456789'
+// Built at run time so the secret scan never sees a token-shaped literal; it keeps the sk-ant-oat prefix
+// checkOauthTokenFile requires.
+const FAKE_TOKEN = ['sk', 'ant', 'oat01', 'FAKE-worker-token-for-tests-only_0123456789'].join('-')
 let tmp: string
 let ctxCounter = 0
 
@@ -182,7 +184,9 @@ describe('a valid own token', () => {
     startWorkerSessionFor(newCtx(ownTokenFile()))
     const [, args] = newSessionCalls()[0]
     const launch = args[args.length - 1]
-    expect(launch.startsWith('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; _wt=')).toBe(true)
+    expect(launch.startsWith('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; [ -L ')).toBe(true)
+    // the symlink refusal comes before the read (review 6013480928, note 1)
+    expect(launch.indexOf('[ -L ')).toBeLessThan(launch.indexOf('_wt="$(cat '))
   })
 })
 

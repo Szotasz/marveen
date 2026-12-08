@@ -232,11 +232,14 @@ export function decideWorkerOauthToken(input: {
 // The check above ran in JS a moment before this shell reads the file, so the shell re-checks what it
 // reads: an unreadable file, an empty one or one without the setup-token prefix ends the launch
 // (exit 1) instead of starting the worker with an empty or foreign token. The value never leaves the shell.
+// The JS check lstats the path, but `cat` follows a symlink: a file swapped for a symlink (to the fleet
+// token, say) after the check would pass the prefix re-check, so the shell refuses a symlink first.
 export function workerOauthTokenExport(path: string): string {
   // The tmux server's global env is inherited by every new session, and an inherited API key or auth token
   // outranks the OAuth token: a worker meant to run on its own setup-token must not silently run on one of them
   // (the same strip as the agent side, inherited-auth-unset.ts, 'own token file').
   return `unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; ` +
+    `[ -L '${path}' ] && exit 1; ` +
     `_wt="$(cat '${path}')" || exit 1; ` +
     `case "$_wt" in ${SETUP_TOKEN_PREFIX}*) export CLAUDE_CODE_OAUTH_TOKEN="$_wt"; unset _wt ;; *) exit 1 ;; esac; `
 }
