@@ -77,6 +77,7 @@ const notices = vi.hoisted(() => [] as string[])
 vi.mock('../notify.js', async (orig) => ({
   ...(await orig<typeof import('../notify.js')>()),
   notifySecurityEvent: async (text: string) => { notices.push(text) },
+  ownerPrivateRoute: async () => ({ ok: true, via: 'telegram' }),
 }))
 const settings = vi.hoisted(() => new Map<string, string>())
 vi.mock('../settings-store.js', async (orig) => ({

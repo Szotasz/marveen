@@ -665,7 +665,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     // longer issues credentials or approves, so every main-token call above
     // runs while there is still no login.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
-      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 201 },
+      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026', confirm_no_reset_path: true }, mainStatus: 201 },
   ]
 
   for (const b of bypasses) {
@@ -999,13 +999,14 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['POST', '/api/board/cards/abc123/comments'], ['POST', '/api/board/cards/abc123/move'], ['GET', '/api/board/report'],
   ['GET', '/api/memories'], ['GET', '/api/memories/42'], ['POST', '/api/memories'], ['PATCH', '/api/memories/42'], ['PUT', '/api/memories/42'],
   ['GET', '/api/daily-log'], ['GET', '/api/daily-log/dates'], ['POST', '/api/daily-log'],
-  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'],
+  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'], ['POST', '/api/schedule-proposals'], ['POST', '/api/voice-actions'],
   ['GET', '/api/agents'],
   ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
   ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
+  ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
 ]
 
 // MEASURED on one production fleet: every dashboard call five sub-agents issued

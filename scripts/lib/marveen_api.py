@@ -45,6 +45,11 @@ CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 # the status set belongs to the server; this only keeps the value one plain token
 STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
+# tts (COMTEXHELPER1205): a chat id as POST /api/voice/tts takes it (digits only: a private Telegram chat), and a
+# voice model name (hu_HU-imre-medium). The wait is above the route's own 90 s synthesis limit (routes/voice.ts).
+CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
+VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+TTS_TIMEOUT_S = 100
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
 # handful of older rows, not a sweep.
 MAX_SUPERSEDES = 50
@@ -52,6 +57,31 @@ DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 # a card's assignee: an agent name, or the owner's name as the board holds it ("Szabolcs"); letters (any script),
 # digits, space, '.', '-', '_'; a JSON value in the body, never a path or a shell word
 ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
+# Promise log v1 (src/web/routes/promises.ts). A promise id is eight lowercase hex characters; the agent argument
+# is NAME_RE and the loose card reference is CARD_ID_RE, both the server's own rules.
+PROMISE_ID_RE = re.compile(r'^[0-9a-f]{8}$')
+# the statuses of the server's list filter; a promise is closed as one of the two after 'open'
+PROMISE_STATUSES = ('open', 'done', 'withdrawn')
+PROMISE_CLOSE_STATUSES = PROMISE_STATUSES[1:]
+# <due> is decimal epoch SECONDS only: 1-12 digits, leading zeroes allowed, no sign, decimal point, exponent,
+# whitespace or date text. PROMISE_MAX_DUE_AT is the server's MAX_DUE_AT (9999-12-31T23:59:59Z).
+PROMISE_DUE_RE = re.compile(r'^[0-9]{1,12}$')
+PROMISE_MAX_DUE_AT = 253402300799
+# Text limits after the trim, in UTF-8 bytes: the server's MAX_TO_WHOM_BYTES, MAX_WHAT_BYTES, MAX_CLOSE_REASON_BYTES.
+PROMISE_TO_WHOM_BYTES = 256
+# <to-whom> is a command-line argument, so the helper takes a narrower set than the server: word characters (\w:
+# letters, digits, _ and other number signs of any script; no combining marks), spaces and . - @, on one line. No quote, $, backtick or newline can ride in from a copied name.
+PROMISE_TO_WHOM_RE = re.compile(r'[\w .@-]+')
+PROMISE_WHAT_BYTES = 8192
+PROMISE_CLOSE_REASON_BYTES = 2000
+# JavaScript's String.prototype.trim set exactly (the server trims with it): U+0009..U+000D, U+0020, U+00A0, U+1680,
+# U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF. Python's own str.strip() knows another set (it keeps
+# U+FEFF and strips U+0085), so a promise text is never measured with it.
+PROMISE_TRIM_CHARS = (
+    '\t\n\x0b\x0c\r \xa0\u1680'
+    '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    '\u2028\u2029\u202f\u205f\u3000\ufeff'
+)
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
@@ -60,7 +90,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
-  memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--supersedes <id>[,<id>...]]
+  memory-save <agent> <hot|warm|cold|shared> {<keywords> | --keywords-file <file>} <content-file> [--supersedes <id>[,<id>...]]
+                (--keywords-file: the keywords from a file, one line or one keyword per line, in place of <keywords>)
                 (--supersedes: your own older memories this one replaces; the server retracts them)
   memory-retract <memory-id> <agent>
                 (takes back your own memory: it leaves the lists and the search, it is not deleted)
@@ -90,7 +121,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (prints the answer without the echoed content; --json prints it whole)
   kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
-  vault-logins                         (the web logins: id, origin, username, allowed agents; never a password)
+  vault-logins <agent>
+                (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
+                 delegate; never a username or a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
   kanban-project <card-id> <project>
   note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
@@ -106,10 +139,20 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   daily-log-read <agent> [--date YYYY-MM-DD]
                 (without --date: today on this machine's clock; the server's own default is the UTC day)
   memory-backfill
+  promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
+                (the promise log: records that the agent promised the file's text to <to-whom> by <due>, decimal epoch SECONDS only; API requires due >= server now - 60)
+  promise-close <id> <agent> done|withdrawn <reason-file>
+                (closes one of the agent's own promises with the reason from the file; prints the row as JSON)
+  promise-list <agent> [--status open|done|withdrawn]
+                (the agent's promises as the server's raw JSON answer; without --status the open ones)
   password-reset-request [<dashboard-username>]
                 (a forgotten dashboard password, when the owner asked: the server sends a one-time code to the owner's
                  private chat, and the answer never carries it. Without a name: the only dashboard user)
-A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line."""
+  tts <agent> <chat-id> <text-file> [--voice-model <model>]
+                (a voice reply: the file's text, spoken, to the chat through the agent's own channel; exit 0 only when
+                 the server confirms the send, and a failed send keeps the file)
+A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
+The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 
 
 class UsageError(Exception):
@@ -287,6 +330,14 @@ def parse_id_list(value, what):
     return ids
 
 
+def keywords_from_file(path):
+    """memory-save --keywords-file: the keywords as one string, the file's non-empty lines joined with ', '."""
+    lines = [line.strip() for line in read_text(path).splitlines() if line.strip()]
+    if not lines:
+        fail_usage(f'memory-save: the keywords file {path} is empty')
+    return ', '.join(lines)
+
+
 def check_category(value):
     if value not in CATEGORIES:
         fail_usage(f'invalid category: {value!r} (one of {", ".join(CATEGORIES)})')
@@ -300,6 +351,43 @@ def positional(args, n, verb):
     if len(args) != n:
         fail_usage(f'{verb}: expected {n} argument(s), got {len(args)}')
     return args
+
+
+def check_promise_text(value, max_bytes, field):
+    """A promise text as the server accepts it (routes/promises.ts textField): not empty once trimmed, no NUL, and
+    at most max_bytes of UTF-8 once trimmed. The ORIGINAL string is returned for the body: the server trims."""
+    try:
+        trimmed = value.strip(PROMISE_TRIM_CHARS)
+        size = len(trimmed.encode('utf-8'))
+    except UnicodeError as e:
+        fail_usage(f'invalid {field}: the text is not valid Unicode ({e.__class__.__name__})')
+    if '\x00' in value:
+        fail_usage(f'invalid {field}: the text contains a NUL character')
+    if not trimmed:
+        fail_usage(f'invalid {field}: the text is empty')
+    if size > max_bytes:
+        fail_usage(f'invalid {field}: the text is longer than {max_bytes} bytes once trimmed (the server refuses it)')
+    return value
+
+
+def read_promise_text(path, max_bytes, field):
+    """read_text for a promise verb. A file (or stdin) that is not valid UTF-8 is a usage error here too, like any
+    text the server would refuse: exit 2, nothing is sent. The other verbs' reader is unchanged."""
+    try:
+        return check_promise_text(read_text(path), max_bytes, field)
+    except UnicodeError as e:
+        fail_usage(f'invalid {field}: {path} is not valid UTF-8 text ({e.__class__.__name__})')
+
+
+def take_promise_opt(args, opt, verb):
+    """The one value of --card / --status for a promise verb. Given twice it is a usage error, and so is a missing
+    value: take_opt alone would take a following '--status' as the card id, which CARD_ID_RE happens to allow."""
+    if args.count(opt) > 1:
+        fail_usage(f'{verb}: {opt} is given twice')
+    value = take_opt(args, opt)
+    if value is not None and value.startswith('--'):
+        fail_usage(f'{opt} needs a value')
+    return value
 
 
 SCHEDULE_ROUTE = '/api/schedules'
@@ -371,9 +459,23 @@ def build_request(verb, args):
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
     if verb == 'memory-save':
         supersedes = take_opt(args, '--supersedes')
-        agent, category, keywords, content_file = positional(args, 4, verb)
+        # MEMKWFILE1202: the keywords are the agent's own text, as the content is, but only the content came from a
+        # file. A check that reads a call's file arguments before it runs (a hook, a homoglyph or secret scan) saw the
+        # content and never the keywords, and a keyword that is off by one look-alike letter is invisible to the
+        # search that should find it. --keywords-file brings the keywords from a file too; <keywords> is then left out.
+        keywords_file = take_opt(args, '--keywords-file')
+        if keywords_file is None:
+            agent, category, keywords, content_file = positional(args, 4, verb)
+        else:
+            if len([a for a in args if not a.startswith('--')]) == 4:
+                fail_usage('memory-save: --keywords-file takes the place of <keywords>, give one of the two')
+            agent, category, content_file = positional(args, 3, verb)
+            if keywords_file == '-' and content_file == '-':
+                fail_usage('memory-save: the keywords and the content cannot both come from stdin')
         check(agent, NAME_RE, 'agent name')
         replaced = parse_id_list(supersedes, '--supersedes') if supersedes is not None else None
+        if keywords_file is not None:
+            keywords = keywords_from_file(keywords_file)
         body = {'agent_id': agent, 'content': read_text(content_file), 'category': check_category(category), 'keywords': keywords}
         if not body['content'].strip():
             fail_usage('memory-save: the content is empty')
@@ -688,9 +790,72 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'tts':
+        # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
+        # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in
+        # voice. The text comes from a file (never a shell word), the token stays here, and the agent goes in the body
+        # and in X-Agent-Id: the server binds it to the caller (TTSBIND1125) and sends only to a chat that agent's
+        # channel lets in. The synthesis may take up to 90 s on the server, so this call waits longer than the rest.
+        voice_model = take_opt(args, '--voice-model')
+        agent, chat, text_file = positional(args, 3, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(chat, CHAT_ID_RE, 'chat id')
+        body = {'chat_id': chat, 'agent': agent}
+        if voice_model is not None:
+            body['voice_model'] = check(voice_model, VOICE_MODEL_RE, 'voice model')
+        text = read_text(text_file).strip()
+        if not text:
+            fail_usage('tts: the text file is empty')
+        body['text'] = text
+        return 'POST', '/api/voice/tts', body, {'X-Agent-Id': agent}, {'timeout': TTS_TIMEOUT_S, 'require_ok': True}
     if verb == 'vault-logins':
-        positional(args, 0, verb)
-        return 'GET', '/api/vault/web-logins', None, headers, {}
+        # COMTEXHELPER1205: the caller names itself in X-Agent-Id (as vault-login does). Without it the shared token
+        # names no agent, and the server answers such a caller with an empty list: every agent saw no entries.
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        return 'GET', '/api/vault/web-logins', None, {**headers, 'X-Agent-Id': agent}, {}
+    if verb == 'promise-add':
+        # Promise log v1: POST /api/promises. The promiser is the credential itself, so the body carries no identity
+        # (the server ignores a spoofed one); <agent> only goes in X-Agent-Id. The promised work comes from a file,
+        # <to-whom> is a short label, and <due> is decimal epoch seconds: an int in the JSON, never a date text.
+        card = take_promise_opt(args, '--card', verb)
+        agent, to_whom, due, what_file = positional(args, 4, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(due, PROMISE_DUE_RE, 'due (epoch seconds)')
+        if int(due) > PROMISE_MAX_DUE_AT:
+            fail_usage(f'invalid due (epoch seconds): {due!r} is past {PROMISE_MAX_DUE_AT}')
+        if card is not None:
+            check(card, CARD_ID_RE, 'card id')
+        to_whom = check_promise_text(to_whom, PROMISE_TO_WHOM_BYTES, 'to whom')
+        check(to_whom, PROMISE_TO_WHOM_RE, 'to whom (letters, digits, spaces and . - _ @ only)')
+        body = {'to_whom': to_whom, 'what': read_promise_text(what_file, PROMISE_WHAT_BYTES, 'what'), 'due_at': int(due)}
+        if card is not None:
+            body['card_id'] = card
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/promises', body, headers, {}
+    if verb == 'promise-close':
+        # Promise log v1: PUT /api/promises/<id>. Only the agent that made a promise closes it (the server answers
+        # 403 for another agent's, 404 for an unknown id); the reason is required and comes from a file.
+        promise_id, agent, status, reason_file = positional(args, 4, verb)
+        check(promise_id, PROMISE_ID_RE, 'promise id')
+        check(agent, NAME_RE, 'agent name')
+        if status not in PROMISE_CLOSE_STATUSES:
+            fail_usage(f'invalid status: {status!r} (one of {", ".join(PROMISE_CLOSE_STATUSES)})')
+        headers['X-Agent-Id'] = agent
+        body = {'status': status, 'close_reason': read_promise_text(reason_file, PROMISE_CLOSE_REASON_BYTES, 'close reason')}
+        return 'PUT', f'/api/promises/{promise_id}', body, headers, {}
+    if verb == 'promise-list':
+        # Promise log v1: GET /api/promises. The status always goes (open without --status), like the agent, so a
+        # per-agent credential lists its own promises; the raw JSON answer is printed as it came.
+        status = take_promise_opt(args, '--status', verb)
+        (agent,) = positional(args, 1, verb)
+        check(agent, NAME_RE, 'agent name')
+        if status is None:
+            status = 'open'
+        elif status not in PROMISE_STATUSES:
+            fail_usage(f'invalid status: {status!r} (one of {", ".join(PROMISE_STATUSES)})')
+        headers['X-Agent-Id'] = agent
+        return 'GET', '/api/promises?' + urllib.parse.urlencode({'agent': agent, 'status': status}), None, headers, {}
     fail_usage(f'unknown verb: {verb!r}')
 
 
@@ -909,18 +1074,29 @@ def main(argv):
         req.add_header('Content-Type', 'application/json')
     for k, v in headers.items():
         req.add_header(k, v)
+    wait_s = flags.get('timeout', 30)
     try:
-        with OPENER.open(req, timeout=30) as resp:
+        with OPENER.open(req, timeout=wait_s) as resp:
             status, text, resp_headers = resp.status, resp.read().decode('utf-8', 'replace'), resp.headers
     except urllib.error.HTTPError as e:
         status, text, resp_headers = e.code, e.read().decode('utf-8', 'replace'), e.headers
     except (urllib.error.URLError, OSError) as e:
         if isinstance(e, TimeoutError) or isinstance(getattr(e, 'reason', None), TimeoutError):
             # The request may have been sent and processed; only the answer is missing.
-            print(f'FAIL: the dashboard at {api_base()} did not answer in 30 s; read back before you retry a write.', file=sys.stderr)
+            print(f'FAIL: the dashboard at {api_base()} did not answer in {wait_s} s; read back before you retry a write.', file=sys.stderr)
             return 3
         print(f'FAIL: the dashboard at {api_base()} could not be reached ({getattr(e, "reason", e)}).', file=sys.stderr)
         return 3
+    if flags.get('require_ok') and 200 <= status < 300:
+        # tts: the route answers 200 with "ok": false when the voice did not go out (sendVoice refused it). That is a
+        # failure to the agent, and the text file is kept for a retry.
+        try:
+            sent_ok = json.loads(text).get('ok') is True
+        except (ValueError, AttributeError):
+            sent_ok = False
+        if not sent_ok:
+            print(f'FAIL: the server did not confirm the send: {text[:300]}', file=sys.stderr)
+            return 1
     if flags.get('search_header'):
         # The search answers leniently; the label travels only in this header (#1374). Its ABSENCE
         # is printed too: a missing header is a request that failed, not an empty result.

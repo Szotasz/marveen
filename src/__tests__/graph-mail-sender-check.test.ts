@@ -74,6 +74,7 @@ beforeAll(() => {
     '}',
     'export async function sendMail(o: { to: string[]; cc?: string[]; subject: string; body: string }) {',
     "  console.log('STUB-SEND consumed=' + consumedNow())",
+    "  if (process.env.STUB_SEND_FAIL) throw new Error('graph-mail: sendMail failed (503)')",
     "  console.log('STUB-SENT ' + JSON.stringify({ to: o.to, cc: o.cc }))",
     '}',
     'export async function listMessages() { return [] }',
@@ -105,6 +106,8 @@ beforeAll(() => {
     timeout_at INTEGER, telegram_message_id INTEGER,
     requested_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
     resolved_at INTEGER, resolved_by TEXT, content_hash TEXT, consumed_at INTEGER)`)
+  d.exec(`CREATE TABLE action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, type TEXT NOT NULL,
+    agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)`)
   d.close()
 })
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -113,8 +116,63 @@ beforeEach(() => {
   writeLevel(3)
   const d = db()
   d.exec('DELETE FROM approvals')
+  d.exec('DELETE FROM action_log')
   d.close()
   rmSync(join(dir, 'store', 'verified-recipients.json'), { force: true })
+})
+
+// #2838: after a delivered send the CLI records one mail_sent row (sender_check.py --sent graph).
+describe('graph-mail.ts records a delivered send in the action log', () => {
+  const mailRows = () => {
+    const d = db()
+    const r = d.prepare('SELECT type, keys, summary FROM action_log ORDER BY id').all() as { type: string; keys: string; summary: string }[]
+    d.close()
+    return r.map((x) => ({ ...x, keys: JSON.parse(x.keys) as Record<string, string> }))
+  }
+  it('a delivered send writes one row; a refused one writes none', () => {
+    const r = send(LETTER)
+    expect(r.status, r.stderr).toBe(0)
+    const rows = mailRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].type).toBe('mail_sent')
+    expect(rows[0].keys).toEqual({ recipient_sha256: createHash('sha256').update('a@example.com').digest('hex'),
+      recipient_domain: 'example.com', sender: 'graph' })
+    expect(rows[0].summary).toBe('mail to example.com (0 attachments)')
+    writeLevel(1)
+    expect(send(LETTER).status).toBe(3)
+    expect(mailRows()).toHaveLength(1)
+  })
+  it('a send that fails at Graph writes no row', () => {
+    const r = send(LETTER, { ...process.env, STUB_SEND_FAIL: '1' })
+    expect(r.status).not.toBe(0)
+    expect(mailRows()).toHaveLength(0)
+  })
+  // Each planted python exits 0 before writing: the row is there only if the log write ignored it. PATH pins the
+  // trusted interpreter, HOME's user site pins -I; PYTHONPATH pins -I and the PYTHON* filter together (-I implies -E).
+  it('a PATH, PYTHONPATH or user-site python cannot swallow the row', () => {
+    const exit0 = 'import os\nos._exit(0)\n'
+    const fake = join(dir, 'fakebin-log')
+    mkdirSync(fake, { recursive: true })
+    writeFileSync(join(fake, 'python3'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(fake, 'python3'), 0o755)
+    const site = join(dir, 'fakesite-log')
+    mkdirSync(site, { recursive: true })
+    writeFileSync(join(site, 'sitecustomize.py'), exit0)
+    const home = join(dir, 'fakehome-log')
+    const python = ['/usr/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3'].find(existsSync)!
+    const userSite = spawnSync(python, ['-c', 'import site; print(site.getusersitepackages())'],
+      { encoding: 'utf-8', env: { ...process.env, HOME: home } }).stdout.trim()
+    expect(userSite.startsWith(home)).toBe(true)
+    mkdirSync(userSite, { recursive: true })
+    writeFileSync(join(userSite, 'usercustomize.py'), exit0)
+    for (const env of [{ ...process.env, PATH: `${fake}:${process.env.PATH}` }, { ...process.env, PYTHONPATH: site },
+      { ...process.env, HOME: home }] as NodeJS.ProcessEnv[]) {
+      const d = db(); d.exec('DELETE FROM action_log'); d.close()
+      const r = send(LETTER, env)
+      expect(r.status, r.stderr).toBe(0)
+      expect(mailRows(), JSON.stringify(Object.keys(env).filter((k) => env[k] !== process.env[k]))).toHaveLength(1)
+    }
+  })
 })
 
 describe('graph-mail.ts enforces the email_send level itself', () => {

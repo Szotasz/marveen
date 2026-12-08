@@ -50,12 +50,14 @@ const subFile = (tool: string, file_path: string, cwd = root) => gateDecision(to
 const mainFile = (tool: string, file_path: string, cwd = root) => gateDecision(tool, { file_path, content: 'x' }, { cwd, root, subAgent: false })
 
 // INSTRSURFACE1118
-const INSTRUCTION_SURFACES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md',
+const INSTRUCTION_SURFACES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'SOUL.md',
   ...['rules', 'skills', 'commands', 'agents', 'output-styles'].map((d) => `.claude/${d}`)]
 it('the sub-agent list is exactly the plan\'s: the root .env, five store files, the shared ~/.claude settings (Dani 67841), the main agent\'s isolated config dir (Samu 68210), the MCP server lists (ENVRELAXMCPCFG1104)', () => {
   // .channels-config/.claude.json is covered by the .channels-config directory entry (#2503), not listed twice.
   expect(SUBAGENT_PROTECTED_INSTALL_PATHS.map((t: { rel?: string; home?: string }) => t.rel ?? `~/${t.home}`))
-    .toEqual(['.env', ...STORE_FILES.map((f) => `store/${f}`), 'store/owner-alert-outbox', '~/.claude/settings.json', '~/.claude/settings.local.json', '.channels-config',
+    .toEqual(['.env', ...STORE_FILES.map((f) => `store/${f}`), 'store/owner-alert-outbox', '~/.claude/settings.json', '~/.claude/settings.local.json',
+      // SHAREDCREDWRITE1201: the shared Claude login
+      '~/.claude/.credentials.json', '.channels-config',
       'agents/*/.mcp.json', 'agents/*/.claude-config/.claude.json', 'agents/*/.claude-config/.marveen-mcp-inherited.json',
       '.mcp.json', '~/.claude.json',
       // PLUGINCODEWRITE1104: the plugin trees and the shared user-level trees

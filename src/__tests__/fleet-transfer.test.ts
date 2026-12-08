@@ -690,4 +690,24 @@ describe('importFleet: kanban card columns', () => {
     expect(row.start_date).toBe(1789000000)
     expect(row.due_date).toBe(1790000000)
   })
+  it('a waiting card keeps its wait reason', async () => {
+    const { importFleet } = await import('../web/fleet-transfer.js')
+    const card = {
+      id: 'c1', title: 'Card', status: 'waiting', priority: 'normal', sort_order: 0,
+      created_at: 1, updated_at: 1, wait_kind: 'date', wait_note: 'quote', wait_until: 1790000000,
+    }
+    const fleet = JSON.parse(MINIMAL_FLEET)
+    fleet.kanban.cards = [card]
+    dbRuns.length = 0
+    importFleet(JSON.stringify(fleet), { apply: true })
+    const insert = dbRuns.find((r) => /INTO kanban_cards/.test(r.sql))
+    expect(insert).toBeDefined()
+    const cols = insert!.sql.slice(insert!.sql.indexOf('(') + 1, insert!.sql.indexOf(')')).split(',').map((c) => c.trim())
+    // one placeholder per named column: the mocked database would not notice a short VALUES list
+    expect((insert!.sql.match(/\?/g) ?? []).length).toBe(cols.length)
+    const row = Object.fromEntries(cols.map((c, i) => [c, insert!.args[i]]))
+    expect(row.wait_kind).toBe('date')
+    expect(row.wait_note).toBe('quote')
+    expect(row.wait_until).toBe(1790000000)
+  })
 })

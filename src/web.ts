@@ -33,7 +33,7 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
 import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
 import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
@@ -44,8 +44,11 @@ import { setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from '.
 import { approvalTextLang } from './web/agent-text-lang.js'
 import { startUpdateChecker } from './web/update-checker.js'
 import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runner.js'
+import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
+import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
+import { startLiveVaultKeyServer } from './web/vault-key-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -59,6 +62,7 @@ import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
 import { startAutoRestartRunner } from './web/auto-restart-runner.js'
 import { startModelFallbackRunner } from './web/model-fallback-runner.js'
+import { startModelLimitWatch } from './web/model-limit-watch.js'
 import { startKanbanArchiveRunner } from './web/kanban-archive-runner.js'
 import { startContextGuardRunner } from './web/context-guard-runner.js'
 import { startContextRestartGateRunner, setMainSweepHook } from './web/context-restart-gate-runner.js'
@@ -119,8 +123,10 @@ import { tryHandleUpdates } from './web/routes/updates.js'
 import { tryHandleOnboarding } from './web/routes/onboarding.js'
 import { tryHandleStatus } from './web/routes/status.js'
 import { tryHandleAutonomy } from './web/routes/autonomy.js'
-import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionSweeper } from './web/routes/approvals.js'
+import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionSweeper, startApprovalTelegramPoller } from './web/routes/approvals.js'
 import { registerAgentCreateConsumer, sweepAgentCreateOnStart } from './web/agent-create-approval.js'
+import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './web/schedule-change-approval.js'
+import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
@@ -129,6 +135,7 @@ import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
 import { tryHandleNotes } from './web/routes/notes.js'
+import { tryHandlePromises } from './web/routes/promises.js'
 import { tryHandlePdfRender } from './web/routes/pdf-render.js'
 import { tryHandleVideoReview } from './web/routes/video-review.js'
 import { tryHandleToolLog } from './web/routes/tool-log.js'
@@ -362,6 +369,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
       if (await tryHandleNotes(routeCtx)) return
+      if (await tryHandlePromises(routeCtx)) return
       if (await tryHandlePdfRender(routeCtx)) return
       if (await tryHandleVideoReview(routeCtx, WEB_DIR)) return
       if (await tryHandleSpans(routeCtx)) return
@@ -583,6 +591,11 @@ export function startWebServer(port = 3420): http.Server {
 
   const scheduleInterval = servicesOff ? undefined : startScheduleRunner()
   if (!servicesOff) logger.info('Schedule runner started (60s poll)')
+  // Promise log v1: the due/overdue reminder sweep, under the same servicesOff
+  // gate as the schedule runner -- a WEB_ONLY staging instance or a second
+  // instance queues no reminders.
+  const promiseInterval = servicesOff ? undefined : startPromiseRunner()
+  if (!servicesOff) logger.info('Promise runner started (60s poll)')
   // HBFABRIC1003 (B): a missing heartbeat digest is reported, whatever its route.
   const heartbeatGapInterval = servicesOff ? undefined : startHeartbeatGapGuard()
 
@@ -618,6 +631,10 @@ export function startWebServer(port = 3420): http.Server {
   }
 
   const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
+  // VOICES2-1204: the live voice token server (asks nobody until a voice provider is configured).
+  const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
+  // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
+  const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -680,6 +697,9 @@ export function startWebServer(port = 3420): http.Server {
   const modelFallbackInterval = servicesOff ? undefined : startModelFallbackRunner()
   if (!servicesOff) logger.info('Model-fallback runner started (60s poll, 50s offset)')
 
+  const modelLimitInterval = servicesOff ? undefined : startModelLimitWatch()
+  if (!servicesOff) logger.info('Model-limit watch started (120s poll, 40s offset)')
+
   // The kanban archive sweep used to ride along on every listKanbanCards() call (measured on
   // our install), so reading the board wrote to it. It is a scheduled job now -- and it MUST
   // be started here, or KANBAN_ARCHIVE_DONE_DAYS silently stops doing anything. Same caveat as
@@ -721,8 +741,16 @@ export function startWebServer(port = 3420): http.Server {
   // AGENTCREATEPR2-1119: the agent_create consumer, and the start-up sweep of requests decided while it could not run
   registerAgentCreateConsumer()
   void sweepAgentCreateOnStart().catch((err) => logger.error({ err }, 'agent_create start-up sweep failed'))
+  // SCHEDPROPOSAL1126: the same for schedule_change proposals
+  registerScheduleChangeConsumer()
+  try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // VOICEACTION1204: the same for voice_action proposals
+  registerVoiceActionConsumer()
+  try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
+  // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
+  if (!servicesOff) startApprovalTelegramPoller()
 // Desktop-lock TTL sweeper. Independent of the schedule gate on purpose: an
 // abandoned lock must expire (and be reported) even on a day when no
 // desktop-driving round happens to be due.
@@ -803,6 +831,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
+    ensureSoulSection(MAIN_AGENT_ID)
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's
@@ -977,9 +1007,12 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   server.close = (cb?: (err?: Error) => void) => {
     clearInterval(routerInterval)
     clearInterval(scheduleInterval)
+    clearInterval(promiseInterval)
     clearInterval(heartbeatGapInterval)
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
+    voiceTokenServer?.stop()
+    vaultKeyServer?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)
@@ -995,6 +1028,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (reauthHealerInterval) clearInterval(reauthHealerInterval)
     clearInterval(autoRestartInterval)
     clearInterval(modelFallbackInterval)
+    clearInterval(modelLimitInterval)
     clearInterval(kanbanArchiveInterval)
     clearInterval(contextGuardInterval)
     clearInterval(approvalTimeoutInterval)

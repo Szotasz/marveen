@@ -55,11 +55,11 @@ function render(editable: boolean) {
   const created: FakeEl[] = []
   const opened: string[] = []
   const renderTeamGraph = new Function(
-    'document', 't', 'escapeHtml', 'avatarBust', 'openAgentDetail', 'saveTeamReportsTo',
+    'document', 't', 'escapeHtml', 'avatarBust', 'avatarSrcAttr', 'openAgentDetail', 'saveTeamReportsTo',
     `${RENDER_SRC}\nreturn renderTeamGraph`,
   )(
     { createElement: () => { const x = el(); created.push(x); return x } },
-    (k: string) => k, (s: string) => s, () => '', (id: string) => { opened.push(id) }, () => {},
+    (k: string) => k, (s: string) => s, () => '', (u: string) => `src="${u}"`, (id: string) => { opened.push(id) }, () => {},
   ) as (c: FakeEl, d: unknown, o?: unknown) => void
   renderTeamGraph(el(), {
     nodes: [

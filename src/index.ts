@@ -25,6 +25,7 @@ import { initHeartbeat, stopHeartbeat, ensureHeartbeatWorkerHidden } from './hea
 import { ensureHeartbeatAgent, shouldBootHeartbeatAgent, HEARTBEAT_AGENT_NAME } from './web/heartbeat-agent-scaffold.js'
 import { startAgentProcess } from './web/agent-process.js'
 import { recordDashboardNode } from './web/bash-sandbox.js'
+import { recordHookPython } from './web/gate-launcher.js'
 import { runLogRotationSweep, LOG_ROTATION_SWEEP_MS } from './web/log-rotation.js'
 import { sweepScheduledRunSnapshots } from './web/scheduled-run-snapshot.js'
 import { renameSharedCredentialsIfSafe, fleetTokenBootPass } from './web/claude-credentials-guard.js'
@@ -35,6 +36,7 @@ import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
 import { notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
+import { sweepBranchReflog } from './action-log.js'
 import { startSpawnBroker } from './web/spawn-broker.js'
 import { startInviteMonitor, stopInviteMonitor } from './web/channel-invites.js'
 import { ensureDiscordChannelGroup } from './web/discord-group-bootstrap.js'
@@ -429,6 +431,7 @@ let stopDecaySweep: (() => void) | null = null
 let digestTimer: NodeJS.Timeout | null = null
 let logRotationInterval: NodeJS.Timeout | null = null
 let scheduledRunSnapshotSweepInterval: NodeJS.Timeout | null = null
+let actionLogReflogInterval: NodeJS.Timeout | null = null
 let heartbeatStarted = false
 let webServer: HttpServer | null = null
 let shuttingDown = false
@@ -453,6 +456,7 @@ const shutdown = (): void => {
     if (digestTimer) clearTimeout(digestTimer)
     if (logRotationInterval) clearInterval(logRotationInterval)
     if (scheduledRunSnapshotSweepInterval) clearInterval(scheduledRunSnapshotSweepInterval)
+    if (actionLogReflogInterval) clearInterval(actionLogReflogInterval)
 
     const hardKill = setTimeout(() => {
       logger.warn({ timeoutMs: SHUTDOWN_HARD_KILL_MS }, 'Graceful shutdown timeout, hard exit')
@@ -516,6 +520,12 @@ async function main(): Promise<void> {
     if (recordDashboardNode()) logger.info({ node: process.execPath }, 'dashboard node recorded for the watchdog')
   } catch (err) {
     logger.warn({ err }, 'dashboard node not recorded; the watchdog uses the node on its PATH')
+  }
+  // HOOKFAILCLOSED1202: the python3 the gate launcher runs python gates with (never the agent's PATH).
+  try {
+    if (recordHookPython()) logger.info('hook python recorded for the gate launcher')
+  } catch (err) {
+    logger.warn({ err }, 'hook python not recorded; the gate launcher tries the system locations')
   }
 
   // MIOAGENTINSTALL1114 T3: an atomic write of the agent package credential interrupted between write and rename
@@ -588,6 +598,15 @@ async function main(): Promise<void> {
   // most recent 20 (see scheduled-run-snapshot.ts).
   sweepScheduledRunSnapshots()
   scheduledRunSnapshotSweepInterval = setInterval(() => sweepScheduledRunSnapshots(), LOG_ROTATION_SWEEP_MS)
+
+  // Action log (#2838): every move of the install's main branch, read from git's own reflog, so a merge or update
+  // made outside any agent session is recorded too. Idempotent; same hourly cadence.
+  const sweepActionReflog = () => {
+    const added = sweepBranchReflog(PROJECT_ROOT)
+    if (added > 0) logger.info({ added }, 'action-log: main moves recorded from the reflog')
+  }
+  sweepActionReflog()
+  actionLogReflogInterval = setInterval(sweepActionReflog, LOG_ROTATION_SWEEP_MS)
 
   // Daily digest at 23:00 local time, re-armed after every run (armDailyDigest)
   // so a daylight-saving change does not shift it and a failing run does not stop

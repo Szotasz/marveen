@@ -59,7 +59,7 @@ beforeEach(async () => {
   const out = { status: 0 }
   const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
   const url = new URL('http://127.0.0.1:3420/api/auth/users')
-  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw' }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
+  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
   expect(out.status).toBe(201)
   ownerId = getDashboardUser('owner')!.id
   cookie = createSession({ userId: ownerId, username: 'owner' })
@@ -225,7 +225,7 @@ describe('which call site asks which predicate (source pin, every route file)', 
     expect(src('operator-access.ts')).toContain('!bridgeOwner(auth, req)')
   })
   it('the agent, channel, plan, provider and connector gates take the owner gate; only agent create, channel setup and a channel\'s first pairing approve take the first-run setup', () => {
-    for (const [f, owner, first] of [['agents.ts', 23, 3] /* MAINAUTHSWITCH1107: + the main auth switch; HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass) */, ['connectors.ts', 10, 0] /* MAINAUTH1107: + agent-*-api-key writes */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
+    for (const [f, owner, first] of [['agents.ts', 23, 3] /* MAINAUTHSWITCH1107: + the main auth switch; HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass) */, ['connectors.ts', 12, 0] /* MAINAUTH1107: + agent-*-api-key writes; VAULTWRITEGATE1204: + overwriting an existing secret, + deleting a secret */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, owner, first])
     }
     expect(src('agents.ts')).toContain("firstPairing ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'first-pairing') : mayActAsOwner(ctx.auth, req)")
@@ -399,7 +399,7 @@ describe('on the real routes', () => {
   it('R4: dashboard users: key + cookie adds and removes one; a logged-out cookie does not', async () => {
     const key = keyOf()
     const withCookie = { authorization: `Bearer ${key}`, cookie: cookieHeader() }
-    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw' })).status).toBe(201)
+    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw', confirm_no_reset_path: true })).status).toBe(201)
     expect((await hit(tryHandleAuth, 'DELETE', '/api/auth/users/second', withCookie)).status).toBe(200)
     revokeSession(cookie)
     expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'third', password: 'super-secret-pw' })).status).toBe(403)

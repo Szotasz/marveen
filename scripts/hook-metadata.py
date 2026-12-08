@@ -135,11 +135,22 @@ def script_refs(command, project_dir):
     return out
 
 
+# Every PreToolUse gate runs through this launcher (HOOKFAILCLOSED1202): it is named first in the command, the gate
+# after it. A hook is identified (name, gate flag, purpose) by the gate, never by the launcher.
+GATE_LAUNCHER = "gate-run.sh"
+
+
+def is_launcher(token):
+    return token.rsplit("/", 1)[-1] == GATE_LAUNCHER
+
+
 def hook_name(group, project_dir):
-    """Stem of the first script a group runs (the MARVEEN_DISABLED_HOOKS name)."""
+    """Stem of the first script a group runs (the MARVEEN_DISABLED_HOOKS name), the gate launcher skipped."""
     for h in group.get("hooks") or []:
         if isinstance(h, dict):
             for token, _ in script_refs(handler_payload(h), project_dir):
+                if is_launcher(token):
+                    continue
                 return hook_switches.normalize(token)
     return None
 
@@ -328,8 +339,8 @@ def purpose_from_script(group, project_dir):
     for h in group.get("hooks") or []:
         if not isinstance(h, dict):
             continue
-        for _, path in script_refs(handler_payload(h), project_dir):
-            if not path or not os.path.isfile(path):
+        for token, path in script_refs(handler_payload(h), project_dir):
+            if is_launcher(token) or not path or not os.path.isfile(path):
                 continue
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:

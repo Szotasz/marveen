@@ -8,6 +8,66 @@ let _avatarEpoch = 0
 function bumpAvatarEpoch() { _avatarEpoch = Date.now() }
 function avatarBust() { return _avatarEpoch ? `?t=${_avatarEpoch}` : '' }
 
+// AVATARTOKEN1203: the agents' and the owner's pictures are behind the login (AVATARSROUTE1203). With the session
+// cookie a plain <img src> carries the login. In token mode (the dashboard opened with ?token=) only fetch() carries
+// it, as the Bearer header the fetch shim adds; an <img> sends none, so there the picture is fetched and shown from a
+// blob: URL. Never the token in the picture's URL: it would reach the access log, caches and the Referer. The main
+// agent's picture (/api/marveen/avatar) is public and keeps its plain src.
+function avatarNeedsLogin(url) {
+  return /^\/api\/agents\/[^/?]+\/avatar(\?|$)/.test(url) || /^\/api\/marveen\/owner-avatar(\?|$)/.test(url)
+}
+function avatarByToken(url) {
+  return avatarNeedsLogin(url) && window.__marveenTokenMode?.() === true
+}
+// One fetch per URL (the bust is part of it, so a new upload is fetched again); a newer picture of the same path frees
+// the blob of the older one.
+const _authImgCache = new Map()
+const _authImgLatest = new Map()
+function authImgBlobUrl(url) {
+  let kesz = _authImgCache.get(url)
+  if (kesz) return kesz
+  kesz = fetch(url).then(async (res) => {
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const blobUrl = URL.createObjectURL(await res.blob())
+    const path = url.split('?')[0]
+    const elozo = _authImgLatest.get(path)
+    if (elozo && elozo !== url) {
+      const regi = _authImgCache.get(elozo)
+      _authImgCache.delete(elozo)
+      if (regi) regi.then((u) => URL.revokeObjectURL(u), () => {})
+    }
+    _authImgLatest.set(path, url)
+    return blobUrl
+  })
+  _authImgCache.set(url, kesz)
+  // A failed fetch is not kept: after a passing failure (e.g. the dashboard restarting) the next draw tries again.
+  kesz.catch(() => { if (_authImgCache.get(url) === kesz) _authImgCache.delete(url) })
+  return kesz
+}
+// For an <img> built in code. A failed fetch fires the img's own error handling (the initial, or hiding it).
+function setAvatarSrc(img, url) {
+  if (!avatarByToken(url)) { img.src = url; return }
+  authImgBlobUrl(url).then((u) => { img.src = u }, () => img.dispatchEvent(new Event('error')))
+}
+// For an <img> in an HTML template: the attribute that loads it. In token mode no src (so no request without the
+// login and no early error); the observer below sets the picture once the img is in the page.
+function avatarSrcAttr(url) {
+  return avatarByToken(url) ? `data-auth-src="${escapeHtml(url)}"` : `src="${escapeHtml(url)}"`
+}
+new MutationObserver((valtozasok) => {
+  for (const v of valtozasok) {
+    for (const n of v.addedNodes) {
+      if (n.nodeType !== 1) continue
+      const imgs = n.matches('img[data-auth-src]') ? [n] : n.querySelectorAll('img[data-auth-src]')
+      for (const img of imgs) {
+        const url = img.getAttribute('data-auth-src')
+        img.removeAttribute('data-auth-src')
+        setAvatarSrc(img, url)
+      }
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true })
+
 // === i18n runtime ===
 // Priority: localStorage['marveen.lang'] > DASHBOARD_LANG (server default, read
 // from the public /api/auth/status on init, so the sign-in page has it too) > 'hu' (hardcoded fallback).
@@ -122,6 +182,12 @@ function mainAgentId() {
     window.history.replaceState({}, '', clean)
   } else {
     try { sessionToken = localStorage.getItem(TOKEN_KEY) || '' } catch { /* storage blocked */ }
+  }
+
+  // AVATARTOKEN1203: whether this page signs its API calls with the token (setAvatarSrc).
+  window.__marveenTokenMode = () => {
+    if (sessionToken) return true
+    try { return !!localStorage.getItem(TOKEN_KEY) } catch { return false }
   }
 
   const originalFetch = window.fetch.bind(window)
@@ -669,15 +735,33 @@ function mainAgentId() {
 // === Theme ===
 const html = document.documentElement
 const themeToggle = document.getElementById('themeToggle')
+// Optional install-local theme (GH #2868). The server links store/custom-theme.css
+// as <link id="customThemeCss"> only when that file exists, so the link IS the
+// switch: without it the toggle keeps its two states and nothing below changes.
+const hasCustomTheme = !!document.getElementById('customThemeCss')
+function applyTheme(theme) {
+  html.setAttribute('data-theme', theme)
+  if (theme === 'custom') {
+    // The theme file says whether it is a dark or a light design
+    // (--theme-base: dark | light); code that branches on dark reads this.
+    const base = getComputedStyle(html).getPropertyValue('--theme-base').trim()
+    html.setAttribute('data-theme-base', base === 'dark' ? 'dark' : 'light')
+  } else {
+    html.removeAttribute('data-theme-base')
+  }
+}
 const savedTheme = localStorage.getItem('cc-theme')
-if (savedTheme) {
-  html.setAttribute('data-theme', savedTheme)
+// A saved 'custom' whose file has since been removed falls back to the system
+// preference; the saved choice is kept, so the theme returns with the file.
+if (savedTheme && (savedTheme !== 'custom' || hasCustomTheme)) {
+  applyTheme(savedTheme)
 } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-  html.setAttribute('data-theme', 'dark')
+  applyTheme('dark')
 }
 themeToggle.addEventListener('click', () => {
-  const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'
-  html.setAttribute('data-theme', next)
+  const cur = html.getAttribute('data-theme')
+  const next = cur === 'dark' ? (hasCustomTheme ? 'custom' : 'light') : cur === 'custom' ? 'light' : 'dark'
+  applyTheme(next)
   localStorage.setItem('cc-theme', next)
 })
 
@@ -752,7 +836,9 @@ function switchPage(pageId) {
   if (pageId === 'tokenUsage') loadTokenUsage()
   if (pageId === 'costs') loadCosts()
   if (pageId === 'ideas') loadIdeasPage()
-  if (pageId === 'notes') loadNotesPage()
+  // The Notes page lists the open promises under the notes: its own loader, started next to
+  // loadNotesPage on every visit, so a failed notes request never keeps it from loading.
+  if (pageId === 'notes') { loadNotesPage(); loadOpenPromises() }
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
   if (pageId === 'federation') loadFederationPage()
@@ -1180,13 +1266,27 @@ let kanbanGroupByInitialized = false
 // persisted: a filter that survives a reload and hides most of the board is a
 // trap, and this one is typed in a second.
 let kanbanSearchQuery = ''
-// Card order inside a column: 'manual' (sort_order, i.e. the drag order --
-// the default and the only one where drag & drop makes sense) | 'seq_asc' |
-// 'seq_desc' | 'created_asc' | 'created_desc' | 'updated_desc'. Persisted in
-// localStorage.
+// Card order inside a column: 'manual' (sort_order only, i.e. the pure drag
+// order -- the default, so an existing board is never re-sorted by an update) |
+// 'priority_due' (opt-in: priority, then nearest due date, then sort_order --
+// see kanbanPriorityDueCompare) | 'seq_asc' | 'seq_desc' | 'created_asc' |
+// 'created_desc' | 'updated_desc'. Drag & drop works in 'manual' and
+// 'priority_due' (there it reorders inside one priority + due bucket).
+// Persisted in localStorage (kanbanStoredSort).
 let kanbanSortBy = 'manual'
 // Every value the sort dropdown offers besides 'manual'.
-const KANBAN_SORTS = ['seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']
+const KANBAN_SORTS = ['priority_due', 'seq_asc', 'seq_desc', 'created_asc', 'created_desc', 'updated_desc']
+// The stored sort choice (localStorage 'marveen.kanbanSortBy', the same key as
+// before 'priority_due' existed) as a sort to apply, or null to keep the
+// default. A stored 'manual' is kept as it is: it is the default, and an
+// install that has it must not be moved to another order by an update.
+function kanbanStoredSort(stored) {
+  return stored === 'manual' || KANBAN_SORTS.includes(stored) ? stored : null
+}
+// The sorts under which a drop changes the visible order (both read sort_order).
+function kanbanSortAllowsDrag() {
+  return kanbanSortBy === 'manual' || kanbanSortBy === 'priority_due'
+}
 // Which swimlane keys (assignee name or priority value) are collapsed. Lives
 // for the page session only -- intentionally not persisted across reloads.
 const kanbanCollapsedLanes = new Set()
@@ -1252,8 +1352,8 @@ async function loadKanban() {
         const storedHiddenCols = JSON.parse(localStorage.getItem('marveen.kanbanHiddenColumns') || '[]')
         if (Array.isArray(storedHiddenCols)) kanbanHiddenColumns = new Set(storedHiddenCols)
       } catch { /* ignore malformed storage */ }
-      const storedSort = localStorage.getItem('marveen.kanbanSortBy')
-      if (KANBAN_SORTS.includes(storedSort)) {
+      const storedSort = kanbanStoredSort(localStorage.getItem('marveen.kanbanSortBy'))
+      if (storedSort) {
         kanbanSortBy = storedSort
         const sortSel = document.getElementById('kanbanSortBy')
         if (sortSel) sortSel.value = storedSort
@@ -1588,10 +1688,67 @@ function kanbanCardMatchesSearch(card) {
   return String(card.title || '').toLowerCase().includes(q.toLowerCase())
 }
 
+// The default in-column order ('priority_due'): priority urgent > high >
+// normal > low (a missing/unknown priority counts as normal, as everywhere
+// else on the board); inside one priority the nearest due_date first, cards
+// without a due date after the dated ones; then sort_order, i.e. the drag
+// order, so a manual drag still decides inside one priority + due bucket.
+// Pure (reads only its arguments) so it can be tested on its own.
+// due_date is INTEGER unix SECONDS (db.ts normaliseCardDate); only the
+// relative order matters here, so the unit is not converted.
+const KANBAN_PRIORITY_RANK = { urgent: 0, high: 1, normal: 2, low: 3 }
+function kanbanPriorityDueCompare(a, b) {
+  const rank = (c) => KANBAN_PRIORITY_RANK[c.priority] ?? KANBAN_PRIORITY_RANK.normal
+  const byPriority = rank(a) - rank(b)
+  if (byPriority) return byPriority
+  const due = (c) => (typeof c.due_date === 'number' && Number.isFinite(c.due_date) && c.due_date > 0 ? c.due_date : null)
+  const da = due(a), db = due(b)
+  if (da !== null && db === null) return -1
+  if (da === null && db !== null) return 1
+  if (da !== null && db !== null && da !== db) return da - db
+  return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)
+}
+
+// Calendar day of a card due date as "YYYY-MM-DD". The edit modal stores the
+// <input type="date"> value as UTC midnight and reads it back with
+// toISOString, so for a UTC-midnight value the UTC date IS the day the user
+// picked, in every timezone. Any other value is a real instant (normaliseCardDate
+// accepts ISO strings with an offset: "2026-12-15T00:00:00+01:00" is stored as
+// 12-14T23:00Z); its day is the viewer's LOCAL calendar day, otherwise the badge
+// would show 12.14. and turn overdue a day early.
+function kanbanDueDay(dueSec) {
+  const d = new Date(dueSec * 1000)
+  if (dueSec % 86400 === 0) return d.toISOString().slice(0, 10)
+  const pad = (x) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+// Hungarian short date of a due date: "12.15." (month.day.).
+function kanbanDueLabel(dueSec) {
+  const [, m, d] = kanbanDueDay(dueSec).split('-')
+  return `${m}.${d}.`
+}
+
+// Urgency of a due date for the card badge: 'overdue' (the day is before
+// today and the card is not done), 'soon' (due today or tomorrow, i.e. the
+// end of the due day is at most 48h away), 'normal', or null without a due
+// date. A done card is never overdue/soon. "Today" is the viewer's local day.
+function kanbanDueState(dueSec, status, nowMs = Date.now()) {
+  if (typeof dueSec !== 'number' || !Number.isFinite(dueSec) || dueSec <= 0) return null
+  if (status === 'done') return 'normal'
+  const now = new Date(nowMs)
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const days = (Date.parse(kanbanDueDay(dueSec)) - today) / 86400000
+  if (days < 0) return 'overdue'
+  if (days <= 1) return 'soon'
+  return 'normal'
+}
+
 // Comparator for the cards inside one column, per the sort dropdown. Cards
 // without a seq (there should be none, but the field is nullable) sort last in
 // both directions rather than jumping to the top on a NaN comparison.
 function kanbanCardSorter() {
+  if (kanbanSortBy === 'priority_due') return kanbanPriorityDueCompare
   if (kanbanSortBy === 'seq_asc') {
     return (a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity)
   }
@@ -1797,6 +1954,38 @@ function kanbanIsOnOwnerStrip(card, owner) {
   if (String(card.assignee || '').trim().toLowerCase() === owner.toLowerCase()) return true
   const want = kanbanNormalizeLabelName(KANBAN_OWNER_QUEUE_LABEL)
   return (card.labels || []).some((l) => kanbanNormalizeLabelName(l && l.name) === want)
+}
+
+function kanbanWaitReason(card) {
+  if (card && ['owner', 'external', 'card', 'date'].includes(card.wait_kind)) {
+    const until = Number.isInteger(card.wait_until) ? card.wait_until : null
+    return {
+      kind: card.wait_kind,
+      note: card.wait_note || null,
+      until,
+      expired: card.wait_kind === 'date' && until != null && until < Date.now() / 1000,
+      source: 'explicit',
+    }
+  }
+  const want = kanbanNormalizeLabelName(KANBAN_OWNER_QUEUE_LABEL)
+  if ((card?.labels || []).some((l) => kanbanNormalizeLabelName(l && l.name) === want)) {
+    return { kind: 'owner', source: 'label' }
+  }
+  const open = (card?.blockers || []).filter((blocker) => blocker.status !== 'done')
+  if (open.length) return { kind: 'card', source: 'blockers' }
+  return null
+}
+
+function kanbanWaitReasonText(card, reason = kanbanWaitReason(card)) {
+  if (!reason) return t('kanban.wait.missing')
+  if (reason.kind === 'owner') return t('kanban.wait.owner')
+  if (reason.kind === 'external') return reason.note || t('kanban.wait.external')
+  if (reason.kind === 'date') {
+    const date = reason.until ? new Date(reason.until * 1000).toLocaleDateString(_lang === 'en' ? 'en-US' : 'hu-HU', { month: 'short', day: 'numeric' }) : t('kanban.wait.date')
+    return reason.expired ? `${date} · ${t('kanban.wait.expired')}` : date
+  }
+  const open = (card.blockers || []).filter((blocker) => blocker.status !== 'done')
+  return open.length ? open.map((blocker) => `#${blocker.seq ?? blocker.id}`).join(', ') : t('kanban.wait.card')
 }
 
 function renderKanbanOwnerStrip() {
@@ -2078,7 +2267,7 @@ function kanbanDecorateAvatar(spanEl, key) {
   img.className = 'kanban-avatar-img'
   img.alt = ''
   img.addEventListener('error', () => img.remove())
-  img.src = url
+  setAvatarSrc(img, url)
   spanEl.appendChild(img)
 }
 
@@ -2336,7 +2525,7 @@ function createCardEl(card, embeddedChildren = []) {
   // a seq sort the drop would be accepted and then have no visible effect --
   // a move that looks like it failed. So the card is simply not draggable
   // there; the touch path reads the same flag.
-  el.draggable = kanbanSortBy === 'manual'
+  el.draggable = kanbanSortAllowsDrag()
   const agentLive = kanbanAgentLiveLevel(card)
   if (agentLive) el.dataset.agentLive = agentLive.level
 
@@ -2363,18 +2552,22 @@ function createCardEl(card, embeddedChildren = []) {
       ? `<span class="kanban-card-assignee"><span class="assignee-dot unknown">${escapeHtml(rawAssignee[0])}</span>${escapeHtml(rawAssignee)}</span>`
       : ''
 
+  // Bottom badge row: project, priority, due date. The due badge is red when
+  // overdue and orange when due within ~48h (kanbanDueState).
   let dueHtml = ''
-  if (card.due_date) {
-    const d = new Date(card.due_date * 1000)
-    const now = new Date()
-    const overdue = d < now && card.status !== 'done'
-    const label = d.toLocaleDateString('hu-HU', { month: 'short', day: 'numeric' })
-    dueHtml = `<span class="kanban-card-due ${overdue ? 'overdue' : ''}">${label}</span>`
+  const dueState = kanbanDueState(card.due_date, card.status)
+  if (dueState) {
+    const dueLabel = kanbanDueLabel(card.due_date)
+    const dueText = dueState === 'overdue' ? `${t('kanban.card.overdue')} ${dueLabel}` : dueLabel
+    dueHtml = `<span class="kanban-card-due ${escapeAttr(dueState)}" title="${escapeAttr(t('kanban.card.due_tooltip', { date: kanbanDueDay(card.due_date) }))}">${escapeHtml(dueText)}</span>`
   }
 
   const projectHtml = card.project
     ? `<span class="kanban-card-project">${escapeHtml(card.project)}</span>`
     : ''
+  const priorityKey = KANBAN_PRIORITY_RANK[card.priority] !== undefined ? card.priority : 'normal'
+  const priorityHtml = `<span class="kanban-card-priority priority-${escapeAttr(priorityKey)}">${escapeHtml(t(`kanban.priority.${priorityKey}`))}</span>`
+  const badgesHtml = `<div class="kanban-card-badges">${projectHtml}${priorityHtml}${dueHtml}</div>`
 
   // Label footer pills: at most 3 shown + a "+N" overflow indicator. Each pill
   // (except the overflow one) toggles that label into the active label-filter
@@ -2404,6 +2597,10 @@ function createCardEl(card, embeddedChildren = []) {
     : []
   const blockedHtml = openBlockers.length > 0
     ? `<span class="kanban-card-blocked" title="${escapeHtml(t('kanban.blocker.card_tooltip', { n: openBlockers.length }))}">${t('kanban.blocker.card_badge')}${openBlockers.length > 1 ? ' ' + openBlockers.length : ''}</span>`
+    : ''
+  const waitReason = card.status === 'waiting' ? kanbanWaitReason(card) : null
+  const waitHtml = card.status === 'waiting' && waitReason?.source !== 'blockers'
+    ? `<span class="kanban-card-wait ${waitReason ? `kind-${escapeHtml(waitReason.kind)}` : 'missing'} ${waitReason?.expired ? 'expired' : ''}"${waitReason?.note && waitReason.kind !== 'external' ? ` title="${escapeHtml(waitReason.note)}"` : ''}>${escapeHtml(kanbanWaitReasonText(card, waitReason))}</span>`
     : ''
 
   // Card aging: left stripe + top-right badge based on hours since last update.
@@ -2460,10 +2657,10 @@ function createCardEl(card, embeddedChildren = []) {
     : ''
 
   el.innerHTML = `
-    ${projectHtml}
     <div class="kanban-card-title">${seqHtml}${escapeHtml(card.title)}</div>
-    <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${dueHtml}${blockedHtml}${evidenceHtml}</div>
+    <div class="kanban-card-footer">${assigneeHtml}${kanbanAgentLiveBadge(card)}${waitHtml}${blockedHtml}${evidenceHtml}</div>
     ${labelsHtml}
+    ${badgesHtml}
     <div class="kanban-card-actions">
       <button class="card-breakdown-btn" title="${t('kanban.btn.breakdown')}" aria-label="${t('kanban.btn.breakdown')}">⚡</button>
     </div>
@@ -2557,20 +2754,98 @@ function wireKanbanColumnDnD(col) {
     // Calculate sort_order based on position
     const cards = [...col.querySelectorAll('.kanban-card')]
     const idx = cards.findIndex((c) => c.dataset.id === cardId)
-    let sortOrder = idx
+    const sortOrder = kanbanDropSortOrder(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, idx, cardId)
+    const leavesBucket = kanbanDropLeavesBucket(cards[idx - 1]?.dataset.id, cards[idx + 1]?.dataset.id, cardId)
 
     try {
-      await fetch(`/api/kanban/${encodeURIComponent(cardId)}/move`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus, sort_order: sortOrder, actor: kanbanMoveActor() }),
-      })
+      const card = kanbanCards.find((candidate) => candidate.id === cardId)
+      if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
+      if (leavesBucket) showToast(t('kanban.toast.drop_kept_in_group'), 'warn')
       loadKanban()
     } catch {
       showToast(t('kanban.toast.move_error'), 'error')
     }
   })
 }
+function kanbanAskWaitReason(card) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div')
+    overlay.className = 'modal-overlay active kanban-wait-modal-overlay'
+    overlay.innerHTML = `
+      <div class="modal kanban-wait-modal" role="dialog" aria-modal="true" aria-labelledby="kanbanWaitTitle">
+        <div class="modal-header"><h3 id="kanbanWaitTitle">${t('kanban.wait.question')}</h3></div>
+        <div class="modal-body">
+          <div class="kanban-wait-kinds">
+            ${['owner', 'external', 'card', 'date'].map((kind, i) => `<label><input type="radio" name="wait-kind" value="${escapeHtml(kind)}" ${i === 0 ? 'checked' : ''}> ${escapeHtml(t(`kanban.wait.${kind}`))}</label>`).join('')}
+          </div>
+          <label class="kanban-wait-field wait-external">${t('kanban.wait.who')}<input type="text" maxlength="200"></label>
+          <label class="kanban-wait-field wait-card">${t('kanban.wait.which_card')}<input type="text" autocomplete="off"><small></small></label>
+          <label class="kanban-wait-field wait-date">${t('kanban.wait.until')}<input type="date"></label>
+          <label class="kanban-wait-field wait-note">${t('kanban.wait.note')}<input type="text" maxlength="200"></label>
+        </div>
+        <div class="modal-footer"><button type="button" class="btn btn-secondary wait-cancel">${t('common.cancel')}</button><button type="button" class="btn btn-primary wait-ok">${t('common.ok')}</button></div>
+      </div>`
+    document.body.appendChild(overlay)
+    const ok = overlay.querySelector('.wait-ok')
+    const externalInput = overlay.querySelector('.wait-external input')
+    const cardInput = overlay.querySelector('.wait-card input')
+    const cardHint = overlay.querySelector('.wait-card small')
+    const dateInput = overlay.querySelector('.wait-date input')
+    const noteInput = overlay.querySelector('.wait-note input')
+    let matchedCard = null
+    const selectedKind = () => overlay.querySelector('input[name="wait-kind"]:checked').value
+    const resolveCard = () => {
+      const raw = cardInput.value.trim().replace(/^#/, '')
+      matchedCard = kanbanCards.find((candidate) => candidate.id !== card.id && (String(candidate.seq) === raw || candidate.id === raw)) || null
+      cardHint.textContent = matchedCard ? `${matchedCard.seq != null ? `#${matchedCard.seq} ` : ''}${matchedCard.title}` : (raw ? t('kanban.wait.card_not_found') : '')
+    }
+    const update = () => {
+      const kind = selectedKind()
+      overlay.querySelector('.wait-external').hidden = kind !== 'external'
+      overlay.querySelector('.wait-card').hidden = kind !== 'card'
+      overlay.querySelector('.wait-date').hidden = kind !== 'date'
+      overlay.querySelector('.wait-note').hidden = kind === 'external'
+      if (kind === 'card') resolveCard()
+      ok.disabled = (kind === 'external' && !externalInput.value.trim()) || (kind === 'card' && !matchedCard) || (kind === 'date' && !dateInput.value)
+    }
+    const finish = (value) => { document.removeEventListener('keydown', keydown); overlay.remove(); resolve(value) }
+    const keydown = (event) => { if (event.key === 'Escape') finish(null) }
+    overlay.addEventListener('click', (event) => { if (event.target === overlay) finish(null) })
+    overlay.querySelector('.wait-cancel').addEventListener('click', () => finish(null))
+    overlay.querySelectorAll('input').forEach((input) => input.addEventListener('input', update))
+    overlay.querySelectorAll('input[name="wait-kind"]').forEach((input) => input.addEventListener('change', update))
+    ok.addEventListener('click', () => {
+      const kind = selectedKind()
+      const wait = { kind }
+      if (kind === 'external') wait.note = externalInput.value.trim()
+      else if (noteInput.value.trim()) wait.note = noteInput.value.trim()
+      if (kind === 'card') wait.blockerId = matchedCard.id
+      if (kind === 'date') {
+        const until = new Date(`${dateInput.value}T23:59:59`)
+        wait.until = Math.floor(until.getTime() / 1000)
+      }
+      finish(wait)
+    })
+    document.addEventListener('keydown', keydown)
+    update()
+  })
+}
+
+async function kanbanMoveRequest(card, status, sortOrder) {
+  let wait
+  if (status === 'waiting' && card.status !== 'waiting') {
+    wait = await kanbanAskWaitReason(card)
+    if (!wait) { loadKanban(); return false }
+  }
+  const body = { status, sort_order: sortOrder, actor: kanbanMoveActor() }
+  if (wait) body.wait = wait
+  const response = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/move`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error('move failed')
+  return true
+}
+
 columns.forEach(wireKanbanColumnDnD)
 
 // === Touch drag & drop (mobile) ===
@@ -2710,6 +2985,7 @@ async function kanbanTouchEnd(e) {
   // counting itself when it is dropped back into its own column.
   let sortOrder = 0
   let newStatus = null
+  let leavesBucket = false
   if (chip) {
     // Dropped on the status bar: no position information, so append.
     newStatus = chip.dataset.status
@@ -2718,7 +2994,9 @@ async function kanbanTouchEnd(e) {
     newStatus = col.dataset.status
     const after = getDragAfterElement(col, p.clientY)
     const others = [...col.querySelectorAll('.kanban-card:not(.dragging)')]
-    sortOrder = after ? others.indexOf(after) : others.length
+    const pos = after ? others.indexOf(after) : others.length
+    sortOrder = kanbanDropSortOrder(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, pos, cardId)
+    leavesBucket = kanbanDropLeavesBucket(others[pos - 1]?.dataset.id, others[pos]?.dataset.id, cardId)
   }
   endTouchDrag()
   // Released outside any target: treat as a cancelled drag, not a move.
@@ -2726,12 +3004,9 @@ async function kanbanTouchEnd(e) {
   // that is a reorder within the column, which is just as valid a move.
   if (!newStatus) return
   try {
-    const r = await fetch(`/api/kanban/${encodeURIComponent(cardId)}/move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus, sort_order: sortOrder, actor: kanbanMoveActor() }),
-    })
-    if (!r.ok) throw new Error('move failed')
+    const card = kanbanCards.find((candidate) => candidate.id === cardId)
+    if (!card || !(await kanbanMoveRequest(card, newStatus, sortOrder))) return
+    if (leavesBucket) showToast(t('kanban.toast.drop_kept_in_group'), 'warn')
     loadKanban()
   } catch {
     showToast(t('kanban.toast.move_error'), 'error')
@@ -2764,6 +3039,57 @@ function wireKanbanCardTouchDnD(el, card) {
       e.preventDefault()
     }
   }, true)
+}
+
+// sort_order to send for a drop between the cards prevId and nextId (DOM
+// neighbours, either may be missing). 'manual' keeps the historical
+// behaviour: the DOM index. Under 'priority_due' the column is not in
+// sort_order order, so an index means nothing there; the dropped card gets
+// the midpoint of its neighbours' sort_order instead (the column is REAL),
+// which reorders it among them when they share its priority + due bucket.
+// A neighbour from ANOTHER bucket is ignored: its sort_order is unrelated to
+// the dragged card's bucket, and averaging with it could leave the card where
+// it was (A=5, B=10 in one bucket, C=1 in the next: A dropped between B and C
+// would get 5.5 and stay above B). Dropped between two foreign cards, the card
+// keeps its own sort_order -- the drop cannot override priority or due date.
+// Two same-bucket neighbours with EQUAL sort_order have no value between them;
+// the card then goes just after them (p + 0.5), which is still a visible move.
+function kanbanDropSortOrder(prevId, nextId, fallback, cardId) {
+  if (kanbanSortBy !== 'priority_due') return fallback
+  const find = (id) => (id ? kanbanCards.find((x) => x.id === id) : null) || null
+  const dragged = find(cardId)
+  const sameBucket = (c) => !dragged || kanbanPriorityDueCompare(
+    { priority: c.priority, due_date: c.due_date, sort_order: 0 },
+    { priority: dragged.priority, due_date: dragged.due_date, sort_order: 0 },
+  ) === 0
+  const so = (id) => {
+    const c = find(id)
+    if (!c || !sameBucket(c)) return null
+    return Number.isFinite(Number(c.sort_order)) ? Number(c.sort_order) : null
+  }
+  const p = so(prevId), n = so(nextId)
+  if (p !== null && n !== null) return p === n ? p + 0.5 : (p + n) / 2
+  if (p !== null) return p + 1
+  if (n !== null) return n - 1
+  const own = dragged && Number.isFinite(Number(dragged.sort_order)) ? Number(dragged.sort_order) : null
+  return own !== null ? own : fallback
+}
+
+// Under 'priority_due' a drop cannot override priority or due date: after the
+// re-render the card sits in its own priority + due group, not where it was
+// dropped. True when that happens, i.e. the card was dropped below a card that
+// sorts after its group or above one that sorts before it; the drop handlers
+// then say so in a toast, so the jump back does not look like a failed drag.
+function kanbanDropLeavesBucket(prevId, nextId, cardId) {
+  if (kanbanSortBy !== 'priority_due') return false
+  const find = (id) => (id ? kanbanCards.find((x) => x.id === id) : null) || null
+  const dragged = find(cardId)
+  if (!dragged) return false
+  const bucket = (c) => ({ priority: c.priority, due_date: c.due_date, sort_order: 0 })
+  const prev = find(prevId), next = find(nextId)
+  if (prev && kanbanPriorityDueCompare(bucket(prev), bucket(dragged)) > 0) return true
+  if (next && kanbanPriorityDueCompare(bucket(dragged), bucket(next)) > 0) return true
+  return false
 }
 
 function getDragAfterElement(col, y) {
@@ -2804,9 +3130,31 @@ function openNewCardModal(status) {
   document.getElementById('cardEditStatus').value = status || 'planned'
   populateAssigneeSelect('cardAssignee')
   populateProjectSuggestions()
+  updateCardCreateHint()
   openModal(cardModalOverlay)
   setTimeout(() => document.getElementById('cardTitle').focus(), 200)
 }
+
+// Non-blocking hint in the NEW-card dialog when the project or the due date is
+// empty: the board orders by priority + due date and groups by project, so a
+// card without them sinks to the end of its bucket. Saving is never blocked
+// (POST /api/kanban only warns too). Hidden while editing an existing card.
+function updateCardCreateHint() {
+  const hint = document.getElementById('cardCreateHint')
+  if (!hint) return
+  const creating = !document.getElementById('cardEditId').value
+  const noProject = !document.getElementById('cardProject').value.trim()
+  const noDue = !document.getElementById('cardDue').value
+  const key = !creating ? null
+    : noProject && noDue ? 'kanban.modal.hint_missing_both'
+      : noProject ? 'kanban.modal.hint_missing_project'
+        : noDue ? 'kanban.modal.hint_missing_due' : null
+  hint.hidden = !key
+  hint.textContent = key ? t(key) : ''
+}
+document.getElementById('cardProject')?.addEventListener('input', updateCardCreateHint)
+document.getElementById('cardDue')?.addEventListener('input', updateCardCreateHint)
+document.getElementById('cardDue')?.addEventListener('change', updateCardCreateHint)
 
 function populateAssigneeSelect(selectId, selected) {
   const sel = document.getElementById(selectId)
@@ -3188,6 +3536,11 @@ async function showCardDetail(card) {
       <span class="meta-label">${t('kanban.meta.status')}</span>
       <span class="meta-value meta-value-editable" id="metaStatusValue" data-card-id="${escapeHtml(card.id)}" title="${t('kanban.meta.edit_tooltip')}">${escapeHtml(statusLabels[card.status] || card.status)}</span>
     </div>
+    ${card.status === 'waiting' ? `<div class="meta-item kanban-wait-detail">
+      <span class="meta-label">${t('kanban.wait.reason')}</span>
+      <span class="meta-value">${escapeHtml(kanbanWaitReasonText(card))}</span>
+      <span class="kanban-wait-detail-actions"><button type="button" class="btn-secondary btn-compact wait-edit">${t('common.edit')}</button><button type="button" class="btn-secondary btn-compact wait-clear">${t('kanban.wait.clear')}</button></span>
+    </div>` : ''}
     <div class="meta-item">
       <span class="meta-label">${t('kanban.meta.assignee')}</span>
       <span class="meta-value meta-value-editable" id="metaAssigneeValue" data-card-id="${escapeHtml(card.id)}" title="${t('kanban.meta.edit_tooltip')}">${escapeHtml(assigneeDisplay)}</span>
@@ -3213,6 +3566,33 @@ async function showCardDetail(card) {
       <span class="meta-value" title="${escapeHtml(formatActiveTime(card.active_seconds) ? t('kanban.active.tooltip') : t('kanban.active.tooltip_none'))}">${escapeHtml(formatActiveTime(card.active_seconds) ?? t('kanban.active.none'))}</span>
     </div>
   `
+
+  const waitEdit = meta.querySelector('.wait-edit')
+  if (waitEdit) waitEdit.addEventListener('click', async () => {
+    const wait = await kanbanAskWaitReason(card)
+    if (!wait) return
+    try {
+      const response = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/wait`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(wait),
+      })
+      if (!response.ok) throw new Error('wait update failed')
+      card.wait_kind = wait.kind
+      card.wait_note = wait.note || null
+      card.wait_until = wait.until || null
+      await loadKanban()
+      showCardDetail(kanbanCards.find((candidate) => candidate.id === card.id) || card)
+    } catch { showToast(t('kanban.toast.move_error'), 'error') }
+  })
+  const waitClear = meta.querySelector('.wait-clear')
+  if (waitClear) waitClear.addEventListener('click', async () => {
+    try {
+      const response = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/wait`, { method: 'DELETE' })
+      if (!response.ok) throw new Error('wait clear failed')
+      card.wait_kind = card.wait_note = card.wait_until = null
+      await loadKanban()
+      showCardDetail(kanbanCards.find((candidate) => candidate.id === card.id) || card)
+    } catch { showToast(t('kanban.toast.move_error'), 'error') }
+  })
 
   // Inline edit for status on detail view. HTML5 drag & drop is the only way to
   // change a card's column, and it is dead on touch devices (no dragstart is
@@ -3242,12 +3622,7 @@ async function showCardDetail(card) {
       const newVal = sel.value
       if (newVal === current) { restore(current); return }
       try {
-        const r = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/move`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: newVal, sort_order: 0, actor: kanbanMoveActor() }),
-        })
-        if (!r.ok) throw new Error('move failed')
+        if (!(await kanbanMoveRequest(card, newVal, 0))) { restore(current); return }
         card.status = newVal
         restore(newVal)
         showToast(t('kanban.toast.status_updated'), 'success')
@@ -3456,7 +3831,7 @@ async function showCardDetail(card) {
     document.getElementById('cardPriority').value = card.priority
     document.getElementById('cardProject').value = card.project || ''
     document.getElementById('cardDue').value = card.due_date
-      ? new Date(card.due_date * 1000).toISOString().split('T')[0]
+      ? kanbanDueDay(card.due_date)
       : ''
     document.getElementById('cardStart').value = card.start_date
       ? new Date(card.start_date * 1000).toISOString().split('T')[0]
@@ -3468,6 +3843,7 @@ async function showCardDetail(card) {
     document.getElementById('cardEditStatus').value = card.status
     populateAssigneeSelect('cardAssignee', card.assignee)
     populateProjectSuggestions()
+    updateCardCreateHint()
     openModal(cardModalOverlay)
   }
 
@@ -4960,7 +5336,7 @@ function renderAgents() {
     const initial = escapeHtml(label.charAt(0).toUpperCase())
     const gradientClass = getAvatarGradient(agent.name)
     const avatarHtml = (agent.hasImage || agent.hasAvatar)
-      ? `<img src="/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}" alt="${escapeHtml(label)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
+      ? `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(agent.name)}/avatar${avatarBust()}`)} alt="${escapeHtml(label)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
       : initial
 
     const modelClass = agent.model && agent.model !== 'inherit' ? agent.model : ''
@@ -5206,7 +5582,7 @@ async function openAgentDetail(agentName) {
   const avatar = document.getElementById('agentDetailAvatar')
   avatar.className = 'detail-avatar ' + gradientClass
   avatar.innerHTML = (currentAgent.hasImage || currentAgent.hasAvatar)
-    ? `<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar" alt="${escapeHtml(detailLabel)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
+    ? `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(currentAgent.name)}/avatar`)} alt="${escapeHtml(detailLabel)}" onerror="this.replaceWith(document.createTextNode(this.alt.charAt(0).toUpperCase()))">`
     : initial
   document.getElementById('agentDetailName').textContent = detailLabel
   document.getElementById('agentDetailDesc').textContent = currentAgent.description || ''
@@ -5399,7 +5775,7 @@ function populateDetailAvatarGrid() {
         showToast(t('agents.toast.avatar_updated'), 'success')
         bumpAvatarEpoch()
         // Update the detail avatar display
-        document.getElementById('agentDetailAvatar').innerHTML = `<img src="/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}" alt="">`
+        document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(`/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`)} alt="">`
         document.getElementById('detailAvatarGallery').hidden = true
         loadAgents()
       } catch {
@@ -5504,7 +5880,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
           showToast(t('agents.toast.avatar_updated'), 'success')
           bumpAvatarEpoch()
           const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
-          document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
+          document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(imgUrl)} alt="">`
           gallery.hidden = true
           loadAgents()
         } catch {
@@ -5579,7 +5955,7 @@ document.getElementById('avatarChangeBtn').addEventListener('click', () => {
       showToast(t('agents.toast.avatar_uploaded'), 'success')
       bumpAvatarEpoch()
       const imgUrl = isMarveen ? `/api/marveen/avatar${avatarBust()}` : `/api/agents/${encodeURIComponent(currentAgent.name)}/avatar${avatarBust()}`
-      document.getElementById('agentDetailAvatar').innerHTML = `<img src="${imgUrl}" alt="">`
+      document.getElementById('agentDetailAvatar').innerHTML = `<img ${avatarSrcAttr(imgUrl)} alt="">`
       document.getElementById('detailAvatarGallery').hidden = true
       resetAvatarUpload()
       loadAgents()
@@ -9082,7 +9458,7 @@ function makeScheduleRow(task) {
 
     row.innerHTML = `
       <div class="schedule-agent-avatar">
-        <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+        <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
       </div>
       <div class="schedule-info">
         <div class="schedule-title">
@@ -9308,7 +9684,7 @@ function renderTimeline(tasks) {
     row.innerHTML = `
       <div class="timeline-agent">
         <div class="timeline-agent-avatar">
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
         </div>
         <span class="timeline-agent-name">${escapeHtml(agent.label || agent.name)}</span>
       </div>
@@ -9328,7 +9704,7 @@ function renderTimeline(tasks) {
         marker.className = 'timeline-marker' + (task.enabled ? '' : ' disabled')
         marker.style.left = `calc(${pct}% - 16px)`
         marker.innerHTML = `
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt="" onerror="this.style.display='none'">
           <div class="timeline-marker-tooltip">${escapeHtml(task.description || task.name)} - ${h.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}</div>
         `
         marker.addEventListener('click', () => openEditSchedule(task))
@@ -9462,7 +9838,7 @@ function renderWeekView(data) {
         }
 
         card.innerHTML = `
-          <div class="week-task-avatar"><img src="${agent.avatar}${avatarBust()}" alt=""></div>
+          <div class="week-task-avatar"><img ${avatarSrcAttr(`${agent.avatar}${avatarBust()}`)} alt=""></div>
           <div class="week-task-info">
             <div class="week-task-time">${timeLabel}</div>
             <div class="week-task-name">${escapeHtml(task.description || task.name)}</div>
@@ -10481,7 +10857,7 @@ function renderGraph() {
   const textMuted = cs.getPropertyValue('--text-muted').trim() || '#87867f'
   const bgCard = cs.getPropertyValue('--bg-card').trim() || '#fff'
   const bgColor = cs.getPropertyValue('--bg').trim() || '#faf9f5'
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme-base') === 'dark'
 
   // === Dot grid background (drawn in screen space) ===
   const gridSize = 20
@@ -15409,7 +15785,7 @@ function renderTeamGraph(container, data, opts = {}) {
       ? `/api/marveen/avatar${avatarBust()}`
       : `/api/agents/${encodeURIComponent(node.id)}/avatar${avatarBust()}`
     div.innerHTML = `
-      <div class="team-node-avatar"><img src="${avatarUrl}" alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
+      <div class="team-node-avatar"><img ${avatarSrcAttr(avatarUrl)} alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
       <div class="team-node-name">${escapeHtml(node.label || node.id)}</div>
       <div class="team-node-meta${tagline ? ' team-node-tagline' : ''}">${escapeHtml(tagline || roleLabel)}</div>
       <div class="team-node-meta team-node-status"><span class="process-dot ${runDotClass}"></span>${escapeHtml(runLabel)}</div>
@@ -15627,7 +16003,7 @@ function chatAvatarHtml(agentName, size = 32) {
   const src = lower === mainAgentId().toLowerCase()
     ? `/api/marveen/avatar${avatarBust()}`
     : `/api/agents/${encodeURIComponent(lower)}/avatar${avatarBust()}`
-  return `<img class="chat-avatar" src="${src}" width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}" onerror="chatImgError(this)">`
+  return `<img class="chat-avatar" ${avatarSrcAttr(src)} width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}" onerror="chatImgError(this)">`
 }
 
 // Guard against the boot race: the Messages page can be opened before the
@@ -16560,7 +16936,8 @@ function renderQuotaStrip(q, fable) {
     if (w.expired) {
       tail = ' · ' + t('overview.quota.expired')
     } else if (typeof w.resetsAt === 'number' && w.resetsAt > nowSec) {
-      tail = ' · ' + t('overview.quota.resets_in', { d: formatDurationShort(w.resetsAt - nowSec) })
+      const at = new Date(w.resetsAt * 1000).toLocaleString(window._lang === 'en' ? 'en-US' : 'hu-HU', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      tail = ' · ' + t('overview.quota.resets_in', { d: formatDurationShort(w.resetsAt - nowSec), at })
     }
     // This row's own collector age travels with it: the shared age line
     // below (q.ageSec) only covers the statusLine source, so it says nothing
@@ -17234,7 +17611,10 @@ document.getElementById('updatesCheckBtn').addEventListener('click', async () =>
 // replayed and the upstream commit. The owner approves exactly that plan: its hash goes back, and the server
 // refuses when the plan changed meanwhile. Then the update runs with that approval. Every text goes in through
 // textContent (commit subjects are free text from the install).
-async function offerRebaseUpdate() {
+// STASHREBASE1201: autoStash is the stash the owner already agreed to in the dirty-tree dialog; it rides along
+// into the approved run. Dropping it here sent a dirty AND diverged install back to 'dirty-tree' with the
+// approval id lost, so the update could never start from the dashboard.
+async function offerRebaseUpdate(autoStash) {
   let plan
   try {
     const r = await fetch('/api/updates/rebase-plan')
@@ -17299,7 +17679,7 @@ async function offerRebaseUpdate() {
     showToast(t('updates.rebase.approve_failed', { msg: approval.error || ('HTTP ' + a.status) }), { kind: 'error', duration: 12000 })
     return
   }
-  await runUpdate(false, approval.id)
+  await runUpdate(autoStash === true, approval.id)
 }
 
 async function runUpdate(autoStash, rebaseApproval) {
@@ -17336,12 +17716,14 @@ async function runUpdate(autoStash, rebaseApproval) {
           okLabel: t('updates.confirm.stash_ok'),
           danger: true,
         })
-        if (stash) await runUpdate(true)
+        // An approval already in hand (the tree turned dirty after it was given) stays with the retry.
+        if (stash) await runUpdate(true, rebaseApproval)
         return
       }
-      // A diverged install: not a dead end, the approval dialog opens (AUTOUPDATEDIVERG1110).
+      // A diverged install: not a dead end, the approval dialog opens (AUTOUPDATEDIVERG1110). The stash the
+      // owner agreed to above is carried on (STASHREBASE1201).
       if (data.reason === 'local-commits' && typeof rebaseApproval !== 'string') {
-        await offerRebaseUpdate()
+        await offerRebaseUpdate(autoStash === true)
         return
       }
       showToast(t('updates.toast.not_started', { msg: data.error || ('HTTP ' + res.status) }), 'error')
@@ -17407,6 +17789,12 @@ async function pollUpdateOutcome(resetBtn) {
         if (resetBtn) resetBtn()
         showToast(t('updates.toast.rolled_back', { old: result.old || '', msg: result.message || '' }), 'error')
         renderDiagnoseOffer()
+        return
+      }
+      if (st === 'unknown') {
+        // The finalizer stopped without a verdict; neither a success nor a known failure.
+        if (resetBtn) resetBtn()
+        showToast(t('updates.toast.unknown'), { kind: 'warn', duration: 30000 })
         return
       }
       // failed
@@ -17802,8 +18190,9 @@ function wireOnboardingLogin(auth) {
     if (p1 !== p2) { onbMsg(t('auth.card.err_mismatch'), true); return }
     createBtn.disabled = true; onbMsg(t('onboarding.saving'))
     try {
-      const r = await fetch('/api/auth/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: p1 }) })
-      const d = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
+      if (sent.cancelled) { createBtn.disabled = false; onbMsg(t('auth.reset_path.cancelled'), true); return }
+      const { r, d } = sent
       if (r.ok) {
         // DOCKERHTTPS1119: the optional two-step step comes right after this new login, past the sign-in's reload.
         setOnbTotpOffer(true)
@@ -18898,15 +19287,16 @@ async function _resolveApproval(id, decision) {
     // AGENTCREATEPR2-1119: a new agent is approved on the WHOLE server-rendered spec (the table shows 80 characters),
     // and the click sends back the hash the owner was shown; the server decides with it.
     const row = _approvalsAll.find(a => a.id === id)
-    if (row && row.category === 'agent_create' && decision === 'approved') {
+    // SCHEDPROPOSAL1126: a schedule_change proposal the same way (its text is the server-rendered field diff).
+    if (row && (row.category === 'agent_create' || row.category === 'schedule_change') && decision === 'approved') {
       const pre = document.createElement('pre')
       pre.className = 'approval-spec-text'
       pre.style.whiteSpace = 'pre-wrap'
       pre.textContent = row.action_description
       const ok = await confirmDialog({
-        title: t('approvals.agent_create.confirm_title'),
-        message: t('approvals.agent_create.confirm_message', { code: String(row.content_hash || '').slice(0, 8) }),
-        okLabel: t('approvals.agent_create.confirm_ok'),
+        title: t(`approvals.${row.category}.confirm_title`),
+        message: t(`approvals.${row.category}.confirm_message`, { code: String(row.content_hash || '').slice(0, 8) }),
+        okLabel: t(`approvals.${row.category}.confirm_ok`),
         content: pre,
         wide: true,
       })
@@ -19404,6 +19794,8 @@ async function renderAuthCard() {
   if (status.setup_required) { renderCreateLoginForm(body) }
   else if (status.method === 'session') { renderSessionPanel(body, status) }
   else renderTokenModePanel(body, status)
+  // PWRESETPATH1205: where a forgotten password's reset code would go (the same principals the server answers).
+  if (status.method === 'session' || status.method === 'token' || status.method === 'device') renderResetPathLine(body)
   // DOCKERHTTPS1119: two-step sign-in, only where the owner's session rides on this window.
   if (status.owner_session === true && !status.setup_required) renderTotpSection(body)
   // Device keys are managed by token/session operators only (a device key
@@ -19865,6 +20257,52 @@ async function mintCompanionKey() {
   } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
 }
 
+// PWRESETPATH1205: a password set while a forgotten password's reset code has nowhere to go answers 428 no_reset_path
+// (the reason and the fix in `error`); the owner confirms, and the same request goes again with confirm_no_reset_path.
+// Resolves { r, d }, or { cancelled: true } when the owner did not confirm.
+// PWCONFIRMINLINE1205: the confirmation is the page's own dialog (confirmDialog), not the native window.confirm: the
+// Bridge runs the dashboard in a webview, where nobody could measure that a native dialog shows at all.
+async function postPasswordWithResetPathConfirm(url, payload) {
+  const send = async (p) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
+    return { r, d: await r.json().catch(() => ({})) }
+  }
+  const first = await send(payload)
+  if (first.r.status !== 428 || first.d.code !== 'no_reset_path') return first
+  const question = document.createElement('p')
+  question.textContent = t('auth.reset_path.confirm')
+  const confirmed = await confirmDialog({
+    title: t('auth.reset_path.title'),
+    message: first.d.error || t('auth.reset_path.missing'),
+    content: question,
+    okLabel: t('auth.reset_path.set_anyway'),
+  })
+  if (!confirmed) return { cancelled: true }
+  return send({ ...payload, confirm_no_reset_path: true })
+}
+
+// PWRESETPATH1205: the Security card says where a forgotten password's reset code would go (no chat id), or why it
+// has nowhere to, with the fix. Read only: the server sends nothing for it.
+async function renderResetPathLine(body) {
+  const el = document.createElement('p')
+  el.id = 'authResetPath'
+  el.className = 'auth-muted'
+  el.hidden = true
+  body.prepend(el)
+  try {
+    const r = await fetch('/api/auth/reset-path')
+    if (!r.ok) return
+    const d = await r.json()
+    if (d.ok) {
+      el.textContent = t(d.via === 'slack' ? 'auth.reset_path.ok_slack' : 'auth.reset_path.ok_telegram')
+    } else {
+      el.className = 'auth-form-msg err'
+      el.textContent = `${t('auth.reset_path.missing')} ${d.problem || ''}`.trim()
+    }
+    el.hidden = false
+  } catch { /* the card works without the line */ }
+}
+
 function renderCreateLoginForm(body) {
   body.innerHTML =
     `<p class="auth-muted">${t('auth.card.setup_desc')}</p>` +
@@ -19884,11 +20322,9 @@ function renderCreateLoginForm(body) {
     if (!username || !p1) { msg.classList.add('err'); msg.textContent = t('auth.login.err_empty'); return }
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
-      const r = await fetch('/api/auth/users', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password: p1 }),
-      })
-      const data = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/users', { username, password: p1 })
+      if (sent.cancelled) { msg.classList.add('err'); msg.textContent = t('auth.reset_path.cancelled'); return }
+      const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.created'); renderAuthCard(); initAuthBanner() }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
     } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -19918,11 +20354,9 @@ function renderSessionPanel(body, status) {
     msg.className = 'auth-form-msg'
     if (p1 !== p2) { msg.classList.add('err'); msg.textContent = t('auth.card.err_mismatch'); return }
     try {
-      const r = await fetch('/api/auth/password', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_password: cur, new_password: p1 }),
-      })
-      const data = await r.json().catch(() => ({}))
+      const sent = await postPasswordWithResetPathConfirm('/api/auth/password', { current_password: cur, new_password: p1 })
+      if (sent.cancelled) { msg.classList.add('err'); msg.textContent = t('auth.reset_path.cancelled'); return }
+      const { r, d: data } = sent
       if (r.ok) { msg.classList.add('ok'); msg.textContent = t('auth.card.password_changed') }
       else { msg.classList.add('err'); msg.textContent = data.error || t('auth.card.err_generic') }
     } catch { msg.classList.add('err'); msg.textContent = t('auth.login.err_network') }
@@ -20490,6 +20924,7 @@ async function renderClaudePlansPanel(body) {
   syncClaudePlanFormMode()
 
   await loadClaudePlansList()
+  startClaudePlansAutoRefresh()
   await resumeClaudePlanLogin()
 }
 
@@ -21051,20 +21486,99 @@ async function loadClaudePlansReadiness() {
   el.hidden = false
 }
 
-async function loadClaudePlansList() {
+// Per-model limits (GET /api/claude-plans/model-limits, kept by
+// src/web/model-limit-watch.ts from the agent panes): a plan can be out of ONE
+// model ("You've hit your Fable limit · resets 10pm") while its 5h / 7d
+// windows still read "allowed", so the card would otherwise look healthy.
+function claudeModelLimitResetText(e) {
+  if (typeof e.resetsAt !== 'number') return e.resetsText || '?'
+  const d = new Date(e.resetsAt)
+  const loc = _lang === 'en' ? 'en-US' : 'hu-HU'
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : d.toLocaleDateString(loc, { month: 'short', day: 'numeric' }) + ' ' + time
+}
+
+function renderClaudeModelLimits(entries) {
+  const box = document.createElement('div')
+  box.className = 'claude-plan-model-limits'
+  box.setAttribute('role', 'status')
+  for (const e of entries) {
+    const row = document.createElement('div')
+    row.className = 'claude-plan-model-limit'
+    const main = document.createElement('span')
+    main.textContent = (typeof e.resetsAt === 'number' || e.resetsText)
+      ? t('settings.claude_plans.model_limit', { model: e.model, agent: e.agent, at: claudeModelLimitResetText(e) })
+      : t('settings.claude_plans.model_limit_noreset', { model: e.model, agent: e.agent })
+    const seen = document.createElement('span')
+    seen.className = 'claude-plan-model-limit-seen'
+    seen.textContent = t('settings.claude_plans.model_limit_seen', { age: formatPendingAge(Date.now() - e.firstSeenAt) })
+    row.append(main, seen)
+    box.appendChild(row)
+  }
+  return box
+}
+
+// Auto refresh: a token plan whose last reading is older than 30 minutes is
+// probed when the list loads (the panel reloads the list every 5 minutes while
+// it is open). At most once per plan per 30 minutes from this tab, whatever the
+// probe answered, so a failing probe cannot loop; the server's own per-plan
+// throttle still applies.
+const CLAUDE_PLAN_STALE_MS = 30 * 60 * 1000
+const CLAUDE_PLAN_REFRESH_MS = 5 * 60 * 1000
+const claudePlanAutoProbeAt = new Map()
+let claudePlansRefreshTimer = null
+
+async function autoProbeStaleClaudePlans(plans, state, nowMs = Date.now()) {
+  let probed = false
+  for (const plan of plans) {
+    if (!plan.tokenSecretId) continue
+    const observed = state.plans?.[plan.id]
+    const checkedAt = Math.max(observed?.observedAt || 0, observed?.lastProbe?.at || 0)
+    if (nowMs - checkedAt <= CLAUDE_PLAN_STALE_MS) continue
+    if (nowMs - (claudePlanAutoProbeAt.get(plan.id) || 0) <= CLAUDE_PLAN_STALE_MS) continue
+    claudePlanAutoProbeAt.set(plan.id, nowMs)
+    try { await fetch(`/api/claude-plans/${encodeURIComponent(plan.id)}/probe`, { method: 'POST' }) } catch { /* the row shows the last reading */ }
+    probed = true
+  }
+  return probed
+}
+
+function startClaudePlansAutoRefresh() {
+  if (claudePlansRefreshTimer) clearInterval(claudePlansRefreshTimer)
+  claudePlansRefreshTimer = setInterval(() => {
+    if (!document.getElementById('claudePlansList')) {
+      clearInterval(claudePlansRefreshTimer)
+      claudePlansRefreshTimer = null
+      return
+    }
+    if (document.hidden) return
+    loadClaudePlansList({ quiet: true })
+  }, CLAUDE_PLAN_REFRESH_MS)
+}
+
+async function loadClaudePlansList(opts = {}) {
   const list = document.getElementById('claudePlansList')
   if (!list) return
   // Plan count and channelsAllowed feed the readiness report, so it is
   // refreshed together with the list (add/edit/delete all end up here).
   loadClaudePlansReadiness()
-  list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('common.loading')}</p>`
+  if (!opts.quiet) list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('common.loading')}</p>`
   try {
-    const [plansRes, stateRes] = await Promise.all([
+    const [plansRes, stateRes, limitsRes] = await Promise.all([
       fetch('/api/claude-plans'),
       fetch('/api/claude-plans/state'),
+      fetch('/api/claude-plans/model-limits').catch(() => null),
     ])
     const plans = plansRes.ok ? await plansRes.json() : []
     const state = stateRes.ok ? await stateRes.json() : { activePlanByAgent: {}, plans: {} }
+    let modelLimits = []
+    try { if (limitsRes && limitsRes.ok) modelLimits = (await limitsRes.json()).entries || [] } catch { /* advisory */ }
+
+    if (!opts.noAutoProbe && plans.length && await autoProbeStaleClaudePlans(plans, state)) {
+      return loadClaudePlansList({ ...opts, noAutoProbe: true })
+    }
 
     if (!plans.length) {
       list.innerHTML = `<p style="color:var(--text-muted);font-size:13px">${t('settings.claude_plans.empty')}</p>`
@@ -21072,9 +21586,23 @@ async function loadClaudePlansList() {
     }
 
     list.innerHTML = ''
+    const planIds = new Set(plans.map((p) => p.id))
+    const unassigned = modelLimits.filter((e) => !e.planId || !planIds.has(e.planId))
+    if (unassigned.length) {
+      const head = document.createElement('div')
+      head.className = 'claude-plan-model-limits-unassigned'
+      const title = document.createElement('div')
+      title.className = 'claude-plan-model-limits-title'
+      title.textContent = t('settings.claude_plans.model_limits_unassigned')
+      head.append(title, renderClaudeModelLimits(unassigned))
+      list.appendChild(head)
+    }
     for (const plan of plans) {
       const observed = state.plans?.[plan.id]
-      const level = claudePlanUsageLevel(observed)
+      const planLimits = modelLimits.filter((e) => e.planId === plan.id)
+      // "rendben" would contradict a model badge: the windows are fine, one model is not.
+      const windowLevel = claudePlanUsageLevel(observed)
+      const level = planLimits.length && windowLevel === 'ok' ? null : windowLevel
       const isActive = state.activePlanByAgent?.[mainAgentId()] === plan.id
 
       const row = document.createElement('div')
@@ -21091,6 +21619,7 @@ async function loadClaudePlansList() {
         <span class="claude-plan-badge">${plan.planType === 'team' ? t('settings.claude_plans.form.type_team') : t('settings.claude_plans.form.type_personal')}</span>
         ${!plan.channelsAllowed ? `<span class="claude-plan-badge claude-plan-badge-muted">${t('settings.claude_plans.no_channels')}</span>` : ''}
         ${level ? `<span class="claude-plan-badge claude-plan-status-${level}">${t('settings.claude_plans.status.' + level)}</span>` : ''}
+        ${[...new Set(planLimits.map((e) => e.model))].map((m) => `<span class="claude-plan-badge claude-plan-status-exhausted">${escapeHtml(t('settings.claude_plans.model_limit_badge', { model: m }))}</span>`).join('')}
       `
       main.appendChild(mainLine)
 
@@ -21099,6 +21628,7 @@ async function loadClaudePlansList() {
       meta.textContent = `${plan.id} · ${plan.tokenSecretId ? t('settings.claude_plans.token_mode') : plan.configDir}`
       main.appendChild(meta)
 
+      if (planLimits.length) main.appendChild(renderClaudeModelLimits(planLimits))
       main.appendChild(renderClaudePlanUsage(plan, observed))
 
       row.appendChild(main)
@@ -22915,6 +23445,70 @@ let ideaScope = (() => {
 })()
 const STATUS_COLORS = { new: 'var(--accent)', reviewed: '#f59e0b', kanban: '#22c55e', rejected: '#ef4444' }
 const STATUS_LABELS = { new: () => t('ideas.status.new'), reviewed: () => t('ideas.status.reviewed'), kanban: () => t('ideas.status.kanban'), rejected: () => t('ideas.status.rejected') }
+
+// === Promise list ===
+// The open promises of every agent (GET /api/promises?status=open), listed on the Notes page
+// under the notes. Read only: an agent files and closes its promises through the API, never
+// from the browser, so there is no control here that writes.
+//
+// The list is fetched again on every visit to the page -- a language switch re-enters the page
+// the same way, which is also what redraws it in the new language -- and nothing polls or caches.
+// Each load takes a sequence number and only the newest load may paint, so a slower, older
+// answer (or its error) never overwrites what a later visit has already drawn.
+
+let promisesLoadSequence = 0
+
+function formatPromiseDue(unix) {
+  // Unix seconds, in the browser's own timezone; the locale follows the UI language.
+  const locale = window._lang === 'en' ? 'en-GB' : 'hu-HU'
+  return new Date(unix * 1000).toLocaleString(locale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function renderOpenPromises(rows, now) {
+  // Open rows only, soonest deadline first, in the server's own order (due_at, then created_at,
+  // then id). filter() copies before sort(), so the array that was passed in is left as it was.
+  const open = rows
+    .filter((p) => p && p.status === 'open')
+    .sort((a, b) => a.due_at - b.due_at || a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  if (!open.length) return `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.empty'))}</td></tr>`
+  return open.map((p) => {
+    // Due this very second already counts as overdue, the same boundary the server's sweep uses.
+    const overdue = p.due_at <= now
+    const due = escapeHtml(formatPromiseDue(p.due_at)) + (overdue ? ` <span class="notes-due-tag">${escapeHtml(t('promises.overdue'))}</span>` : '')
+    const card = p.card_id == null ? '-' : escapeHtml(p.card_id)
+    // Every stored value reaches the page as text; the card is plain text, never a link.
+    return `<tr${overdue ? ' class="notes-row-overdue"' : ''}>
+      <td data-label="${escapeHtml(t('promises.col.agent'))}" class="notes-assignee">${escapeHtml(p.agent)}</td>
+      <td data-label="${escapeHtml(t('promises.col.to_whom'))}">${escapeHtml(p.to_whom)}</td>
+      <td data-label="${escapeHtml(t('promises.col.what'))}" class="notes-content"><span class="notes-muted">#${escapeHtml(p.id)}</span> ${escapeHtml(p.what)}</td>
+      <td data-label="${escapeHtml(t('promises.col.due'))}">${due}</td>
+      <td data-label="${escapeHtml(t('promises.col.card'))}" class="notes-muted">${card}</td>
+    </tr>`
+  }).join('')
+}
+
+async function loadOpenPromises() {
+  const tbody = document.getElementById('openPromisesTbody')
+  if (!tbody) return
+  const seq = ++promisesLoadSequence
+  tbody.innerHTML = `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.loading'))}</td></tr>`
+  let html
+  try {
+    const r = await fetch('/api/promises?status=open')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const rows = await r.json()
+    if (!Array.isArray(rows)) throw new Error('not an array')
+    html = renderOpenPromises(rows, Math.floor(Date.now() / 1000))
+  } catch {
+    // A fixed message only: no stored data, and nothing the server said.
+    if (seq !== promisesLoadSequence) return
+    tbody.innerHTML = `<tr><td colspan="5" class="notes-empty">${escapeHtml(t('promises.load_error'))}</td></tr>`
+    return
+  }
+  if (seq !== promisesLoadSequence) return
+  tbody.innerHTML = html
+}
+// === End promise list ===
 
 // ============================================================
 // === Team notes ("Jegyzetek") ===

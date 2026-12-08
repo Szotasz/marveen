@@ -27,7 +27,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT_RE = re.compile(r'/([^/\s"\']+\.(?:py|mjs|js|sh))')
+# The gate's own script, not the launcher every gate runs through (HOOKFAILCLOSED1202).
+SCRIPT_RE = re.compile(r'/(?!gate-run\.sh\b)([^/\s"\']+\.(?:py|mjs|js|sh))')
 
 
 def registrations(path):

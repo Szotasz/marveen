@@ -18,6 +18,7 @@ vi.mock('../notify.js', () => ({
   notifyChannel: vi.fn(async () => {}),
   notifyTelegram: vi.fn(async () => {}),
   notifySecurityEvent: vi.fn(async () => {}),
+  ownerPrivateRoute: vi.fn(async () => ({ ok: true, via: 'telegram' })),
 }))
 
 

@@ -146,7 +146,7 @@ export function readAgentSendExceptions() {
 // EXACTAPPROVALBIND (card 90a639ef): the approval hook command exactly as the
 // scaffold writes it. Keep this byte-identical to EMAIL_APPROVAL_COMMAND in
 // src/web/agent-scaffold.ts; the approval command drift test pins the equality.
-export const EMAIL_APPROVAL_GATE_COMMAND = 'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"'
+export const EMAIL_APPROVAL_GATE_COMMAND = 'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"'
 
 // SENDAPPROVALBIND (card f2ccb0bb, round 2): is the py approval gate actually
 // BOUND for this agent? The exception config above is read live, but the
@@ -4589,7 +4589,9 @@ export async function fetchThreadParticipants(threadId, opts = {}) {
   const home = process.env.HOME || homedir()
   const credPath = process.env.GMAIL_CREDENTIALS_PATH || join(home, '.gmail-mcp', 'credentials.json')
   const keysPath = process.env.GMAIL_OAUTH_PATH || join(home, '.gmail-mcp', 'gcp-oauth.keys.json')
-  const creds = JSON.parse(readFile(credPath))
+  // The MCP writes { tokens: {...}, scopes } and reads `tokens || file`; older files are flat.
+  const stored = JSON.parse(readFile(credPath))
+  const creds = stored?.tokens ?? stored
   let accessToken = creds.access_token
   const fresh = typeof creds.expiry_date === 'number' && creds.expiry_date > now() + 60_000
   if (!fresh) {
@@ -4664,6 +4666,9 @@ function isInvokedDirectly() {
   }
 }
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./hooks/gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let payload
   try {
     payload = JSON.parse(readFileSync(0, 'utf-8'))

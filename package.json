@@ -1,11 +1,11 @@
 {
   "name": "marveen",
-  "version": "1.54.2",
+  "version": "1.55.0",
   "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc && node scripts/write-built-commit.cjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "setup": "tsx scripts/setup.ts",

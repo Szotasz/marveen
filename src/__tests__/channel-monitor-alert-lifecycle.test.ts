@@ -495,10 +495,12 @@ describe('maybeRestartWedgedMainChannel wiring', () => {
     expect(count(code, 'monitorMainRespawnAt')).toBe(7)
     expect(count(code, 'monitorMainRespawnAt =')).toBe(6)
     // The ladder's restart, the keep-alive respawn.
-    expect(fn).toMatch(/\n  const r = hardRestartMarveenChannels\(\)\n  lastStuckRestartAt = Date\.now\(\)\n  monitorMainRespawnAt = lastStuckRestartAt\n/)
+    expect(fn).toMatch(/\n  const r = await hardRestartMarveenChannels\(\)\n  lastStuckRestartAt = Date\.now\(\)\n  monitorMainRespawnAt = lastStuckRestartAt\n/)
     expect(src).toMatch(/\n    marveenLastKeepaliveRespawn = now\n    monitorMainRespawnAt = Date\.now\(\)\n/)
     // What dashboard routes, plan rotation and onboarding call never marks.
-    for (const name of ['hardRestartMarveenChannels', 'respawnMarveenSessionFresh', 'createMainChannelsSession', 'restartMainForRotationContinue']) {
+    // ASYNCHARDRESTART1205: the async hard restart's body lives in runHardRestartMarveenChannels;
+    // the exported name is its single-flight wrapper.
+    for (const name of ['hardRestartMarveenChannels', 'runHardRestartMarveenChannels', 'respawnMarveenSessionFresh', 'createMainChannelsSession', 'restartMainForRotationContinue']) {
       expect(sliceFn(name, code), name).not.toContain('monitorMainRespawnAt')
     }
     // The external-respawn detector keeps its own signal.
@@ -671,7 +673,8 @@ describe('decideMarveenRecoveryReport', () => {
   it('the monitor loop carries the open state into the recreate and handleMarveenUp clears it', () => {
     expect(src).toMatch(new RegExp([
       '',
-      " {12}if \\(shouldEscalateMarveenDown\\(\\) && createMainChannelsSession\\(\\) === 'started'\\) \\{",
+      // ASYNCHARDRESTART1205: no recreate while an async main respawn of this process is in flight.
+      " {12}if \\(mainRespawnsInFlight === 0 && shouldEscalateMarveenDown\\(\\) && createMainChannelsSession\\(\\) === 'started'\\) \\{",
       ' {14}monitorMainRespawnAt = Date\\.now\\(\\)',
       ' {14}marveenRecreatedOutage = carryOutageAcrossRecreate\\(marveenDownState, marveenRecreatedOutage\\)',
       ' {14}marveenDownState = null',
@@ -708,7 +711,7 @@ describe('stage-4 hard restart message reflects the result', () => {
     expect(stage).toMatch(new RegExp([
       '',
       "    const svcName = process\\.platform === 'linux' \\? 'systemctl' : 'launchctl'",
-      '    const r = hardRestartMarveenChannels\\(\\)',
+      '    const r = await hardRestartMarveenChannels\\(\\)',
       '    monitorMainRespawnAt = Date\\.now\\(\\)',
       "    if \\(!r\\.ok\\) logger\\.error\\(\\{ provider: providerLabel, err: r\\.error \\}, 'Stage-4 hard restart failed'\\)",
       '    sendAlert\\(hardRestartStageAlertText\\(svcName, MAIN_CHANNELS_SESSION, r\\)\\)',
@@ -723,7 +726,7 @@ describe('stage-4 hard restart message reflects the result', () => {
     const at = downCode.split("if (marveenDownState.stage === '') {").slice(0, nth + 1).join("if (marveenDownState.stage === '') {").length
     const stageCode = sliceBlock(downCode.slice(at), "if (marveenDownState.stage === '') {")
     expect(count(stageCode, 'sendAlert(')).toBe(1)
-    expect(count(stageCode, 'hardRestartMarveenChannels()')).toBe(1)
+    expect(count(stageCode, 'await hardRestartMarveenChannels()')).toBe(1)
     expect(stage).not.toContain('Hard restart (${svcName}) most')
   })
 })

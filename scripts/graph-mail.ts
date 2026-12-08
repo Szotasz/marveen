@@ -226,6 +226,17 @@ function senderCheckOrExit(letter: Record<string, unknown>, precheck = false): v
   if (said) console.error(said)
 }
 
+/** #2838: after a delivered send, one mail_sent row in the action log (sender_check.py --sent). Never exits: the
+ *  mail is already out, so a failed log write is only reported. Graph's sendMail returns no message id. */
+function recordSent(letter: Record<string, unknown>): void {
+  const python = trustedPython()
+  if (!python) { console.error('graph-mail: action-log row not written (no trusted python3)'); return }
+  const r = spawnSync(python, ['-I', resolve(REPO_ROOT, 'scripts', 'hooks', 'sender_check.py'), '--sent', 'graph'],
+    { input: JSON.stringify(letter), encoding: 'utf-8', timeout: 30_000, env: envWithoutPython() })
+  if (r.error) console.error(`graph-mail: action-log row not written (${r.error.message})`)
+  if ((r.stderr || '').trim()) console.error(r.stderr.trim())
+}
+
 async function main(): Promise<void> {
   const cmd = process.argv[2]
   switch (cmd) {
@@ -349,6 +360,7 @@ async function main(): Promise<void> {
         replyToId,
       })
       console.log(replyToId ? `replied to ${replyToId} -> ${to}` : `sent to ${to}`)
+      recordSent(letter)  // after the success line: a slow log write must not hide a delivered send
       break
     }
     default:

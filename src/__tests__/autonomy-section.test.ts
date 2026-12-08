@@ -119,6 +119,16 @@ describe('ensureAutonomySection', () => {
     expect(snippet).not.toContain('AGENT_NAME')
   })
 
+  it('(a) the written block says HOW to read the level: Read or grep, not an interpreter (the db-write-gate denies that)', () => {
+    setup('agent-b', '# Agent B\n')
+    ensureAutonomySection('agent-b')
+    const result = read('agent-b')
+    const block = result.slice(result.indexOf(MARKER_BEGIN), result.indexOf(MARKER_END))
+    expect(block).toContain('grep -A4')
+    expect(block).toContain('store/autonomy-config.json')
+    expect(block).toContain('APPROVALDBGATE1030')
+  })
+
   it('(a) level 1 block in the written file does NOT request an approval', () => {
     setup('level1-agent', '# Agent\n')
     ensureAutonomySection('level1-agent')

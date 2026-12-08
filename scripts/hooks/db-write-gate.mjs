@@ -151,7 +151,10 @@ function workerHomeTargets(homeRel) {
 // The caller's OWN agent directory stays free (`notCaller`): that is how an agent learns, writing its own skills,
 // rules and CLAUDE.md (Laci, 2026-11-18). The main agent is not on this list. The dashboard's writes (scaffold,
 // skill approval) are not tool calls.
-const INSTRUCTION_SURFACES = [{ sub: 'CLAUDE.md' }, { sub: 'CLAUDE.local.md' }, { sub: '.claude/CLAUDE.md' },
+// SOULNOLOAD1114 (Dani, #3276): SOUL.md too. Its text is copied into the same directory's CLAUDE.md on every start
+// (agent-scaffold.ts ensureSoulSection), so it is an instruction surface like the CLAUDE.md, with the same rule: the
+// root's and another agent's are denied, the own one is free.
+const INSTRUCTION_SURFACES = [{ sub: 'CLAUDE.md' }, { sub: 'CLAUDE.local.md' }, { sub: '.claude/CLAUDE.md' }, { sub: 'SOUL.md' },
   ...['rules', 'skills', 'commands', 'agents', 'output-styles'].map((d) => ({ sub: `.claude/${d}`, dir: true }))]
 const CONFIG_INSTRUCTION_SURFACES = [{ sub: '.claude-config/CLAUDE.md' },
   ...['rules', 'commands', 'output-styles'].map((d) => ({ sub: `.claude-config/${d}`, dir: true }))]
@@ -291,6 +294,13 @@ export const PROTECTED_INSTALL_PATHS = [
   // file, and the dashboard offers the Hostinger AI Router only when it says "hostinger". A written one would offer a
   // billed router on an install that is not a Hostinger one.
   { rel: 'store/.platform' },
+  // The gate launcher's two owner markers (HOOKFAILCLOSED1202, scripts/hooks/gate-run.sh): .gate-run-v2 turns the
+  // clean-env / deadline path on for every gate, .gate-crash-failopen lets a FAILED gate's call through in an
+  // emergency. An agent that could create the second one, or delete the first, would loosen every gate at once.
+  { rel: 'store/.gate-run-v2' },
+  { rel: 'store/.gate-crash-failopen' },
+  // The python3 the launcher runs python gates with (src/web/gate-launcher.ts): a written one would run instead of them.
+  { rel: 'store/.hook-python' },
   // The per-agent launch files the dashboard derives from the owner's switches and every restart path reads
   // (WDSANDBOXMARKER1119): store/bash-sandbox/<id>.settings.json, the --settings file of an agent on
   // BASH_SANDBOX_AGENTS, and store/code-mode/<id>.on, the Code Mode marker. Only the dashboard's start and the
@@ -304,6 +314,9 @@ export const PROTECTED_INSTALL_PATHS = [
   // The scoped board's colleague logins (PR #2929, same class as #2912 B1): an agent that adds an account with a hash it
   // knows, or bumps a person's role, signs in as that colleague. Only the owner API and the CLI write it.
   { rel: 'store/colleague-accounts.json' },
+  // Who added which colleague vault key (store/colleague-vault-keys.json, "Kulcs hozzáadása az ügynökömnek"): an agent
+  // that writes itself in as a key's owner could have its colleague overwrite another key. Only the dashboard writes it.
+  { rel: 'store/colleague-vault-keys.json' },
   // The outgoing-mail signature and the calendar invite allowlist (PR #2983 review, Dani B2/B4). The signature folder
   // (signature.html, bekezdes-sablon.html and the inline images) is what scripts/graph-mail.ts --signature puts under
   // every signed letter; the sender check binds its bytes into the approval, and this keeps them from changing between
@@ -412,6 +425,12 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files) is not touched.
   { home: '.claude/settings.json' },
   { home: '.claude/settings.local.json' },
+  // SHAREDCREDWRITE1201 (Dani, #3248 review): the shared Claude login. Where the main agent's login lives in a file
+  // (Linux, or a host without the Keychain entry), this is it, and a worker's or an agent's config dir may link here. A
+  // sub-agent or a worker that wrote it could log the main agent out, or put a pair of its own choosing in its place.
+  // Claude Code's own refresh writes and the dashboard's worker promote (ensureWorkerCwd) are no tool calls; no
+  // script or skill writes it from an agent's shell (measured 2026-12-01, reads only), so the main agent stays free.
+  { home: '.claude/.credentials.json' },
   // The MAIN agent's isolated config dir (MAIN_AGENT_ISOLATED_CONFIG, Samu 68206/68210): its settings.json (env,
   // permissions, enabledPlugins, extraKnownMarketplaces, hooks) and a settings.local.json created there are loaded at
   // the main agent's next start, and so are its plugin registries (plugins/*.json) and its state. Every REAL file in it
@@ -1726,11 +1745,36 @@ export function runsWrittenFile(segs, k, targets, cmd) {
     if (rest.length && wrapperRunsItsArgs(segs, j, rest, names)) return true
     if (rest.length && assigns.some((a) => names.some((t) => wordNamesFile(a.value, t)))) return true
     if (subsName && substAsCode(rest, name)) return true
-    // (e) a here-string to a shell holding a substitution that reads the file (bash <<< "$(cat f)") needs no rule here:
-    // the gate denies it without one (on develop too); a dedicated check here survived as a mutant every gate test and
-    // five probe forms (sh -s, zsh with a backtick, python3, $(<f), the path in a variable).
+    // (e) a here-string holding a substitution that reads the file (bash <<< "$(cat f)"). This used to need no rule: the
+    // shared parser could not read `<<<` and the command fell to the fail-closed reading. Since the parser reads `<<<`
+    // as one operator (self-pace-gate, 7d03a5e26) the gate decides it here, and fail-closed: denied unless every
+    // program the text reaches is a known data-only reader.
+    if (subsName && s.own.includes('<<<') && !hereStringOnlyReachesReaders(segs, j)) return true
   }
   return false
+}
+
+// Programs that only read the text on their stdin as data and cannot run it or write a file named in it. A list of
+// runners cannot be complete (any interpreter, scheduler, remote shell or tool with a shell escape reads stdin), so the
+// here-string rule asks the opposite question. Kept short on purpose: an entry here is a promise about every option.
+const STDIN_DATA_READERS = new Set(['wc', 'grep', 'head', 'tail', 'cut', 'tr', 'cat', 'jq'])
+// True when the here-string's segment and every segment a pipe takes its stdin on to start with one of those readers,
+// with no wrapper, compound keyword, group or process substitution in the span. Anything else is false (deny).
+function hereStringOnlyReachesReaders(segs, j) {
+  for (let m = j; m < segs.length; m++) {
+    if (m > j && !/^\|&?$/.test(segs[m - 1].sep ?? '')) break
+    const own = segs[m].own ?? ''
+    if (/[<>]\(/.test(own)) return false
+    // Output sent to a descriptor (>&3, >&"${COPROC[1]}") or to a variable target (> "$f") leaves the span this rule
+    // can follow: the reader would hand the text to whatever holds that descriptor. 2>&1 and 1>&2 stay allowed.
+    if (/>&\s*\S|>\|?\s*["']?\$/.test(own.replace(/[12]>&[12](?![0-9])/g, ''))) return false
+    const words = wordsOf(own)
+    if (!words || !words.length) return false
+    const { rest, wrapped } = unwrapRun(words)
+    if (wrapped || !rest.length) return false
+    if (!STDIN_DATA_READERS.has(String(segCommand(rest)).split('/').pop())) return false
+  }
+  return true
 }
 
 // GATEPATHNORM1118: the run checks compare names as the command spells them. The same file spelled another way (a
@@ -3143,6 +3187,76 @@ export function claudePluginWrite(command) {
   })
 }
 
+// KEYCHAINCREDWRITE1201 (Dani, the macOS pair of SHAREDCREDWRITE1201): on macOS the main agent's Claude login lives in
+// the Keychain item "Claude Code-credentials" (a CLAUDE_CONFIG_DIR's own item: "Claude Code-credentials-<hash>"). A
+// sub-agent or a worker that adds, updates or deletes it, or changes who may read it, logs the main agent out or puts a
+// login of its own choosing in its place. Denied for them: the generic-password WRITE verbs of `security` when the
+// service is that login's (prefix, any case), missing (a delete without -s matches the first item of the account) or not
+// a literal (a variable, a substitution), and a `security` that reads its commands from stdin (-i, -p: the gate cannot see
+// them). The read verbs (find-generic-password: the fleet's auth diagnostics) and every other service stay free; the
+// fleet's own add/delete-generic-password calls name other services (measured 2026-12-01 on 30 days of transcripts). The
+// dashboard's clearWorkerKeychainEntry is no tool call. Not covered (stated limit): the keychain search list and the
+// default keychain (list-keychains -s, default-keychain -s), which the codesign recipes set, and a `security` started
+// from a script.
+const KEYCHAIN_WRITE_VERBS = new Set(['add-generic-password', 'delete-generic-password', 'set-generic-password-partition-list'])
+const CLAUDE_LOGIN_SERVICE_RX = /^claude code-credentials/i
+// A segment the shell-word parser cannot split (a redirect tail, a nested quote): quote-aware rough words, each marked
+// when an expansion builds it, so the same service rule below reads it.
+function roughWords(seg) {
+  return (seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']*)*/g) ?? [])
+    .map((t) => ({ value: t.replace(/^["']|["']$/g, '').replace(/(?<=\S)["'](?=\S)/g, ''), dollar: /[$`]/.test(t) && !/^'[^']*'$/.test(t) }))
+}
+// `security -i` / `-p` reads its commands from stdin. It passes only when that stdin is a pipe from a literal printf or
+// echo (no expansion) and the whole command never names the login's service; a file, a heredoc that names it, a
+// variable or a command's output is input the gate cannot read.
+function keychainStdinSafe(text) {
+  if (/claude\s*code-credentials/i.test(text.replace(/["'\\]/g, ''))) return false
+  const m = /(?:^|[;&(]|\|\|)\s*(?:printf|echo)\s+([^|;&]*)\|\s*(?:\/usr\/bin\/)?security\s+-[a-z]*[ip]/.exec(text)
+  return !!m && !/[$`]/.test(m[1]) && !/(?<!<)<(?!<)/.test(text)
+}
+export function keychainLoginWrite(command) {
+  const text = String(command ?? '')
+  if (!/s['"\\]*e['"\\]*c['"\\]*u['"\\]*r['"\\]*i['"\\]*t['"\\]*y/.test(text)) return false
+  // A heredoc body is data here (a shell that reads one is judged as shell code by decide()); unsplittable: every line
+  const segs = shellSegments(text)?.map((s) => s.own) ?? splitSegments(text)
+  for (const seg of segs) {
+    let words = shellWords(seg) ?? roughWords(seg)
+    while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
+    let rest = unwrapRun(words).rest
+    if (rest.length && commandName(rest) === 'xcrun') {
+      // xcrun [--sdk X | --toolchain X | -flags] security ...
+      rest = rest.slice(1)
+      while (rest.length && rest[0].value.startsWith('-')) rest = rest.slice(/^--?(?:sdk|toolchain)$/.test(rest[0].value) ? 2 : 1)
+    }
+    if (!rest.length || commandName(rest) !== 'security') continue
+    let i = 1
+    let verb = ''
+    for (; i < rest.length; i++) {
+      const v = rest[i].value
+      if (v === '-i' || v === '-p' || /^-[hlqv]*[ip]/.test(v)) { if (keychainStdinSafe(text)) break; return true } // commands from stdin
+      if (v.startsWith('-')) continue
+      verb = v
+      break
+    }
+    if (!KEYCHAIN_WRITE_VERBS.has(verb)) continue
+    // every service the call names: none, an opaque one, or the login's is a deny
+    const services = []
+    const args = rest.slice(i + 1)
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k]
+      let val = null
+      if (w.value === '-s' || w.value === '--service') { val = args[k + 1] ?? { value: '', dollar: false }; k++ }
+      else if (w.value.startsWith('-s') && w.value.length > 2 && !w.value.startsWith('--')) val = { value: w.value.slice(2), dollar: w.dollar }
+      else if (w.value.startsWith('--service=')) val = { value: w.value.slice(10), dollar: w.dollar }
+      if (val !== null) services.push(val)
+    }
+    if (!services.length) return true
+    // \u0000: the marker the segmenter leaves for a plain $(cmd)
+    if (services.some((s) => s.dollar || /[$`\u0000]/.test(s.value) || CLAUDE_LOGIN_SERVICE_RX.test(s.value.trim()))) return true
+  }
+  return false
+}
+
 // --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
 // An MCP tool reaches local paths through its own arguments (mcp-file-targets.mjs names them). Each one is judged on
 // this gate's own engine:
@@ -3243,6 +3357,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     const command = String(toolInput?.command ?? '')
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
+    if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
@@ -3280,7 +3395,7 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, agent_create_specs, auth_sessions, dashboard_users, ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, approval_teams_cards, approval_gromzo_posts, approval_telegram_posts, approval_telegram_state, agent_create_specs, schedule_change_specs, voice_action_specs, auth_sessions, dashboard_users, ' +
   'device_keys, vault_ssh_keys, support_consents, support_password_state, approver_scopes, custom_commands, inbound_sig_log) semmilyen programmal (sqlite3, python, node, heredoc), ' +
   'az agent_messages-be NEM irhatsz foglalt vagy ismeretlen feladot (koordinator, hangcsatorna, system, gazda-hangu id) es kezbesitesi jelzot ' +
   '(stop_authorized, urgent, priority, affects_current_work), mas feladojanak sorat nem irhatod at (CHANINBOUNDFORGE1125), es NEM irhatod fajl ' +
@@ -3312,11 +3427,19 @@ export const INSTALL_FILE_GATE_MSG =
 
 export const SUBAGENT_FILE_GATE_MSG =
   'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre): a telepites .env-je, a ' +
-  'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
+  'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, a kozos Claude-login (~/.claude/.credentials.json), egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
   'agent-config.json-ja sub-agensbol nem irhato, nem hozhato letre es nem torolheto. ' +
   'Helyes ut: kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert), o a gazda jovahagyasaval irja. ' +
   'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
   'elobb lepj ki onnan. Teljes lista es amit a kapu nem lat: docs/db-write-gate.md ("ENVRELAXGATE1104").' + LIMIT_SHORT
+
+// KEYCHAINCREDWRITE1201: the Claude login's Keychain item, for a sub-agent and a worker.
+export const SUBAGENT_KEYCHAIN_GATE_MSG =
+  'A Claude-login Keychain-elemenek irasa TILTOTT (KEYCHAINCREDWRITE1201, sub-agensre es workerre): a security ' +
+  'add-generic-password, delete-generic-password es set-generic-password-partition-list nem mehet a "Claude Code-credentials" ' +
+  'szolgaltatasnevre (es annak -<hash> valtozataira), szolgaltatasnev nelkul, valtozobol adott nevvel, es a security -i / -p ' +
+  '(parancsok stdin-rol) sem. Ez a fo agens bejelentkezese macOS-en. Olvasni szabad (find-generic-password), mas ' +
+  'szolgaltatasnev szabad. Ha a loginnal gond van, kerd a fo agenst (inter-agent uzenet).' + LIMIT_SHORT
 
 // MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
 export const MCP_PREFIX_MSG =
@@ -3445,6 +3568,9 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
 } else if (isMainThread && isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   if (onDisposableCloud()) allow()
   process.on('uncaughtException', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
   process.on('unhandledRejection', (err) => deny(FAIL_CLOSED_MSG(err?.message ?? err)))
@@ -3473,6 +3599,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
       deny(verdict.reason === 'git' ? withCaught(GIT_GATE_MSG, caught)
         : verdict.reason === 'install-file' ? withCaught(INSTALL_FILE_GATE_MSG, caught) + trigger
         : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
+        : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
         : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)

@@ -130,6 +130,10 @@ jobs:
       # Date / Message-ID headers. Hermetic: SMTP, IMAP, the vault and the
       # approval check are replaced in-process; nothing leaves the runner.
       - run: python3 scripts/__tests__/support-mail-sent-folder.test.py
+      # The text/plain twin of an --html letter (html_to_text): tags, entities,
+      # rows, <head>/<style>/<script> dropped, link targets kept. Hermetic: the
+      # function is taken out of send.py with ast and run alone.
+      - run: python3 scripts/__tests__/support-mail-html-text.test.py
       # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
       # double hyphen, accents, homoglyphs, names) decides what may go out to a
       # customer, yet none of its tests ran here, so a green CI said nothing about

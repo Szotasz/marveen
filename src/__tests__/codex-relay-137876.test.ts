@@ -125,6 +125,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T3 preserves the full-access output without a home', () => {
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(ws)}]`, 'trust_level = "trusted"', '', '[mcp_servers]', '',
@@ -133,6 +134,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', `projects.${ws}.trust_level="trusted"`,
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]
     for (const renderOpts of [undefined, { profile: 'full-access' as const }]) {
       expect(renderCodexConfig(ws, {}, renderOpts)).toBe(config)
@@ -146,13 +148,15 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     const lines = renderCodexConfig(ws, servers, { ...opts, codexHome: home }).split('\n')
     expect(lines.filter(line => line === 'web_search = "disabled"')).toHaveLength(1)
     expect(lines.indexOf('web_search = "disabled"')).toBeLessThan(lines.findIndex(line => line.startsWith('[')))
-    expect(lines.join('\n')).toContain('[features]\napps = false\n')
+    expect(lines.join('\n')).toContain('[features]\napps = false\ndaemon_auto_start = false\n')
+    expect(lines.filter(line => line === 'daemon_auto_start = false')).toHaveLength(1)
   })
 
   it('T5 disables web search and apps once each in overrides', () => {
     const lines = renderCodexOverrides(ws, servers, { ...opts, codexHome: home })
     expect(lines.filter(line => line === 'web_search="disabled"')).toHaveLength(1)
     expect(lines.filter(line => line === 'features.apps=false')).toHaveLength(1)
+    expect(lines.filter(line => line === 'features.daemon_auto_start=false')).toHaveLength(1)
   })
 
   it('T6 scaffolds the hidden paths and accepts subsequent scaffold and preflight', () => {
@@ -201,11 +205,16 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     ['quoted features dotted key', (s: string) => '"features".apps = true\n' + s],
     ['enabled apps', (s: string) => s.replace('[features]\napps = false', '[features]\napps = true')],
     ['extra features key', (s: string) => s.replace('[features]\napps = false', '[features]\napps = false\nweb_search_request = true')],
-    ['missing features table', (s: string) => s.replace('[features]\napps = false\n', '')],
+    ['missing features table', (s: string) => s.replace('[features]\napps = false\ndaemon_auto_start = false\n', '')],
     ['missing home denial', (s: string) => s.replace(noneLine(resolve(home)), '')],
     ['missing mxd denial', (s: string) => s.replace(noneLine(codexRelayMxdRunDir()), '')],
     ['duplicate features table', (s: string) => s + '\n[features]\napps = false\n'],
     ['duplicate apps', (s: string) => s.replace('apps = false', 'apps = false\napps = false')],
+    // #3338: daemon_auto_start is accepted only as the rendered line, once, inside [features].
+    ['enabled daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = true')],
+    ['duplicate daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = false\ndaemon_auto_start = false')],
+    ['other features key next to daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = false\nshell_tool = true')],
+    ['top-level features.daemon_auto_start', (s: string) => 'features.daemon_auto_start = false\n' + s],
   ] as const)('T7 refuses a seat with %s', (_name, mutate) => {
     const content = validSeat()
     const changed = mutate(content)
@@ -215,7 +224,10 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
 
   it('T7 accepts the valid config and ignores web/apps words in quoted project paths and values', () => {
     const content = validSeat()
+    expect(content).toContain('[features]\napps = false\ndaemon_auto_start = false\n')
     expect(() => checkSeat(content)).not.toThrow()
+    // A seat rendered before #3338 has no daemon_auto_start line and stays accepted (the line is allowed, not required).
+    expect(() => checkSeat(content.replace('daemon_auto_start = false\n', ''))).not.toThrow()
     // Existing validation accepts extra trusted project tables.
     expect(() => checkSeat(content + '\n[projects."/tmp/features-tools-profile"]\ntrust_level = "trusted"\n')).not.toThrow()
     expect(() => checkSeat(content + "\n[projects.'/tmp/features.tools.profile']\ntrust_level = \"trusted\"\n")).not.toThrow()

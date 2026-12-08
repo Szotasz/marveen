@@ -85,10 +85,10 @@ async function clickSchedule(action: 'toggle' | 'delete' | 'run', reply: Reply, 
   let reloads = 0
   const { document, handlers } = fakeRowDocument()
   const make = new Function(
-    'document', 'fetch', 't', 'showToast', 'loadSchedules', 'confirmDialog', 'scheduleAgents', 'mainAgentId', 'avatarBust',
+    'document', 'fetch', 't', 'showToast', 'loadSchedules', 'confirmDialog', 'scheduleAgents', 'mainAgentId', 'avatarBust', 'avatarSrcAttr',
     'escapeHtml', 'describeCron', 'pauseIcon', 'playIcon', 'trashIcon', 'openEditSchedule', 'openScheduleRunHistory',
     `${HELPERS}\n${SCHEDULE_ROW}\nreturn makeScheduleRow`,
-  )(document, fetch, makeT(lang), (m: string) => { toasts.push(m) }, () => { reloads++ }, async () => true, [], () => 'marveen', () => '',
+  )(document, fetch, makeT(lang), (m: string) => { toasts.push(m) }, () => { reloads++ }, async () => true, [], () => 'marveen', () => '', (u: string) => `src="${u}"`,
     (s: string) => s, () => '', () => '', () => '', () => '', () => {}, () => {}) as (t: unknown) => unknown
   make({ name: 'daily-digest', description: 'Daily digest', schedule: '0 8 * * *', enabled: true, ...task })
   await handlers[action]({ stopPropagation() {} })

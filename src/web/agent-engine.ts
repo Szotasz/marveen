@@ -132,6 +132,10 @@ export interface CodexRenderOptions {
 // web_search = "disabled" and features.apps = false.
 const DASHBOARD_MCP_SERVER = 'marveen-dashboard'
 export const CODEX_RELAY_PERMISSION_PROFILE = 'marveen-relay'
+// Measured on Codex 0.163.0: its 32 KiB default truncates the synced AGENTS.md;
+// the fallback lets Codex load the install-root CLAUDE.md as Claude Code does.
+export const CODEX_PROJECT_DOC_MAX_BYTES = 262144
+export const CODEX_PROJECT_DOC_FALLBACK_FILENAMES: readonly string[] = ['CLAUDE.md']
 
 export function codexRelayDeniedReadRoots(): string[] {
   const lexical = join(PROJECT_ROOT, 'store')
@@ -241,9 +245,11 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
   // [notice] block is omitted entirely (and the sandbox is nailed to the
   // workspace with the network off). Hide store/, the Codex home, mxd run dir,
   // install .env, agents/, ~/.claude/channels and ~/.gmail-mcp;
-  // set web_search = "disabled" and features.apps = false; disable startup update checks.
+  // set web_search = "disabled", features.apps = false and features.daemon_auto_start = false; disable startup update checks.
   const lines = opts.profile === 'relay'
     ? ['sandbox_mode = "workspace-write"', 'approval_policy = "on-request"',
+      `project_doc_max_bytes = ${CODEX_PROJECT_DOC_MAX_BYTES}`,
+      `project_doc_fallback_filenames = ${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
       `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
       'web_search = "disabled"',
       'check_for_update_on_startup = false',
@@ -251,9 +257,11 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
       ...codexRelayFilesystemEntries(workspace, opts.codexHome!).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
-      '[features]', 'apps = false', '',
+      '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
     : ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      `project_doc_max_bytes = ${CODEX_PROJECT_DOC_MAX_BYTES}`,
+      `project_doc_fallback_filenames = ${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
@@ -342,7 +350,10 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
       `permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem={${entries.map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
+      'features.daemon_auto_start=false',
       `projects.${workspace}.trust_level="trusted"`,
+      `project_doc_max_bytes=${CODEX_PROJECT_DOC_MAX_BYTES}`,
+      `project_doc_fallback_filenames=${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
     ]
     : [
       'sandbox_mode="danger-full-access"',
@@ -350,6 +361,8 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true',
       `projects.${workspace}.trust_level="trusted"`,
+      `project_doc_max_bytes=${CODEX_PROJECT_DOC_MAX_BYTES}`,
+      `project_doc_fallback_filenames=${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
     ]
   for (const [name, raw] of Object.entries(rendered)) {
     if (!CODEX_OVERRIDE_SEGMENT_ALLOWED.test(name)) {
@@ -549,6 +562,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let webSearchSeen = false
   let featuresHeaders = 0
   let appsSeen = false
+  let daemonAutoStartSeen = false
   let tableSeen = false
   for (const rawLine of content.split('\n')) {
     const line = stripTomlComment(rawLine).trim()
@@ -561,14 +575,17 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
       continue
     }
     if (identity === 'seat') {
-      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's web_search = "disabled" and [features] apps = false are not allowed (${line})`)
+      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's web_search = "disabled" and [features] apps = false / daemon_auto_start = false are not allowed (${line})`)
       if (line === 'web_search = "disabled"' && !tableSeen && !webSearchSeen) {
         webSearchSeen = true
       } else if (line === '[features]' && featuresHeaders === 0) {
         featuresHeaders += 1
       } else if (!line.startsWith('[') && currentKey === '[features]') {
-        if (line !== 'apps = false' || appsSeen) refuseWebApps()
-        appsSeen = true
+        // Besides apps = false, only the rendered daemon_auto_start = false, once (#3338: with the feature on, Codex
+        // starts its shared local daemon, which was reported to fail inside the relay sandbox).
+        if (line === 'daemon_auto_start = false' && !daemonAutoStartSeen) daemonAutoStartSeen = true
+        else if (line !== 'apps = false' || appsSeen) refuseWebApps()
+        else appsSeen = true
       } else if (relayWebAppsKey(line)) {
         refuseWebApps()
       }

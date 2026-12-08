@@ -347,7 +347,7 @@ export const EMPTY_DENYLIST: Denylist = Object.freeze({ rules: [] }) as Denylist
  */
 export function parseDenylist(text: string): Denylist {
   const rules: { re: RegExp }[] = [];
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   lines.forEach((raw, i) => {
     const line = raw.trim();
     if (!line || line.startsWith('#')) return;

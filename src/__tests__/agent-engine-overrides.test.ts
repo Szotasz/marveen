@@ -76,6 +76,8 @@ describe('renderCodexOverrides', () => {
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true',
       'projects./srv/marveen/agents/pilot.trust_level="trusted"',
+      'project_doc_max_bytes=262144',
+      'project_doc_fallback_filenames=["CLAUDE.md"]',
       'mcp_servers.marveen.command="/usr/local/bin/marveen-mcp"',
       'mcp_servers.marveen.args=["--stdio","--quiet"]',
       'mcp_servers.marveen.cwd="/srv/marveen"',
@@ -477,6 +479,8 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
         'check_for_update_on_startup=false',
         'notice.hide_full_access_warning=true',
         `projects.${workspace}.trust_level="trusted"`,
+        'project_doc_max_bytes=262144',
+        'project_doc_fallback_filenames=["CLAUDE.md"]',
         'mcp_servers.m.command="bin"',
       ].join('\n') + '\n')
     } finally {
@@ -510,6 +514,8 @@ describe("scaffoldCodexHome in 'overrides' mode", () => {
         'check_for_update_on_startup=false',
         'notice.hide_full_access_warning=true',
         `projects.${workspace}.trust_level="trusted"`,
+        'project_doc_max_bytes=262144',
+        'project_doc_fallback_filenames=["CLAUDE.md"]',
       ].join('\n') + '\n')
       expect(statSync(join(workspace, '.codex-overrides')).mode & 0o777).toBe(0o600)
     } finally {

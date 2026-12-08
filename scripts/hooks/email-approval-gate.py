@@ -1180,8 +1180,12 @@ def content_anchor(env: dict) -> str:
     # the canon only when present, so every other anchor stays byte-identical.
     # PR #2983 (Dani B2): graph-mail.ts --signature reads the signature files
     # at send time; their sha256 (and the address swap) joins the canon the
-    # same way, only when present.
-    for key in ("account", "reply_to", "body_format", "signature"):
+    # same way, only when present. LEVELKAPUGOOGLE1201: a connector forward's
+    # original (message_id), a reply_all flag and the reply_all/forward tool
+    # (mcp_op) join the same way. PR #3247 review: the Gmail MCP's inline images
+    # and its from/mimeType/threadId/inReplyTo fields too.
+    for key in ("account", "reply_to", "body_format", "signature", "message_id", "reply_all", "mcp_op",
+                "inline_images", "from", "mime_type", "thread_id", "in_reply_to"):
         if env.get(key):
             fields[key] = env[key]
     canon = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1732,12 +1736,26 @@ def summarize(env: dict) -> str:
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
         extra += " | Csatolmany: " + ", ".join(f"{a['name']} ({a['sha256'][:16]})" for a in env["attachments"])
+    if env.get("inline_images"):
+        extra += " | Beagyazott kep: " + ", ".join(f"cid:{i['cid']} {i['name']} ({i['sha256'][:16]})"
+                                                   for i in env["inline_images"])
+    for key, label in (("from", "Felado (from)"), ("mime_type", "mimeType"), ("thread_id", "Szal (threadId)"),
+                       ("in_reply_to", "Valasz erre (inReplyTo)")):
+        if env.get(key):
+            extra += f" | {label}: {env[key]}"
     if env.get("account"):
         extra += f" | Fiok: {env['account']}"
     if env.get("body_format"):
         extra += f" | Formatum: {env['body_format']}"
     if env.get("reply_to"):
         extra += f" | Valasz erre: {env['reply_to'][0]} / uid {env['reply_to'][1]}"
+    if env.get("mcp_op"):
+        extra += f" | Muvelet: {env['mcp_op']}"
+    if env.get("message_id"):
+        extra += f" | Eredeti level (messageId): {env['message_id']}"
+    if env.get("reply_all") is not None:
+        # Only str(True) is a reply-all; any other value is shown raw (the anchor already tells them apart).
+        extra += (" | Valasz MINDENKINEK" if env["reply_all"] == "True" else f" | replyAll mezo: {env['reply_all']}")
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
@@ -1887,7 +1905,10 @@ def main():
     # none of which this gate read. The envelope only shows the messageId as a
     # `to` token when `to` is empty, so this is decided on the call itself
     # (PR #2098 review: messageId + a listed `to` -> exit 0 at level 2).
-    hit = None if script_ex or tool_input.get("messageId") else standing_match(env, standing)
+    # A reply_all/forward TOOL (mcp_op) never takes the standing path, whatever key names its original,
+    # and neither does a reply with replyAll set: it reaches every participant, not the listed `to`.
+    hit = (None if script_ex or tool_input.get("messageId") or env.get("mcp_op") or env.get("reply_all") is not None
+           else standing_match(env, standing))
     if hit:
         # The list makes the address a CANDIDATE; only the owner's one-time
         # approval makes it live. Checked before the trace, because an address
@@ -1977,6 +1998,16 @@ def main():
 
 
 if __name__ == "__main__":
+    # HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. The own (protected)
+    # hooks dir goes to the END of sys.path, so it shadows nothing the gate imports.
+    # A missing helper leaves no mark (the launcher then denies); it never breaks the gate itself.
+    import os, sys
+    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import gate_verdict
+        gate_verdict.mark_entered()
+    except Exception:
+        pass
     try:
         main()
     except SystemExit:

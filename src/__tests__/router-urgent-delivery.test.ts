@@ -7,6 +7,8 @@
 // And exactly like a STOP it skips ONLY the idle wait (#1835 review, finding 1, measured live): a pane on a permission
 // prompt or the quota wall gets no keystroke, the row stays pending, and the main agent is told.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

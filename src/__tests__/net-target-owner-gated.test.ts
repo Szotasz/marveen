@@ -50,7 +50,8 @@ beforeEach(() => {
 describe('registry: the five targets are ownerGated, NOT loosens (their .env stays)', () => {
   it('exactly the five network targets carry the flag', () => {
     // The QUOTA_* keys are owner-gated too, for their own reason (quota-notice-settings.test.ts): not network targets.
-    expect(registry.SETTINGS_REGISTRY.filter((d) => d.ownerGated && !d.key.startsWith('QUOTA_')).map((d) => d.key).sort()).toEqual([...TARGETS].sort())
+    // So are the VOICE_LIVE_* keys (voice-token.test.ts): they choose whose provider account a live voice token is minted on.
+    expect(registry.SETTINGS_REGISTRY.filter((d) => d.ownerGated && !d.key.startsWith('QUOTA_') && !d.key.startsWith('VOICE_LIVE_')).map((d) => d.key).sort()).toEqual([...TARGETS].sort())
   })
   it('exactly the five carry netTarget: an owner-gated switch is no network target (QUOTANOTICE1126)', () => {
     expect(registry.SETTINGS_REGISTRY.filter((d) => d.netTarget).map((d) => d.key).sort()).toEqual([...TARGETS].sort())

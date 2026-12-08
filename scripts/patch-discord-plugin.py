@@ -157,7 +157,73 @@ def settings(install_dir):
         else:
             log(f"LOUD: DISCORD_ADMIN_ACTIONS has an unknown or repeated action -- NOT used: {word[:40]}")
     return ext_on, {"ownerUserId": owner, "backfill": bool(backfill), "channelPolicy": policy,
-                    "slashCommands": slash_commands(install_dir) if ext_on else None, "adminActions": admin}
+                    "slashCommands": slash_commands(install_dir) if ext_on else None, "adminActions": admin,
+                    "voice": voice_settings(install_dir, tg)}
+
+
+VOICE_DEFAULT_TTS = "hu_HU-anna-medium"
+WAKE_WORD = re.compile(r"^[^\W\d_]+( [^\W\d_]+)*\Z")
+TTS_VOICE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+
+
+def env_value(install_dir, key):
+    try:
+        for line in open(os.path.join(install_dir, ".env"), encoding="utf-8"):
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return None
+
+
+def voice_settings(install_dir, tg):
+    """DISCORDVOICE1204: the voice block of marveen-ext.json (overlay marveen-voice.ts). DISCORD_VOICE,
+    DISCORD_VOICE_CHANNELS and DISCORD_VOICE_WAKE_WORD are overrides-only (each can widen what the bot listens
+    to). The wake word defaults to the first word of BOT_NAME; "off" is the only way to an empty one. Anything
+    malformed turns voice off, never looser."""
+    raw = override_value(install_dir, "DISCORD_VOICE")
+    if raw is None or not tg.is_on(raw):
+        return {"enabled": False}
+    channels = []
+    for word in (override_value(install_dir, "DISCORD_VOICE_CHANNELS") or "").strip(tg.JS_TRIM).replace(",", " ").split():
+        if SNOWFLAKE_ID.match(word) and word not in channels:
+            channels.append(word)
+        else:
+            log(f"LOUD: DISCORD_VOICE_CHANNELS has a value that is not a channel id, or a repeat -- NOT used: {word[:40]}")
+    wake = (override_value(install_dir, "DISCORD_VOICE_WAKE_WORD") or "").strip(tg.JS_TRIM)
+    if not wake:
+        wake = ((env_value(install_dir, "BOT_NAME") or "Marveen").split() or ["Marveen"])[0]
+    elif wake.lower() == "off":
+        wake = ""
+    if wake and (len(wake) > 40 or not WAKE_WORD.match(wake)):
+        log("LOUD: the Discord voice wake word is not plain letters (DISCORD_VOICE_WAKE_WORD, or BOT_NAME) -- voice OFF")
+        return {"enabled": False}
+    tts = (override_value(install_dir, "DISCORD_VOICE_TTS_VOICE") or VOICE_DEFAULT_TTS).strip(tg.JS_TRIM)
+    if not TTS_VOICE.match(tts):
+        log(f"LOUD: DISCORD_VOICE_TTS_VOICE is not a voice model name -- using {VOICE_DEFAULT_TTS}")
+        tts = VOICE_DEFAULT_TTS
+    voice_dir = os.environ.get("MARVEEN_VOICE_DIR") or os.path.expanduser("~/.local/share/marveen-voice")
+    end_ms = voice_number(install_dir, "DISCORD_VOICE_END_SILENCE_MS", 500, 5000, 800, tg)
+    idle_s = voice_number(install_dir, "DISCORD_VOICE_CONVERSATION_IDLE_S", 15, 1800, 120, tg)
+    merge_ms = voice_number(install_dir, "DISCORD_VOICE_MERGE_MS", 0, 10000, 2200, tg)
+    notice = (override_value(install_dir, "DISCORD_VOICE_JOIN_NOTICE") or "").strip(tg.JS_TRIM)
+    if len(notice) > 300 or any(ord(c) < 32 or ord(c) == 127 for c in notice):
+        log("LOUD: DISCORD_VOICE_JOIN_NOTICE is longer than 300 characters or not one line -- using the built-in notice")
+        notice = ""
+    return {"enabled": True, "channels": channels, "wakeWord": wake, "ttsVoice": tts, "voiceDir": voice_dir,
+            "daemonScript": os.path.join(install_dir, "scripts", "voice", "voice-daemon.py"),
+            "endSilenceMs": end_ms, "conversationIdleMs": idle_s * 1000, "mergeMs": merge_ms, "joinNotice": notice}
+
+
+def voice_number(install_dir, key, lo, hi, default, tg):
+    """A voice timing: an integer in [lo, hi]; anything else is named once and the default is used."""
+    raw = (override_value(install_dir, key) or "").strip(tg.JS_TRIM)
+    if not raw:
+        return default
+    if raw.isdigit() and lo <= int(raw) <= hi:
+        return int(raw)
+    log(f"LOUD: {key} is not a whole number from {lo} to {hi} -- using {default}")
+    return default
 
 
 def slash_commands(install_dir):

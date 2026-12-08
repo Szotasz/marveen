@@ -297,6 +297,61 @@ account at another person, and sign in as that colleague.
   before authentication and covers these requests too; the cookie is
   SameSite=Strict.
 
+### Vault keys for the colleague's agent ("Kulcs hozzáadása az ügynökömnek")
+
+A colleague can put a key into the vault for **their own agent**, from the same colleague login. They can only
+add a key; they can never read one back.
+
+- **Which agent.** The owner names it once, in the person's entry: `"vaultAgent": "<agent>"` in
+  `store/board-access.json` (for example `"burkus": { ..., "vaultAgent": "gyula" }`). This is the one place
+  the person -> agent mapping lives. A person without a valid `vaultAgent` gets no vault section, and the API
+  refuses with `no-agent`.
+- **Endpoints** (colleague session only, under `/api/colleague/`, so the path fence is unchanged):
+
+  | Method and path | Body | Result |
+  |---|---|---|
+  | `GET /api/colleague/vault` | | `{ agent, keys: [{ id, name, agent, createdAt, updatedAt, length }] }`: the colleague's OWN keys, metadata only |
+  | `POST /api/colleague/vault` | `{ name, value }` | `201` new key, `200` own key replaced; the answer is metadata only |
+
+  `GET /api/colleague/me` also returns `vault_agent`.
+- **The vault id** is `<agent>.<name>`, for example `gyula.OPENAI_API_KEY`. `name` may hold letters, digits
+  and `_ . -`, up to 64 characters, and must start with a letter or a digit. The value is at most 8192
+  characters. An id that no agent could read anyway (the SSH or web-login floor) is refused.
+- **Write only.** The value is never sent back, never logged and never put in the ownership file, not even a
+  prefix of it.
+  - The list shows the name, the agent, the save time and the length.
+  - The vault API itself (`/api/vault*`) stays 403 for a colleague session.
+- **Only with per-agent tokens.** The shared dashboard token reads any vault id (the owner lane), whatever the
+  allowlist says. So the feature is on for an agent only when the `AGENT_TOKENS` setting is on AND the agent
+  has its own token file, `agents/<name>/.dashboard-token` (a regular file, not a link).
+  - While that does not hold, `/api/colleague/me` returns `vault_enabled: false`, and the page shows only
+    "A kulcsfeltöltés még nincs bekapcsolva ennél az ügynöknél.".
+  - In that state `POST /api/colleague/vault` is `409 agent-tokens-off`.
+  - Once it holds, the agent's own token is held to the allowlist (`VAULT_ACL_AGENT_MODE`, `enforce` by
+    default). Any caller that still holds the shared token reads in the owner lane, and the shared token's
+    file is readable by the same OS user, so this is an access rule, not isolation.
+- **Own keys only.**
+  - `store/colleague-vault-keys.json` records who added which id. It holds no value, is written `0600`, and is on
+    the db-write gate's protected list.
+  - A colleague may replace a key they added.
+  - An id that another colleague added (`409 not-yours`), or one that is already in the vault without a colleague
+    owner, such as the owner's own secret (`409 exists`), is refused and never overwritten.
+  - The list shows only the caller's own keys.
+- **Who may read it.**
+  - On a NEW key the reader allowlist `store/vault-acl.json` gets `[<agent>, <main agent>]` (for example
+    `["gyula", "marveen"]`).
+  - Through its own token, an agent not on the list is refused (`VAULT_ACL_AGENT_MODE`, `enforce` by default).
+    A self-asserted `X-Agent-Id` under the shared token is filtered only with `VAULT_ACL_MODE=enforce`, and a
+    caller with the shared token and no `X-Agent-Id` reads everything.
+  - The owner changes the list the usual way, by editing the file. A replaced key keeps the list the owner set
+    since.
+- **Fail closed.** If `store/vault-acl.json` or `store/colleague-vault-keys.json` exists but cannot be read, the
+  write is refused (`503`). Nothing is overwritten.
+- **Audit.**
+  - A log line `colleague-vault-write`: id, agent, username, created.
+  - A `config_change_log` row `colleague-vault:add|replace`.
+  - Neither contains the value.
+
 ### Reaching it from the office network
 
 The dashboard listens on `WEB_HOST` (default `127.0.0.1`, this machine only).

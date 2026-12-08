@@ -143,7 +143,7 @@ export function buildAutonomyBodyEn(name: string, helper: boolean, strict: boole
   return [
     '## Autonomy and approval',
     '',
-    'The levels of autonomous actions are set in store/autonomy-config.json (level: 1=flag only, 2=propose+approval, 3=autonomous+report). Before you act on your own, check the level of the category in question.',
+    'The levels of autonomous actions are set in store/autonomy-config.json (level: 1=flag only, 2=propose+approval, 3=autonomous+report). Before you act on your own, check the level of the category in question: with the Read tool, or with grep in a separate Bash call (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`). A command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030), because the file is one of the install\'s gate files.',
     '',
     '**Level 1 (flag only)**: send an inter-agent notice to the main agent, but do NOT carry out the action. Then STOP.',
     ...(helper ? autonomyLevel1HelperEn(name, strict, f) : [
@@ -225,6 +225,8 @@ export function buildEvidenceBodyEn(isMainAgent: boolean, mainLedger: boolean, f
     '',
     '- You do not make up an explanation for why something broke. If you did not look, you do not know why.',
     '- You do not declare something impossible, unavailable, expired or stopped until you have looked. "There is no way" is your most expensive sentence, because it closes off a direction.',
+    '- You do not count a failed fetch (403, 404, timeout) as having looked: that you could not reach it does not mean the content or the feature is not there. Try another way, and say what you looked at (web page, app, API), because these are not the same product.',
+    '- You do not say a scheduled task did not run until you have looked at when it is scheduled (its `task-config.json` file or the list of schedules). It is a missed run only if the trace of the run is still missing after a time it was due.',
     '- You do not estimate a date, a duration or a number from memory. Look at the git log, the file date, the log.',
     '- You do not build a plan, an email or an external request on an unchecked claim. If something BUILDS on a claim, that claim MUST be checked first.',
     '',
@@ -241,6 +243,7 @@ export function buildEvidenceBodyEn(isMainAgent: boolean, mainLedger: boolean, f
     '- **Email address**: the From header of an email they sent, their live site, the order, the contract. NEVER out of the `support@`, `info@`, `hello@` habit, and never put together from a name.',
     '- **URL, case number, identifier, account number**: from where it is written down. If you quote it from memory, it is a guess, and you mark it as one.',
     '- **Price, version, deadline**: from the live source, not from last time\'s conversation.',
+    '- **A menu or action name you give the owner** (app, phone, web interface): from a screenshot or the official documentation. On a translated interface the name differs from the English original; written from memory it is a guess, and you mark it as one.',
     '',
     'If you find no source, this is the answer: "I cannot find this address/number anywhere". That is a complete answer, and much cheaper than a good email that reaches no one.',
     '',
@@ -474,6 +477,9 @@ export function buildSystemDirectiveAuthBodyEn(name: string, helper: boolean, f:
     'can be done in the meantime.',
     '(The `[telegram-wake]` and `[Inbox]` nudges, and the `<scheduled-task>` blocks, do NOT belong',
     'here -- they have their own frame.)',
+    'Promise notices (a due reminder or an overdue escalation) are internal system reminders: at the',
+    'deadline the reminder goes to the promising agent; if still open, escalation goes to the main agent one hour later. To see the promise\'s',
+    `text, list promises and match its id -- never forward such a notice automatically to a human.`,
   ].join('\n')
 }
 
@@ -632,8 +638,8 @@ function helperBodyRecipeLinesEn(name: string, f: ScaffoldFrags): string[] {
     `- ${ONE_FILE_ONE_SEND_EN}`,
     '- The tier is hot, warm, cold or shared. A move sets only the tier, the content does not have to be sent again.',
     name === f.mainAgentId
-      ? `- Web logins from the vault: a login happens in a sub-agent's OWN browser; the server does not allow it for the main agent (an entry can allow sub-agents only). \`${f.apiHelper} vault-logins\` lists the entries and their allowed agents; delegate a task that needs a web login to an allowed sub-agent.`
-      : `- Web logins from the vault: \`${f.apiHelper} vault-logins\` lists the sites you may log in to, and \`${f.apiHelper} vault-login ${name} <id>\` logs you in, in YOUR OWN browser (your marveen-browser tool). You never get the password; the answer is the outcome only (success, 2fa, wrong, ...). On 2fa ask the owner to type the code in the browser window; after wrong, and after unknown once the password was submitted, the entry is locked until the owner unlocks it.`,
+      ? `- Web logins from the vault: a login happens in a sub-agent's OWN browser; the server does not allow it for the main agent (an entry can allow sub-agents only). \`${f.apiHelper} vault-logins ${name}\` lists the entries and their allowed agents; delegate a task that needs a web login to an allowed sub-agent.`
+      : `- Web logins from the vault: \`${f.apiHelper} vault-logins ${name}\` lists the sites you may log in to, and \`${f.apiHelper} vault-login ${name} <id>\` logs you in, in YOUR OWN browser (your marveen-browser tool). You never get the password; the answer is the outcome only (success, 2fa, wrong, ...). On 2fa ask the owner to type the code in the browser window; after wrong, and after unknown once the password was submitted, the entry is locked until the owner unlocks it.`,
   ]
 }
 
@@ -797,6 +803,8 @@ export interface ClaudeMdPromptInput {
   model: string
   ownerName: string
   appTz: string
+  /** The zone a bare `date` prints in the agent's shell (the host's), which can differ from appTz (SCAFFOLDTZ1206). */
+  hostTz: string
   /** OWNER_DRIVE_FOLDER as set, or '' when none is configured. */
   driveFolder: string
   /** PROJECT_ROOT/agents */
@@ -807,9 +815,31 @@ export interface ClaudeMdPromptInput {
   f: ScaffoldFrags
 }
 
+/** hostClockHu's twin (SCAFFOLDTZ1206): the machine clock named apart from the scheduling zone. */
+export function hostClockEn(appTz: string, hostTz: string): string {
+  return hostTz === appTz
+    ? `at creation it was ${appTz} too, but the machine's zone can differ from it`
+    : `at creation it was ${hostTz}, which DIFFERS from the scheduling zone`
+}
+
+/** timeHandlingSectionHu's twin (SCAFFOLDTZBLOCK1206): the English time section, one source for the prompt and the block. */
+export function timeHandlingSectionEn(appTz: string, hostTz: string): string {
+  return `## Time handling
+
+ALWAYS use the install's time zone: **${appTz}** (the whole install works in this ONE zone: scheduling AND display).
+
+- **Current time**: \`TZ=${appTz} date\` in Bash as the first step of time-related tasks (heartbeat, calendar action, scheduled-task analysis). The scheduling zone is ${appTz}; a bare \`date\` gives the machine clock's zone instead (${hostClockEn(appTz, hostTz)}), so always name the zone explicitly.
+- **Channel message \`ts\`**: comes in UTC (suffix \`Z\`), convert it to ${appTz}
+- **Google Calendar list_events \`dateTime\`**: already local ISO 8601 with an offset, OK
+- **SQLite \`unixepoch()\`**: UTC, for human display it needs the \`localtime\` modifier
+- **Cron expressions** (scheduled-tasks): the scheduler reads them in ${appTz} time (SCHEDULER_TZ). A dated cron (e.g. \`0 5 22 9 *\`) repeats every year; a one-off run needs the task-config's \`"once": true\` field: after the first successful run the runner switches it off itself
+
+For heartbeats and every task that handles a point in time this is mandatory: the \`TZ=${appTz} date\` Bash command BEFORE the analysis.`
+}
+
 /** The English creation prompt of a new sub-agent's CLAUDE.md (generateClaudeMd's twin). */
 export function buildClaudeMdPromptEn(i: ClaudeMdPromptInput): string {
-  const { name, description, model, ownerName, appTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
+  const { name, description, model, ownerName, appTz, hostTz, driveFolder, agentsDir, helper, R, skillSection, f } = i
   const tokenPath = f.tokenPath
   const main = f.mainAgentId
   const bot = f.botName
@@ -906,17 +936,7 @@ Do NOT edit the files of ~/.claude/scheduled-tasks/ by hand: the runner starts o
 
 ${skillSection}
 
-## Time handling
-
-ALWAYS use the install's time zone: **${appTz}** (the whole install works in this ONE zone: scheduling AND display).
-
-- **Current time**: \`date\` in Bash as the first step of time-related tasks (heartbeat, calendar action, scheduled-task analysis); the system clock is ${appTz} too
-- **Channel message \`ts\`**: comes in UTC (suffix \`Z\`), convert it to ${appTz}
-- **Google Calendar list_events \`dateTime\`**: already local ISO 8601 with an offset, OK
-- **SQLite \`unixepoch()\`**: UTC, for human display it needs the \`localtime\` modifier
-- **Cron expressions** (scheduled-tasks): the scheduler reads them in ${appTz} time (SCHEDULER_TZ). A dated cron (e.g. \`0 5 22 9 *\`) repeats every year; a one-off run needs the task-config's \`"once": true\` field: after the first successful run the runner switches it off itself
-
-For heartbeats and every task that handles a point in time this is mandatory: the \`date\` Bash command BEFORE the analysis.
+${timeHandlingSectionEn(appTz, hostTz)}
 
 ## Deferred loading of MCP tools (FLEETDEFER809)
 
@@ -1131,7 +1151,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
   switch (id) {
     case 'autonomy-wiring': return [
       '## Autonomy and approval',
-      'Before acting on your own, check the category\'s level in store/autonomy-config.json.',
+      'Before acting on your own, check the category\'s level in store/autonomy-config.json: with the Read tool or grep (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a command that hands the file\'s path to python or another interpreter is denied by the db-write-gate (APPROVALDBGATE1030).',
       '- 1: only notify the main agent in an inter-agent message, do not perform the action, and stop.',
       '- 2: before acting, request approval with the helper (`approval-request`, then `approval-status`); once approved, `approval-consume`, and act only on exit code 0. On rejection, timeout, 403 or 409, do not act. Exception: for the email_send and data_delete categories do NOT call `approval-consume` (409 wrong_category); the send or the delete path consumes it itself.',
       '- 3: do it, then report to the main agent.',

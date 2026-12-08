@@ -112,7 +112,7 @@ export interface MainGromzoRestartDeps {
   /** dash status: { ok, running, held_agents? } (or throws while mxd reloads). */
   status: () => Promise<{ ok?: unknown, running?: unknown, held_agents?: unknown }>
   gate: () => Promise<{ allow: boolean }>
-  restart: () => { ok: boolean }
+  restart: () => Promise<{ ok: boolean }>
   sleep: (ms: number) => Promise<void>
   mainSlug: string
 }
@@ -143,7 +143,7 @@ export async function restartMainAfterMxdReload(deps: MainGromzoRestartDeps): Pr
 export async function restartMainForGromzoNow(deps: Pick<MainGromzoRestartDeps, 'gate' | 'restart'>): Promise<MainGromzoLaunchState> {
   const gate = await deps.gate()
   if (!gate.allow) { launchState = 'restart_waiting'; return launchState }
-  launchState = deps.restart().ok ? 'restarted' : 'restart_failed'
+  launchState = (await deps.restart()).ok ? 'restarted' : 'restart_failed'
   return launchState
 }
 

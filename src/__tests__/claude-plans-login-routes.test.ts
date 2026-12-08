@@ -112,7 +112,7 @@ beforeEach(async () => {
 })
 
 async function addOwner() {
-  const r = await call('POST', '/api/auth/users', TOKEN_AUTH, { username: 'owner', password: 'super-secret-pw' }, tryHandleAuth)
+  const r = await call('POST', '/api/auth/users', TOKEN_AUTH, { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }, tryHandleAuth)
   expect(r.status).toBe(201)
 }
 

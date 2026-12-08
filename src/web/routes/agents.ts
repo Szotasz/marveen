@@ -948,7 +948,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
     let gcWasRunning = false
     let gcRestartError: string | undefined
     if (isMain) {
-      const gcOutcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+      const gcOutcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
       gcRestarted = gcOutcome.restarted
       gcRestartError = gcOutcome.restartError
       if (gcRestartError) logger.error({ error: gcRestartError }, 'Channel save (googlechat): channels restart FAILED')
@@ -1091,7 +1091,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
   let wasRunning = false
   let restartError: string | undefined
   if (isMain) {
-    const outcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+    const outcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
     restarted = outcome.restarted
     restartError = outcome.restartError
     if (restartError) logger.error({ error: restartError }, 'Channel save: channels restart FAILED')
@@ -1602,10 +1602,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   if (avatarUploadMatch && method === 'GET') {
     const name = decodeURIComponent(avatarUploadMatch[1])
-    // Public route: a traversal name gets the plain 404 below, not a thrown 500 from agentDir().
+    // A traversal name gets the plain 404 below, not a thrown 500 from agentDir().
     const avatarPath = AGENT_NAME_RE.test(name) ? findAvatarForAgent(name) : null
     // 1h client cache: see /api/marveen/avatar for the staleness trade-off.
-    // AVATARSROUTE1203: a public route, and the agent writes its own folder: only a real image file under agents/ goes
+    // AVATARSROUTE1203: behind the login, and the agent writes its own folder: only a real image file under agents/ goes
     // out (the base is the agents directory, so a symlinked agents/<name> is refused too)
     if (avatarPath) { serveContainedFile(req, res, AGENTS_BASE_DIR, avatarPath, 'image', { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
@@ -2564,7 +2564,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
         if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
       }
-      const r = hardRestartMarveenChannels()
+      const r = await hardRestartMarveenChannels()
       if (r.ok) {
         // MAINRESTARTWAKE1115: same wake as POST /api/marveen/restart -- the same restart must not
         // wake or stay silent depending on which of the two URLs asked for it. See restart-wake.ts.
