@@ -75,6 +75,32 @@ describe('the web logins section of the Vault page', () => {
     expect(JS).toContain('else if (hadExtra && !extraSelector) body.extraValue = null')
   })
 
+  // Szotasz #3379: the card's extra label is owner input; it goes into the card through escapeHtml.
+  it('the card escapes the extra label (and the selector shown in its place)', () => {
+    const start = APP.indexOf('function renderWebLogins() {')
+    const src = APP.slice(start, APP.indexOf('\n}\n', start) + 2)
+    expect(src).toContain("escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))")
+    const esc = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+    const tr = (k: string, p: Record<string, string> = {}) => k === 'vault.weblogin.card.extra' ? `+ extra field: ${p.label}` : k
+    const render = (entry: Record<string, unknown>): string => {
+      // The cards' buttons are wired after the render; nothing to wire in this stub.
+      const el = () => ({ innerHTML: '', hidden: false, querySelectorAll: () => [] })
+      const els: Record<string, { innerHTML: string; hidden: boolean }> = { webLoginCards: el(), webLoginEmpty: el() }
+      const doc = { getElementById: (id: string) => els[id] ?? null }
+      const base = { id: 'x', origin: 'https://shop.example.com', username: 'u', allowedAgents: [], locked: false, lastResult: null }
+      new Function('document', 'escapeHtml', 't', '_webLogins', '_webLoginResultText', 'window', `${src}; renderWebLogins()`)(
+        doc, esc, tr, [{ ...base, ...entry }], (r: string) => r, {})
+      return els.webLoginCards!.innerHTML
+    }
+    const evil = '<img src=x onerror="alert(1)">'
+    for (const entry of [{ hasExtra: true, extraLabel: evil, extraSelector: '#c' }, { hasExtra: true, extraLabel: null, extraSelector: evil }]) {
+      const html = render(entry)
+      expect(html).toContain('web-login-extra')
+      expect(html).toContain('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;')
+      expect(html).not.toContain('<img')
+    }
+  })
+
   it('the agent checkboxes start unchecked for a new entry, and the hint says an empty list means nobody', () => {
     expect(JS).toContain('_renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])')
     expect(keysOf(HU).get('vault.weblogin.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, a belépést senki nem használhatja.')

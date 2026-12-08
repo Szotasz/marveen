@@ -421,6 +421,22 @@ describe('the extra field (a company id on the same form)', () => {
     expect(h.vault.get(extraId(e.id))).toBe('new-firm')
   })
 
+  // Szotasz #3379: the update log line records only whether an extra value was sent, never the value (nor the
+  // selector or the label).
+  it('the update log line says whether an extra value was sent, never the value', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', extraLabel: 'Firma' })
+    h.logs.length = 0
+    expect((await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: 'Changed-' + EXTRA })).status).toBe(200)
+    expect((await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { username: 'someone' })).status).toBe(200)
+    const lines = h.logs.filter((l) => l.includes('vault-web-login-updated'))
+    expect(lines).toHaveLength(2)
+    const fields = lines.map((l) => (JSON.parse(l.slice(l.indexOf(' ') + 1)) as Array<Record<string, unknown>>)[0]!)
+    expect(fields[0]).toEqual({ event: 'vault-web-login-updated', id: e.id, password: false, extra: true })
+    expect(fields[1]).toEqual({ event: 'vault-web-login-updated', id: e.id, password: false, extra: false })
+    expect(h.logs.join('\n')).not.toContain(EXTRA)
+    expect(h.vault.get(extraId(e.id))).toBe('Changed-' + EXTRA)
+  })
+
   it('update: an extra field added to an entry that had none', async () => {
     const e = await create()
     const r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: EXTRA, extraSelector: '#company' })

@@ -156,9 +156,9 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
   const passSelector = req.passSelector || PASSWORD_SELECTOR
   const userSelector = req.userSelector || USERNAME_SELECTOR
   let submitted = false
-  // VAULTFILLLOCK1130 (Dani 87245): once the password is in the field, a page that leaves its origin on input (or a
-  // frame that goes away during the fill) may already have taken it. Every outcome from here on reports submitted, so
-  // a failure locks the entry instead of a cool-down after which the next try types it in again.
+  // VAULTFILLLOCK1130 (Dani 87245): once the password (or the extra value) is in the field, a page that leaves its
+  // origin on input (or a frame that goes away during the fill) may already have taken it. Every outcome from here on
+  // reports submitted, so a failure locks the entry instead of a cool-down after which the next try types it in again.
   let typed = false
   const result = (outcome: LoginOutcome): FillResult => ({ outcome, submitted: submitted || typed })
 
@@ -177,15 +177,23 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
   let keepOpen = false
   // The extra field once its value is in it, so it can be emptied after the submit and on every exit.
   let extraField: ElementHandle | null = null
-  /** Find the extra field in the frame and type its value. False when it is not there (no-form). */
-  const fillExtra = async (frame: Frame): Promise<boolean> => {
-    if (!req.extra) return true
+  /**
+   * Find the extra field in the frame and type its value: 'ok', 'no-form' when it is not there, 'origin-mismatch' when
+   * the frame or the top page has left the entry's origin. The same gate as the password's, right before the value is
+   * typed (Szotasz #3379): a page that navigated on the username's input would otherwise get the value in another
+   * origin's document. The field is bound as an element handle, so the fill cannot land in a document loaded later.
+   * From the fill on, every outcome reports submitted: a page that leaves on this input may already have the value.
+   */
+  const fillExtra = async (pg: Page, frame: Frame): Promise<'ok' | 'no-form' | 'origin-mismatch'> => {
+    if (!req.extra) return 'ok'
     const l = await firstVisible(frame, req.extra.selector)
     const h = l ? await l.elementHandle({ timeout: left() }) : null
-    if (!h) return false
+    if (!h) return 'no-form'
+    if (originOf(frame.url()) !== req.origin || originOf(pg.url()) !== req.origin) return 'origin-mismatch'
     extraField = h
+    typed = true
     await h.fill(req.extra.value, { timeout: left() })
-    return true
+    return 'ok'
   }
   try {
     const context = browser.contexts()[0] ?? await browser.newContext()
@@ -204,7 +212,10 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       // The extra field goes with the username step; a form that asks for it only with the password gets it there.
       const extraOnFirst = req.extra ? await firstVisible(page.mainFrame(), req.extra.selector) !== null : false
       await user.fill(req.username, { timeout: left() })
-      if (extraOnFirst && !await fillExtra(page.mainFrame())) return result('no-form')
+      if (extraOnFirst) {
+        const ex = await fillExtra(page, page.mainFrame())
+        if (ex !== 'ok') return result(ex)
+      }
       if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
@@ -213,13 +224,17 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       pw = await findPasswordField(page, req.origin, passSelector)
       if (pw === 'foreign') return result('origin-mismatch')
       if (pw === null) return result('no-form')
-      if (req.extra && !extraOnFirst && !await fillExtra(pw.frame)) return result('no-form')
+      if (req.extra && !extraOnFirst) {
+        const ex = await fillExtra(page, pw.frame)
+        if (ex !== 'ok') return result(ex)
+      }
     } else {
       // The extra field must be there before anything is typed: a form without it is not this entry's form.
       if (req.extra && !await firstVisible(pw.frame, req.extra.selector)) return result('no-form')
       const user = await firstVisible(pw.frame, userSelector)
       if (user) await user.fill(req.username, { timeout: left() })
-      if (!await fillExtra(pw.frame)) return result('no-form')
+      const ex = await fillExtra(page, pw.frame)
+      if (ex !== 'ok') return result(ex)
     }
     // The last check before the password goes in: the field's frame is still on the entry's origin.
     if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) return result('origin-mismatch')
