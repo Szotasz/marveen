@@ -249,6 +249,28 @@ describe('onboarding: the stored Hostinger AI Router key', () => {
     expect(H.vault.get('hostinger-router-api-key')).toBe(KEY)
   })
 
+  it('a useStoredRouterKey that is not true takes the paste path: no key is bad-key, the stored key untouched (Samu #3402 N1)', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    H.vault.set('hostinger-router-api-key', OLD)
+    for (const v of [false, 'true', 1, null]) {
+      const r = await call('POST', '/api/onboarding/claude-auth', OWNER, { useStoredRouterKey: v })
+      expect([r.status, r.json.reason], String(v)).toEqual([400, 'bad-key'])
+    }
+    expect([...H.vault.entries()]).toEqual([['hostinger-router-api-key', OLD]])
+    expect(existsSync(MAIN_CFG)).toBe(false)
+  })
+
+  it('nothing awaits between the stored-key check and the write (Samu #3402 N2)', () => {
+    const src = readFileSync(join(__dirname, '..', 'web', 'routes', 'onboarding.ts'), 'utf-8')
+    const check = src.indexOf("if (stored && !routerKeyStored()) {")
+    const write = src.indexOf('applyMainRouter(MAIN_AGENT_ID, stored ? null : routerKey, model)')
+    expect(check).toBeGreaterThan(0)
+    expect(write).toBeGreaterThan(check)
+    expect(src.slice(check, write)).not.toMatch(/\bawait\b/)
+    // the auth state is still read before the write
+    expect(src.lastIndexOf('const hadAuthBeforeRouter = await claudeAuthPresent()', check)).toBeGreaterThan(src.indexOf("if (body.routerKey !== undefined || body.useStoredRouterKey !== undefined) {"))
+  })
+
   it('the owner with no stored key: 409, and a key next to the stored-key ask is mixed: 400, nothing written', async () => {
     writeFileSync(PLATFORM, 'hostinger\n')
     const none = await call('POST', '/api/onboarding/claude-auth', OWNER, { useStoredRouterKey: true })
