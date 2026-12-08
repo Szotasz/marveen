@@ -5,9 +5,9 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
 
-import { HEALTH_FACT_SCHEMA, operatorFact } from '../web/operator-health-facts.js'
+import { HEALTH_FACT_SCHEMA, operatorFact, SEMVER_RE } from '../web/operator-health-facts.js'
 import { formatSystemStatus, runCollectors, type BlockSpec } from '../web/system-status.js'
-import { projectSystemStatus, logRowFailure, ROW_LOG_INTERVAL_MS } from '../web/routes/operator.js'
+import { projectSystemStatus, logRowFailure, markRowRecovered, ROW_LOG_INTERVAL_MS } from '../web/routes/operator.js'
 import { logger } from '../logger.js'
 
 const SENTINEL = 'SENTINEL-7f3a /home/owner-name/secret-path'
@@ -82,6 +82,16 @@ describe('the fact schema', () => {
     expect(operatorFact({ code: 'fallback', params: { enabled: true, chain: [] } })).toBeUndefined()
   })
 
+  it('a pattern field is capped at 64 characters even where the pattern allows more (Dani 6247342798)', () => {
+    const v = (version: string) => operatorFact({ code: 'version', params: { version, commit: null, date: null } })
+    const at64 = '1.0.0-' + 'a'.repeat(16) + '.' + 'b'.repeat(16) + '.' + 'c'.repeat(16) + '.' + 'd'.repeat(7)
+    const at65 = at64 + 'e'
+    expect(at64).toHaveLength(64)
+    expect(SEMVER_RE.test(at65)).toBe(true)
+    expect(v(at64)).toBeDefined()
+    expect(v(at65)).toBeUndefined()
+  })
+
   it('every schema field name is a plain key', () => {
     for (const [code, fields] of Object.entries(HEALTH_FACT_SCHEMA)) {
       expect(code).toMatch(/^[a-z][a-z0-9_]*$/)
@@ -138,6 +148,72 @@ describe('no sentence and no exception text reaches the operator', () => {
     expect(calls()[1]![0]).toEqual({ healthRow: 'pidrow', error: 'died pid 5', skippedSinceLast: 3 })
     logRowFailure('pidrow', 'died pid 5', 1_000 + 3 * ROW_LOG_INTERVAL_MS)
     expect(calls()).toHaveLength(2)
+  })
+
+  it('a row that flaps between failing and measured logs at most once per interval (Samu 92533, Dani 6247342798)', () => {
+    vi.mocked(logger.warn).mockClear()
+    const calls = () => vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'flaprow')
+    logRowFailure('flaprow', 'boom', 1_000)
+    for (let t = 2_000; t < 1_000 + ROW_LOG_INTERVAL_MS; t += 60_000) {
+      markRowRecovered('flaprow')
+      logRowFailure('flaprow', 'boom', t)
+    }
+    expect(calls()).toHaveLength(1)
+    markRowRecovered('flaprow')
+    logRowFailure('flaprow', 'boom', 1_000 + ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
+    expect((calls()[1]![0] as { skippedSinceLast?: number }).skippedSinceLast).toBe(10)
+    // A row that keeps failing with the same text after a logged episode stays quiet, as before.
+    logRowFailure('flaprow', 'boom', 1_000 + 3 * ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
+    // After a recovery the same text is a new episode once the interval has passed.
+    markRowRecovered('flaprow')
+    logRowFailure('flaprow', 'boom', 1_000 + 4 * ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(3)
+  })
+
+  it('an episode that begins inside the interval and lasts is logged once the interval ends, not lost', () => {
+    vi.mocked(logger.warn).mockClear()
+    const calls = () => vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'lateRow')
+    logRowFailure('lateRow', 'boom', 1_000)
+    markRowRecovered('lateRow')
+    for (let t = 2_000; t < 1_000 + ROW_LOG_INTERVAL_MS; t += 30_000) logRowFailure('lateRow', 'boom', t)
+    expect(calls()).toHaveLength(1)
+    logRowFailure('lateRow', 'boom', 1_000 + ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
+    // One skipped episode, however many reads it lasted.
+    expect(calls()[1]![0]).toEqual({ healthRow: 'lateRow', error: 'boom', skippedSinceLast: 1 })
+    logRowFailure('lateRow', 'boom', 1_000 + 2 * ROW_LOG_INTERVAL_MS)
+    expect(calls()).toHaveLength(2)
+  })
+
+  it('a new text skipped inside the interval is logged once the interval ends, even if it is the last one', () => {
+    vi.mocked(logger.warn).mockClear()
+    const calls = () => vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'textRow')
+    logRowFailure('textRow', 'a', 1_000)
+    logRowFailure('textRow', 'b', 2_000)
+    logRowFailure('textRow', 'b', 3_000)
+    logRowFailure('textRow', 'a', 4_000)
+    expect(calls()).toHaveLength(1)
+    logRowFailure('textRow', 'a', 1_000 + ROW_LOG_INTERVAL_MS)
+    expect(calls()[1]![0]).toEqual({ healthRow: 'textRow', error: 'a', skippedSinceLast: 2 })
+  })
+
+  it('a recovery through the projection keeps the entry (the next failure in the interval is skipped)', () => {
+    vi.mocked(logger.warn).mockClear()
+    const calls = () => vi.mocked(logger.warn).mock.calls.filter(c => (c[0] as { healthRow?: string }).healthRow === 'version')
+    const status = (error?: string) => ({ generatedAt: 1, blocks: [{ title: 'MARVEEN', rows: [error === undefined
+      ? { label: 'Verzió', value: 'v1', source: 's' } : { label: 'Verzió', value: 'hiba', source: 's', error }] }] }) as never
+    // Past any interval an earlier test may have started for this row.
+    vi.useFakeTimers({ now: Date.now() + 100 * ROW_LOG_INTERVAL_MS, toFake: ['Date'] })
+    try {
+      projectSystemStatus(status('flap-sentinel-1'))
+      projectSystemStatus(status())
+      projectSystemStatus(status('flap-sentinel-1'))
+      expect(calls().filter(c => (c[0] as { error?: string }).error === 'flap-sentinel-1')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('/status shows the same text with or without facts', async () => {

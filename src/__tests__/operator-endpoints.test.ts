@@ -336,6 +336,19 @@ describe('status: a projection with no content field', () => {
     expect(r.raw).not.toContain('owner-name')
   })
 
+  it('a failed health read keeps its message in the server log (Dani 6247342798)', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
+    try {
+      h.statusThrows = 'SQLITE_BUSY: log-sentinel'
+      await call('GET', '/api/operator/status')
+      expect(warn).toHaveBeenCalledWith({ error: 'SQLITE_BUSY: log-sentinel' }, expect.stringContaining('could not be read'))
+    } finally {
+      warn.mockRestore()
+      h.statusThrows = ''
+    }
+  })
+
   it('status is always on (no capability), but closed while the whole surface is off is the GATE\'s job', async () => {
     h.access = { ...defaultOperatorAccess(), enabled: true }
     expect((await call('GET', '/api/operator/status')).status).toBe(200)
