@@ -260,6 +260,57 @@ describe('Samu\'s review on #3378', () => {
   })
 })
 
+describe('VAULTKEYREADY1208: the loop says once when the key path waits at mxd', () => {
+  const IDLE = { ok: true, key: null }
+  const OLD = { ok: false, error: 'unknown_verb' }
+  /** Runs the loop over the scripted replies (an Error is thrown by the call), then stops it; the ready lines. */
+  async function readyLines(replies: unknown[]): Promise<string[]> {
+    const d = deps(IDLE).d
+    let i = 0
+    let done!: () => void
+    const finished = new Promise<void>((r) => { done = r })
+    // A call after the script hangs: every scripted round was fully handled (logged) before it is made.
+    d.call = async () => {
+      if (i >= replies.length) { done(); return new Promise(() => {}) as never }
+      const r = replies[i++]
+      await new Promise((res) => setImmediate(res))
+      if (r instanceof Error) throw r
+      return r as never
+    }
+    const server = startVaultKeyServer(d, async () => {})
+    await finished
+    server.stop()
+    return logged.filter((l) => l.includes('vault key server: ready'))
+  }
+
+  it('unsupported, then idle: one ready line; idle after idle: no new one', async () => {
+    expect(await readyLines([OLD, IDLE, IDLE, IDLE])).toEqual([JSON.stringify([{ round: 'idle' }, 'vault key server: ready'])])
+  })
+
+  it('ready, then unsupported, then idle again: a second ready line', async () => {
+    expect(await readyLines([OLD, IDLE, IDLE, OLD, IDLE, IDLE])).toHaveLength(2)
+  })
+
+  it('idle at once at start: one ready line; mxd down, then idle: one more', async () => {
+    expect(await readyLines([IDLE, IDLE])).toHaveLength(1)
+    logged = []
+    expect(await readyLines([IDLE, new MxdDashError('not_running'), IDLE, IDLE])).toHaveLength(2)
+  })
+
+  it('the line carries the round name only, and a saved key in between also ends the idle state', async () => {
+    // The saved round makes two calls: the wait that brings the key, and the put of the result.
+    const lines = await readyLines([IDLE, { ok: true, key: handed() }, { ok: true }, IDLE])
+    expect(lines).toHaveLength(2)
+    for (const l of lines) expect(JSON.parse(l)).toEqual([{ round: 'idle' }, 'vault key server: ready'])
+    expect(logged.some((l) => l.includes(KEY))).toBe(false)
+  })
+
+  it('an idle round is still never logged as a round', async () => {
+    await readyLines([IDLE, IDLE, IDLE])
+    expect(logged.filter((l) => l.includes('vault key server: round'))).toEqual([])
+  })
+})
+
 describe('the waiting connection', () => {
   it('nothing within the wait is idle; mxd missing or too old backs off', async () => {
     expect(await serveOneVaultKey(deps({ ok: true, key: null }).d)).toBe('idle')
