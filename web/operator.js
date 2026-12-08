@@ -330,6 +330,10 @@
     if (s === key) throw new Error('missing text ' + key)
     return s
   }
+  function fmtMs(ms) {
+    return new Date(ms).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'hu-HU',
+      { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+  }
   function fmtTokens(n) {
     if (n >= 1000000) return (n / 1000000).toFixed(1) + 'm'
     if (n >= 1000) return Math.round(n / 1000) + 'k'
@@ -356,6 +360,15 @@
     cache: (p) => need(V + 'cache', { percent: p.percent }),
     cache_no_transcript: () => need(V + 'cache_no_transcript'),
     cache_no_usage: () => need(V + 'cache_no_usage'),
+    // KERET
+    quota: (p) => p.resets_at === null
+      ? need(V + 'quota', { percent: p.percent })
+      : need(V + 'quota_resets', { percent: p.percent, at: fmtMs(p.resets_at) }),
+    quota_window_missing: () => need(V + 'quota_window_missing'),
+    quota_window_expired: () => need(V + 'quota_window_expired'),
+    quota_missing: (p) => need(V + 'quota_missing.' + p.reason),
+    quota_stale: (p) => need(V + 'quota_stale', { age: fmtSpan(p.age_s) }),
+    plan_unknown: () => need(V + 'plan_unknown'),
   }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null

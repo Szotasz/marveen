@@ -8,6 +8,7 @@ import vm from 'node:vm'
 
 import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
+  quotaMeasure, planMeasure,
   type Measured,
 } from '../web/system-status.js'
 import { operatorFact, HEALTH_FACT_SCHEMA } from '../web/operator-health-facts.js'
@@ -28,9 +29,9 @@ const slice = (from: string, to: string) => {
 }
 const tFor = (lang: 'hu' | 'en') => (k: string, p: Record<string, unknown> = {}) =>
   String(LANG[lang]![k] ?? LANG.en![k] ?? k).replace(/\{(\w+)\}/g, (_: string, x: string) => (p[x] != null ? String(p[x]) : `{${x}}`))
-const pageFactText = (lang: 'hu' | 'en') => new Function('t', `${slice('  function fmtSpan(seconds) {', '  function kv(target, pairs)')}
+const pageFactText = (lang: 'hu' | 'en') => new Function('t', 'document', `${slice('  function fmtSpan(seconds) {', '  function kv(target, pairs)')}
 ${slice('  // OPSERVERTEXTEN1208 part 2: a row', '  function renderHealth(health) {')}
-return factText`)(tFor(lang)) as (f: unknown) => string | null
+return factText`)(tFor(lang), { documentElement: { lang } }) as (f: unknown) => string | null
 const PAGE = { hu: pageFactText('hu'), en: pageFactText('en') }
 /** What the operator page shows for a measurement: through the server's schema, then the page. */
 const shown = (lang: 'hu' | 'en', m: Measured) => PAGE[lang](JSON.parse(JSON.stringify(operatorFact(m.fact) ?? null)))
@@ -67,6 +68,31 @@ NO_FACT.push(
   { row: 'version', name: 'git answered in another shape', m: versionMeasure('1.47.0', 'fatal: not a git repository') },
   { row: 'version', name: 'package.json without a version', m: versionMeasure(undefined, 'a1b2c3d, 2026-12-08') },
 )
+
+// ---- KERET -------------------------------------------------------------------------------------------------------
+const window = (usedPercentage: number, resetsAt: number | null, expired = false) => ({ usedPercentage, resetsAt, expired })
+const snap = (o: Partial<Parameters<typeof quotaMeasure>[0]>) => ({ status: 'ok', ageSec: 10, maxAgeSec: 3600, fiveHour: null, sevenDay: null, ...o }) as Parameters<typeof quotaMeasure>[0]
+CASES.push(
+  { row: 'five_hour', name: 'a fresh window without a reset time', m: quotaMeasure(snap({ fiveHour: window(41.6, null) })).fiveHour, hu: 'same' },
+  { row: 'weekly', name: 'no such window in the reading', m: quotaMeasure(snap({ fiveHour: window(1, null) })).sevenDay, hu: 'same' },
+  { row: 'weekly', name: 'an expired window', m: quotaMeasure(snap({ sevenDay: window(80, 1_700_000_000, true) })).sevenDay, hu: 'same' },
+  { row: 'five_hour', name: 'no reading file', m: quotaMeasure(snap({ status: 'missing', reason: 'no-file', ageSec: null })).fiveHour, hu: 'same' },
+  { row: 'five_hour', name: 'no rate limits (API key)', m: quotaMeasure(snap({ status: 'missing', reason: 'no-rate-limits' })).fiveHour, hu: 'same' },
+  { row: 'weekly', name: 'unreadable', m: quotaMeasure(snap({ status: 'missing', reason: 'unreadable' })).sevenDay, hu: 'same' },
+  { row: 'weekly', name: 'no source (shown as unreadable, as /status does)', m: quotaMeasure(snap({ status: 'missing', reason: 'no-source' })).sevenDay, hu: 'same' },
+  { row: 'five_hour', name: 'a stale reading', m: quotaMeasure(snap({ status: 'stale', ageSec: 7_260 })).fiveHour, hu: 'nem mérhető (elavult leolvasás, 2 óra 1 perc)' },
+  { row: 'subscription', name: 'the plan is never in the reading', m: planMeasure(), hu: 'same' },
+)
+
+describe('KERET: a window with a reset time', () => {
+  it('the fact carries the reset as ms, the page writes it as a local time', () => {
+    const m = quotaMeasure(snap({ fiveHour: window(41.6, 1_765_000_000) })).fiveHour
+    expect(m.text).toMatch(/^42% · nullázódik /)
+    expect(operatorFact(m.fact)).toEqual({ code: 'quota', params: { percent: 42, resets_at: 1_765_000_000_000 } })
+    expect(shown('hu', m)).toMatch(/^42% · nullázódik \S/)
+    expect(shown('en', m)).toMatch(/^42% · resets \S/)
+  })
+})
 
 describe('every row: text and fact from one input; the page writes the fact', () => {
   for (const c of CASES) {
@@ -119,7 +145,6 @@ describe('the codes and the page agree, both ways', () => {
 
 /** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
 const PENDING_BLOCK_CODES = [
-  'quota', 'quota_window_missing', 'quota_window_expired', 'quota_missing', 'quota_stale', 'plan_unknown',
   'runs_empty', 'runs',
   'traffic', 'patch_no_state', 'patch_no_root', 'patch_no_plugin', 'patch_ok', 'patch_missing',
   'error_log_none', 'error_log_quiet', 'error_log_new',

@@ -238,25 +238,43 @@ export function cacheHitRatio(lines: string[], sinceMs: number): number | null {
   return total > 0 ? read / total : null
 }
 
-function quotaWindowText(w: QuotaWindow | null): string {
-  if (!w) return notMeasurable('nincs ilyen ablak a leolvasásban')
-  if (w.expired) return notMeasurable('az ablak lejárt, azóta nincs új leolvasás')
+// KERET / 5 órás and Heti: one window of one reading (OPSERVERTEXTEN1208 part 2: text and fact together).
+function quotaWindowMeasure(w: QuotaWindow | null): Measured {
+  if (!w) return { text: notMeasurable('nincs ilyen ablak a leolvasásban'), fact: { code: 'quota_window_missing' } }
+  if (w.expired) return { text: notMeasurable('az ablak lejárt, azóta nincs új leolvasás'), fact: { code: 'quota_window_expired' } }
   const reset = w.resetsAt !== null ? ` · nullázódik ${formatDayClock(w.resetsAt * 1000)}` : ''
-  return `${Math.round(w.usedPercentage)}%${reset}`
+  const percent = Math.round(w.usedPercentage)
+  return {
+    text: `${percent}%${reset}`,
+    fact: { code: 'quota', params: { percent, resets_at: w.resetsAt !== null ? Math.round(w.resetsAt * 1000) : null } },
+  }
+}
+
+export function quotaMeasure(q: QuotaSnapshot): { fiveHour: Measured; sevenDay: Measured } {
+  if (q.status === 'missing') {
+    const reason = q.reason === 'no-file' ? 'no-file' : q.reason === 'no-rate-limits' ? 'no-rate-limits' : 'unreadable'
+    const why = reason === 'no-file' ? 'nincs keret-leolvasás a store-ban'
+      : reason === 'no-rate-limits' ? 'a leolvasásban nincs keret-adat (API kulcs?)'
+        : 'a keret-fájl olvashatatlan'
+    const m: Measured = { text: notMeasurable(why), fact: { code: 'quota_missing', params: { reason } } }
+    return { fiveHour: m, sevenDay: m }
+  }
+  if (q.status === 'stale') {
+    const age = Math.max(0, Math.floor(q.ageSec ?? 0))
+    const m: Measured = { text: notMeasurable(`elavult leolvasás, ${formatDuration(age)}`), fact: { code: 'quota_stale', params: { age_s: age } } }
+    return { fiveHour: m, sevenDay: m }
+  }
+  return { fiveHour: quotaWindowMeasure(q.fiveHour), sevenDay: quotaWindowMeasure(q.sevenDay) }
 }
 
 export function formatQuota(q: QuotaSnapshot): { fiveHour: string; sevenDay: string } {
-  if (q.status === 'missing') {
-    const why = q.reason === 'no-file' ? 'nincs keret-leolvasás a store-ban'
-      : q.reason === 'no-rate-limits' ? 'a leolvasásban nincs keret-adat (API kulcs?)'
-        : 'a keret-fájl olvashatatlan'
-    return { fiveHour: notMeasurable(why), sevenDay: notMeasurable(why) }
-  }
-  if (q.status === 'stale') {
-    const why = `elavult leolvasás, ${formatDuration(q.ageSec ?? 0)}`
-    return { fiveHour: notMeasurable(why), sevenDay: notMeasurable(why) }
-  }
-  return { fiveHour: quotaWindowText(q.fiveHour), sevenDay: quotaWindowText(q.sevenDay) }
+  const m = quotaMeasure(q)
+  return { fiveHour: m.fiveHour.text, sevenDay: m.sevenDay.text }
+}
+
+// KERET / Előfizetés: the reading never names the plan.
+export function planMeasure(): Measured {
+  return { text: notMeasurable('a keret-leolvasás nem hordozza a csomag nevét'), fact: { code: 'plan_unknown' } }
 }
 
 // ---- row measurements: the text and the fact from ONE input (OPSERVERTEXTEN1208 part 2, Samu 92411 #1) ----------
@@ -605,9 +623,9 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           Number(process.env.QUOTA_MAX_AGE_SEC) || DEFAULT_MAX_AGE_SEC,
         )
         return [
-          { label: '5 órás', source: 'store/.claude-rate-limits.json', collect: () => formatQuota(read()).fiveHour },
-          { label: 'Heti', source: 'store/.claude-rate-limits.json', collect: () => formatQuota(read()).sevenDay },
-          { label: 'Előfizetés', source: '-', collect: () => notMeasurable('a keret-leolvasás nem hordozza a csomag nevét') },
+          { label: '5 órás', source: 'store/.claude-rate-limits.json', collect: () => quotaMeasure(read()).fiveHour },
+          { label: 'Heti', source: 'store/.claude-rate-limits.json', collect: () => quotaMeasure(read()).sevenDay },
+          { label: 'Előfizetés', source: '-', collect: () => planMeasure() },
         ]
       })(),
     },
