@@ -158,7 +158,7 @@ async function runningSessionAuthenticated(): Promise<boolean> {
 // no credential in ~/.claude/.credentials.json, no Keychain entry, no token in the running session) AND none of the
 // three files it reads exists while being unreadable (or, for credentials.json, not JSON). claudeAuthPresent treats
 // such a file as absent; here it counts as a stored credential (fail closed: the strict gate applies).
-async function noClaudeCredentialYet(): Promise<boolean> {
+export async function noClaudeCredentialYet(): Promise<boolean> {
   for (const file of [ENV_FILE, FLEET_TOKEN_FILE, HOME_CREDENTIALS]) {
     let raw: string
     try {
@@ -174,7 +174,7 @@ async function noClaudeCredentialYet(): Promise<boolean> {
   return !(await claudeAuthPresent())
 }
 
-async function claudeAuthPresent(): Promise<boolean> {
+export async function claudeAuthPresent(): Promise<boolean> {
   if (readEnvValue('CLAUDE_CODE_OAUTH_TOKEN')) return true
   if (readEnvValue('ANTHROPIC_API_KEY')) return true
   try {
@@ -326,6 +326,71 @@ export function identitySavePlan(
     restart: servicesUp && freshSetup && nameChanged,
     restartNeeded: servicesUp && !freshSetup && nameChanged,
   }
+}
+
+// ONBSETUPTOKEN1208: the part of POST /api/onboarding/claude-auth after its checks and its live probe -- the write to
+// .env and the fleet token file, the restart rule and the token-swap rule -- so the wizard's login (the setup-token
+// relay, routes/claude-plans-login.ts) stores the token in the same place, the same way, as a pasted one. The value is
+// never logged or returned. hadAuthBefore is read by the caller BEFORE its probe (the restart rule needs the state
+// before the save).
+export async function storeClaudeCredential(
+  cred: { token: string; apiKey: string },
+  verified: boolean,
+  hadAuthBefore: boolean,
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+  const { token, apiKey } = cred
+  // TOKENSWAPRESTART1123 (b): the fleet token BEFORE this save, to tell a swap from a first save or a re-paste.
+  const previousFleetToken = readFleetTokenFile()
+
+  try {
+    if (token) {
+      setEnvKey('CLAUDE_CODE_OAUTH_TOKEN', token)
+      // Keep the credentials-guard fleet token file in sync (harmless if unused).
+      try { mkdirSync(STORE_DIR, { recursive: true }); writeFileSync(FLEET_TOKEN_FILE, token, { mode: 0o600 }) } catch { /* optional */ }
+      // A live-verified token needs no boot-time re-probe.
+      if (verified) stampTokenVerified(token)
+    } else {
+      setEnvKey('ANTHROPIC_API_KEY', apiKey)
+    }
+  } catch (err) {
+    logger.error({ err }, 'onboarding: failed to persist Claude auth to .env')
+    return { status: 500, payload: { error: 'Nem sikerult elmenteni az .env-be.', reason: 'write-failed' } }
+  }
+  // BK bootcamp 2026-07-28: the wizard's /launch guards on agentsRunning()
+  // and short-circuits when the (unauthenticated) session already exists, so
+  // the token saved here never reached the running process and the install
+  // stayed logged-out. Restart here, in exactly the case where it is both
+  // needed and safe: the install had NO auth before this save, so the
+  // running session cannot be an authenticated live agent -- bouncing it
+  // loses nothing. Re-pasting a token on an already-authenticated install
+  // keeps this restart out; a DIFFERENT fleet token restarts the shared-token sub-agents (below), not the main session.
+  let restarted = false
+  let restartError: string | null = null
+  if (!hadAuthBefore && agentsRunning()) {
+    const r = await hardRestartMarveenChannels()
+    restarted = r.ok
+    if (!r.ok) restartError = r.error || 'restart failed'
+    if (r.ok) logger.info('onboarding: channels restarted so the fresh auth is picked up')
+    else logger.error({ error: restartError }, 'onboarding: channels restart after first auth FAILED')
+  }
+  // TOKENSWAPRESTART1123 (b), owner decision 2026-11-23 ("Magától indítsa újra"): a NEW fleet token on an
+  // install that already had auth is a swap. The sub-agents on the shared fleet token keep the old token in their
+  // running process, so they are restarted one at a time, in the background (the answer does not wait), and the
+  // owner is told how many. Only when the file really holds the new token: a failed write must not bounce anyone.
+  // Only a token the live probe PROVED good restarts the fleet (Dani #3077 F1): an inconclusive probe (no claude
+  // binary, a network error) saves the token unverified, and bouncing every shared-token agent onto a possibly
+  // mistyped token would take the whole fleet to 401 at once. Then the owner is told instead.
+  let fleetRestart = false
+  if (token && hadAuthBefore && isFleetTokenSwap(previousFleetToken, token) && readFleetTokenFile()?.trim() === token.trim()) {
+    if (verified) {
+      fleetRestart = true
+      void restartFleetAfterTokenSwap()
+    } else {
+      void notifyOwner(UNVERIFIED_SWAP_NOTICE).catch(() => undefined)
+    }
+  }
+  logger.info({ verified, restarted, fleetRestart, mode: token ? 'oauth' : 'apikey' }, 'onboarding: Claude auth stored')
+  return { status: 200, payload: restartError ? { ok: true, verified, restarted, fleetRestart, restartError, restartCommand: channelsRestartCommand() } : { ok: true, verified, restarted, fleetRestart } }
 }
 
 export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
@@ -707,59 +772,8 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const verified = probe === 'ok'
-    // TOKENSWAPRESTART1123 (b): the fleet token BEFORE this save, to tell a swap from a first save or a re-paste.
-    const previousFleetToken = readFleetTokenFile()
-
-    try {
-      if (token) {
-        setEnvKey('CLAUDE_CODE_OAUTH_TOKEN', token)
-        // Keep the credentials-guard fleet token file in sync (harmless if unused).
-        try { mkdirSync(STORE_DIR, { recursive: true }); writeFileSync(FLEET_TOKEN_FILE, token, { mode: 0o600 }) } catch { /* optional */ }
-        // A live-verified token needs no boot-time re-probe.
-        if (verified) stampTokenVerified(token)
-      } else {
-        setEnvKey('ANTHROPIC_API_KEY', apiKey)
-      }
-    } catch (err) {
-      logger.error({ err }, 'onboarding: failed to persist Claude auth to .env')
-      json(res, { error: 'Nem sikerult elmenteni az .env-be.', reason: 'write-failed' }, 500)
-      return true
-    }
-    // BK bootcamp 2026-07-28: the wizard's /launch guards on agentsRunning()
-    // and short-circuits when the (unauthenticated) session already exists, so
-    // the token saved here never reached the running process and the install
-    // stayed logged-out. Restart here, in exactly the case where it is both
-    // needed and safe: the install had NO auth before this save, so the
-    // running session cannot be an authenticated live agent -- bouncing it
-    // loses nothing. Re-pasting a token on an already-authenticated install
-    // keeps this restart out; a DIFFERENT fleet token restarts the shared-token sub-agents (below), not the main session.
-    let restarted = false
-    let restartError: string | null = null
-    if (!hadAuthBefore && agentsRunning()) {
-      const r = await hardRestartMarveenChannels()
-      restarted = r.ok
-      if (!r.ok) restartError = r.error || 'restart failed'
-      if (r.ok) logger.info('onboarding: channels restarted so the fresh auth is picked up')
-      else logger.error({ error: restartError }, 'onboarding: channels restart after first auth FAILED')
-    }
-    // TOKENSWAPRESTART1123 (b), owner decision 2026-11-23 ("Magától indítsa újra"): a NEW fleet token on an
-    // install that already had auth is a swap. The sub-agents on the shared fleet token keep the old token in their
-    // running process, so they are restarted one at a time, in the background (the answer does not wait), and the
-    // owner is told how many. Only when the file really holds the new token: a failed write must not bounce anyone.
-    // Only a token the live probe PROVED good restarts the fleet (Dani #3077 F1): an inconclusive probe (no claude
-    // binary, a network error) saves the token unverified, and bouncing every shared-token agent onto a possibly
-    // mistyped token would take the whole fleet to 401 at once. Then the owner is told instead.
-    let fleetRestart = false
-    if (token && hadAuthBefore && isFleetTokenSwap(previousFleetToken, token) && readFleetTokenFile()?.trim() === token.trim()) {
-      if (verified) {
-        fleetRestart = true
-        void restartFleetAfterTokenSwap()
-      } else {
-        void notifyOwner(UNVERIFIED_SWAP_NOTICE).catch(() => undefined)
-      }
-    }
-    logger.info({ verified, restarted, fleetRestart, mode: token ? 'oauth' : 'apikey' }, 'onboarding: Claude auth stored')
-    json(res, restartError ? { ok: true, verified, restarted, fleetRestart, restartError, restartCommand: channelsRestartCommand() } : { ok: true, verified, restarted, fleetRestart })
+    const out = await storeClaudeCredential({ token, apiKey }, verified, hadAuthBefore)
+    json(res, out.payload, out.status)
     return true
   }
 
