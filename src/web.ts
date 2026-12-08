@@ -486,7 +486,9 @@ export function startWebServer(port = 3420): http.Server {
   // GROMZOJOEDOCKER1208 A: a WEB_HOST that is one non-loopback address leaves 127.0.0.1 empty, and the Bridge's tunnel
   // (its key opens only 127.0.0.1:<port>) and local tools found nothing. The same handler there too; a loopback or a
   // wildcard WEB_HOST already covers it and gets no second listener. Its failure is logged, it never stops the dashboard.
-  startLoopbackCompanion(server, port, WEB_HOST, logger)
+  // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
+  // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
+  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
 
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)

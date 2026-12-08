@@ -77,11 +77,10 @@ describe('the companion on a real socket', () => {
 })
 
 describe('the dashboard starts it', () => {
-  it('web.ts hands its own server, port and WEB_HOST to the companion before it listens', () => {
+  it('web.ts hands its own server, port and WEB_HOST to the companion once the dashboard listens', () => {
     const src = readFileSync(join(__dirname, '..', 'web.ts'), 'utf-8')
-    const call = src.indexOf('  startLoopbackCompanion(server, port, WEB_HOST, logger)\n')
-    const listen = src.indexOf('  server.listen(port, WEB_HOST, () => {\n    logger.info({ port }, `Web dashboard: http://localhost:${port}`)')
-    expect(call).toBeGreaterThan(0)
-    expect(listen).toBeGreaterThan(call)
+    const calls = src.split('startLoopbackCompanion(').length - 1
+    expect(calls, 'one call').toBe(1)
+    expect(src).toContain("  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })\n")
   })
 })
