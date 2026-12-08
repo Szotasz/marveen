@@ -477,7 +477,9 @@ describe('the operator page (web/operator.js, web/operator.html)', () => {
 
   it('never builds markup from server data, and keeps nothing in browser storage', () => {
     expect(JS).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write/)
-    expect(JS).not.toMatch(/localStorage|sessionStorage|indexedDB/)
+    // HOSTINGERDOCSEN1208: the one storage touch is reading the dashboard's language choice, like the colleague page.
+    expect(JS.match(/localStorage|sessionStorage|indexedDB/g)).toEqual(['localStorage'])
+    expect(JS).toContain("localStorage.getItem('marveen.lang')")
   })
 
   it('offers the overwrite (click a listed secret) only with vaultOverwrite on', () => {

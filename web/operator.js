@@ -1,12 +1,30 @@
 // DASHOPERATOR1005: the IT operator's page. Talks to /api/operator/* only and
 // relies on the HttpOnly operator cookie the login sets; nothing is kept in
-// browser storage. Every value from the server goes in through textContent.
+// browser storage except the dashboard's language choice (marveen.lang), read,
+// never written. Every value from the server goes in through textContent.
 (function () {
   'use strict'
 
   const $ = (id) => document.getElementById(id)
   let me = null
   let paneSource = null
+
+  // --- i18n: the dashboard's language files (window._i18n), the dashboard's lookup rule ---
+  let lang = 'hu'
+  try { const v = localStorage.getItem('marveen.lang'); if (v === 'en' || v === 'hu') lang = v } catch { /* storage blocked */ }
+  document.documentElement.lang = lang
+  function t(key, params) {
+    const str = (window._i18n && window._i18n[lang] && window._i18n[lang][key]) ||
+      (window._i18n && window._i18n.en && window._i18n.en[key]) || key
+    const vals = params || {}
+    return String(str).replace(/\{(\w+)\}/g, (_, k) => (vals[k] != null ? String(vals[k]) : `{${k}}`))
+  }
+  function applyI18n() {
+    for (const e of document.querySelectorAll('[data-i18n]')) e.textContent = t(e.dataset.i18n)
+    for (const e of document.querySelectorAll('[data-i18n-placeholder]')) e.placeholder = t(e.dataset.i18nPlaceholder)
+    for (const e of document.querySelectorAll('[data-i18n-aria]')) e.setAttribute('aria-label', t(e.dataset.i18nAria))
+    for (const e of document.querySelectorAll('[data-i18n-title]')) e.title = t(e.dataset.i18nTitle)
+  }
 
   async function api(method, path, body) {
     const opts = { method, headers: {} }
@@ -44,7 +62,7 @@
       header.append(el('h2', title), closeBtn)
       const body = el('div', null, 'modal-body confirm-dialog')
       const actions = el('div', null, 'confirm-dialog-actions')
-      const cancelBtn = el('button', 'Mégse', 'btn-secondary')
+      const cancelBtn = el('button', t('operator.confirm.cancel'), 'btn-secondary')
       cancelBtn.type = 'button'
       const okBtn = el('button', okLabel, danger ? 'btn-danger' : 'btn-primary')
       okBtn.type = 'button'
@@ -77,7 +95,7 @@
 
   function fmtTime(sec) {
     if (!sec) return '–'
-    return new Date(sec * 1000).toLocaleString('hu-HU')
+    return new Date(sec * 1000).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'hu-HU')
   }
 
   function fmtDuration(sinceSec) {
@@ -86,7 +104,10 @@
     const d = Math.floor(s / 86400); s -= d * 86400
     const h = Math.floor(s / 3600); s -= h * 3600
     const m = Math.floor(s / 60)
-    return (d ? d + ' nap ' : '') + (h ? h + ' óra ' : '') + m + ' perc'
+    if (d && h) return t('operator.duration.dhm', { d, h, m })
+    if (d) return t('operator.duration.dm', { d, m })
+    if (h) return t('operator.duration.hm', { h, m })
+    return t('operator.duration.m', { m })
   }
 
   function kv(target, pairs) {
@@ -111,9 +132,9 @@
     const r = await api('POST', '/api/operator/login', { key: input.value })
     input.value = ''
     if (r.ok) { await boot(); return }
-    if (r.status === 429) showLogin('Túl sok próbálkozás. Várj egy kicsit, és próbáld újra.')
-    else if (r.status === 403) showLogin('Az üzemeltetői hozzáférést a tulajdonos kikapcsolta.')
-    else showLogin('Érvénytelen kulcs.')
+    if (r.status === 429) showLogin(t('operator.login.throttled'))
+    else if (r.status === 403) showLogin(t('operator.login.disabled'))
+    else showLogin(t('operator.login.invalid'))
   })
 
   $('op-logout').addEventListener('click', async () => {
@@ -125,9 +146,9 @@
   // --- agents -------------------------------------------------------------
 
   function stateBadge(a) {
-    if (a.runState === 'running') return el('span', 'fut', 'op-badge ok')
-    if (a.runState === 'unreachable') return el('span', 'nem elérhető', 'op-badge warn')
-    return el('span', 'leállítva', 'op-badge off')
+    if (a.runState === 'running') return el('span', t('operator.agents.state.running'), 'op-badge ok')
+    if (a.runState === 'unreachable') return el('span', t('operator.agents.state.unreachable'), 'op-badge warn')
+    return el('span', t('operator.agents.state.stopped'), 'op-badge off')
   }
 
   function actionButton(label, onClick, cls) {
@@ -143,10 +164,10 @@
   async function agentAction(name, path, label) {
     msg('op-agents-msg', label + ': ' + name + '…')
     const r = await api('POST', path)
-    if (r.ok) msg('op-agents-msg', label + ': ' + name + ' kész.', 'ok')
+    if (r.ok) msg('op-agents-msg', t('operator.agents.action_done', { label, name }), 'ok')
     // OPERRESTART409_1018: a refused main restart carries a readable message; the raw code is no help here.
     else if (r.status === 409 && r.data && r.data.error === 'restart-blocked' && r.data.message) msg('op-agents-msg', r.data.message, 'err')
-    else msg('op-agents-msg', label + ' sikertelen (' + name + '): ' + ((r.data && r.data.error) || r.status), 'err')
+    else msg('op-agents-msg', t('operator.agents.action_failed', { label, name, error: (r.data && r.data.error) || r.status }), 'err')
     setTimeout(refresh, 1500)
   }
 
@@ -160,39 +181,39 @@
       if (a.displayName && a.displayName !== a.name) nameCell.append(el('div', a.name, 'op-muted'))
       const state = document.createElement('td'); state.append(stateBadge(a))
       const reauth = document.createElement('td')
-      reauth.append(a.needsReauth ? el('span', 'újra be kell lépni', 'op-badge warn') : el('span', 'rendben', 'op-badge ok'))
+      reauth.append(a.needsReauth ? el('span', t('operator.agents.reauth_needed'), 'op-badge warn') : el('span', t('operator.agents.reauth_ok'), 'op-badge ok'))
       const actions = document.createElement('td')
       const row = el('div', null, 'op-row')
       const enc = encodeURIComponent(a.name)
       if (a.isMain) {
         if (caps.mainAgentRestart && a.running) {
-          row.append(actionButton('Újraindítás', async () => {
+          row.append(actionButton(t('operator.agents.restart'), async () => {
             // The owner route's gate refuses a busy main agent, and an operator cannot force it (OPERRESTART409_1018).
             const confirmed = await askConfirm({
-              title: 'A fő ágens újraindítása',
-              message: 'Újraindítod a fő ágenst? Új beszélgetéssel indul, és vele a gazda csatornája (például a Telegram) is újraindul. Ha épp dolgozik, nem indul el: a futó kört csak a gazda szakíthatja meg.',
-              okLabel: 'Újraindítás',
+              title: t('operator.confirm.restart_main.title'),
+              message: t('operator.confirm.restart_main.message'),
+              okLabel: t('operator.agents.restart'),
             })
             if (!confirmed) return
-            return agentAction(a.name, `/api/operator/agents/${enc}/restart`, 'Újraindítás')
+            return agentAction(a.name, `/api/operator/agents/${enc}/restart`, t('operator.agents.restart'))
           }))
         }
       } else if (caps.agentControl) {
         if (a.running) {
-          row.append(actionButton('Újraindítás', () => agentAction(a.name, `/api/operator/agents/${enc}/restart`, 'Újraindítás')))
-          row.append(actionButton('Leállítás', async () => {
+          row.append(actionButton(t('operator.agents.restart'), () => agentAction(a.name, `/api/operator/agents/${enc}/restart`, t('operator.agents.restart'))))
+          row.append(actionButton(t('operator.agents.stop'), async () => {
             // A stop also takes the agent off the desired run-state: a restart refuses it, only Start runs it.
             const confirmed = await askConfirm({
-              title: 'Ágens leállítása',
-              message: 'Leállítod ezt az ágenst: "' + (a.displayName || a.name) + '"? A futó munkája megszakad, és leállítva marad: az újraindítás sem hozza vissza, csak az Indítás gomb.',
-              okLabel: 'Leállítás',
+              title: t('operator.confirm.stop.title'),
+              message: t('operator.confirm.stop.message', { name: a.displayName || a.name }),
+              okLabel: t('operator.agents.stop'),
               danger: true,
             })
             if (!confirmed) return
-            return agentAction(a.name, `/api/operator/agents/${enc}/stop`, 'Leállítás')
+            return agentAction(a.name, `/api/operator/agents/${enc}/stop`, t('operator.agents.stop'))
           }, 'danger'))
         } else {
-          row.append(actionButton('Indítás', () => agentAction(a.name, `/api/operator/agents/${enc}/start`, 'Indítás')))
+          row.append(actionButton(t('operator.agents.start'), () => agentAction(a.name, `/api/operator/agents/${enc}/start`, t('operator.agents.start'))))
         }
       }
       if (caps.commands && a.running) {
@@ -201,14 +222,14 @@
         }
       }
       if (caps.paneView && a.running) {
-        row.append(actionButton('Panel', () => { openPane(a.name); return Promise.resolve() }))
+        row.append(actionButton(t('operator.agents.pane'), () => { openPane(a.name); return Promise.resolve() }))
       }
       actions.append(row)
       tr.append(
         nameCell,
         state,
         el('td', a.activeModel || a.model || '–'),
-        el('td', a.contextTokens === null ? '–' : Math.round(a.contextTokens / 1000) + 'k token'),
+        el('td', a.contextTokens === null ? '\u2013' : t('operator.agents.context_tokens', { k: Math.round(a.contextTokens / 1000) })),
         el('td', a.running ? fmtDuration(a.runningSince) : '–'),
         reauth,
         actions,
@@ -238,10 +259,10 @@
       try { d = JSON.parse(ev.data) } catch { return }
       const pre = $('op-pane')
       const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8
-      pre.textContent = d.running ? String(d.pane || '').replace(ANSI, '') : '(a session nem fut)'
+      pre.textContent = d.running ? String(d.pane || '').replace(ANSI, '') : t('operator.pane.not_running')
       if (atBottom) pre.scrollTop = pre.scrollHeight
     }
-    paneSource.onerror = () => { $('op-pane').textContent += '\n(a kapcsolat megszakadt)' }
+    paneSource.onerror = () => { $('op-pane').textContent += '\n' + t('operator.pane.disconnected') }
   }
 
   $('op-pane-close').addEventListener('click', stopPane)
@@ -250,44 +271,45 @@
 
   function renderUpdate(u) {
     kv('op-update', [
-      ['Verzió', u.version || u.current],
-      ['Ág', u.branch],
-      ['Lemaradás', u.behind ? u.behind + ' commit' : 'naprakész'],
-      ['Utolsó ellenőrzés', fmtTime(u.lastChecked ? Math.floor(u.lastChecked / 1000) : 0)],
-      ['Ellenőrzés', u.checkFailed ? 'sikertelen' : 'rendben'],
+      [t('operator.update.version'), u.version || u.current],
+      [t('operator.update.branch'), u.branch],
+      [t('operator.update.behind'), u.behind ? t('operator.update.behind_commits', { n: u.behind }) : t('operator.update.up_to_date')],
+      [t('operator.update.last_checked'), fmtTime(u.lastChecked ? Math.floor(u.lastChecked / 1000) : 0)],
+      [t('operator.update.check_state'), u.checkFailed ? t('operator.update.check_failed') : t('operator.update.check_ok')],
     ])
     show('op-update-actions', !!me.capabilities.update)
   }
 
   function quotaLine(w) {
     if (!w) return null
-    return Math.round(w.usedPercentage) + '%' + (w.resetsAt ? ', visszaáll ' + fmtTime(w.resetsAt) : '')
+    if (w.resetsAt) return t('operator.quota.used_resets', { pct: Math.round(w.usedPercentage), when: fmtTime(w.resetsAt) })
+    return Math.round(w.usedPercentage) + '%'
   }
 
   function renderQuota(q) {
     kv('op-quota', [
-      ['Állapot', q.status === 'ok' ? 'friss' : q.status === 'stale' ? 'elavult' : 'nincs adat'],
-      ['5 órás', quotaLine(q.fiveHour)],
-      ['Heti', quotaLine(q.sevenDay)],
-      ['Forrás', q.source],
+      [t('operator.quota.state'), q.status === 'ok' ? t('operator.quota.fresh') : q.status === 'stale' ? t('operator.quota.stale') : t('operator.quota.no_data')],
+      [t('operator.quota.five_hour'), quotaLine(q.fiveHour)],
+      [t('operator.quota.weekly'), quotaLine(q.sevenDay)],
+      [t('operator.quota.source'), q.source],
     ])
   }
 
   function renderHost(h) {
     kv('op-host', [
-      ['Rendszer', h.platform + ' / ' + h.arch],
-      ['CPU', h.cpus + ' mag, terhelés ' + h.loadAvg.join(' / ')],
-      ['Memória', h.freeMemMb + ' MB szabad / ' + h.totalMemMb + ' MB'],
-      ['Gép fut', fmtDuration(Math.floor(Date.now() / 1000) - h.uptimeSec)],
+      [t('operator.host.system'), h.platform + ' / ' + h.arch],
+      ['CPU', t('operator.host.cpu', { cpus: h.cpus, load: h.loadAvg.join(' / ') })],
+      [t('operator.host.memory'), t('operator.host.memory_value', { free: h.freeMemMb, total: h.totalMemMb })],
+      [t('operator.host.uptime'), fmtDuration(Math.floor(Date.now() / 1000) - h.uptimeSec)],
     ])
   }
 
   function renderNetwork(n) {
     kv('op-network', [
-      ['Kötés', n.bindHost],
+      [t('operator.network.bind'), n.bindHost],
       ['LAN IP', n.lanIp],
-      ['Nyilvános URL', n.publicUrlConfigured ? 'beállítva' : 'nincs'],
-      ['Tailscale', n.tailscale === 'not-measured' ? 'nem mérve' : n.tailscale],
+      [t('operator.network.public_url'), n.publicUrlConfigured ? t('operator.network.public_url_set') : t('operator.network.public_url_none')],
+      ['Tailscale', n.tailscale === 'not-measured' ? t('operator.network.not_measured') : n.tailscale],
     ])
   }
 
@@ -295,14 +317,14 @@
     const root = $('op-health')
     root.replaceChildren()
     if (!Array.isArray(health)) {
-      root.append(el('p', 'Nem mérhető: ' + ((health && health.error) || 'ismeretlen hiba'), 'op-msg err'))
+      root.append(el('p', t('operator.health.unmeasurable', { error: (health && health.error) || t('operator.health.unknown_error') }), 'op-msg err'))
       return
     }
     for (const block of health) {
       root.append(el('h3', block.title, 'op-muted'))
       const dl = document.createElement('dl')
       dl.className = 'op-kv'
-      for (const r of block.rows) dl.append(el('dt', r.label), el('dd', r.error ? 'hiba: ' + r.error : r.value))
+      for (const r of block.rows) dl.append(el('dt', r.label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : r.value))
       root.append(dl)
     }
   }
@@ -313,13 +335,13 @@
     const r = await api('GET', '/api/operator/vault')
     const body = $('op-vault')
     body.replaceChildren()
-    if (!r.ok) { msg('op-vault-msg', 'A titok-lista nem tölthető be.', 'err'); return }
+    if (!r.ok) { msg('op-vault-msg', t('operator.vault.load_failed'), 'err'); return }
     for (const s of r.data.secrets) {
       const tr = document.createElement('tr')
       tr.append(el('td', s.id), el('td', s.label), el('td', s.updatedAt || s.createdAt))
       if (me.capabilities.vaultOverwrite) {
         tr.style.cursor = 'pointer'
-        tr.title = 'Kattints az érték felülírásához'
+        tr.title = t('operator.vault.click_to_overwrite')
         tr.addEventListener('click', () => { $('op-vault-id').value = s.id; $('op-vault-value').focus() })
       }
       body.append(tr)
@@ -336,38 +358,38 @@
     const r = await api('PUT', '/api/operator/vault/' + encodeURIComponent(id), body)
     valueInput.value = ''
     if (r.status === 403 && r.data && r.data.capability === 'vaultOverwrite') {
-      msg('op-vault-msg', 'Ez a titok már létezik, és felülírni a tulajdonos nem engedte.', 'err')
+      msg('op-vault-msg', t('operator.vault.overwrite_denied'), 'err')
       return
     }
     if (r.ok) {
-      msg('op-vault-msg', (r.data.created ? 'Létrehozva: ' : 'Felülírva: ') + id + '. A tulajdonos értesítést kapott.', 'ok')
+      msg('op-vault-msg', r.data.created ? t('operator.vault.created', { id }) : t('operator.vault.overwritten', { id }), 'ok')
       loadVault()
     } else {
-      msg('op-vault-msg', 'Mentés sikertelen: ' + ((r.data && r.data.error) || r.status), 'err')
+      msg('op-vault-msg', t('operator.vault.save_failed', { error: (r.data && r.data.error) || r.status }), 'err')
     }
   })
 
   // --- updates ------------------------------------------------------------
 
   $('op-update-check').addEventListener('click', async () => {
-    msg('op-update-msg', 'Ellenőrzés…')
+    msg('op-update-msg', t('operator.update.checking'))
     const r = await api('POST', '/api/operator/updates/check')
-    if (r.ok) { renderUpdate(r.data); msg('op-update-msg', r.data.behind ? 'Elérhető frissítés.' : 'Naprakész.', 'ok') }
-    else msg('op-update-msg', 'Az ellenőrzés sikertelen.', 'err')
+    if (r.ok) { renderUpdate(r.data); msg('op-update-msg', r.data.behind ? t('operator.update.available') : t('operator.update.current'), 'ok') }
+    else msg('op-update-msg', t('operator.update.check_error'), 'err')
   })
 
   $('op-update-apply').addEventListener('click', async () => {
     // update.sh restarts the dashboard and the channels; the operator session lives in memory only.
     const confirmed = await askConfirm({
-      title: 'Frissítés telepítése',
-      message: 'Telepíted a frissítést? A dashboard és a csatornák újraindulnak, a fő ágens új beszélgetéssel indul. Ha a frissített dashboard nem indul el, a frissítés visszaáll. Utána újra be kell lépned, mert az üzemeltetői belépés a dashboard újraindulásával megszűnik.',
-      okLabel: 'Telepítés',
+      title: t('operator.confirm.update.title'),
+      message: t('operator.confirm.update.message'),
+      okLabel: t('operator.confirm.update.ok'),
     })
     if (!confirmed) return
-    msg('op-update-msg', 'Telepítés elindítva…')
+    msg('op-update-msg', t('operator.update.apply_started'))
     const r = await api('POST', '/api/operator/updates/apply')
-    if (r.ok) msg('op-update-msg', 'A frissítés fut. Pár perc múlva lépj be újra.', 'ok')
-    else msg('op-update-msg', 'A frissítés nem indult el: ' + ((r.data && r.data.error) || r.status), 'err')
+    if (r.ok) msg('op-update-msg', t('operator.update.apply_running'), 'ok')
+    else msg('op-update-msg', t('operator.update.apply_failed', { error: (r.data && r.data.error) || r.status }), 'err')
   })
 
   // --- boot ---------------------------------------------------------------
@@ -375,7 +397,7 @@
   async function refresh() {
     const r = await api('GET', '/api/operator/status')
     if (r.status === 401 || r.status === 403) { showLogin(''); return }
-    if (!r.ok) { msg('op-fatal', 'Az állapot nem tölthető be (' + r.status + ').', 'err'); return }
+    if (!r.ok) { msg('op-fatal', t('operator.status_failed', { status: r.status }), 'err'); return }
     msg('op-fatal', '')
     renderAgents(r.data.agents)
     renderUpdate(r.data.update)
@@ -393,12 +415,13 @@
     me = r.data
     show('op-login', false)
     show('op-app', true)
-    $('op-who').textContent = me.device + (me.expires_at ? ' · a kulcs lejár: ' + fmtTime(me.expires_at) : '')
+    $('op-who').textContent = me.expires_at ? t('operator.who_expires', { device: String(me.device), when: fmtTime(me.expires_at) }) : String(me.device)
     show('op-vault-card', !!me.capabilities.vaultWrite)
     await refresh()
     if (me.capabilities.vaultWrite) await loadVault()
   }
 
+  applyI18n()
   boot()
   setInterval(() => { if (me && !$('op-app').hidden) refresh() }, 30000)
 })()
