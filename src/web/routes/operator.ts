@@ -49,7 +49,7 @@ import {
 import { OPERATOR_API_PREFIX } from '../operator-gate.js'
 import { createOperatorSession, OPERATOR_COOKIE_NAME, revokeOperatorSession } from '../operator-sessions.js'
 import type { QuotaSnapshot, QuotaWindow } from '../quota.js'
-import { getSystemStatus, type SystemStatus } from '../system-status.js'
+import { getSystemStatus, type HealthFact, type SystemStatus } from '../system-status.js'
 import { getUpdateStatus, refreshUpdateStatus, type UpdateStatus } from '../update-checker.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
@@ -135,7 +135,34 @@ export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, { key: string; rows: 
 /** The one code a failed health read answers (operator.health.code.<code> on the page). */
 export const OPERATOR_HEALTH_UNAVAILABLE = 'status_unavailable' as const
 
-export type OperatorHealthRow = { key: string; label: string; value: string | null; error?: string }
+/**
+ * OPSERVERTEXTEN1208 part 2: the closed list of value codes the operator page knows. A fact with another code, or a
+ * param of another shape, is not sent: the row falls back to its text.
+ */
+export const OPERATOR_HEALTH_CODES: ReadonlySet<string> = new Set<string>([])
+
+/** A short identifier: a model id, a semver, a short sha, a patch or outcome name. */
+export const HEALTH_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:+\-]{0,63}$/
+const HEALTH_LIST_MAX = 32
+
+function healthParamOk(v: unknown): boolean {
+  if (v === null || typeof v === 'boolean') return true
+  if (typeof v === 'number') return Number.isFinite(v)
+  if (typeof v === 'string') return HEALTH_IDENT_RE.test(v)
+  return Array.isArray(v) && v.length <= HEALTH_LIST_MAX && v.every(x => typeof x === 'string' && HEALTH_IDENT_RE.test(x))
+}
+
+/** The fact as the operator may see it, or undefined: a known code and only plain params. */
+export function operatorFact(f: HealthFact | undefined): HealthFact | undefined {
+  if (!f || !OPERATOR_HEALTH_CODES.has(f.code)) return undefined
+  const params = f.params ?? {}
+  for (const [k, v] of Object.entries(params)) {
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(k) || !healthParamOk(v)) return undefined
+  }
+  return Object.keys(params).length ? { code: f.code, params: { ...params } } : { code: f.code }
+}
+
+export type OperatorHealthRow = { key: string; label: string; value: string | null; error?: string; fact?: HealthFact }
 export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHealthRow[] }
 
 export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
@@ -147,7 +174,10 @@ export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
     for (const r of block.rows) {
       if (!Object.hasOwn(allowed.rows, r.label)) continue
       const key = allowed.rows[r.label]!
-      rows.push(r.error ? { key, label: r.label, value: r.value, error: r.error } : { key, label: r.label, value: r.value })
+      const fact = operatorFact(r.fact)
+      const row: OperatorHealthRow = r.error ? { key, label: r.label, value: r.value, error: r.error } : { key, label: r.label, value: r.value }
+      if (fact) row.fact = fact
+      rows.push(row)
     }
     if (rows.length > 0) out.push({ key: allowed.key, title: block.title, rows })
   }

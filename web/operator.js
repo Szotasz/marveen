@@ -318,6 +318,17 @@
     ])
   }
 
+  // OPSERVERTEXTEN1208 part 2: a row's value by its code. Each entry returns the line, or null when it cannot write
+  // it (an unknown outcome, a missing param): then the row shows the server's text, never a raw code.
+  const FACT_TEXT = {}
+  function factText(fact) {
+    if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null
+    try {
+      const s = FACT_TEXT[fact.code](fact.params || {})
+      return typeof s === 'string' && s !== '' ? s : null
+    } catch { return null }
+  }
+
   function renderHealth(health) {
     const root = $('op-health')
     root.replaceChildren()
@@ -333,7 +344,7 @@
       dl.className = 'op-kv'
       for (const r of block.rows) {
         const label = r.key ? tOr('operator.health.row.' + r.key, r.label) : r.label
-        dl.append(el('dt', label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : r.value))
+        dl.append(el('dt', label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : (factText(r.fact) ?? r.value)))
       }
       root.append(dl)
     }

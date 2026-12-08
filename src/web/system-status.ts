@@ -40,13 +40,30 @@ import { computeNextRun } from './cron.js'
 
 const execFileAsync = promisify(execFile)
 
+/**
+ * OPSERVERTEXTEN1208 (Samu 92411 (A)): what a row measured, as a closed code and plain params, from the SAME
+ * measurement as its Hungarian text. The operator page translates it; /status keeps the text. A param is a number
+ * (a time in ms, a span in seconds, a whole percent), a boolean, null, a short identifier or a list of short
+ * identifiers (Samu 92468): never free text (a path, an error message, an account name).
+ */
+export type HealthParam = string | number | boolean | null | string[]
+export interface HealthFact {
+  code: string
+  params?: Record<string, HealthParam>
+}
+
 export interface StatusRow {
   label: string
   /** null only when the collector threw; see `error`. */
   value: string | null
   source: string
   error?: string
+  /** See HealthFact; absent on a row whose collector gives text only. */
+  fact?: HealthFact
 }
+
+/** A collector's answer: the text alone, or the text with what it measured. */
+export type Collected = string | { text: string; fact: HealthFact }
 
 export interface StatusBlock {
   title: string
@@ -63,7 +80,7 @@ export interface SystemStatus {
 export interface RowCollector {
   label: string
   source: string
-  collect: () => string | Promise<string>
+  collect: () => Collected | Promise<Collected>
 }
 
 export interface BlockSpec {
@@ -84,7 +101,10 @@ export async function runCollectors(specs: BlockSpec[], now = Date.now()): Promi
     hideIfAllUnmeasurable: b.hideIfAllUnmeasurable,
     rows: await Promise.all(b.rows.map(async (r): Promise<StatusRow> => {
       try {
-        return { label: r.label, value: await r.collect(), source: r.source }
+        const got = await r.collect()
+        return typeof got === 'string'
+          ? { label: r.label, value: got, source: r.source }
+          : { label: r.label, value: got.text, source: r.source, fact: got.fact }
       } catch (err) {
         return { label: r.label, value: null, source: r.source, error: err instanceof Error ? err.message : String(err) }
       }
