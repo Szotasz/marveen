@@ -8,6 +8,23 @@
   var PAGE_VERSION = '1.0.0'
   var $ = function (id) { return document.getElementById(id) }
 
+  // --- i18n: the dashboard's language files (window._i18n), the dashboard's lookup rule ---
+  let lang = 'hu'
+  try { const v = localStorage.getItem('marveen.lang'); if (v === 'en' || v === 'hu') lang = v } catch { /* storage blocked */ }
+  document.documentElement.lang = lang
+  function t(key, params) {
+    const str = (window._i18n && window._i18n[lang] && window._i18n[lang][key]) ||
+      (window._i18n && window._i18n.en && window._i18n.en[key]) || key
+    const vals = params || {}
+    return String(str).replace(/\{(\w+)\}/g, (_, k) => (vals[k] != null ? String(vals[k]) : `{${k}}`))
+  }
+  function applyI18n() {
+    for (const e of document.querySelectorAll('[data-i18n]')) e.textContent = t(e.dataset.i18n)
+    for (const e of document.querySelectorAll('[data-i18n-placeholder]')) e.placeholder = t(e.dataset.i18nPlaceholder)
+    for (const e of document.querySelectorAll('[data-i18n-aria]')) e.setAttribute('aria-label', t(e.dataset.i18nAria))
+    for (const e of document.querySelectorAll('[data-i18n-title]')) e.title = t(e.dataset.i18nTitle)
+  }
+
   function token() {
     try { return localStorage.getItem(TOKEN_KEY) || '' } catch (e) { return '' }
   }
@@ -65,8 +82,8 @@
   function v2() { return $('vr-v2') }
 
   function updateNow() {
-    var t = v1().currentTime || 0
-    $('vr-now').textContent = fmt(t) + ' · ' + frameOf(t) + '. kocka'
+    var cur = v1().currentTime || 0
+    $('vr-now').textContent = t('videoreview.now', { time: fmt(cur), frame: frameOf(cur) })
     renderMarks()
   }
 
@@ -151,7 +168,7 @@
         ? { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), w: w, h: h }
         : { x: start.x, y: start.y }
       start = null
-      $('vr-pending').textContent = state.pending.w !== undefined ? 'téglalap kijelölve' : 'pont kijelölve'
+      $('vr-pending').textContent = state.pending.w !== undefined ? t('videoreview.pending_rect') : t('videoreview.pending_point')
       renderMarks()
       $('vr-text').focus()
     })
@@ -164,10 +181,10 @@
     state.notes.forEach(function (n) {
       var li = document.createElement('li')
       li.className = 'vr-note' + (n.status === 'done' ? ' done' : '')
-      var t = document.createElement('button')
-      t.type = 'button'; t.className = 't'; t.textContent = fmt(n.t)
-      t.title = 'Ugrás ide'
-      t.addEventListener('click', function () {
+      var jump = document.createElement('button')
+      jump.type = 'button'; jump.className = 't'; jump.textContent = fmt(n.t)
+      jump.title = t('videoreview.jump')
+      jump.addEventListener('click', function () {
         if (n.version === state.compare && state.mode === 'toggle') { state.showB = true; applyLayout() }
         v1().pause(); v1().currentTime = n.t
         if (state.compare) { v2().pause(); v2().currentTime = n.t }
@@ -176,18 +193,18 @@
       txt.className = 'txt'; txt.textContent = n.text
       var box = document.createElement('div')
       var done = document.createElement('input')
-      done.type = 'checkbox'; done.checked = n.status === 'done'; done.title = 'Kész'
+      done.type = 'checkbox'; done.checked = n.status === 'done'; done.title = t('videoreview.done')
       done.addEventListener('change', function () { n.status = done.checked ? 'done' : 'open'; renderNotes(); scheduleSave() })
       var del = document.createElement('button')
-      del.type = 'button'; del.className = 'vr-btn'; del.textContent = 'Törlés'
+      del.type = 'button'; del.className = 'vr-btn'; del.textContent = t('videoreview.delete')
       del.addEventListener('click', function () {
         state.notes = state.notes.filter(function (x) { return x !== n }); renderNotes(); renderMarks(); scheduleSave()
       })
       box.appendChild(done); box.appendChild(del)
       var meta = document.createElement('div')
       meta.className = 'meta'
-      meta.textContent = frameOf(n.t) + '. kocka · ' + n.version + (n.x !== undefined ? (n.w !== undefined ? ' · téglalap' : ' · pont') : '')
-      li.appendChild(t); li.appendChild(txt); li.appendChild(box); li.appendChild(meta)
+      meta.textContent = t(n.x !== undefined ? (n.w !== undefined ? 'videoreview.meta_rect' : 'videoreview.meta_point') : 'videoreview.meta', { frame: frameOf(n.t), version: n.version })
+      li.appendChild(jump); li.appendChild(txt); li.appendChild(box); li.appendChild(meta)
       ul.appendChild(li)
     })
     $('vr-send').disabled = state.notes.length === 0
@@ -217,7 +234,7 @@
 
   function scheduleSave() {
     clearTimeout(state.saveTimer)
-    msg('Mentés...')
+    msg(t('videoreview.saving'))
     state.saveTimer = setTimeout(save, 400)
   }
 
@@ -228,9 +245,9 @@
         method: 'PUT',
         body: { video: state.video, compare: state.compare || undefined, fps: state.fps, notes: state.notes },
       })
-      msg('Mentve (' + r.notes + ' megjegyzés).')
+      msg(t('videoreview.saved', { n: r.notes }))
     } catch (e) {
-      msg('A mentés nem sikerült: ' + e.message, true)
+      msg(t('videoreview.save_failed', { error: e.message }), true)
     }
   }
 
@@ -261,9 +278,9 @@
       }
       await loadVideo(v1(), rel)
       applyLayout(); renderNotes(); updateNow()
-      msg(state.notes.length ? 'Betöltve (' + state.notes.length + ' megjegyzés).' : '')
+      msg(state.notes.length ? t('videoreview.loaded', { n: state.notes.length }) : '')
     } catch (e) {
-      msg('A videó nem nyitható meg: ' + e.message, true)
+      msg(t('videoreview.open_failed', { error: e.message }), true)
     }
   }
 
@@ -273,9 +290,9 @@
     await save()
     try {
       var r = await api('/api/video-review/send', { method: 'POST', body: { path: state.video } })
-      msg('Elküldve ' + r.to + ' részére (üzenet #' + r.messageId + ').')
+      msg(t('videoreview.sent', { to: r.to, id: r.messageId }))
     } catch (e) {
-      msg('A küldés nem sikerült: ' + e.message, true)
+      msg(t('videoreview.send_failed', { error: e.message }), true)
     }
   }
 
@@ -284,7 +301,7 @@
     state.videos.forEach(function (v) {
       var o = document.createElement('option')
       o.value = v.path
-      o.textContent = v.path + (v.hasReview ? '  (van visszajelzés)' : '')
+      o.textContent = v.hasReview ? t('videoreview.has_review', { path: v.path }) : v.path
       sel.appendChild(o)
     })
   }
@@ -294,21 +311,21 @@
     $('vr-reload').addEventListener('click', function () { location.reload() })
     if (!token()) {
       $('vr-fatal').hidden = false
-      $('vr-fatal').textContent = 'Nincs dashboard-belépés ebben a fülben. Nyisd meg a dashboardot, és onnan gyere vissza ide.'
+      $('vr-fatal').textContent = t('videoreview.no_token')
     }
     var cfg
     try { cfg = await api('/api/video-review/config') } catch (e) {
       $('vr-fatal').hidden = false
-      $('vr-fatal').textContent = 'A videó-visszajelzés nem érhető el: ' + e.message
+      $('vr-fatal').textContent = t('videoreview.unavailable', { error: e.message })
       return
     }
     if (!cfg.enabled) {
       $('vr-fatal').hidden = false
-      $('vr-fatal').textContent = 'A videó-visszajelzés nincs beállítva ezen a gépen (VIDEO_REVIEW_ROOT).'
+      $('vr-fatal').textContent = t('videoreview.not_configured')
       return
     }
     state.agent = cfg.agent
-    if (state.agent) { $('vr-send').hidden = false; $('vr-send').textContent = 'Küldés: ' + state.agent }
+    if (state.agent) { $('vr-send').hidden = false; $('vr-send').textContent = t('videoreview.send_to', { agent: state.agent }) }
     var list = await api('/api/video-review/videos')
     state.videos = list.videos || []
     fillSelect($('vr-video'), false)
@@ -335,8 +352,8 @@
     })
     v1().addEventListener('timeupdate', updateNow)
     v1().addEventListener('seeked', updateNow)
-    v1().addEventListener('play', function () { $('vr-play').textContent = 'Szünet' })
-    v1().addEventListener('pause', function () { $('vr-play').textContent = 'Lejátszás' })
+    v1().addEventListener('play', function () { $('vr-play').textContent = t('videoreview.pause') })
+    v1().addEventListener('pause', function () { $('vr-play').textContent = t('videoreview.play') })
     document.addEventListener('keydown', function (e) {
       var tag = (e.target && e.target.tagName) || ''
       if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return
@@ -352,9 +369,10 @@
       $('vr-video').value = first
       await openVideo(first)
     } else {
-      msg('Nincs videó a beállított mappában.')
+      msg(t('videoreview.no_videos'))
     }
   }
 
+  applyI18n()
   init()
 })()
