@@ -30,7 +30,13 @@ export const VAULT_KEY_BUSY_MS = 5_000
  *  not one every few seconds. A dropped key is always reported (it is an event, not a state). */
 export const VAULT_KEY_ALARM_EVERY_MS = 10 * 60_000
 let lastBusyAlarmMs = -Infinity
-export function resetVaultKeyAlarmForTest(): void { lastBusyAlarmMs = -Infinity }
+/** VAULTKEYRESTARTALARM1208: when the current run of "another connection waits" rounds began (null: not in one). A
+ *  restart leaves the old process's wait alive at mxd until its own timeout, so the new process hears already_waiting
+ *  for a while with no second process anywhere (measured 12-08 14:15:19-14:15:50). The alarm waits one wait timeout
+ *  from the first such round and goes only if the state is still there; a wait answered for this process ends the run.
+ *  A dropped key (contended) is reported at once, as before. */
+let busySinceMs: number | null = null
+export function resetVaultKeyAlarmForTest(): void { lastBusyAlarmMs = -Infinity; busySinceMs = null }
 
 /** The voice providers and the setting each one's vault id lives in (the same closed list as mxd's). */
 export const VOICE_KEY_SETTINGS: Readonly<Record<string, string>> = {
@@ -193,6 +199,10 @@ export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRoun
     // (contended: the key was dropped). An alarm to the owner; the two states at most once per period.
     if (waited.error === 'already_waiting' || waited.error === 'contended_idle' || waited.error === 'contended') {
       const nowMs = deps.now().getTime()
+      if (waited.error !== 'contended') {
+        if (busySinceMs === null) busySinceMs = nowMs
+        if (nowMs - busySinceMs < VAULT_KEY_WAIT_TIMEOUT_MS) return 'busy'
+      }
       const tell = waited.error === 'contended' || nowMs - lastBusyAlarmMs >= VAULT_KEY_ALARM_EVERY_MS
       if (waited.error !== 'contended' && tell) lastBusyAlarmMs = nowMs
       if (tell) await deps.notify(
@@ -205,6 +215,8 @@ export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRoun
     if (waited.error === 'unknown_verb' || waited.error === 'unavailable') return 'unsupported'
     return 'bad_reply'
   }
+  // This process was the waiter: a run of busy rounds is over.
+  busySinceMs = null
   if (waited.key === null || waited.key === undefined) return 'idle'
   const read = readHanded(waited.key)
   if (!read.ok) {

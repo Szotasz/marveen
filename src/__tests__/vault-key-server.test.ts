@@ -327,6 +327,10 @@ describe('the waiting connection', () => {
     const now = () => new Date(t)
     const notify = async (s: string) => { notices.push(s) }
     expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
+    // VAULTKEYRESTARTALARM1208: the first round of the state is held one wait timeout; still there after it, the alarm.
+    expect(notices).toHaveLength(0)
+    t += VAULT_KEY_WAIT_TIMEOUT_MS
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
     expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
     expect(notices).toHaveLength(1)
     expect(notices[0]).toContain('másik folyamat')
@@ -352,6 +356,39 @@ describe('the waiting connection', () => {
     expect(await serveOneVaultKey(deps({ ok: false, error: 'contended' }, { now, notify }).d)).toBe('contended')
     expect(notices).toHaveLength(4)
     expect(notices[3]).toContain('el lett dobva')
+  })
+
+  it('VAULTKEYRESTARTALARM1208: a restart\'s left-over wait is no alarm; a second process that stays is; a dropped key at once', async () => {
+    let t = Date.UTC(2026, 11, 8, 14, 15, 19)
+    const notices: string[] = []
+    const now = () => new Date(t)
+    const notify = async (s: string) => { notices.push(s) }
+    const busy = () => serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)
+    const idle = () => serveOneVaultKey(deps({ ok: true, key: null } as MxdDashReply, { now, notify }).d)
+    // The restart as measured: busy rounds 5 s apart while the old wait lives, then the wait is this process's.
+    for (let i = 0; i < 5; i++) {
+      expect(await busy()).toBe('busy')
+      t += 5_000
+    }
+    expect(await idle()).toBe('idle')
+    expect(notices).toHaveLength(0)
+    // The run ended with the idle round: a later short run is held again from its own start.
+    t += 60_000
+    expect(await busy()).toBe('busy')
+    t += VAULT_KEY_WAIT_TIMEOUT_MS - 1
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'contended_idle' }, { now, notify }).d)).toBe('busy')
+    expect(notices).toHaveLength(0)
+    // A second process that is still there one wait timeout later: the alarm.
+    t += 1
+    expect(await busy()).toBe('busy')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('másik folyamat')
+    // A dropped key is reported at once, inside a fresh run's held window too.
+    resetVaultKeyAlarmForTest()
+    expect(await busy()).toBe('busy')
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'contended' }, { now, notify }).d)).toBe('contended')
+    expect(notices).toHaveLength(2)
+    expect(notices[1]).toContain('el lett dobva')
   })
 
   it('the notice is built without the key and says where to undo it', () => {
