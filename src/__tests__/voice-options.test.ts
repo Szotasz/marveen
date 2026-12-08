@@ -44,8 +44,9 @@ const vault = (entries: Record<string, string> = VAULT) => (id: string) => entri
 type Call = { url: string; method: string; headers: Record<string, string> }
 const elVoice = (id: string, name: unknown, preview?: unknown) => ({ voice_id: id, name, ...(preview === undefined ? {} : { preview_url: preview }), category: 'premade', settings: { x: 1 } })
 const GOOD = 'https://api.us.elevenlabs.io/v1/voices/vB/preview'
-// The storage.googleapis.com bucket is not measured yet: its previews do not go out (Dani 38894).
+// Another bucket on the shared storage host: its previews do not go out (Dani 38894).
 const SHARED = 'https://storage.googleapis.com/fixture-bucket/v/1.mp3'
+const STORED = 'https://storage.googleapis.com/eleven-public-prod/premade/voices/vS/x.mp3'
 function elFetch(body: unknown, status = 200) {
   const calls: Call[] = []
   const fetch: VoiceFetch = async (url, init) => { calls.push({ url, method: init.method, headers: init.headers }); return { status, json: async () => body } }
@@ -122,9 +123,9 @@ describe('the options answer', () => {
       a: GOOD,
       b: `${H}/v1/voices/b/preview?x=1`,
       c: 'http://api.us.elevenlabs.io/v1/c',
-      d: 'https://api.us.elevenlabs.io.evil.example/v1/d',
-      e: 'https://evil-api.us.elevenlabs.io/v1/e',
-      f: 'https://x.api.us.elevenlabs.io/v1/f',
+      d: 'https://api.us.elevenlabs.io.evil.example/v1/voices/d',
+      e: 'https://evil-api.us.elevenlabs.io/v1/voices/e',
+      f: 'https://x.api.us.elevenlabs.io/v1/voices/f',
       g: 'https://evil.example/api.us.elevenlabs.io/v1/g',
       h: 'https://user:pw@api.us.elevenlabs.io/v1/h',
       i: 'https://api.us.elevenlabs.io:8443/v1/i',
@@ -137,17 +138,28 @@ describe('the options answer', () => {
       p: `${H}/v1/p?k=${EL_KEY}`,
       q: 'https://us.elevenlabs.io/v1/q',
       r: SHARED,
+      s: STORED,
+      t: `${H}/v1/voicesx/t/preview`,
+      u: `${H}/v1/models/u`,
+      w: 'https://storage.googleapis.com/eleven-public-prod-x/w.mp3',
+      x: 'https://storage.googleapis.com/x/eleven-public-prod/x.mp3',
+      y: `${H}/eleven-public-prod/y.mp3`,
+      z: 'https://storage.googleapis.com/v1/voices/z',
+      zz: 'https://evil-storage.googleapis.com/eleven-public-prod/zz.mp3',
     }
     const el = elFetch({ voices: Object.entries(urls).map(([id, u]) => elVoice(id, id, u)) })
     const out = await buildVoiceOptions(deps({ fetch: el.fetch }))
     const withPreview = out.providers[0].voices.filter((v) => v.preview_url !== undefined).map((v) => v.id)
-    expect(withPreview).toEqual(['a', 'b'])
+    expect(withPreview).toEqual(['a', 'b', 's'])
     expect(out.providers[0].voices.length).toBe(Object.keys(urls).length)
-    expect(VOICE_PREVIEW_RULES).toEqual([{ host: 'api.us.elevenlabs.io', bucket: null }])
+    expect(VOICE_PREVIEW_RULES).toEqual([
+      { host: 'storage.googleapis.com', prefix: '/eleven-public-prod/' },
+      { host: 'api.us.elevenlabs.io', prefix: '/v1/voices/' },
+    ])
   })
 
-  it('a shared-storage rule: the first path segment is exactly the bucket, then a slash', () => {
-    const rules = [{ host: 'storage.googleapis.com', bucket: 'fixture-bucket' }]
+  it('a rule takes whole path segments: the bucket, or a fixed two-segment prefix, then a slash', () => {
+    const rules = [{ host: 'storage.googleapis.com', prefix: '/fixture-bucket/' }]
     const ok = (u: string) => previewUrlOk(u, rules)
     expect(ok('https://storage.googleapis.com/fixture-bucket/v/1.mp3')).toBe(true)
     expect(ok('https://storage.googleapis.com/fixture-bucket')).toBe(false)
@@ -157,8 +169,27 @@ describe('the options answer', () => {
     expect(ok('https://storage.googleapis.com/other/../fixture-bucket/v/1.mp3')).toBe(false)
     expect(ok('https://storage.googleapis.com/fixture-bucket/../other/1.mp3')).toBe(false)
     expect(ok('https://storage.googleapis.com/x/%2e%2e/fixture-bucket/1.mp3')).toBe(false)
-    // A malformed bucket in a rule takes nothing.
-    expect(previewUrlOk('https://storage.googleapis.com/a/1.mp3', [{ host: 'storage.googleapis.com', bucket: 'a' }])).toBe(false)
+    // Two segments: the sibling of either segment is refused.
+    const two = (u: string) => previewUrlOk(u, [{ host: 'api.us.elevenlabs.io', prefix: '/v1/voices/' }])
+    expect(two('https://api.us.elevenlabs.io/v1/voices/vA/preview')).toBe(true)
+    expect(two('https://api.us.elevenlabs.io/v1/voices')).toBe(false)
+    expect(two('https://api.us.elevenlabs.io/v1/voices2/vA/preview')).toBe(false)
+    expect(two('https://api.us.elevenlabs.io/v2/voices/vA/preview')).toBe(false)
+    expect(two('https://api.us.elevenlabs.io/v1/history/vA')).toBe(false)
+    expect(two('https://api.us.elevenlabs.io/x/v1/voices/vA')).toBe(false)
+    expect(two('https://api.us.elevenlabs.io/v1/%76oices/vA')).toBe(false)
+    // Two rules on one host: either prefix.
+    const both = [{ host: 'h.example', prefix: '/a/' }, { host: 'h.example', prefix: '/b/c/' }]
+    expect(previewUrlOk('https://h.example/a/1', both)).toBe(true)
+    expect(previewUrlOk('https://h.example/b/c/1', both)).toBe(true)
+    expect(previewUrlOk('https://h.example/b/1', both)).toBe(false)
+    // A prefix of another shape takes nothing.
+    for (const prefix of ['', '/', 'a/', '/a', '//a/', '/../', '/./', '/%61/', '/%2e%2e/', '/.a/', '/A/', '/a//']) {
+      // Also against an address that starts with that very prefix, so the shape check alone refuses it.
+      for (const u of ['https://h.example/a/1', `https://h.example${prefix.startsWith('/') ? '' : '/'}${prefix}1`]) {
+        expect(previewUrlOk(u, [{ host: 'h.example', prefix }]), `${prefix} ${u}`).toBe(false)
+      }
+    }
   })
 
   it('at most 50 voices in a fixed order: by name, then id; the configured voice first and always kept', async () => {
@@ -213,7 +244,7 @@ describe('the options answer', () => {
 
   it('the whole answer has a byte ceiling: over it the previews go first', async () => {
     const wide = '\u{1F600}'.repeat(VOICE_NAME_MAX)
-    const many = Array.from({ length: 50 }, (_, i) => elVoice(`v${i}`.padEnd(64, 'x'), wide, 'https://api.us.elevenlabs.io/' + 'p'.repeat(480) + String(i).padStart(3, '0')))
+    const many = Array.from({ length: 50 }, (_, i) => elVoice(`v${i}`.padEnd(64, 'x'), wide, 'https://api.us.elevenlabs.io/v1/voices/' + 'p'.repeat(470) + String(i).padStart(3, '0')))
     const out = await buildVoiceOptions(deps({ fetch: elFetch({ voices: many }).fetch, set: {
       VOICE_LIVE_OPENAI_VOICES: Array.from({ length: 49 }, (_, i) => `fixture-voice-name-long-${i}`).join(','),
       VOICE_LIVE_GEMINI_VOICES: Array.from({ length: 49 }, (_, i) => `FixtureVoiceNameLong${i}`).join(','),

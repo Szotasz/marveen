@@ -22,14 +22,18 @@ import {
   type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
 } from './voice-token.js'
 
-/** Where a preview address may point: a host, exactly, and where the host is shared storage, the bucket as the first
- *  path segment, exactly (Dani 38894). Measured live by Marveen on 2026-12-08 (card 38888, 20 voices): 15 on
- *  storage.googleapis.com, 5 on api.us.elevenlabs.io. The storage.googleapis.com bucket is not measured yet, so that
- *  host is NOT on the list until it is: its previews go out without an address meanwhile. An address that no rule
- *  takes goes out without a preview, not as an error. */
-export interface VoicePreviewRule { host: string; bucket: string | null }
-export const VOICE_PREVIEW_RULES: readonly VoicePreviewRule[] = [{ host: 'api.us.elevenlabs.io', bucket: null }]
-const BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/
+/** Where a preview address may point: a host, exactly, and a path prefix of whole segments, exactly (Dani 38894,
+ *  Samu 91819). Measured live by Marveen on 2026-12-08 (card 38897, 50 voices, every one with a preview): 38 on
+ *  storage.googleapis.com, all in the one bucket below as the first path segment; 12 on api.us.elevenlabs.io, all
+ *  under the two segments below. An address that no rule takes goes out without a preview, not as an error. */
+export interface VoicePreviewRule { host: string; prefix: string }
+export const VOICE_PREVIEW_RULES: readonly VoicePreviewRule[] = [
+  { host: 'storage.googleapis.com', prefix: '/eleven-public-prod/' },
+  { host: 'api.us.elevenlabs.io', prefix: '/v1/voices/' },
+]
+/** A rule's prefix: one or more whole segments, each starting with a letter or digit (so no dot segment and no
+ *  percent-encoding), with a slash before and after. A rule of another shape takes nothing. */
+const PREFIX_RE = /^(\/[a-z0-9][a-z0-9._-]{0,62})+\/$/
 export const VOICE_ID_MAX = 64
 export const VOICE_NAME_MAX = 64
 export const VOICE_PREVIEW_URL_MAX = 512
@@ -71,8 +75,8 @@ export function cleanVoiceName(raw: string): string {
 }
 
 /** A preview address the app may fetch (Dani 38891, 38894): https, a rule's host exactly (not a suffix, not a
- *  substring), no user or password, the default port, at most VOICE_PREVIEW_URL_MAX characters; where the rule names
- *  a bucket, the first path segment is exactly that bucket, followed by a slash. And the address must be in the
+ *  substring), no user or password, the default port, at most VOICE_PREVIEW_URL_MAX characters, and the path starts
+ *  with that rule's prefix, whole segments up to and including the slash after them. And the address must be in the
  *  parser's own canonical form: one the parser would rewrite (dot segments, an upper-case host, an explicit :443)
  *  is refused, so what is checked is what the app fetches. */
 export function previewUrlOk(raw: unknown, rules: readonly VoicePreviewRule[] = VOICE_PREVIEW_RULES): raw is string {
@@ -81,10 +85,7 @@ export function previewUrlOk(raw: unknown, rules: readonly VoicePreviewRule[] = 
   try { u = new URL(raw) } catch { return false }
   if (u.href !== raw) return false
   if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.port !== '') return false
-  const rule = rules.find((r) => r.host === u.hostname)
-  if (!rule) return false
-  if (rule.bucket === null) return true
-  return BUCKET_RE.test(rule.bucket) && u.pathname.startsWith(`/${rule.bucket}/`)
+  return rules.some((r) => r.host === u.hostname && PREFIX_RE.test(r.prefix) && u.pathname.startsWith(r.prefix))
 }
 
 /** The fixed order (Samu 38880, 2.): the configured voice first, then by name in code point order, then by id; at most
