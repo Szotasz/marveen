@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -40,16 +40,42 @@ function sliceShellFn(src: string, name: string): string {
   return src.slice(start, end + 2)
 }
 
-function runScript(body: string): { out: string; code: number } {
+type RunResult = { out: string; code: number; systemctl: string[] }
+
+// The real repair functions run `systemctl --user daemon-reload`. A recording
+// stub goes first on PATH, so those calls land in a file instead of on the
+// developer's live user manager, and the tests can assert them.
+function runScript(body: string): RunResult {
   const dir = mkdtempSync(join(tmpdir(), 'unitmaint-'))
   try {
     const p = join(dir, 'probe.sh')
     writeFileSync(p, body + '\n')
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const callsFile = join(dir, 'systemctl.calls')
+    writeFileSync(
+      join(binDir, 'systemctl'),
+      ['#!/bin/sh', `printf '%s\\n' "$*" >> '${callsFile}'`, 'exit 0', ''].join('\n'),
+      { mode: 0o755 },
+    )
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
     try {
-      return { out: execFileSync('bash', [p], { encoding: 'utf-8' }).trim(), code: 0 }
+      const out = execFileSync('bash', [p], { encoding: 'utf-8', env }).trim()
+      return { out, code: 0, systemctl: readCalls() }
     } catch (e) {
       const err = e as { stdout?: string; stderr?: string; status?: number }
-      return { out: `${String(err.stdout ?? '')}${String(err.stderr ?? '')}`.trim(), code: err.status ?? -1 }
+      return { out: `${String(err.stdout ?? '')}${String(err.stderr ?? '')}`.trim(), code: err.status ?? -1, systemctl: readCalls() }
+    }
+
+    // Read before the finally block removes the dir; no calls means no file.
+    function readCalls(): string[] {
+      let raw: string
+      try {
+        raw = readFileSync(callsFile, 'utf-8')
+      } catch {
+        return []
+      }
+      return raw.split('\n').filter((line) => line !== '')
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -105,6 +131,7 @@ describe('the maintenance itself, executed for real', () => {
       writeFileSync(join(dir, 'marveen-morning.timer'), OLD_MORNING_TIMER)
       const r = run(dir)
       expect(r.code).toBe(0)
+      expect(r.systemctl).toEqual(['--user daemon-reload', '--user daemon-reload'])
       expect(readFileSync(join(dir, 'marveen-channels.service'), 'utf-8')).toMatch(/^Restart=always$/m)
       expect(readFileSync(join(dir, 'marveen-morning.timer'), 'utf-8')).not.toMatch(/^Requires=/m)
       // the rest of the timer must survive
@@ -128,8 +155,26 @@ describe('the maintenance itself, executed for real', () => {
       const second = run(dir)
       expect(second.code).toBe(0)
       expect(second.out).not.toContain('javitva')
+      expect(second.systemctl).toEqual([])
       expect(readFileSync(join(dir, 'marveen-channels.service'), 'utf-8')).toBe(after1[0])
       expect(readFileSync(join(dir, 'marveen-morning.timer'), 'utf-8')).toBe(after1[1])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Without the stub this test file reloaded the developer's live user manager
+  // on every run: 4 real daemon-reloads, and a reload resets running .path
+  // units. Two entries, both from the stub, and nothing else may appear.
+  it('the reload goes to the PATH stub, never to the real systemctl', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'units-'))
+    try {
+      writeFileSync(join(dir, 'marveen-channels.service'), OLD_CHANNELS_UNIT)
+      writeFileSync(join(dir, 'marveen-morning.timer'), OLD_MORNING_TIMER)
+      const r = run(dir)
+      expect(r.code).toBe(0)
+      expect(r.systemctl).toHaveLength(2)
+      expect(r.systemctl.every((c) => c === '--user daemon-reload')).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
