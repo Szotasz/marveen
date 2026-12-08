@@ -5864,8 +5864,9 @@ export function buildMemorySearchLabelBody(name: string, helper = true): string 
   return [
     '## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)',
     '',
-    'A keresés alapból ENGEDÉKENY: ha egyetlen valódi szavad sem talál, eldobja őket, és a',
-    'maradék töltelékszavakra hozott sorokat adja vissza. A body ilyenkor UGYANÚGY néz ki, mint',
+    'A keresés alapból ENGEDÉKENY: ha a szavaid EGYÜTT nem illeszkednek, laza módra vált, és',
+    'BÁRMELYIK valódi szavadra hozott sorokat visszaadja (töltelékszó és egybetűs szó ebben nem',
+    'számít; ha csak ilyen marad, laza menet sincs). A body ilyenkor UGYANÚGY néz ki, mint',
     'egy valódi találat -- a különbség KIZÁRÓLAG az `X-Memory-Search` fejlécben utazik. Ezért a',
     ...(helper ? [
       'segéd a fejlécet MINDIG kiírja a válasz ELSŐ soraként, és azt az első sort KÖTELEZŐ elolvasni:',
@@ -5884,7 +5885,8 @@ export function buildMemorySearchLabelBody(name: string, helper = true): string 
     ]),
     '',
     '- `relaxed=true` -- semmi nem illeszkedett ÚGY, AHOGY KÉRTED; amit látsz, az mentett',
-    '  közelítés, NEM bizonyíték. Egy sosem létezett minta így ötven sorral válaszol.',
+    '  közelítés, NEM bizonyíték. Egy sosem létezett szó mellett egyetlen gyakori valódi szó',
+    '  is tucatnyi közelítő sort hoz (mérve: `zorbaxquil heti` -> relaxed=true, hits=40).',
     '- `relaxed=false` -- a kérdés úgy illeszkedett, ahogy kérted. NEM jelenti azt, hogy ez',
     '  MINDEN, és azt sem, hogy van találat: a `relaxed=false; hits=0` létező válasz.',
     '',
@@ -6587,7 +6589,7 @@ Keresés (mielőtt válaszolsz, nézd meg van-e releváns emlék):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
 grep -i '^x-memory-search' /tmp/mem-fejlec-AGENT_NAME.txt`}
 
-${helper ? R.searchLabel : 'A -D NEM dísz, és a fejlécet KÖTELEZŐ elolvasni.'} A keresés alapból ENGEDÉKENY: ha egyetlen valódi szavad sem talál, eldobja őket, és a maradék töltelékszavakra hozott sorokat adja vissza. A body ilyenkor UGYANÚGY néz ki, mint egy valódi találat -- a különbség KIZÁRÓLAG az X-Memory-Search fejlécben utazik.
+${helper ? R.searchLabel : 'A -D NEM dísz, és a fejlécet KÖTELEZŐ elolvasni.'} A keresés alapból ENGEDÉKENY: ha a szavaid EGYÜTT nem illeszkednek, laza módra vált, és BÁRMELYIK valódi szavadra hozott sorokat visszaadja (töltelékszó és egybetűs szó ebben nem számít); egy sosem létezett szó mellett egyetlen gyakori szó is tucatnyi sort hoz. A body ilyenkor UGYANÚGY néz ki, mint egy valódi találat -- a különbség KIZÁRÓLAG az X-Memory-Search fejlécben utazik.
 relaxed=true  -> semmi nem illeszkedett ÚGY, AHOGY KÉRTED; amit látsz, az mentett közelítés, NEM bizonyíték.
 relaxed=false -> a kérdés úgy illeszkedett, ahogy kérted. NEM jelenti azt, hogy ez MINDEN, és azt sem, hogy van találat (hits=0 is lehet mellette).
 Ha a kérdés az, hogy VAN-E EGYÁLTALÁN emlékünk valamiről (hiány-állítás), tedd hozzá ${helper ? R.strictFlag : 'a &strict=1-et'}: ott az üres válasz pontosan azt jelenti, aminek látszik.
