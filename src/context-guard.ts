@@ -269,19 +269,23 @@ export const CONTEXT_LIMIT_TIERS = [200_000, 500_000, 1_000_000] as const
  * on 2026-07-27, two of them killing samu mid-task and losing dispatched
  * instructions).
  *
- * Sonnet stays at 200k deliberately: this host has never observed a sonnet
- * session above 198k (sonnet-5 max 197,885 across 14 days), so 200k is the
- * evidenced effective window there. Sonnet 5.5 is the exception, measured
- * 2026-10-12: its Claude Code status bar reports a 1M window (trinity
- * 216k/1M, arnold 201k/1M) while the 200k guess read those sessions as
- * 110% and ~100% and force-restarted both at ~20% real usage. Haiku 4.5 is
- * 200k by spec. Unknown models stay conservative at 200k -- calibrateLimit
+ * Sonnet 5 and later run 1M too. Sonnet 5.5 was measured first (2026-10-12):
+ * its Claude Code status bar reports a 1M window (trinity 216k/1M, arnold
+ * 201k/1M) while the 200k guess read those sessions as 110% and ~100% and
+ * force-restarted both at ~20% real usage. Plain sonnet-5 had stayed at 200k
+ * on a "never observed above 198k" reading, which is absence of evidence: the
+ * model catalog inside the client states `"claude-sonnet-5",context:{window:1e6`
+ * (bin/claude.exe, read on 2.1.332), and a claude-sonnet-5 transcript on
+ * another install reaches 765k. Under-sizing it reads a session at 20% real
+ * usage as full, which is exactly when the runner restarts a healthy agent.
+ * The catalog is the primary source; re-read it after a client upgrade rather
+ * than trusting this list. Haiku 4.5 is 200k by spec. Unknown models stay conservative at 200k -- calibrateLimit
  * and the runner's persisted high-water mark step the denominator up from
  * live evidence, and over-estimating would blind the proactive tiers (the
  * 2026-07-26 failure mode), while under-estimating is loud and
  * self-correcting.
  */
-const ONE_MILLION_FAMILIES = [/fable-\d/, /mythos-\d/, /opus-4-[6-9]/, /opus-[5-9]\b/, /sonnet-5-[5-9]/]
+const ONE_MILLION_FAMILIES = [/fable-\d/, /mythos-\d/, /opus-4-[6-9]/, /opus-[5-9]\b/, /sonnet-[5-9]\b/]
 
 export function contextLimitForModel(model: string | null | undefined): number {
   return contextWindowForModel(model).limit
