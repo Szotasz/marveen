@@ -1876,6 +1876,8 @@ window._i18n.en = {
   'agents.import.fleet_already_imported': 'The bundle\'s other agents ({n}) are already in; they stay whatever you answer.',
   'agents.import.fleet_kept': '{n} new agents imported, the existing ones left as they were.',
   'agents.wizard.created': 'Agent created. Connect its channel to pair it.',
+  'agents.wizard.created_not_started': 'The agent was created, but it did not start. {reason}',
+  'agents.wizard.not_started_save_failed': 'The texts could not be saved ({reason}), so the agent was not started.',
   'agents.export.done': 'Agent exported',
   'agents.export.done_secrets': 'Agent exported (with secrets)',
   'agents.export.error': 'Error while exporting',

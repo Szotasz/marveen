@@ -746,6 +746,8 @@ window._i18n.hu = {
   'agents.import.fleet_already_imported': 'A csomag többi ügynöke ({n}) már települt, és a válaszodtól függetlenül megmarad.',
   'agents.import.fleet_kept': '{n} új ügynök importálva, a meglévők változatlanok.',
   'agents.wizard.created': 'Ügynök létrehozva. Kösd be a csatornáját a párosításhoz.',
+  'agents.wizard.created_not_started': 'Az ügynök létrejött, de nem indult el. {reason}',
+  'agents.wizard.not_started_save_failed': 'A szövegek mentése nem sikerült ({reason}), ezért az ügynököt nem indítottam el.',
   'agents.export.done': 'Ügynök exportálva',
   'agents.export.done_secrets': 'Ügynök exportálva (titkokkal)',
   'agents.export.error': 'Hiba az exportálás során',
