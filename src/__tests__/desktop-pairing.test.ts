@@ -37,7 +37,7 @@ const { desktopDeps, desktopSecretId, desktopBearerSecretId, getDesktop, parseDe
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const enroll = await import('../web/desktop-enroll.js')
 const { desktopEnrollDeps, DESKTOP_LISTEN_PORT_MIN, listeningInodes, pairingStatus, DESKTOP_ORPHAN_AFTER_SEC, DESKTOP_NEVER_SEEN_ORPHAN_SEC } = enroll
-const { decodeBundle, desktopRestrictOptions, rewriteServicePorts, isDesktopOptions } = await import('../remote-enroll-core.js')
+const { decodeBundle, desktopRestrictOptions, rewriteServicePorts, isDesktopOptions, restrictOptions, restrictOptionsWithServices, upgradeListenLimit } = await import('../remote-enroll-core.js')
 const { findDeviceKeyByInstallId, resolveDeviceKey, mintBridgeDeviceKey } = await import('../web/auth-device-keys.js')
 const { desktopKeyGate, gateRequest } = await import('../web/auth-gate.js')
 const { bridgeEnroll } = await import('../web/bridge-enroll.js')
@@ -351,6 +351,28 @@ describe('unpairing', () => {
     expect(rw.found).toBe(false)
     expect(rw.content).toBe(before)
     expect(r.status).toBe(201)
+  })
+
+  // BRIDGEPERMITLISTENFIX1207 (develop) gave every Bridge line permitlisten="127.0.0.1:1"; that is not a desktop line.
+  it('a Bridge line with its listen limit is not a desktop line, and its service ports are still rewritten', () => {
+    expect(isDesktopOptions(restrictOptions(3420, true))).toBe(false)
+    expect(isDesktopOptions(restrictOptionsWithServices(3420, [5000], true))).toBe(false)
+    expect(isDesktopOptions(restrictOptions(3420, false))).toBe(false)
+    expect(isDesktopOptions(desktopRestrictOptions(3420, 18100))).toBe(true)
+    const id = randomUUID()
+    const bridge = `${restrictOptions(WEB_PORT, true)} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBridgeLineForTest marveen-remote:${id}\n`
+    const rw = rewriteServicePorts(bridge, id, WEB_PORT, [5000])
+    expect(rw.found).toBe(true)
+    expect(rw.content).toContain(`permitopen="127.0.0.1:5000"`)
+  })
+
+  it('the start-up listen-limit upgrade leaves a desktop line alone and does not report it as hand-edited', async () => {
+    await pair()
+    const before = authorizedKeys()
+    const up = upgradeListenLimit(before)
+    expect(up.content).toBe(before)
+    expect(up.upgraded).toEqual([])
+    expect(up.skipped).toEqual([])
   })
 })
 

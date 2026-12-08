@@ -37,6 +37,7 @@ import {
 } from '../remote-enroll-core.js'
 import { enrollAuthorizedKey, removeEnrolledKey, type EnrollResult } from '../remote-enroll-fs.js'
 import { findDeviceKeyByInstallId, mintBridgeDeviceKey } from './auth-device-keys.js'
+import { bridgeListenLimit } from '../bridge-listen-limit.js'
 
 export { RemoteEnrollError }
 
@@ -59,6 +60,8 @@ export interface BridgeEnrollDeps {
   keyscan: () => Promise<string | null>
   /** File reader for the host-key candidate paths. */
   readFile: (path: string) => string | null
+  /** What `sshd -V` printed, for the listen-limit decision; the real sshd when left out. */
+  sshdVersionText?: () => Promise<string | null>
 }
 
 export interface BridgeEnrollOutcome {
@@ -205,13 +208,18 @@ export async function bridgeEnroll(
     )
   }
 
+  const listen = await bridgeListenLimit(deps.sshdVersionText)
   const enrollResult = await enrollAuthorizedKey({
     sshDir: deps.sshDir,
     // permitopen must target the actual dashboard port, not a hardcoded 3420
     // (INSTUX1) -- the tunnel opens exactly this endpoint.
-    restrictedLine: buildRestrictedLine(parsed, WEB_PORT),
+    restrictedLine: buildRestrictedLine(parsed, WEB_PORT, listen.listenLimit),
     installId: parsed.installId,
   })
+  if (listen.warning !== null) {
+    logger.warn(listen.warning)
+    enrollResult.warnings.push(listen.warning)
+  }
 
   // Replace-by-id on the device-key side too: a re-paired device must not
   // keep its previous (possibly lost) key alive.

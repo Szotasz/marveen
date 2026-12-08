@@ -169,7 +169,9 @@ For version 2 the re-check also covers the Slack app token's value, each MCP ser
 team block's names (still known, still no cycle).
 
 Then it creates the agent through `createAgentFromSpec`, the same code as the dashboard's create. For version 2 the next
-steps run in this order. The team and the servers come first, because the channel setup restarts the agent.
+steps run in this order, and the start comes last, so the agent starts with everything the owner approved in place.
+The channel setup restarts only an agent that is already running, so before the start it only writes the channel
+config.
 
 1. The team block, through `applyAgentTeam` (the code of `PUT /api/agents/:name/team`).
 2. The MCP servers, through `writeConnectorIntoAgent` (the code of the assign route). Each config is read and its
@@ -178,8 +180,14 @@ steps run in this order. The team and the servers come first, because the channe
    the vault at that moment and their sha256 checked once more. Slack gets its app token, Discord its channel id, and
    the allowFrom list goes in when there is one.
 4. The invite, through `issueAgentChannelInvite` (the code of the invite route).
+5. The start, through `startAgentAndKeepUp`, the same code as `POST /api/agents/:name/start` (HOSTINGERAUTOSTART1208).
+   A version 1 spec has steps 3 and 5 only. A failed start does not fail the create: the outcome stays, and the main
+   agent is alerted with the reason (on a Hostinger router install with no Claude login, in the owner's words: switch
+   the agent to the Hostinger AI Router, or add a Claude login).
 
-A step that cannot run as approved stops there. The agent exists, and nothing after that step runs.
+A step that cannot run as approved stops there. The agent exists, nothing after that step runs, and the agent is not
+started: the alert asks the owner to look first. The one exception is a failed invite: everything else is set, so the
+agent starts, and the invite can be issued on the dashboard later.
 
 The spec row records the outcome:
 - `created`;

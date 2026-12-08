@@ -4619,11 +4619,27 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || t('common.unknown'))
+      // HOSTINGERAUTOSTART1208: the agent starts only with the owner's texts, so a failed save leaves it stopped.
+      throw new Error(t('agents.wizard.not_started_save_failed', { reason: err.error || t('common.unknown') }))
+    }
+
+    // HOSTINGERAUTOSTART1208: the new agent starts here, at the end of the wizard, with the texts saved above, through
+    // the same /start the agent page uses. A failed start is not a failed create: the agent exists, and the warning
+    // says why it did not start.
+    let notStarted = null
+    try {
+      const st = await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' })
+      if (!st.ok) {
+        const e = await st.json().catch(() => ({}))
+        if (e.error !== 'Agent is already running') notStarted = String(e.error || '') || t('common.unknown')
+      }
+    } catch (e) {
+      notStarted = (e && e.message) || t('common.unknown')
     }
 
     closeModal(agentWizardOverlay)
-    showToast(t('agents.wizard.created'), 'success')
+    if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
+    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : notStarted }), { kind: 'warn', duration: 12000 })
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.
@@ -16565,6 +16581,17 @@ async function loadChatThread(agentName) {
   }
 }
 
+// HOSTINGERMSGREPLY1208: the state of the owner's own message under its bubble, while no reply is drawn after it.
+// The reply is the close's result (chatWithReplies), so a delivered message still waits for it, and a closed one with
+// an empty result will never get one. A reply bubble is sent by the agent, so it never matches the owner here.
+function chatReplyHint(m) {
+  const owner = chatOwnerName()
+  if (!owner || m.from_agent !== owner) return ''
+  if (m.status === 'delivered') return t('messages.reply_hint.waiting')
+  if ((m.status === 'done' || m.status === 'failed') && !String(m.result || '').trim()) return t('messages.reply_hint.none')
+  return ''
+}
+
 function buildBubbleHtml(m) {
   const isOutgoing = m.from_agent === mainAgentId()
   // senderName stays the routing id (avatar lookup keys off it); senderLabel is
@@ -16574,6 +16601,7 @@ function buildBubbleHtml(m) {
   const when = m.created_at ? new Date(m.created_at * 1000).toLocaleString('hu-HU', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : ''
   const statusMetaRaw = MSG_STATUS_META[m.status] || { label: m.status || '', cls: 'badge' }
   const statusMeta = { ...statusMetaRaw, label: typeof statusMetaRaw.label === 'function' ? statusMetaRaw.label() : statusMetaRaw.label }
+  const replyHint = chatReplyHint(m)
   return `<div class="chat-bubble-row ${isOutgoing ? 'outgoing' : 'incoming'}" data-msg-id="${m.id}">
     ${!isOutgoing ? `<div class="chat-bubble-avatar">${chatAvatarHtml(senderName, 28)}</div>` : ''}
     <div class="chat-bubble ${isOutgoing ? 'bubble-out' : 'bubble-in'}">
@@ -16582,6 +16610,7 @@ function buildBubbleHtml(m) {
         <span class="bubble-id-chip">#${m.id}</span>
         <span class="badge ${statusMeta.cls}" style="font-size:10px">${escapeHtml(statusMeta.label)}</span>
         ${m.status === 'pending' && m.to_agent === mainAgentId() ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(t('messages.pending_main_hint'))}</span>` : ''}
+        ${replyHint ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(replyHint)}</span>` : ''}
         ${m.origin_note ? `<span class="badge" style="font-size:10px" title="Self-declared by the sender, not verified (card 06f062e4)">origin: ${escapeHtml(m.origin_note)}</span>` : ''}
       </div>
       <div class="bubble-text">${escapeHtml(m.content || '')}</div>
@@ -18593,12 +18622,32 @@ function onbRouterChoiceHtml(s) {
     + `<div class="onb-hint">${escapeHtml(t('onboarding.router.more_models'))}</div>`
     + `</div>`
 }
+// ONBSETUPTOKEN1208: the Claude step's login, the same setup-token relay as Settings > Claude subscriptions
+// (/api/claude-plans/login/*) with target 'onboarding': the server stores the token where a pasted one goes (.env and
+// the fleet token file), the token never reaches the browser. It sits inside #onbClaudeSection, so the Hostinger
+// router choice hides it with the paste field, which stays as the fallback.
+function onbClaudeLoginHtml() {
+  return `<div class="onb-hint">${escapeHtml(t('onboarding.step1.login_hint'))}</div>`
+    + `<button class="btn-primary btn-compact" id="onbLoginBtn">${escapeHtml(t('onboarding.step1.login_btn'))}</button>`
+    + `<div id="onbLoginStep" hidden>`
+    + `<a class="btn-secondary btn-compact" id="onbLoginLink" href="#" target="_blank" rel="noopener noreferrer">${escapeHtml(t('settings.claude_plans.login.open_link'))}</a>`
+    + `<label class="form-label-sm" for="onbLoginUrl">${escapeHtml(t('settings.claude_plans.login.copy_hint'))}</label>`
+    + `<input id="onbLoginUrl" class="onb-input" readonly spellcheck="false">`
+    + `<button class="btn-secondary btn-compact" id="onbLoginCopyBtn">${escapeHtml(t('settings.claude_plans.login.copy_btn'))}</button>`
+    + `<label class="form-label-sm" for="onbLoginCode">${escapeHtml(t('settings.claude_plans.login.code'))}</label>`
+    + `<input id="onbLoginCode" class="onb-input" autocomplete="off" spellcheck="false">`
+    + `<button class="btn-primary btn-compact" id="onbLoginCodeBtn">${escapeHtml(t('settings.claude_plans.login.submit_code'))}</button>`
+    + `<button class="btn-secondary btn-compact" id="onbLoginCancelBtn">${escapeHtml(t('onboarding.step1.login_cancel'))}</button>`
+    + `</div>`
+    + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.paste_fallback'))}</div>`
+}
 function onbStep1Html(s) {
   return `<p>${escapeHtml(t('onboarding.step1.desc'))}</p>`
     + (s.claudeAuthPresent
       ? `<p class="onb-ok-line">${escapeHtml(t('onboarding.step1.auth_done'))}</p>`
       : onbRouterChoiceHtml(s)
         + `<div id="onbClaudeSection">`
+        + onbClaudeLoginHtml()
         + `<label class="form-label-sm">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
         + `<input id="onbToken" type="password" class="onb-input" placeholder="sk-ant-oat01-..." autocomplete="off">`
         + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.token_hint'))}</div>`
@@ -18685,7 +18734,69 @@ function wireOnboarding(step) {
       const cs = document.getElementById('onbClaudeSection')
       if (rs) rs.hidden = !router
       if (cs) cs.hidden = router
+      // ONBSETUPTOKEN1208: a login left running behind the hidden section would hold the relay for its whole timeout.
+      if (router) onbLoginReset(true)
     }))
+    // ONBSETUPTOKEN1208: the login (onbClaudeLoginHtml). cancel: also end the server side.
+    const onbLoginReset = (cancel) => {
+      const step = document.getElementById('onbLoginStep')
+      const btn = document.getElementById('onbLoginBtn')
+      if (cancel && step && !step.hidden) fetch('/api/claude-plans/login/cancel', { method: 'POST' }).catch(() => { /* the server ends it on its own timeout */ })
+      if (step) step.hidden = true
+      if (btn) { btn.hidden = false; btn.disabled = false }
+    }
+    const loginBtn = document.getElementById('onbLoginBtn')
+    if (loginBtn) loginBtn.addEventListener('click', async () => {
+      loginBtn.disabled = true; onbMsg(t('settings.claude_plans.login.starting'))
+      try {
+        const res = await fetch('/api/claude-plans/login/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'onboarding' }) })
+        const d = await res.json().catch(() => null)
+        if (!res.ok || !d || typeof d.url !== 'string') {
+          loginBtn.disabled = false
+          if (await onbOwnerRefused(d)) return
+          onbMsg(d && d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : claudePlanLoginErrorText(d), true)
+          return
+        }
+        document.getElementById('onbLoginLink').href = safeHref(d.url) || '#'
+        document.getElementById('onbLoginUrl').value = d.url
+        document.getElementById('onbLoginCode').value = ''
+        document.getElementById('onbLoginStep').hidden = false
+        loginBtn.hidden = true
+        onbMsg(t('settings.claude_plans.login.waiting_code'))
+      } catch { loginBtn.disabled = false; onbMsg(t('onboarding.error'), true) }
+    })
+    const loginCopyBtn = document.getElementById('onbLoginCopyBtn')
+    if (loginCopyBtn) loginCopyBtn.addEventListener('click', async () => {
+      const field = document.getElementById('onbLoginUrl')
+      if (!field.value) return
+      try { await navigator.clipboard.writeText(field.value); onbMsg(t('settings.claude_plans.login.copied')) } catch { field.focus(); field.select() }
+    })
+    const loginCodeBtn = document.getElementById('onbLoginCodeBtn')
+    if (loginCodeBtn) loginCodeBtn.addEventListener('click', async () => {
+      const code = (document.getElementById('onbLoginCode').value || '').trim()
+      if (!code) return
+      loginCodeBtn.disabled = true; onbMsg(t('settings.claude_plans.login.checking'))
+      try {
+        const res = await fetch('/api/claude-plans/login/code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+        const d = await res.json().catch(() => null)
+        loginCodeBtn.disabled = false
+        if (!res.ok) {
+          // A mistyped code leaves the login waiting; anything else has ended it.
+          if (!(d && d.code === 'bad-code')) onbLoginReset(false)
+          if (await onbOwnerRefused(d)) return
+          onbMsg(d && d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : claudePlanLoginErrorText(d), true)
+          return
+        }
+        onbLoginReset(false)
+        // The same answer as the paste below (storeClaudeCredential on the server).
+        if (d.restartError) { onbMsg(t('onboarding.step1.saved_restart_failed', { cmd: d.restartCommand || '' }), true); setTimeout(refreshOnboarding, 6000); return }
+        if (d.restarted) { onbMsg(t('onboarding.step1.saved_restarted')); setTimeout(refreshOnboarding, 2500); return }
+        onbMsg(d.verified ? t('onboarding.step1.saved_verified') : t('onboarding.step1.saved_unverified'))
+        await refreshOnboarding()
+      } catch { loginCodeBtn.disabled = false; onbMsg(t('onboarding.error'), true) }
+    })
+    const loginCancelBtn = document.getElementById('onbLoginCancelBtn')
+    if (loginCancelBtn) loginCancelBtn.addEventListener('click', () => { onbLoginReset(true); onbMsg('') })
     if (authBtn) authBtn.addEventListener('click', async () => {
       const router = onbRouterSelected()
       const token = router ? '' : (document.getElementById('onbToken').value || '').trim()

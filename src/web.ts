@@ -48,6 +48,7 @@ import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
+import { startLiveVaultKeyServer } from './web/vault-key-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -157,6 +158,7 @@ import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
+import { upgradeBridgeKeyLinesOnStart } from './bridge-listen-limit.js'
 
 const WEB_DIR = join(PROJECT_ROOT, 'web')
 
@@ -637,6 +639,8 @@ export function startWebServer(port = 3420): http.Server {
   const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
   // VOICES2-1204: the live voice token server (asks nobody until a voice provider is configured).
   const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
+  // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
+  const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -746,6 +750,9 @@ export function startWebServer(port = 3420): http.Server {
   // SCHEDPROPOSAL1126: the same for schedule_change proposals
   registerScheduleChangeConsumer()
   try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // BRIDGEPERMITLISTENFIX1207: the Bridge key lines written before the listen limit get it once. Not on a second
+  // instance: it shares this user's ~/.ssh, and the live install's own start does the job.
+  if (!servicesOff) void upgradeBridgeKeyLinesOnStart()
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
@@ -1017,6 +1024,7 @@ setInterval(() => { sweepDesktopPairings().catch(() => { /* never kill the loop 
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
     voiceTokenServer?.stop()
+    vaultKeyServer?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)
