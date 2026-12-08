@@ -799,8 +799,34 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
     }
+  } else if (renderOpts.profile === 'relay' && addRelayDaemonAutoStartOff(configPath)) {
+    logger.info({ configPath }, 'codexSandbox=relay: added daemon_auto_start = false to a seat rendered before #3338')
   }
   syncCodexInstructions(workspace)
+}
+
+// #3338 follow-up: a relay seat rendered before the renderer wrote daemon_auto_start = false keeps working without it,
+// because the seat is seeded once. The check above has just accepted the file, so its [features] table holds
+// apps = false once and nothing else but this line; the line goes in right after apps = false. Returns whether it wrote.
+function addRelayDaemonAutoStartOff(configPath: string): boolean {
+  // The rename below would replace a symlinked seat with a plain file; such a seat is left as the operator set it up.
+  if (lstatSync(configPath).isSymbolicLink()) {
+    logger.warn({ configPath }, 'codexSandbox=relay: the seat config is a symlink, so daemon_auto_start = false (#3338) is not added to it')
+    return false
+  }
+  const lines = readFileSync(configPath, 'utf-8').split('\n')
+  let table = ''
+  let appsAt = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripTomlComment(lines[i]).trim()
+    if (line.startsWith('[')) table = line
+    else if (table === '[features]' && line === 'daemon_auto_start = false') return false
+    else if (table === '[features]' && line === 'apps = false') appsAt = i
+  }
+  if (appsAt === -1) return false
+  lines.splice(appsAt + 1, 0, 'daemon_auto_start = false')
+  atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
+  return true
 }
 
 export function syncCodexInstructions(workspace: string): void {
