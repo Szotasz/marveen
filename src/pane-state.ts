@@ -540,9 +540,21 @@ const QUEUED_MESSAGES_HINT_RX = /Press up to edit queued messages/
 // Pure: a string transform, unit-testable against captured `-e` fixtures.
 // `38`/`48` extended-colour params (`38;5;N`, `38;2;R;G;B`) are consumed as a
 // unit so a colour INDEX of 2 is never mistaken for the dim attribute.
+//
+// Cursor-over-ghost: when the box is empty the terminal cursor sits on the
+// FIRST letter of the dim hint, and Claude Code paints that one cell in
+// REVERSE video at normal intensity (`ESC[7mR ESC[0;2mesend…`). Left alone,
+// that single letter survives the dim filter and reads as a parked input "R"
+// (2026-12-07: the janitor "rescued" and cleared a phantom `R` from
+// marveen-channels after an API-error "Resend your message…" hint). So a
+// reverse-video cell is held back and DROPPED when the next visible character
+// is dim (the cursor is sitting on a ghost); otherwise it is emitted as-is,
+// so a cursor over real typed text is never lost.
 export function stripGhostSuggestion(coloredPane: string): string {
   let out = ''
   let dim = false
+  let reverse = false
+  let heldCursor: string | null = null
   let i = 0
   const n = coloredPane.length
   while (i < n) {
@@ -564,16 +576,28 @@ export function stripGhostSuggestion(coloredPane: string): string {
             continue
           }
           if (c === '2') dim = true
-          else if (c === '0' || c === '22' || c === '') dim = false
+          else if (c === '22') dim = false
+          else if (c === '7') reverse = true
+          else if (c === '27') reverse = false
+          else if (c === '0' || c === '') { dim = false; reverse = false }
           k++
         }
       }
       i = j < n ? j + 1 : n // skip the whole escape sequence
       continue
     }
-    if (!dim) out += ch
+    if (heldCursor !== null) {
+      // Next visible char decides: dim => the held cell was the cursor on a ghost.
+      if (!(dim && ch !== '\n')) out += heldCursor
+      heldCursor = null
+    }
+    if (!dim) {
+      if (reverse && ch !== '\n' && ch.trim() !== '') heldCursor = ch
+      else out += ch
+    }
     i++
   }
+  if (heldCursor !== null) out += heldCursor
   return out
 }
 
