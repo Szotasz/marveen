@@ -10,7 +10,7 @@
 //   - the token is never logged and never put in an error or in the action log;
 //   - every failure is a fixed code, never provider bytes.
 
-import { VOICE_MAX_CALL_S, voiceCallInstructions, voiceCallTools, type VoiceCallContext } from './voice-call-script.js'
+import { callLanguage, callLocale, VOICE_MAX_CALL_S, voiceCallInstructions, voiceCallTools, type VoiceCallContext } from './voice-call-script.js'
 
 // The call script moved to voice-call-script.ts (shared with the Gemini adapter); these stay importable from here.
 export { TEAM_ANSWER_PREFIX, VOICE_MAX_CALL_S, buildCallContext, type VoiceCallContext } from './voice-call-script.js'
@@ -126,7 +126,7 @@ export function pickVoiceProvider(requested: string | undefined, deps: Pick<Voic
 }
 
 /** Mint one grant for one agent. The grant never contains the vault key. */
-export async function issueVoiceToken(req: { agent: string; main?: boolean; provider?: string; voice?: string }, deps: VoiceTokenDeps): Promise<VoiceTokenGrant> {
+export async function issueVoiceToken(req: { agent: string; main?: boolean; provider?: string; voice?: string; language?: string }, deps: VoiceTokenDeps): Promise<VoiceTokenGrant> {
   const id = pickVoiceProvider(req.provider, deps)
   const adapter = deps.adapters.find((a) => a.id === id)
   if (!adapter) throw new VoiceTokenError('provider_not_enabled')
@@ -141,9 +141,11 @@ export async function issueVoiceToken(req: { agent: string; main?: boolean; prov
   let grant: VoiceTokenGrant
   try {
     // Without a context (no caller passes none today but a test), the host zone: the live wiring passes APP_TZ.
-    const call: VoiceCallContext = deps.call
+    const base: VoiceCallContext = deps.call
       ? deps.call(req.agent)
       : { agentName: req.agent, team: [], nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+    // GROMZOVOICELANG1208: the language the owner picked in the app, else the install's.
+    const call: VoiceCallContext = { ...base, language: callLanguage(req.language, deps.setting('DASHBOARD_LANG')) }
     grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, ...(req.voice === undefined ? {} : { voice: req.voice }), setting: deps.setting, fetch: deps.fetch, call })
   } catch (err) {
     // Only this module's own codes leave; anything else (a network error with a URL in it) becomes one fixed code.
@@ -406,14 +408,18 @@ export function geminiTokenRequest(main: boolean, call: VoiceCallContext, chosen
       model: geminiSetupModel(chosen),
       generationConfig: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } } },
+        // GROMZOVOICELANG1208: without languageCode a prebuilt voice is conditioned to en-US (the Live API's
+        // capabilities page, read through the quarantine reader on the card).
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } }, ...(call.language === undefined ? {} : { languageCode: callLocale(call.language) }) },
       },
       systemInstruction: { parts: [{ text: voiceCallInstructions(call) }] },
       tools: [{ functionDeclarations: geminiFunctionDeclarations(main) }],
       // The provider's own activity detection, the end of speech at low sensitivity: as OpenAI's low eagerness, it
       // waits longer for the owner to finish. No proactive audio is set: the field errors on some models.
       realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } },
-      inputAudioTranscription: {},
+      // The owner's speech is recognised in the call's language (a hint; without it detection is automatic, and
+      // Hungarian speech came back transcribed as English).
+      inputAudioTranscription: call.language === undefined ? {} : { languageCodes: [callLocale(call.language)] },
       outputAudioTranscription: {},
       sessionResumption: {},
       contextWindowCompression: { slidingWindow: {} },

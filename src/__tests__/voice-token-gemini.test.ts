@@ -52,7 +52,37 @@ describe('the Gemini Live adapter', () => {
     expect(GEMINI_KEY_HEADER).toBe('x-goog-api-key')
     expect(calls[0].url).not.toContain(KEY)
     expect(calls[0].body).not.toContain(KEY)
-    expect(JSON.parse(calls[0].body!)).toEqual(geminiTokenRequest(false, CALL, CHOSEN))
+    // The mint adds the call's language (no request language, no DASHBOARD_LANG: Hungarian, the setting's default).
+    expect(JSON.parse(calls[0].body!)).toEqual(geminiTokenRequest(false, { ...CALL, language: 'hu' }, CHOSEN))
+  })
+
+  // GROMZOVOICELANG1208: the owner's Hungarian came back transcribed as English and the answer was English: the
+  // voice's language and the input transcription's are the call's, the one the owner picked in the app first.
+  it('sets the voice and the input transcription to the call\'s language: the app\'s pick, else the install\'s', async () => {
+    const body = async (req: { language?: string }, over: Record<string, string> = {}) => {
+      let sent = ''
+      await issueVoiceToken({ agent: 'lucy', provider: 'gemini', ...req }, {
+        adapters: VOICE_PROVIDER_ADAPTERS, setting: settings(over), secret: vault(), call: () => CALL,
+        fetch: async (_url, init) => { sent = init.body ?? ''; return { status: 200, json: async () => ({ name: 'auth_tokens/fixture', newSessionExpireTime: iso(60), expireTime: iso(7200) }) } },
+      })
+      const setup = JSON.parse(sent).bidiGenerateContentSetup
+      return { code: setup.generationConfig.speechConfig.languageCode, hints: setup.inputAudioTranscription.languageCodes, text: setup.systemInstruction.parts[0].text as string }
+    }
+    expect(await body({ language: 'hu' }, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    expect(await body({ language: 'en' }, { DASHBOARD_LANG: 'hu' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    expect(await body({}, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    expect(await body({}, { DASHBOARD_LANG: 'hu' })).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    expect(await body({})).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    // A value off the list never reaches the provider: the install's language stands.
+    expect(await body({ language: 'de' }, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    const hu = await body({ language: 'hu' })
+    expect(hu.text).toContain('Speak Hungarian by default, from your first word. Switch to another language only when the owner clearly speaks it.')
+    expect((await body({ language: 'en' })).text).toContain('Speak English by default')
+    // The voice itself stays the owner's choice next to the language.
+    expect(geminiTokenRequest(false, { ...CALL, language: 'hu' }, CHOSEN).bidiGenerateContentSetup).toMatchObject({
+      generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Fixturevoice' } }, languageCode: 'hu-HU' } },
+      inputAudioTranscription: { languageCodes: ['hu-HU'] },
+    })
   })
 
   it('fixes the whole session in the token: the owner\'s model and voice, the shared instructions and tools, transcription, resumption', () => {

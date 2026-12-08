@@ -11,6 +11,7 @@
 import { logger } from '../logger.js'
 import { MxdDashError, type MxdDashCall, type MxdDashReply } from './mxd-dash.js'
 import { VOICE_FIELD_RE, VoiceTokenError, type VoiceTokenGrant } from './voice-token.js'
+import { VOICE_LANGUAGES } from './voice-call-script.js'
 import type { VoiceOptions } from './voice-options.js'
 
 /** mxd holds a `voice_request_wait` for 20 s (marveen-mxd voice_token.rs WAIT_S): the call's own limit is above it. */
@@ -38,7 +39,7 @@ export interface VoiceServeDeps {
   /** Whether any provider is live (configured, with a key in the vault). */
   enabled: () => boolean
   /** Mints a grant; throws a VoiceTokenError. `main` is decided HERE: mxd's flag AND the agent's slug. */
-  issue: (req: { agent: string; main: boolean; provider?: string; voice?: string }) => Promise<VoiceTokenGrant>
+  issue: (req: { agent: string; main: boolean; provider?: string; voice?: string; language?: string }) => Promise<VoiceTokenGrant>
   /** The voice list for an options request (GROMZOVOICEPROVIDER1207 5a); throws a VoiceTokenError. */
   options: () => Promise<VoiceOptions>
   mainAgentId: string
@@ -51,7 +52,7 @@ const SLUG_RE = /^[a-z0-9_-]{1,50}$/
 const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 
 type VoiceRequest =
-  | { kind: 'token'; id: string; agent: string; main: boolean; provider?: string; voice?: string }
+  | { kind: 'token'; id: string; agent: string; main: boolean; provider?: string; voice?: string; language?: string }
   | { kind: 'options'; id: string }
 
 /** mxd's `request` object, checked: anything else is not served (and not answered: there is no id to answer).
@@ -75,7 +76,13 @@ function readRequest(v: unknown): VoiceRequest | null {
     if (typeof r.voice !== 'string' || !VOICE_FIELD_RE.test(r.voice)) return null
     voice = r.voice
   }
-  return { kind: 'token', id: r.id, agent: r.agent, main, ...(provider === undefined ? {} : { provider }), ...(voice === undefined ? {} : { voice }) }
+  // GROMZOVOICELANG1208: the language the owner picked in the app, of the closed list; absent, the install's.
+  let language: string | undefined
+  if (r.language !== undefined && r.language !== null) {
+    if (typeof r.language !== 'string' || !(VOICE_LANGUAGES as readonly string[]).includes(r.language)) return null
+    language = r.language
+  }
+  return { kind: 'token', id: r.id, agent: r.agent, main, ...(provider === undefined ? {} : { provider }), ...(voice === undefined ? {} : { voice }), ...(language === undefined ? {} : { language }) }
 }
 
 /** One round: wait for a request, serve it, answer it. Never throws. */
@@ -107,6 +114,7 @@ export async function serveOneVoiceRequest(deps: VoiceServeDeps): Promise<VoiceR
       main: req.main && req.agent === deps.mainAgentId,
       ...(req.provider === undefined ? {} : { provider: req.provider }),
       ...(req.voice === undefined ? {} : { voice: req.voice }),
+      ...(req.language === undefined ? {} : { language: req.language }),
     })
     answer = { provider: grant.provider, token: grant.token, connect: grant.connect, ...(grant.expiresInS === undefined ? {} : { expires_in: grant.expiresInS }) }
   } catch (err) {
