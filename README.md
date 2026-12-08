@@ -1,5 +1,7 @@
 # Marveen
 
+**English:** [README.en.md](README.en.md)
+
 ![Marveen Banner](banner.png)
 
 [![Node.js](https://img.shields.io/badge/Node.js-20+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -123,33 +125,32 @@ A telepítő végigvezet a beállításokon:
 1. Függőségek ellenőrzése és telepítése
 2. Claude Code bejelentkezés
 3. Telegram bot létrehozása
-4. Személyes beállítások (a bot neve és a termék/márka neve)
+4. Személyes beállítások (a bot neve)
 5. Szolgáltatások indítása
 
 ### Branding (saját márkanév)
 
-A platform szabadon márkázható telepítéskor. Két, egymástól **független** beállítás:
+Két, egymástól **független** beállítás:
 
 | Beállítás | Mi ez | Default |
 |-----------|-------|---------|
 | `BOT_NAME` | A fő ágens megjelenített neve (pl. `MyAssistant`) | `Marveen` |
 | `BRAND_NAME` | A termék / rendszer neve a dashboard fejlécében (böngésző-cím, oldalsáv, mobil topbar) | `BOT_NAME` |
 
-A telepítő mindkettőt megkérdezi. Ha csak Entert nyomsz, minden marad `Marveen` (a viselkedés változatlan a meglévő telepítésekhez képest). Ha külön márkanevet adsz meg, a teljes felület és az OS szolgáltatás-azonosítók is azzal jönnek létre:
+A telepítő csak a bot nevét kérdezi meg, márkanevet nem: a `BRAND_NAME` a bot nevét kapja. Ha csak Entert nyomsz, minden marad `Marveen` (a viselkedés változatlan a meglévő telepítésekhez képest). Ha más nevet adsz meg, a teljes felület és az OS szolgáltatás-azonosítók is azzal jönnek létre:
 
 ```bash
-# Példa: az ágens neve "MyAssistant", a terméké "AcmeAI"
+# Példa: az ágens neve "MyAssistant"
 #   Mi legyen a botod neve? [Marveen]: MyAssistant
-#   Mi a termék/márka neve? [MyAssistant]: AcmeAI
 ```
 
 A `.env`-ben ezek a kulcsok jelennek meg (lásd `.env.example`):
 
 ```env
 BOT_NAME=MyAssistant
-BRAND_NAME=AcmeAI
+BRAND_NAME=MyAssistant
 MAIN_AGENT_ID=myassistant   # belső ágens-azonosító (a BOT_NAME ASCII slug-ja)
-SERVICE_ID=acmeai           # OS szolgáltatás-azonosító (a BRAND_NAME ASCII slug-ja)
+SERVICE_ID=myassistant      # OS szolgáltatás-azonosító (a BRAND_NAME ASCII slug-ja)
 ```
 
 A `MAIN_AGENT_ID` és `SERVICE_ID` értékeket a telepítő automatikusan származtatja; ritkán kell kézzel szerkeszteni. Ha a `BRAND_NAME` megegyezik a `BOT_NAME`-mel (a default), a `SERVICE_ID` megegyezik a `MAIN_AGENT_ID`-vel, így a launchd/systemd unit-nevek byte-azonosak a márkázatlan telepítéssel: a helyben történő frissítés nem törik el.
@@ -239,7 +240,7 @@ Időzített feladatok és heartbeat monitorok beállítása:
 
 ### Vault & Titkosítás
 
-Az MCP szerverek API kulcsait, tokenjeit és jelszavait egy titkosított Vault kezeli (AES-256-GCM), a master key macOS-en a Keychain-ben (Linuxon fájl-alapú fallback). A `.mcp.json`-ben csak `vault:SECRET_ID` referenciák állnak — a plaintext kulcsok nem hevernek olvashatóan. A dashboard Vault-oldalán kezelheted a titkokat, a Scan & Import megtalálja a meglévő plaintext kulcsokat.
+Az MCP szerverek API kulcsait, tokenjeit és jelszavait egy titkosított Vault kezeli (AES-256-GCM), a master key macOS-en a Keychain-ben (Linuxon fájl-alapú fallback). A `.mcp.json`-ben csak `vault:SECRET_ID` referenciák állnak: a plaintext kulcsok nem hevernek olvashatóan. A dashboard Vault-oldalán kezelheted a titkokat, a Keresés és import megtalálja a meglévő plaintext kulcsokat.
 
 → **Részletek:** [docs/vault.md](docs/vault.md)
 
