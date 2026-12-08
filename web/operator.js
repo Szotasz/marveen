@@ -376,6 +376,20 @@
       ...p.other.map((name, i) => need(V + 'runs_bucket.' + name, { n: p.other_n[i] })),
       need(V + 'runs_lost', { n: p.lost }),
     ].join(' · '),
+    // CSATORNA
+    traffic: (p) => need(V + 'traffic', {
+      in: p.last_in === null ? need(V + 'none') : fmtMs(p.last_in),
+      out: p.last_out === null ? need(V + 'none') : fmtMs(p.last_out),
+    }),
+    patch_no_state: () => need(V + 'patch_no_state'),
+    patch_no_root: () => need(V + 'patch_no_root'),
+    patch_no_plugin: () => need(V + 'patch_no_plugin'),
+    patch_ok: (p) => need(V + 'patch_ok', { versions: p.versions.join(', ') }),
+    patch_missing: (p) => p.patches.map((name) =>
+      need(V + 'patch_missing', { patch: need(V + 'patch_name.' + name), effect: need(V + 'patch_effect.' + name) })).join('; '),
+    error_log_none: () => need(V + 'error_log_none'),
+    error_log_quiet: () => need(V + 'error_log_quiet'),
+    error_log_new: (p) => need(V + 'error_log_new', { at: fmtMs(p.at) }),
   }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null

@@ -37,7 +37,7 @@ import { getAgentRunningSince } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { listScheduledTasks } from './scheduled-tasks-io.js'
 import { computeNextRun } from './cron.js'
-import { RUN_BUCKETS } from './operator-health-facts.js'
+import { RUN_BUCKETS, SEMVER_RE } from './operator-health-facts.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -387,21 +387,30 @@ const PLUGIN_PATCHES = [
 const TOPICS_PLUGIN_PATCH = { name: 'topics', marker: 'MARVEEN-PATCH(tgtopics)', label: ' (témák)', fallback: 'a válasz és a gépelés-jelzés nem a témába megy, hanem a témán kívülre' }
 // Switchable the same way (TELEGRAM_REACTIONS_ENABLED).
 const REACT_PLUGIN_PATCH = { name: 'react', marker: 'MARVEEN-PATCH(tgreact1119)', label: ' (reakciók)', fallback: 'a reakciók nem jutnak el az ügynökhöz' }
+/** Every patch the row may name, for the test that pins the operator page's texts to these (OPSERVERTEXTEN1208). */
+export const ALL_PLUGIN_PATCHES: ReadonlyArray<{ name: string; marker: string; label: string; fallback: string }> = [...PLUGIN_PATCHES, TOPICS_PLUGIN_PATCH, REACT_PLUGIN_PATCH]
 
 export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-plugin-patch.json')): string {
-  if (!existsSync(stateFile)) return 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Telegram csatorna?)'
+  return telegramPluginPatchMeasure(stateFile).text
+}
+
+// CSATORNA / Telegram plugin-patch. The fact names the missing patches only: the cache path, the versions'
+// reasons and the patcher's recorded status stay in the /status sentence (free text).
+export function telegramPluginPatchMeasure(stateFile = join(STORE_DIR, 'telegram-plugin-patch.json')): Measured {
+  if (!existsSync(stateFile)) return { text: 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Telegram csatorna?)', fact: { code: 'patch_no_state' } }
   const state = JSON.parse(readFileSync(stateFile, 'utf-8')) as {
     root?: string
     topics?: string
     reactions?: string
     files?: Array<{ version: string; status: string; patches?: Record<string, string> }>
   }
-  if (!state.root) return notMeasurable('az állapotfájlban nincs cache-útvonal')
+  if (!state.root) return { text: notMeasurable('az állapotfájlban nincs cache-útvonal'), fact: { code: 'patch_no_root' } }
   const base = join(state.root, 'claude-plugins-official', 'telegram')
   const versions = existsSync(base) ? readdirSync(base).filter(v => existsSync(join(base, v, 'server.ts'))).sort() : []
-  if (versions.length === 0) return `nincs Telegram plugin a cache-ben (${state.root})`
+  if (versions.length === 0) return { text: `nincs Telegram plugin a cache-ben (${state.root})`, fact: { code: 'patch_no_plugin' } }
   const texts = new Map(versions.map(v => [v, readFileSync(join(base, v, 'server.ts'), 'utf-8')]))
   const lines: string[] = []
+  const missingPatches: string[] = []
   const expected = [...PLUGIN_PATCHES, ...(state.topics === 'on' ? [TOPICS_PLUGIN_PATCH] : []),
     ...(state.reactions === 'on' ? [REACT_PLUGIN_PATCH] : [])]
   for (const p of expected) {
@@ -415,10 +424,17 @@ export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-
         : recorded
       missing.push(`${v} (${why})`)
     }
-    if (missing.length) lines.push(`HIÁNYZIK${p.label}: ${missing.join(', ')} · ${p.fallback}`)
+    if (missing.length) {
+      lines.push(`HIÁNYZIK${p.label}: ${missing.join(', ')} · ${p.fallback}`)
+      missingPatches.push(p.name)
+    }
   }
-  if (lines.length === 0) return `rendben (${versions.join(', ')})`
-  return lines.join('; ')
+  if (lines.length === 0) {
+    const text = `rendben (${versions.join(', ')})`
+    // A cache folder name that is not a version gives no fact (it would be free text in one).
+    return versions.every(v => SEMVER_RE.test(v)) ? { text, fact: { code: 'patch_ok', params: { versions } } } : { text }
+  }
+  return { text: lines.join('; '), fact: { code: 'patch_missing', params: { patches: missingPatches } } }
 }
 
 // The channel a command came from (CommandContext.channel). Unknown = 'telegram': the CSATORNA block as before.
@@ -467,16 +483,30 @@ function discordToken(): string | null {
   return m?.[1]?.trim() || null
 }
 
+// CSATORNA / Hiba-napló. mtimeMs null: no error log file.
+export function errorLogMeasure(mtimeMs: number | null, now: number): Measured {
+  if (mtimeMs === null) return { text: 'nincs hiba-napló fájl', fact: { code: 'error_log_none' } }
+  if (now - mtimeMs < 24 * 3600_000) {
+    return { text: `új bejegyzés, utolsó ${formatDayClock(mtimeMs)}`, fact: { code: 'error_log_new', params: { at: Math.round(mtimeMs) } } }
+  }
+  return { text: 'nincs új bejegyzés', fact: { code: 'error_log_quiet' } }
+}
+
 function errorLogRow(now: number): BlockSpec['rows'][number] {
   return {
     label: 'Hiba-napló (24 óra)', source: 'store/channels.error.log mtime',
     collect: () => {
       const f = join(STORE_DIR, 'channels.error.log')
-      if (!existsSync(f)) return 'nincs hiba-napló fájl'
-      const m = statSync(f).mtimeMs
-      return now - m < 24 * 3600_000 ? `új bejegyzés, utolsó ${formatDayClock(m)}` : 'nincs új bejegyzés'
+      return errorLogMeasure(existsSync(f) ? statSync(f).mtimeMs : null, now)
     },
   }
+}
+
+// CSATORNA / Forgalom: the newest in and out conversation_log rows (s or ms, as the column holds them).
+export function trafficMeasure(lastIn: number | null, lastOut: number | null): Measured {
+  const at = (v: number | null) => v === null ? null : Math.round(msOf(v))
+  const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
+  return { text: `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`, fact: { code: 'traffic', params: { last_in: at(lastIn), last_out: at(lastOut) } } }
 }
 
 // The CSATORNA block for a command that came from Discord: the Discord bot, the Discord owner, the Discord traffic
@@ -510,8 +540,7 @@ export function discordChannelBlock(now: number): BlockSpec {
           const lastOut = (db.prepare(
             "SELECT MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? AND direction = 'out' AND chat_id IN (SELECT chat_id FROM conversation_log WHERE agent_id = ? AND source = 'plugin:discord:discord')",
           ).get(MAIN_AGENT_ID, MAIN_AGENT_ID) as { last: number | null }).last
-          const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
-          return `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`
+          return trafficMeasure(lastIn, lastOut)
         },
       },
       {
@@ -706,13 +735,12 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
               'SELECT direction, MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? GROUP BY direction',
             ).all(MAIN_AGENT_ID) as Array<{ direction: string; last: number | null }>
             const get = (d: string) => q.find(r => r.direction === d)?.last ?? null
-            const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
-            return `bejövő ${fmt(get('in'))} · kimenő ${fmt(get('out'))}`
+            return trafficMeasure(get('in'), get('out'))
           },
         },
         {
           label: 'Telegram plugin-patch', source: 'store/telegram-plugin-patch.json, server.ts jelölő',
-          collect: () => telegramPluginPatchStatus(),
+          collect: () => telegramPluginPatchMeasure(),
         },
         errorLogRow(now),
       ],

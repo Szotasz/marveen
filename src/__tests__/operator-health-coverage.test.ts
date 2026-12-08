@@ -3,15 +3,17 @@
 // can be the server's own sentence, it must be exactly that. A branch that gives no fact is listed here by name:
 // the page shows its fixed line there, and the list makes that count visible instead of letting it grow silently.
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import vm from 'node:vm'
 
 import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
-  quotaMeasure, planMeasure, taskRunsMeasure,
+  quotaMeasure, planMeasure, taskRunsMeasure, trafficMeasure, telegramPluginPatchMeasure, errorLogMeasure, ALL_PLUGIN_PATCHES,
   type Measured,
 } from '../web/system-status.js'
-import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS } from '../web/operator-health-facts.js'
+import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS, PLUGIN_PATCH_NAMES } from '../web/operator-health-facts.js'
 import type { HealthFact } from '../web/system-status.js'
 
 // ---- the shipped page's factText(), with the shipped language files ----------------------------------------------
@@ -37,7 +39,8 @@ const PAGE = { hu: pageFactText('hu'), en: pageFactText('en') }
 const shown = (lang: 'hu' | 'en', m: Measured) => PAGE[lang](JSON.parse(JSON.stringify(operatorFact(m.fact) ?? null)))
 const HUNGARIAN = /[áéíóöőúüű]/i
 
-type Case = { row: string; name: string; m: Measured; hu: 'same' | string }
+/** hu: 'same' = exactly the /status sentence; a RegExp where the page writes a local time the server formats in APP_TZ. */
+type Case = { row: string; name: string; m: Measured; hu: 'same' | string | RegExp }
 const CASES: Case[] = []
 /** Branches that give no operator fact, on purpose: the page shows its fixed line. Keep this list honest and short. */
 const NO_FACT: Array<{ row: string; name: string; m: Measured }> = []
@@ -82,6 +85,7 @@ CASES.push(
   { row: 'weekly', name: 'no source (shown as unreadable, as /status does)', m: quotaMeasure(snap({ status: 'missing', reason: 'no-source' })).sevenDay, hu: 'same' },
   { row: 'five_hour', name: 'a stale reading', m: quotaMeasure(snap({ status: 'stale', ageSec: 7_260 })).fiveHour, hu: 'nem mérhető (elavult leolvasás, 2 óra 1 perc)' },
   { row: 'subscription', name: 'the plan is never in the reading', m: planMeasure(), hu: 'same' },
+  { row: 'five_hour', name: 'a window with a reset time', m: quotaMeasure(snap({ fiveHour: window(41.6, 1_765_000_000) })).fiveHour, hu: /^42% · nullázódik \S/ },
 )
 
 describe('KERET: a window with a reset time', () => {
@@ -126,12 +130,82 @@ describe('ÜTEMEZŐ: the bucket list', () => {
   })
 })
 
+// ---- CSATORNA -----------------------------------------------------------------------------------------------------
+/** A patcher state file and a plugin cache: each version's server.ts holds the markers given. */
+function patchState(state: Record<string, unknown> | null, versions: Record<string, string[]> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), 'opv-patch-'))
+  const root = join(dir, 'cache')
+  for (const [v, markers] of Object.entries(versions)) {
+    mkdirSync(join(root, 'claude-plugins-official', 'telegram', v), { recursive: true })
+    writeFileSync(join(root, 'claude-plugins-official', 'telegram', v, 'server.ts'), markers.join('\n'))
+  }
+  const file = join(dir, 'telegram-plugin-patch.json')
+  if (state) writeFileSync(file, JSON.stringify({ root, ...state }))
+  return file
+}
+const BASE_MARKERS = ALL_PLUGIN_PATCHES.filter(p => p.name !== 'topics' && p.name !== 'react').map(p => p.marker)
+const patchMarker = (name: string) => ALL_PLUGIN_PATCHES.find(p => p.name === name)!.marker
+CASES.push(
+  { row: 'traffic', name: 'no traffic either way', m: trafficMeasure(null, null), hu: 'same' },
+  { row: 'telegram_patch', name: 'the patcher never ran', m: telegramPluginPatchMeasure(patchState(null)), hu: 'same' },
+  { row: 'telegram_patch', name: 'no cache path in the state', m: telegramPluginPatchMeasure(patchState({ root: '' })), hu: 'same' },
+  { row: 'telegram_patch', name: 'no plugin in the cache (the path stays out)', m: telegramPluginPatchMeasure(patchState({})), hu: 'nincs Telegram plugin a cache-ben' },
+  { row: 'telegram_patch', name: 'every patch on two versions', m: telegramPluginPatchMeasure(patchState({}, { '0.0.5': BASE_MARKERS, '0.0.6': BASE_MARKERS })), hu: 'same' },
+  { row: 'telegram_patch', name: 'two patches missing, the switched topics too',
+    m: telegramPluginPatchMeasure(patchState({ topics: 'on', files: [{ version: '0.0.6', status: 'patched' }] },
+      { '0.0.6': BASE_MARKERS.filter(x => x !== patchMarker('fwd') && x !== patchMarker('kbd')) })),
+    hu: 'HIÁNYZIK (továbbítás-jelölő): egy továbbított parancs úgy fut, mint a begépelt; HIÁNYZIK (válaszgombok): a kérdések gomb nélkül mennek ki, a válasz betűvel jön; HIÁNYZIK (témák): a válasz és a gépelés-jelzés nem a témába megy, hanem a témán kívülre' },
+  { row: 'error_log', name: 'no error log file', m: errorLogMeasure(null, 1_765_000_000_000), hu: 'same' },
+  { row: 'error_log', name: 'a new entry in 24 h', m: errorLogMeasure(1_765_000_000_000 - 3_600_000, 1_765_000_000_000), hu: /^új bejegyzés, utolsó \S/ },
+  { row: 'traffic', name: 'both ways, s and ms columns', m: trafficMeasure(1_765_000_000, 1_765_000_123_456), hu: /^bejövő \S.* · kimenő \S/ },
+  { row: 'error_log', name: 'nothing new in 24 h', m: errorLogMeasure(1_765_000_000_000 - 25 * 3600_000, 1_765_000_000_000), hu: 'same' },
+)
+NO_FACT.push(
+  { row: 'telegram_patch', name: 'a cache folder that is not a version', m: telegramPluginPatchMeasure(patchState({}, { 'latest': BASE_MARKERS })) },
+)
+
+describe('CSATORNA: times and free text', () => {
+  it('traffic carries ms; the page writes local times, "nincs" where none', () => {
+    const m = trafficMeasure(1_765_000_000, 1_765_000_123_456)
+    expect(operatorFact(m.fact)).toEqual({ code: 'traffic', params: { last_in: 1_765_000_000_000, last_out: 1_765_000_123_456 } })
+    expect(shown('hu', m)).toMatch(/^bejövő \S.* · kimenő \S/)
+    expect(shown('hu', trafficMeasure(1_765_000_000, null))).toMatch(/ · kimenő nincs$/)
+    expect(shown('en', trafficMeasure(null, null))).toBe('incoming none · outgoing none')
+  })
+  it('a new error log entry carries its time in ms', () => {
+    const now = 1_765_000_000_000
+    const m = errorLogMeasure(now - 3_600_000.4, now)
+    expect(m.text).toMatch(/^új bejegyzés, utolsó /)
+    expect(operatorFact(m.fact)).toEqual({ code: 'error_log_new', params: { at: now - 3_600_000 } })
+    expect(shown('hu', m)).toMatch(/^új bejegyzés, utolsó \S/)
+  })
+  it('the cache path and the recorded reasons never reach the operator', () => {
+    const file = patchState({ files: [{ version: '0.0.6', status: 'failed: /home/owner-name/x' }] }, { '0.0.6': [] })
+    const m = telegramPluginPatchMeasure(file)
+    expect(m.text).toContain('owner-name')
+    const out = JSON.stringify(operatorFact(m.fact))
+    expect(out).not.toContain('owner-name')
+    expect(out).not.toContain(tmpdir())
+    expect(JSON.stringify(operatorFact(telegramPluginPatchMeasure(patchState({})).fact))).not.toContain(tmpdir())
+  })
+  it('the page\'s patch names and effects are the server\'s list; the Hungarian effect is the server\'s own words', () => {
+    expect(ALL_PLUGIN_PATCHES.map(p => p.name)).toEqual([...PLUGIN_PATCH_NAMES])
+    for (const p of ALL_PLUGIN_PATCHES) {
+      expect(LANG.hu![`operator.health.value.patch_effect.${p.name}`], p.name).toBe(p.fallback)
+      expect(LANG.en![`operator.health.value.patch_effect.${p.name}`], p.name).toBeTruthy()
+      expect(LANG.hu![`operator.health.value.patch_name.${p.name}`], p.name).toBeTruthy()
+      expect(LANG.en![`operator.health.value.patch_name.${p.name}`], p.name).toBeTruthy()
+    }
+  })
+})
+
 describe('every row: text and fact from one input; the page writes the fact', () => {
   for (const c of CASES) {
     it(`${c.row}: ${c.name}`, () => {
       const f = operatorFact(c.m.fact)
       expect(f, 'the fact passes the schema').toBeDefined()
-      expect(shown('hu', c.m)).toBe(c.hu === 'same' ? c.m.text : c.hu)
+      if (c.hu instanceof RegExp) expect(shown('hu', c.m)).toMatch(c.hu)
+      else expect(shown('hu', c.m)).toBe(c.hu === 'same' ? c.m.text : c.hu)
       const en = shown('en', c.m)
       expect(en).toBeTruthy()
       expect(en).not.toMatch(HUNGARIAN)
@@ -177,7 +251,5 @@ describe('the codes and the page agree, both ways', () => {
 
 /** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
 const PENDING_BLOCK_CODES = [
-  'traffic', 'patch_no_state', 'patch_no_root', 'patch_no_plugin', 'patch_ok', 'patch_missing',
-  'error_log_none', 'error_log_quiet', 'error_log_new',
   'claude_version', 'storage',
 ]
