@@ -1,0 +1,127 @@
+// OPSERVERTEXTEN1208 part 2 (Samu 92411 #1, 92473; Dani 92470): each operator health row gives its text and its
+// fact from ONE input, the fact passes the schema, and the shipped page writes it. Where the Hungarian page line
+// can be the server's own sentence, it must be exactly that. A branch that gives no fact is listed here by name:
+// the page shows its fixed line there, and the list makes that count visible instead of letting it grow silently.
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+import {
+  versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
+  type Measured,
+} from '../web/system-status.js'
+import { operatorFact, HEALTH_FACT_SCHEMA } from '../web/operator-health-facts.js'
+import type { HealthFact } from '../web/system-status.js'
+
+// ---- the shipped page's factText(), with the shipped language files ----------------------------------------------
+const LANG: Record<string, Record<string, string>> = (() => {
+  const ctx: { window: { _i18n?: Record<string, Record<string, string>> } } = { window: {} }
+  for (const l of ['hu', 'en']) vm.runInNewContext(readFileSync(new URL(`../../web/lang/${l}.js`, import.meta.url), 'utf-8'), ctx)
+  return ctx.window._i18n!
+})()
+const OP = readFileSync(new URL('../../web/operator.js', import.meta.url), 'utf-8')
+const slice = (from: string, to: string) => {
+  const a = OP.indexOf(from)
+  const b = OP.indexOf(to, a)
+  if (a < 0 || b < 0) throw new Error(`not found: ${from}`)
+  return OP.slice(a, b)
+}
+const tFor = (lang: 'hu' | 'en') => (k: string, p: Record<string, unknown> = {}) =>
+  String(LANG[lang]![k] ?? LANG.en![k] ?? k).replace(/\{(\w+)\}/g, (_: string, x: string) => (p[x] != null ? String(p[x]) : `{${x}}`))
+const pageFactText = (lang: 'hu' | 'en') => new Function('t', `${slice('  function fmtSpan(seconds) {', '  function kv(target, pairs)')}
+${slice('  // OPSERVERTEXTEN1208 part 2: a row', '  function renderHealth(health) {')}
+return factText`)(tFor(lang)) as (f: unknown) => string | null
+const PAGE = { hu: pageFactText('hu'), en: pageFactText('en') }
+/** What the operator page shows for a measurement: through the server's schema, then the page. */
+const shown = (lang: 'hu' | 'en', m: Measured) => PAGE[lang](JSON.parse(JSON.stringify(operatorFact(m.fact) ?? null)))
+const HUNGARIAN = /[áéíóöőúüű]/i
+
+type Case = { row: string; name: string; m: Measured; hu: 'same' | string }
+const CASES: Case[] = []
+/** Branches that give no operator fact, on purpose: the page shows its fixed line. Keep this list honest and short. */
+const NO_FACT: Array<{ row: string; name: string; m: Measured }> = []
+
+// ---- MARVEEN -----------------------------------------------------------------------------------------------------
+CASES.push(
+  { row: 'version', name: 'package version and git commit', m: versionMeasure('1.47.0', 'a1b2c3d, 2026-12-08'), hu: 'same' },
+  { row: 'version', name: 'no git', m: versionMeasure('1.47.0', null), hu: 'same' },
+  { row: 'main_session', name: 'tmux session found', m: sessionMeasure(1_000_000 - 720, 1_000_000), hu: 'fut, 12 perc' },
+  { row: 'main_session', name: 'tmux session missing', m: sessionMeasure(null, 1_000_000), hu: 'same' },
+  { row: 'dashboard', name: 'uptime', m: runningMeasure(90_061.7), hu: 'fut, 1 nap 1 óra 1 perc' },
+  { row: 'model', name: 'measured, same as configured (env)', m: modelMeasure('claude-opus-5-5', { model: 'claude-opus-5-5', source: '.env MAIN_AGENT_MODEL', key: 'env' }), hu: 'same' },
+  { row: 'model', name: 'measured, differs (settings)', m: modelMeasure('claude-sonnet-5-5', { model: 'claude-opus-5-5[1m]', source: '.claude/settings.json', key: 'settings' }), hu: 'same' },
+  { row: 'model', name: 'not measured (default)', m: modelMeasure(null, { model: 'claude-opus-5-5', source: 'szállított alapérték', key: 'default' }), hu: 'same' },
+  { row: 'fallback', name: 'on, a chain', m: fallbackMeasure({ enabled: true, chain: ['claude-opus-5-5', 'claude-sonnet-5-5'] }), hu: 'same' },
+  { row: 'fallback', name: 'off', m: fallbackMeasure({ enabled: false, chain: ['claude-opus-5-5'] }), hu: 'same' },
+  { row: 'auth', name: 'OAuth env', m: authMeasure('oauth_env'), hu: 'same' },
+  { row: 'auth', name: 'API key env', m: authMeasure('api_key_env'), hu: 'same' },
+  { row: 'auth', name: 'CLI login', m: authMeasure('cli_login'), hu: 'same' },
+  { row: 'context', name: 'tokens, gate on', m: contextMeasure(123_456, { enabled: true, thresholdTokens: 150_000 }), hu: 'same' },
+  { row: 'context', name: 'no usage, gate off', m: contextMeasure(null, { enabled: false, thresholdTokens: 150_000 }), hu: 'same' },
+  { row: 'context', name: 'over a million', m: contextMeasure(1_234_567, { enabled: true, thresholdTokens: 900 }), hu: 'same' },
+  { row: 'cache', name: 'hit ratio', m: cacheMeasure(true, 0.876), hu: 'same' },
+  { row: 'cache', name: 'no transcript', m: cacheMeasure(false, null), hu: 'same' },
+  { row: 'cache', name: 'no usage in 24 h', m: cacheMeasure(true, null), hu: 'same' },
+)
+NO_FACT.push(
+  { row: 'version', name: 'git answered in another shape', m: versionMeasure('1.47.0', 'fatal: not a git repository') },
+  { row: 'version', name: 'package.json without a version', m: versionMeasure(undefined, 'a1b2c3d, 2026-12-08') },
+)
+
+describe('every row: text and fact from one input; the page writes the fact', () => {
+  for (const c of CASES) {
+    it(`${c.row}: ${c.name}`, () => {
+      const f = operatorFact(c.m.fact)
+      expect(f, 'the fact passes the schema').toBeDefined()
+      expect(shown('hu', c.m)).toBe(c.hu === 'same' ? c.m.text : c.hu)
+      const en = shown('en', c.m)
+      expect(en).toBeTruthy()
+      expect(en).not.toMatch(HUNGARIAN)
+    })
+  }
+})
+
+describe('the listed branches without a fact', () => {
+  for (const c of NO_FACT) {
+    it(`${c.row}: ${c.name} -> the page's fixed line`, () => {
+      expect(operatorFact(c.m.fact)).toBeUndefined()
+      expect(shown('hu', c.m)).toBeNull()
+    })
+  }
+})
+
+describe('the codes and the page agree, both ways', () => {
+  const sample: Record<string, HealthFact> = {}
+  for (const c of CASES) { const f = operatorFact(c.m.fact); if (f) sample[f.code] ??= f }
+  sample.collect_failed = { code: 'collect_failed' }
+
+  it('every code with a measured case has a page text in both languages', () => {
+    for (const f of Object.values(sample)) {
+      expect(PAGE.hu(f), f.code).toBeTruthy()
+      expect(PAGE.en(f), f.code).toBeTruthy()
+    }
+  })
+
+  it('a code the page does not know, or a known one with a missing text param, gives no line (never a raw code)', () => {
+    expect(PAGE.hu({ code: 'brand_new_code', params: {} })).toBeNull()
+    expect(PAGE.hu({ code: '__proto__' })).toBeNull()
+    expect(PAGE.hu({ code: 'auth', params: { mode: 'brand_new_mode' } })).toBeNull()
+    expect(PAGE.hu({ code: 'model', params: { measured: null, configured: 'x', source: 'elsewhere', differs: false } })).toBeNull()
+    expect(PAGE.hu(null)).toBeNull()
+  })
+
+  it('every code in the schema has a measured case here (the coverage grows with the code list)', () => {
+    const covered = new Set(Object.keys(sample))
+    const pending = Object.keys(HEALTH_FACT_SCHEMA).filter(c => !covered.has(c))
+    expect(pending).toEqual(PENDING_BLOCK_CODES)
+  })
+})
+
+/** Codes of blocks whose rows are not yet measured in this PR; each block commit empties its part. */
+const PENDING_BLOCK_CODES = [
+  'quota', 'quota_window_missing', 'quota_window_expired', 'quota_missing', 'quota_stale', 'plan_unknown',
+  'runs_empty', 'runs',
+  'traffic', 'patch_no_state', 'patch_no_root', 'patch_no_plugin', 'patch_ok', 'patch_missing',
+  'error_log_none', 'error_log_quiet', 'error_log_new',
+  'claude_version', 'storage',
+]

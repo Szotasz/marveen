@@ -62,8 +62,9 @@ export interface StatusRow {
   fact?: HealthFact
 }
 
-/** A collector's answer: the text alone, or the text with what it measured. */
-export type Collected = string | { text: string; fact: HealthFact }
+/** A collector's answer: the text alone, or the text with what it measured (a branch without a fact says so). */
+export type Measured = { text: string; fact?: HealthFact }
+export type Collected = string | Measured
 
 export interface StatusBlock {
   title: string
@@ -104,7 +105,9 @@ export async function runCollectors(specs: BlockSpec[], now = Date.now()): Promi
         const got = await r.collect()
         return typeof got === 'string'
           ? { label: r.label, value: got, source: r.source }
-          : { label: r.label, value: got.text, source: r.source, fact: got.fact }
+          : got.fact
+            ? { label: r.label, value: got.text, source: r.source, fact: got.fact }
+            : { label: r.label, value: got.text, source: r.source }
       } catch (err) {
         return { label: r.label, value: null, source: r.source, error: err instanceof Error ? err.message : String(err) }
       }
@@ -254,6 +257,73 @@ export function formatQuota(q: QuotaSnapshot): { fiveHour: string; sevenDay: str
     return { fiveHour: notMeasurable(why), sevenDay: notMeasurable(why) }
   }
   return { fiveHour: quotaWindowText(q.fiveHour), sevenDay: quotaWindowText(q.sevenDay) }
+}
+
+// ---- row measurements: the text and the fact from ONE input (OPSERVERTEXTEN1208 part 2, Samu 92411 #1) ----------
+// Each takes what its collector read and returns both; the collectors below only read. A branch that returns no
+// fact is listed in operator-health-coverage.test.ts: the operator page shows its own fixed line there.
+
+// MARVEEN / Verzió. gitLine is `git log -1 --format=%h, %cs`, or null when git did not answer.
+export function versionMeasure(version: string | undefined, gitLine: string | null): Measured {
+  const text = `${version ?? '?'}${gitLine === null ? ' (commit nem mérhető: nincs git)' : ` (${gitLine})`}`
+  if (gitLine === null) return { text, fact: { code: 'version', params: { version: version ?? '?', commit: null, date: null } } }
+  const m = /^([0-9a-f]{7,12}), (\d{4}-\d{2}-\d{2})$/.exec(gitLine)
+  if (!m) return { text }
+  return { text, fact: { code: 'version', params: { version: version ?? '?', commit: m[1]!, date: m[2]! } } }
+}
+
+// MARVEEN / Fő session (since = tmux session_created, s) and Dashboard (the process uptime, s).
+export function sessionMeasure(since: number | null, nowSec: number): Measured {
+  if (since === null) return { text: notMeasurable('a tmux session nem található'), fact: { code: 'session_missing' } }
+  return runningMeasure(nowSec - since)
+}
+export function runningMeasure(sec: number): Measured {
+  const s = Math.max(0, Math.floor(sec))
+  return { text: `fut, ${formatDuration(s)}`, fact: { code: 'running_for', params: { seconds: s } } }
+}
+
+// MARVEEN / Modell.
+export function modelMeasure(measured: string | null, conf: { model: string; source: string; key: ModelSourceKey }): Measured {
+  const differs = measured !== null && modelsDiffer(conf.model, measured)
+  const m = measured ? `${measured} (mérve)` : notMeasurable('nincs assistant-sor a transzkriptben')
+  return {
+    text: `${m} · beállítva ${conf.model} (${conf.source})${differs ? ' · ELTÉR a beállítottól' : ''}`,
+    fact: { code: 'model', params: { measured: measured || null, configured: conf.model, source: conf.key, differs } },
+  }
+}
+
+// MARVEEN / Fallback.
+export function fallbackMeasure(cfg: { enabled: boolean; chain: string[] }): Measured {
+  return {
+    text: `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`,
+    fact: { code: 'fallback', params: { enabled: cfg.enabled, chain: [...cfg.chain] } },
+  }
+}
+
+// MARVEEN / Auth.
+export type AuthMode = 'oauth_env' | 'api_key_env' | 'cli_login'
+export function authMeasure(mode: AuthMode): Measured {
+  const text = mode === 'oauth_env' ? 'OAuth token (env)'
+    : mode === 'api_key_env' ? 'API kulcs (env)'
+      : notMeasurable('nincs env-token; a CLI saját bejelentkezése')
+  return { text, fact: { code: 'auth', params: { mode } } }
+}
+
+// MARVEEN / Kontextus.
+export function contextMeasure(tokens: number | null, gate: { enabled: boolean; thresholdTokens: number }): Measured {
+  const clear = gate.enabled ? `/clear küszöb ${formatTokens(gate.thresholdTokens)}` : '/clear gate kikapcsolva'
+  return {
+    text: `${tokens === null ? notMeasurable('nincs usage a transzkriptben') : formatTokens(tokens)} · ${clear}`,
+    fact: { code: 'context', params: { tokens, gate: gate.enabled, threshold: gate.enabled ? gate.thresholdTokens : null } },
+  }
+}
+
+// MARVEEN / Cache. hasTranscript false: no transcript file; ratio null: no usage in the window.
+export function cacheMeasure(hasTranscript: boolean, ratio: number | null): Measured {
+  if (!hasTranscript) return { text: notMeasurable('nincs transzkript'), fact: { code: 'cache_no_transcript' } }
+  if (ratio === null) return { text: notMeasurable('nincs usage az utolsó 24 órában'), fact: { code: 'cache_no_usage' } }
+  const percent = Math.round(ratio * 100)
+  return { text: `${percent}% találat (24 óra)`, fact: { code: 'cache', params: { percent } } }
 }
 
 // ---- the live collectors ----------------------------------------------------
@@ -429,15 +499,16 @@ function newestTranscript(): string | null {
   return files.length ? join(dir, files[0].f) : null
 }
 
-export function configuredModelWithSource(): { model: string; source: string } {
+export type ModelSourceKey = 'env' | 'settings' | 'default'
+export function configuredModelWithSource(): { model: string; source: string; key: ModelSourceKey } {
   const model = readConfiguredMainModel(PROJECT_ROOT)
   const env = readEnvFile(['MAIN_AGENT_MODEL']).MAIN_AGENT_MODEL?.trim()
-  if (env) return { model, source: '.env MAIN_AGENT_MODEL' }
+  if (env) return { model, source: '.env MAIN_AGENT_MODEL', key: 'env' }
   try {
     const parsed = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8'))
-    if (typeof parsed?.model === 'string' && parsed.model.trim()) return { model, source: '.claude/settings.json' }
+    if (typeof parsed?.model === 'string' && parsed.model.trim()) return { model, source: '.claude/settings.json', key: 'settings' }
   } catch { /* fall through */ }
-  return { model, source: 'szállított alapérték' }
+  return { model, source: 'szállított alapérték', key: 'default' }
 }
 
 function dirSizeBytes(dir: string, budget = { entries: 50_000 }): number {
@@ -469,70 +540,57 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           label: 'Verzió', source: 'package.json, git log -1',
           collect: async () => {
             const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf-8')) as { version?: string }
-            let commit = ''
+            let gitLine: string | null
             try {
               const { stdout } = await execFileAsync('git', ['-C', PROJECT_ROOT, 'log', '-1', '--format=%h, %cs'], { timeout: 5_000 })
-              commit = ` (${stdout.trim()})`
+              gitLine = stdout.trim()
             } catch {
-              commit = ' (commit nem mérhető: nincs git)'
+              gitLine = null
             }
-            return `${pkg.version ?? '?'}${commit}`
+            return versionMeasure(pkg.version, gitLine)
           },
         },
         {
           label: 'Fő session', source: 'tmux #{session_created}',
-          collect: () => {
-            const since = getAgentRunningSince(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION)
-            if (since === null) return notMeasurable('a tmux session nem található')
-            return `fut, ${formatDuration(Math.floor(now / 1000) - since)}`
-          },
+          collect: () => sessionMeasure(getAgentRunningSince(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION), Math.floor(now / 1000)),
         },
         {
           label: 'Dashboard', source: 'process.uptime()',
-          collect: () => `fut, ${formatDuration(Math.floor(process.uptime()))}`,
+          collect: () => runningMeasure(process.uptime()),
         },
         {
           label: 'Modell', source: 'transzkript (mérve), konfig-lánc (beállítva)',
-          collect: () => {
-            const measured = readActiveModelFromProjectDir(PROJECT_ROOT, undefined, configDirFor(MAIN_AGENT_ID))
-            const conf = configuredModelWithSource()
-            const m = measured ? `${measured} (mérve)` : notMeasurable('nincs assistant-sor a transzkriptben')
-            const warn = measured && modelsDiffer(conf.model, measured) ? ' · ELTÉR a beállítottól' : ''
-            return `${m} · beállítva ${conf.model} (${conf.source})${warn}`
-          },
+          collect: () => modelMeasure(
+            readActiveModelFromProjectDir(PROJECT_ROOT, undefined, configDirFor(MAIN_AGENT_ID)) || null,
+            configuredModelWithSource(),
+          ),
         },
         {
           label: 'Fallback', source: 'store/model-fallback.json',
-          collect: () => {
-            const cfg = readModelFallbackConfig()
-            return `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`
-          },
+          collect: () => fallbackMeasure(readModelFallbackConfig()),
         },
         {
           label: 'Auth', source: 'env',
           collect: () => {
             const env = readEnvFile(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'])
-            if (process.env.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN) return 'OAuth token (env)'
-            if (process.env.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY) return 'API kulcs (env)'
-            return notMeasurable('nincs env-token; a CLI saját bejelentkezése')
+            if (process.env.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN) return authMeasure('oauth_env')
+            if (process.env.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY) return authMeasure('api_key_env')
+            return authMeasure('cli_login')
           },
         },
         {
           label: 'Kontextus', source: 'transzkript usage, store/context-restart-gate.json',
-          collect: () => {
-            const tokens = readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID))
-            const gate = readGateConfig(MAIN_AGENT_ID)
-            const clear = gate.enabled ? `/clear küszöb ${formatTokens(gate.thresholdTokens)}` : '/clear gate kikapcsolva'
-            return `${tokens === null ? notMeasurable('nincs usage a transzkriptben') : formatTokens(tokens)} · ${clear}`
-          },
+          collect: () => contextMeasure(
+            readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID)),
+            readGateConfig(MAIN_AGENT_ID),
+          ),
         },
         {
           label: 'Cache', source: 'transzkript usage, utolsó 24 óra',
           collect: () => {
             const file = newestTranscript()
-            if (!file) return notMeasurable('nincs transzkript')
-            const ratio = cacheHitRatio(readFileSync(file, 'utf-8').split('\n'), now - 24 * 3600_000)
-            return ratio === null ? notMeasurable('nincs usage az utolsó 24 órában') : `${Math.round(ratio * 100)}% találat (24 óra)`
+            if (!file) return cacheMeasure(false, null)
+            return cacheMeasure(true, cacheHitRatio(readFileSync(file, 'utf-8').split('\n'), now - 24 * 3600_000))
           },
         },
       ],

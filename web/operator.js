@@ -105,7 +105,11 @@
 
   function fmtDuration(sinceSec) {
     if (!sinceSec) return '–'
-    let s = Math.max(0, Math.floor(Date.now() / 1000) - sinceSec)
+    return fmtSpan(Math.floor(Date.now() / 1000) - sinceSec)
+  }
+
+  function fmtSpan(seconds) {
+    let s = Math.max(0, Math.floor(seconds))
     const d = Math.floor(s / 86400); s -= d * 86400
     const h = Math.floor(s / 3600); s -= h * 3600
     const m = Math.floor(s / 60)
@@ -320,8 +324,38 @@
 
   // OPSERVERTEXTEN1208 part 2: a row's value by its code. Each entry returns the line, or null when it cannot write
   // it (an unknown outcome, a missing param): then the row shows the server's text, never a raw code.
+  // need(): a key the language files do not know throws, so factText() gives up and the row shows the fixed line.
+  function need(key, vars) {
+    const s = t(key, vars)
+    if (s === key) throw new Error('missing text ' + key)
+    return s
+  }
+  function fmtTokens(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + 'm'
+    if (n >= 1000) return Math.round(n / 1000) + 'k'
+    return String(n)
+  }
+  const V = 'operator.health.value.'
   const FACT_TEXT = {
-    collect_failed: () => t('operator.health.value.collect_failed'),
+    collect_failed: () => need(V + 'collect_failed'),
+    // MARVEEN
+    version: (p) => p.commit && p.date
+      ? need(V + 'version', { version: p.version, commit: p.commit, date: p.date })
+      : need(V + 'version_no_commit', { version: p.version }),
+    running_for: (p) => need(V + 'running_for', { duration: fmtSpan(p.seconds) }),
+    session_missing: () => need(V + 'session_missing'),
+    model: (p) => [
+      p.measured ? need(V + 'model_measured', { model: p.measured }) : need(V + 'model_unmeasured'),
+      need(V + 'model_configured', { model: p.configured, source: need(V + 'model_source.' + p.source) }),
+      ...(p.differs ? [need(V + 'model_differs')] : []),
+    ].join(' · '),
+    fallback: (p) => need(V + (p.enabled ? 'on' : 'off')) + ' · ' + p.chain.join(' -> '),
+    auth: (p) => need(V + 'auth.' + p.mode),
+    context: (p) => (p.tokens === null ? need(V + 'context_unmeasured') : fmtTokens(p.tokens)) + ' · ' +
+      (p.gate ? need(V + 'context_gate', { threshold: fmtTokens(p.threshold) }) : need(V + 'context_gate_off')),
+    cache: (p) => need(V + 'cache', { percent: p.percent }),
+    cache_no_transcript: () => need(V + 'cache_no_transcript'),
+    cache_no_usage: () => need(V + 'cache_no_usage'),
   }
   function factText(fact) {
     if (!fact || typeof fact.code !== 'string' || !Object.hasOwn(FACT_TEXT, fact.code)) return null

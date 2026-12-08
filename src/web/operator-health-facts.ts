@@ -12,6 +12,8 @@ const nullable = (r: Rule): Rule => (v) => v === null || r(v)
 const oneOf = (...xs: string[]): Rule => (v) => typeof v === 'string' && xs.includes(v)
 const listOf = (r: Rule, max: number): Rule => (v) => Array.isArray(v) && v.length <= max && v.every(r)
 const bool: Rule = (v) => typeof v === 'boolean'
+/** A finite, non-negative number up to max (not only whole: the DB size comes in 0.1 MB steps). */
+const amount = (max: number): Rule => (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max
 
 export const SEMVER_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z]{1,16}(?:\.[0-9A-Za-z]{1,16}){0,3})?$/
 export const SHA_RE = /^[0-9a-f]{7,12}$/
@@ -73,7 +75,7 @@ export const HEALTH_FACT_SCHEMA: Readonly<Record<string, Readonly<Record<string,
   error_log_new: { at: ms },
   // RENDSZER
   claude_version: { version: semver },
-  storage: { db_mb: nullable(count), store_bytes: nullable(bytes), free_bytes: bytes },
+  storage: { db_mb: nullable(amount(1e9)), store_bytes: nullable(bytes), free_bytes: bytes },
   // the projection's own: a collector that threw (Dani 92470; the text goes to the server log only)
   collect_failed: {},
 }

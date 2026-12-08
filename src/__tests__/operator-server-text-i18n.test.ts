@@ -40,6 +40,7 @@ function renderHealth(lang: 'hu' | 'en', health: unknown): string[] {
   const document = { createElement: (tag: string) => node(tag) }
   const src = `${slice('  function tOr(key, fallback) {', '  function applyI18n() {')}
 ${slice('  function el(tag, text, cls) {', '  function show(id, on)')}
+${slice('  function fmtSpan(seconds) {', '  function kv(target, pairs)')}
 ${slice('  // OPSERVERTEXTEN1208 part 2: a row', '  function renderHealth(health) {')}
 ${slice('  function renderHealth(health) {', '\n  }\n') }
   }
