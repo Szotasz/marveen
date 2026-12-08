@@ -65,6 +65,18 @@ describe('the Claude step markup', () => {
     expect(html).toContain('<div id="onbRouterSection" hidden>')
   })
 
+  // HOSTINGERWIZKEY1208: the status names a stored key to the owner's session only; then the field may stay empty.
+  it('a stored router key: the section says so and the field stays, with no value in the markup', () => {
+    const stored = step1({ claudeAuthPresent: false, router: { ...ROUTER, keyStored: true } })
+    expect(stored).toContain('<div id="onbRouterSection" hidden data-key-stored="1">')
+    const section = inner(stored, '<div id="onbRouterSection" hidden data-key-stored="1">')
+    expect(section).toContain('<div class="onb-hint" id="onbRouterKeyStored">onboarding.router.key_stored</div>')
+    expect(section).toContain('<input id="onbRouterKey" type="password"')
+    const none = step1({ claudeAuthPresent: false, router: ROUTER })
+    expect(none).not.toContain('data-key-stored')
+    expect(none).not.toContain('onbRouterKeyStored')
+  })
+
   it('once a credential is stored, no login is offered', () => {
     expect(step1({ claudeAuthPresent: true, agentsRunning: true })).not.toContain('onbLoginBtn')
   })
@@ -89,6 +101,13 @@ describe('the wiring', () => {
     expect(code).toContain("fetch('/api/claude-plans/login/code'")
   })
 
+  it('an empty router field asks for the stored key only when the section says one is stored; a typed key is sent', () => {
+    const click = step2.slice(step2.indexOf("if (authBtn) authBtn.addEventListener('click'"), step2.indexOf('const launchBtn'))
+    expect(click).toContain("const useStored = router && !routerKey && !!(document.getElementById('onbRouterSection') || { dataset: {} }).dataset.keyStored")
+    expect(click).toContain("if (router && !routerKey && !useStored) { onbMsg(t('onboarding.router.key_empty'), true); return }")
+    expect(click).toContain('const payload = useStored ? { useStoredRouterKey: true, routerModel } : router ? { routerKey, routerModel } : { token }')
+  })
+
   it('the paste path is still the save button\'s and posts to the wizard\'s own route', () => {
     expect(step2).toContain("fetch('/api/onboarding/claude-auth'")
     expect(step2).toContain("(document.getElementById('onbToken').value || '').trim()")
@@ -101,6 +120,9 @@ describe('texts', () => {
       const src = readFileSync(join(__dirname, '../../web/lang', file), 'utf-8')
       for (const k of ['login_hint', 'login_btn', 'login_cancel', 'paste_fallback']) {
         expect(src, `${file} ${k}`).toMatch(new RegExp(`'onboarding\\.step1\\.${k}': '[^']+'`))
+      }
+      for (const k of ['router.key_stored', 'auth_err.router_no_stored_key']) {
+        expect(src, `${file} ${k}`).toContain(`'onboarding.${k}': '`)
       }
     }
   })

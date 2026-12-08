@@ -28,7 +28,7 @@ import { deployment } from '../deployment.js'
 import { installLang, switchInstallLanguage, type RunResult } from '../install-lang-switch.js'
 import {
   applyMainRouter, checkRouterKey, HOSTINGER_ROUTER_DEFAULT_MODEL, HOSTINGER_ROUTER_MODELS, resolveRouterModel, routerAuthPresent,
-  routerAvailable,
+  routerAvailable, routerKeyStored,
 } from '../hostinger-router.js'
 import { writeAgentAuthMode } from '../agent-config.js'
 import { deleteSecret } from '../vault.js'
@@ -455,8 +455,13 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       deployment: deployment(),
       installLang: installLang(readEnvValue),
       // HOSTINGERROUTER1122: the router choice in the Claude step, only on a Hostinger install (never preselected).
+      // HOSTINGERWIZKEY1208 (Samu 92158 A, Dani 92154): keyStored only to the owner's session, the one that may use the
+      // stored key; any other caller sees no field, whether a key is stored or not.
       router: routerAvailable(PROJECT_ROOT)
-        ? { available: true, models: [...HOSTINGER_ROUTER_MODELS], defaultModel: HOSTINGER_ROUTER_DEFAULT_MODEL }
+        ? {
+          available: true, models: [...HOSTINGER_ROUTER_MODELS], defaultModel: HOSTINGER_ROUTER_DEFAULT_MODEL,
+          ...(mayActAsOwner(ctx.auth, req) && routerKeyStored() ? { keyStored: true } : {}),
+        }
         : { available: false },
     })
     return true
@@ -694,7 +699,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       refuseOwner(res, OWNER_SESSION_REQUIRED.error)
       return true
     }
-    let body: { token?: string; apiKey?: string; routerKey?: string; routerModel?: string } = {}
+    let body: { token?: string; apiKey?: string; routerKey?: string; routerModel?: string; useStoredRouterKey?: boolean } = {}
     const raw = await readBodyOrRefuse(req, res)
     if (!raw) return true
     try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
@@ -703,17 +708,24 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     // install only and never preselected. Same gate as the subscription token above; the same rules and the same write
     // as the main agent card's switch (hostinger-router.ts). No live probe: every router call is billed in the owner's
     // credits, so the key is stored unverified and the next launch tells.
-    if (body.routerKey !== undefined) {
-      if (body.token || body.apiKey) { json(res, { error: 'Either the Claude token or the Hostinger AI Router key, not both.', reason: 'mixed' }, 400); return true }
+    // HOSTINGERWIZKEY1208 (Samu 92158 A, Dani 92154): useStoredRouterKey switches the router on with the key already in
+    // the vault (the compose environment's, #3392), on the same write as a pasted one. Only the owner's session may: the
+    // key spends the owner's credits. The first-run pass keeps the paste, and its refusal is the same whether a key is
+    // stored or not.
+    if (body.routerKey !== undefined || body.useStoredRouterKey !== undefined) {
+      const stored = body.useStoredRouterKey === true
+      if (body.token || body.apiKey || (stored && body.routerKey !== undefined)) { json(res, { error: 'Either the Claude token or the Hostinger AI Router key, not both.', reason: 'mixed' }, 400); return true }
       if (!routerAvailable(PROJECT_ROOT)) { json(res, { error: 'The Hostinger AI Router is offered only on a Hostinger install.', reason: 'router-unavailable' }, 409); return true }
-      const routerKey = String(body.routerKey ?? '').trim()
-      const bad = checkRouterKey(routerKey)
+      if (stored && !mayActAsOwner(ctx.auth, req)) { refuseOwner(res, OWNER_SESSION_REQUIRED.error); return true }
+      const routerKey = stored ? '' : String(body.routerKey ?? '').trim()
+      const bad = stored ? null : checkRouterKey(routerKey)
       if (bad) { json(res, { error: bad, reason: 'bad-key' }, 400); return true }
+      if (stored && !routerKeyStored()) { json(res, { error: 'No Hostinger AI Router key is stored.', reason: 'no-stored-key' }, 409); return true }
       const model = resolveRouterModel(body.routerModel)
       if (!model) { json(res, { error: 'Unknown Hostinger AI Router model.', reason: 'bad-model' }, 400); return true }
       const hadAuthBeforeRouter = await claudeAuthPresent()
       try {
-        applyMainRouter(MAIN_AGENT_ID, routerKey, model)
+        applyMainRouter(MAIN_AGENT_ID, stored ? null : routerKey, model)
         // an "api" left next to a custom provider is a launch conflict (main-auth.ts)
         writeAgentAuthMode(MAIN_AGENT_ID, 'shared')
         // as the main agent card's router switch does (agents.ts): an API key stored earlier leaves the vault
