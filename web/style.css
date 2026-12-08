@@ -4781,6 +4781,8 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .vault-add-fields .vault-field-group:last-child {
   grid-column: 1 / -1;
 }
+/* DESKTOPPAIRUI1208: display:grid above outranks the browser's [hidden] default. */
+.vault-add-fields[hidden] { display: none; }
 .vault-field-group { display: flex; flex-direction: column; gap: 4px; }
 .vault-field-label {
   font-size: 11px;
@@ -5048,6 +5050,12 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .ssh-key-badge.expired { background: rgba(239,68,68,.15); color: #dc2626; }
 .desktop-pair-qr:empty { display: none; }
 .desktop-pair-qr { max-width: 240px; margin-top: 8px; background: #fff; }
+/* DESKTOPPAIRUI1208: the pair panel keeps its note and button inside the grid (they hide with it), so they take a full
+   row instead of a grid cell stretched to the row's height. The badges sit under the name, which keeps its width. */
+#desktopPairPanel .vault-add-fields > .vault-add-actions,
+#desktopPairPanel .vault-add-fields > .web-login-hint,
+#desktopPairResult > .vault-field-group { grid-column: 1 / -1; }
+.desktop-card-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 [data-theme="dark"] .ssh-key-badge.ok { color: #4ade80; }
 [data-theme="dark"] .ssh-key-badge.missing { color: #fbbf24; }
 [data-theme="dark"] .ssh-key-badge.expired { color: #f87171; }

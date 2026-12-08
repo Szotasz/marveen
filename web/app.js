@@ -13042,7 +13042,7 @@ function renderDesktops() {
     const agentsLine = agentList.length
       ? t('vault.desktop.card.agents', { agents })
       : t('vault.desktop.card.no_agents')
-    const time = d.lease ? new Date(d.lease.expiresAt * 1000).toLocaleString(window._lang === 'en' ? 'en-GB' : 'hu-HU') : ''
+    const time = d.lease ? _desktopTime(new Date(d.lease.expiresAt * 1000)) : ''
     const lease = d.lease
       ? t('vault.desktop.card.leased', { agent: escapeHtml(d.lease.agent), time })
       : t('vault.desktop.card.free')
@@ -13055,10 +13055,12 @@ function renderDesktops() {
         <div class="ssh-card-title">
           <div class="ssh-card-name" title="${escapeHtml(d.label || d.id)}">${escapeHtml(d.label || d.id)}</div>
           <div class="ssh-card-desc">${escapeHtml(d.id)}</div>
+          <div class="desktop-card-badges">
+            ${d.disabled ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.disabled'))}</span>` : ''}
+            ${d.hasBearerKey ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.bearer_key'))}</span>` : ''}
+            ${d.pairing ? `<span class="ssh-key-badge ${({ online: 'ok', offline: 'missing', orphaned: 'expired' })[d.pairing.status] || ''}">${escapeHtml(t(_DESKTOP_PAIRING_LABEL[d.pairing.status] || 'vault.desktop.card.pairing.offline'))}</span>` : ''}
+          </div>
         </div>
-        ${d.disabled ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.disabled'))}</span>` : ''}
-        ${d.hasBearerKey ? `<span class="ssh-key-badge">${escapeHtml(t('vault.desktop.card.bearer_key'))}</span>` : ''}
-        ${d.pairing ? `<span class="ssh-key-badge ${({ online: 'ok', offline: 'missing', orphaned: 'expired' })[d.pairing.status] || ''}">${escapeHtml(t(_DESKTOP_PAIRING_LABEL[d.pairing.status] || 'vault.desktop.card.pairing.offline'))}</span>` : ''}
       </div>
       <div class="ssh-card-meta">
         <div class="ssh-card-row web-login-agents-row">
@@ -13123,7 +13125,8 @@ function renderDesktops() {
         const res = await fetch(`/api/desktops/${encodeURIComponent(btn.dataset.id)}/pairing`, { method: 'DELETE' })
         const data = await res.json().catch(() => ({}))
         if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
-        showToast(t('vault.desktop.toast.unpaired'), 'success')
+        // null: this platform could not end the live session, it lasts until it drops; say so rather than claim it was cut.
+        showToast(t(data.sessionsEnded === null ? 'vault.desktop.toast.unpaired_live' : 'vault.desktop.toast.unpaired'), 'success')
         _showDesktopRestartNote(data.restartAgents)
         await loadDesktops()
         return
@@ -13152,10 +13155,16 @@ const _DESKTOP_PAIRING_LABEL = {
   orphaned: 'vault.desktop.card.pairing.orphaned',
 }
 
+// DESKTOPPAIRUI1208: a card's date and time, to the minute with a leading zero, in no-break spaces so the line does
+// not wrap inside it ("2026. / 12. 08.").
+function _desktopTime(date) {
+  const locale = window._lang === 'en' ? 'en-GB' : 'hu-HU'
+  return date.toLocaleString(locale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(/\s/g, '\u00a0')
+}
+
 // DESKTOPPAIR1207: the pairing line of a paired machine's card. Pure, so the tests can run it.
 function _desktopPairingLine(p) {
-  const locale = window._lang === 'en' ? 'en-GB' : 'hu-HU'
-  const seen = p.lastSeenAt ? new Date(p.lastSeenAt * 1000).toLocaleString(locale) : t('vault.desktop.card.pairing.never_seen')
+  const seen = p.lastSeenAt ? _desktopTime(new Date(p.lastSeenAt * 1000)) : t('vault.desktop.card.pairing.never_seen')
   return t('vault.desktop.card.pairing.line', { port: p.listenPort, seen })
 }
 

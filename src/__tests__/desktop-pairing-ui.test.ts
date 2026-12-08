@@ -61,7 +61,7 @@ describe('pairing a machine from the Desktops section', () => {
   })
 
   it('the pairing line names the port and the last time the machine was seen, or that it never was', () => {
-    const src = between(JS, 'function _desktopPairingLine(p)', '\n}\n') + '\n}'
+    const src = between(JS, 'function _desktopTime(date)', '\n}\n') + '\n}\n' + between(JS, 'function _desktopPairingLine(p)', '\n}\n') + '\n}'
     const calls: Array<[string, Record<string, unknown> | undefined]> = []
     const t = (k: string, p?: Record<string, unknown>) => { calls.push([k, p]); return k === 'vault.desktop.card.pairing.never_seen' ? 'never' : `${k}:${JSON.stringify(p)}` }
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
