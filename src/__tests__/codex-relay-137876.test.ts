@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
+import { logger } from '../logger.js'
 import {
   codexPhysicalPath,
   codexRelayDeniedReadRoots,
@@ -10,6 +11,7 @@ import {
   codexRelayMxdRunDir,
   preflightCodexHome,
   renderCodexConfig,
+  RELAY_DAEMON_FOLDER_NOTICE,
   renderCodexOverrides,
   scaffoldCodexHome,
 } from '../web/agent-engine.js'
@@ -215,6 +217,48 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     writeFileSync(join(fullHome, 'config.toml'), full)
     scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
     expect(readFileSync(join(fullHome, 'config.toml'), 'utf8')).toBe(full)
+  })
+
+  it('T6 the added line is written by rename, not in place (#3388 N1)', () => {
+    const old = validSeat().replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(home, 'config.toml'), old)
+    // A second hard link sees an in-place write but not a rename over the path.
+    linkSync(join(home, 'config.toml'), join(root, 'witness.toml'))
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toContain('daemon_auto_start = false')
+    expect(readFileSync(join(root, 'witness.toml'), 'utf8')).toBe(old)
+  })
+
+  // #3338 follow-up (decision B): an old daemon folder in a relay seat is only reported at start.
+  // Every entry with its content, so a rewrite of any seat file is caught, not only a rename or a delete (Dani, #3389 N1).
+  const seatState = (): string => JSON.stringify(readdirSync(home, { recursive: true }).map(String).sort()
+    .map(p => [p, statSync(join(home, p)).isFile() ? readFileSync(join(home, p), 'utf8') : '<dir>']))
+  const daemonWarnings = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(call => call[1] === RELAY_DAEMON_FOLDER_NOTICE)
+
+  it('T8 a relay seat holding packages/app-server-daemon gets the start notice, and nothing in the seat changes', () => {
+    validSeat()
+    mkdirSync(join(home, 'packages', 'app-server-daemon', 'current'), { recursive: true })
+    writeFileSync(join(home, 'packages', 'app-server-daemon', 'daemon.pid'), '{"pid":1}')
+    const before = seatState()
+    const spy = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(daemonWarnings(spy)).toEqual([[{ home }, RELAY_DAEMON_FOLDER_NOTICE]])
+    expect(seatState()).toBe(before)
+    // The notice names the folder, never a file below it.
+    expect(JSON.stringify(spy.mock.calls)).not.toContain('app-server-daemon/')
+  })
+
+  it('T8 no notice without the folder, for a full-access seat or for an overrides seat', () => {
+    validSeat()
+    const spy = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    const fullHome = join(root, 'full-home')
+    mkdirSync(join(fullHome, 'packages', 'app-server-daemon'), { recursive: true })
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    const sharedHome = join(root, 'shared-home')
+    mkdirSync(join(sharedHome, 'packages', 'app-server-daemon'), { recursive: true })
+    scaffoldCodexHome(sharedHome, ws, servers, 'overrides', opts)
+    expect(daemonWarnings(spy)).toEqual([])
   })
 
   it('T6 seeds a missing home under a symlink and accepts it after creation', () => {

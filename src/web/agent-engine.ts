@@ -802,8 +802,20 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   } else if (renderOpts.profile === 'relay' && addRelayDaemonAutoStartOff(configPath)) {
     logger.info({ configPath }, 'codexSandbox=relay: added daemon_auto_start = false to a seat rendered before #3338')
   }
+  // #3338 follow-up: a daemon Codex installed before daemon_auto_start = false can keep the agent hanging. This only
+  // tells the operator; the daemon, its processes and its folder are left as they are (decision: no automatic stop).
+  if (renderOpts.profile === 'relay' && existsSync(join(home, 'packages', 'app-server-daemon'))) {
+    logger.warn({ home }, RELAY_DAEMON_FOLDER_NOTICE)
+  }
   syncCodexInstructions(workspace)
 }
+
+export const RELAY_DAEMON_FOLDER_NOTICE = 'codexSandbox=relay: this Codex seat holds packages/app-server-daemon, a Codex app-server daemon '
+  + 'installed before daemon_auto_start = false (#3338). If the agent hangs at startup with a bubblewrap "Permission denied" '
+  + 'error, stop the agent, run `codex app-server daemon stop` with CODEX_HOME set to this seat, move the '
+  + 'packages/app-server-daemon folder aside (do not delete it), and start the agent again. These are the steps reported '
+  + 'on #3338; we have not measured them end to end. The Codex updater process (app-server daemon pid-update-loop) '
+  + 'keeps running after the stop. The dashboard does not touch the daemon or the folder.'
 
 // #3338 follow-up: a relay seat rendered before the renderer wrote daemon_auto_start = false keeps working without it,
 // because the seat is seeded once. The check above has just accepted the file, so its [features] table holds
