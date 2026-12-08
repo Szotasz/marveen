@@ -9184,6 +9184,9 @@ function resetScheduleForm() {
     el.value = el.defaultValue = ''
   }
   document.getElementById('schedulePreCheckGroup').hidden = true
+  const commandEl = document.getElementById('scheduleCommand')
+  commandEl.value = commandEl.defaultValue = ''
+  document.getElementById('scheduleCommandGroup').hidden = true
   scheduleFrequency.value = 'daily'
   document.getElementById('scheduleTime').value = '09:00'
   document.getElementById('scheduleCustomCron').value = ''
@@ -9194,6 +9197,7 @@ function resetScheduleForm() {
   expandAnswers = []
   document.getElementById('scheduleEditName').value = ''
   document.getElementById('scheduleType').value = 'task'
+  document.getElementById('scheduleType').disabled = false
   document.getElementById('heartbeatTemplateGroup').hidden = true
   document.getElementById('heartbeatTemplate').value = ''
   saveScheduleBtn.disabled = false
@@ -9901,9 +9905,16 @@ function openEditSchedule(task) {
     preCheckTimeoutEl.value = preCheckTimeoutEl.defaultValue = task.preCheckTimeoutSeconds ?? ''
     document.getElementById('schedulePreCheckGroup').hidden = false
 
-    // Set type (heartbeat or task; custom types fall back to task)
+    // Set type (heartbeat, command or task; custom types fall back to task). A command task keeps its type
+    // (a save would otherwise rewrite it to 'task') and shows its command; the type is not editable here.
     const typeEl = document.getElementById('scheduleType')
-    typeEl.value = (task.type === 'heartbeat') ? 'heartbeat' : 'task'
+    typeEl.value = ['heartbeat', 'command'].includes(task.type) ? task.type : 'task'
+    if (task.type === 'command') {
+      typeEl.disabled = true
+      const commandEl = document.getElementById('scheduleCommand')
+      commandEl.value = commandEl.defaultValue = typeof task.command === 'string' ? task.command : ''
+      document.getElementById('scheduleCommandGroup').hidden = false
+    }
     document.getElementById('heartbeatTemplateGroup').hidden = typeEl.value !== 'heartbeat'
 
     // Set agent
@@ -10038,12 +10049,16 @@ saveScheduleBtn.addEventListener('click', async () => {
   const preCheckEl = document.getElementById('schedulePreCheck')
   if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null
   const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
+  // command is an owner field too (OWNEREXEC1109): sent only when changed
+  const commandEl = document.getElementById('scheduleCommand')
+  if (commandEl.value.trim() !== commandEl.defaultValue.trim()) advanced.command = commandEl.value.trim()
   if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {
     advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null
   }
 
   if (!name) { document.getElementById('scheduleName').focus(); return }
   if (!prompt) { document.getElementById('schedulePrompt').focus(); return }
+  if (type === 'command' && !commandEl.value.trim()) { commandEl.focus(); return }
   if (!schedule) { showToast(t('tasks.toast.select_schedule'), 'warn'); return }
 
   saveScheduleBtn.disabled = true
