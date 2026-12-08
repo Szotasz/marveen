@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
@@ -166,6 +166,55 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(() => scaffoldCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
     expect(() => preflightCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
     expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+  })
+
+  it('T6 a seat rendered before #3338 gets daemon_auto_start = false at the next start, and only that line', () => {
+    const content = validSeat()
+    // The pre-#3338 renderer wrote the same file without this one line.
+    const old = content.replace('daemon_auto_start = false\n', '')
+    expect(old).not.toBe(content)
+    writeFileSync(join(home, 'config.toml'), old, { mode: 0o600 })
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    expect(statSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    expect(() => preflightCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
+  })
+
+  it('T6 the added line keeps an operator edit and goes under [features], after apps = false', () => {
+    const content = validSeat()
+    const extra = '\n[projects."/tmp/other"]\napps = false\ntrust_level = "trusted"\n'
+    const old = content.replace('apps = false\ndaemon_auto_start = false\n', 'apps = false # kept\n') + extra
+    writeFileSync(join(home, 'config.toml'), old)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(
+      content.replace('apps = false\ndaemon_auto_start = false\n', 'apps = false # kept\ndaemon_auto_start = false\n') + extra)
+  })
+
+  it('T6 preflight (agent create or edit) does not write the seat', () => {
+    const content = validSeat()
+    const old = content.replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(home, 'config.toml'), old)
+    preflightCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(old)
+  })
+
+  it('T6 a symlinked seat and a full-access seat are not written', () => {
+    const old = validSeat().replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(root, 'real.toml'), old)
+    unlinkSync(join(home, 'config.toml'))
+    symlinkSync(join(root, 'real.toml'), join(home, 'config.toml'))
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(root, 'real.toml'), 'utf8')).toBe(old)
+    expect(lstatSync(join(home, 'config.toml')).isSymbolicLink()).toBe(true)
+
+    const fullHome = join(root, 'full-home')
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    const full = readFileSync(join(fullHome, 'config.toml'), 'utf8') + '\n[features]\napps = false\n'
+    writeFileSync(join(fullHome, 'config.toml'), full)
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    expect(readFileSync(join(fullHome, 'config.toml'), 'utf8')).toBe(full)
   })
 
   it('T6 seeds a missing home under a symlink and accepts it after creation', () => {
