@@ -118,23 +118,38 @@ export function projectQuota(q: QuotaSnapshot): Record<string, unknown> {
 // out: CSATORNA/Párosítás (bot name + the owner's chat id) and
 // ÜTEMEZŐ/Következő (names the owner's tasks). A new upstream row stays hidden
 // until it is listed here.
-export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, readonly string[]>> = {
-  'MARVEEN': ['Verzió', 'Fő session', 'Dashboard', 'Modell', 'Fallback', 'Auth', 'Kontextus', 'Cache'],
-  'KERET': ['5 órás', 'Heti', 'Előfizetés'],
-  'ÜTEMEZŐ (24 óra)': ['Körök'],
-  'CSATORNA': ['Forgalom', 'Telegram plugin-patch', 'Hiba-napló (24 óra)'],
-  'RENDSZER': ['Claude Code', 'Tárhely'],
+// OPSERVERTEXTEN1208 (Samu 92212): each block and row also carries a stable key; the page translates the title and
+// the label by it (operator.health.block.<key>, operator.health.row.<key>). The Hungarian title and label stay in the
+// answer, so an older page keeps working.
+export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, { key: string; rows: Readonly<Record<string, string>> }>> = {
+  'MARVEEN': {
+    key: 'marveen',
+    rows: { 'Verzió': 'version', 'Fő session': 'main_session', 'Dashboard': 'dashboard', 'Modell': 'model', 'Fallback': 'fallback', 'Auth': 'auth', 'Kontextus': 'context', 'Cache': 'cache' },
+  },
+  'KERET': { key: 'quota', rows: { '5 órás': 'five_hour', 'Heti': 'weekly', 'Előfizetés': 'subscription' } },
+  'ÜTEMEZŐ (24 óra)': { key: 'scheduler', rows: { 'Körök': 'runs' } },
+  'CSATORNA': { key: 'channel', rows: { 'Forgalom': 'traffic', 'Telegram plugin-patch': 'telegram_patch', 'Hiba-napló (24 óra)': 'error_log' } },
+  'RENDSZER': { key: 'system', rows: { 'Claude Code': 'claude_code', 'Tárhely': 'storage' } },
 }
 
-export function projectSystemStatus(s: SystemStatus): Array<{ title: string; rows: Array<{ label: string; value: string | null; error?: string }> }> {
-  const out: Array<{ title: string; rows: Array<{ label: string; value: string | null; error?: string }> }> = []
+/** The one code a failed health read answers (operator.health.code.<code> on the page). */
+export const OPERATOR_HEALTH_UNAVAILABLE = 'status_unavailable' as const
+
+export type OperatorHealthRow = { key: string; label: string; value: string | null; error?: string }
+export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHealthRow[] }
+
+export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
+  const out: OperatorHealthBlock[] = []
   for (const block of s.blocks) {
     const allowed = OPERATOR_HEALTH_ROWS[block.title]
     if (!allowed) continue
-    const rows = block.rows
-      .filter(r => allowed.includes(r.label))
-      .map(r => (r.error ? { label: r.label, value: r.value, error: r.error } : { label: r.label, value: r.value }))
-    if (rows.length > 0) out.push({ title: block.title, rows })
+    const rows: OperatorHealthRow[] = []
+    for (const r of block.rows) {
+      if (!Object.hasOwn(allowed.rows, r.label)) continue
+      const key = allowed.rows[r.label]!
+      rows.push(r.error ? { key, label: r.label, value: r.value, error: r.error } : { key, label: r.label, value: r.value })
+    }
+    if (rows.length > 0) out.push({ key: allowed.key, title: block.title, rows })
   }
   return out
 }
@@ -217,6 +232,8 @@ function agentFromPath(ctx: RouteContext, raw: string): string | null {
  * agent's restart (manual-restart-gate.ts). The operator route never forwards a body, so an operator cannot
  * force; the owner route's hint (send {"force": true}) offers a step the operator cannot take. Not forcing is
  * the intended default: an operator does not cut the owner's running turn.
+ * OPSERVERTEXTEN1208: the page shows operator.agents.restart_blocked by the error code; this Hungarian text stays in
+ * the answer's message for an older page, and it is the hu.js value byte for byte.
  */
 export const OPERATOR_MAIN_RESTART_BLOCKED =
   'A fő ügynök éppen dolgozik (vagy az állapota nem olvasható), ezért az újraindítás nem indult el. ' +
@@ -337,11 +354,13 @@ export async function tryHandleOperator(ctx: RouteContext, webDir: string): Prom
   }
 
   if (path === '/api/operator/status' && method === 'GET') {
-    let health: ReturnType<typeof projectSystemStatus> | { error: string }
+    // OPSERVERTEXTEN1208 (Samu 92411): a failed read answers a fixed code the page translates; the raw message stays
+    // in `error` only as the fallback text an older page shows.
+    let health: ReturnType<typeof projectSystemStatus> | { code: typeof OPERATOR_HEALTH_UNAVAILABLE; error: string }
     try {
       health = projectSystemStatus(await getSystemStatus())
     } catch (err) {
-      health = { error: err instanceof Error ? err.message : String(err) }
+      health = { code: OPERATOR_HEALTH_UNAVAILABLE, error: err instanceof Error ? err.message : String(err) }
     }
     json(res, {
       agents: listAgentSummaries().map(projectAgentRow),
