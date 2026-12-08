@@ -21,9 +21,9 @@ The vault solves this: `.mcp.json` holds only `vault:SECRET_ID` references, the 
 - **macOS**: the master key is in the Keychain (`com.<slug>.vault` service): the OS's encrypted key store, part of disk encryption, tied to the login, transparent. An earlier file-based key (`store/.vault-key`) is migrated into the Keychain automatically on first start.
 - **Linux**: no Keychain, so the master key is file-based (`store/.vault-key`, `chmod 600`). The encryption is AES-256-GCM here too; the key's protection rests on the OS file permissions and disk encryption (LUKS is recommended in production).
 
-### Scan & Import
+### Scan and import
 
-On the dashboard's Vault page, **Scan & Import** finds the plaintext secrets in the `.mcp.json` files and offers to import them. After that, `.mcp.json` holds a `vault:SECRET_ID` reference instead of the plaintext, and the MCP command is wrapped with `vault-env-wrapper.sh`, which resolves the references at start-up.
+On the dashboard's Vault page, **Scan and import** finds the plaintext secrets in the `.mcp.json` files and offers to import them. After that, `.mcp.json` holds a `vault:SECRET_ID` reference instead of the plaintext, and the MCP command is wrapped with `vault-env-wrapper.sh`, which resolves the references at start-up.
 
 The scanner catches the sensitive keys of the `env` section of `.mcp.json` (`_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `API_*`, `AUTH_*`, `OAUTH_*` and so on). It does not detect secrets passed in `args` (for example `--api-key`); those have to be moved to env by hand.
 

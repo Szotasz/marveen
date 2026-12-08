@@ -182,7 +182,7 @@ For a clear role task the orchestrator delegates on its own (it does not ask at 
 
 ### What is it?
 
-The **"Model suggestion"** button on the Agents screen evaluates whether the Claude model assigned to each agent is in line with the persona's role and the measured load indicators. The result of the analysis:
+The **"Suggest"** button on the Agents screen evaluates whether the Claude model assigned to each agent is in line with the persona's role and the measured load indicators. The result of the analysis:
 
 - A confirmation ("the current model is appropriate"), or
 - A model change suggestion with reasoning (e.g. "this agent does simple, short tasks: Haiku is enough and cheaper")

@@ -125,33 +125,32 @@ The installer walks you through the setup:
 1. Checking and installing dependencies
 2. Claude Code login
 3. Creating a Telegram bot
-4. Personal settings (the bot's name and the product/brand name)
+4. Personal settings (the bot's name)
 5. Starting the services
 
 ### Branding (your own brand name)
 
-The platform can be freely branded at install time. There are two **independent** settings:
+There are two **independent** settings:
 
 | Setting | What it is | Default |
 |-----------|-------|---------|
 | `BOT_NAME` | The display name of the main agent (e.g. `MyAssistant`) | `Marveen` |
 | `BRAND_NAME` | The name of the product / system in the dashboard header (browser title, sidebar, mobile top bar) | `BOT_NAME` |
 
-The installer asks for both. If you just press Enter, everything stays `Marveen` (behavior is unchanged compared to existing installs). If you give a separate brand name, the whole interface and the OS service identifiers are created with it as well:
+The installer asks only for the bot's name, not for a brand: `BRAND_NAME` gets the bot's name. If you just press Enter, everything stays `Marveen` (behavior is unchanged compared to existing installs). If you give another name, the whole interface and the OS service identifiers are created with it as well:
 
 ```bash
-# Example: the agent is named "MyAssistant", the product "AcmeAI"
+# Example: the agent is named "MyAssistant"
 #   Mi legyen a botod neve? [Marveen]: MyAssistant
-#   Mi a termék/márka neve? [MyAssistant]: AcmeAI
 ```
 
 These keys appear in `.env` (see `.env.example`):
 
 ```env
 BOT_NAME=MyAssistant
-BRAND_NAME=AcmeAI
+BRAND_NAME=MyAssistant
 MAIN_AGENT_ID=myassistant   # internal agent identifier (ASCII slug of BOT_NAME)
-SERVICE_ID=acmeai           # OS service identifier (ASCII slug of BRAND_NAME)
+SERVICE_ID=myassistant      # OS service identifier (ASCII slug of BRAND_NAME)
 ```
 
 The installer derives the `MAIN_AGENT_ID` and `SERVICE_ID` values automatically; you rarely need to edit them by hand. If `BRAND_NAME` equals `BOT_NAME` (the default), `SERVICE_ID` equals `MAIN_AGENT_ID`, so the launchd/systemd unit names are byte-identical to an unbranded install: an in-place update does not break.
@@ -241,7 +240,7 @@ Setting up timed tasks and heartbeat monitors:
 
 ### Vault & Encryption
 
-The API keys, tokens and passwords of the MCP servers are managed by an encrypted Vault (AES-256-GCM); the master key is in the Keychain on macOS (file-based fallback on Linux). `.mcp.json` holds only `vault:SECRET_ID` references, so the plaintext keys are not left lying around readable. You can manage secrets on the dashboard's Vault page, and Scan & Import finds existing plaintext keys.
+The API keys, tokens and passwords of the MCP servers are managed by an encrypted Vault (AES-256-GCM); the master key is in the Keychain on macOS (file-based fallback on Linux). `.mcp.json` holds only `vault:SECRET_ID` references, so the plaintext keys are not left lying around readable. You can manage secrets on the dashboard's Vault page, and Scan and import finds existing plaintext keys.
 
 → **Details:** [docs/en/vault.md](docs/en/vault.md)
 
