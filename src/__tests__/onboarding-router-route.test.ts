@@ -8,7 +8,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
-const H = vi.hoisted(() => ({ root: '', restarts: 0, probes: 0, vault: new Map<string, string>() }))
+const H = vi.hoisted(() => ({ root: '', restarts: 0, probes: 0, vault: new Map<string, string>(), firstRun: false }))
+// HOSTINGERWIZKEY1208: the dashboard-login count the real gates read (0 = first run, before any login exists).
+vi.mock('../db.js', async (orig) => {
+  const a = await orig<typeof import('../db.js')>()
+  return { ...a, countDashboardUsers: () => (H.firstRun ? 0 : 1) }
+})
 vi.mock('../web/channel-monitor.js', async (orig) => {
   const a = await orig<typeof import('../web/channel-monitor.js')>()
   return { ...a, hardRestartMarveenChannels: () => { H.restarts++; return { ok: true } } }
@@ -87,6 +92,7 @@ beforeEach(() => {
   H.restarts = 0
   H.probes = 0
   H.vault.clear()
+  H.firstRun = false
 })
 
 async function call(method: string, path: string, auth?: unknown, body?: unknown) {
@@ -123,7 +129,7 @@ describe('onboarding: the Hostinger AI Router choice', () => {
     const src = readFileSync(join(__dirname, '..', 'web', 'routes', 'onboarding.ts'), 'utf-8')
     const step = src.slice(src.indexOf("if (path === '/api/onboarding/claude-auth' && method === 'POST') {"))
     const gate = step.indexOf("mayActAsOwnerOrFirstRun(ctx.auth, req, 'onboarding-claude-auth') : mayActAsOwner(ctx.auth, req)")
-    const router = step.indexOf('if (body.routerKey !== undefined) {')
+    const router = step.indexOf('if (body.routerKey !== undefined || body.useStoredRouterKey !== undefined) {')
     expect(gate).toBeGreaterThan(-1)
     expect(router).toBeGreaterThan(gate)
   })
@@ -182,5 +188,73 @@ describe('onboarding: the Hostinger AI Router choice', () => {
     const r = await call('POST', '/api/onboarding/claude-auth', OWNER, { routerKey: KEY })
     expect([r.status, r.json.restarted, r.json.model]).toEqual([200, true, 'claude-sonnet-5-5'])
     expect(H.restarts).toBe(1)
+  })
+})
+
+// HOSTINGERWIZKEY1208 (Samu 92158 A, Dani 92154): the key the compose environment stored (#3392) is used without pasting
+// it, but only on the owner's session; the first-run pass keeps the paste, and learns nothing about a stored key.
+describe('onboarding: the stored Hostinger AI Router key', () => {
+  // the shared dashboard token with no owner cookie: what the first-run pass lets through
+  const TOKEN = { kind: 'token' }
+  const OLD = ['sk', 'hstgr', 'storedbycompose0123456789'].join('-')
+
+  it('the status names a stored key to the owner only, never its value', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    const base = { available: true, models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'], defaultModel: 'claude-sonnet-5-5' }
+    expect((await call('GET', '/api/onboarding/status', OWNER)).json.router).toEqual(base)
+    H.vault.set('hostinger-router-api-key', OLD)
+    const owner = await call('GET', '/api/onboarding/status', OWNER)
+    expect(owner.json.router).toEqual({ ...base, keyStored: true })
+    expect(JSON.stringify(owner.json)).not.toContain(OLD)
+    H.firstRun = true
+    expect((await call('GET', '/api/onboarding/status', TOKEN)).json.router).toEqual(base)
+  })
+
+  it('the owner switches the router on with the stored key, on the same write as a pasted one', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    writeFileSync(RUNNING, `${MAIN_CHANNELS_SESSION}\n`)
+    H.vault.set('hostinger-router-api-key', OLD)
+    H.vault.set('agent-marveen-api-key', 'earlier-api-key')
+    const r = await call('POST', '/api/onboarding/claude-auth', OWNER, { useStoredRouterKey: true, routerModel: 'claude-opus-5-5' })
+    expect([r.status, r.json.ok, r.json.router, r.json.model, r.json.verified, r.json.restarted]).toEqual([200, true, true, 'claude-opus-5-5', false, true])
+    expect(JSON.stringify(r.json)).not.toContain(OLD)
+    expect(Object.keys(r.json).sort()).toEqual(['model', 'ok', 'restarted', 'router', 'verified'])
+    expect(H.vault.get('hostinger-router-api-key')).toBe(OLD)
+    expect(H.vault.has('agent-marveen-api-key')).toBe(false)
+    const cfg = JSON.parse(readFileSync(MAIN_CFG, 'utf-8')) as Record<string, unknown>
+    expect([cfg.customProvider, cfg.model, cfg.authMode]).toEqual(['hostinger-router', 'claude-opus-5-5', 'shared'])
+    expect([H.probes, H.restarts]).toEqual([0, 1])
+    expect(readFileSync(ENV, 'utf-8')).toBe(ENV_DOCKER)
+  })
+
+  it('the first-run pass may not use it, and is refused the same whether a key is stored or not', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    H.firstRun = true
+    const without = await call('POST', '/api/onboarding/claude-auth', TOKEN, { useStoredRouterKey: true })
+    expect([without.status, without.json.code]).toEqual([403, 'owner_session_required'])
+    nothingWritten()
+    H.vault.set('hostinger-router-api-key', OLD)
+    const withKey = await call('POST', '/api/onboarding/claude-auth', TOKEN, { useStoredRouterKey: true })
+    expect(withKey).toEqual(without)
+    expect([...H.vault.keys()]).toEqual(['hostinger-router-api-key'])
+    expect(existsSync(MAIN_CFG)).toBe(false)
+  })
+
+  it('the first-run pass keeps the paste, and a pasted key replaces the stored one', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    H.vault.set('hostinger-router-api-key', OLD)
+    H.firstRun = true
+    const r = await call('POST', '/api/onboarding/claude-auth', TOKEN, { routerKey: KEY })
+    expect([r.status, r.json.ok, r.json.router]).toEqual([200, true, true])
+    expect(H.vault.get('hostinger-router-api-key')).toBe(KEY)
+  })
+
+  it('the owner with no stored key: 409, and a key next to the stored-key ask is mixed: 400, nothing written', async () => {
+    writeFileSync(PLATFORM, 'hostinger\n')
+    const none = await call('POST', '/api/onboarding/claude-auth', OWNER, { useStoredRouterKey: true })
+    expect([none.status, none.json.reason]).toEqual([409, 'no-stored-key'])
+    const mixed = await call('POST', '/api/onboarding/claude-auth', OWNER, { useStoredRouterKey: true, routerKey: KEY })
+    expect([mixed.status, mixed.json.reason]).toEqual([400, 'mixed'])
+    nothingWritten()
   })
 })

@@ -28,7 +28,7 @@ function helperFor(dict: Record<string, string>) {
 /** Every reason the route sends, per branch (the router branch ends where the Claude token is read). */
 function routeReasons() {
   const step = ROUTE.slice(ROUTE.indexOf("if (path === '/api/onboarding/claude-auth' && method === 'POST') {"))
-  const rStart = step.indexOf('if (body.routerKey !== undefined) {')
+  const rStart = step.indexOf('if (body.routerKey !== undefined || body.useStoredRouterKey !== undefined) {')
   const cStart = step.indexOf('const token = (body.token')
   const cEnd = step.indexOf("if (path === '", cStart)
   const pick = (s: string) => [...new Set([...s.matchAll(/reason: (?:token \? )?'([a-z-]+)'(?: : '([a-z-]+)')?/g)].flatMap((m) => [m[1], m[2]].filter(Boolean)))]

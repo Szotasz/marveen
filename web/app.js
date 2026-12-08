@@ -7086,7 +7086,7 @@ async function agentCatalogStart(name, item, status, box) {
 // branch (bad-key and write-failed occur in both). An unknown reason keeps the server's own text.
 const ONB_AUTH_ERR_KEYS = {
   claude: { missing: 'missing', 'bad-token': 'bad_token', 'bad-key': 'bad_key', 'verify-failed': 'verify_failed', 'write-failed': 'write_failed' },
-  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed' },
+  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed', 'no-stored-key': 'router_no_stored_key' },
 }
 function onbAuthErrorText(d, router) {
   const key = ONB_AUTH_ERR_KEYS[router ? 'router' : 'claude'][d && d.reason]
@@ -18305,8 +18305,11 @@ function onbRouterChoiceHtml(s) {
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="claude" checked>${escapeHtml(t('onboarding.router.choice_claude'))}</label>`
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="router">${escapeHtml(t('onboarding.router.choice_router'))}</label>`
     + `</div>`
-    + `<div id="onbRouterSection" hidden>`
+    // HOSTINGERWIZKEY1208: a key already stored (the owner's session only learns it) is used when the field stays empty;
+    // a pasted one replaces it. The value never comes to the browser.
+    + `<div id="onbRouterSection" hidden${r.keyStored ? ' data-key-stored="1"' : ''}>`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.key_label'))}</label>`
+    + (r.keyStored ? `<div class="onb-hint" id="onbRouterKeyStored">${escapeHtml(t('onboarding.router.key_stored'))}</div>` : '')
     + `<input id="onbRouterKey" type="password" class="onb-input" placeholder="sk-hstgr-..." autocomplete="off">`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.model_label'))}</label>`
     + `<select id="onbRouterModel" class="onb-input">${opts}</select>`
@@ -18494,11 +18497,12 @@ function wireOnboarding(step) {
       const token = router ? '' : (document.getElementById('onbToken').value || '').trim()
       const routerKey = router ? (document.getElementById('onbRouterKey').value || '').trim() : ''
       const routerModel = router ? (document.getElementById('onbRouterModel').value || '') : ''
-      if (router && !routerKey) { onbMsg(t('onboarding.router.key_empty'), true); return }
+      const useStored = router && !routerKey && !!(document.getElementById('onbRouterSection') || { dataset: {} }).dataset.keyStored
+      if (router && !routerKey && !useStored) { onbMsg(t('onboarding.router.key_empty'), true); return }
       if (!router && !token) { onbMsg(t('onboarding.step1.token_empty'), true); return }
       authBtn.disabled = true; onbMsg(t('onboarding.saving'))
       try {
-        const payload = router ? { routerKey, routerModel } : { token }
+        const payload = useStored ? { useStoredRouterKey: true, routerModel } : router ? { routerKey, routerModel } : { token }
         const res = await fetch('/api/onboarding/claude-auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         const d = await res.json().catch(() => ({}))
         if (!res.ok) { authBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : onbAuthErrorText(d, router), true); return }
