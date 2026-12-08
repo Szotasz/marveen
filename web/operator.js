@@ -19,6 +19,11 @@
     const vals = params || {}
     return String(str).replace(/\{(\w+)\}/g, (_, k) => (vals[k] != null ? String(vals[k]) : `{${k}}`))
   }
+  // A key the language files do not know falls back to the server's own text (OPSERVERTEXTEN1208).
+  function tOr(key, fallback) {
+    const s = t(key)
+    return s === key ? fallback : s
+  }
   function applyI18n() {
     for (const e of document.querySelectorAll('[data-i18n]')) e.textContent = t(e.dataset.i18n)
     for (const e of document.querySelectorAll('[data-i18n-placeholder]')) e.placeholder = t(e.dataset.i18nPlaceholder)
@@ -166,7 +171,7 @@
     const r = await api('POST', path)
     if (r.ok) msg('op-agents-msg', t('operator.agents.action_done', { label, name }), 'ok')
     // OPERRESTART409_1018: a refused main restart carries a readable message; the raw code is no help here.
-    else if (r.status === 409 && r.data && r.data.error === 'restart-blocked' && r.data.message) msg('op-agents-msg', r.data.message, 'err')
+    else if (r.status === 409 && r.data && r.data.error === 'restart-blocked') msg('op-agents-msg', t('operator.agents.restart_blocked'), 'err')
     else msg('op-agents-msg', t('operator.agents.action_failed', { label, name, error: (r.data && r.data.error) || r.status }), 'err')
     setTimeout(refresh, 1500)
   }
@@ -317,14 +322,19 @@
     const root = $('op-health')
     root.replaceChildren()
     if (!Array.isArray(health)) {
-      root.append(el('p', t('operator.health.unmeasurable', { error: (health && health.error) || t('operator.health.unknown_error') }), 'op-msg err'))
+      const text = (health && health.error) || t('operator.health.unknown_error')
+      const reason = health && health.code ? tOr('operator.health.code.' + health.code, text) : text
+      root.append(el('p', t('operator.health.unmeasurable', { error: reason }), 'op-msg err'))
       return
     }
     for (const block of health) {
-      root.append(el('h3', block.title, 'op-muted'))
+      root.append(el('h3', block.key ? tOr('operator.health.block.' + block.key, block.title) : block.title, 'op-muted'))
       const dl = document.createElement('dl')
       dl.className = 'op-kv'
-      for (const r of block.rows) dl.append(el('dt', r.label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : r.value))
+      for (const r of block.rows) {
+        const label = r.key ? tOr('operator.health.row.' + r.key, r.label) : r.label
+        dl.append(el('dt', label), el('dd', r.error ? t('operator.health.row_error', { error: r.error }) : r.value))
+      }
       root.append(dl)
     }
   }

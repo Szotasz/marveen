@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   sendResult: 'sent' as string,
   audit: [] as Array<{ key: string; newValue: unknown; actor: string }>,
   mainId: '',
+  statusThrows: '' as string,
 }))
 
 vi.mock('../web/operator-access.js', async (orig) => ({
@@ -65,7 +66,7 @@ vi.mock('../web/routes/overview.js', () => ({
   readFleetQuota: () => ({ status: 'ok', ageSec: 1, maxAgeSec: 9, fiveHour: null, sevenDay: { usedPercentage: 20, resetsAt: null, expired: false, sourceAgent: 'SECRET-AGENT' }, source: 'mod', sourceAgents: ['samu'] }),
 }))
 vi.mock('../web/system-status.js', () => ({
-  getSystemStatus: async () => ({
+  getSystemStatus: async () => h.statusThrows ? Promise.reject(new Error(h.statusThrows)) : ({
     generatedAt: 1,
     blocks: [
       { title: 'CSATORNA', rows: [
@@ -105,6 +106,7 @@ import type { RouteContext } from '../web/routes/types.js'
 
 beforeAll(() => { initDatabase(':memory:') })
 beforeEach(() => {
+  h.statusThrows = ''
   _clearDeviceKeyCacheForTest()
   _clearOperatorSessionsForTest()
   h.access = allOn()
@@ -319,9 +321,16 @@ describe('status: a projection with no content field', () => {
   it('health keeps the listed rows only: no pairing row (bot + owner chat), no unlisted block', async () => {
     const r = await call('GET', '/api/operator/status')
     expect(r.body.health).toEqual([
-      { title: 'CSATORNA', rows: [{ label: 'Forgalom', value: 'bejövő 10:00' }] },
-      { title: 'ÜTEMEZŐ (24 óra)', rows: [{ label: 'Körök', value: '3 ok' }] },
+      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom', value: 'bejövő 10:00' }] },
+      { key: 'scheduler', title: 'ÜTEMEZŐ (24 óra)', rows: [{ key: 'runs', label: 'Körök', value: '3 ok' }] },
     ])
+  })
+
+  it('a failed health read answers the fixed code, the raw message only as the fallback text (OPSERVERTEXTEN1208)', async () => {
+    h.statusThrows = 'SQLITE_BUSY: database is locked'
+    const r = await call('GET', '/api/operator/status')
+    expect(r.status).toBe(200)
+    expect(r.body.health).toEqual({ code: 'status_unavailable', error: 'SQLITE_BUSY: database is locked' })
   })
 
   it('status is always on (no capability), but closed while the whole surface is off is the GATE\'s job', async () => {
