@@ -3215,7 +3215,12 @@ _BUNFIG_PRELOAD = re.compile(r"^[ \t]*preload[ \t]*=[ \t]*(\"[^\"\\\]\n]*\"|\[(?
 
 def _bunfig_sends(path, cwd, read_script, cmd_words, addressed) -> bool:
     text = read_script(path)
-    if text is None or not re.search(r"\bpreload\b|\\", text):
+    if text is None:
+        return False
+    # Round 5 (Dani), as in the JS twin: a triple quote anywhere is a send.
+    if '"""' in text or "'''" in text:
+        return True
+    if not re.search(r"\bpreload\b|\\", text):
         return False
     rest = text
     for m in _BUNFIG_PRELOAD.finditer(text):

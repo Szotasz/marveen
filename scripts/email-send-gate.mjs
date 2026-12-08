@@ -3314,7 +3314,11 @@ function envOptionsSend(cwd, readScript, depth, cmdWords) {
 const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*("[^"\\\]\n]*"|\[(?:[ \t\r\n,]|"[^"\\\]\n]*")*\])/gm
 function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
   const text = readScript(file)
-  if (text === null || !/\bpreload\b|\\/.test(text)) return false
+  if (text === null) return false
+  // Round 5 (Dani): a multi-line string hides lines from the whole-line comment rule and a triple-quoted value
+  // from the shape read; bun 1.3.11 ran both. A triple quote anywhere is a send.
+  if (/"""|'''/.test(text)) return true
+  if (!/\bpreload\b|\\/.test(text)) return false
   let rest = text
   for (const m of text.matchAll(BUNFIG_PRELOAD)) {
     rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length)
