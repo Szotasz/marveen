@@ -256,6 +256,9 @@ export function vaultKeyPauseMs(round: VaultKeyRound): number {
 export function startVaultKeyServer(deps: VaultKeyDeps, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): { stop: () => void } {
   let stopped = false
   let last: VaultKeyRound | null = null
+  // VAULTKEYREADY1208: whether the last round was idle, so the first idle round after start or after any other
+  // round says once that the key path waits at mxd (an idle round is never logged as a round).
+  let ready = false
   void (async () => {
     while (!stopped) {
       let round: VaultKeyRound
@@ -268,6 +271,8 @@ export function startVaultKeyServer(deps: VaultKeyDeps, sleep: (ms: number) => P
       if (round === 'idle' && Date.now() - started < VAULT_KEY_MIN_ROUND_MS && !stopped) await sleep(VAULT_KEY_MIN_ROUND_MS)
       if (round !== last && round !== 'idle') logger.info({ round }, 'vault key server: round')
       if (round !== 'idle') last = round
+      if (round === 'idle' && !ready) logger.info({ round }, 'vault key server: ready')
+      ready = round === 'idle'
       const pause = vaultKeyPauseMs(round)
       if (pause > 0 && !stopped) await sleep(pause)
     }
