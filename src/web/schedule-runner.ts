@@ -1437,6 +1437,13 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
   return users.length > 0 ? { chatId: null, discordNoChannel: true } : { chatId: null }
 }
 
+/** The directory holding an agent's own <provider> access.json: the main agent's install channel state dir, a
+ *  sub-agent's agents/<name>/.claude/channels/<provider>. No fallback to another agent's dir. Throws on a name
+ *  agentDir refuses. */
+export function agentChannelAccessDir(agentName: string, provider: ChannelProviderType): string {
+  return agentName === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(agentName))
+}
+
 /** The agent's own bound channel + chat, or {provider, chatId:null} when no
  *  binding exists. Reads <agent channels dir>/<provider>/access.json -- the
  *  exact file the plugin's assertAllowedChat enforces, so a resolved id is
@@ -1445,9 +1452,7 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
  *  there is the precise bug the old sentinel existed to avoid. */
 export function resolveBoundChannel(agentName: string, providerOverride?: ChannelProviderType): BoundChannel {
   const provider = providerOverride ?? resolveAgentProvider(agentName)
-  const dir = agentName === MAIN_AGENT_ID
-    ? channelStateDir(provider)
-    : channelStateDir(provider, agentDir(agentName))
+  const dir = agentChannelAccessDir(agentName, provider)
   try {
     const raw = JSON.parse(readFileSync(join(dir, 'access.json'), 'utf-8')) as Record<string, unknown>
     // #2390: on Discord the allowFrom entries are user ids, never targets, so
