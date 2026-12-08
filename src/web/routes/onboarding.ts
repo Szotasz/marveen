@@ -717,13 +717,15 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       if (body.token || body.apiKey || (stored && body.routerKey !== undefined)) { json(res, { error: 'Either the Claude token or the Hostinger AI Router key, not both.', reason: 'mixed' }, 400); return true }
       if (!routerAvailable(PROJECT_ROOT)) { json(res, { error: 'The Hostinger AI Router is offered only on a Hostinger install.', reason: 'router-unavailable' }, 409); return true }
       if (stored && !mayActAsOwner(ctx.auth, req)) { refuseOwner(res, OWNER_SESSION_REQUIRED.error); return true }
+      // Read before the checks below, so that nothing awaits between the stored-key check and the write: a key removed
+      // while this awaited would otherwise switch the router on with no key (Samu #3402 N2).
+      const hadAuthBeforeRouter = await claudeAuthPresent()
       const routerKey = stored ? '' : String(body.routerKey ?? '').trim()
       const bad = stored ? null : checkRouterKey(routerKey)
       if (bad) { json(res, { error: bad, reason: 'bad-key' }, 400); return true }
       if (stored && !routerKeyStored()) { json(res, { error: 'No Hostinger AI Router key is stored.', reason: 'no-stored-key' }, 409); return true }
       const model = resolveRouterModel(body.routerModel)
       if (!model) { json(res, { error: 'Unknown Hostinger AI Router model.', reason: 'bad-model' }, 400); return true }
-      const hadAuthBeforeRouter = await claudeAuthPresent()
       try {
         applyMainRouter(MAIN_AGENT_ID, stored ? null : routerKey, model)
         // an "api" left next to a custom provider is a launch conflict (main-auth.ts)
