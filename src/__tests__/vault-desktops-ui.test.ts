@@ -171,10 +171,13 @@ describe('the desktops section of the Vault page', () => {
     expect(fn).toContain('note.hidden = false')
     expect(fn).not.toContain('innerHTML')
     // Once after the save (create or change) and once after the delete, both on success only; DESKTOPPAIR1207 adds
-    // one after a machine is paired and one after its pairing is withdrawn.
+    // one after a machine is paired and one after its pairing is withdrawn. Each is pinned to its own success toast, so
+    // a call that slips into an error branch fails here even though the count stays 4.
     expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(4)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.saved'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.deleted'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
+    expect(JS).toMatch(/showToast\(t\(data\.replaced \? 'vault\.desktop\.pair\.toast\.repaired' : 'vault\.desktop\.pair\.toast\.paired'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
+    expect(JS).toMatch(/showToast\(t\(data\.sessionsEnded === null \? 'vault\.desktop\.toast\.unpaired_live' : 'vault\.desktop\.toast\.unpaired'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(keysOf(HU).get('vault.desktop.restart_note')).toContain('{agents}')
     expect(keysOf(EN).get('vault.desktop.restart_note')).toContain('{agents}')
   })
