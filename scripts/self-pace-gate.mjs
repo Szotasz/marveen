@@ -1183,7 +1183,8 @@ export function protectedMention(text, ctx) {
 // source's name, an archive's or a patch's content). Pointed at the project root or the
 // store dir itself, the name they create is not in the command, so the command is read
 // as a mention.
-const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za'])
+const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za',
+  'jar', 'pax', 'ar', 'xar', 'unar']) // DBGATEEXTRACT1209
 
 // A curl header argument, `-H "Name: value"`, is a header, never a path, so what its
 // value expands to cannot name a protected file. The fleet's documented dashboard call,
@@ -3460,7 +3461,9 @@ function isGitSourceCommand(words, name) {
 // The database file: a FILE-level write. Reads by any program pass; an SQL
 // write on a schedule table is caught separately (SCHEDULE_SQL_WRITE_RX), and
 // an SQL write through a script file is a stated limit.
-const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch'])
+// DBGATEEXTRACT1209: ditto copies like cp; jar, pax, ar, xar and unar extract a named member like tar and unzip
+const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch',
+  'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
 function dbSegmentWrites(words, name, text) {
   if (DB_FILE_WRITERS.has(name)) return true
@@ -5075,7 +5078,7 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
 }
 
 export function shellCodeStrings(command, opts = {}) {
-  return scanShellCode(command, opts.strictStdin === true).codes.map((c) => c.value)
+  return scanShellCode(command, opts.strictStdin === true, opts.ssh === true).codes.map((c) => c.value)
 }
 
 // The command an argument-runner (xargs, GNU parallel) runs: its words after the runner's own options, and the token
