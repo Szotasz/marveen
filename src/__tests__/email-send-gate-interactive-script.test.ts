@@ -109,6 +109,30 @@ const CORPUS: Array<[string, boolean]> = [
   ['node --print 1 graph-send.mjs', false],
   ['node -p -c graph-send.mjs', false],
   ['node -p --check graph-send.mjs', false],
+  // node and nodejs drop the value of --print=<value> and then read it as a bare --print (measured on node 22.22.2):
+  // the next word is its code unless it is an option, otherwise the first script word runs as a script; with -i the
+  // script word after that code runs. tsx takes the value as its code and runs neither (measured, tsx 4.21.0)
+  ['node --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
+  ['node --print= graph.microsoft.com/v1.0/me/sendMail', true],
+  ['node --print=1 --no-warnings graph-send.mjs', true],
+  ['node --print=1 -- graph-send.mjs', true],
+  ['nodejs --print=1 --no-warnings graph-send.mjs', true],
+  ['nodejs --print=1 -- graph-send.mjs', true],
+  ['npx node --print=1 --no-warnings graph-send.mjs', true],
+  ['node --print=1 -r ./preload-send.mjs harmless.mjs', true],
+  ['node -i --print=1 harmless.mjs graph-send.mjs', true],
+  ['node --interactive --print=1 harmless.mjs graph-send.mjs', true],
+  ['node -i --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
+  ['node --print=1 -i graph-send.mjs', true],
+  ['node -i --print=1 -- graph-send.mjs', true],
+  // judged as before: the word after the value stays a script word with -i, though node runs it as code
+  ['node -i --print=1 graph-send.mjs', true],
+  ['node --print=1 graph-send.mjs', false],
+  ['node --print=1 harmless.mjs graph-send.mjs', false],
+  ['node --print=1 --no-warnings harmless.mjs', false],
+  ['node --print=1 -c graph-send.mjs', false],
+  ['tsx --print=1 graph-send.mjs', false],
+  ['tsx --print=1 -- graph-send.mjs', false],
   // only the first script word runs; -c / --check still run no script; bun runs the code; after `--` an -i is the
   // script's argument (all measured)
   ['node -i -e "1" harmless.mjs graph-send.mjs', false],
@@ -122,7 +146,8 @@ const CORPUS: Array<[string, boolean]> = [
 
 // rows denied by the code verdict, not by a script read (no such file exists)
 const CODE_SENDS = new Set(['node -p --no-warnings graph.microsoft.com/v1.0/me/sendMail',
-  'node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail'])
+  'node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 graph.microsoft.com/v1.0/me/sendMail',
+  'node --print= graph.microsoft.com/v1.0/me/sendMail', 'node -i --print=1 graph.microsoft.com/v1.0/me/sendMail'])
 
 function pyScriptRunSends(cmds: string[]): boolean[] {
   const gate = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
