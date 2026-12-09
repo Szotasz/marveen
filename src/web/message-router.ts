@@ -51,6 +51,7 @@ import { isStopMessage, isUrgentDelivery, selectTickWindow } from './message-rou
 import { busyRowAction, type BusyMemo } from './router-busy-skip.js'
 import { deliveryHoldFor, type DeliveryHold } from './delivery-hold.js'
 import { shouldInterruptForUnblock, buildUnblockInterruptContent } from './unblocks-interrupt.js'
+import { formatOrphanLoopNotice, reapOrphanPollLoops, type ReapedLoop } from './orphan-poll-loop.js'
 
 import { MESSAGE_ABANDON_WINDOW_MS } from './message-abandon.js'
 import { whileNotFrozen } from './fleet-freeze.js'
@@ -175,6 +176,26 @@ function notifyOrchestratorOfStuckSession(agent: string, session: string, stuckM
     logger.info({ agent, session, stuckMs, pendingCount, paneState, awaitingPermission, quotaWall: quotaWall != null, resetsAt: quotaWall?.resetsAt ?? null }, 'session-stuck surfaced to orchestrator')
   } catch (err) {
     logger.warn({ err, agent }, 'Failed to enqueue session-stuck notification')
+  }
+}
+
+/**
+ * May the router look for an orphan wait loop in this stuck
+ * session? Only a LOCAL session (the process table is this host's), and only a
+ * pane that is not busy and not asking anything: a busy pane is a turn at work,
+ * a permission prompt needs a person, a quota wall needs the reset -- a wait
+ * loop is not what holds any of those.
+ */
+export function mayReapOrphanLoops(host: string | null | undefined, paneState: PaneState | null, awaitingPermission: boolean, quotaWall: QuotaWall | null): boolean {
+  return !host && paneState !== 'busy' && !awaitingPermission && quotaWall == null
+}
+
+function notifyOrchestratorOfOrphanLoop(agent: string, session: string, stuckMs: number, pendingCount: number, reaped: ReapedLoop[]): void {
+  try {
+    if (agent === MAIN_AGENT_ID) return
+    createAgentMessage('system', MAIN_AGENT_ID, formatOrphanLoopNotice(agent, session, stuckMs, pendingCount, reaped))
+  } catch (err) {
+    logger.warn({ err, agent }, 'Failed to enqueue orphan-wait-loop notice')
   }
 }
 
@@ -1181,6 +1202,25 @@ export async function runMessageRouterTick(): Promise<void> {
             // time, "not a restart") and ONE alert per wall instead of one per
             // escalation window.
             const quotaWall = pane != null ? detectQuotaWall(pane) : null
+            // A background wait loop on a task that has already
+            // finished (measured: 37 min, two messages held until a hand kill)
+            // is stopped here, by pid, and the main agent gets one line instead
+            // of the [session-stuck] alert. Delivery is retried on the next tick.
+            if (mayReapOrphanLoops(host, paneState, awaitingPermission, quotaWall)) {
+              const reaped = reapOrphanPollLoops(session)
+              if (reaped.length > 0) {
+                logger.warn({
+                  to: msg.to_agent, session, stuckDurationMs: stuckMs, pendingMsgCount, paneState,
+                  loops: reaped.map(r => ({ pid: r.pid, elapsedSec: r.elapsedSec, quietSec: r.quietSec, signalled: r.signalled, error: r.error ?? null })),
+                }, 'message-router: orphan wait loop on a finished task found in a stuck session')
+                notifyOrchestratorOfOrphanLoop(msg.to_agent, session, stuckMs, pendingMsgCount, reaped)
+                if (reaped.some(r => r.signalled)) {
+                  agentStuckSince.delete(msg.to_agent)
+                  routerLoggedMisses.delete(msg.id)
+                  continue
+                }
+              }
+            }
             const wallStep = quotaWallEscalation(quotaWall, awaitingPermission, paneState, agentQuotaWallAlerted.get(msg.to_agent), now)
             if (wallStep.kind === 'silent') {
               logger.info({
