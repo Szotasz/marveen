@@ -470,7 +470,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   //   ~/.claude/agents|skills|hooks -- subagent types, skills, hook scripts every session can load
   //   agents/*/.claude-config/plugins/{installed_plugins,known_marketplaces}.json -- each agent's own registries
   { home: '.claude/plugins', dir: true },
-  { rel: 'plugins', dir: true },
+  { rel: 'plugins', dir: true, quotedGlobFree: true },
   { home: 'marveen-local-plugins', dir: true },
   { home: '.claude/agents', dir: true },
   { home: '.claude/skills', dir: true },
@@ -540,7 +540,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
   ...instructionSurfaceTargets(),
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
-  ...EXTRA_HOOKS_PAIR,
+  ...MAIN_EXTRA_HOOKS_ENTRIES,
 ]
 
 // DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
