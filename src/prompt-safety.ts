@@ -148,6 +148,23 @@ export function wrapUntrustedFetch(
   return `<untrusted source="web-fetch:${safeUrl}" fetch-nonce="${nonce}">\n${scrubbed}\n</untrusted>`
 }
 
+/** A scrub sentinel for one answer only (review #3357 item 6): unlike the process-wide one it may be handed to the
+ *  client that reverses the scrub, because it names nothing beyond that answer. */
+export function newScrubSentinel(): string {
+  return `[[SECURITY_TAG_REMOVED_${randomBytes(4).toString('hex')}]]`
+}
+
+/** wrapUntrustedFetch's shape with a caller-named source and sentinel. '' stays '' (nothing to mark). */
+export function wrapUntrustedWith(source: string, content: string, nonce: string, sentinel: string): string {
+  if (content.length === 0) return ''
+  return `<untrusted source="${untrustedSourceAttr(source)}" fetch-nonce="${nonce}">\n${content.replace(SECURITY_TAG_RX, sentinel)}\n</untrusted>`
+}
+
+/** The source attribute as the wrappers write it: no character that could leave the attribute. */
+export function untrustedSourceAttr(source: string): string {
+  return source.replace(/[^a-zA-Z0-9.:/_?&=%-]/g, '').slice(0, 160)
+}
+
 export function wrapTrustedPeer(source: string, content: string | null | undefined): string {
   if (content == null) return ''
   const text = String(content)

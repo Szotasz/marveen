@@ -20,6 +20,7 @@
 // desktop id and the agent only. Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the
 // shared token claims (X-Agent-Id) -- the same trust the vault allowlist gives it. Every step is an audit row;
 // a refusal that names no desktop and no agent (agent_required, bad_*, not_found) writes none.
+import { markDesktopResult, markDesktopTools } from '../desktop-envelope.js'
 import { readBody, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import { recordAction } from '../../action-log.js'
@@ -355,11 +356,13 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
       out = { ok: false, code: 'upstream_error' }
     }
     const outcome = out.ok ? 'ok' : out.code
-    logger.info({ event: 'desktop-call', id, agent, op, ...(op === 'call' ? { tool: name } : {}), outcome }, 'desktop: call forwarded')
+    // Review #3357 item 6: marked here, so a raw call from Bash gets the same envelope the proxy route gets.
+    const marked = out.ok ? (op === 'tools' ? markDesktopTools(id, out.value) : markDesktopResult(id, name, out.value)) : null
+    logger.info({ event: 'desktop-call', id, agent, op, ...(op === 'call' ? { tool: name } : {}), outcome, ...(marked ? { nonce: marked.envelope.nonce } : {}) }, 'desktop: call forwarded')
     audit(op === 'tools' ? 'desktop.tools' : 'desktop.call', id, op === 'tools' ? 'the tool list was forwarded' : 'a tool call was forwarded', agent, op === 'call' ? { op, tool: name, outcome } : { op, outcome })
 
     // 12. The answer.
-    if (out.ok) { json(res, op === 'tools' ? { tools: out.value } : { result: out.value }); return true }
+    if (out.ok) { json(res, marked!); return true }
     if (out.code === 'upstream_timeout') return fail('upstream_timeout', 'The desktop did not answer in time', 504)
     if (out.code === 'too_large') return fail('too_large', 'The desktop answer is too large', 502)
     // Something answered on the paired machine's port without its key: never handed on (review 3).
