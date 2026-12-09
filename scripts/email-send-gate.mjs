@@ -1979,8 +1979,9 @@ export function buildScriptSendMsg(botName, ownerName) {
   return (
     'TILTVA (governance hard-gate): a futtatott szkript levelet kuldhet, vagy a kapu nem tudja elolvasni. ' +
     'Kuldesnek szamit, ha a szkript UTJA VALTOZOBOL JON, es a kapu nem tudja eldonteni, mi az erteke (ISSUE2582). ' +
+    'Kuldesnek szamit az is, ha egy cd / env -C celkonyvtara nem dontheto el, es utana relativ uttal fut szkript. ' +
     'Cimzettet vivo futasnal (--to/--cc/--bcc vagy e-mail-cim a parancsban), es egy cd $(...) utan mindig, kuldesnek ' +
-    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK, vagy ha egy cd / env -C celkonyvtara nem dontheto el. ' +
+    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK. ' +
     'Ha a szkriptnek nincs koze levelhez: ellenorizd, hogy a fajl letezik, es literalis uttal (vagy literalis cd utan) ' +
     'futtasd. Valtozoval is mehet, ha UGYANEBBEN a parancsban, blokkon kivul, egyszer, literalis ertekkel allitod be ' +
     '(D=/abszolut/ut; python3 $D/x.py), es nem $(...), $HOME vagy egy elozo hivas adja az erteket. ' +
@@ -3793,9 +3794,10 @@ function pythonModule(rest) {
   return pythonArgs(rest).module
 }
 // JSCDSEND1104 (Samu 69538 / 69623): a run is ADDRESSED when the command names a recipient: --to / --cc / --bcc (any
-// value) or an e-mail address anywhere in it. This gate (a hard deny) calls the fail-closed branches (an undecidable cd
-// or -m, a missing or unreadable script) a send ONLY on an addressed run: without an address, a script the gate cannot
-// read is no send (a developer's `cd $WT && python3 -m pytest`, a script written and run in one command). ISSUE2582
+// value) or an e-mail address anywhere in it. This gate (a hard deny) calls the fail-closed branches (a missing or
+// unreadable script) a send ONLY on an addressed run: without an address, a script the gate cannot read is no send (a
+// script written and run in one command). MAILGATEBASHC1209: an undecidable cd is no longer among them: after it a
+// relative script or -m is a send, addressed or not, as on the main gate. ISSUE2582
 // (Samu 72403): an undecidable SCRIPT PATH is no longer among them, it is a send on every run, as on the main gate.
 // A READABLE sender is a send either way, as it takes the address from inside. The main agent's approval gate (the
 // python twin) keeps the fail-closed branches on every run (its _FAIL_CLOSED_NEEDS_ADDRESS is false): this is the one
@@ -3810,7 +3812,7 @@ function pythonModuleSends(module, cwd, readScript, cmdWords = [], addressed = f
   if (!/^[\w.]+$/.test(module)) return false
   const rel = module.split('.').join('/')
   const { bases, undecidable } = cdBases(cwd, cmdWords)
-  if (undecidable && addressed) return true // JSCDSEND1104: a cd that cannot be resolved: fail-closed when addressed
+  if (undecidable) return true // MAILGATEBASHC1209: a cd that cannot be resolved: a send, addressed or not (as on the main gate)
   const paths = bases.flatMap((b) => [resolve(b, rel + '.py'), resolve(b, rel, '__main__.py')])
   return judgeCandidates(paths, 'py', readScript).sends
 }
@@ -3874,7 +3876,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   } else if (SCRIPT_FILE.test(toks[0]) || toks[0].includes('/')) {
     // a directly executed file: its #! line picks the interpreter, else its extension; every candidate on its own
     const extKind = /\.py$/i.test(toks[0]) ? 'py' : SCRIPT_FILE.test(toks[0]) ? 'node' : null
-    if (addressed && relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true
+    if (relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
     const addr = addressFlagGiven(rest)
     let readable = false
     for (const path of resolveScriptPaths(toks[0], cwd, cmdWords)) {
@@ -3904,7 +3906,7 @@ function scriptOperandSends(script, prog, kind, cwd, readScript, cmdWords, addre
   // provably set) is a send on this gate too, addressed or not, as on the main gate. A TIGHTENING: before, an unaddressed
   // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd or -m keeps the older rule.
   if (UNDECIDABLE_PATH.test(script)) return true
-  if (addressed && relativeUnderUndecidableCd(script, cwd, cmdWords)) return true
+  if (relativeUnderUndecidableCd(script, cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
   let paths = resolveScriptPaths(script, cwd, cmdWords)
   if ((prog === 'node' || prog === 'nodejs') && !/\.[^/]*$/.test(basename(script))) {
     // Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
