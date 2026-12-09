@@ -363,6 +363,11 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (writeRefused(ctx, 'Changing a desktop')) return true
     const body = await readJson(ctx)
     if (!body) return fail('bad_json', 'Invalid JSON body', 400)
+    // A paired machine's endpoint is its tunnel (127.0.0.1:<listen port>) and its bearer is the one in its bundle:
+    // changing either would send the bearer elsewhere or cut the machine off. Re-pair or unpair instead.
+    if (getDesktopPairing(id) && (body.endpointUrl !== undefined || body.bearerKey !== undefined)) {
+      return fail('paired_endpoint_fixed', 'A paired machine keeps its tunnel endpoint and bearer; pair it again or withdraw the pairing instead', 400)
+    }
     const r = updateDesktop(id, body, listAgentNames())
     if ('code' in r) return fail(r.code, r.error, r.code === 'not_found' ? 404 : 400)
     // The names of the fields that were set, never their values.

@@ -362,6 +362,21 @@ describe('unpairing', () => {
     endedCount = 1
   })
 
+  it('review H (Troy): a paired desktop keeps its tunnel endpoint and bearer; the label and agents stay editable', async () => {
+    const { r } = await pair()
+    const j = r.json()
+    const before = { url: h.vault.get(desktopSecretId(j.desktopId)), bearer: h.vault.get(desktopBearerSecretId(j.desktopId)) }
+    for (const body of [{ endpointUrl: 'https://elsewhere.example/mcp', bearerKey: 'x'.repeat(32) }, { endpointUrl: 'http://127.0.0.1:1/mcp', bearerKey: null }, { bearerKey: 'y'.repeat(32) }]) {
+      const u = await call('PATCH', `/api/desktops/${j.desktopId}`, SESSION, body)
+      expect(u.status, JSON.stringify(body)).toBe(400)
+      expect(u.json().code).toBe('paired_endpoint_fixed')
+    }
+    expect(h.vault.get(desktopSecretId(j.desktopId))).toBe(before.url)
+    expect(h.vault.get(desktopBearerSecretId(j.desktopId))).toBe(before.bearer)
+    const ok = await call('PATCH', `/api/desktops/${j.desktopId}`, SESSION, { label: 'Új név', allowedAgents: ['geri'] })
+    expect(ok.status).toBe(200)
+  })
+
   it('the shared token alone cannot withdraw a pairing', async () => {
     const { r } = await pair()
     expect((await call('DELETE', `/api/desktops/${r.json().desktopId}/pairing`, TOKEN)).status).toBe(403)
