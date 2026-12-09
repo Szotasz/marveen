@@ -120,7 +120,7 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
     all[key] = { ...(all[key] ?? {}), [name]: h }
     atomicWriteFileSync(recordPath(storeDir), JSON.stringify(all, null, 2) + '\n', { mode: 0o600 })
   } catch (err) {
-    logger.warn({ err, file, block: name }, 'generated-block-guard: hash record not written')
+    logger.warn({ err, file, block: name }, 'generated-block-preserve: hash record not written')
   }
 }
 
@@ -142,11 +142,11 @@ export function writeGeneratedClaudeMd(path: string, existing: string, updated: 
   recordBody(storeDir, path, name, generatedBlockBody(text, name))
   if (moved.length) {
     logger.warn({ file: path, block: name, lines: moved.filter(l => l !== '').length, dir: dirname(path) },
-      'generated-block-guard: hand-written lines found inside a generated block; moved after its END marker instead of dropping them')
+      'generated-block-preserve: hand-written lines found inside a generated block; moved after its END marker instead of dropping them')
   }
   if (dropped.length) {
     logger.warn({ file: path, block: name, dropped },
-      'generated-block-guard: a stale generated block with no recorded hash was replaced; these lines were not in the new template and are NOT kept -- re-add any that were written by hand OUTSIDE the block')
+      'generated-block-preserve: a stale generated block with no recorded hash was replaced; these lines were not in the new template and are NOT kept -- re-add any that were written by hand OUTSIDE the block')
   }
   return true
 }

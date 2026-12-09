@@ -41,7 +41,7 @@ describe('evidence-rule scaffold block', () => {
 
   it('ensureEvidenceSection is exported and writes through the hand-line guard', () => {
     // writeGeneratedClaudeMd writes atomically and keeps lines a human added
-    // inside the block (GENBLOCKKEZI1013, generated-block-guard.test.ts).
+    // inside the block (GENBLOCKKEZI1013, generated-block-preserve.test.ts).
     expect(SCAFFOLD).toContain('export function ensureEvidenceSection(')
     const fn = SCAFFOLD.slice(SCAFFOLD.indexOf('export function ensureEvidenceSection('))
     expect(fn.slice(0, 1200)).toContain("writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'evidence-rule')")
@@ -58,7 +58,7 @@ describe('evidence-rule scaffold block', () => {
     // The no-write branch lives in writeGeneratedClaudeMd (updated === existing).
     const fn = SCAFFOLD.slice(SCAFFOLD.indexOf('export function ensureEvidenceSection('))
     expect(fn.slice(0, 1200)).toContain('writeGeneratedClaudeMd(')
-    const GUARD = readFileSync(join(__dirname, '..', 'web', 'generated-block-guard.ts'), 'utf-8')
+    const GUARD = readFileSync(join(__dirname, '..', 'web', 'generated-block-preserve.ts'), 'utf-8')
     expect(GUARD).toContain('if (updated === existing) {')
   })
 

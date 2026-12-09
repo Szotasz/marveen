@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { writeGeneratedClaudeMd, keepHandLines, handLines, generatedBlockBody, isInsertionOf } from '../web/generated-block-guard.js'
+import { writeGeneratedClaudeMd, keepHandLines, handLines, generatedBlockBody, isInsertionOf } from '../web/generated-block-preserve.js'
 import { buildEvidenceBody } from '../web/agent-scaffold.js'
 
 const B = (n: string) => `<!-- BEGIN GENERATED: ${n} (auto-generated, do not edit by hand) -->`
