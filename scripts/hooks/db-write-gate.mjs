@@ -211,7 +211,8 @@ function ownedByCaller(t, key) {
 //     common list above, so no agent flips it; the dashboard writes it through its owner-gated settings route.
 //   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse, no
 //     "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the file or of a
-//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list).
+//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list). An
+//     Elicitation extra is operator-only: it loads only with the switch off, from the file the operator wrote.
 // What no extra can do, by construction (extra-hook-entries.ts): replace, remove or reorder a built-in gate, or point
 // outside local-hooks/.
 export const EXTRA_HOOKS_PAIR = [
