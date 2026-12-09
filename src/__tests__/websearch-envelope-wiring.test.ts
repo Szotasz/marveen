@@ -302,7 +302,7 @@ describe('WebSearch envelope: where it lands', () => {
       expect(groups, prev).toHaveLength(1)
       expect(groups[0].matcher, prev).toBe(WEBSEARCH_ENVELOPE_MATCHER)
       for (const tool of ['mcp__marveen-desktop__desktop_call', 'mcp__google-workspace__manage_email']) {
-        expect(new RegExp(groups[0].matcher).test(tool), tool).toBe(true)
+        expect(new RegExp(groups[0].matcher as string).test(tool), tool).toBe(true)
       }
       expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
     }
