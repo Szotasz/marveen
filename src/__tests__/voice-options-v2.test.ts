@@ -9,7 +9,7 @@ import { VOICE_PROVIDER_ADAPTERS, VoiceTokenError, pickVoiceProvider, type Voice
 import { getSettingDefinition } from '../config-registry.js'
 import { newVoiceListCache } from '../web/voice-options.js'
 import {
-  VOICE_LIST_PAGES_MAX, VOICE_LIST_READ_MS, VOICE_MODELS_MAX, buildVoiceOptionsV2, newVoiceListsCache, queryOk,
+  VOICE_LIST_PAGES_MAX, VOICE_LIST_READ_MS, VOICE_MODELS_MAX, buildVoiceOptionsV2, newVoiceListsCache, providerLists, queryOk,
   type VoiceOptionsV2Deps, type VoiceOptionsV2Request,
 } from '../web/voice-options-v2.js'
 import { serveOneVoiceRequest, type VoiceServeDeps } from '../web/voice-token-server.js'
@@ -450,7 +450,7 @@ describe('the version 2 list', () => {
   })
 })
 
-describe('the server: a version 2 list request and a settings request', () => {
+describe('the server: a version 2 list request', () => {
   const ID = '0123456789abcdef'
   function rig(request: unknown, over: Partial<VoiceServeDeps> = {}) {
     const calls: Array<Record<string, unknown>> = []
@@ -462,6 +462,7 @@ describe('the server: a version 2 list request and a settings request', () => {
       issue: async () => { throw new Error('no token in this test') },
       options: async () => ({ default: 'openai', providers: [] }),
       optionsV2: async (req) => { asked.push(req); return { default: null, providers: [] } },
+      save: async () => { throw new Error('no save in this test') },
       mainAgentId: 'marveen',
       record: () => {},
       ...over,
@@ -492,12 +493,6 @@ describe('the server: a version 2 list request and a settings request', () => {
     }
   })
 
-  it('a settings request is not answered here: it expires at mxd as before (this change writes nothing)', async () => {
-    const r = rig({ id: ID, kind: 'settings', v: 1, device: 'DEVICE01', provider: 'openai', model: 'gpt-realtime-2.1', voice: 'fixture-oa-b' })
-    expect(await serveOneVoiceRequest(r.d)).toBe('bad_reply')
-    expect(r.calls).toEqual([{ verb: 'voice_request_wait' }])
-    expect(r.asked).toEqual([])
-  })
 })
 
 describe('VOICE_LIVE_PROVIDER is the fallback (card 40055)', () => {
@@ -511,5 +506,54 @@ describe('VOICE_LIVE_PROVIDER is the fallback (card 40055)', () => {
     const { d } = deps({ set: { VOICE_LIVE_PROVIDER: 'openai' } })
     expect(pickVoiceProvider('gemini', d)).toBe('gemini')
     expect(pickVoiceProvider(undefined, d)).toBe('openai')
+  })
+})
+
+describe('the save lists (providerLists): the same reads and caps as the list', () => {
+  it('OpenAI: the offered models and transcription models, the install voices; a failed read is null, the voices stay', async () => {
+    const { d } = deps()
+    expect(await providerLists('openai', OA_KEY, d)).toEqual({
+      models: ['gpt-live-1.1', 'gpt-realtime-1.5', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini'],
+      transcribe: ['gpt-live-transcribe', 'gpt-realtime-whisper', 'gpt-transcribe'],
+      voices: [{ id: 'fixture-oa-b', name: 'fixture-oa-b' }, { id: 'fixture-oa-c', name: 'fixture-oa-c' }, { id: 'fixture-oa-a', name: 'fixture-oa-a' }],
+    })
+    const down = deps({ b: { oaStatus: 500 } })
+    expect(await providerLists('openai', OA_KEY, down.d)).toMatchObject({ models: null, transcribe: null })
+    expect((await providerLists('openai', OA_KEY, down.d)).voices).toHaveLength(3)
+  })
+
+  it('Gemini: the models and every voice with its shown name; each list null on its own failure', async () => {
+    const { d } = deps()
+    const got = await providerLists('gemini', GE_KEY, d)
+    expect(got.models).toEqual(GM_KEPT)
+    expect(got.transcribe).toBeNull()
+    expect(got.voices).toContainEqual({ id: 'zephyr', name: 'Zephyr' })
+    expect(await providerLists('gemini', GE_KEY, deps({ b: { gvStatus: 500 } }).d)).toMatchObject({ models: GM_KEPT, voices: null })
+    expect(await providerLists('gemini', GE_KEY, deps({ b: { gmStatus: 500 } }).d)).toMatchObject({ models: null })
+  })
+
+  it('what the list cannot offer cannot be saved: the models are capped as in the list', async () => {
+    const models = Array.from({ length: VOICE_MODELS_MAX + 5 }, (_, i): [string, null] => [`gpt-realtime-${String(i).padStart(3, '0')}`, null])
+    const { d } = deps({ b: { oa: oaBody(models) } })
+    expect((await providerLists('openai', OA_KEY, d)).models).toHaveLength(VOICE_MODELS_MAX)
+  })
+
+  it('a fresh read for the save logs the left-out line once, as the list does; a cached one does not', async () => {
+    const lists = newVoiceListsCache()
+    await providerLists('openai', OA_KEY, deps({ lists }).d)
+    expect(leftLines()).toEqual([{ provider: 'openai', list: 'models', out_of_shape: 0, deprecated: 11 }])
+    infos = []
+    await providerLists('openai', OA_KEY, deps({ lists }).d)
+    await buildVoiceOptionsV2({ provider: 'openai' }, deps({ lists }).d)
+    expect(leftLines()).toEqual([])
+    const gv = [gvPage([...GV, ['9digit', 'Nine']])]
+    await providerLists('gemini', GE_KEY, deps({ b: { gv } }).d)
+    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0 }])
+  })
+
+  it('ElevenLabs and anything else: nothing to choose from', async () => {
+    const { d, seen } = deps()
+    expect(await providerLists('elevenlabs', EL_KEY, d)).toEqual({ models: null, transcribe: null, voices: null })
+    expect(seen).toEqual([])
   })
 })

@@ -24,6 +24,7 @@ function rig(replies: Array<MxdDashReply | Error>, over: Partial<VoiceServeDeps>
     issue: async (req) => { issued.push(req); return grant() },
     options: async () => { throw new VoiceTokenError('voice_off') },
     optionsV2: async () => { throw new VoiceTokenError('voice_off') },
+    save: async () => ({ error: 'write_failed' }),
     mainAgentId: 'marveen',
     record: (agent, provider) => { recorded.push([agent, provider]) },
     ...over,
