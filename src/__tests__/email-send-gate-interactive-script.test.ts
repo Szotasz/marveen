@@ -1,0 +1,115 @@
+import { describe, it, expect } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision, scriptRunSends } from '../../scripts/email-send-gate.mjs'
+
+// NODEOPTSCRIPT (-i): -e / --eval / -p / --print normally make node, nodejs, tsx and ts-node evaluate the code and
+// leave the script word as a plain argument. With -i / --interactive among the runtime's own options (before `--`,
+// in any order) they run the first script word instead, and the code is ignored. Measured on node 22.22.2 with a
+// marker script (`node -i -e 1 marker.mjs` prints the marker, `node -e 1 marker.mjs` does not) and in ts-node
+// 10.9.2 (bin.js: interactive wins over eval). The judges stopped at the code option, so such a run was never read.
+// Both twins (scriptRunSends here, script_run_sends in outgoing-copy-gate.py) run the same corpus below.
+
+const GRAPH_SEND = "await fetch('https://graph.microsoft.com/v1.0/me/sendMail', { method: 'POST' })\n"
+const cwd = (() => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'interactive-script-gate-')))
+  const files: Record<string, string> = {
+    'graph-send.mjs': GRAPH_SEND,
+    'harmless.mjs': "console.log('hello')\n",
+    'preload-send.mjs': GRAPH_SEND,
+  }
+  for (const [name, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true })
+    writeFileSync(join(dir, name), body)
+  }
+  return dir
+})()
+
+// [command, sends]
+const CORPUS: Array<[string, boolean]> = [
+  // positive and negative controls, unchanged by this fix
+  ['node graph-send.mjs', true],
+  ['node harmless.mjs', false],
+  ['node -e "console.log(1)" graph-send.mjs', false],
+  ['ts-node -e "console.log(1)" graph-send.mjs', false],
+  ['ts-node -p -e "console.log(1)" graph-send.mjs', false],
+  ['ts-node --print --eval "console.log(1)" graph-send.mjs', false],
+  ['tsx -e "1" graph-send.mjs', false],
+  ['node -e "1" -- graph-send.mjs', false],
+  // ts-node: -i / --interactive before `--` runs the script, not the code
+  ['ts-node -i -pe "1" graph-send.mjs', true],
+  ['ts-node -pe "1" -i graph-send.mjs', true],
+  ['npx ts-node -i -pe "1" graph-send.mjs', true],
+  ['ts-node -i -e "1" graph-send.mjs', true],
+  ['ts-node --interactive --eval=1 graph-send.mjs', true],
+  ['ts-node -e "1" -i graph-send.mjs', true],
+  ['ts-node -pie "1" graph-send.mjs', true],
+  ['ts-node -ip -e "1" graph-send.mjs', true],
+  ['ts-node -i -e "1" harmless.mjs', false],
+  ['ts-node -i -e "1" harmless.mjs graph-send.mjs', false],
+  ['ts-node -e "1" -- graph-send.mjs -i', false],
+  // node / nodejs / tsx: the same
+  ['node -i -e "1" graph-send.mjs', true],
+  ['node -e "1" -i graph-send.mjs', true],
+  ['node --interactive --eval "1" graph-send.mjs', true],
+  ['node --interactive --eval=1 graph-send.mjs', true],
+  ['node -i -p 1 graph-send.mjs', true],
+  ['node -i -pe 1 graph-send.mjs', true],
+  ['node -i --print 1 graph-send.mjs', true],
+  ['node -i -e "1" -- graph-send.mjs', true],
+  ['nodejs -i -e "1" graph-send.mjs', true],
+  ['tsx -i -e "1" graph-send.mjs', true],
+  ['tsx -e "1" -i graph-send.mjs', true],
+  ['tsx -i -e "1" -- graph-send.mjs', true],
+  ['tsx -i -p 1 graph-send.mjs', true],
+  ['npx tsx -i -e "1" graph-send.mjs', true],
+  // node's `--print <arg>` alias takes the next word only if it does not start with '-'; before an option -p is a
+  // plain flag (measured: the script or the '=' preload runs; with -c / --check nothing runs)
+  ['node -i -p -e "1" graph-send.mjs', true],
+  ['node -i --print --eval "1" graph-send.mjs', true],
+  ['nodejs -i -p -e "1" graph-send.mjs', true],
+  ['tsx -i -p -e "1" graph-send.mjs', true],
+  ['npx node -i -p -e "1" graph-send.mjs', true],
+  ['node -i -p --import=./preload-send.mjs harmless.mjs', true],
+  ['node -i -p -c graph-send.mjs', false],
+  ['node -i -p --check graph-send.mjs', false],
+  // only the first script word runs; -c / --check still run no script; bun runs the code; after `--` an -i is the
+  // script's argument (all measured)
+  ['node -i -e "1" harmless.mjs graph-send.mjs', false],
+  ['node -i -c graph-send.mjs', false],
+  ['node -i --check graph-send.mjs', false],
+  ['node -i -c harmless.mjs graph-send.mjs', false],
+  ['node -i --check harmless.mjs graph-send.mjs', false],
+  ['node -e "1" -- graph-send.mjs -i', false],
+  ['bun -i -e "1" graph-send.mjs', false],
+]
+
+function pyScriptRunSends(cmds: string[]): boolean[] {
+  const gate = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
+  const out = execFileSync('python3', ['-I', '-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gate", sys.argv[1])
+g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
+print(json.dumps([bool(g.script_run_sends(c, sys.argv[2])) for c in json.loads(sys.argv[3])]))
+`, gate, cwd, JSON.stringify(cmds)], { encoding: 'utf-8' })
+  return JSON.parse(out.trim())
+}
+
+describe('-i / --interactive runs the script, not the code (NODEOPTSCRIPT)', () => {
+  it('the JS judge reads the script behind -i', () => {
+    for (const [cmd, sends] of CORPUS) expect(scriptRunSends(cmd, cwd), cmd).toBe(sends)
+  })
+  it('the py twin agrees on the same corpus', () => {
+    const got = pyScriptRunSends(CORPUS.map(([cmd]) => cmd))
+    CORPUS.forEach(([cmd, sends], i) => expect(got[i], cmd).toBe(sends))
+  })
+  it('the gate denies the run as a script-send', () => {
+    for (const [cmd] of CORPUS.filter(([, s]) => s)) {
+      expect(gateDecision('Bash', { command: cmd }, null, cwd), cmd).toMatchObject({ deny: true, kind: 'script-send' })
+    }
+    expect(gateDecision('Bash', { command: 'node -i -e "1" harmless.mjs' }, null, cwd)).toEqual({ deny: false })
+  })
+})
