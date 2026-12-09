@@ -9,7 +9,7 @@ import { VOICE_PROVIDER_ADAPTERS, VoiceTokenError, pickVoiceProvider, type Voice
 import { getSettingDefinition } from '../config-registry.js'
 import { newVoiceListCache } from '../web/voice-options.js'
 import {
-  VOICE_LIST_PAGES_MAX, VOICE_MODELS_MAX, buildVoiceOptionsV2, newVoiceListsCache, queryOk,
+  VOICE_LIST_PAGES_MAX, VOICE_LIST_READ_MS, VOICE_MODELS_MAX, buildVoiceOptionsV2, newVoiceListsCache, queryOk,
   type VoiceOptionsV2Deps, type VoiceOptionsV2Request,
 } from '../web/voice-options-v2.js'
 import { serveOneVoiceRequest, type VoiceServeDeps } from '../web/voice-token-server.js'
@@ -301,6 +301,58 @@ describe('the version 2 list', () => {
       'generativelanguage.googleapis.com/v1beta/models', 'generativelanguage.googleapis.com/v1beta/voices'])
     expect(out.providers.map((q) => q.error)).toEqual([undefined, undefined, undefined])
     expect(out.providers.map((q) => q.id)).toEqual(['elevenlabs', 'openai', 'gemini'])
+  })
+
+  it('a list read that takes too long, its pages together, is that provider error only; the others go out', async () => {
+    vi.useFakeTimers()
+    try {
+      const pages = [gvPage(GV.slice(0, 3), 'p1'), gvPage(GV.slice(3, 6), 'p2'), gvPage(GV.slice(6))]
+      const p = providers({ gv: pages })
+      // Gemini voices: every page answers inside the 10 s call limit, so only the shared limit can stop the read.
+      const fetch: VoiceFetch = (url, init) => (url.includes('/v1beta/voices')
+        ? new Promise((resolve) => { setTimeout(() => resolve(p.fetch(url, init)), 9_000) })
+        : p.fetch(url, init))
+      let out: Awaited<ReturnType<typeof buildVoiceOptionsV2>> | null = null
+      void buildVoiceOptionsV2({}, { ...deps().d, fetch }).then((o) => { out = o })
+      await vi.advanceTimersByTimeAsync(VOICE_LIST_READ_MS)
+      expect(out).not.toBeNull()
+      const ge = out!.providers.find((q) => q.id === 'gemini')!
+      expect(ge).toMatchObject({ error: 'provider_unreachable', model_choice: true, voice_choice: false, voices: [] })
+      expect(out!.providers.find((q) => q.id === 'openai')).not.toHaveProperty('error')
+      expect(out!.providers.find((q) => q.id === 'elevenlabs')).not.toHaveProperty('error')
+      expect(VOICE_LIST_READ_MS).toBeLessThan(30_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stuck ElevenLabs read is the ElevenLabs error only', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = providers()
+      const fetch: VoiceFetch = (url, init) => (url.includes('elevenlabs') ? new Promise(() => {}) : p.fetch(url, init))
+      let out: Awaited<ReturnType<typeof buildVoiceOptionsV2>> | null = null
+      void buildVoiceOptionsV2({}, { ...deps().d, fetch }).then((o) => { out = o })
+      await vi.advanceTimersByTimeAsync(VOICE_LIST_READ_MS)
+      expect(out).not.toBeNull()
+      expect(out!.providers.map((q) => q.error)).toEqual(['provider_unreachable', undefined, undefined])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the left-out line is logged on a fresh read only, not again for a cached list', async () => {
+    const lists = newVoiceListsCache()
+    const cache = newVoiceListCache()
+    const els = elBody([...EL_IDS, 'Fx' + 'a'.repeat(38)])
+    const first = deps({ lists })
+    await buildVoiceOptionsV2({}, { ...first.d, cache, fetch: providers({ el: els }).fetch })
+    expect(leftLines().map((o) => String(o.provider) + ':' + String(o.list)).sort()).toEqual(['elevenlabs:voices', 'openai:models'])
+    infos = []
+    const again = deps({ lists })
+    await buildVoiceOptionsV2({}, { ...again.d, cache, fetch: providers({ el: els }).fetch })
+    expect(leftLines()).toEqual([])
   })
 
   it('a provider narrows the list to itself', async () => {

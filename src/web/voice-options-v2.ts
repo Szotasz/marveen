@@ -17,8 +17,8 @@
 //     "robotics". Gemini voices: GET v1beta/voices?type=prebuilt, paged (2150 voices on 3 pages). The search word
 //     is matched HERE, on the read list, so it never reaches the provider (Dani 39526 F).
 //   - ElevenLabs: listen only (voice_choice false, no model), the list of voice-options.ts.
-// Every read is cached for VOICE_LIST_CACHE_MS, bound to the key's fingerprint; a failed read is that provider's
-// error only. The model a request names does not narrow the voices: no provider measured binds a voice to a model.
+// Every read is cached for VOICE_LIST_CACHE_MS, bound to the key's fingerprint, and has VOICE_LIST_READ_MS for all its
+// pages; a failed or late read is that provider's error only. The model a request names does not narrow the voices: no provider measured binds a voice to a model.
 //
 // WHAT IS LEFT OUT, AND SAID: an id the save could not take (the save's rule, mxd voice_ok and model_ok), a
 // deprecated model, and a listen-only id out of mxd's listen-only shape. The counts go to the log, per provider
@@ -92,12 +92,24 @@ export interface VoiceOptionsV2Deps {
 
 const fingerprint = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 16)
 
+/** One list read's time limit, its pages together: well under mxd's 30 s hold of a request (voice_token.rs
+ *  LIMITS.ttl_s), so a slow provider is that provider's error and the other providers' lists still go out (Samu
+ *  6267588182, 1.). Each call also has its own 10 s limit (voice-token-live.ts). */
+export const VOICE_LIST_READ_MS = 15_000
+
+/** The read, or provider_unreachable when it takes longer than VOICE_LIST_READ_MS. */
+function inTime<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new VoiceTokenError('provider_unreachable')), VOICE_LIST_READ_MS) })
+  return Promise.race([read, late]).finally(() => clearTimeout(timer))
+}
+
 async function cached<T>(deps: VoiceOptionsV2Deps, name: string, key: string, read: () => Promise<T>): Promise<T> {
   const k = `${name}:${fingerprint(key)}`
   const now = deps.nowMs()
   const hit = deps.lists.entries.get(k)
   if (hit && now - hit.atMs >= 0 && now - hit.atMs < VOICE_LIST_CACHE_MS) return hit.value as T
-  const value = await read()
+  const value = await inTime(read())
   deps.lists.entries.set(k, { atMs: now, value })
   return value
 }
@@ -213,6 +225,8 @@ function pick(voices: readonly VoiceOption[], configured: string, query: string 
 function logLeft(provider: string, list: string, left: Left): void {
   if (left.shape > 0 || left.deprecated > 0) logger.info({ provider, list, out_of_shape: left.shape, deprecated: left.deprecated }, 'voice options: left out of the list')
 }
+/** The count of a fresh read, logged once as it comes in; a cache hit is not logged again (Samu 6267588182, 2.). */
+const logged = (provider: string, list: string) => <T extends { left: Left }>(read: T): T => { logLeft(provider, list, read.left); return read }
 
 const failure = (err: unknown): VoiceTokenFailure => (err instanceof VoiceTokenError ? err.code : 'provider_unreachable')
 
@@ -228,8 +242,7 @@ async function openAiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   const own = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
   if (key === null) return out
   try {
-    const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch))
-    logLeft('openai', 'models', read.left)
+    const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
     out.models = read.conversation.slice(0, VOICE_MODELS_MAX).map((id) => ({ id, name: id }))
     out.model_choice = out.models.length > 0
     out.transcribe_models = read.transcribe.slice(0, VOICE_MODELS_MAX).map((id) => ({ id, name: id }))
@@ -256,13 +269,12 @@ async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   if (key === null) return out
   // Both reads at once: mxd keeps a request for 30 s (voice_token.rs LIMITS.ttl_s), the first uncached list included.
   const [models, voices] = await Promise.allSettled([
-    cached(deps, 'gemini-models', key, () => readGeminiModels(key, deps.fetch)),
-    cached(deps, 'gemini-voices', key, () => readGeminiVoices(key, deps.fetch)),
+    cached(deps, 'gemini-models', key, () => readGeminiModels(key, deps.fetch).then(logged('gemini', 'models'))),
+    cached(deps, 'gemini-voices', key, () => readGeminiVoices(key, deps.fetch).then(logged('gemini', 'voices'))),
   ])
   try {
     if (models.status === 'rejected') throw models.reason
     const read = models.value
-    logLeft('gemini', 'models', read.left)
     out.models = read.models.slice(0, VOICE_MODELS_MAX)
     out.model_choice = out.models.length > 0
   } catch (err) {
@@ -271,7 +283,6 @@ async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   try {
     if (voices.status === 'rejected') throw voices.reason
     const read = voices.value
-    logLeft('gemini', 'voices', read.left)
     const picked = pick(read.voices, configured, req.query)
     out.voice_choice = read.voices.length > 0
     out.voices = picked.voices
@@ -287,9 +298,11 @@ async function elevenLabsOptions(base: VoiceProviderOptionsV2, key: string | nul
   const out: VoiceProviderOptionsV2 = { ...base }
   if (key === null) return out
   try {
-    const all = await elevenLabsVoices(key, deps)
+    const before = deps.cache.entry
+    const all = await inTime(elevenLabsVoices(key, deps))
     const fit = all.filter((v) => VOICE_LISTEN_ID_RE.test(v.id))
-    logLeft('elevenlabs', 'voices', { shape: all.length - fit.length, deprecated: 0 })
+    // Counted on a fresh read only (Samu 6267588182, 2.): a new cache entry is one.
+    if (deps.cache.entry !== before) logLeft('elevenlabs', 'voices', { shape: all.length - fit.length, deprecated: 0 })
     const picked = pick(fit, '', req.query)
     out.voices = picked.voices
     if (picked.more) out.voices_more = true
