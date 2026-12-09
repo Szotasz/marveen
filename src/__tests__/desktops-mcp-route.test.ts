@@ -126,9 +126,18 @@ describe('the owner\'s desktop writes resync the agents\' MCP entry', () => {
     expect((await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)).status).toBe(200)
     expect((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)).status).toBe(200)
     expect((await call('POST', '/api/desktops/desk-1/release', ownToken('geri'), undefined, key)).status).toBe(200)
-    await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), {})
-    expect((await call('POST', '/api/desktops/desk-1/revoke', SESSION)).status).toBe(200)
     expect(syncs).toBe(0)
+  })
+
+  it('a revoke resyncs: the holder left allowedAgents, so its proxy goes', async () => {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: ENDPOINT, allowedAgents: ['geri'] })
+    await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'), {})
+    syncs = 0
+    expect((await call('POST', '/api/desktops/desk-1/revoke', SESSION)).status).toBe(200)
+    expect(syncs).toBe(1)
+    // A revoke with no live lease changed nothing, so it resyncs nothing.
+    expect((await call('POST', '/api/desktops/desk-1/revoke', SESSION)).json()).toEqual({ revoked: false })
+    expect(syncs).toBe(1)
   })
 
   it('a failing resync does not fail the write: restartAgents is empty, one warning, no error text', async () => {

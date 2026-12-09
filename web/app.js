@@ -13052,11 +13052,11 @@ async function loadDesktops() {
   try {
     const [res, agentsRes] = await Promise.all([fetch('/api/desktops'), fetch('/api/agents').catch(() => null)])
     if (res.ok) _desktops = (await res.json()).desktops || []
-    // A failed agent list still leaves the main agent to offer, and does not keep the desktops from being drawn.
+    // A failed agent list does not keep the desktops from being drawn.
     const list = agentsRes && agentsRes.ok ? await agentsRes.json().catch(() => null) : null
     const names = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(Boolean)
-    // Unlike a web login, the main agent may lease a desktop, so it is offered first.
-    _desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]
+    // The main agent is not offered: it has no desktop proxy, so the server refuses it (validateDesktopAgents).
+    _desktopAgents = names.filter(n => n !== mainAgentId())
     renderDesktops()
   } catch { /* ignore */ }
 }
@@ -13170,13 +13170,11 @@ function _renderDesktopAgentChecks(checked) {
   if (!box) return
   // The save sends exactly the ticked boxes, so an agent already allowed keeps its ticked box even when the agent
   // list failed to load or no longer names it: an unrelated edit must not drop it from the allowlist.
-  const agents = [..._desktopAgents, ...checked.filter(a => !_desktopAgents.includes(a))]
+  // The main agent never gets a box, not even from an old row: the save would be refused.
+  const agents = [..._desktopAgents, ...checked.filter(a => !_desktopAgents.includes(a))].filter(a => a !== mainAgentId())
   if (agents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.desktop.form.no_agents'))}</span>`; return }
-  box.innerHTML = agents.map(a => {
-    const main = a === mainAgentId()
-    return `
-    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}${main ? ` ${escapeHtml(t('vault.desktop.form.main_agent'))}` : ''}</span></label>`
-  }).join('')
+  box.innerHTML = agents.map(a => `
+    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}</span></label>`).join('')
 }
 
 function openDesktopForm(id) {

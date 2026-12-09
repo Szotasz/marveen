@@ -1457,7 +1457,6 @@ window._i18n.en = {
   'vault.desktop.form.agents': 'Agents that may lease it',
   'vault.desktop.form.agents_hint': 'If no agent is ticked, nobody can lease the desktop.',
   'vault.desktop.form.no_agents': 'No agents',
-  'vault.desktop.form.main_agent': '(main agent)',
   'vault.desktop.form.disabled': 'Disabled, nobody can lease it',
   'vault.desktop.form.save': 'Save the desktop',
   'vault.desktop.card.agents': 'May lease it: {agents}',

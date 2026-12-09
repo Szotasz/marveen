@@ -1939,7 +1939,6 @@ window._i18n.hu = {
   'vault.desktop.form.agents': 'Ügynökök, akik bérelhetik',
   'vault.desktop.form.agents_hint': 'Ha egy ügynök sincs bejelölve, az asztalt senki nem bérelheti.',
   'vault.desktop.form.no_agents': 'Nincs ügynök',
-  'vault.desktop.form.main_agent': '(fő ügynök)',
   'vault.desktop.form.disabled': 'Letiltva, senki nem bérelheti',
   'vault.desktop.form.save': 'Asztal mentése',
   'vault.desktop.card.agents': 'Bérelheti: {agents}',

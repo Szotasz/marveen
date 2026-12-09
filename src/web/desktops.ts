@@ -162,13 +162,15 @@ export function validDesktopEndpoint(v: unknown): v is string {
   return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname !== ''
 }
 
-/** Agent names the desktop allows: known sub-agents or the main agent, no duplicates. */
+/** Agent names the desktop allows: known sub-agents, no duplicates. Not the main agent: the desktop proxy and the
+ *  envelope on its results are a sub-agent's (syncAgentDesktopMcp writes sub-agents only), so the main agent would
+ *  reach a desktop only over a raw API call, and the screen text would come back as unenveloped Bash output. */
 export function validateDesktopAgents(v: unknown, known: readonly string[]): string[] | null {
   if (v === undefined) return []
   if (!Array.isArray(v)) return null
   const out: string[] = []
   for (const a of v) {
-    if (typeof a !== 'string' || !(known.includes(a) || a === MAIN_AGENT_ID)) return null
+    if (typeof a !== 'string' || a === MAIN_AGENT_ID || !known.includes(a)) return null
     if (!out.includes(a)) out.push(a)
   }
   return out
@@ -263,6 +265,11 @@ export function updateDesktop(id: string, input: DesktopInput, known: readonly s
   if (!getDesktop(id)) return { error: 'Desktop not found', code: 'not_found' }
   const f = validatedFields(input, known)
   if ('code' in f) return f
+  // The bearer was issued to the old endpoint: a new endpoint names a new bearer or drops it (null), it never
+  // silently inherits it, or the old secret would be sent to whoever answers at the new address.
+  if (f.endpointUrl !== undefined && f.bearerKey === undefined && getSecret(desktopBearerSecretId(id)) !== null) {
+    return { error: 'A new endpoint needs a new bearerKey, or bearerKey: null to drop the old one', code: 'bearer_required' }
+  }
   const sets: string[] = []
   const vals: unknown[] = []
   const fields: string[] = []
@@ -377,7 +384,9 @@ export function releaseDesktop(desktopId: string, agent: string, key: unknown): 
 
 export type RevokeOutcome = { kind: 'revoked'; lease: LeaseRow } | { kind: 'none' }
 
-/** The owner ends the live lease ('revoked'). No live lease: nothing happens. */
+/** The owner ends the live lease ('revoked') and takes the desktop from its holder: the holder leaves allowedAgents,
+ *  so it cannot lease again a moment later with a fresh key. The owner allows it again explicitly. No live lease:
+ *  nothing happens. */
 export function revokeDesktop(desktopId: string): RevokeOutcome {
   const db = getDb()
   return db.transaction((): RevokeOutcome => {
@@ -385,6 +394,11 @@ export function revokeDesktop(desktopId: string): RevokeOutcome {
     const open = openLease(desktopId)
     if (!open || !isLive(open, now)) return { kind: 'none' }
     db.prepare("UPDATE desktop_leases SET ended_at = ?, end_reason = 'revoked' WHERE id = ?").run(now, open.id)
+    const row = getDesktop(desktopId)
+    if (row) {
+      const left = parseDesktopAgents(row.allowed_agents).filter((a) => a !== open.agent)
+      db.prepare('UPDATE desktops SET allowed_agents = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(left), now, desktopId)
+    }
     return { kind: 'revoked', lease: { ...open, ended_at: now, end_reason: 'revoked' } }
   })()
 }
