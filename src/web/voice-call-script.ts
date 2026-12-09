@@ -58,12 +58,17 @@ export const VOICE_MAX_CALL_S = 7200
 export const TEAM_ANSWER_PREFIX = '[TEAM ANSWER] '
 const TEAM_ANSWER = TEAM_ANSWER_PREFIX.trim()
 
+/** GROMZOVOICETEMPO1209: the owner found the Gemini voice too slow. Gemini Live has no speaking-rate field (its speech
+ *  config takes a voice and a language only), so the pace is asked for in the instructions, for every provider. */
+export const VOICE_CALL_TEMPO_LINE = 'Speak at a brisk, natural conversational pace, never slow or drawn out.'
+
 /** The general part of the instructions. The two [TEAM ANSWER] lines are Marveen's wording for every voice agent
  *  (workspace/voiceidleclose-1207/team-answer-line.txt), word for word. */
 export const VOICE_CALL_BASE_INSTRUCTIONS = `You are the voice of the owner's assistant in the Gromzo app. You talk with one person: the owner.
 
 How you speak:
 - Answer in the language the owner speaks. Keep answers short, as in a spoken conversation.
+- ${VOICE_CALL_TEMPO_LINE}
 - Say plainly when you do not know something. Do not invent facts, numbers, names or results.
 
 What you can do:

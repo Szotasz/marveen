@@ -102,6 +102,8 @@ describe('the OpenAI adapter', () => {
   it('the instructions: the general part, the called agent, the install\'s names, and the START of the call in the install\'s zone', () => {
     const text = voiceCallInstructions(CALL)
     expect(text.startsWith(VOICE_CALL_BASE_INSTRUCTIONS)).toBe(true)
+    // GROMZOVOICETEMPO1209: the pace line is in the general part, so every provider's call gets it.
+    expect(VOICE_CALL_BASE_INSTRUCTIONS).toContain('- Speak at a brisk, natural conversational pace, never slow or drawn out.\n')
     expect(text).toContain('You speak for the agent Lucy')
     expect(text).toContain('Team names, spelled exactly: Lucy, Marveen, Ábel.')
     expect(text).toContain(`This call started on Monday 7 December 2026 at 19:30 (${TZ} time).`)
