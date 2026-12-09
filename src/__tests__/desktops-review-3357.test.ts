@@ -23,7 +23,7 @@ vi.mock('../web/agent-tokens.js', async (orig) => ({ ...(await orig<typeof impor
 
 const { initDatabase, getDb } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
-const { desktopDeps, desktopBearerSecretId } = await import('../web/desktops.js')
+const { desktopDeps, desktopBearerSecretId, leaseDesktop } = await import('../web/desktops.js')
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { desktopForwardDeps } = await import('../web/desktop-forward.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
@@ -86,6 +86,14 @@ describe('F: with per-agent tokens on, a claimed name is not an identity', () =>
     expect([r.status, r.json().code]).toEqual([403, 'agent_token_required'])
   })
 
+  it('AGENT_TOKENS on: a claimed name lists no desktops; the sub-agent\'s own token lists its own', async () => {
+    await create()
+    h.agentTokens = true
+    expect((await call('GET', '/api/desktops', claims('geri'))).json().desktops).toEqual([])
+    const own = await call('GET', '/api/desktops', ownToken('geri'))
+    expect(own.json().desktops.map((d: { id: string }) => d.id)).toEqual(['desk-1'])
+  })
+
   it('AGENT_TOKENS off (the default): the claim still works, as before', async () => {
     await create()
     const r = await call('POST', '/api/desktops/desk-1/lease', claims('geri'), {})
@@ -103,6 +111,17 @@ describe('4b: the main agent has no desktop proxy, so it is not a desktop agent'
     await create()
     getDb().prepare('UPDATE desktops SET allowed_agents = ? WHERE id = ?').run(JSON.stringify([MAIN_AGENT_ID]), 'desk-1')
     const r = await call('POST', '/api/desktops/desk-1/lease', claims(MAIN_AGENT_ID), {})
+    expect([r.status, r.json().code]).toEqual([403, 'main_agent_unsupported'])
+  })
+
+  it('a live lease the main agent took on an earlier build does not let it call', async () => {
+    await create()
+    getDb().prepare('UPDATE desktops SET allowed_agents = ? WHERE id = ?').run(JSON.stringify([MAIN_AGENT_ID]), 'desk-1')
+    // The lease an earlier build granted (its route had no main_agent_unsupported): straight from the domain function.
+    const earlier = leaseDesktop('desk-1', MAIN_AGENT_ID, 600).outcome
+    expect(earlier.kind).toBe('granted')
+    const key = earlier.kind === 'granted' ? earlier.key : ''
+    const r = await call('POST', '/api/desktops/desk-1/call', claims(MAIN_AGENT_ID), { name: 'screenshot' }, key)
     expect([r.status, r.json().code]).toEqual([403, 'main_agent_unsupported'])
   })
 })
