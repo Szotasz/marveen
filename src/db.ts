@@ -3325,11 +3325,15 @@ export function updateMemory(id: number, content: string, category?: string, age
 
 // --- Daily logs ---
 
-/** The install's calendar day (APP_TZ) as YYYY-MM-DD. en-CA formats that way. */
-export function dailyLogToday(): string {
+/**
+ * The install's calendar day (APP_TZ) as YYYY-MM-DD, for `at` (unix seconds) or
+ * now. en-CA formats that way.
+ */
+export function dailyLogToday(at?: number): string {
   // Budapest calendar day, not UTC -- otherwise an entry written 00:00-02:00
   // local time lands on the previous day and the "ma" recall query misses it.
-  return new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ })
+  const when = at === undefined ? new Date() : new Date(at * 1000)
+  return when.toLocaleDateString('en-CA', { timeZone: APP_TZ })
 }
 
 /**
@@ -3363,15 +3367,27 @@ const DAILY_LOG_MIRROR_CATEGORY = 'cold'
  * Text and keywords of the memories row that mirrors one daily-log entry:
  * `[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <text>`. The date is the log row's own date; the
  * clock time is the entry's created_at in the install zone.
+ *
+ * With `backfilled` (an entry the caller filed under an earlier day than the
+ * one it is written on) the label is `[Napló ÉÉÉÉ-HH-NN] <text>`, without a
+ * clock time: the write time belongs to another day, and next to the filed day
+ * it would claim a time the entry was never written at. It is an explicit flag,
+ * not derived from date vs created_at, because older rows can differ there for
+ * other reasons (a UTC-era date, a write across midnight) and their mirrors
+ * carry the clock time.
  */
-export function dailyLogMirrorText(date: string, createdAt: number, text: string): { content: string; keywords: string } {
+export function dailyLogMirrorText(
+  date: string, createdAt: number, text: string, opts: { backfilled?: boolean } = {},
+): { content: string; keywords: string } {
+  const keywords = `napi-naplo, ${date}`
+  if (opts.backfilled === true) return { content: `[Napló ${date}] ${text}`, keywords }
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(new Date(createdAt * 1000))
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00'
   return {
     content: `[Napló ${date} ${get('hour')}:${get('minute')}] ${text}`,
-    keywords: `napi-naplo, ${date}`,
+    keywords,
   }
 }
 
@@ -3383,16 +3399,24 @@ export function dailyLogMirrorText(date: string, createdAt: number, text: string
  * rolls BOTH rows back and throws. Content-filter decisions are the caller's:
  * a refused entry is simply appended with `mirror: false`. With `date` the
  * entry is filed under that day (validated by the caller with
- * validateDailyLogDate) instead of today.
+ * validateDailyLogDate) instead of today. Returns the day it filed under.
+ *
+ * The mirror row's created_at is the write time, also for a backfilled entry,
+ * so the memory search date filter (a created_at range) finds a backfilled
+ * entry under the day it was written; the label and the keyword carry the
+ * filed day.
  */
 export function appendDailyLog(
   agentId: string,
   content: string,
   opts: { mirror?: boolean; date?: string } = {},
-): { id: number; memoryId: number | null } {
+): { id: number; memoryId: number | null; date: string } {
   const now = Math.floor(Date.now() / 1000)
-  const day = opts.date ?? dailyLogToday()
-  const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content) : null
+  // Today is taken from the same `now` as created_at, so an entry written at
+  // midnight cannot be filed under one day and stamped on the next.
+  const day = opts.date ?? dailyLogToday(now)
+  const backfilled = day !== dailyLogToday(now)
+  const mirror = opts.mirror === true ? dailyLogMirrorText(day, now, content, { backfilled }) : null
   const result = db.transaction((): { id: number; memoryId: number | null } => {
     const info = db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, day, content, now)
     const id = Number(info.lastInsertRowid)
@@ -3405,7 +3429,7 @@ export function appendDailyLog(
     memoryCacheInvalidate(agentId)
     scheduleEmbedding(result.memoryId, mirror.content, mirror.keywords)
   }
-  return result
+  return { ...result, date: day }
 }
 
 export interface DailyLogBackfillResult {
@@ -3437,12 +3461,15 @@ function findUnlinkedMirror(
   taken: Set<number>,
   linkTable: boolean,
 ): number | null {
-  const m = dailyLogMirrorText(row.date, row.created_at, row.content)
+  // Either label form: a mirror written by the route for a backfilled entry
+  // has no clock time (see dailyLogMirrorText), every other one has.
+  const clocked = dailyLogMirrorText(row.date, row.created_at, row.content).content
+  const bare = dailyLogMirrorText(row.date, row.created_at, row.content, { backfilled: true }).content
   const cands = handle.prepare(
-    `SELECT id FROM memories WHERE agent_id = ? AND content = ? AND created_at = ?${linkTable
+    `SELECT id FROM memories WHERE agent_id = ? AND content IN (?, ?) AND created_at = ?${linkTable
       ? ' AND NOT EXISTS (SELECT 1 FROM daily_log_memory k WHERE k.memory_id = memories.id)'
       : ''} ORDER BY id`
-  ).all(row.agent_id, m.content, row.created_at) as { id: number }[]
+  ).all(row.agent_id, clocked, bare, row.created_at) as { id: number }[]
   const hit = cands.find(c => !taken.has(c.id))
   return hit ? hit.id : null
 }

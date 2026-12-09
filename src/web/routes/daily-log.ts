@@ -1,4 +1,4 @@
-import { appendDailyLog, getDailyLog, getDailyLogDates, validateDailyLogDate, dailyLogToday } from '../../db.js'
+import { appendDailyLog, getDailyLog, getDailyLogDates, validateDailyLogDate } from '../../db.js'
 import { MAIN_AGENT_ID, APP_TZ } from '../../config.js'
 import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
@@ -30,7 +30,9 @@ export async function tryHandleDailyLog(ctx: RouteContext): Promise<boolean> {
     const filtered = containsSuspiciousContent(data.content)
     if (filtered) logger.warn({ agent: agentId }, 'daily-log entry saved without a memory mirror: suspicious pattern')
     // A DB error rolls the log row and the mirror back together and throws.
-    const { memoryId } = appendDailyLog(agentId, data.content.trim(), { mirror: !filtered, date })
+    // `filed` is the day appendDailyLog stored, not recomputed here: around
+    // midnight a second dailyLogToday() call could name the next day.
+    const { memoryId, date: filed } = appendDailyLog(agentId, data.content.trim(), { mirror: !filtered, date })
     const memory_mirror = memoryId !== null ? memoryId : 'skipped:content-filter'
     // Warn-only homoglyph check (GATEHOMOGLIFSWEEP816) -- see memories.ts.
     // Independent of the date validation above: the date layer rejects a bad
@@ -39,10 +41,10 @@ export async function tryHandleDailyLog(ctx: RouteContext): Promise<boolean> {
     if (homoglyphs.length > 0) {
       const warning = formatHomoglyphWarning(homoglyphs)
       logger.warn({ agent: data.agent_id }, `daily-log entry saved with ${warning}`)
-      json(res, { ok: true, date: date ?? dailyLogToday(), memory_mirror, homoglyph_warning: warning })
+      json(res, { ok: true, date: filed, memory_mirror, homoglyph_warning: warning })
       return true
     }
-    json(res, { ok: true, date: date ?? dailyLogToday(), memory_mirror })
+    json(res, { ok: true, date: filed, memory_mirror })
     return true
   }
 
