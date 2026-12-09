@@ -135,6 +135,8 @@ If the `managed-settings.json` on your machine has an `allowedChannelPlugins` li
 
 The dashboard notices this from three signals and alerts the owner: the list leaves the main channel's plugin out; the session's MCP log has the "Channel notifications skipped" line; or (on Telegram) the plugin logged a message and a minute later the session's transcript still has no trace of it. `channels.sh` prints the same at launch. The alert carries the fix command (`scripts/lib/managed-settings-write.py ... --add-plugin <plugin>@<marketplace>`, with root rights); restart the session afterwards. The guard only reports: it writes nothing into the file and restarts nothing.
 
+The guard watches the main session's primary channel only. A second channel plugin on the same session (`CHANNEL_PLUGINS_EXTRA`) is not watched: if the list leaves that plugin out, no alert is sent, so check by hand that its `<plugin>@<marketplace>` entry is on the list.
+
 ### Commands in the main chat (without a turn)
 
 Marveen answers the owner's slash commands (`/status`, `/queue`, `/runs`, `/model`, `/usage`, …) **in the same chat, with the same bot**, from measured data, **without a main-session turn** (0 model tokens). No separate bot, token or setting is needed.
