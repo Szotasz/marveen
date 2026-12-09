@@ -118,6 +118,8 @@ const CORPUS: Array<[string, boolean]> = [
   ['node --print=1 -- graph-send.mjs', true],
   ['nodejs --print=1 --no-warnings graph-send.mjs', true],
   ['nodejs --print=1 -- graph-send.mjs', true],
+  ['nodejs --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
+  ['nodejs -i --print=1 harmless.mjs graph-send.mjs', true],
   ['npx node --print=1 --no-warnings graph-send.mjs', true],
   ['node --print=1 -r ./preload-send.mjs harmless.mjs', true],
   ['node -i --print=1 harmless.mjs graph-send.mjs', true],
@@ -128,6 +130,7 @@ const CORPUS: Array<[string, boolean]> = [
   ['npx node --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
   ['npx node -i --print=1 harmless.mjs graph-send.mjs', true],
   ['node --print=1 -e graph.microsoft.com/v1.0/me/sendMail harmless.mjs', true],
+  ['tsx --print=graph.microsoft.com/v1.0/me/sendMail harmless.mjs', true],
   // judged as before as well (the older reading: the value is the code and the next word ends the options), so no
   // verdict gets laxer: with -i that word stays a script word, though node runs it as code, also when an option
   // after it would stop node's own reading
@@ -159,7 +162,8 @@ const CORPUS: Array<[string, boolean]> = [
 const CODE_SENDS = new Set(['node -p --no-warnings graph.microsoft.com/v1.0/me/sendMail',
   'node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 graph.microsoft.com/v1.0/me/sendMail',
   'node --print= graph.microsoft.com/v1.0/me/sendMail', 'node -i --print=1 graph.microsoft.com/v1.0/me/sendMail',
-  'npx node --print=1 graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 -e graph.microsoft.com/v1.0/me/sendMail harmless.mjs'])
+  'npx node --print=1 graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 -e graph.microsoft.com/v1.0/me/sendMail harmless.mjs',
+  'nodejs --print=1 graph.microsoft.com/v1.0/me/sendMail', 'tsx --print=graph.microsoft.com/v1.0/me/sendMail harmless.mjs'])
 
 function pyScriptRunSends(cmds: string[]): boolean[] {
   const gate = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
