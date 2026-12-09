@@ -3,6 +3,7 @@
 // cp /tmp/y $F/a.py` from the install root was read as /tmp/x/a.py, so its "any text" reading (local-hooks/a.py) was
 // lost and the write passed; a plain `read F` was already caught.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
