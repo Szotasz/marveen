@@ -20,6 +20,7 @@ const cwd = (() => {
     'graph-send.mjs': GRAPH_SEND,
     'harmless.mjs': "console.log('hello')\n",
     'preload-send.mjs': GRAPH_SEND,
+    'gm/graph.microsoft.com/v1.0/me/sendMail': "console.log('hello')\n",
   }
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
@@ -96,6 +97,12 @@ const CORPUS: Array<[string, boolean]> = [
   ['tsx -p --no-warnings graph-send.mjs', true],
   ['tsx --print -- graph-send.mjs', true],
   ['npx node -p --no-warnings graph-send.mjs', true],
+  ['npx tsx -p --no-warnings graph-send.mjs', true],
+  // that first word is judged as code as well, as before: a word the code judge calls a send stays one, whether no
+  // such file exists (node then runs nothing, measured) or a harmless one does
+  ['node -p --no-warnings graph.microsoft.com/v1.0/me/sendMail', true],
+  ['node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail', true],
+  ['node gm/graph.microsoft.com/v1.0/me/sendMail', false],
   ['node -p 1 -r ./preload-send.mjs harmless.mjs', true],
   ['node -p --no-warnings harmless.mjs', false],
   ['node -p 1 graph-send.mjs', false],
@@ -112,6 +119,10 @@ const CORPUS: Array<[string, boolean]> = [
   ['node -e "1" -- graph-send.mjs -i', false],
   ['bun -i -e "1" graph-send.mjs', false],
 ]
+
+// rows denied by the code verdict, not by a script read (no such file exists)
+const CODE_SENDS = new Set(['node -p --no-warnings graph.microsoft.com/v1.0/me/sendMail',
+  'node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail'])
 
 function pyScriptRunSends(cmds: string[]): boolean[] {
   const gate = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')
@@ -134,7 +145,8 @@ describe('-i / --interactive runs the script, not the code (NODEOPTSCRIPT)', () 
   })
   it('the gate denies the run as a script-send', () => {
     for (const [cmd] of CORPUS.filter(([, s]) => s)) {
-      expect(gateDecision('Bash', { command: cmd }, null, cwd), cmd).toMatchObject({ deny: true, kind: 'script-send' })
+      const want = CODE_SENDS.has(cmd) ? { deny: true } : { deny: true, kind: 'script-send' }
+      expect(gateDecision('Bash', { command: cmd }, null, cwd), cmd).toMatchObject(want)
     }
     expect(gateDecision('Bash', { command: 'node -i -e "1" harmless.mjs' }, null, cwd)).toEqual({ deny: false })
   })

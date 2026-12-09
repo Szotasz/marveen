@@ -3195,8 +3195,10 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
   // with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
   if (checkOnly || (evalGiven && !interactive)) return out
   // a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word as
-  // a script, as without it (measured on node 22.22.2), so only -p <code> stops here
+  // a script, as without it (measured on node 22.22.2), so only -p <code> stops here; the word is still judged as code
+  // too, as before, so no verdict gets laxer
   if (printMode && printCode && !interactive) return out
+  if (printMode && !interactive && positionals.length) out.code.push(positionals[0])
   const files = out.multi || (prog === 'deno' && DENO_FILES_SUBS.has(sub)) || (prog === 'bun' && sub === 'test')
   if (files) { out.multi = true; out.scripts.push(...positionals.filter((w) => w !== '-' && !w.startsWith('-'))); return out }
   const first = positionals[0]

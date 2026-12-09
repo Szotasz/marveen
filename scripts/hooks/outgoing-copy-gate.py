@@ -3064,9 +3064,12 @@ def _runtime_args(prog_in, rest_in, nested=0):
     if check_only or (eval_given and not interactive):
         return out
     # a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word
-    # as a script, as without it (measured on node 22.22.2), so only -p <code> stops here
+    # as a script, as without it (measured on node 22.22.2), so only -p <code> stops here; the word is still judged as
+    # code too, as before, so no verdict gets laxer
     if print_mode and print_code and not interactive:
         return out
+    if print_mode and not interactive and positionals:
+        out["code"].append(positionals[0])
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
         out["multi"] = True
         out["scripts"] += [w for w in positionals if w != "-" and not w.startswith("-")]
