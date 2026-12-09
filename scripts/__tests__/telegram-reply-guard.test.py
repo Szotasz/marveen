@@ -554,10 +554,14 @@ def main():
     check("private then group, answered: allows", d, None)
 
     g = load_lib(fresh_db())
-    for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", True), ("42", False),
-                      ("8695313113", False), ("", False), (None, False), ("-", False), ("-12a", False),
-                      ("C0123ABC", False), ("gz1", False)):
-        check(f"is_group_chat({cid!r})", g.is_group_chat(cid), want)
+    import sqlite3
+    mem = sqlite3.connect(":memory:")
+    for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", False), ("42", False),
+                      ("8695313113", False), ("", False), ("-", False), ("-12a", False),
+                      ("-1-2", False), ("--12", False), ("C0123ABC", False), ("D0123ABC", False), ("gz1", False)):
+        # GROUP_CHAT_SQL (also in src/db.ts): only a negative integer is a group chat.
+        sql = mem.execute(f"SELECT {g.GROUP_CHAT_SQL} FROM (SELECT ? AS chat_id)", (cid,)).fetchone()[0]
+        check(f"GROUP_CHAT_SQL({cid!r})", bool(sql), want)
 
     if FAILS:
         print(f"\n{len(FAILS)} FAILED: {FAILS}", file=sys.stderr)

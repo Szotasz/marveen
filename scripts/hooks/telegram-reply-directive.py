@@ -24,8 +24,8 @@ CHANNEL_RX = re.compile(
 )
 
 
-# FORCEDREPLY1209: a Telegram group or supergroup chat_id is negative (the envelope names no chat type); the same
-# pattern as ledger_lib.GROUP_CHAT_RX, which the reply guard and the live drain use.
+# FORCEDREPLY1209: a Telegram group or supergroup chat_id is negative (the envelope names no chat type). The same rule
+# as ledger_lib.GROUP_CHAT_SQL, which the reply guard, the live drain and the replay use (a test pins the two).
 GROUP_CHAT_RX = re.compile(r"^-[0-9]+$")
 
 
@@ -69,7 +69,7 @@ def main():
     # without it the directive is exactly the plain one.
     thread = _attr(m.group(1), "message_thread_id")
     target = f"chat_id={chat_id}, message_thread_id={thread}" if thread else f"chat_id={chat_id}"
-    if GROUP_CHAT_RX.match(chat_id.strip()):
+    if GROUP_CHAT_RX.match(chat_id):
         # FORCEDREPLY1209: in a group a reply is not owed. "Mandatory" made an agent that only records there send
         # whatever it had, its own working notes included, into the group.
         sys.stdout.write(

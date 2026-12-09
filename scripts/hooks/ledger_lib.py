@@ -459,14 +459,10 @@ def inbound_sender(agent_id, chat_id, message_id):
 # own, positive id, while a group or supergroup id is negative (supergroups with the -100 prefix, per the plugin's
 # ACCESS.md). No other channel keys a chat with a negative integer (Slack C.../D..., Discord snowflakes, Gromzo gz...),
 # so this matches Telegram groups only. A group message owes no reply: an agent that only records there must be able
-# to stay silent (open_question_with_age skip_groups). telegram-reply-directive.py carries the same pattern (it
-# imports nothing from here).
-GROUP_CHAT_RX = re.compile(r"^-[0-9]+$")
-
-
-def is_group_chat(chat_id):
-    """True for a Telegram group or supergroup chat_id (a negative integer)."""
-    return bool(GROUP_CHAT_RX.match(str(chat_id if chat_id is not None else "").strip()))
+# to stay silent, so it is never the open question (open_question_with_age skip_groups). The dashboard's twins in
+# src/db.ts (openInboundQuestionMessageId, hasOpenInboundQuestion) carry this exact string, and
+# telegram-reply-directive.py the same rule as a regex (^-[0-9]+$); tests pin all three.
+GROUP_CHAT_SQL = "(chat_id GLOB '-[0-9]*' AND substr(chat_id, 2) NOT GLOB '*[^0-9]*')"
 
 
 def source_for(agent_id, chat_id):
@@ -500,23 +496,21 @@ def open_question_with_age(agent_id, skip_groups=False):
     age for its grace window.
 
     skip_groups (FORCEDREPLY1209): the question is the most recent inbound that
-    is NOT a Telegram group message (is_group_chat). A group message owes no
+    is NOT a Telegram group message (GROUP_CHAT_SQL). A group message owes no
     reply, and it must not hide an earlier private question either: the reply
     guard, the live drain and the replay pass True. The later-outbound check
     below is the same either way."""
     con = connect()
     try:
-        cur = con.execute(
+        row = con.execute(
             "SELECT chat_id, message_id, text, ts, created_at, id,"
             "       attachment_kind, attachment_file_id"
             " FROM conversation_log"
-            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC"
-            + ("" if skip_groups else " LIMIT 1"),
+            " WHERE agent_id=? AND direction='in'"
+            + (f" AND NOT {GROUP_CHAT_SQL}" if skip_groups else "")
+            + " ORDER BY created_at DESC, id DESC LIMIT 1",
             (str(agent_id),),
-        )
-        row = cur.fetchone()
-        while skip_groups and row is not None and is_group_chat(row[0]):
-            row = cur.fetchone()
+        ).fetchone()
         if not row:
             return None
         chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row

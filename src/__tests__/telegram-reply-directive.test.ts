@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
+import { initDatabase, getDb, GROUP_CHAT_SQL } from '../db.js'
 
 const HOOK = join(__dirname, '..', '..', 'scripts', 'hooks', 'telegram-reply-directive.py')
 
@@ -105,13 +106,14 @@ describe('telegram-reply-directive.py in a group', () => {
     expect(r.stdout).toContain('[TELEGRAM-REAKCIÓ] Ebben a kézbesítésben reakció is van.')
   })
 
-  it('the group pattern is the same one the reply guard and the live drain use (ledger_lib.GROUP_CHAT_RX)', () => {
-    const hooks = join(__dirname, '..', '..', 'scripts', 'hooks')
-    const pattern = (file: string) => {
-      const m = /GROUP_CHAT_RX = re\.compile\(r"([^"]+)"\)/.exec(readFileSync(join(hooks, file), 'utf-8'))
-      return m ? m[1] : null
+  it('the group pattern is the same rule the open-question selection uses (GROUP_CHAT_SQL)', () => {
+    const m = /GROUP_CHAT_RX = re\.compile\(r"([^"]+)"\)/.exec(readFileSync(HOOK, 'utf-8'))
+    expect(m?.[1]).toBe('^-[0-9]+$')
+    const rx = new RegExp(m![1])
+    initDatabase(':memory:')
+    const q = getDb().prepare(`SELECT ${GROUP_CHAT_SQL} AS g FROM (SELECT ? AS chat_id)`)
+    for (const cid of ['-1001654782309', '-4123', '42', '8695313113', '', '-', '-12a', '-1-2', '--12', ' -12', 'C0123ABC', 'gz1']) {
+      expect([cid, rx.test(cid)]).toEqual([cid, (q.get(cid) as { g: number }).g === 1])
     }
-    expect(pattern('telegram-reply-directive.py')).toBe('^-[0-9]+$')
-    expect(pattern('ledger_lib.py')).toBe(pattern('telegram-reply-directive.py'))
   })
 })
