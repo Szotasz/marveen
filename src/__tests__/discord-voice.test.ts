@@ -34,7 +34,7 @@ const tick = (ms = 40) => new Promise(r => setTimeout(r, ms))
 let sockN = 0
 
 type Seen = { h: Record<string, unknown>; bytes: number }
-function fakeHelper(opts: { text?: string; texts?: string[]; delayMs?: number } = {}) {
+function fakeHelper(opts: { text?: string; texts?: string[]; delayMs?: number; ttsByte?: number } = {}) {
   const path = join(dir, `h${++sockN}.sock`)
   const seen: Seen[] = []
   const stats = { inFlight: 0, maxInFlight: 0 }
@@ -47,7 +47,7 @@ function fakeHelper(opts: { text?: string; texts?: string[]; delayMs?: number } 
       if (buf.length - nl - 1 < len) return
       seen.push({ h, bytes: len })
       const [r, body] = h.op === 'tts'
-        ? [{ ok: true, rate: 22050, ms: 1, len: 4410 }, Buffer.alloc(4410)]
+        ? [{ ok: true, rate: 22050, ms: 1, len: 4410 }, Buffer.alloc(4410, opts.ttsByte ?? 0)]
         : [{ ok: true, text: opts.texts?.shift() ?? opts.text ?? 'Etelka, szia', ms: 5, packets: 1, bad_packets: 0 }, Buffer.alloc(0)]
       stats.inFlight++; stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight)
       setTimeout(() => { stats.inFlight--; s.end(Buffer.concat([Buffer.from(JSON.stringify(r) + '\n'), body])) }, opts.delayMs ?? 0)
@@ -61,7 +61,7 @@ function fakeVoiceLib() {
   const subscribed: string[] = []
   const streams = new Map<string, PassThrough>()
   const speakings: EventEmitter[] = []
-  const players: Array<{ played: number; stopped: number; paused: number; unpaused: number; state: { status: string } } & EventEmitter> = []
+  const players: Array<{ played: number; stopped: number; paused: number; unpaused: number; resources: unknown[]; state: { status: string } } & EventEmitter> = []
   const joins: Array<Record<string, unknown>> = []
   const lib = {
     joinVoiceChannel: (o: Record<string, unknown>) => {
@@ -74,7 +74,7 @@ function fakeVoiceLib() {
       })
     },
     createAudioPlayer: () => {
-      const p = Object.assign(new EventEmitter(), { state: { status: 'idle' }, played: 0, stopped: 0, paused: 0, unpaused: 0, play() { p.played++ }, stop() { p.stopped++ }, pause() { p.paused++; return true }, unpause() { p.unpaused++; return true } })
+      const p = Object.assign(new EventEmitter(), { state: { status: 'idle' }, played: 0, stopped: 0, paused: 0, unpaused: 0, resources: [] as unknown[], play(r: unknown) { p.played++; p.resources.push(r) }, stop() { p.stopped++ }, pause() { p.paused++; return true }, unpause() { p.unpaused++; return true } })
       players.push(p); return p
     },
     createAudioResource: (x: unknown) => x,
@@ -131,7 +131,19 @@ describe('voice settings (marveen-ext.json "voice")', () => {
   it('off unless enabled is literally true; channel ids filtered and deduplicated', () => {
     expect(ext.parseVoiceSettings(undefined).enabled).toBe(false)
     expect(ext.parseVoiceSettings({ ...good, enabled: 'yes' }).enabled).toBe(false)
-    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], endSilenceMs: 800, conversationIdleMs: 120_000, mergeMs: 2200, joinNotice: '', reason: '' })
+    expect(ext.parseVoiceSettings(good)).toEqual({ ...good, channels: [VC], endSilenceMs: 800, conversationIdleMs: 120_000, mergeMs: 2200, joinNotice: '', bargeIn: true, bargeDuckPct: 25, reason: '' })
+  })
+  it('barge-in: on unless literally false; the duck level 0-100, anything else is the default', () => {
+    expect(ext.parseVoiceSettings({ ...good, bargeIn: false, bargeDuckPct: 0 })).toMatchObject({ enabled: true, bargeIn: false, bargeDuckPct: 0 })
+    for (const [b, d] of [['no', -1], [0, 101], [null, '30'], [undefined, 12.5]])
+      expect(ext.parseVoiceSettings({ ...good, bargeIn: b, bargeDuckPct: d }), String([b, d])).toMatchObject({ enabled: true, bargeIn: true, bargeDuckPct: 25 })
+  })
+  it('applyGain: a linear ramp over the buffer, clamped to s16', () => {
+    const pcm = Buffer.alloc(16); for (let i = 0; i < 8; i++) pcm.writeInt16LE(i % 2 ? -30000 : 20000, i * 2)
+    const out = mv.applyGain(pcm, 1, 0.5)
+    expect([out.readInt16LE(0), out.readInt16LE(2)]).toEqual([Math.round(20000 * 0.875), Math.round(-30000 * 0.875)])
+    expect([out.readInt16LE(12), out.readInt16LE(14)]).toEqual([10000, -15000])
+    expect(mv.applyGain(pcm, 2, 2).readInt16LE(2)).toBe(-32768)
   })
   it('the merge time and the join notice: in range / one line they are used, anything else is the default', () => {
     expect(ext.parseVoiceSettings({ ...good, mergeMs: 0, joinNotice: ' Itt {name}, hallgatlak. ' })).toMatchObject({ mergeMs: 0, joinNotice: 'Itt {name}, hallgatlak.' })
@@ -191,14 +203,14 @@ describe('a reply to a voice channel', () => {
   })
 })
 
-async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number; mergeMs?: number } = {}) {
-  const h = await fakeHelper({ text: o.text, texts: o.texts, delayMs: o.delayMs })
+async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number; mergeMs?: number; bargeIn?: boolean; ttsByte?: number } = {}) {
+  const h = await fakeHelper({ text: o.text, texts: o.texts, delayMs: o.delayMs, ttsByte: o.ttsByte })
   const f = fakeVoiceLib()
   const utts: Array<Record<string, unknown>> = []
   const logs: string[] = []
   const s = new mv.VoiceSession(f.lib, { socketPath: h.path, isAllowed: (id: string) => (o.allowed ?? [PAIRED]).includes(id),
     onUtterance: (u: unknown) => utts.push(u as Record<string, unknown>), log: (m: string) => logs.push(m),
-    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs, mergeMs: o.mergeMs ?? 30 }, GUILD, VC, {})
+    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs, mergeMs: o.mergeMs ?? 30, bargeIn: o.bargeIn }, GUILD, VC, {})
   const speak = (userId: string, ms: number) => {
     f.speakings[0]!.emit('start', userId)
     const st = f.streams.get(userId)
@@ -415,45 +427,121 @@ describe('VoiceSession', () => {
       expect(t.utts.map(u => u.via)).toEqual(['name', 'conversation', 'conversation'])
       t.h.close()
     })
-    it(`${NAME}: barge-in: the conversation's speaker talking over the reply pauses it; with text it is dropped and the sentence goes through`, async () => {
+    it(`${NAME}: barge-in: the conversation's speaker talking over the reply ducks it; with text it is dropped and the sentence goes through`, async () => {
       const t = await session({ wakeWord: NAME, allowed: [PAIRED, PAIRED2], texts: [`${NAME}, szia`, 'várj, mást kérdezek', 'közbeszólok'] })
       t.speak(PAIRED, 1000); await tick(120)
       t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
       const player = t.f.players[0]!
       player.state.status = 'playing'
-      // Another paired speaker, outside the conversation, cannot pause the bot.
+      // Another paired speaker, outside the conversation, cannot touch the reply.
       t.speak(PAIRED2, 1000); await tick(120)
-      expect(player.paused).toBe(0)
-      // A blip under the barge-in length does not pause it either.
+      expect(t.logs.filter(l => l.includes('barge-in'))).toEqual([])
+      // A blip under the barge-in length does not duck it either.
       t.speak(PAIRED, 200); await tick(40)
-      expect(player.paused).toBe(0)
+      expect(t.logs.filter(l => l.includes('barge-in'))).toEqual([])
       t.f.speakings[0]!.emit('start', PAIRED)
-      const st = t.f.streams.get(PAIRED)!; for (const p of packets(1000)) st.write(p)
-      expect([player.paused, player.stopped]).toEqual([1, 0]) // paused while they speak, not dropped
-      // A reply that arrives while the barge-in is undecided waits.
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(900)) st.write(p) // under the probe length
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback ducked`)
+      expect([player.paused, player.stopped]).toEqual([0, 0]) // ducked while they speak: never paused, not dropped
+      // A reply that arrives while the barge-in is undecided plays on, ducked.
       player.state.status = 'idle'; await t.s.speak('Közben jött válasz.')
-      expect(player.played).toBe(1)
+      expect(player.played).toBe(2)
       player.state.status = 'playing'
       st.end(); await tick(150)
-      expect([player.paused, player.stopped, player.unpaused]).toEqual([1, 1, 0])
-      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback paused`)
+      expect([player.paused, player.stopped, player.unpaused]).toEqual([0, 1, 0])
       expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback stopped reason=speech`)
       expect(t.utts.map(u => [u.userId, u.via])).toEqual([[PAIRED, 'name'], [PAIRED, 'conversation']])
       t.h.close()
     })
-    it(`${NAME}: barge-in: a backchannel (under 600 ms) or speech with no text lets the reply go on`, async () => {
+    it(`${NAME}: barge-in: a backchannel (under 600 ms) or speech with no text brings the reply back to full volume`, async () => {
       const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, '', ''] })
       t.speak(PAIRED, 1000); await tick(120)
       t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
       const player = t.f.players[0]!
       player.state.status = 'playing'
       t.speak(PAIRED, 560); await tick(60) // "aha": long enough to be transcribed, short enough to be a backchannel
-      expect([player.paused, player.unpaused, player.stopped]).toEqual([1, 1, 0])
-      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback resumed reason=short`)
-      t.speak(PAIRED, 1000); await tick(150) // a cough the STT finds no words in
-      expect([player.paused, player.unpaused, player.stopped]).toEqual([2, 2, 0])
-      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback resumed reason=no-text`)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback restored reason=short`)
+      t.speak(PAIRED, 900); await tick(150) // a cough the STT finds no words in
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback restored reason=no-text`)
+      expect([player.paused, player.unpaused, player.stopped]).toEqual([0, 0, 0])
       expect(t.utts).toHaveLength(1)
+      t.h.close()
+    })
+    it(`${NAME}: traffic noise over a reply (the 2026-12-09 log: eight sounds, none with text) never pauses or stops it`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, ...Array(8).fill('')] })
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Egy húsz másodperces válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      for (let i = 0; i < 8; i++) { t.speak(PAIRED, 800); await tick(120) }
+      expect([player.paused, player.unpaused, player.stopped]).toEqual([0, 0, 0])
+      expect(t.logs.filter(l => l.endsWith('playback ducked'))).toHaveLength(8)
+      expect(t.logs.filter(l => l.endsWith('playback restored reason=no-text'))).toHaveLength(8)
+      t.h.close()
+    })
+    it(`${NAME}: the duck reaches the reply's frames: down to 25% over one frame, back up after the barge-in`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, ''], ttsByte: 0x10 })
+      const FULL = 0x1010
+      const samples = async (r: AsyncIterable<Buffer>) => {
+        const b: Buffer[] = []; for await (const c of r) b.push(c)
+        const all = Buffer.concat(b); return Array.from({ length: all.length / 2 }, (_, i) => all.readInt16LE(i * 2))
+      }
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.f.speakings[0]!.emit('start', PAIRED)
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(900)) st.write(p)
+      const ducked = await samples(player.resources[0] as AsyncIterable<Buffer>)
+      const frame = mv.PCM_FRAME_BYTES / 2
+      expect(ducked[0]).toBeLessThan(FULL); expect(ducked[0]).toBeGreaterThan(FULL * 0.9) // a ramp, not a step
+      expect(ducked[frame - 1]).toBe(Math.round(FULL * 0.25))
+      expect(new Set(ducked.slice(frame))).toEqual(new Set([Math.round(FULL * 0.25)]))
+      st.end(); await tick(150)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback restored reason=no-text`)
+      player.state.status = 'idle'; await t.s.speak('Még egy.')
+      const back = await samples(player.resources[1] as AsyncIterable<Buffer>)
+      expect(back[0]).toBeLessThan(FULL * 0.3) // back up over one frame, from where it was
+      expect(new Set(back.slice(frame))).toEqual(new Set([FULL]))
+      t.h.close()
+    })
+    it(`${NAME}: barge-in: words in the first second stop the reply while the speaker goes on; the whole sentence still goes through`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, 'várj, állj', 'várj, állj meg, mást kérdezek'] })
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.f.speakings[0]!.emit('start', PAIRED)
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(3000)) st.write(p)
+      await tick(100)
+      expect(player.stopped).toBe(1) // stopped while they still speak
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback stopped reason=speech-early`)
+      st.end(); await tick(150)
+      expect(player.stopped).toBe(1)
+      expect(t.utts.map(u => u.text)).toEqual([`${NAME}, szia`, 'várj, állj meg, mást kérdezek'])
+      t.h.close()
+    })
+    it(`${NAME}: barge-in: a probe with no words changes nothing; the stretch decides at its end`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, '', ''] })
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.speak(PAIRED, 2000); await tick(200)
+      expect(player.stopped).toBe(0)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback restored reason=no-text`)
+      expect(t.logs.filter(l => l.includes('stt-empty'))).toHaveLength(1) // the probe is not a dropped sentence
+      t.h.close()
+    })
+    it(`${NAME}: barge-in switched off: speech over the reply changes nothing`, async () => {
+      const t = await session({ wakeWord: NAME, bargeIn: false, texts: [`${NAME}, szia`, 'várj'] })
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.speak(PAIRED, 1000); await tick(150)
+      expect(t.logs.filter(l => l.includes('barge-in'))).toEqual([])
+      expect(player.stopped).toBe(0)
       t.h.close()
     })
     it(`${NAME}: no barge-in while nothing plays, and none without an open conversation`, async () => {
@@ -461,11 +549,11 @@ describe('VoiceSession', () => {
       const player = t.f.players[0]!
       player.state.status = 'playing'
       t.speak(PAIRED, 1000); await tick(120) // no conversation yet
-      expect(player.paused).toBe(0)
+      expect(t.logs.filter(l => l.includes('barge-in'))).toEqual([])
       player.state.status = 'idle'
       t.speak(PAIRED, 1000); await tick(120) // opens it
       t.speak(PAIRED, 1000); await tick(120) // nothing playing
-      expect(player.paused).toBe(0)
+      expect(t.logs.filter(l => l.includes('barge-in'))).toEqual([])
       t.h.close()
     })
   }
