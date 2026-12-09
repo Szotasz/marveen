@@ -314,6 +314,7 @@ describe('the server: an options request', () => {
       issue: async (req) => { issued.push(req); return { provider: 'openai', token: 'fixture-token', connect: {} } },
       options: async () => ({ default: 'openai', providers: [] }),
       optionsV2: async () => ({ default: null, providers: [] }),
+      save: async () => ({ error: 'write_failed' }),
       mainAgentId: 'marveen',
       record: () => {},
       ...over,

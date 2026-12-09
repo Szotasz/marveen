@@ -346,3 +346,35 @@ export function queryOk(q: string): boolean {
   const n = Array.from(q).length
   return n >= 1 && n <= VOICE_QUERY_MAX && !/\p{Cc}/u.test(q)
 }
+
+/** GROMZOVOICEPICKER1208, the save: the lists one provider's choice is measured against, from the same cached reads
+ *  as the version 2 list (Dani 39500 (3)). A list that could not be read is null: the save answers list_unavailable
+ *  for a value that needs it, never a regex-only fallback. The voices carry their shown names for the owner's
+ *  notice. OpenAI's voices are the install's setting list (it has no voice list call), never null. The models are capped as in
+ *  the list: what the list cannot offer cannot be saved (card 40050, 4.). */
+export interface SaveLists { models: string[] | null; transcribe: string[] | null; voices: VoiceOption[] | null }
+export async function providerLists(provider: string, key: string, deps: VoiceOptionsV2Deps): Promise<SaveLists> {
+  if (provider === 'openai') {
+    const configured = deps.setting('VOICE_LIVE_OPENAI_VOICE').trim()
+    const listed = parseVoiceList(deps.setting('VOICE_LIVE_OPENAI_VOICES').trim(), OPENAI_VOICE_RE) ?? []
+    const voices = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
+    try {
+      const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
+      return { models: read.conversation.slice(0, VOICE_MODELS_MAX), transcribe: read.transcribe.slice(0, VOICE_MODELS_MAX), voices }
+    } catch {
+      return { models: null, transcribe: null, voices }
+    }
+  }
+  if (provider === 'gemini') {
+    const [models, voices] = await Promise.allSettled([
+      cached(deps, 'gemini-models', key, () => readGeminiModels(key, deps.fetch).then(logged('gemini', 'models'))),
+      cached(deps, 'gemini-voices', key, () => readGeminiVoices(key, deps.fetch).then(logged('gemini', 'voices'))),
+    ])
+    return {
+      models: models.status === 'fulfilled' ? models.value.models.slice(0, VOICE_MODELS_MAX).map((m) => m.id) : null,
+      transcribe: null,
+      voices: voices.status === 'fulfilled' ? voices.value.voices : null,
+    }
+  }
+  return { models: null, transcribe: null, voices: null }
+}
