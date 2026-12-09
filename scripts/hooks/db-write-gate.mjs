@@ -2768,16 +2768,119 @@ function xargsParse(w) {
 // Pipe consumer that acts on names it reads: a stage that acts on the names it reads from its stdin or from a file: an `xargs` that runs a command which
 // is no reader, or a shell that reads its code from stdin (no -c, no script operand). Its names land in the cwd.
 const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish', 'csh', 'tcsh'])
-// FAILCLOSED: a command line with a pipe whose part after the first pipe opens a compound command, a subshell or a group
-// (case, if, while, until, for, select, `(`, `{ `) AND names a pipe consumer anywhere (xargs, gxargs, parallel, a shell) is denied in a
-// cwd that reaches a protected place. Reading such a line stage by stage kept leaving gaps (compounds, case arms, subshells), so the
-// rule does not read it: when the three marks are there, it denies. `{}` (an xargs template) and `${x}` are no group.
-const FC_OPENER_RX = /(?:^|[\s;&|(){}`])(?:case|if|while|until|for|select)(?=[\s(;&|]|$)|\(|\{(?=\s|$)/
-const FC_CONSUMER_RX = new RegExp('(?:^|[\\s;&|(){}`\'"=])(?:\\S*/)?(?:xargs|gxargs|parallel|' + [...STDIN_SHELLS].join('|') + ')(?=[\\s;&|(){}`\'"]|$)')
-function pipeCompoundConsumer(cmd) {
-  const m = /(?<!\|)\|(?!\|)/.exec(cmd) // a pipe (`|`, `|&`), not `||`
-  if (!m) return false
-  return FC_OPENER_RX.test(cmd.slice(m.index + 1)) && FC_CONSUMER_RX.test(cmd)
+// FAILCLOSED: a pipe into a compound command, a subshell or a group (case, if, while, until, for, select, `(`, `{ `) that runs a
+// pipe consumer (xargs, gxargs, parallel, a shell that reads stdin) is denied in a cwd that reaches a protected place. Reading the
+// compound itself kept leaving gaps (case arms, nested compounds, subshells), so the rule does not look for its end. A line the
+// segmenter cannot split is not read here: its rough reading below denies every piped stdin consumer in it, compound or not.
+// The rule on the segments: a stage the pipe FEEDS (the segment right after a `|` / `|&`) that STARTS with a compound
+// command, a subshell or a group, and a pipe consumer as the COMMAND of that stage or of any later segment of the line
+// (the end of the compound is not looked for: the stages after it are covered too, fail-closed). Read this way:
+//   - quoted text is no opener and no command word: an opener counts only as the first word of the fed stage, a
+//     consumer only as the command a segment runs (`awk '{ print $1 }'`, `grep -n 'foo('`, `grep -n for` are arguments);
+//   - comments and heredoc bodies are no part of a segment (the segmenter drops the one and hands the other back apart);
+//   - a shell counts only when it reads its code from stdin (stdinConsumer: no -c, no script operand; a -c code that
+//     runs an xargs counts), so `bash ./check.sh` in the loop body is no consumer;
+//   - an opener that is not the fed stage (`ls | cat; if ...; fi`) is not this rule's (the stage-by-stage reading judges it);
+//   - inside that range the reading is coarse again where the words do not tell: a consumer name as a later word of a
+//     command (`flock /tmp/l xargs rm`: a wrapper the gate does not know) and a consumer name in the code a `-c`, an
+//     `env -S` or an `eval` runs count.
+// A substitution (`$(...)`, a backtick, `<(...)`, `>(...)`) inherits the stdin of its command, so in a line with a pipe a
+// consumer one runs reads the pipe, compound or not (pipedSubstConsumer).
+const FC_STAGE_OPENER_RX = /^(?:case|if|while|until|for|select)(?=[\s(;&|]|$)|^\(|^\{(?=\s|$)/
+function stageOpensCompound(own) {
+  const t = String(own).replace(/^(?:\s*!\s+|\s*time\s+(?:-p\s+)?(?:--\s+)?)+/, '').trimStart()
+  return FC_STAGE_OPENER_RX.test(t)
+}
+// the command words a segment runs, with the openers in front of it (do, then, else, if, `{`, `(`, ...), a case head
+// (`case W in PATTERN)`) or an arm's pattern (`PATTERN)`, `(PATTERN)`) taken off; each reading is tried
+function segmentCommandTexts(own) {
+  const out = []
+  let body = groupMarks(own).body
+  for (let k = 0; k < 4 && body; k++) {
+    out.push(body)
+    const stripped = stripSubst(body).text
+    let next = ''
+    if (/^case\s/.test(body)) next = caseArmInner(body, true).cmd
+    else if (caseArmHeadEnd(stripped) >= 0) next = caseArmInner(body, false).cmd
+    next = next ? groupMarks(next).body : ''
+    if (!next || next === body) break
+    body = next
+  }
+  return out
+}
+const CONSUMER_NAMES = new Set(['xargs', 'gxargs', 'parallel', ...STDIN_SHELLS])
+const namesConsumer = (text) => String(text).split(/[\s;&|(){}`'"<>]+/).some((t) => CONSUMER_NAMES.has(t.slice(t.lastIndexOf('/') + 1)))
+// the code words a command runs as shell code: after a shell's -c, after env -S / --split-string, every word of eval
+function codeWords(lead) {
+  const n = baseName(lead[0])
+  if (n === 'eval') return lead.slice(1)
+  if (STDIN_SHELLS.has(n)) {
+    const c = lead.findIndex((w, k) => k > 0 && /^-[A-Za-z]*c/.test(w.value))
+    return c < 0 ? [] : lead.slice(c + 1)
+  }
+  if (n === 'env') {
+    const k = lead.findIndex((w) => /^(?:-[A-Za-z]*S|--split-string)/.test(w.value))
+    return k < 0 ? [] : lead.slice(k)
+  }
+  return []
+}
+function segmentRunsConsumer(own) {
+  for (const body of segmentCommandTexts(own)) {
+    const words = shellWords(body)
+    if (!words) { if (looseConsumer(body) || namesConsumer(body)) return true; continue }
+    const lead = unwrapRun(words).rest
+    // the code an `env -S` splits is taken off by the unwrapping, so the code words are read before it too
+    if ([words, lead].some((x) => x.length && codeWords(x).some((w) => namesConsumer(w.value)))) return true
+    if (!lead.length) continue
+    if (stdinConsumer(lead, commandName(lead))) return true
+    if (lead.slice(1).some((w) => CONSUMER_NAMES.has(baseName(w)))) return true
+  }
+  return false
+}
+// the bodies of the process substitutions `<(...)` and `>(...)` outside quotes
+function processSubstitutions(cmd) {
+  const out = []
+  const s = String(cmd ?? '')
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]
+    if (c === '\\') { i += 2; continue }
+    if (c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; continue }
+    if (c === '"') { let j = i + 1; while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1; i = j + 1; continue }
+    if ((c === '<' || c === '>') && s[i + 1] === '(') {
+      let j = i + 2
+      let depth = 1
+      while (j < s.length && depth > 0) {
+        if (s[j] === '\\') { j += 2; continue }
+        if (s[j] === "'") { const e = s.indexOf("'", j + 1); j = e < 0 ? s.length : e + 1; continue }
+        if (s[j] === '(') depth++
+        else if (s[j] === ')') depth--
+        j++
+      }
+      out.push(s.slice(i + 2, j - 1))
+      i = j
+      continue
+    }
+    i++
+  }
+  return out
+}
+function pipedSubstConsumer(cmd, segs) {
+  if (!segs.some((g) => g.sep === '|' || g.sep === '|&')) return false
+  for (const body of [...liveSubstitutions(cmd), ...processSubstitutions(cmd)]) {
+    for (const words of roughCommands(body)) {
+      const lead = unwrapRun(words).rest
+      if (lead.length && (stdinConsumer(lead, commandName(lead)) || looseConsumer(lead.map((w) => w.value).join(' ')))) return true
+    }
+  }
+  return false
+}
+function pipedCompoundConsumer(segs) {
+  for (let i = 1; i < segs.length; i++) {
+    if (!(segs[i - 1].sep === '|' || segs[i - 1].sep === '|&') || !stageOpensCompound(segs[i].own)) continue
+    for (let j = i; j < segs.length; j++) if (segmentRunsConsumer(segs[j].own)) return true
+  }
+  return false
 }
 const baseName = (w) => (w?.value ?? '').slice((w?.value ?? '').lastIndexOf('/') + 1)
 const PARALLEL_VALUE_SHORT = 'jSNnLlEdIJPCsUW' // short options that take a value (the rest of the word, or the next word)
@@ -3236,10 +3339,10 @@ export function installFileDeny(command, opts = {}) {
     const hits = hitsIn(text, ctx)
     return hits.some((h) => h.kind !== 'ancestor') || (hits.length > 0 && (!ancestorOnlyHolds(text) || dirChangeInScript(text)))
   }
-  // FAILCLOSED (pipe, compound or group, consumer): denied where the cwd reaches a protected place, or a directory change in the line
+  // FAILCLOSED (a fed compound or group, a consumer it or a later segment runs): denied where the cwd reaches a protected place, or a directory change in the line
   // leaves it unknown (this runs before the segments are walked, so no cd has moved the cwd yet); the finer readings below can
   // only let a line through that is already past this rule
-  if (pipeCompoundConsumer(cmd) && (DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true
+  if (segs && (pipedCompoundConsumer(segs) || pipedSubstConsumer(cmd, segs)) && (DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true
   if (!segs) {
     // The quoting does not resolve: a command substitution with quotes or an expansion inside, most often a plain reader
     // (`echo "$(git log -1 --format='%ad' $c)"`, Dani 56794). A protected path anywhere in it: fail closed. Otherwise

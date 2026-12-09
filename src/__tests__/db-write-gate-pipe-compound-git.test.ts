@@ -239,16 +239,17 @@ describe('a do / then / else / elif that touches its (', () => {
   })
 })
 
-// The fail-closed rule (decided after two review rounds): in a cwd that reaches a protected place a command line with a pipe,
-// a compound or group opener after the first pipe, and a pipe consumer anywhere is denied, without reading the compound. These lines
-// were `pass` rows of the finer reading (K2, K7-K10, K12, K14, K18, K22, K23 of the earlier rounds); they are accepted false
-// denials now, named one by one.
+// The fail-closed rule (decided after two review rounds, read on the parsed segments after the third): in a cwd that reaches a
+// protected place (or with a cd in the line) a line is denied when a stage the pipe feeds STARTS with a compound command, a
+// subshell or a group, and that stage or a later segment RUNS a pipe consumer (xargs, gxargs, parallel, a shell that reads its
+// code from stdin), without reading where the compound ends. Quoted text, comments and heredoc bodies are no opener and no
+// consumer. These lines were `pass` rows of the finer reading (K2, K7, K9, K10, K12, K14, K18, K22, K23 of the earlier rounds);
+// they are accepted false denials now, named one by one.
 describe('FAILCLOSED: pipe, compound or group after it, consumer', () => {
-  it('FD1-FD10 the former pass rows that the rule denies (accepted false denials)', () => {
+  it('FD1, FD2, FD4-FD10 the former pass rows that the rule denies (accepted false denials)', () => {
     expect(wrong([
       ['FD1 (was K2) cd to a place with nothing protected, then a piped if', `cd ${base}/scratch && ls /tmp | if true; then xargs rm -f; fi`],
       ['FD2 (was K7) the if ends before the consumer', `ls | if true; then cat; fi; xargs rm`],
-      ['FD3 (was K8) an unpiped if after the pipe ends', `ls | cat; if true; then xargs rm; fi`],
       ['FD4 (was K9) the loop ends before the consumer', `ls | while true; do cat; done; xargs rm`],
       ['FD5 (was K10) the case ends before the consumer', `ls | case x in x) cat;; esac; xargs rm`],
       ['FD6 (was K12) the group ended', `ls | { time while false; do :; done; }; xargs rm`],
@@ -256,6 +257,20 @@ describe('FAILCLOSED: pipe, compound or group after it, consumer', () => {
       ['FD8 (was K18) a consumer after esac', `ls | case x in y) if :; then :; fi;; x) cat;; esac; xargs rm`],
       ['FD9 (was K22) while( does not leak its paren', `ls | { while(false); do :; done; }; xargs rm`],
       ['FD10 (was K23) if( does not leak its paren', `ls | { if(true); then :; fi; }; xargs rm`],
+    ], true)).toBe('')
+  })
+  it('FD12-FD21 the fed compound has ended, a consumer after it (time, !, a case arm, the code of a case arm, a group): the rule alone denies', () => {
+    expect(wrong([
+      ['FD12 time in front of the fed loop', `ls | time while true; do cat; done; xargs rm`],
+      ['FD13 ! in front of the fed if', `ls | ! if true; then cat; fi; xargs rm`],
+      ['FD14 the consumer in the first arm of a later case', `ls | if true; then cat; fi; case x in x) xargs rm;; esac`],
+      ['FD15 the consumer in a later arm of a later case', `ls | if true; then cat; fi; case x in y) :;; x) xargs rm;; esac`],
+      ['FD16 the consumer in a later brace group', `ls | if true; then cat; fi; { xargs rm; }`],
+      ['FD17 the consumer in a later subshell', `ls | while true; do cat; done; (xargs rm)`],
+      ['FD18 eval code in the first arm of a later case', `ls | if true; then cat; fi; case x in x) eval 'xargs rm';; esac`],
+      ['FD19 env -S code in the first arm of a later case', `ls | if true; then cat; fi; case x in x) env -S 'xargs rm';; esac`],
+      ['FD20 eval code in a later arm of a later case', `ls | if true; then cat; fi; case x in y) :;; x) eval 'xargs rm';; esac`],
+      ['FD21 env -S code in a later arm of a later case', `ls | if true; then cat; fi; case x in y) :;; x) env -S 'xargs rm';; esac`],
     ], true)).toBe('')
   })
   it('S1-S6 the shapes of the second review round that the finer reading missed (F5, F8) are denied', () => {
@@ -290,9 +305,69 @@ describe('FAILCLOSED: pipe, compound or group after it, consumer', () => {
       ...shells.map((n): [string, string] => [`FC13 ${n}`, `ls | { :; }; ${n}`]),
       ['FC14 a consumer behind (', `ls | (xargs rm)`],
       ['FC15 a consumer inside quotes', `ls | { :; }; sh -c 'xargs rm'`],
-      ['FC16 a reader consumer right behind a paren', `ls | (xargs git status)`],
-      ['FC17 the consumer is before the first pipe', `xargs git status | { :; }`],
     ], true)).toBe('')
+  })
+  it('P1-P16 the shapes the pipe does not feed, or text that only looks like an opener or a consumer, pass', () => {
+    expect(wrong([
+      ['P1 (was FD3) an if after the pipe has ended is not fed by it', `ls | cat; if true; then xargs rm; fi`],
+      ['P2 (was FC16) xargs running a reader in a fed subshell', `ls | (xargs git status)`],
+      ['P3 (was FC17) the consumer is before the first pipe', `xargs git status | { :; }`],
+      ['P4 awk braces in quotes', `ls | awk '{ print $1 }' | xargs cat`],
+      ['P5 a paren in a grep pattern', `git diff --name-only | xargs grep -n 'foo('`],
+      ['P6 for as a grep argument', `ls | xargs grep -n for`],
+      ['P7 an opener and a consumer in a comment', `ls | cat # if (x) then xargs rm`],
+      ['P8 a heredoc body', "cat <<'EOF' | grep x\nif (a) { xargs rm; }\nEOF"],
+      ['P9 inline python code', `git log --oneline | head -5 | python3 -c "if True: print('xargs rm')"`],
+      ['P10 a shell running a script in a fed loop', `ls | while read f; do bash ./check.sh "$f"; done`],
+      ['P11 a shell running a script in a fed if', `ls | if true; then sh scripts/x.sh; fi`],
+      ['P12 a quoted opener word', `ls | echo 'if (' | xargs cat`],
+      ['P13 a loop the pipe does not feed', `ls | head -1; for f in a b; do echo $f; done | xargs echo`],
+      ['P14 keywords in a grep pattern', `git log --oneline | grep -E 'while|case' | head`],
+      ['P15 a sed script with braces', `ls | sed -n '/x/{p;q}' | xargs cat`],
+      ['P16 a quoted consumer word after a fed group', `ls | { cat; }; echo "xargs rm"`],
+    ], false)).toBe('')
+  })
+  it('D1-D16 a consumer run by the fed compound, or by a segment after it, is denied', () => {
+    expect(wrong([
+      ['D1 a fed while', `ls | while read f; do xargs rm; done`],
+      ['D2 bash -c running xargs in a fed if', `ls | if true; then bash -c 'xargs rm -rf'; fi`],
+      ['D3 an escaped xargs in a fed group', `ls | { \\xargs rm -rf; }`],
+      ['D4 a stdin shell in a fed subshell', `ls | (sh)`],
+      ['D5 bash -s in a fed loop', `ls | while :; do bash -s; done`],
+      ['D6 a consumer after the fed compound', `ls | if true; then cat; fi; xargs rm`],
+      ['D7 time in front of the fed while', `ls | time while read f; do xargs rm; done`],
+      ['D8 ! in front of the fed if', `ls | ! if true; then xargs rm; fi`],
+      ['D9 an env wrapper', `ls | { env FOO=1 xargs rm; }`],
+      ['D10 busybox xargs', `ls | { busybox xargs rm; }`],
+      ['D11 a case arm', `ls | case x in x) xargs rm -rf;; esac`],
+      ['D12 a compound in a case arm', `ls | case x in x) if true; then xargs rm; fi;; esac`],
+      ['D13 a path to xargs in a fed loop', `ls | for f in 1; do /usr/bin/xargs rm; done`],
+      ['D14 parallel in a fed group', `ls | { parallel rm; }`],
+      ['D15 select', `ls | select f in a; do xargs rm; done`],
+      ['D16 until', `ls | until false; do xargs rm; done`],
+    ], true)).toBe('')
+  })
+  it('B1-B11 a consumer in a substitution of a piped line, behind an unknown wrapper, or in the code a -c / -S / eval runs, is denied', () => {
+    expect(wrong([
+      ['B1 a process substitution, no compound', `ls | tee >(xargs rm) >/dev/null`],
+      ['B2 a command substitution in quotes', `ls | echo "$(xargs rm)"`],
+      ['B3 an input process substitution in a fed loop', `ls | while read f; do cat <(xargs rm); done`],
+      ['B4 a backtick in a fed group', 'ls | { echo `xargs rm`; }'],
+      ['B5 an unknown wrapper in a fed loop', `ls | while read f; do flock /tmp/l xargs rm; done`],
+      ['B6 env -S in a fed group', `ls | { env -S 'xargs rm'; }`],
+      ['B7 a path to xargs in a -c code', `ls | { bash -c '/usr/bin/xargs rm'; }`],
+      ['B8 a shell in a -c code reads the pipe', `ls | { bash -c sh; }`],
+      ['B9 eval in a fed group', `ls | { eval 'xargs rm'; }`],
+      ['B10 time -- in front of the fed loop', `ls | time -- while read f; do xargs rm; done`],
+      ['B11 a shell in a fed subshell behind a wrapper', `ls | (nohup sh)`],
+    ], true)).toBe('')
+  })
+  it('B12-B14 a substitution, a -c code or an argument without a consumer passes', () => {
+    expect(wrong([
+      ['B12 a substitution without a consumer in a fed loop', `ls | while read f; do echo "$(date)"; done`],
+      ['B13 a -c code without a consumer in a fed group', `ls | { bash -c 'echo hi'; }`],
+      ['B14 a substitution in a line with no pipe', `echo "$(xargs echo < /dev/null)"`],
+    ], false)).toBe('')
   })
   it('FD11 the cwd is a place with nothing protected, a cd leads into the install root', () => {
     const from = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: join(base, 'scratch'), subAgent: false, projectDir: root, configDir: null })
