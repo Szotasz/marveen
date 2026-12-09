@@ -1933,9 +1933,12 @@ function pyArchiveExtract(vals) {
   let mod = null
   for (; i < vals.length; i++) {
     const v = vals[i]
-    if (v === '-m') { mod = vals[i + 1] ?? null; i += 2; break }
+    if (!v.startsWith('-') || /^-[A-Za-z]*c/.test(v)) return null // a script, or -c code: no -m module run
+    // an option that takes the next word (-W ignore, -X utf8, --check-hash-based-pycs never), also last in a cluster
+    if (v === '--check-hash-based-pycs' || /^-[A-Za-z]*[WX]$/.test(v)) { i++; continue }
+    // -m MOD, also last in a cluster (-Im MOD), or attached (-mMOD, -ImMOD)
+    if (/^-[A-Za-z]*m$/.test(v)) { mod = vals[i + 1] ?? null; i += 2; break }
     if (/^-[A-Za-z]*m./.test(v)) { mod = v.slice(v.indexOf('m') + 1); i++; break }
-    if (!v.startsWith('-')) return null
   }
   if (mod !== 'zipfile' && mod !== 'tarfile') return null
   const at = vals.findIndex((v, k) => k >= i && (v === '-e' || v === '--extract'))

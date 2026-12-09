@@ -65,7 +65,9 @@ describe('DBGATEEXTRACT1209: the extractors the extract rule did not know', () =
   })
   it('a target directory that is a protected path\'s ancestor (the install root, scripts/) is denied', () => {
     const r = () => root
-    denied([`python3 -m zipfile -e /tmp/a.zip ${r()}`, `python3 -m tarfile -e /tmp/a.tar ${r()}/scripts`, `unar -o ${r()} /tmp/a.zip`,
+    denied([`python3 -m zipfile -e /tmp/a.zip ${r()}`, `python3 -Im zipfile -e /tmp/a.zip ${r()}`,
+      `python3 -W ignore -m tarfile -e /tmp/a.tar ${r()}`, `python3 -X utf8 -Imtarfile -e /tmp/a.tar ${r()}`, `python3 -Wignore::ImportWarning -m zipfile -e /tmp/a.zip ${r()}`,
+      `python3 -m tarfile -e /tmp/a.tar ${r()}/scripts`, `unar -o ${r()} /tmp/a.zip`,
       `pax -rw /tmp/src ${r()}`, `jar --extract --file /tmp/a.jar --dir ${r()}`, `xar -xf /tmp/a.xar -C ${r()}`,
       `ar x --output=${r()} /tmp/a.ar`], () => sp)
     denied(['unar -o . /tmp/a.zip', 'python3 -m zipfile -e /tmp/a.zip .'].map((c) => `cd ${root} && ${c}`), () => sp)
