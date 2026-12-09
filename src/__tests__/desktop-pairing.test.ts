@@ -18,11 +18,12 @@ import type { RouteContext } from '../web/routes/types.js'
 const h = vi.hoisted(() => ({
   vault: new Map<string, string>(),
   notes: [] as string[],
+  failVaultWrite: false,
 }))
 
 vi.mock('../web/vault.js', async (orig) => ({
   ...(await orig<typeof import('../web/vault.js')>()),
-  setSecret: (id: string, _label: string, value: string) => { h.vault.set(id, value) },
+  setSecret: (id: string, _label: string, value: string) => { if (h.failVaultWrite) throw new Error('vault write failed (test)'); h.vault.set(id, value) },
   getSecret: (id: string) => h.vault.get(id) ?? null,
   deleteSecret: (id: string) => h.vault.delete(id),
   listSecrets: () => [...h.vault.keys()].map((id) => ({ id, label: id, createdAt: '', updatedAt: '' })),
@@ -236,7 +237,19 @@ describe('who may pair, and what', () => {
     expect(isDesktopOptions(authorizedKeys().trim().split(' ')[0])).toBe(true)
   })
 
-  it('a failure after the line is written takes the line and the key back', async () => {
+  it('review E: a failure after the line and the key were written takes both back (the rollback itself)', async () => {
+    const k = keyLine()
+    h.failVaultWrite = true
+    let r
+    try { r = await call('POST', '/api/desktops/pair', SESSION, { key_line: k.line, name: 'x' }) } finally { h.failVaultWrite = false }
+    expect(r.status).toBe(500)
+    expect(authorizedKeys()).not.toContain(k.installId)
+    expect(findDeviceKeyByInstallId(k.installId)).toBeNull()
+    expect(enroll.findDesktopPairingByInstallId(k.installId)).toBeNull()
+    expect(getDesktop(enroll.desktopIdFor(k.installId))).toBeNull()
+  })
+
+  it('a desktop id taken by a non-paired desktop is refused before any write', async () => {
     const k = keyLine()
     // A desktop with the derived id that is not a paired machine: refused before any write.
     getDb().prepare('INSERT INTO desktops (id, label, allowed_agents, disabled, created_at, updated_at) VALUES (?, ?, ?, 0, 1, 1)')
