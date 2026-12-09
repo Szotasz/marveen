@@ -85,22 +85,45 @@ it when the panel closes.
 ## Signed requests
 
 The listen port is a plain loopback port: when the tunnel is down, any local process can bind it. So a paired
-machine has no static secret a listener could catch and replay. Every HTTP request of a forward:
+machine has no static secret a listener could catch and replay, and the server tells nothing to a listener before it
+has proved it is the machine. Every HTTP request of a forward:
 
-1. takes a one-use nonce from the app: `POST /mcp/challenge` answers `{"nonce": <32 random bytes, base64url>}`,
-   valid for 30 s and for one request;
-2. goes out with `X-Marveen-Nonce`, `X-Marveen-Agent` (the lease holder) and `X-Marveen-Sig`, the server's ed25519
-   signature over `marveen-desktop-req-v1\n<nonce>\n<METHOD>\n<path>\n<agent>\n<sha256(body) hex>`;
-3. is answered with `X-Marveen-Resp-Sig`, the app's device-key signature over
-   `marveen-desktop-resp-v1\n<nonce>\n<status>\n<sha256(body) hex>`.
+1. **Challenge.** The server sends `POST /mcp/challenge` with `{"challenge": <32 random bytes, base64url>}`. The app
+   answers `{"nonce", "sig"}`: a one-use nonce (good for 10 s) and its device-key signature over
+   `marveen-desktop-chal-v1\n<installId>\n<challenge>\n<nonce>`. The server checks it against the key of the
+   machine's `authorized_keys` line. If that fails, nothing else is sent (`502 upstream_unverified`), so a listener
+   never sees a request body.
+2. **Request.** The request goes out with `X-Marveen-Nonce`, `X-Marveen-Agent` (the lease holder) and
+   `X-Marveen-Sig`. That header is the signature of **this machine's own server key** over
+   `marveen-desktop-req-v1\n<installId>\n<nonce>\n<METHOD>\n<path>\n<agent>\n<sha256(body) hex>`. The app takes
+   it only with a nonce it issued (spent on first use), its own install id, and no query string.
+3. **Answer.** The answer carries `X-Marveen-Resp-Sig`, the device-key signature over
+   `marveen-desktop-resp-v1\n<nonce>\n<status>\n<sha256(body) hex>`. An answer without it is never handed on
+   (`502 upstream_unverified`). Answers are read only up to the size limit (`too_large`).
 
-The server checks the answer against the key of the machine's `authorized_keys` line. An answer without that
-signature is never handed on: the call answers `502 upstream_unverified`. The server's signing key is made once and
-kept in the vault (`desktop-server-signing-key`). Both repos check the same test vector
-(`src/__tests__/fixtures/desktop-sign-vector.json`).
+The keys:
 
-What this does not do: the request itself is not encrypted on the loopback, so a listener sees what it was asked.
-The allowlist and the lease are meant for honest agents, not hostile ones; see "Trust model" in the desktop app README.
+- **Server key.** Each pairing makes a fresh ed25519 key for that machine only. The vault keeps it at
+  `desktop-endpoint-<id>.signkey`, a name no generic vault path lists, serves, binds, writes or deletes. The public
+  half travels in that machine's pairing code only. A re-pair makes a new key. Deleting or unpairing the desktop
+  removes the key. A forward never makes a key: without one it is `409 no_signing_key`.
+- **Device key.** The device key is the key of the machine's `authorized_keys` line. Exactly one live line must
+  exist for its install id: not commented out, not two lines. That line must hold the key the machine was paired
+  with (the pairing row keeps its sha256). Otherwise the call is `409 no_device_key`.
+- **Leaked or lost key.** If a server key leaks or is lost, re-pair that machine. The other machines are not
+  affected.
+
+Both repos check the same test vector, negative cases included (`src/__tests__/fixtures/desktop-sign-vector.json`).
+
+What this does not do:
+
+- It does not stop an agent of the same fleet. The allowlist and the lease are meant for honest agents, not hostile
+  ones; see "Trust model" in the desktop app README.
+- It does not stop a flood. Whoever reaches the app's port can ask for challenges. The app drops its oldest nonce
+  when 64 are live and logs it, so a flood cannot lock the server out with a few requests. A flood that keeps
+  outrunning the server can still make the machine unreachable.
+- It does not prove liveness. The "online" status still means "something listens on the port", not "the machine
+  answered".
 
 ## The desktop-scope device key
 
