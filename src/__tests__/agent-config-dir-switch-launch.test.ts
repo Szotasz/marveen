@@ -1,6 +1,6 @@
 // A Claude config dir switch since the last launch makes the next start fresh; the resume log names the transcript.
 import { describe, it, expect, vi, afterAll } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,7 +9,7 @@ afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: tmpRoot }))
 
 const { readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched } = await import('../web/agent-config.js')
-const { decideContinueFlag, CONFIG_DIR_SWITCH_REASON, configDirSwitchedSince } = await import('../web/channel-continue-policy.js')
+const { decideContinueFlag, CONFIG_DIR_SWITCH_REASON, configDirSwitchedSince, resolvedProjectsRoot } = await import('../web/channel-continue-policy.js')
 const { latestSession } = await import('../claude-project-dir.js')
 
 const SRC = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
@@ -97,6 +97,36 @@ describe('configDirSwitchedSince: only a recorded, different root is a switch', 
   })
 })
 
+describe('configDirSwitchedSince: one folder through two paths is not a switch (#3411 review)', () => {
+  // The legacy layout: <agent>/.claude-config/projects is a symlink to ~/.claude/projects, and the launch can land on
+  // either path for the same agent (isolated dir, or the shared ~/.claude in a fallback branch).
+  const shared = join(tmpRoot, 'home', '.claude', 'projects')
+  const isolated = join(tmpRoot, 'agent-x', '.claude-config', 'projects')
+  const other = join(tmpRoot, 'agent-y', '.claude-config', 'projects')
+  mkdirSync(shared, { recursive: true })
+  mkdirSync(join(tmpRoot, 'agent-x', '.claude-config'), { recursive: true })
+  symlinkSync(shared, isolated)
+  mkdirSync(other, { recursive: true })
+  it('a root reached through a symlink to the recorded root is not a switch, in either direction', () => {
+    expect(isolated).not.toBe(shared)
+    expect(configDirSwitchedSince(shared, isolated)).toBe(false)
+    expect(configDirSwitchedSince(isolated, shared)).toBe(false)
+  })
+  it('another real folder is still a switch, through the link too', () => {
+    expect(configDirSwitchedSince(shared, other)).toBe(true)
+    expect(configDirSwitchedSince(isolated, other)).toBe(true)
+  })
+  it('a root that does not resolve yet is compared as the string', () => {
+    const missing = join(tmpRoot, 'not-yet', 'projects')
+    expect(resolvedProjectsRoot(missing)).toBe(missing)
+    expect(configDirSwitchedSince(missing, missing)).toBe(false)
+    expect(configDirSwitchedSince(missing, join(tmpRoot, 'not-yet-2', 'projects'))).toBe(true)
+  })
+  it('resolvedProjectsRoot gives the link target for the link', () => {
+    expect(resolvedProjectsRoot(isolated)).toBe(realpathSync(shared))
+  })
+})
+
 describe('startAgentProcess source', () => {
   const call = FN.indexOf('const continueDecision = decideContinueFlag({')
   it('configDirSwitched is computed after hasPriorSession and before the decision', () => {
@@ -126,7 +156,7 @@ describe('startAgentProcess source', () => {
   })
   it('the root is recorded after the session started', () => {
     const start = FN.indexOf("runTmux(startTarget, ['new-session', '-d', '-s', session, buildLaunchCmd(dir)]")
-    const rec = FN.indexOf('writeAgentProjectsRootLaunched(name, projectsRoot)')
+    const rec = FN.indexOf('writeAgentProjectsRootLaunched(name, resolvedProjectsRoot(projectsRoot))')
     expect(start).toBeGreaterThan(-1)
     expect(rec).toBeGreaterThan(start)
   })

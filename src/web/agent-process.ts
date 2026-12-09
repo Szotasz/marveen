@@ -85,7 +85,7 @@ import {
 } from './ssh-tmux.js'
 import { parseTelegramToken } from './telegram.js'
 import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
-import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, verifyContinueLaunch } from './channel-continue-policy.js'
+import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
 import { measureClaudeCliVersion } from './claude-cli-version.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
@@ -4027,7 +4027,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // The projects root this session resumes from, recorded only once the session started; a failed write only
     // costs one more fresh start.
     if (configDirSwitched || launchedProjectsRoot === null) {
-      try { writeAgentProjectsRootLaunched(name, projectsRoot) } catch (err) { logger.warn({ err, name }, 'could not record the launched projects root') }
+      try { writeAgentProjectsRootLaunched(name, resolvedProjectsRoot(projectsRoot)) } catch (err) { logger.warn({ err, name }, 'could not record the launched projects root') }
     }
 
     logger.info({ name, session, channelDir: agentChannelDir, runAsUser: startTarget.runAsUser ?? null }, 'Agent tmux session started')

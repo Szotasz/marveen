@@ -23,6 +23,7 @@
 //   3. after a `--continue` launch the system verifies gates (b) bun poller and
 //      (c) bot.pid within a window, and falls back to a fresh launch when they
 //      do not appear -- a silently deaf channel agent costs more than a lost context.
+import { realpathSync } from 'node:fs'
 import { compareVersions } from '../claude-cli-support.js'
 
 /** The measured floor: the regression was observed on 2.1.193 and absent on 2.1.280. */
@@ -75,10 +76,17 @@ export const CODE_MODE_SWITCH_REASON = 'Code Mode switched since the last launch
  *  agent's real last run (in the other dir), so the start is fresh. */
 export const CONFIG_DIR_SWITCH_REASON = 'Claude config dir switched since the last launch (a resume would pick up an older conversation of that dir)'
 
-/** Whether this launch's projects root differs from the recorded one. No record yet (null) is not a switch, so the
- *  first launch with this code keeps today's decision. */
+/** The folder a projects root names: its realpath, or the string itself when it does not resolve (not created yet).
+ *  In the legacy layout <agent>/.claude-config/projects links to ~/.claude/projects, and a launch can land on either
+ *  path for the same agent (the isolated dir, or the shared ~/.claude in a fallback branch): one folder, two strings. */
+export function resolvedProjectsRoot(root: string): string {
+  try { return realpathSync(root) } catch { return root }
+}
+
+/** Whether this launch's projects root is another folder than the recorded one (compared resolved, not as strings).
+ *  No record yet (null) is not a switch, so the first launch with this code keeps today's decision. */
 export function configDirSwitchedSince(recorded: string | null, current: string): boolean {
-  return recorded !== null && recorded !== current
+  return recorded !== null && resolvedProjectsRoot(recorded) !== resolvedProjectsRoot(current)
 }
 
 /** Per-agent opt-out from `--continue`. Only a literal JSON
