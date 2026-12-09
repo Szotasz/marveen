@@ -1964,7 +1964,7 @@ window._i18n.hu = {
   'vault.desktop.pair.title': 'Gép párosítása',
   'vault.desktop.pair.intro': 'Az asztali alkalmazás a gépen megmutat egy „ssh-ed25519 … marveen-remote:…” sort. Másold ide, és a kapott párosító kódot illeszd vissza az alkalmazásba. A gép kifelé kapcsolódik, a gépen nem kell portot nyitni.',
   'vault.desktop.pair.name': 'A gép neve',
-  'vault.desktop.pair.name_ph': 'Zoli PC',
+  'vault.desktop.pair.name_ph': 'Irodai gép',
   'vault.desktop.pair.key': 'A gép kulcssora',
   'vault.desktop.pair.host': 'A szerver címe a gép felől (nem kötelező)',
   'vault.desktop.pair.host_hint': 'Üresen a szerver saját címe (tailnet, ha van). Az SSH-port alapból 22.',

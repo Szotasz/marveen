@@ -94,7 +94,7 @@ async function call(method: string, path: string, auth: RouteContext['auth'], bo
 
 const authorizedKeys = () => { try { return readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return '' } }
 
-async function pair(name = 'Zoli PC', k = keyLine(), extra: Record<string, unknown> = {}) {
+async function pair(name = 'Test PC', k = keyLine(), extra: Record<string, unknown> = {}) {
   const r = await call('POST', '/api/desktops/pair', SESSION, { key_line: k.line, name, ...extra })
   return { r, k }
 }
@@ -143,10 +143,10 @@ describe('the authorized_keys line and the bundle', () => {
   })
 
   it('the desktop is registered: endpoint in the vault, no bearer (review 3), no agent allowed yet (review 4a)', async () => {
-    const { r } = await pair('Zoli PC')
+    const { r } = await pair('Test PC')
     const j = r.json()
     const d = getDesktop(j.desktopId)!
-    expect(d.label).toBe('Zoli PC')
+    expect(d.label).toBe('Test PC')
     // The main agent has no desktop proxy (its results would reach it unenveloped): the owner picks sub-agents.
     expect(parseDesktopAgents(d.allowed_agents)).toEqual([])
     expect(h.notes.join('\n')).not.toMatch(/fő ügynök/)
