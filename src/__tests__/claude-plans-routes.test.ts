@@ -168,6 +168,21 @@ describe('tryHandleClaudePlans', () => {
     expect(list.out.body[0].label).toBe('Renamed')
   })
 
+  it('tokenFile (38bc426b): kept when valid, dropped when not, and an edit without it keeps the stored one', async () => {
+    await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', plan({ tokenFile: '/x/store/.claude-oauth-token' })).ctx)
+    expect(readClaudePlans()[0].tokenFile).toBe('/x/store/.claude-oauth-token')
+    // The dashboard edit form never sends tokenFile: the owner-set mapping survives the edit.
+    const edit = fakeCtx('PUT', '/api/claude-plans/pro', plan({ label: 'Renamed' }))
+    await tryHandleClaudePlans(edit.ctx)
+    expect(edit.out.status).toBe(200)
+    expect(readClaudePlans()[0]).toMatchObject({ label: 'Renamed', tokenFile: '/x/store/.claude-oauth-token' })
+    // An explicit invalid value drops it (relative path, traversal).
+    for (const bad of ['relative/token', '/x/../etc/passwd', '/x/a b']) {
+      await tryHandleClaudePlans(fakeCtx('PUT', '/api/claude-plans/pro', plan({ tokenFile: bad })).ctx)
+      expect(readClaudePlans()[0].tokenFile, bad).toBeUndefined()
+    }
+  })
+
   it('PUT on an unknown id returns 404', async () => {
     const { ctx, out } = fakeCtx('PUT', '/api/claude-plans/nope', plan())
     await tryHandleClaudePlans(ctx)

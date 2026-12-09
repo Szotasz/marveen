@@ -36,10 +36,12 @@ describe('requiresAuth (gated-path predicate)', () => {
   it('leaves the public probes ungated', () => {
     expect(requiresAuth('/api/auth/status', 'GET')).toBe(false)
     expect(requiresAuth('/api/auth/login', 'POST')).toBe(false)
+    // the favicon, the apple-touch-icon and the PWA manifest icon: loaded before a login
     expect(requiresAuth('/api/marveen/avatar', 'GET')).toBe(false)
-    // An <img src> cannot send a bearer header, so the owner portrait is public like the other avatars.
-    expect(requiresAuth('/api/marveen/owner-avatar', 'GET')).toBe(false)
-    expect(requiresAuth('/api/agents/zara/avatar', 'GET')).toBe(false)
+  })
+  it('gates the agents\' and the owner\'s pictures (AVATARSROUTE1203, Marveen 89305)', () => {
+    expect(requiresAuth('/api/marveen/owner-avatar', 'GET')).toBe(true)
+    expect(requiresAuth('/api/agents/zara/avatar', 'GET')).toBe(true)
   })
   it('gates every other /api/* path and the fleet manifest', () => {
     expect(requiresAuth('/api/memories', 'GET')).toBe(true)
@@ -47,7 +49,10 @@ describe('requiresAuth (gated-path predicate)', () => {
     expect(requiresAuth('/api/auth/users', 'POST')).toBe(true)
     expect(requiresAuth('/.well-known/fleetq', 'GET')).toBe(true)
   })
-  it('keeps the public owner portrait an exact GET match, not a prefix', () => {
+  it('keeps the public Marveen picture an exact GET match, not a prefix', () => {
+    expect(requiresAuth('/api/marveen/avatar/', 'GET')).toBe(true)
+    expect(requiresAuth('/api/marveen/avatarx', 'GET')).toBe(true)
+    expect(requiresAuth('/api/marveen/avatar', 'POST')).toBe(true)
     expect(requiresAuth('/api/marveen/config', 'GET')).toBe(true)
     expect(requiresAuth('/api/marveen/owner-avatar/', 'GET')).toBe(true)
     expect(requiresAuth('/api/marveen/owner-avatarx', 'GET')).toBe(true)

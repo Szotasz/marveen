@@ -234,11 +234,13 @@ pane_text() {
 }
 
 # Collect candidate text: recent log lines + the fleet's live tmux panes
+# A pane that merely SHOWS a command ("$ ..." or "⎿  $ ..." echo lines, a grep -E pattern, this script's
+# own name) is not a limit: measured 2026-12-02 17:05, an agent's grep for the pattern itself alerted the owner.
 CANDIDATE="$(
   { tail -n 200 "$STORE/channels.log" "$STORE/channels.error.log" "$STORE/dashboard.log" 2>/dev/null;
     pane_text;
-  } | grep -iE "usage limit reached|reached your (usage|plan|weekly) limit|your limit will reset|approaching your usage limit|approaching[^|]*(weekly|usage) limit|[0-9]+-hour limit reached|(weekly|session) limit reached|rate_limit_error|429 too many requests|quota exceeded|out of (usage|credits)" \
-    | grep -viE "rate.?limit.?error class|no rate|within limit|limit-monitor|LIMIT-FIGYELMEZT|email/nap|req/nap|/nap free|kérés/hó|/hó\b|approaching\.\*limit"
+  } | grep -iE "usage limit reached|reached your (usage|plan|weekly) limit|your limit will reset|approaching your usage limit|approaching[^|]*(weekly|usage) limit|[0-9]+-hour limit reached|(weekly|session) limit reached|rate_limit_error|429 too many requests|quota exceeded|out of (usage|credits)|hit your [a-z0-9. ]+ limit" \
+    | grep -viE "rate.?limit.?error class|no rate|within limit|limit-monitor|LIMIT-FIGYELMEZT|email/nap|req/nap|/nap free|kérés/hó|/hó\b|approaching\.\*limit|^[[:space:]]*(⎿[[:space:]]*)?[$] |grep -[a-zA-Z]*E |limit-monitor[.]sh"
 )"
 
 if [ -z "$CANDIDATE" ]; then

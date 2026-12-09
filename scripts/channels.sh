@@ -729,6 +729,13 @@ EXTRA_SETTINGS_FLAG="${EXTRA_SETTINGS_FLAG}$(main_disallowed_tools_flag "$INSTAL
 # replies. Fix is to add the plugin to managed-settings.json (requires sudo).
 # Once that's done, the dev-channels flag is unnecessary -- this is why
 # the earlier DEVCHANNELS_FLAG block was removed.
+#
+# CHANALLOWGUARD1209: say it at launch when the list exists and leaves the primary plugin out (a set-up step for
+# another channel wrote such a list on 2026-12-09, and the next restart was deaf). A warning only: a session that
+# can still answer is better than none, and the dashboard's channel drop guard alerts the owner.
+if [ -n "$PLUGIN_ID" ] && . "$INSTALL_DIR/scripts/channel-allowlist-warn.sh" 2>/dev/null; then
+  channel_allowlist_warning "$INSTALL_DIR" "$PLUGIN_ID" >&2 || true
+fi
 
 # Extra safety net for existing installs whose tmux server already has a
 # polluted global env -- scrub channel tokens so new child sessions don't

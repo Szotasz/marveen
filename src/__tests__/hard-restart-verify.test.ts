@@ -49,7 +49,8 @@ describe('scheduleHardRestartVerify', () => {
 
 describe('wiring in channel-monitor.ts', () => {
   const src = readFileSync(join(__dirname, '../web/channel-monitor.ts'), 'utf-8')
-  const start = src.indexOf('export function hardRestartMarveenChannels')
+  // ASYNCHARDRESTART1205: the restart's body is runHardRestartMarveenChannels (the export is its single-flight wrapper).
+  const start = src.indexOf('async function runHardRestartMarveenChannels')
   const body = src.slice(start, src.indexOf('\n}\n', start))
   it('every success path of the hard restart schedules the check, right after its own stamp', () => {
     expect(body.match(/verifyHardRestartLater\(\)/g)?.length).toBe(3)

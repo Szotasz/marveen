@@ -24,6 +24,7 @@ import {
 import { APP_TZ } from '../../config.js'
 import { logger } from '../../logger.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
+import { firstDisallowedBoardTextChar } from '../../board-text.js'
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import {
   readBoardAccess, resolveBoardPerson, visibleAssignees, cardVisible, assigneeAllowed, isScopedBoardAgent,
@@ -293,6 +294,11 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
       }
       description = body.description
     }
+    // KANBANTEXTBIDI1203: the same rule as /api/kanban (src/board-text.ts)
+    for (const [field, text] of [['title', title], ['description', description]] as const) {
+      const cp = typeof text === 'string' ? firstDisallowedBoardTextChar(text) : null
+      if (cp) { json(res, { error: `${field} must not contain a control or bidi character (${cp})` }, 400); return true }
+    }
     let assignee: string | undefined
     if (body.assignee === undefined || body.assignee === null) {
       assignee = p.person.assignees[0]
@@ -373,6 +379,11 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     if (typeof body.content !== 'string' || !body.content.trim() || body.content.length > COMMENT_MAX) {
       json(res, { error: `content is required (a non-empty string, at most ${COMMENT_MAX} characters)` }, 400)
       return true
+    }
+    {
+      // KANBANTEXTBIDI1203: the same rule as /api/kanban comments (src/board-text.ts)
+      const cp = firstDisallowedBoardTextChar(body.content)
+      if (cp) { json(res, { error: `content must not contain a control or bidi character (${cp})` }, 400); return true }
     }
     const comment = addKanbanComment(card.id, p.person.name, normalizeKanbanRefs(body.content, visibleSeqLookup(p.visible)))
     logger.info({ id: card.id, agent: p.agent, person: p.person.id }, 'board: comment added')

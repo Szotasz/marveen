@@ -83,8 +83,12 @@ export function normalizeLinkCode(raw: unknown): string | null {
   return `${s.slice(0, 4)}-${s.slice(4)}`
 }
 
-/** The redeem body: exactly {code}; null for anything else (the parse error is dropped, T1). */
-function codeFromBody(raw: Buffer): string | null {
+/**
+ * The redeem body: exactly {code}. null for anything else (the parse error is dropped, T1), and
+ * 'invalid_code' for a string code that is not a link code: that is a mistyped code, and the
+ * owner is told to check it (MIOAGENTKODHIBA1203), not to reload the page.
+ */
+function codeFromBody(raw: Buffer): string | 'invalid_code' | null {
   let v: unknown
   try {
     v = JSON.parse(raw.toString('utf8'))
@@ -94,7 +98,9 @@ function codeFromBody(raw: Buffer): string | null {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
   const keys = Object.keys(v)
   if (keys.length !== 1 || keys[0] !== 'code') return null
-  return normalizeLinkCode((v as { code: unknown }).code)
+  const rawCode = (v as { code: unknown }).code
+  if (typeof rawCode !== 'string') return null
+  return normalizeLinkCode(rawCode) ?? 'invalid_code'
 }
 
 /** The install body: exactly {slug} with a string value; null for anything else. */
@@ -463,6 +469,7 @@ export async function tryHandleAgentPackages(ctx: RouteContext, deps: PackageDep
     if (raw === null) return true
     const code = codeFromBody(raw)
     if (code === null) { json(res, BAD_REQUEST, 400); return true }
+    if (code === 'invalid_code') { json(res, { error: 'invalid_code' }, 400); return true }
     const r = await deps.remote.redeem(code, { fetchImpl: deps.fetchImpl, now: deps.now })
     if (!r.ok) { json(res, r.refusal.body, r.refusal.status); return true }
     json(res, { ...r.view, replaced: r.replaced, replacedDeviceTokenId: r.replacedDeviceTokenId })

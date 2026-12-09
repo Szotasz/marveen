@@ -107,9 +107,10 @@ describe('the Agents page toasts come from the language files', () => {
     })
 
     it('a failure without a server error falls back to "unknown" in the dashboard language', async () => {
-      expect(await create('hu', { ok: false, data: {} })).toEqual(['Hiba: Ismeretlen'])
-      expect(await create('en', { ok: false, data: {} })).toEqual(['Error: Unknown'])
-      expect(await create('en', { ok: false, data: { error: 'Name taken' } })).toEqual(['Error: Name taken'])
+      // HOSTINGERAUTOSTART1208: a failed save of the texts also says the agent was not started.
+      expect(await create('hu', { ok: false, data: {} })).toEqual(['Hiba: A szövegek mentése nem sikerült (Ismeretlen), ezért az ügynököt nem indítottam el.'])
+      expect(await create('en', { ok: false, data: {} })).toEqual(['Error: The texts could not be saved (Unknown), so the agent was not started.'])
+      expect(await create('en', { ok: false, data: { error: 'Name taken' } })).toEqual(['Error: The texts could not be saved (Name taken), so the agent was not started.'])
     })
   })
 
@@ -175,7 +176,8 @@ describe('the Agents page toasts come from the language files', () => {
         'loadAgents', 'openAgentDetail', 'switchAgentTab', `return ${WIZARD_CREATE}`,
       )(
         'anna', loaded, field, { getElementById: (id: string) => (id === 'wizardCreateBtn' ? btn() : id === 'wizardSoulMd' ? { value: 'typed' } : field) },
-        async (_u: string, init: { body: string }) => { bodies.push(init.body); return { ok: true, json: async () => ({}) } },
+        // Only the texts' PUT carries a body (the start after it is a bare POST, HOSTINGERAUTOSTART1208).
+        async (_u: string, init: { method: string; body: string }) => { if (init.method === 'PUT') bodies.push(init.body); return { ok: true, json: async () => ({}) } },
         makeT('en'), () => {}, () => {}, {}, async () => {}, async () => {}, () => {},
       ) as () => Promise<void>)()
       await run(false)

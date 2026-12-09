@@ -381,6 +381,11 @@ export function renderAgentSpec(spec: AgentSpec, hash: string, lang: 'hu' | 'en'
     }
     lines.push(`- ${hu ? 'meghívó' : 'invite'}: ${spec.invite ? (hu ? 'kiállítva a létrehozás után; a link csak a dashboardon látszik' : 'issued after the create; the link is shown on the dashboard only') : none}`)
   }
+  // HOSTINGERAUTOSTART1208 (Dani 6239899053): the approval now ends in a start, so the owner's text says it: once
+  // approved, the channel and the MCP servers are live without a second look.
+  lines.push(hu
+    ? '- indulás: a létrehozás végén elindul, a csatornája és az MCP-szerverei azonnal élnek; ha egy lépés (a meghívón kívül) nem a jóváhagyott szerint fut, nem indul el'
+    : '- start: it starts at the end of the create, its channel and MCP servers are live at once; if a step (other than the invite) does not run as approved, it does not start')
   lines.push(`- ${hu ? 'spec-verzió' : 'spec version'}: ${spec.spec_version}`)
   lines.push(`- ${hu ? 'ellenőrző kód' : 'check code'}: ${hash.slice(0, 8)}`)
   return lines.join('\n')

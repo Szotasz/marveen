@@ -1,4 +1,6 @@
 import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
+import { postAgentCreateToTelegramBot, postApprovalToTelegramBot, startTelegramApprovalPoller, telegramBotApi, APPROVAL_TELEGRAM_BOT_VAULT_KEY, type TelegramApprovalDeps } from '../approval-telegram-bot.js'
+import { getSecret } from '../vault.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,7 +22,8 @@ import { mainBotToken, ownerDmVerdict, SLACK_CHUNK } from '../../slack-notify.js
 import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionPrompt, startApprovalSlackSweeper, type RouteDeps } from '../approval-slack-route.js'
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from '../approval-texts.js'
 import { approvalTextLang } from '../agent-text-lang.js'
-import { sendTelegramMessage } from '../telegram.js'
+import { sendTelegramMessage, parseTelegramToken } from '../telegram.js'
+import { listAllAgentNames, isKnownAgent } from '../agent-config.js'
 import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
 import { sendTeamsMessage } from '../../teams-send.js'
 import { readTeamsCreds, channelStateDir } from '../../channel-provider.js'
@@ -28,6 +31,8 @@ import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
+import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
+import { fileVoiceAction, consumeVoiceAction, voiceActionOutcome, VOICE_ACTION_CATEGORY } from '../voice-action-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -239,6 +244,27 @@ export const reactionDeps: RouteDeps = {
   lang: () => approvalTextLang(),
 }
 
+// APPROVALTGBOT1128: what the Telegram approval bot reads, in one place (tests replace it). The token comes from the
+// vault; the main bot's token is read only to refuse it as the approval bot.
+export const telegramApprovalDeps: TelegramApprovalDeps = {
+  setting: (key) => String(getEffectiveSettingValue(key) ?? ''),
+  token: () => getSecret(APPROVAL_TELEGRAM_BOT_VAULT_KEY),
+  mainToken: () => TELEGRAM_BOT_TOKEN || (CHANNEL_PROVIDER === 'telegram' ? CHANNEL_TOKEN : '') || null,
+  // Marveen 6117: every agent's own Telegram bot, the hidden workers too
+  agentTokens: () => listAllAgentNames().flatMap((agent) => { const token = parseTelegramToken(agent); return token ? [{ agent, token }] : [] }),
+  alert: (text) => { try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'approval bot setup alert failed') } },
+  api: telegramBotApi,
+}
+
+/** EMAILTGBOT1201: the email_send post to the Telegram approval bot (a seam for the tests). */
+let emailSendTelegramPoster = (approval: Approval, lang: ApprovalLang): Promise<unknown> => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps)
+export function _setEmailSendTelegramPosterForTest(fn: ((approval: Approval, lang: ApprovalLang) => Promise<unknown>) | null): void {
+  emailSendTelegramPoster = fn ?? ((approval, lang) => postApprovalToTelegramBot(approval, lang, telegramApprovalDeps))
+}
+
+/** APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's posts, read by the server (idle while off). */
+export function startApprovalTelegramPoller(): void { startTelegramApprovalPoller(telegramApprovalDeps) }
+
 // TEAMSAPPROVECARD1118: what the Teams approval card reads, in one place (tests replace it).
 export const teamsCardDeps: TeamsCardDeps = {
   setting: (key) => String(getEffectiveSettingValue(key) ?? ''),
@@ -254,6 +280,8 @@ const notifyAgentCreateDefault = (approval: Approval, lang: ApprovalLang): void 
   notifyOwner(approval, null, true, lang)
   // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not)
   void postAgentCreateToGromzo(approval, lang)
+  // APPROVALTGBOT1128: also with the separate Telegram approval bot when it is switched on (never blocks; logged when not)
+  void postAgentCreateToTelegramBot(approval, lang, telegramApprovalDeps)
 }
 let agentCreateNotifier = notifyAgentCreateDefault
 function notifyAgentCreateOwner(approval: Approval, lang: ApprovalLang): void { agentCreateNotifier(approval, lang) }
@@ -279,6 +307,9 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
   // stored with the post (the words its replies are checked with) are the same one. A server-filed request passes the
   // language its description was worded in (Samu 73350), so the description and the post never differ.
   const lang = filedLang ?? (reactionDeps.lang ?? approvalTextLang)()
+  // EMAILTGBOT1201: an email_send request whose letter the server can verify also goes to the separate Telegram
+  // approval bot when it is switched on (never blocks; the normal notice below still goes, a decision is made once).
+  if (!informative && approval.category === 'email_send') void emailSendTelegramPoster(approval, lang)
   let text = informative
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId, lang)
     : buildOwnerApprovalText(approval, lang)
@@ -306,6 +337,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // AGENTCREATEPR3-1119 (Samu 81756, 2): an agent_create text longer than one Slack message is never split; the DM is a
     // short pointer to the dashboard (no post row: no reply to it approves anything).
     if (approval.category === 'agent_create' && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].agentCreateTooLong(approval.id, approvalsPageUrl())
+    if (approval.category === SCHEDULE_CHANGE_CATEGORY && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].scheduleChangeTooLong(approval.id, approvalsPageUrl())
     const slack = await sendOwnerSlackDm(text)
     if (slack.attempted) {
       if (slack.sent) {
@@ -583,6 +615,59 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // POST /api/schedule-proposals -- SCHEDPROPOSAL1126: an agent (a sub-agent's own token too: nothing is written to the
+  // task here) proposes a change to an existing scheduled task, owner fields included. The server validates and stores
+  // it and opens a schedule_change approval bound to its hash; only the owner's approval applies it.
+  if (path === '/api/schedule-proposals' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 256 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const header = req.headers['x-agent-id']
+    const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
+    const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? claimedAgentOf(ctx.auth) ?? declared) : declared
+    const lang = approvalTextLang()
+    const r = fileScheduleChange(body, requestedBy, lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'schedule_change proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
+  // POST /api/voice-actions -- VOICEACTION1204: an agent (a sub-agent's own token too: nothing is executed here) files a
+  // short text from a conversation for the owner to approve word for word. The server validates and stores it and opens
+  // a voice_action approval bound to its hash; only the owner's approval delivers it, once, to the main agent as data.
+  // requested_by is self-declared on the shared token (a sub-agent's own token names it instead): the card says so.
+  if (path === '/api/voice-actions' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 16 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const field = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).requested_by : undefined
+    // Only a registered agent's name is shown as the requester (Dani 37767): any other self-declared name, the owner's
+    // included, is shown as unknown.
+    const declared = typeof field === 'string' && /^[a-z0-9_-]{1,64}$/i.test(field) && isKnownAgent(field) ? field : 'unknown'
+    const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? declared) : declared
+    const lang = approvalTextLang()
+    const r = fileVoiceAction(requestedBy, body, lang)
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyOwner(approval, null, true, lang)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'voice_action proposal filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
@@ -604,8 +689,10 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     // D3(b): second_review rows are filed by the server only (routes/review-action.ts), with the
     // exact call as payload. A caller-filed row could carry a call's hash under a harmless text.
-    if (category.trim() === 'second_review') {
-      json(res, { error: 'category second_review is reserved for the server' }, 403)
+    // SCHEDPROPOSAL1126: likewise schedule_change (filed by POST /api/schedule-proposals with its stored spec).
+    // VOICEACTION1204: likewise voice_action (filed by POST /api/voice-actions with its stored text).
+    if (category.trim() === 'second_review' || category.trim() === SCHEDULE_CHANGE_CATEGORY || category.trim() === VOICE_ACTION_CATEGORY) {
+      json(res, { error: `category ${category.trim()} is reserved for the server` }, 403)
       return true
     }
     if (typeof action_description !== 'string' || !action_description.trim()) {
@@ -896,15 +983,33 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // AGENTCREATEPR2-1119 (Samu 81167): an agent_create request is approved here only by the owner's session (the owner
     // gate above), and only through the decision core with the hash the dashboard showed the owner: never by a plain
     // status write. Rejecting it stays a status write.
-    if (target?.category === AGENT_CREATE_CATEGORY && status === 'approved') {
+    // SCHEDPROPOSAL1126: a schedule_change proposal the same way. VOICEACTION1204: a voice_action proposal too.
+    if ((target?.category === AGENT_CREATE_CATEGORY || target?.category === SCHEDULE_CHANGE_CATEGORY || target?.category === VOICE_ACTION_CATEGORY) && status === 'approved') {
       const shown = body.content_hash
       if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
-        json(res, { error: 'content_hash (the hash the owner was shown) is required to approve an agent_create request' }, 400)
+        json(res, { error: `content_hash (the hash the owner was shown) is required to approve this ${target.category} request` }, 400)
         return true
       }
       const d = decideApproval({ approvalId: target.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: shown })
       if (d.outcome !== 'decided') { json(res, { error: `Not approved: ${d.outcome}` }, 409); return true }
-      logger.info({ id: target.id }, 'agent_create approved by the owner on the dashboard')
+      logger.info({ id: target.id }, `${target.category} approved by the owner on the dashboard`)
+      // The consumer ran inside decideApproval: an approved change that was not applied is no success (Marveen 19025).
+      if (target.category === SCHEDULE_CHANGE_CATEGORY) {
+        const outcome = scheduleChangeOutcome(target.id)
+        if (outcome !== 'applied') {
+          json(res, { error: `Approved, but the change was NOT applied: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
+      // VOICEACTION1204 (Geri's review of #3322): likewise an approved text the main agent was not told about. The
+      // approval is spent once and nothing delivers it again, so a 200 here would be a false success.
+      if (target.category === VOICE_ACTION_CATEGORY) {
+        const outcome = voiceActionOutcome(target.id)
+        if (outcome !== 'delivered') {
+          json(res, { error: `Approved, but the main agent was NOT told: ${outcome ?? 'no outcome'}`, outcome, approval: d.approval }, outcome?.startsWith('refused:') ? 409 : 500)
+          return true
+        }
+      }
       json(res, d.approval)
       return true
     }
@@ -926,6 +1031,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
 
     const approval = getApproval(idMatch[1])
+    // VOICEACTION1204: a rejection here is a plain status write (no decision core), so the main agent's short notice
+    // is sent from here; it is sent once (the spec row's outcome).
+    if (approval?.category === VOICE_ACTION_CATEGORY && approval.status === 'rejected') {
+      try { consumeVoiceAction(approval) } catch (err) { logger.error({ id: approval.id, err: err instanceof Error ? err.message : String(err) }, 'voice_action rejection notice failed') }
+    }
     logger.info({ id: idMatch[1], status, resolved_by }, 'Approval resolved')
     json(res, approval)
     return true

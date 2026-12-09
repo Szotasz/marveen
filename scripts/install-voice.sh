@@ -167,6 +167,29 @@ cp "$VOICE_SRC/pronunciation-hu.json" "$DEST/pronunciation-hu.json"
 chmod +x "$DEST/stt.sh" "$DEST/tts.sh" "$DEST/_vtools.py"
 _pass "stt.sh, tts.sh, _vtools.py, pronunciation-hu.json deployed"
 
+# --- Optional: Discord voice-channel libraries (DISCORDVOICE1204) ---
+# Only with DISCORD_VOICE_DEPS=1: the Discord plugin's voice channels (DISCORD_VOICE) load
+# @discordjs/voice from $DEST/js at run time; the plugin's own package.json stays the official one.
+if [[ "${DISCORD_VOICE_DEPS:-}" == "1" ]]; then
+  _step "[+] Discord voice-channel libraries (DISCORD_VOICE_DEPS=1)"
+  command -v npm &>/dev/null || _fail "npm missing -- needed for the Discord voice-channel libraries"
+  mkdir -p "$DEST/js"
+  cp "$VOICE_SRC/discord-js/package.json" "$VOICE_SRC/discord-js/package-lock.json" "$DEST/js/"
+  # Lockfile-pinned, and no install scripts run: the DAVE encryption binding ships as a prebuilt package.
+  npm ci --ignore-scripts --no-audit --no-fund --prefix "$DEST/js" >/dev/null \
+    || _fail "npm ci failed in $DEST/js"
+  # The Opus encoder checked is the copy prism-media (under @discordjs/voice) loads, and it must be the pinned one.
+  (cd "$DEST/js" && node -e "
+    const p = require('path'), voice = p.dirname(require.resolve('@discordjs/voice'));
+    const prism = p.dirname(require.resolve('prism-media', { paths: [voice] }));
+    const opus = require.resolve('opusscript/package.json', { paths: [prism] });
+    require('@snazzah/davey'); require(p.dirname(opus));
+    const got = require(opus).version, want = require('./package.json').dependencies.opusscript;
+    if (got !== want) { console.error('opusscript loaded by prism-media is ' + got + ', pinned ' + want); process.exit(1) }") \
+    || _fail "the Discord voice libraries do not load from $DEST/js (or the Opus encoder is not the pinned one)"
+  _pass "@discordjs/voice, DAVE and Opus encoder (the pinned opusscript) in $DEST/js"
+fi
+
 # --- Done ---
 echo ""
 echo "==> Installation complete: $DEST"

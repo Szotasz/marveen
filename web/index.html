@@ -250,6 +250,9 @@
         <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
+        <svg class="icon-custom" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/>
+        </svg>
       </button>
     </div>
   </aside>
@@ -403,6 +406,7 @@
         <label for="kanbanSortBy" style="font-size:13px;color:var(--muted);white-space:nowrap;margin-left:8px;" data-i18n="kanban.filter.sort_label">Rendezés:</label>
         <select id="kanbanSortBy" style="font-size:13px;padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--fg);min-width:150px;">
           <option value="manual" data-i18n="kanban.filter.sort_manual">Kézi (húzható)</option>
+          <option value="priority_due" data-i18n="kanban.filter.sort_priority_due">Prioritás, majd határidő</option>
           <option value="seq_asc" data-i18n="kanban.filter.sort_seq_asc">Szám szerint 1 &rarr; 9</option>
           <option value="seq_desc" data-i18n="kanban.filter.sort_seq_desc">Szám szerint 9 &rarr; 1</option>
           <option value="created_asc" data-i18n="kanban.filter.sort_created_asc">Legrégebbi elöl</option>
@@ -522,6 +526,25 @@
           <tbody id="notesTbody"></tbody>
         </table>
       </div>
+
+      <!-- Promise log: the open promises of every agent, read only (agents file and close them through the API) -->
+      <section id="openPromisesSection">
+        <h2 data-i18n="promises.title">Nyitott ígéretek</h2>
+        <div class="ssh-table-wrap notes-table-wrap">
+          <table class="ssh-table notes-table">
+            <thead>
+              <tr>
+                <th data-i18n="promises.col.agent">Ígérettevő</th>
+                <th data-i18n="promises.col.to_whom">Kinek</th>
+                <th data-i18n="promises.col.what">Ígéret</th>
+                <th data-i18n="promises.col.due">Határidő</th>
+                <th data-i18n="promises.col.card">Kártya</th>
+              </tr>
+            </thead>
+            <tbody id="openPromisesTbody"></tbody>
+          </table>
+        </div>
+      </section>
 
       <details class="notes-deleted" id="notesDeleted">
         <summary data-i18n="notes.deleted.title">Az elmúlt 7 napban törölve</summary>
@@ -1809,6 +1832,21 @@
                 <input type="text" id="webLoginPassSelInput" class="input" placeholder="#password" autocomplete="off">
               </div>
             </div>
+            <p class="web-login-hint" data-i18n="vault.weblogin.form.extra_hint">Extra mező ugyanazon az űrlapon (pl. cégazonosító): a jelszó előtt tölti ki. Szerkesztéskor üres érték = a régi marad; a szelektor törlése az egész extra mezőt törli.</p>
+            <div class="vault-add-fields web-login-fields">
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraLabelInput" data-i18n="vault.weblogin.form.extra_label">Extra mező neve</label>
+                <input type="text" id="webLoginExtraLabelInput" class="input" maxlength="64" placeholder="Cégazonosító" data-i18n-placeholder="vault.weblogin.form.extra_label_ph" autocomplete="off">
+              </div>
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraSelInput" data-i18n="vault.weblogin.form.extra_selector">Extra mező (CSS-szelektor)</label>
+                <input type="text" id="webLoginExtraSelInput" class="input" placeholder="#companyId" autocomplete="off">
+              </div>
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraValueInput" data-i18n="vault.weblogin.form.extra_value">Extra mező értéke</label>
+                <input type="password" id="webLoginExtraValueInput" class="input" autocomplete="new-password">
+              </div>
+            </div>
           </details>
           <div class="vault-field-group web-login-agents-group">
             <span class="vault-field-label" data-i18n="vault.weblogin.form.agents">Ügynökök, akik használhatják</span>
@@ -2447,6 +2485,7 @@
             <datalist id="projectSuggestions"></datalist>
           </div>
         </div>
+        <p id="cardCreateHint" class="kanban-create-hint" role="status" hidden></p>
         <input type="hidden" id="cardEditId">
         <input type="hidden" id="cardEditStatus">
         <button class="btn-primary" id="saveCardBtn">
@@ -3517,6 +3556,7 @@
             <select id="scheduleType">
               <option value="task" data-i18n="tasks.modal.type_task">Feladat (mindig szól)</option>
               <option value="heartbeat" data-i18n="tasks.modal.type_heartbeat">Heartbeat (csak ha fontos)</option>
+              <option value="command" data-i18n="tasks.modal.type_command" disabled hidden>Parancs (shell)</option>
             </select>
           </div>
           <div class="form-group form-half" id="heartbeatTemplateGroup" hidden>
@@ -3581,6 +3621,9 @@
             <input type="checkbox" id="scheduleForceSend"> <span data-i18n="tasks.modal.force_send">Mindig küldje (a foglaltság ellenére is)</span>
           </label>
           <input type="text" id="scheduleTargetSession" placeholder="Cél tmux session (opcionális, felülírja az alapértelmezettet)" data-i18n-placeholder="schedules.modal.target_ph" style="margin-top:8px">
+          <div id="scheduleCommandGroup" hidden>
+            <input type="text" id="scheduleCommand" placeholder="Shell parancs, command (csak a gazda belépésével menthető)" data-i18n-placeholder="schedules.modal.command_ph" style="margin-top:8px">
+          </div>
           <div id="schedulePreCheckGroup" hidden>
             <input type="text" id="schedulePreCheck" placeholder="Előszűrő szkript útja, preCheck (opcionális; csak a gazda belépésével menthető)" data-i18n-placeholder="schedules.modal.precheck_ph" style="margin-top:8px">
             <input type="number" id="schedulePreCheckTimeout" min="1" max="60" placeholder="Előszűrő időkorlátja mp-ben, preCheckTimeoutSeconds (1-60, alap 10)" data-i18n-placeholder="schedules.modal.precheck_timeout_ph" style="margin-top:8px">

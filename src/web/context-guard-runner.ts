@@ -6,7 +6,7 @@ import { logger } from '../logger.js'
 import { BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { hardRestartMarveenChannels, lastMainRespawnAt, MARVEEN_POST_RESPAWN_GRACE_MS, markAgentRestartPending, readConfiguredMainModel } from './channel-monitor.js'
 import { shouldDeferForRecentRespawn } from './stuck-tool-call-watcher.js'
-import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel } from './agent-config.js'
+import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens } from './agent-config.js'
 import { configDirFor } from './main-transcript-root.js'
 import {
   agentRunState,
@@ -820,7 +820,17 @@ function guardModelFor(name: string): string {
 /** CTXUNKNOWNMODEL1122: true when the pct is measured against the 200k fallback of a model id the guard does not know
  *  (no limitTokens pinned). The dashboard badge says so. */
 export function contextWindowAssumed(name: string, cfgLimit: number | null): boolean {
-  return !cfgLimit && !isKnownContextModel(guardModelFor(name))
+  return !cfgLimit && customProviderWindow(name) === null && !isKnownContextModel(guardModelFor(name))
+}
+
+/**
+ * SPLASHCTX1206: the window a custom-provider agent's launch tells Claude Code (customProviderContextTokens, exported
+ * as CLAUDE_CODE_MAX_CONTEXT_TOKENS by agent-process.ts customProviderContextExport and the main agent's helper): the
+ * guard measures against the same number, so the tiers fire for the window the session really has. Null when the
+ * agent has no custom provider or no window set. A pinned limitTokens still wins.
+ */
+export function customProviderWindow(name: string): number | null {
+  return readAgentCustomProvider(name) !== null ? readAgentCustomProviderContextTokens(name) : null
 }
 
 /** Agent -> model already warned about, so the unknown-model WARN is logged once per agent and model. */
@@ -833,8 +843,12 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
   const tokens = readContextTokensFromProjectDir(workingDir, configDir)
   if (tokens === null || tokens <= 0) return null
   let limit: number
+  const declared = cfgLimit ? null : customProviderWindow(name)
   if (cfgLimit) {
     limit = cfgLimit
+  } else if (declared !== null) {
+    // The window the launch declared: a stated number, so no calibration and no unknown-model warning.
+    limit = declared
   } else {
     const model = guardModelFor(name)
     if (!isKnownContextModel(model) && unknownModelWarned.get(name) !== model) {
@@ -990,7 +1004,7 @@ async function performRestart(name: string): Promise<void> {
     // (and warns + falls back to a pane respawn if the plist is absent), uses
     // respawn-pane-FRESH on Linux -- fresh is exactly what the guard wants --
     // and writes the shared respawn stamp so the other respawners defer to us.
-    const res = hardRestartMarveenChannels()
+    const res = await hardRestartMarveenChannels()
     if (!res.ok) throw new Error(res.error ?? 'main channels hard restart failed')
   } else {
     // DANICTXHUROK906: claim the reconcile grace window BEFORE the stop, so

@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   channelAnswer: { status: 200, body: { ok: true } as Record<string, unknown> },
   onCreate: null as null | (() => void),
   acl: {} as Record<string, string[]>,
+  starts: [] as string[],
 }))
 h.root = mkdtempSync(join(tmpdir(), 'agent-create-appr-'))
 afterAll(() => { rmSync(h.root, { recursive: true, force: true }) })
@@ -36,6 +37,8 @@ vi.mock('../web/agent-create.js', async (orig) => ({
 vi.mock('../web/routes/agents.js', async (orig) => ({
   ...(await orig<typeof import('../web/routes/agents.js')>()),
   setupAgentChannel: async (name: string, provider: string, data: Record<string, unknown>) => { h.channelSetups.push([name, provider, data]); return h.channelAnswer },
+  // HOSTINGERAUTOSTART1208: the start at the end of an approved create is a recorder here (never a real launch).
+  startAgentAndKeepUp: async (name: string) => { h.starts.push(name); return { ok: true } },
 }))
 vi.mock('../web/vault-acl.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-acl.js')>()), readVaultAcl: () => h.acl }))
 vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => h.settings[k] ?? '' }))
@@ -75,6 +78,7 @@ beforeEach(() => {
   h.settings = { AGENT_CREATE_VIA_APPROVAL: 'on' }
   h.channelSetups.length = 0
   h.channelAnswer = { status: 200, body: { ok: true } }
+  h.starts.length = 0
   h.onCreate = null
   h.acl = { 'TG-KUTATO': ['samu'] }
 })
@@ -371,15 +375,15 @@ describe('the dashboard button (source contract)', () => {
     const { readFileSync } = await import('node:fs')
     const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
     const fn = APP.slice(APP.indexOf('async function _resolveApproval(id, decision) {'), APP.indexOf('// === Settings (central config registry) ==='))
-    expect(fn).toContain("if (row && row.category === 'agent_create' && decision === 'approved') {")
+    expect(fn).toContain("if (row && (row.category === 'agent_create' || row.category === 'schedule_change') && decision === 'approved') {")
     expect(fn).toContain('pre.textContent = row.action_description')
-    expect(fn).toContain("t('approvals.agent_create.confirm_message', { code: String(row.content_hash || '').slice(0, 8) })")
+    expect(fn).toContain("t(`approvals.${row.category}.confirm_message`, { code: String(row.content_hash || '').slice(0, 8) })")
     expect(fn).toContain('if (!ok) return')
     expect(fn).toContain('payload.content_hash = row.content_hash')
     expect(fn).toContain('body: JSON.stringify(payload),')
     for (const lang of ['hu', 'en']) {
       const L = readFileSync(new URL(`../../web/lang/${lang}.js`, import.meta.url), 'utf-8')
-      for (const k of ['confirm_title', 'confirm_message', 'confirm_ok']) expect(L).toContain(`'approvals.agent_create.${k}':`)
+      for (const c of ['agent_create', 'schedule_change']) for (const k of ['confirm_title', 'confirm_message', 'confirm_ok']) expect(L).toContain(`'approvals.${c}.${k}':`)
     }
   })
 })

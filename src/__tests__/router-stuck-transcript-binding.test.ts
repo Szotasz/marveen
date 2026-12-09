@@ -12,6 +12,8 @@
 // The pane is busy at every tick; ticks run 5 minutes apart for an hour.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { mkdtempSync, mkdirSync, rmSync, appendFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

@@ -188,7 +188,11 @@ export function requiresAuth(path: string, method: string): boolean {
   // The colleague board login (routes/colleague.ts): public like the owner login, throttled, and it only ever mints a
   // colleague session.
   if (path === '/api/colleague/login' && method === 'POST') return false
-  if (method === 'GET' && (path === '/api/marveen/avatar' || path === '/api/marveen/owner-avatar' || /^\/api\/agents\/[^/]+\/avatar$/.test(path))) return false
+  // AVATARSROUTE1203 (Marveen 89305): only the main agent's picture is public: it is the favicon, the apple-touch-icon
+  // and the PWA manifest icon, which the browser loads before a login (the manifest icon without credentials). The
+  // agents' and the owner's pictures need a login like every other /api/ path: the dashboard loads them as same-origin
+  // <img> under its session cookie.
+  if (method === 'GET' && path === '/api/marveen/avatar') return false
   if (path === '/.well-known/fleetq' && method === 'GET') return true
   // VIDEOREVIEW1002: <video src> cannot send a bearer header. The stream is
   // authorised by a single-file, short-lived ticket instead, which the handler
@@ -422,6 +426,8 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/daily-log$/, why: 'daily log append (PreCompact prompt)' },
   { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll' },
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
+  { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; only the owner\'s approval applies it (SCHEDPROPOSAL1126)' },
+  { methods: ['POST'], pattern: /^\/api\/voice-actions$/, why: 'propose a text for the owner to approve; nothing runs, an approval only tells the main agent (VOICEACTION1204)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
@@ -445,6 +451,13 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // AUTOUPDATEDIVERG1110 (Dani F3): read-only, no fetch; an agent reads the hash it files its update_rebase request with.
   { methods: ['GET'], pattern: /^\/api\/updates\/rebase-plan$/, why: 'update rebase plan (read): local commits, upstream, the hash an approval binds' },
   { methods: ['GET'], pattern: /^\/api\/claude-plans\/(?:state|readiness)$/, why: 'plan rotation telemetry and readiness (read); rotation and plan writes stay the main agent\'s' },
+  // Promise log v1 (routes/promises.ts). The route binds every write to the token's own agent itself and IGNORES the
+  // body's agent / agent_id / from, so there is no AGENT_IDENTITY_BINDINGS entry for it: a spoofed body identity is
+  // never an input, not something to refuse. The PUT pattern is one raw segment on purpose: the route judges the id
+  // (a malformed one is its 400) and the ownership inside the write (a foreign row its 403), where the generic rowOwner
+  // binding would answer 403 for a missing row instead of this API's 404. No descendants, no GET of one promise.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/promises$/, why: 'promise log: list the caller\'s own promises, record one as itself' },
+  { methods: ['PUT'], pattern: /^\/api\/promises\/[^/]+$/, why: 'promise log: close the caller\'s own promise' },
 ]
 
 export function isAgentAllowed(path: string, method: string, agent = '', vaultAcl: () => VaultAcl = readVaultAcl): boolean {

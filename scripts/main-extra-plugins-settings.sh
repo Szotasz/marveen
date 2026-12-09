@@ -72,6 +72,8 @@ data = {"enabledPlugins": {i: True for i in ids}}
 if policy:
     # pythonHookCommand() in src/web/agent-scaffold.ts, for this one script.
     inv = 'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/sender-role-gate.py" --policy ' + policy
+    # The gate runs through the launcher (failClosedGateRun: gate-run.sh, deadline = hook timeout - 3).
+    run = '/bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=sender-role-gate.py mark 7 ' + inv
     fail = ("governance-kapu (fail-closed): sender-role-gate.py: a kapu nem 0-val vagy 2-vel lepett ki "
             "(rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. "
             "Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.")
@@ -79,7 +81,7 @@ if policy:
             "BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.")
     command = ('command -v python3 >/dev/null 2>&1 || { echo "%s" >&2; exit 2; }; '
                'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 %s; else %s; fi; rc=$?; '
-               '[ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "%s" >&2; exit 2; }; exit "$rc"' % (miss, inv, inv, fail))
+               '[ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "%s" >&2; exit 2; }; exit "$rc"' % (miss, run, run, fail))
     data["hooks"] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".main-extra-", suffix=".tmp")
 with os.fdopen(fd, "w") as f:

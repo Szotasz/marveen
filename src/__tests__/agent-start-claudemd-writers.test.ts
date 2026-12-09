@@ -32,6 +32,7 @@ const SEQUENCE = [
   'ensureAutonomySection(name)',
   'ensureSkillsPathTrapSection(name)',
   'ensureSkillSectionCurrent(name)',
+  'ensureTimeHandlingSection(name)',
   'ensureSystemDirectiveAuthSection(name)',
   'ensureAgentIdHeaderSection(name)',
   'ensureThinChiefHandoffSection(name)',
@@ -45,6 +46,7 @@ const SEQUENCE = [
   'ensureApiHelperSection(name)',
   'ensureBackgroundCheckpointSection(name)',
   'ensurePaneAtEscapeSection(name)',
+  'ensureSoulSection(name)',
 ]
 
 describe('the start-time writers of an agent CLAUDE.md', () => {

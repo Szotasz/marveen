@@ -428,6 +428,30 @@ HU = set('áéíóöőúüűÁÉÍÓÖŐÚÜŰ')
 # A felso/also indexes szamjegyek itt nem kellenek: nem betuk, ez a kapu at sem nezi oket.
 SEMLEGES = {'\u00b5'}
 
+# VEZERLO-KAPU (KANBANTEXTBIDI1203): a kartya cime, leirasa es a komment a gazda tablajan jelenik meg.
+# Egy iranyvalto (bidi) vezerlo (pl. U+202E) ott atrendezi a szoveget, egy vezerlokarakter (a sortores,
+# a tab es a kocsivissza kivetelevel) pedig nem valo bele. UGYANAZ a halmaz, mint a dashboard route-jain
+# (src/board-text.ts, firstDisallowedBoardTextChar): \p{Bidi_Control} es \p{Cc}, kiveve \n, \t, \r.
+# A Python re-nek nincs \p, ezert a halmaz itt kimondva all; a src/__tests__/board-text-parity.test.ts
+# MINDEN kodponton osszeveti a ketto, hogy ne csusszanak szet.
+BIDI_CONTROL = {0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+
+def tiltott_karakter(t):
+    """Az elso tiltott karakter "U+XXXX" alakban, vagy None."""
+    for c in t or '':
+        if c in '\n\t\r':
+            continue
+        if ord(c) in BIDI_CONTROL or unicodedata.category(c) == 'Cc':
+            return f'U+{ord(c):04X}'
+    return None
+
+def _vezerlo_kapu(cimke, szoveg):
+    """Iras ELOTT all, a dry-run agon is (paritas): a mezot es a kodpontot nevezi meg, hogy javithato legyen."""
+    if (cp := tiltott_karakter(szoveg)):
+        sys.exit(f'MEGTAGADVA: vezerlo- vagy iranyvalto (bidi) karakter a(z) {cimke}-ban: {cp}.\n'
+                 f'A gazda tablajan ez atrendezheti vagy elronthatja a szoveget. Torold a karaktert a fajlbol\n'
+                 f'(a sortores, a tab es a kocsivissza megengedett), es futtasd ujra.')
+
 def gyanus(t):
     """Nem-magyar, nem-ASCII BETUK egy egyebkent ASCII szoban (HOMOGLIFKAPU905 D-szabalya)."""
     out = []
@@ -651,6 +675,7 @@ def komment_mod(a):
                  'idopont (pl. "a gazda 10:59-kor irta") szabad.')
     if (h := gyanus(text)):
         sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a kommentben: {h[:5]}')
+    _vezerlo_kapu('komment', text)
     gepi_idobelyeg_jelzes(text, 'komment')
 
     # MEZOMOZGATAS (KARTYASTATUSZ906, Boni lelete 20271): a --status/--priority korabban
@@ -669,6 +694,7 @@ def komment_mod(a):
                      f'A cim EGY sor legyen (lelet + gazda + hatarido), a reszletek a leirasba.')
         if (h := gyanus(a.title)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a cimben: {h[:5]}')
+        _vezerlo_kapu('cim', a.title)
         _horgony_kapu(a.id, a.title)
     # A LEIRAS IS MOZGATHATO (EKEZETKAPU919, 2026-09-19). Marveen kikotese: a regi szoveg NE
     # vesszen el -- ezt nem kulon kod adja, hanem a mar meglevo mozgatas-nyom, ami MINDEN valtozo
@@ -695,6 +721,7 @@ def komment_mod(a):
                      'mozgatas-nyomban akkor is megmarad).')
         if (h := gyanus(uj_leiras)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a leirasban: {h[:5]}')
+        _vezerlo_kapu('leiras', uj_leiras)
         _ekezet_kapu(uj_leiras, a.ekezet_nelkul_szandekos, 'leiras')
     if a.status is not None and a.status not in STATUSZOK:
         sys.exit(f'MEGTAGADVA: ervenytelen statusz ("{a.status}"). Ervenyes: {", ".join(STATUSZOK)}.')
@@ -1297,6 +1324,9 @@ def main():
     for cimke, szoveg in (('cim', a.title), ('leiras', desc), ('uzenet', msg)):
         if (h := gyanus(szoveg)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a(z) {cimke}-ban: {h[:5]}')
+    # a kartya sajat szovege (az ertesites inter-agent uzenet, nem a tabla szovege)
+    for cimke, szoveg in (('cim', a.title), ('leiras', desc)):
+        _vezerlo_kapu(cimke, szoveg)
     for cimke, szoveg in (('cim', a.title), ('leiras', desc), ('uzenet', msg)):
         gepi_idobelyeg_jelzes(szoveg, cimke)
 

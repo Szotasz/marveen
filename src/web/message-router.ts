@@ -25,6 +25,7 @@ import { isQualifiedId } from './federation/address.js'
 import { sendFederatedMessage } from './federation/bridge.js'
 import { getFederationConfig, abandonWindowMsForPeer } from './federation/config.js'
 import { scheduleDeliveryTurnCheck } from './delivery-turn-check.js'
+import { scheduleDeliveryProgressCheck } from './delivery-progress-runtime.js'
 import { agentDir, readAgentRemoteHost, readAgentVoiceConfig, readAgentWorksourceChannel, readAgentPullDelivery, type AgentVoiceConfig } from './agent-config.js'
 import { projectsDirFor } from './active-model.js'
 import { resolveAgentConfigDirForRead } from './claude-plans.js'
@@ -1345,8 +1346,9 @@ export async function runMessageRouterTick(): Promise<void> {
         // messages (channel-inbound are user messages with no sender-supersede
         // concept). Skip the DB count for channel-inbound to avoid needless work.
         // REPLAYNOENVELOPE1114: a row put back by requeueDeliveredOpenForAgent says it is a redelivery.
+        // INBOXREQUEUENOTE1208: an owner-voice row carries only that flag, for OWNER_REDELIVERY_NOTE.
         const freshness = isChannelInbound
-          ? undefined
+          ? { redelivered: msg.redelivered_at != null }
           : { ageMs, newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id), redelivered: msg.redelivered_at != null }
         const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, msg.origin_note, freshness, { urgent: msg.urgent === 1 })
         // What the recipient inherits as trace context after this delivery:
@@ -1453,6 +1455,7 @@ export async function runMessageRouterTick(): Promise<void> {
         // fire-and-forget: it neither delays nor blocks this loop.
         if (turnCheckSentAt != null && !isChannelInbound) {
           scheduleDeliveryTurnCheck({ toAgent: msg.to_agent, msgIds: [msg.id, ...turnCheckIds], sentAtMs: turnCheckSentAt, host })
+          scheduleDeliveryProgressCheck({ toAgent: msg.to_agent, msgIds: [msg.id, ...turnCheckIds], sentAtMs: turnCheckSentAt, host })
         }
         // Propagate trace context: the receiving agent inherits this trace_id
         // and span_id so its next outbound message continues the same chain.

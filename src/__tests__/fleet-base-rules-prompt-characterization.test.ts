@@ -98,36 +98,45 @@ async function promptFor(lang: 'hu' | 'en', name: string, driveFolder: string): 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 
 // Measured on develop c0951d76f, BEFORE renderFleetBaseRules was lifted out of the two prompts.
+// Re-pinned for the memory-search wording (#1974 relaxed pass): only that sentence differs in each variant.
 const EXPECTED: Record<string, string> = {
-  'en:own-curl:drive=none': '1a78284d41338e86abedb9ff1c50c38264f35e2b31bbe670e19ca80abb0b6f61',
-  'en:own-curl:drive=set': 'c661ac89f475a45b27ca137d2ac795414e6e7f86d8c6bc7cfe4ee87a3c232ed8',
-  'en:own-helper:drive=none': '63ef0b360f324170625391f45f71f1b3bf285d98e472da2cdd694bf868474472',
-  'en:own-helper:drive=set': 'a8c14161345eb4a7fc98c71d1029ba52a5d476efce99311bdc7008479ef6c09c',
-  'en:shared-curl:drive=none': '74bdec347003f43ef8130fbe1a3e011a830f54324e22db853371df4891d0dace',
-  'en:shared-curl:drive=set': 'f46f68f8c4517554d36a620da62d8a177384b0aa0210a25a40b33be3aec8fe1d',
-  'en:shared-helper:drive=none': '088a2eb8302eeab017e3ed8e5b048835851470cf6b0cd16e5b097372e4209ee8',
-  'en:shared-helper:drive=set': '8d0f615acaea005ccf7423a5af01e9111dcc20924c1ecc7f88909d719d316fb8',
-  'hu:own-curl:drive=none': '54ca58b2b2923ed5188f12633b7ffa3ec34241d6a183210228499b1061d2a7d3',
-  'hu:own-curl:drive=set': '1d5af3b6f56bc9f8956c495727ca1cebe30757c380593217c0ede10d05b02cd2',
-  'hu:own-helper:drive=none': '8dec901f7ee67b8ccd69b8f737daa3b85c159a34dbc4111b395d5ef49e5435eb',
-  'hu:own-helper:drive=set': 'caedee3fc29057f13865e78be67a782ac1d234e695cb278cbd6711460e85f2a6',
-  'hu:shared-curl:drive=none': '8413bed4db284d27d510289679f5dd1096401bf164ce1a976d4dd0813e513fb2',
-  'hu:shared-curl:drive=set': '41488e512305a5d7b7509838962a2f2b3cf57e53df23535fe1dbd6af234abeef',
-  'hu:shared-helper:drive=none': 'e2b13c53a0d8cd2c966f6e99145d0bcc8c291156be1da096bb0cbf9945cd9f3b',
-  'hu:shared-helper:drive=set': '073d1d1cf83c067baaea0b7fb71ebd374fa4c07a1f020452fc8d6b936f7e8531',
+  'en:own-curl:drive=none': 'cbab2265c8f2eaf27e00e26b8ccc5aabea031c8b58151530652323b7a24844db',
+  'en:own-curl:drive=set': 'c782415b76546adcf9156088e33cb52c2e81f690bee3e5df5930de05e7b57623',
+  'en:own-helper:drive=none': '7cc3828cd547939d0daa4f940c1f00fa0aa875bf379feace11ede44f16cbf1eb',
+  'en:own-helper:drive=set': '914c71135f590d31bfd45a0300e11aa58b3be3821f4e2ba81d24eb4221dbf354',
+  'en:shared-curl:drive=none': 'b4e9667584538e9c36edef28c2e59edde9ab5d6b8ffdbbff668dfd465b50a392',
+  'en:shared-curl:drive=set': 'c398556896c29db3834b7bb4e95c3bddb33eb6b6b47d318ff0ea5a573b61ad4a',
+  'en:shared-helper:drive=none': 'a2cf5cb5d9e1077f26b8168eae1e788ff23e736340da6d73fd4528d653f16254',
+  'en:shared-helper:drive=set': '38841792e5d8898fcd0bec7957e36107f70c53b30bd4b85c7b6bb2b36b2bda2d',
+  'hu:own-curl:drive=none': '0c56e593a13694c90803cf9a75387fd36a00acb8b1357af985f2a8eab445e7f6',
+  'hu:own-curl:drive=set': 'a15c3d83724f530d5ad5dff64bdf4fd463ff5062cd867ba93d46758c017891d2',
+  'hu:own-helper:drive=none': 'b9806dafd8e9890ceec5b1ea26529667f1ef5dfab6ca6bf498911ade45aae689',
+  'hu:own-helper:drive=set': 'c4101c0410ee1e9528d13f5b8037e35f1245d63e269d9da403529dd3adbdac8c',
+  'hu:shared-curl:drive=none': '751a01d9700cd9e73235ec7ac4cfc4c86c3e4545ef23f110d7a1a01eb24bbcb3',
+  'hu:shared-curl:drive=set': 'eecf3aa6046c955cf58f8073b02a6f3d876e0cbe76d629e74241d7c03f77c068',
+  'hu:shared-helper:drive=none': '7f81f155210299a1664661ca56c0d389b66de89ee51046615ec8e7239eb0cf71',
+  'hu:shared-helper:drive=set': '56bb41c86645e2e61fc5d1cb0f8756f4ecacd5b82ae9760d9bde9ba13f5df39d',
 }
 
 describe('the sub-agent creation prompt is byte-identical across the fleet base rules lift (N12)', () => {
   it('every variant of language, helper, own token and Drive folder hashes as before', async () => {
     const actual: Record<string, string> = {}
-    for (const lang of ['hu', 'en'] as const) {
-      for (const name of ['own-helper', 'own-curl', 'shared-helper', 'shared-curl']) {
-        for (const d of ['', 'DRIVEFOLDER123']) {
-          const p = await promptFor(lang, name, d)
-          expect(p.length).toBeGreaterThan(1000)
-          actual[`${lang}:${name}:drive=${d ? 'set' : 'none'}`] = sha(p)
+    // The prompt names the host zone (SCAFFOLDTZ1206): pinned to the mocked APP_TZ, so the hashes hold on every host.
+    const savedTz = process.env.TZ
+    process.env.TZ = 'Europe/Budapest'
+    try {
+      for (const lang of ['hu', 'en'] as const) {
+        for (const name of ['own-helper', 'own-curl', 'shared-helper', 'shared-curl']) {
+          for (const d of ['', 'DRIVEFOLDER123']) {
+            const p = await promptFor(lang, name, d)
+            expect(p.length).toBeGreaterThan(1000)
+            actual[`${lang}:${name}:drive=${d ? 'set' : 'none'}`] = sha(p)
+          }
         }
       }
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ
+      else process.env.TZ = savedTz
     }
     expect(actual).toEqual(EXPECTED)
   })

@@ -31,6 +31,8 @@ function nonEmptyString(value) {
 // POST /api/telegram/reply route) and marveen_kanban_move added. Otherwise verbatim. Identity
 // fields (author, agent_id, from) are FORCED to MARVEEN_AGENT_NAME at dispatch
 // time exactly as the real server does -- args are never trusted for them.
+// Promise log v1: marveen_promise_add, marveen_promise_close and marveen_promise_list are
+// APPENDED after those eight (eleven in all), each one a route the relay forwards.
 const TOOLS = [
   {
     "name": "marveen_kanban_query",
@@ -255,6 +257,96 @@ const TOOLS = [
         "content"
       ]
     }
+  },
+  {
+    // Promise log v1 (src/web/routes/promises.ts). Appended after the eight tools above; this tool set is the
+    // relay-backed marveen-dashboard server, so each one is a route the relay forwards (relay.mjs).
+    "name": "marveen_promise_add",
+    "title": "Marveen promise log: record a promise",
+    "description": "POST /api/promises -- record, EXPLICITLY, one promise in the promise log: that you promised `what` to `to_whom` by `due_at`. Nothing is ever inferred from a message or from any other text: a promise exists only because you filed it with this tool. `to_whom` is a short label (a person, a group, an agent) and never a delivery address. `due_at` is a whole number of UTC Unix seconds -- no date text, no other unit is guessed. The promiser is you (MARVEEN_AGENT_NAME); there is no agent argument. The reminders this schedules are INTERNAL agent queue messages (a due reminder to you, an overdue escalation to the main agent): they are never sent to a human, and you must not forward a promise notice to a human automatically. The answer is 201 {promise}.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to_whom": {
+          "type": "string",
+          "description": "Whom the promise is made to: a short label, at most 256 bytes once trimmed. Never an address."
+        },
+        "what": {
+          "type": "string",
+          "description": "The promised work, in your own words, at most 8192 bytes once trimmed."
+        },
+        "due_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799,
+          "description": "The deadline: UTC Unix seconds, a whole number. The API accepts deadlines at or after server now minus a 60-second grace; 0 and older past deadlines are rejected."
+        },
+        "card_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "description": "Optional: the kanban card this promise belongs to. A loose reference -- the card need not exist. Leave it out when there is none."
+        }
+      },
+      "required": [
+        "to_whom",
+        "what",
+        "due_at"
+      ]
+    }
+  },
+  {
+    "name": "marveen_promise_close",
+    "title": "Marveen promise log: close a promise",
+    "description": "PUT /api/promises/{id} -- close ONE of YOUR OWN open promises (from marveen_promise_list) as done or withdrawn, with a reason. Only the agent that made a promise closes it; the answer is an error for another agent's promise (403) or an unknown id (404). Closing the same way again is harmless (200); closing it any other way is refused (409). This records the closure in the log only: it notifies nobody. The reminders an open promise raises are INTERNAL agent queue messages -- never send a promise notice to a human automatically. The answer is 200 {promise}.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}$",
+          "description": "The promise id: eight lowercase hex characters."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "withdrawn"
+          ],
+          "description": "done: the promise was kept. withdrawn: it is taken back."
+        },
+        "close_reason": {
+          "type": "string",
+          "description": "Why the promise is closed, at most 2000 bytes once trimmed. Required."
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "close_reason"
+      ]
+    }
+  },
+  {
+    "name": "marveen_promise_list",
+    "title": "Marveen promise log: list promises",
+    "description": "GET /api/promises -- list the promises of the agent you are (MARVEEN_AGENT_NAME): the OPEN ones by default, or the done or withdrawn ones. Read only. The answer is a bare JSON array of promise rows (id, agent, to_whom, what, due_at, card_id, status, close_reason, nudged_at, escalated_at, created_at, updated_at). A listed reminder state is internal bookkeeping: the due and overdue reminders are INTERNAL agent queue messages and are never sent to a human, and you must not forward a promise notice to a human automatically.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "done",
+            "withdrawn"
+          ],
+          "description": "Optional. Which promises to list; open when omitted."
+        }
+      }
+    }
   }
 ]
 
@@ -326,8 +418,48 @@ class InvalidParamsError extends Error {}
 
 const invalid = message => new InvalidParamsError(message)
 
+// ---- promise log v1 ----------------------------------------------------------
+// The three promise tools (routes/promises.ts). Each handler checks its arguments HERE too: a
+// JSON-RPC tools/call can arrive without the inputSchema having been applied, so the handler is
+// the last gate before a request file exists. A wrong argument is -32602 and nothing is spooled.
+
+// The server's own formats: a promise id, a loose card reference, and what an agent name must be.
+const PROMISE_ID_RE = /^[0-9a-f]{8}$/
+const PROMISE_CARD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const PROMISE_AGENT_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+// The server's text limits (routes/promises.ts), in UTF-8 bytes once trimmed.
+const PROMISE_TO_WHOM_BYTES = 256
+const PROMISE_WHAT_BYTES = 8192
+const PROMISE_CLOSE_REASON_BYTES = 2000
+// 9999-12-31T23:59:59Z, in UTC Unix seconds.
+const PROMISE_MAX_DUE_AT = 253402300799
+const PROMISE_TOOLS = new Set(['marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list'])
+
+// A promise text as the server accepts it: a string with no NUL, not empty once trimmed, and at
+// most maxBytes of UTF-8 once trimmed. The ORIGINAL string is returned: the server trims it.
+function validatePromiseText(value, maxBytes, field) {
+  if (typeof value !== 'string') throw invalid(`${field} must be a string`)
+  if (value.includes('\u0000')) throw invalid(`${field} must not contain a NUL character`)
+  const trimmed = value.trim()
+  if (trimmed === '') throw invalid(`${field} must not be empty`)
+  if (Buffer.byteLength(trimmed, 'utf8') > maxBytes) throw invalid(`${field} must be at most ${maxBytes} bytes once trimmed`)
+  return value
+}
+
+// The promiser is MARVEEN_AGENT_NAME, so it has to be an agent name at all: a missing or malformed
+// one is refused here, before any request file is written.
+function requirePromiseAgent() {
+  if (!PROMISE_AGENT_RE.test(AGENT)) throw invalid('MARVEEN_AGENT_NAME is missing or is not a valid agent name')
+}
+
+function validatePromiseStatus(value, allowed) {
+  if (!allowed.includes(value)) throw invalid(`status must be one of ${allowed.join(', ')}`)
+  return value
+}
+
 // Each handler maps tool args to { method, path, body? } for the relay.
 // Identity fields are FORCED to AGENT, never taken from args.
+
 const TOOL_HANDLERS = {
   marveen_kanban_query(a) {
     const params = new URLSearchParams()
@@ -396,12 +528,58 @@ const TOOL_HANDLERS = {
     if (!nonEmptyString(a.to) || !nonEmptyString(a.content)) throw invalid('to and content required')
     return { method: 'POST', path: '/api/messages', body: { from: AGENT, to: String(a.to), content: String(a.content) } }
   },
+
+  marveen_promise_add(a) {
+    // Exactly the copied fields go in the body: agent, agent_id, from and any other argument are left
+    // out, because the promiser is the relay's credential.
+    requirePromiseAgent()
+    const toWhom = validatePromiseText(a.to_whom, PROMISE_TO_WHOM_BYTES, 'to_whom')
+    const what = validatePromiseText(a.what, PROMISE_WHAT_BYTES, 'what')
+    // A JSON number of UTC Unix seconds: no string, no fraction, nothing negative or past 9999.
+    if (!Number.isSafeInteger(a.due_at) || a.due_at < 0 || a.due_at > PROMISE_MAX_DUE_AT) {
+      throw invalid(`due_at must be a whole number of UTC Unix seconds from 0 to ${PROMISE_MAX_DUE_AT}`)
+    }
+    const body = { to_whom: toWhom, what, due_at: a.due_at }
+    // Absent means no card. Unlike the raw route, null is not accepted: the schema says string.
+    if (a.card_id !== undefined) {
+      if (typeof a.card_id !== 'string' || !PROMISE_CARD_ID_RE.test(a.card_id)) throw invalid('card_id must match ^[A-Za-z0-9_-]{1,64}$')
+      body.card_id = a.card_id
+    }
+    return { method: 'POST', path: '/api/promises', body }
+  },
+
+  marveen_promise_close(a) {
+    requirePromiseAgent()
+    // Matched exactly, so the id needs no encoding on the path.
+    if (typeof a.id !== 'string' || !PROMISE_ID_RE.test(a.id)) throw invalid('id must be a promise id: eight lowercase hex characters')
+    const status = validatePromiseStatus(a.status, ['done', 'withdrawn'])
+    const closeReason = validatePromiseText(a.close_reason, PROMISE_CLOSE_REASON_BYTES, 'close_reason')
+    return { method: 'PUT', path: `/api/promises/${a.id}`, body: { status, close_reason: closeReason } }
+  },
+
+  marveen_promise_list(a) {
+    requirePromiseAgent()
+    const status = a.status === undefined ? 'open' : validatePromiseStatus(a.status, ['open', 'done', 'withdrawn'])
+    const params = new URLSearchParams()
+    params.set('agent', AGENT)
+    params.set('status', status)
+    return { method: 'GET', path: `/api/promises?${params.toString()}` }
+  },
 }
 
 async function handleToolCall(id, params) {
   const plain = params !== null && typeof params === 'object' && !Array.isArray(params)
   const name = plain ? params.name : undefined
-  const rawArgs = plain && params.arguments !== null && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {}
+  const supplied = plain ? params.arguments : undefined
+  const argsAreObject = supplied !== null && typeof supplied === 'object' && !Array.isArray(supplied)
+  const rawArgs = argsAreObject ? supplied : {}
+  // The promise tools take `arguments` as an object or not at all: a supplied null, array or other
+  // value is a parameter error (-32602) and nothing is spooled. The older tools keep their fallback
+  // to {} above.
+  if (plain && supplied !== undefined && !argsAreObject && PROMISE_TOOLS.has(name)) {
+    replyError(id, -32602, `Invalid params: arguments must be an object for ${name}`)
+    return
+  }
   const handler = TOOL_HANDLERS[name]
   if (!handler) {
     replyError(id, -32601, `Unknown tool: ${name}`)

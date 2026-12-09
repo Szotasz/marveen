@@ -2366,6 +2366,9 @@ export function mainScopeAppliesTo(env = process.env, home = homedir()) {
   return real(dir) !== real(join(home, '.claude'))
 }
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   if (process.argv.includes('--main-scope') && !mainScopeAppliesTo()) process.exit(0)
   let payload
   try { payload = JSON.parse(readFileSync(0, 'utf-8')) } catch { process.exit(0) }

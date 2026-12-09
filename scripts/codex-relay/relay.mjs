@@ -213,7 +213,19 @@ const TIERS = ['hot', 'warm', 'cold', 'shared']
 const CARD_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MEMORY_ID = /^[1-9][0-9]{0,9}$/
 const AGENT_ADDR = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$/
-const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send'])
+// Promise log v1 (src/web/routes/promises.ts): its own id, filter and limit rules, the server's.
+const PROMISE_ID = /^[0-9a-f]{8}$/
+const PROMISE_AGENT = /^[a-z0-9][a-z0-9-]{0,63}$/
+const PROMISE_CARD_ID = /^[A-Za-z0-9_-]{1,64}$/
+const PROMISE_STATUSES = ['open', 'done', 'withdrawn']
+const PROMISE_CLOSE_STATUSES = ['done', 'withdrawn']
+// The only query keys the list reads; either may be left out, neither may repeat or be empty.
+const PROMISE_QUERY_KEYS = ['agent', 'status']
+// 9999-12-31T23:59:59Z in UTC Unix seconds; a JSON number only, never a string and never re-scaled.
+const PROMISE_MAX_DUE_AT = 253402300799
+// The three promise routes: the only ones whose upstream call carries X-Agent-Id (callDashboard).
+const PROMISE_ROUTES = new Set(['promise.add', 'promise.close', 'promise.list'])
+const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send', 'promise.add', 'promise.close'])
 
 // Injectable clock for the limiter.
 const now = () => Date.now()
@@ -256,6 +268,19 @@ const oneOf = (list, required = false) => ({
   required,
   check(name, v) { if (typeof v !== 'string' || !list.includes(v)) throw schemaErr(name) },
 })
+// A promise text, as the server's textField accepts it: a string with no NUL, not empty once trimmed, and at
+// most max bytes of UTF-8 once TRIMMED. Only the measurement uses the trimmed value; the original is forwarded
+// (the server trims). An oversized text keeps the 413 of every other text field; the rest is a 400.
+const promiseText = (max, { required = false } = {}) => ({
+  required,
+  check(name, v) {
+    if (typeof v !== 'string') throw schemaErr(name)
+    if (v.includes('\u0000')) throw schemaErr(name)
+    const trimmed = v.trim()
+    if (trimmed === '') throw schemaErr(name)
+    if (bytes(trimmed) > max) throw tooLarge(name)
+  },
+})
 const ROWS = {
   'kanban.list': { method: 'GET', kind: 'query' },
   'kanban.comment': {
@@ -297,6 +322,29 @@ const ROWS = {
       content: text(16384, { required: true, nonEmpty: true }),
     },
   },
+  // Promise log v1. Deliberately no `identity`: who promises is the relay's credential alone, so a body that
+  // names one (agent / agent_id / from) is an unknown key here (400) -- stricter than the server, which only
+  // ignores them. Ownership of a close is the server's own check (403 for a foreign promise), so no preflight.
+  'promise.add': {
+    method: 'POST',
+    fields: {
+      to_whom: promiseText(256, { required: true }),
+      what: promiseText(8192, { required: true }),
+      // A JSON number of UTC Unix seconds: not the query-integer parser (nine digits are too few) and no string.
+      due_at: { required: true, check(name, v) {
+        if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > PROMISE_MAX_DUE_AT) throw schemaErr(name)
+      } },
+      // A loose card reference: absent or null means none, and the card need not exist.
+      card_id: { check(name, v) {
+        if (v !== null && (typeof v !== 'string' || !PROMISE_CARD_ID.test(v))) throw schemaErr(name)
+      } },
+    },
+  },
+  'promise.close': {
+    method: 'PUT',
+    fields: { status: oneOf(PROMISE_CLOSE_STATUSES, true), close_reason: promiseText(2000, { required: true }) },
+  },
+  'promise.list': { method: 'GET', kind: 'query' },
 }
 
 function matchRoute(method, pathname) {
@@ -306,6 +354,12 @@ function matchRoute(method, pathname) {
   if (method === 'POST' && pathname === '/api/memories') return { key: 'memory.save' }
   if (method === 'POST' && pathname === '/api/daily-log') return { key: 'daily.log' }
   if (method === 'POST' && pathname === '/api/messages') return { key: 'message.send' }
+  if (method === 'POST' && pathname === '/api/promises') return { key: 'promise.add' }
+  // The id is judged on the RAW path segment and exactly: an encoded, upper-case or other non-conforming one
+  // never decodes into this route (it stays off-list). `promiseId`, never `cardId`: that key would run the kanban
+  // ownership preflight, which has nothing to do with a promise.
+  if (method === 'PUT' && (m = /^\/api\/promises\/([^/]+)$/.exec(pathname)) && PROMISE_ID.test(m[1])) return { key: 'promise.close', promiseId: m[1] }
+  if (method === 'GET' && pathname === '/api/promises') return { key: 'promise.list' }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/comments$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.comment', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/move$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.move', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/memories\/([^/]+)\/retract$/.exec(pathname)) && MEMORY_ID.test(m[1])) return { key: 'memory.retract', memoryId: m[1] }
@@ -316,6 +370,22 @@ function matchRoute(method, pathname) {
 function checkIdentity(route, query) {
   if (route.key === 'memory.search') {
     if (query.has('agent') && query.get('agent') !== AGENT) throw new Deny(403, 'identity mismatch', 'identity')
+    return
+  }
+  if (route.key === 'promise.list') {
+    // The query's shape and values first (400), and only then the explicit agent (403): a malformed query is
+    // answered as one even when it also names another agent. This only judges the query; validate() builds the
+    // canonical upstream query from what passed here.
+    const seen = new Set()
+    for (const k of query.keys()) {
+      if (seen.has(k)) throw schemaErr(k)
+      seen.add(k)
+    }
+    for (const k of seen) if (!PROMISE_QUERY_KEYS.includes(k)) throw schemaErr(k)
+    for (const k of seen) if (query.get(k) === '') throw schemaErr(k)
+    if (seen.has('status') && !PROMISE_STATUSES.includes(query.get('status'))) throw schemaErr('status')
+    if (seen.has('agent') && !PROMISE_AGENT.test(query.get('agent'))) throw schemaErr('agent')
+    if (seen.has('agent') && query.get('agent') !== AGENT) throw new Deny(403, 'identity mismatch', 'identity')
     return
   }
   const row = ROWS[route.key]
@@ -370,6 +440,15 @@ function validate(route, query, hasQuery) {
     if (query.has('limit')) out.set('limit', String(parseIntParam('limit', query.get('limit'), 1, 200)))
     return { upstream: { method: 'GET', path: `/api/memories?${out.toString()}` } }
   }
+  if (key === 'promise.list') {
+    // checkIdentity has judged the query above. This is the only query that goes upstream: the relay's own
+    // agent and one status, `open` when none was asked for. Nothing is read from the request body.
+    if (body !== undefined) throw schemaErr('body')
+    const out = new URLSearchParams()
+    out.set('agent', AGENT)
+    out.set('status', query.has('status') ? query.get('status') : 'open')
+    return { upstream: { method: 'GET', path: `/api/promises?${out.toString()}` } }
+  }
   // write rows
   if (hasQuery) throw schemaErr('query')
   if (!isObj(body)) throw schemaErr('body')
@@ -390,9 +469,13 @@ function validate(route, query, hasQuery) {
     case 'memory.save': path = '/api/memories'; break
     case 'memory.retract': path = `/api/memories/${route.memoryId}/retract`; break
     case 'daily.log': path = '/api/daily-log'; break
+    // The id was matched exactly in matchRoute, so it needs no encoding.
+    case 'promise.add': path = '/api/promises'; break
+    case 'promise.close': path = `/api/promises/${route.promiseId}`; break
     default: path = key === 'message.send' ? '/api/messages' : ''
   }
-  return { upstream: { method: 'POST', path, body: clean } }
+  // The row's own method: POST for every older write route and promise.add, PUT for promise.close.
+  return { upstream: { method: row.method ?? 'POST', path, body: clean } }
 }
 
 function readToken() {
@@ -403,13 +486,19 @@ function readToken() {
 }
 
 // One upstream call with the shared timeout/abort/504/status-0 handling.
-async function callDashboard(method, path, body) {
+// routeKey is the relay route the call belongs to, for the one header that is route-dependent.
+async function callDashboard(method, path, body, routeKey) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
+    const headers = { Authorization: `Bearer ${readToken()}`, 'Content-Type': 'application/json' }
+    // Promise log v1: these three routes, and no other, name the relay's agent in X-Agent-Id. The server binds a
+    // write to the token's own agent anyway, so the header is advisory there -- but on a shared dashboard token
+    // it lets the server REFUSE a nonmain agent (403) instead of filing the promise under the main agent's name.
+    if (PROMISE_ROUTES.has(routeKey)) headers['X-Agent-Id'] = AGENT
     const response = await fetch(dashboardUrl + path, {
       method,
-      headers: { Authorization: `Bearer ${readToken()}`, 'Content-Type': 'application/json' },
+      headers,
       body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body),
       signal: controller.signal,
     })
@@ -712,7 +801,7 @@ async function handleRequestFile(fileName) {
     if (!own) return deny(route.key, 403, 'not your card', 'not-own-card')
   }
 
-  const result = await callDashboard(plan.upstream.method, plan.upstream.path, plan.upstream.body)
+  const result = await callDashboard(plan.upstream.method, plan.upstream.path, plan.upstream.body, route.key)
   const outcome = { id: request.id, ...result }
   if (route.key === 'kanban.list' && result.status === 200 && Array.isArray(result.body)) {
     let items = result.body.filter(item => isObj(item) && String(item.assignee).toLowerCase() === AGENT.toLowerCase())

@@ -56,6 +56,10 @@ const REGISTRATION_SURFACES = [...SEEDING_SURFACES, ...CHECKOUT_SURFACES]
 // name -> why it is allowed to be unregistered. Keep every reason concrete;
 // "misc" entries defeat the lint.
 const EXEMPT: Record<string, string> = {
+  'gate-verdict.mjs':
+    'shared library (HOOKVERDICT1202): the verdict mark the node gates leave for the launcher, loaded by the main branch of each gate; not itself a hook',
+  'gate_verdict.py':
+    'shared library (HOOKVERDICT1202): the python twin of gate-verdict.mjs, imported by the main branch of each python gate; not itself a hook',
   'mcp-file-targets.mjs':
     'shared library (MCPWRITEGATE1104): names the local paths of an MCP tool call, imported by db-write-gate.mjs and self-pace-gate.mjs; not itself a hook',
   'py-inline-data.py':
@@ -90,6 +94,8 @@ const EXEMPT: Record<string, string> = {
     'agent-invoked CLI (manual Bot API fallback sender, see scripts/lib/send-telegram.sh), not a settings hook; since #1305 the progress installer no longer copies or names it',
   'channel-process-gate.py':
     'scheduled/CLI gate (--only / --notify / --json), not a settings hook: it compares the channels a session DECLARES against the plugin processes actually alive under it, which is a periodic check rather than a per-tool-call one',
+  'npm-symlink-gate.mjs':
+    'PreToolUse Bash gate (NPMSYMLINK1020), shipped ahead of its wiring: which settings it goes into is the maintainer\'s step after review. The stale-exemption check below forces this entry out the moment it is registered.',
   'mio-orszem-precheck.sh':
     'scheduler preCheck for the HOST-LOCAL marveen-io-kozosseg-orszem task (ORSICTX912): the mio community sentinel is this install\'s own and deliberately NOT seeded (a repo seed would ship it to every customer install), so its registration lives in the host ~/.claude/scheduled-tasks task-config -- outside this corpus by design. Wiring is gated on the ORSICTX912 activation order (host restart -> verify -> merge -> build+restart); the hermetic fail-direction tests are scripts/__tests__/mio-orszem-precheck.test.py.',
 }

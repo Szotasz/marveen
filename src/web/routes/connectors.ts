@@ -841,7 +841,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   // data leaving, not only billing) or delete it. So writing or deleting one through the generic routes needs the
   // dashboard login, the same gate as the agent editor's authMode/apiKey fields. Reading is unchanged (the vault ACL).
   const AGENT_API_KEY_ID = /^agent-[^/]+-api-key$/
+  // VAULTWRITEGATE1204: machine-rotated, single-use secrets. The rotation kills the old value, so the rotating script
+  // cannot wait for the owner to store the new one; these stay writable with the access token, each such overwrite is
+  // audited. A closed list of names, never a pattern.
+  const MACHINE_ROTATED_IDS: ReadonlySet<string> = new Set(['SLACK_ACCESS_TOKEN', 'SLACK_REFRESH_TOKEN'])
   const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
+  // VAULTWRITEGATE1204: replacing a secret that already exists needs the owner; a new id stays open to the fleet.
+  const overwriteRefused = (id: string): boolean => listSecrets().some((s) => s.id === id) && !mayActAsOwner(ctx.auth, req)
 
   if (path === '/api/vault' && method === 'GET') {
     // ssh-key-* entries are managed exclusively via the SSH key pool
@@ -860,6 +866,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
       return true
     }
+    const tokenOverwrite = overwriteRefused(id.trim())
+    if (tokenOverwrite && !MACHINE_ROTATED_IDS.has(id.trim())) {
+      refuseOwner(res, 'Replacing an existing secret needs the dashboard login (an owner session). A new id can be stored with the access token.')
+      return true
+    }
     if (label !== undefined && label !== null && typeof label !== 'string') { json(res, { error: 'label must be a string' }, 400); return true }
     // An unchanged stored label passes whatever its length (value rotation re-sends it); a new
     // secret or a changed label is capped. listSecrets() never decrypts anything.
@@ -869,6 +880,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       return true
     }
     setSecret(id.trim(), normalizeVaultLabel(id.trim(), label ?? ''), value)
+    if (tokenOverwrite) logger.warn({ event: 'vault-overwrite', id: id.trim(), ...principalOf(ctx.auth), reason: 'machine-rotated' }, 'vault: a machine-rotated secret was replaced with the access token')
     const syncResult = syncSecret(id.trim())
     json(res, { ok: true, synced: syncResult.updated })
     return true
@@ -986,11 +998,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (vaultMatch && !isVaultSubroute && method === 'DELETE') {
-    const id = decodeURIComponent(vaultMatch[1])
-    if (agentApiKeyWriteRefused(id)) {
-      refuseOwner(res, 'Deleting an agent API key needs the dashboard login (an owner session).')
+    // VAULTWRITEGATE1204: deleting a secret needs the owner.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Deleting a secret needs the dashboard login (an owner session).')
       return true
     }
+    const id = decodeURIComponent(vaultMatch[1])
     if (isWebLoginSecretId(id)) { json(res, { error: 'A web login password is managed by /api/vault/web-logins' }, 403); return true }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
     removeBindingsForSecret(id)
@@ -1130,6 +1143,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')
       return true
     }
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && overwriteRefused(imp.vaultId.trim()))) {
+      refuseOwner(res, 'Importing into an existing secret needs the dashboard login (an owner session).')
+      return true
+    }
     let imported = 0
     let bound = 0
     const errors: string[] = []
@@ -1146,11 +1163,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         errors.push(`Could not read value for ${imp.envVar} from ${imp.serverName}`)
         continue
       }
-      setSecret(imp.vaultId, imp.label, value)
+      // VAULTWRITEGATE1204: store under the same trimmed id the owner gate checked.
+      const vaultId = typeof imp.vaultId === 'string' ? imp.vaultId.trim() : imp.vaultId
+      setSecret(vaultId, imp.label, value)
       imported++
       if (imp.createBinding && imp.targets.length > 0) {
-        addBinding({ vaultSecretId: imp.vaultId, envVar: imp.envVar, targets: imp.targets })
-        const sync = syncSecret(imp.vaultId)
+        addBinding({ vaultSecretId: vaultId, envVar: imp.envVar, targets: imp.targets })
+        const sync = syncSecret(vaultId)
         bound++
         errors.push(...sync.errors)
       }

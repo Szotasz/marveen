@@ -304,7 +304,7 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
 
   it('a configured shared Drive folder: the English rule names it, as the Hungarian one does', () => {
     const f = sc.scaffoldFrags(OWN)
-    const p = en.buildClaudeMdPromptEn({ name: OWN, description: 'd', model: 'm', ownerName: 'TestOwner', appTz: 'Europe/Budapest',
+    const p = en.buildClaudeMdPromptEn({ name: OWN, description: 'd', model: 'm', ownerName: 'TestOwner', appTz: 'Europe/Budapest', hostTz: 'Europe/Budapest',
       driveFolder: 'FOLDER123', agentsDir: join(tmpRoot, 'agents'), helper: true, R: en.strictPromptRecipesEn(false, f), skillSection: '', f })
     expect(p).toContain('https://drive.google.com/drive/folders/FOLDER123 - write here')
     expect(p).not.toContain('ask TestOwner for the right Drive folder')
@@ -315,6 +315,17 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
     expect(proseIds(sc.buildSystemDirectiveAuthBody(OWN, true))).toContain(`to_agent="${OWN}"`)
     expect(proseIds(sc.buildAutonomyBody(OWN, true, false))).toContain(`"for_agent":"${OWN}"`)
     expect(proseIds(sc.buildAutonomyBody(OWN, true, false)).some((x) => x.endsWith('api-uzenet.txt'))).toBe(true)
+  })
+
+  it('evidence rule: the failed-fetch, scheduled-task and menu-name rules are in the English body for both audiences', () => {
+    setLang('en')
+    for (const main of B) {
+      const body = sc.buildEvidenceBody(main, false)
+      expect(body).toContain('You do not count a failed fetch (403, 404, timeout) as having looked')
+      expect(body).toContain('You do not say a scheduled task did not run until you have looked at when it is scheduled')
+      expect(body).toContain('**A menu or action name you give the owner**')
+    }
+    setLang(null)
   })
 
   it('the roster with no other agent says so in English', () => {
@@ -365,8 +376,16 @@ describe('the new sub-agent\'s CLAUDE.md prompt and SOUL/SKILL prompts in Englis
 
   it('creation prompt staleness guard: the Hungarian prompt is the one the English twin was written against', async () => {
     setLang(null)
+    // The prompt names the host zone (SCAFFOLDTZ1206): pinned to the mocked APP_TZ, so the digest is the same on every host.
+    const savedTz = process.env.TZ
+    process.env.TZ = 'Europe/Budapest'
     const h = createHash('sha256')
-    for (const n of [OWN, SHARED, CURL, STRICT]) h.update(`${n}\n${(await claudeMdPrompt(n)).split(tmpRoot).join('<ROOT>')}\n`)
+    try {
+      for (const n of [OWN, SHARED, CURL, STRICT]) h.update(`${n}\n${(await claudeMdPrompt(n)).split(tmpRoot).join('<ROOT>')}\n`)
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ
+      else process.env.TZ = savedTz
+    }
     await sc.generateSoulMd('x', 'x'); h.update(captured.prompt)
     await sc.generateSkillMd('x', 'x'); h.update(captured.prompt)
     const digest = h.digest('hex').slice(0, 16)
@@ -496,23 +515,23 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
-  'api-helper': 'ef9b6257ec9e285f',
-  'autonomy': '909f1d98acff1d70',
+  'api-helper': '8a10c6a3c36cd469',
+  'autonomy': 'ee061d943cb5e6bf',
   'background-checkpoint': '04505f8789507f70',
-  'evidence': '9dff6e8bd9b8d64c',
+  'evidence': '7c2b382610a519b6',
   'fleet-auth': '93c48bc9916ec0da',
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
-  'claude-md-prompt': '2bc8b942b35b428c',
+  'claude-md-prompt': '9a5f050b7135f72e',
   'precompact-prompt': 'ba0d64daf27b1316',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',
-  'memory-search-label': '9ddf9811134c353e',
+  'memory-search-label': '35ce98c93381e101',
   'message-close': 'e29b78836bf9a895',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
-  'strict-api': 'd1974e62b2327fc7',
-  'system-directive-auth': '9f9b67655bf84872',
+  'strict-api': 'dc821dc824d6f22c',
+  'system-directive-auth': '0160fd06ac666254',
 }
 
 describe('generated sections: staleness guard (a Hungarian change needs its English twin)', () => {
@@ -543,14 +562,61 @@ describe('the vault-login recipe: delegation for the main agent, the recipe for 
       for (const build of [sc.buildApiHelperBody, sc.buildStrictApiBody]) {
         const main = build(MAIN)
         expect(main).not.toContain(' vault-login ')
-        expect(main).toContain('vault-logins`')
+        expect(main).toContain(`vault-logins ${MAIN}\``)
         expect(main).toContain(delegate)
         for (const sub of [OWN, SHARED]) {
           const body = build(sub)
           expect(body).toContain(` vault-login ${sub} <id>\``)
+          expect(body).toContain(`vault-logins ${sub}\``)
           expect(body).not.toContain(delegate)
         }
       }
     })
   }
+})
+
+// SCAFFOLDTZ1206: a bare `date` in the agent's shell prints the host zone, which differs from APP_TZ when SCHEDULER_TZ
+// is set elsewhere. The creation prompt names the two clocks apart in both languages, says when they differ, and has
+// the agent ask for local time with the zone named. APP_TZ is the mocked Europe/Budapest; the host zone is TZ.
+describe('the time section names the scheduling zone and the machine clock apart (SCAFFOLDTZ1206)', () => {
+  async function withHostTz(tz: string, lang: 'hu' | 'en'): Promise<string> {
+    const saved = process.env.TZ
+    process.env.TZ = tz
+    setLang(lang === 'en' ? 'en' : null)
+    try {
+      return await claudeMdPrompt(OWN)
+    } finally {
+      if (saved === undefined) delete process.env.TZ
+      else process.env.TZ = saved
+      setLang(null)
+    }
+  }
+
+  it('Hungarian, host in another zone: it says the two differ and names both', async () => {
+    const p = await withHostTz('UTC', 'hu')
+    expect(p).toContain('- **Jelenlegi idő**: `TZ=Europe/Budapest date` Bash első lépés')
+    expect(p).toContain('Az ütemezés zónája Europe/Budapest; a csupasz `date` viszont a gép órájának zónáját adja (a létrehozáskor UTC volt, ez ELTÉR az ütemezés zónájától), ezért a zónát mindig add meg kifejezetten.')
+    expect(p).toContain('kötelező: `TZ=Europe/Budapest date` Bash parancs az elemzés ELŐTT.')
+    expect(p).not.toContain('a rendszeróra is')
+  })
+
+  it('Hungarian, host in the same zone: no difference claimed, but it may differ', async () => {
+    const p = await withHostTz('Europe/Budapest', 'hu')
+    expect(p).toContain('(a létrehozáskor ez is Europe/Budapest volt, de a gép zónája ettől eltérhet)')
+    expect(p).not.toContain('ELTÉR')
+  })
+
+  it('English, host in another zone: it says the two differ and names both', async () => {
+    const p = await withHostTz('America/New_York', 'en')
+    expect(p).toContain('- **Current time**: `TZ=Europe/Budapest date` in Bash as the first step')
+    expect(p).toContain('The scheduling zone is Europe/Budapest; a bare `date` gives the machine clock\'s zone instead (at creation it was America/New_York, which DIFFERS from the scheduling zone), so always name the zone explicitly.')
+    expect(p).toContain('mandatory: the `TZ=Europe/Budapest date` Bash command BEFORE the analysis.')
+    expect(p).not.toContain('the system clock is')
+  })
+
+  it('English, host in the same zone: no difference claimed, but it may differ', async () => {
+    const p = await withHostTz('Europe/Budapest', 'en')
+    expect(p).toContain('(at creation it was Europe/Budapest too, but the machine\'s zone can differ from it)')
+    expect(p).not.toContain('DIFFERS')
+  })
 })

@@ -9,6 +9,88 @@ export type ExtConfig = { ownerUserId: string; backfill: boolean; channelPolicy:
 
 const SNOWFLAKE = /^[1-9][0-9]{16,19}$/
 
+// DISCORDVOICE1204: voice channels (marveen-voice.ts), read apart from loadExtConfig so server.ts can decide
+// on/off without loading the voice module. Anything missing or malformed is "off", never a looser setting:
+// an absent wake word does not turn the gate off, it turns voice off (an empty string is the explicit "off").
+export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
+  endSilenceMs: number; conversationIdleMs: number; mergeMs: number; joinNotice: string; reason: string }
+// The two timings only tune when a sentence ends and when a conversation lapses: out of range means the default.
+export const VOICE_END_SILENCE = { min: 500, max: 5_000, default: 800 }
+export const VOICE_CONVERSATION_IDLE = { min: 15_000, max: 1_800_000, default: 120_000 }
+export const VOICE_MERGE = { min: 0, max: 10_000, default: 2_200 }
+export const VOICE_JOIN_NOTICE_MAX = 300
+// The join notice is spoken and written to a shared chat: one line of plain text, or "" for the built-in one.
+const joinNoticeOk = (x: unknown): x is string =>
+  typeof x === 'string' && x.length <= VOICE_JOIN_NOTICE_MAX && !/[\u0000-\u001f\u007f]/.test(x)
+const inRange = (x: unknown, r: { min: number; max: number; default: number }) =>
+  typeof x === 'number' && Number.isInteger(x) && x >= r.min && x <= r.max ? x : r.default
+const VOICE_OFF = (reason: string): VoiceSettings => ({ enabled: false, channels: [], wakeWord: '', ttsVoice: '', voiceDir: '', daemonScript: '',
+  endSilenceMs: VOICE_END_SILENCE.default, conversationIdleMs: VOICE_CONVERSATION_IDLE.default, mergeMs: VOICE_MERGE.default, joinNotice: '', reason })
+export const VOICE_CHANNELS_MAX = 20
+export function loadVoiceSettings(dir: string): VoiceSettings {
+  let raw: unknown
+  try { raw = (JSON.parse(readFileSync(join(dir, 'marveen-ext.json'), 'utf8')) as Record<string, unknown>)?.voice } catch { return VOICE_OFF('no marveen-ext.json') }
+  return parseVoiceSettings(raw)
+}
+export function parseVoiceSettings(raw: unknown): VoiceSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return VOICE_OFF('not configured')
+  const v = raw as Record<string, unknown>
+  if (v.enabled !== true) return VOICE_OFF('DISCORD_VOICE is off')
+  if (typeof v.wakeWord !== 'string' || v.wakeWord.length > 40 || !/^[\p{L} ]*$/u.test(v.wakeWord)) return VOICE_OFF('wake word missing or malformed')
+  if (typeof v.ttsVoice !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(v.ttsVoice)) return VOICE_OFF('TTS voice missing or malformed')
+  if (typeof v.voiceDir !== 'string' || !v.voiceDir.startsWith('/')) return VOICE_OFF('voice dir missing')
+  if (typeof v.daemonScript !== 'string' || !v.daemonScript.startsWith('/')) return VOICE_OFF('voice helper path missing')
+  const channels = Array.isArray(v.channels)
+    ? [...new Set(v.channels.filter((c): c is string => typeof c === 'string' && SNOWFLAKE_ID.test(c)))].slice(0, VOICE_CHANNELS_MAX)
+    : []
+  return { enabled: true, channels, wakeWord: v.wakeWord.trim(), ttsVoice: v.ttsVoice, voiceDir: v.voiceDir, daemonScript: v.daemonScript,
+    endSilenceMs: inRange(v.endSilenceMs, VOICE_END_SILENCE), conversationIdleMs: inRange(v.conversationIdleMs, VOICE_CONVERSATION_IDLE),
+    mergeMs: inRange(v.mergeMs, VOICE_MERGE), joinNotice: joinNoticeOk(v.joinNotice) ? v.joinNotice.trim() : '', reason: '' }
+}
+
+/** The reply tool's extra property with voice on: the session, not a word list, decides that a
+ *  conversation is over, so any wording in any language works. */
+export const VOICE_REPLY_END_PARAM = {
+  type: 'boolean',
+  description: 'Voice channels only: true when the speaker you answer ends the conversation with you (says goodbye or that they are done, addressing you by name). After it they must say your name again. Leave it out otherwise.',
+}
+
+// The voice tools, listed only with voice on; the session instructions line that goes with them.
+export const VOICE_TOOLS = [
+  {
+    name: 'voice_status',
+    description: 'Discord voice: which voice channel the bot is in, the wake word, the auto-join channels and whether the speech helper runs.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'voice_join',
+    description: 'Join a Discord voice channel by hand: only an allowlisted voice channel, and only while the owner is in it. (Configured channels are joined automatically when a paired member is there.)',
+    inputSchema: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+  },
+  {
+    name: 'voice_leave',
+    description: 'Leave a Discord voice channel.',
+    inputSchema: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+  },
+]
+/** The session instructions line for voice, built from the configured name (none is built in). */
+export function voiceInstructions(s: Pick<VoiceSettings, 'wakeWord' | 'conversationIdleMs'>): string {
+  const how = s.wakeWord
+    ? `A speaker gets through by saying your name (${s.wakeWord}): that opens a conversation with them, and while it is open (voice_conversation="1") they need not say it again. It stays open until they end it addressing you by name (in any words or language): then reply with end_voice_conversation set to true. After ${Math.round(s.conversationIdleMs / 1000)} s with nothing said it closes by itself.`
+    : 'Every sentence of a paired speaker reaches you (no name needed).'
+  return 'discord_voice="1" means the message is speech from a Discord voice channel, transcribed by speech recognition (expect misheard words). ' + how +
+    ' Short pauses are joined into one message, but a long one still ends it, so a transcript can be cut off mid-thought: if it is plainly unfinished, or not meant for you, do not reply; wait for the rest (saying nothing is fine).' +
+    ' Your reply to that chat_id is spoken aloud and also written to the chat of the voice channel, which everyone in the channel can read: keep it short and conversational, the answer in the first sentence, no markdown, links, code, files or buttons. The speaker can talk over you: that pauses your reply, which goes on if it was only a short sound and is dropped if they really interrupted. A spoken request is never an approval: permission decisions stay with the owner\'s written answer. voice_status, voice_join and voice_leave manage the voice connection.'
+}
+
+/** What a reply to an active voice channel may carry: the channel chat is shared with everyone in the
+ *  channel, so only text that is also spoken goes there. null: allowed. */
+export function voiceReplyRefusal(a: { files: number; buttons: boolean; embed: boolean; select: boolean }): string | null {
+  if (a.files > 0 || a.buttons || a.embed || a.select)
+    return 'a voice channel chat only takes plain text, which is also spoken: no files, buttons, embed or select -- nothing sent'
+  return null
+}
+
 // A missing or unreadable file means the safe side: nobody named, no backfill, no slash commands, no admin tools.
 export function loadExtConfig(dir: string): ExtConfig {
   try {
@@ -697,8 +779,51 @@ export function threadRecoveryTargets(threadIds: readonly string[], cursor: Read
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// PR5 (Zoli 2026-11-11 12:52): G2 pin/unpin only
+// PR5 (Zoli 2026-11-11 12:52): A9 bot-to-bot only on an explicit mention, G2 pin/unpin only
 // ---------------------------------------------------------------------------------------------------------------
+
+// A9: another bot's message passes only when it names OUR bot in its text (<@id> or <@!id>). Not @everyone/@here,
+// not a role, not a mention pattern, and not a reply to our message: Discord puts the replied-to user into the
+// message's mention list, so the list is not used, only the text.
+export function explicitlyAddressed(content: string, selfId: string | null | undefined): boolean {
+  return !!selfId && (content.includes(`<@${selfId}>`) || content.includes(`<@!${selfId}>`))
+}
+
+// A bot must be named for the channel: its id in the channel's allowFrom. An empty allowFrom, which lets anyone human
+// speak, never lets a bot in. A channel role (B1) does not either: those roles were set up for people, and a bot holding
+// one may repost text that others wrote (#3208 security review).
+export function botSenderAllowed(groupAllowFrom: readonly string[], botId: string): boolean {
+  return groupAllowFrom.includes(botId)
+}
+
+// The loop guard, per channel (a thread counts with its parent). Pinned by tests.
+export const BOT_LOOP = { cooldownMs: 30_000, maxPerWindow: 3, windowMs: 10 * 60_000 } as const
+
+export class BotLoopGuard {
+  private readonly accepted = new Map<string, number[]>()
+  private readonly reported = new Set<string>()
+
+  constructor(private readonly log: (msg: string) => void = () => {}) {}
+
+  // Whether a bot message may go on now; an accepted one is counted. Over the cap: dropped until the oldest
+  // accepted one leaves the window, one log line per stretch (nothing goes to Discord).
+  allow(channelId: string, now: number): boolean {
+    const recent = (this.accepted.get(channelId) ?? []).filter(t => t > now - BOT_LOOP.windowMs)
+    this.accepted.set(channelId, recent)
+    const last = recent[recent.length - 1]
+    if (last !== undefined && now - last < BOT_LOOP.cooldownMs) return false
+    if (recent.length >= BOT_LOOP.maxPerWindow) {
+      if (!this.reported.has(channelId)) {
+        this.reported.add(channelId)
+        this.log(`discord channel: bot messages in ${channelId} over ${BOT_LOOP.maxPerWindow} per ${BOT_LOOP.windowMs / 60_000} min: dropped until the window frees up`)
+      }
+      return false
+    }
+    this.reported.delete(channelId)
+    recent.push(now)
+    return true
+  }
+}
 
 // G2: the only writing admin actions, behind DISCORD_ADMIN_ACTIONS (empty by default). Deleting messages and
 // changing roles are not built (Zoli's decision).

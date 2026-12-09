@@ -16,6 +16,7 @@ import { logger } from '../../logger.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
+import { MAIN_AGENT_ID } from '../../config.js'
 import { listAgentNames } from '../agent-config.js'
 import {
   attemptRefusal,
@@ -23,6 +24,7 @@ import {
   deleteWebLogin,
   getWebLogin,
   listWebLogins,
+  readWebLoginExtra,
   readWebLoginPassword,
   recordAttempt,
   unlockWebLogin,
@@ -53,6 +55,10 @@ function toApi(e: WebLogin) {
     loginUrl: e.loginUrl,
     userSelector: e.userSelector,
     passSelector: e.passSelector,
+    // The extra field: where it goes and its label, and whether a value is stored. Never the value.
+    extraSelector: e.extraSelector,
+    extraLabel: e.extraLabel,
+    hasExtra: e.extraSelector !== null,
     allowedAgents: e.allowedAgents,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
@@ -71,6 +77,11 @@ function toAgentApi(e: WebLogin) {
     lastResult: e.lastResult,
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
   }
+}
+
+/** What the main agent sees of every entry (COMTEXHELPER1205): enough to delegate a login to an allowed sub-agent. */
+function toMainAgentApi(e: WebLogin) {
+  return { id: e.id, origin: e.origin, allowedAgents: e.allowedAgents, locked: e.lockedAt !== null }
 }
 
 /** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted). */
@@ -112,6 +123,13 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     // agent it names (its own token, or the X-Agent-Id claim), without the username and the selectors: enough to call
     // vault-login with the id, nothing about the account. A caller that names no agent gets an empty list.
     if (mayActAsOwner(ctx.auth, ctx.req)) { json(res, { logins: listWebLogins().map(toApi) }); return true }
+    // COMTEXHELPER1205: the main agent (the shared token naming it) may not log in itself (an entry allows sub-agents
+    // only), so its own-entries list was always empty. It delegates instead: every entry with the agents it allows,
+    // still without the username and the selectors. A sub-agent's own token never reaches this (tokenAgent wins).
+    if (!(ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) && claimedAgentOf(ctx.auth) === MAIN_AGENT_ID) {
+      json(res, { logins: listWebLogins().map(toMainAgentApi) })
+      return true
+    }
     const agent = callerAgent(ctx)
     const own = agent ? listWebLogins().filter((e) => e.allowedAgents.includes(agent)) : []
     json(res, { logins: own.map(toAgentApi) })
@@ -141,7 +159,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (!body) { json(res, { error: 'Invalid JSON body' }, 400); return true }
     const r = updateWebLogin(id, body, listAgentNames())
     if ('error' in r) { json(res, { error: r.error }, r.status); return true }
-    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined }, 'vault web login updated')
+    logger.info({ event: 'vault-web-login-updated', id, password: body.password !== undefined, extra: body.extraValue !== undefined }, 'vault web login updated')
     const restart = await syncMcpQuietly()
     json(res, { login: toApi(r), restartAgents: restart })
     return true
@@ -188,7 +206,9 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
       if (!endpoint) outcome = 'browser-unavailable'
       else {
         const password = readWebLoginPassword(id)
-        if (password === null) outcome = 'unknown'
+        // An entry with an extra field whose value is missing cannot fill its form: unknown, nothing typed.
+        const extraValue = entry.extraSelector !== null ? readWebLoginExtra(id) : null
+        if (password === null || (entry.extraSelector !== null && extraValue === null)) outcome = 'unknown'
         else {
           const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
@@ -198,6 +218,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
             password,
             userSelector: entry.userSelector,
             passSelector: entry.passSelector,
+            extra: entry.extraSelector !== null && extraValue !== null ? { selector: entry.extraSelector, value: extraValue } : null,
           })
           outcome = r.outcome
           submitted = r.submitted

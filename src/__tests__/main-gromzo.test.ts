@@ -143,7 +143,7 @@ describe('restartMainAfterMxdReload', () => {
           return r as { ok?: unknown, running?: unknown, held_agents?: unknown }
         },
         gate: async () => { calls.gate++; return { allow } },
-        restart: () => { calls.restart++; return { ok: true } },
+        restart: async () => { calls.restart++; return { ok: true } },
         sleep: async () => {},
         mainSlug: 'marveen',
       },
@@ -182,7 +182,7 @@ describe('restartMainAfterMxdReload', () => {
   })
 
   it('the panel restart: a failing restart is restart_failed', async () => {
-    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: () => ({ ok: false }) })).toBe('restart_failed')
+    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: async () => ({ ok: false }) })).toBe('restart_failed')
   })
 })
 

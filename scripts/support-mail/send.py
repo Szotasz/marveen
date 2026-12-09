@@ -60,6 +60,33 @@ if os.environ.get("SUPPORT_OWNER_CC") and os.environ.get("SUPPORT_OWNER_CC") != 
           + "). Allitsd be a .env-ben.", file=sys.stderr)
 
 
+def html_to_text(html_body):
+    """Readable plain text from an --html body (rows and paragraphs on their own lines,
+    table cells separated by two spaces). Used as the text/plain alternative.
+
+    What a reader never sees in the HTML stays out of the text too: <head> (title,
+    meta), <style> and <script> are dropped with their content, otherwise a full
+    document puts its CSS into the text part. A link keeps its target as
+    "text (url)" when the href is not already the visible text, so a plain-text
+    reader can still reach it."""
+    import re as _re
+    import html as _html
+    txt = _re.sub(r"(?is)<(head|style|script)\b[^>]*>.*?</\1\s*>", "", html_body)
+
+    def _link(m):
+        href, label = _html.unescape(m.group(2)).strip(), m.group(3)
+        shown = _html.unescape(_re.sub(r"<[^>]+>", "", label)).strip()
+        bare = href[len("mailto:"):] if href.lower().startswith("mailto:") else href
+        if not href or href.startswith("#") or shown in (href, bare):
+            return label
+        return f"{label} ({href})"
+    txt = _re.sub(r"(?is)<a\b[^>]*?\bhref\s*=\s*([\"'])(.*?)\1[^>]*>(.*?)</a\s*>", _link, txt)
+    txt = _re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6])>", "\n", txt)
+    txt = _re.sub(r"(?i)</t[dh]>", "  ", txt)
+    txt = _html.unescape(_re.sub(r"<[^>]+>", "", txt))
+    return "\n".join(line.strip() for line in txt.splitlines() if line.strip())
+
+
 def envelope_recipients(to, cc=None):
     """SMTP envelope recipients from the --to and --cc values (SENDMAILLIST928).
 
@@ -305,7 +332,10 @@ def main():
         msg.set_content(body)
         msg.add_alternative(html_wrap.to_html(body), subtype="html")
     elif a.html:
-        msg.set_content("A levél HTML formátumú; nézd HTML-képes kliensben.")
+        # A real text twin of the HTML instead of a one-line stub: a text/plain part
+        # that differs from the HTML scores MPART_ALT_DIFF in SpamAssassin (measured
+        # 2026-12-01 on an amavis server), and plain-text readers and previews show it.
+        msg.set_content(html_to_text(body) or "A levél HTML formátumú; nézd HTML-képes kliensben.")
         msg.add_alternative(body, subtype="html")
     else:
         msg.set_content(body)
@@ -368,6 +398,7 @@ def main():
         checked("full")  # a refusal exits 3 here; leaving the with-block closes the connection
         s.send_message(msg, to_addrs=rcpts)
     print(f"SENT from {lib.FROM_ADDRESS} to {a.to}" + (f" cc {a.cc}" if a.cc else " CC NELKUL (--no-owner-cc)"))
+    sender_check.record_sent(letter, "smtp", msg["Message-ID"])  # after SENT: a slow log write must not hide a delivered send
 
     # AUDIT TRAIL (SUPPJOGVAK901): SMTP send alone does NOT populate the mailbox
     # Sent folder, so an outgoing auto-reply used to leave no readable record --

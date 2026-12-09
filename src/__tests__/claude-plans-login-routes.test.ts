@@ -112,14 +112,16 @@ beforeEach(async () => {
 })
 
 async function addOwner() {
-  const r = await call('POST', '/api/auth/users', TOKEN_AUTH, { username: 'owner', password: 'super-secret-pw' }, tryHandleAuth)
+  const r = await call('POST', '/api/auth/users', TOKEN_AUTH, { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }, tryHandleAuth)
   expect(r.status).toBe(201)
 }
 
 function noTokenAnywhere() {
   for (const body of responses) expect(body).not.toContain(TOKEN)
-  expect(JSON.stringify(logged)).not.toContain(TOKEN)
-  expect(JSON.stringify(logged)).not.toContain(CODE.code)
+  // An Error serializes to "{}": its message and stack are written out (Dani 92197, M4).
+  const text = JSON.stringify(logged, (_k, v: unknown) => (v instanceof Error ? { message: v.message, stack: v.stack } : v))
+  expect(text).not.toContain(TOKEN)
+  expect(text).not.toContain(CODE.code)
 }
 
 describe('owner gate (mayActAsOwnerOrFirstRun)', () => {

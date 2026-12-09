@@ -13,6 +13,7 @@
 // Every plan write runs the body through validatePlan() -- the exact function
 // resolveClaudePlans() uses to parse the file back -- so nothing invalid can
 // reach disk through this route that the read side would then silently drop.
+import { readModelLimits, liveModelLimits } from '../model-limit-store.js'
 import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { readBody, json } from '../http-helpers.js'
@@ -269,7 +270,7 @@ export async function rotatePlan(input: { agentId: string; targetPlanId: string;
       }
       mode = restarted.mode
     } else {
-      const result = hardRestartMarveenChannels()
+      const result = await hardRestartMarveenChannels()
       if (!result.ok) {
         return { status: 500, payload: { error: result.error || 'Main agent restart failed' } }
       }
@@ -383,6 +384,16 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
   // shadow this route.
   if (path === '/api/claude-plans/state' && method === 'GET') {
     json(res, readClaudePlansState())
+    return true
+  }
+
+  // Per-model limits seen in the agent panes ("You've hit your Fable limit ·
+  // resets 10pm"), kept by src/web/model-limit-watch.ts. Only the entries still
+  // in force; planId null when the agent's plan is not recorded. Before the :id
+  // matcher for the same reason as .../state above.
+  if (path === '/api/claude-plans/model-limits' && method === 'GET') {
+    const file = readModelLimits()
+    json(res, { entries: liveModelLimits(file, Date.now()), checkedAt: file.checkedAt })
     return true
   }
 
@@ -553,6 +564,8 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
       json(res, { error: 'Invalid plan: token cannot be combined with configDir or tokenSecretId' }, 400)
       return true
     }
+    // The edit form does not carry tokenFile (an owner-set card mapping): keep the stored one unless the body names it.
+    if (!Object.prototype.hasOwnProperty.call(rawBody, 'tokenFile') && current[idx].tokenFile) rawBody.tokenFile = current[idx].tokenFile
     // K1: the same single-line rule as a new plan (commitNewPlan).
     if (typeof rawBody.label === 'string' && breaksLine(rawBody.label)) {
       json(res, { error: 'Invalid plan: the label must be a single line, without control characters' }, 400)

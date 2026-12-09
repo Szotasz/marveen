@@ -45,6 +45,8 @@ describe('renderCodexConfig relay profile', () => {
     expect(out.startsWith([
       'sandbox_mode = "workspace-write"',
       'approval_policy = "on-request"',
+      'project_doc_max_bytes = 262144',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
       'web_search = "disabled"',
       'check_for_update_on_startup = false',
@@ -57,7 +59,7 @@ describe('renderCodexConfig relay profile', () => {
       '[permissions.marveen-relay.filesystem]',
       ...codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`),
       '',
-      '[features]', 'apps = false', '',
+      '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(WORKSPACE)}]`,
       'trust_level = "trusted"',
       '',
@@ -106,7 +108,7 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 11)).toEqual([
+    expect(overrides.slice(0, 12)).toEqual([
       'sandbox_mode="workspace-write"',
       'approval_policy="on-request"',
       'default_permissions="marveen-relay"',
@@ -117,6 +119,7 @@ describe('renderCodexOverrides relay profile', () => {
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
       `permissions.marveen-relay.filesystem={${codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
+      'features.daemon_auto_start=false',
       `projects.${WORKSPACE}.trust_level="trusted"`,
     ])
     expect(overrides.some(line => line.startsWith('notice.'))).toBe(false)
@@ -131,12 +134,13 @@ describe('renderCodexOverrides relay profile', () => {
   })
 })
 
-describe('default rendering unchanged', () => {
-  it('keeps full-access output byte-identical to f8893083 for both renderers', () => {
-    // Golden strings from the full-access branches at f8893083.
+describe('default full-access rendering', () => {
+  it('keeps exact full-access output for both renderers', () => {
+    // Golden strings from f8893083, plus the project-doc settings.
     const servers = { 'marveen-dashboard': dashboardServerOverrides }
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       '[projects."/tmp/marveen-relay-ws"]', 'trust_level = "trusted"', '', '[mcp_servers]',
@@ -148,6 +152,7 @@ describe('default rendering unchanged', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', 'projects./tmp/marveen-relay-ws.trust_level="trusted"',
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
       'mcp_servers.marveen-dashboard.command="node"',
       'mcp_servers.marveen-dashboard.args=["dist/dashboard-mcp.js"]',
       'mcp_servers.marveen-dashboard.env_vars=["MARVEEN_DASHBOARD_TOKEN","MARVEEN_DASHBOARD_URL"]',
@@ -601,7 +606,7 @@ describe('mcp-shim.mjs integration', () => {
     })
   }, 30_000)
 
-  it('lists the 8 tools and bridges a call through the relay files', async () => {
+  it('lists the 11 tools and bridges a call through the relay files', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-test-'))
     const relayDir = join(work, 'relay')
     const requestsDir = join(relayDir, 'requests')
@@ -658,6 +663,9 @@ describe('mcp-shim.mjs integration', () => {
         'marveen_memory_retract',
         'marveen_memory_save',
         'marveen_memory_search',
+        'marveen_promise_add',
+        'marveen_promise_close',
+        'marveen_promise_list',
       ])
 
       // Unknown tool -> -32601.

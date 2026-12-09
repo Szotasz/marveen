@@ -13,7 +13,7 @@ import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS } from '../../model-profiles.js'
 import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
-import { listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, recordSignedDelivery, markMessageFailed, countNewerMessagesFromSameSender,
+import { listPendingChannelRequests, updateChannelRequestStatus, getDb, reserveInboxForAgent, acknowledgeInboxForAgent, markMessageFailed, countNewerMessagesFromSameSender,
   getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, requeueDeliveredOpenForAgent } from '../../db.js'
 import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
@@ -39,6 +39,7 @@ import {
   readFileOr,
   extractDescriptionFromClaudeMd,
   findAvatarForAgent,
+  AGENTS_BASE_DIR,
   readAgentModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
@@ -129,6 +130,7 @@ import {
 } from '../agent-scaffold.js'
 
 import {
+  type StartOpts,
   isAgentRunning,
   agentRunState,
   startAgentProcess,
@@ -191,6 +193,7 @@ import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
 import { readBody, readBodyOrRefuse, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { serveContainedFile } from '../safe-file.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import {
   exportAgentBundle,
@@ -217,6 +220,7 @@ import {
 import { getTokenSummary } from '../token-usage.js'
 import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js'
 import { configDirFor } from '../main-transcript-root.js'
+import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 
@@ -335,16 +339,6 @@ function matchChannelRoute(path: string, suffix: string): [string, ChannelProvid
   return null
 }
 
-function managedSettingsPath(): string {
-  switch (platform()) {
-    case 'darwin':
-      return '/Library/Application Support/ClaudeCode/managed-settings.json'
-    case 'win32':
-      return join(process.env.ProgramData || 'C:\\ProgramData', 'ClaudeCode', 'managed-settings.json')
-    default:
-      return '/etc/claude-code/managed-settings.json'
-  }
-}
 const MANAGED_SETTINGS_PATH = managedSettingsPath()
 const SLACK_ALLOWLIST_ENTRY = { plugin: 'slack-channel', marketplace: 'marveen-marketplace' }
 
@@ -879,6 +873,18 @@ export function applyAgentTeam(name: string, data: any): { ok: true; team: TeamC
   return { ok: true, team: next, tagline: readAgentTagline(name), warnings, cycleRejected }
 }
 
+/** POST /api/agents/:name/start's start, lifted out (HOSTINGERAUTOSTART1208): the approved create starts its new agent
+ *  through it, so there is one start path. Never the main agent. A start that ran (or found the agent running) records the operator's
+ *  intent, so the monitor keeps the agent up across shared tmux-server restarts and reboots (agent-desired-state.ts). */
+export async function startAgentAndKeepUp(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
+  // The main agent's lifecycle is service-managed. The route refuses it before this call; the guard is here too, so no
+  // caller of the shared start can start it.
+  if (isMainChannelsAgent(name)) return { ok: false, error: 'Main agent lifecycle is service-managed' }
+  const result = await startAgentProcess(name, opts)
+  if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+  return result
+}
+
 /** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
  *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
  *  returned body; the caller decides who sees it. */
@@ -946,7 +952,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
     let gcWasRunning = false
     let gcRestartError: string | undefined
     if (isMain) {
-      const gcOutcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+      const gcOutcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
       gcRestarted = gcOutcome.restarted
       gcRestartError = gcOutcome.restartError
       if (gcRestartError) logger.error({ error: gcRestartError }, 'Channel save (googlechat): channels restart FAILED')
@@ -1089,7 +1095,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
   let wasRunning = false
   let restartError: string | undefined
   if (isMain) {
-    const outcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+    const outcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
     restarted = outcome.restarted
     restartError = outcome.restartError
     if (restartError) logger.error({ error: restartError }, 'Channel save: channels restart FAILED')
@@ -1600,10 +1606,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   if (avatarUploadMatch && method === 'GET') {
     const name = decodeURIComponent(avatarUploadMatch[1])
-    // Public route: a traversal name gets the plain 404 below, not a thrown 500 from agentDir().
+    // A traversal name gets the plain 404 below, not a thrown 500 from agentDir().
     const avatarPath = AGENT_NAME_RE.test(name) ? findAvatarForAgent(name) : null
     // 1h client cache: see /api/marveen/avatar for the staleness trade-off.
-    if (avatarPath) { serveFile(req, res, avatarPath, { cacheSeconds: 3600 }); return true }
+    // AVATARSROUTE1203: behind the login, and the agent writes its own folder: only a real image file under agents/ goes
+    // out (the base is the agents directory, so a symlinked agents/<name> is refused too)
+    if (avatarPath) { serveContainedFile(req, res, AGENTS_BASE_DIR, avatarPath, 'image', { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
     return true
   }
@@ -2430,10 +2438,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const startBody = await readBodyOrRefuse(req, res)
     if (!startBody) return true
     try { startFresh = JSON.parse(startBody.toString() || '{}').fresh === true } catch {}
-    const result = await startAgentProcess(name, { fresh: startFresh })
-    // Record operator intent so the monitor keeps this agent up across shared
-    // tmux-server restarts / reboots (see agent-desired-state.ts).
-    if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+    const result = await startAgentAndKeepUp(name, { fresh: startFresh })
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
     return true
@@ -2461,37 +2466,77 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
-  // Main-agent inbox PULL (drain-inbox): atomically CLAIM the main agent's
-  // pending inter-agent messages and return them already WRAPPED (single-source
-  // security framing via agent-message-wrap), for the UserPromptSubmit hook to
-  // print into the agent's context. The router skips main-agent tmux delivery,
-  // so this is the SOLE delivery path for the main agent -- which is why it is
-  // restricted to the main agent (serving a sub-agent here would double-deliver
-  // alongside the router's still-active tmux push). Auth is the global /api
-  // bearer gate. One quick claim+wrap per turn (NOT a hot loop -> not the #498
-  // self-HTTP event-loop hazard).
+  // Main-agent inbox PULL (drain-inbox): a RESERVE / ACK receipt boundary. The
+  // main agent's pending inter-agent messages are RESERVED (leased for
+  // INBOX_DELIVERY_LEASE_SECONDS, status unchanged) and returned already
+  // WRAPPED (single-source security framing via agent-message-wrap), for the
+  // UserPromptSubmit hook to print into the agent's context. Only after the
+  // hook has printed them does it ACK the receipt, and only the ACK moves the
+  // rows to delivered and counts the signed delivery. A hook that times out or
+  // dies before the ACK leaves the rows pending: they come back on the next
+  // reserve once the lease expires. Delivery is therefore AT-LEAST-ONCE -- if
+  // an ACK is lost the same message id may be printed again.
+  // The router skips main-agent tmux delivery, so this is the SOLE delivery
+  // path for the main agent -- which is why it is restricted to the main agent
+  // (serving a sub-agent here would double-deliver alongside the router's
+  // still-active tmux push). Auth is the global /api bearer gate. One quick
+  // reserve+wrap per turn (NOT a hot loop -> not the #498 self-HTTP
+  // event-loop hazard). No query parameters; the body is never logged.
   const drainMatch = path.match(/^\/api\/agents\/([^/]+)\/drain-inbox$/)
-  if (drainMatch && method === 'POST') {
+  if (drainMatch && (method === 'POST' || method === 'GET')) {
     const name = decodeURIComponent(drainMatch[1])
+    if (url.search !== '') {
+      json(res, { error: 'drain-inbox takes no query parameters' }, 400)
+      return true
+    }
     if (name !== MAIN_AGENT_ID) {
       json(res, { error: 'drain-inbox is main-agent only (sub-agents use the router push path)' }, 400)
       return true
     }
-    const claimed = claimPendingForAgent(name, INBOX_DRAIN_CAP)
+    if (method === 'GET') {
+      // Protocol probe only: reads no body and touches no rows.
+      json(res, { protocol: 2 })
+      return true
+    }
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 1024 })
+    if (raw === null) return true
+    let body: unknown
+    try {
+      body = JSON.parse(raw.toString('utf8'))
+    } catch {
+      json(res, { error: 'invalid drain-inbox request' }, 400)
+      return true
+    }
+    // Exactly two shapes, no extra keys: everything else is refused BEFORE any
+    // message state is touched.
+    const isReserve = (b: Record<string, unknown>) => Object.keys(b).length === 2 && b.protocol === 2 && b.action === 'reserve'
+    const isAck = (b: Record<string, unknown>) => Object.keys(b).length === 3 && b.protocol === 2 && b.action === 'ack'
+      && typeof b.receipt === 'string' && /^[0-9a-f]{64}$/.test(b.receipt)
+    if (typeof body !== 'object' || body === null || Array.isArray(body)
+      || !(isReserve(body as Record<string, unknown>) || isAck(body as Record<string, unknown>))) {
+      json(res, { error: 'invalid drain-inbox request' }, 400)
+      return true
+    }
+    if ((body as Record<string, unknown>).action === 'ack') {
+      const acknowledged = acknowledgeInboxForAgent(name, (body as { receipt: string }).receipt)
+      json(res, { protocol: 2, acknowledged })
+      return true
+    }
+    const { messages, receipt } = reserveInboxForAgent(name, INBOX_DRAIN_CAP)
     const blocks: string[] = []
-    for (const msg of claimed) {
+    for (const msg of messages) {
       const cls = classifyAgentMessage(msg)
       if (!cls) {
-        // The claim already flipped the row to 'delivered'; a silent skip
-        // here is invisible message loss (delivered in the DB, never shown
-        // to the agent, no log, no retry). Surface it like the router does.
+        // A silent skip here is invisible message loss (never shown to the
+        // agent, no log, no retry). Surface it like the router does: the row
+        // is failed outright, and leaves the receipt.
         logger.warn({ id: msg.id, rawFrom: msg.from_agent }, 'drain-inbox: message rejected, from_agent cannot be framed safely')
         if (!markMessageFailed(msg.id, 'Invalid or empty from_agent')) {
           logger.warn({ id: msg.id }, 'markMessageFailed affected 0 rows (deleted concurrently?)')
         }
         continue
       }
-      // Freshness/supersession signal (mirror the router path): flag a claimed
+      // Freshness/supersession signal (mirror the router path): flag a reserved
       // message that is old and/or superseded by newer messages from the same
       // sender, so a main-agent inbox drain after a busy gap cannot silently act
       // on stale instructions.
@@ -2502,11 +2547,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, msg.origin_note, freshness)
       blocks.push(prefix + wrapped)
-      // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
-      // classification read the delivery log.
-      recordSignedDelivery(msg.id)
     }
-    json(res, { count: blocks.length, text: blocks.join('\n\n') })
+    // The rows are still pending: the signed delivery is counted by the ACK
+    // (acknowledgeInboxForAgent), never here.
+    json(res, { protocol: 2, count: blocks.length, text: blocks.join('\n\n'), receipt: blocks.length > 0 ? receipt : null })
     return true
   }
 
@@ -2560,7 +2604,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
         if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
       }
-      const r = hardRestartMarveenChannels()
+      const r = await hardRestartMarveenChannels()
       if (r.ok) {
         // MAINRESTARTWAKE1115: same wake as POST /api/marveen/restart -- the same restart must not
         // wake or stay silent depending on which of the two URLs asked for it. See restart-wake.ts.

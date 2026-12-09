@@ -532,15 +532,21 @@ servers below itself.
 
 Since MCPUNTRUSTED1114 the same default group also covers the catalog's
 `gmail`, `gmail-v2`, `google-calendar`, `google-drive` and `playwright` MCP
-servers, and a `stripe` server (payment descriptions and metadata are written by
-customers and third parties) (matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*`):
+servers, a `stripe` server (payment descriptions and metadata are written by
+customers and third parties), and since CLAUDEAICONN1205 the hosted claude.ai
+Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai_Gmail__...`,
+`mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
+`mcp__claude_ai_Claude_Docs__...`) and the
+two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
+and since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest)
+(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
 **not wired by default**. Three cases an operator should recognise: the same
 service from another MCP package (another Gmail or Calendar server), a
-plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and a hosted
-connector. Operators who run one add its matcher themselves, in
+plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and any other hosted
+claude.ai connector (`mcp__claude_ai_<Server>__...`). Operators who run one add its matcher themselves, in
 the project `settings.json` or `settings.local.json`. Such a server is not in the
 hook's private list, so its records keep the full payload and URL, like a web page:
 

@@ -130,6 +130,10 @@ jobs:
       # Date / Message-ID headers. Hermetic: SMTP, IMAP, the vault and the
       # approval check are replaced in-process; nothing leaves the runner.
       - run: python3 scripts/__tests__/support-mail-sent-folder.test.py
+      # The text/plain twin of an --html letter (html_to_text): tags, entities,
+      # rows, <head>/<style>/<script> dropped, link targets kept. Hermetic: the
+      # function is taken out of send.py with ast and run alone.
+      - run: python3 scripts/__tests__/support-mail-html-text.test.py
       # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
       # double hyphen, accents, homoglyphs, names) decides what may go out to a
       # customer, yet none of its tests ran here, so a green CI said nothing about
@@ -209,6 +213,10 @@ jobs:
       # #2637: the same suite under umask 002 (a common default), so a fixture whose modes follow the umask cannot
       # pass here only because the runner's umask is 022.
       - run: bash -c 'umask 002 && bash scripts/__tests__/install-linux-admin-prereq.test.sh'
+      # BRIDGESSHDSTREAMLOCAL1207: the installer's sshd step (a throwaway root, a stub sshd, a fake listener) and how
+      # install-linux.sh runs it (the real helpers, hermetic). The real sshd is measured in a container, by hand.
+      - run: bash scripts/__tests__/sshd-streamlocal-lock.test.sh
+      - run: bash scripts/__tests__/install-linux-sshd-lock.test.sh
       # FLEETIMPORTFOLLOW1021: migrate-main-agent-id.sh reads .env as data and
       # never sources it. Hermetic: throwaway install dirs, uname/tmux stubs on
       # PATH, every case answers "n" before anything is migrated.

@@ -20,6 +20,7 @@ const ALLOWED: Record<string, string> = {
   'web/lang/en.js': 'SCHEDULER_TZ help text example',
   'web/lang/hu.js': 'SCHEDULER_TZ help text example',
   'src/web/schedule-runner.ts': 'an example zone in the "invalid SCHEDULER_TZ" error message',
+  'src/web/time-section-retired.ts': 'the oldest shipped agent time section, kept as match text to recognize it unedited, never rendered (SCAFFOLDTZBLOCK1206)',
   'scripts/systemd/': 'placeholder unit templates; install-linux.sh writes its own units with the host zone (#118)',
 }
 

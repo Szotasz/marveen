@@ -16,7 +16,7 @@ name: marveen
 
 services:
   marveen:
-    image: ghcr.io/szotasz/marveen:${MARVEEN_VERSION:-1.53.1}
+    image: ghcr.io/szotasz/marveen:${MARVEEN_VERSION:-1.55.0}
     restart: unless-stopped
     environment:
       MARVEEN_CHANNEL: ${MARVEEN_CHANNEL:-telegram}
@@ -25,6 +25,9 @@ services:
       # HOSTINGERROUTER1122: marks a Hostinger install (store/.platform), so the setup offers the Hostinger AI Router
       # as an option. Only in this file: the main compose and the native installer never set it.
       MARVEEN_PLATFORM: ${MARVEEN_PLATFORM:-hostinger}
+      # HOSTINGERROUTERENV1208: optional, the Hostinger AI Router key. Taken into the vault at the first start (never
+      # overwrites a stored key); the router stays a choice in the setup. Visible in `docker inspect`: see docs/docker.md.
+      MARVEEN_HOSTINGER_ROUTER_KEY: ${MARVEEN_HOSTINGER_ROUTER_KEY:-}
       MARVEEN_OLLAMA_URL: ${MARVEEN_OLLAMA_URL:-http://ollama:11434}
       MARVEEN_DOMAIN: ${MARVEEN_DOMAIN:-}
       TZ: ${TZ:-UTC}

@@ -10,7 +10,14 @@
 #   message <from> <to> <content-file> [--priority high|normal]
 #     runs the existing scripts/agent-msg.sh (its checks, retries and failure log), the text from
 #     the file on its stdin.
-#   every other verb: scripts/lib/marveen_api.py.
+#   every other verb, the three promise ones included: scripts/lib/marveen_api.py.
+#   promise-add <agent> <to-whom> <due> <what-file> [--card <id>]
+#     records that the agent promised the file's text to <to-whom> by <due> (decimal epoch seconds only);
+#     the agent goes in X-Agent-Id, the promised work comes from the file.
+#   promise-close <id> <agent> done|withdrawn <reason-file>
+#     closes one of the agent's own promises with the reason from the file.
+#   promise-list <agent> [--status open|done|withdrawn]
+#     the agent's promises (the open ones without --status) as the server's raw JSON answer.
 # Env: the same as agent-msg.sh -- MARVEEN_API_BASE, MARVEEN_WEB_PORT, WEB_PORT, MARVEEN_TOKEN_FILE.
 set -euo pipefail
 

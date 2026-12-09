@@ -1,5 +1,6 @@
 import { logger } from './logger.js'
 import {
+  CREDS_PATH,
   GRAPH_BASE,
   UPLOAD_TIMEOUT,
   graphError,
@@ -8,6 +9,10 @@ import {
   userPath,
   withTimeout,
 } from './graph-client.js'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { lstat, open, rename, unlink } from 'node:fs/promises'
+import { basename, resolve } from 'node:path'
 
 // OneDrive and SharePoint files over Microsoft Graph, app-only, on the same
 // client-credentials token as graph-mail and graph-calendar.
@@ -346,6 +351,286 @@ export async function downloadFile(path: string, target: DriveTarget = 'onedrive
   })
   if (!res.ok) throw await graphError(PREFIX, `downloadFile ${path}`, res)
   return Buffer.from(await res.arrayBuffer())
+}
+
+// ---- PDF conversion download (format=pdf) ---------------------------------
+//
+// Same item addressing and the same credentials/token path as every other
+// graph-files operation -- `/content?format=pdf` is the only difference. The
+// redirect chain is followed BY HAND (redirect: 'manual') because Graph hands
+// out preauthenticated storage URLs that must never see the Bearer header or
+// cookies, and because all diagnostics have to stay status-only: a Location
+// header is a signed URL, and a Graph error body can echo request details.
+
+export type PdfDownloadSignal = AbortSignal | undefined
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+/** Bounded redirect chain: one Graph hop plus at most five storage hops. */
+export const PDF_REDIRECT_LIMIT = 5
+
+function invalidRedirect(): Error {
+  return new Error(`${PREFIX}: invalid download redirect`)
+}
+
+/**
+ * Validate a Location header before following it: HTTPS only, no userinfo, no
+ * fragment. Nothing from the response is echoed back -- the URL may carry a
+ * signature. Pure and tested.
+ */
+export function validatedDownloadUrl(location: string | null): string {
+  if (!location || !location.trim()) throw invalidRedirect()
+  let url: URL
+  try {
+    url = new URL(location)
+  } catch {
+    throw invalidRedirect()
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw invalidRedirect()
+  return url.href
+}
+
+/**
+ * Status-only conversion error. Deliberately NOT graphError, which quotes the
+ * response body: a conversion failure must not reflect API bodies, signed
+ * URLs or token material into an operator-facing message. Pure and tested.
+ */
+export function pdfHttpError(status: number): Error {
+  let hint = ''
+  if (status === 403) hint = ' (permission denied; check app permissions and resource grants)'
+  else if (status === 404) hint = ' (item not found)'
+  else if (status === 406 || status === 415) hint = ' (PDF conversion unsupported)'
+  else if (status === 400) hint = ' (conversion request rejected or unsupported source format)'
+  return new Error(`${PREFIX}: downloadPdf failed (HTTP ${status}${hint})`)
+}
+
+/**
+ * `report.docx` -> `report.pdf`, `note` -> `note.pdf`, `x.RTF` -> `x.pdf`.
+ * Only the FINAL source extension is replaced; a stem that merely contains
+ * dots keeps them. Pure and tested.
+ */
+export function pdfFilename(sourceName: string): string {
+  const base = basename(sourceName.replace(/[\\/]+$/, ''))
+  return base.replace(/\.[^.]*$/, '') + '.pdf'
+}
+
+/**
+ * Write a COMPLETED, already validated PDF into the download directory under
+ * the converted name: an exclusive mode-0600 temporary sibling, then an atomic
+ * rename. The destination is always `basename(pdfFilename(...))` inside the
+ * (realpath'd) download directory, so no caller path can move it elsewhere.
+ * A directory or symlink destination is refused; an existing regular file is
+ * replaced atomically, and survives every failure -- on any error the temp
+ * file this invocation created is removed and the old output stays.
+ *
+ * The credential file is never a valid destination, even as a REGULAR file:
+ * the shared credentials path is resolved once via the shared config
+ * (CREDS_PATH), and a destination whose inode matches it -- the file itself
+ * reached by name, or a hard link planted in the download directory -- is
+ * refused before anything is written. No credential content is read or echoed.
+ */
+function refuseCredentialDestination(finalPath: string): void {
+  const shared = statSync(CREDS_PATH, { throwIfNoEntry: false })
+  const dest = statSync(finalPath, { throwIfNoEntry: false })
+  if (shared && dest && shared.dev === dest.dev && shared.ino === dest.ino) {
+    throw new Error(`${PREFIX}: destination aliases the shared credential file; refusing overwrite: ${finalPath}`)
+  }
+}
+
+export async function savePdfDownload(downloadDir: string, sourcePath: string, bytes: Buffer): Promise<string> {
+  mkdirSync(downloadDir, { recursive: true })
+  const dir = realpathSync(downloadDir)
+  const finalPath = resolve(dir, pdfFilename(basename(sourcePath)))
+  refuseCredentialDestination(finalPath)
+  try {
+    const existing = await lstat(finalPath)
+    if (!existing.isFile()) {
+      throw new Error(`${PREFIX}: destination is not a regular file: ${finalPath}`)
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  const temp = resolve(dir, `.graph-files-pdf-${randomBytes(12).toString('hex')}.tmp`)
+  const handle = await open(temp, 'wx', 0o600)
+  // The handle is closed BEFORE the rename, so its failure (or the write's)
+  // still happens while only the temp file is at stake and the destination is
+  // untouched. `closed` is set only after a close that resolved: the cleanup
+  // path then skips it, and after a failed close it tries again with the
+  // rejection suppressed, so a repeated close failure can neither hide the
+  // original error nor stop the temp file from being removed. A successful
+  // rename leaves nothing that can reject afterwards.
+  let closed = false
+  try {
+    await handle.writeFile(bytes)
+    await handle.close()
+    closed = true
+    await rename(temp, finalPath)
+  } catch (e) {
+    if (!closed) {
+      await handle.close().catch(() => {
+        /* best-effort; the original failure is the one reported */
+      })
+    }
+    await unlink(temp).catch(() => {
+      /* only this invocation's temp file is eligible */
+    })
+    throw e
+  }
+  return finalPath
+}
+
+export const PDF_TIMEOUT_MESSAGE = `${PREFIX}: PDF download request or body timed out (timeout/abort)`
+export const PDF_TRANSPORT_MESSAGE = `${PREFIX}: PDF download request or body failed`
+
+/**
+ * Turn a transport/body failure into a FIXED PDF error. Fetch, arrayBuffer
+ * and undici echo the requested URL -- a signed storage URL -- into
+ * Error.message, and both the message and the errno code are writable by
+ * anyone, so a message that merely STARTS WITH the module prefix proves
+ * nothing. Nothing from the original is reflected: not the message, not the
+ * errno code, only whether it is an abort/timeout BY NAME. An abort or
+ * timeout becomes the fixed timeout message, everything else the fixed
+ * generic one. Own diagnostics (status, invalid redirect, non-PDF body,
+ * credentials) are thrown OUTSIDE pdfHop and never pass through here. The
+ * token is minted INSIDE pdfHop by graphFetch's own getToken, so every token
+ * request failure reaching it -- transport, timeout, unparsable body, or an
+ * error status, whatever string its body carried -- is reduced the same way;
+ * an API error-body string is never matched to decide what to pass through.
+ * The original is never logged.
+ */
+export function pdfTransportError(e: unknown): Error {
+  const name = (e as { name?: unknown } | null)?.name
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    const error = new Error(PDF_TIMEOUT_MESSAGE)
+    error.name = 'TimeoutError'
+    return error
+  }
+  return new Error(PDF_TRANSPORT_MESSAGE)
+}
+
+/**
+ * One hop: fetch `url` and, when it is the final (non-redirect) response, read
+ * its body inside the SAME timeout window and on the same abort wiring, so a
+ * stalled body is bounded and cancellable too. The Graph hop opts into
+ * graphFetch's consumeResponse for exactly that reason -- a plain graphFetch
+ * resolves at the headers and detaches its timeout/abort wiring, which let a
+ * stalled first Graph body hang forever. A storage hop is a plain
+ * unauthenticated GET with credentials: 'omit' -- no Bearer, no cookies -- with
+ * its own hop controller (caller abort + per-hop timer, both listeners removed
+ * when the hop ends). Both hops reduce every transport/body error to a fixed
+ * message.
+ *
+ * On the authorized hop graphFetch mints the token with the shared getToken,
+ * exactly as every other graph-files operation does; no separate token flow.
+ */
+async function pdfHop(url: string, authorized: boolean, signal: PdfDownloadSignal) {
+  const readBody = async (res: Response): Promise<Buffer> => {
+    try {
+      return Buffer.from(await res.arrayBuffer())
+    } catch (e) {
+      throw pdfTransportError(e)
+    }
+  }
+  if (authorized) {
+    const got = await graphFetch<{ res: Response; body: Buffer | null }>(url, {
+      prefix: PREFIX,
+      redirect: 'manual',
+      headers: { Accept: 'application/pdf' },
+      timeoutMs: UPLOAD_TIMEOUT,
+      signal,
+      consumeResponse: async (r) => ({
+        res: r,
+        // Only a 200 body is ever read. Every other status is reported by
+        // status alone (downloadPdf -> pdfHttpError); its error body is never
+        // consumed, so a throwing or stalled body cannot turn a plain HTTP 403
+        // into a transport failure or leak body text.
+        body: r.status === 200 ? await readBody(r) : null,
+      }),
+    }).catch((e: unknown) => {
+      throw pdfTransportError(e)
+    })
+    // Release every unused body, including redirects; their status and
+    // Location headers remain available without consuming the body.
+    if (got.body === null) discardUnusedBody(got.res)
+    return got
+  }
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT)
+  try {
+    const r = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      credentials: 'omit',
+      signal: controller.signal,
+    }).catch((e: unknown) => {
+      throw pdfTransportError(e)
+    })
+    // Only a 200 body is ever read, same as the Graph hop; see discardUnusedBody.
+    if (r.status !== 200) {
+      discardUnusedBody(r)
+      return { res: r, body: null as Buffer | null }
+    }
+    return { res: r, body: await readBody(r) }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * Release the unread body of any non-200 response, redirects included.
+ * Best-effort and NOT awaited: the caller already has everything it needs (the
+ * status), and a body that throws or never settles must not delay or replace
+ * the fixed status-only error.
+ */
+function discardUnusedBody(res: Response): void {
+  void res.body?.cancel().catch(() => {
+    /* unused body; nothing depends on its release */
+  })
+}
+
+/**
+ * Download `path` converted to PDF via Graph's format=pdf conversion, on the
+ * same credentials, token cache and item addressing as downloadFile. Follows
+ * every 301/302/303/307/308 (max 5 hops); preauthenticated download URLs are
+ * fetched fresh and unauthenticated. Validates the `%PDF-` header in the first
+ * 1024 bytes and returns the bytes exactly as received.
+ *
+ * A folder-mode path outside the configured folders is refused HERE, before
+ * loadCredentials/token acquisition or any Graph call -- itemUrl would refuse
+ * it too, but only after resolving the drive.
+ */
+export async function downloadPdf(
+  path: string,
+  target: DriveTarget = 'onedrive',
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (target === 'sharepoint') {
+    const folders = folderMode(target)
+    if (folders && !matchFolder(folders, path)) throw outsideFoldersError(path, folders)
+  }
+  const url = await itemUrl(target, path, '/content?format=pdf').catch((error: unknown) => {
+    throw pdfTransportError(error)
+  })
+  let current = url
+  let authorized = true
+  let hops = 0
+  while (true) {
+    const { res, body } = await pdfHop(current, authorized, signal)
+    if (res.status === 200) {
+      const bytes = body as Buffer
+      if (bytes.subarray(0, 1024).indexOf('%PDF-') === -1) {
+        throw new Error(`${PREFIX}: response is not PDF`)
+      }
+      return bytes
+    }
+    if (!REDIRECT_STATUSES.has(res.status)) throw pdfHttpError(res.status)
+    if (++hops > PDF_REDIRECT_LIMIT) throw new Error(`${PREFIX}: download redirect limit exceeded`)
+    current = validatedDownloadUrl(res.headers.get('location'))
+    authorized = false
+  }
 }
 
 /**

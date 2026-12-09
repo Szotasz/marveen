@@ -245,9 +245,10 @@ type Sent = { chat: string; text: string; opts: Record<string, unknown> }
 // really passes to sendMessage. Only the reply case runs; the names the other cases use are never evaluated.
 // `allowFrom` is what loadAccess() says: the chat ids (= user ids) the buttons may go to.
 type KbdState = { answered: Set<string>; open: Map<string, Set<number>> }
+type GroupPolicy = { requireMention?: boolean; allowFrom?: string[] }
 const kbdState = (): KbdState => ({ answered: new Set(), open: new Map() })
 
-function replyHandler(patched: string, allowFrom: string[] = ['42'], state: KbdState = kbdState()): { call: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>; sent: Sent[] } {
+function replyHandler(patched: string, allowFrom: string[] = ['42'], state: KbdState = kbdState(), groups?: Record<string, GroupPolicy>): { call: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>; sent: Sent[] } {
   const start = patched.indexOf('mcp.setRequestHandler(CallToolRequestSchema')
   expect(start).toBeGreaterThan(0)
   const js = ts.transpileModule(patched.slice(start), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
@@ -260,7 +261,7 @@ function replyHandler(patched: string, allowFrom: string[] = ['42'], state: KbdS
     'loadAccess', 'MAX_CHUNK_LIMIT', 'chunk', 'bot', 'extname', 'InputFile', 'PHOTO_EXTS', 'PERMISSION_REPLY_RE',
     'marveenKbdAnswered', 'marveenKbdOpen']
   new Function(...names, js)(mcp, {}, () => {}, () => {}, () => ({ size: 0 }), 50 * 1024 * 1024,
-    () => ({ allowFrom }), 4096, (text: string) => text.split('|'), bot, () => '', class {}, new Set(),
+    () => ({ allowFrom, groups }), 4096, (text: string) => text.split('|'), bot, () => '', class {}, new Set(),
     /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i, state.answered, state.open)
   expect(handler).toBeDefined()
   return { call: args => handler!({ params: { name: 'reply', arguments: args } }), sent }
@@ -271,7 +272,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(run().status).toBe(0)
     const text = readFileSync(server, 'utf-8')
     const lines = kbdLines(text)
-    expect(lines).toHaveLength(34)
+    expect(lines).toHaveLength(35)
     for (const l of lines) expect(l.endsWith(' ' + KBD_MARKER)).toBe(true)
     const reply = text.indexOf("name: 'reply'")
     const react = text.indexOf("name: 'react'")
@@ -281,7 +282,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(react).toBeGreaterThan(field)
     expect(text).not.toContain('one_time_keyboard')
     expect(text).not.toContain('resize_keyboard')
-    expect(text).toContain("callback_data: 'kbd:' + n")
+    expect(text).toContain("callback_data: 'kbd:' + (r * kbdColumns + k)")
     expect(syntaxErrors(text)).toEqual([])
   })
 
@@ -311,6 +312,54 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
         [{ text: 'C. Valami más lesz a megoldás', callback_data: 'kbd:2' }],
       ],
     })
+  })
+
+  // ISSUE3385GRID (marveen#3385): `columns` puts that many buttons in one row; the data stays kbd:<index>, counted
+  // across the rows, so the callback (which looks in inline_keyboard.flat()) needs nothing new.
+  it('columns: rows of that many buttons, the last row shorter, callback_data still the running index; default one per row', async () => {
+    run()
+    const text = readFileSync(server, 'utf-8')
+    expect(text).toContain("columns: { type: 'integer', minimum: 1, maximum: 4")
+    const h = replyHandler(text)
+    const labels = ['Rendelés', 'Számla', 'Időpont', 'Kapcsolat', 'Egyéb']
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: labels, columns: 2 })
+    expect(h.sent[0].opts.reply_markup).toEqual({
+      inline_keyboard: [
+        [{ text: 'Rendelés', callback_data: 'kbd:0' }, { text: 'Számla', callback_data: 'kbd:1' }],
+        [{ text: 'Időpont', callback_data: 'kbd:2' }, { text: 'Kapcsolat', callback_data: 'kbd:3' }],
+        [{ text: 'Egyéb', callback_data: 'kbd:4' }],
+      ],
+    })
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: labels.slice(0, 4), columns: 4 })
+    expect(h.sent[1].opts.reply_markup).toEqual({ inline_keyboard: [labels.slice(0, 4).map((t, i) => ({ text: t, callback_data: 'kbd:' + i }))] })
+    for (const columns of [undefined, null, 1]) {
+      const before = h.sent.length
+      await h.call({ chat_id: '42', text: 'Igen vagy nem?', buttons: ['Igen', 'Nem'], ...(columns === undefined ? {} : { columns }) })
+      expect(h.sent[before].opts.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Igen', callback_data: 'kbd:0' }], [{ text: 'Nem', callback_data: 'kbd:1' }]] })
+    }
+  })
+
+  it('columns: anything but an integer from 1 to 4 is a tool error BEFORE anything is sent', async () => {
+    run()
+    const h = replyHandler(readFileSync(server, 'utf-8'))
+    for (const columns of [0, 5, -1, 2.5, '2', true, [2], Number.NaN]) {
+      const res = await h.call({ chat_id: '42', text: 'Kérdés', buttons: ['A', 'B'], columns })
+      expect(res.isError, String(columns)).toBe(true)
+      expect(res.content[0].text).toBe('reply failed: columns: an integer from 1 to 4 (buttons per row)')
+    }
+    expect(h.sent).toHaveLength(0)
+  })
+
+  it('columns: a tap on a button of the grid delivers that button\'s label', async () => {
+    run()
+    const text = readFileSync(server, 'utf-8')
+    const h = replyHandler(text)
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: ['Rendelés', 'Számla', 'Időpont', 'Kapcsolat'], columns: 2 })
+    const markup = (h.sent[0].opts.reply_markup as { inline_keyboard: Btn[][] }).inline_keyboard
+    const c = callbackHarness(text)
+    const r = await c.press({ data: 'kbd:3', markup })
+    expect(r.edits).toEqual([{ reply_markup: { inline_keyboard: [[{ text: '✓ Kapcsolat', callback_data: 'kbd:-' }]] } }])
+    expect(c.delivered.map(d => d.text)).toEqual(['Kapcsolat'])
   })
 
   it('markdownv2: the parse_mode stays in the same options object as the keyboard', async () => {
@@ -374,6 +423,26 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(h.sent).toHaveLength(0)
     const ok = await h.call({ chat_id: '-1001234567890', text: 'Szöveg', buttons: [] })
     expect(ok.isError).toBeUndefined()
+    expect(h.sent).toHaveLength(1)
+  })
+
+  it('buttons go to a group whose entry lists its senders and needs no mention (D-1204-M01); not to an open or mention-only group', async () => {
+    run()
+    const groups = {
+      '-5585183078': { requireMention: false, allowFrom: ['42', '77'] },
+      '-111111': { requireMention: false, allowFrom: [] },
+      '-222222': { requireMention: true, allowFrom: ['42'] },
+      '-333333': { allowFrom: ['42'] },
+    }
+    const h = replyHandler(readFileSync(server, 'utf-8'), ['42'], kbdState(), groups)
+    const good = await h.call({ chat_id: '-5585183078', text: 'Kérdés', buttons: ['OK', 'Átírom'] })
+    expect(good.isError).toBeUndefined()
+    expect(h.sent[0].opts.reply_markup).toEqual({ inline_keyboard: [[{ text: 'OK', callback_data: 'kbd:0' }], [{ text: 'Átírom', callback_data: 'kbd:1' }]] })
+    for (const chat_id of ['-111111', '-222222', '-333333', '-444444']) {
+      const res = await h.call({ chat_id, text: 'Kérdés', buttons: ['OK'] })
+      expect(res.isError, chat_id).toBe(true)
+      expect(res.content[0].text).toMatch(/^reply failed: buttons: only in a private chat with a paired user, or in a group/)
+    }
     expect(h.sent).toHaveLength(1)
   })
 
@@ -454,7 +523,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     writeFileSync(server, patchedWithoutKbd(readFileSync(FIXTURE, 'utf-8')))
     const r = run()
     expect(r.stderr).toMatch(/patched .*\(kbd\)/)
-    expect(kbdLines(readFileSync(server, 'utf-8'))).toHaveLength(34)
+    expect(kbdLines(readFileSync(server, 'utf-8'))).toHaveLength(35)
   })
 
   it('a file with the FIRST kbd version (reply keyboard) is rebuilt in place: byte-identical to a fresh patching, no old line left', () => {
@@ -523,7 +592,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(readState(state).files[0].patches.kbd).toBe('already')
     const off = readFileSync(server, 'utf-8')
     expect(off).not.toContain('MARVEEN-PATCH(tgtopics)')
-    expect(kbdLines(off)).toHaveLength(34)
+    expect(kbdLines(off)).toHaveLength(35)
     const offAgain = run(['--topics', 'off', '--state', state])
     expect(offAgain.stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     run(['--topics', 'on', '--state', state])
@@ -611,7 +680,7 @@ function transpile(code: string): string {
   return ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 }
 
-function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbound?: InboundFn; state?: KbdState } = {}) {
+function callbackHarness(patched: string, o: { allowFrom?: string[]; groups?: Record<string, GroupPolicy>; handleInbound?: InboundFn; state?: KbdState } = {}) {
   const setLine = patched.split('\n').find(l => l.startsWith('const marveenKbdAnswered = '))
   expect(setLine).toBeDefined()
   expect(syntaxErrors(setLine!)).toEqual([])
@@ -641,7 +710,7 @@ function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbou
   const set = new Function('bot', 'loadAccess', 'handleInbound', 'pendingPermissions', 'mcp', 'InlineKeyboard', 'gate', 'saveAccess',
     'marveenApprovalCallback', 'STATE_DIR', 'readFileSync', 'fetch', 'MARVEEN_APV_ENV_AT_LOAD', 'PERMISSION_REPLY_RE',
     ...(o.state ? ['marveenKbdAnswered', 'marveenKbdOpen'] : []), js + '\nreturn marveenKbdAnswered')(
-    bot, () => ({ allowFrom: o.allowFrom ?? ['42'] }), handleInbound, pendingPermissions, mcp, InlineKeyboard,
+    bot, () => ({ allowFrom: o.allowFrom ?? ['42'], groups: o.groups }), handleInbound, pendingPermissions, mcp, InlineKeyboard,
     (...a: unknown[]) => { gateCalls.push(a); return { action: 'pair', code: 'abc123' } },
     (...a: unknown[]) => { saveCalls.push(a) },
     async (_ctx: FakeCtx, data: string) => { approvals.push(data) }, '/scratch-state', () => '',
@@ -764,6 +833,48 @@ describe('kbd: the callback branch and the delivery of a tap (c67f5f34, card 267
       const r = await h.press({ data: 'kbd:0', fromId: 42, chat })
       expectToastOnly(h, r, NOT_ALLOWED, JSON.stringify(chat))
     }
+  })
+
+  // D-1204-M01: the expert's own messages go to a staff group (owner + a colleague), and its buttons must work there.
+  const STAFF = { '-5585183078': { requireMention: false, allowFrom: ['42', '77'] } }
+
+  it('group taps: a sender listed in THAT group entry (owner or colleague) delivers, in a group and a supergroup; the tapper is the ctx.from', async () => {
+    for (const [id, type] of [[-5585183078, 'group'], [-1005585183078, 'supergroup']] as const) {
+      const groups = { [String(id)]: STAFF['-5585183078'] }
+      for (const fromId of [42, 77]) {
+        const h = callbackHarness(patched, { allowFrom: ['42'], groups })
+        const r = await h.press({ data: 'kbd:1', fromId, chat: { id, type } })
+        expect(h.delivered.map(d => d.text), `${type} ${fromId}`).toEqual(['Béta'])
+        expect((r.ctx.from as { id: number }).id).toBe(fromId)
+        expect(r.edits).toEqual([{ reply_markup: { inline_keyboard: [[{ text: '✓ Béta', callback_data: 'kbd:-' }]] } }])
+        expect(h.set.size).toBe(1)
+      }
+    }
+  })
+
+  it('group taps: a sender not in the group entry, a group with no entry, an empty allowFrom, a mention-only entry, or a channel: the refusal toast only', async () => {
+    const cases: Array<{ groups: Record<string, GroupPolicy> | undefined; fromId: number; chat: { id: number; type: string }; what: string }> = [
+      { groups: STAFF, fromId: 99, chat: { id: -5585183078, type: 'group' }, what: 'stranger in the staff group' },
+      { groups: STAFF, fromId: 42, chat: { id: -555, type: 'group' }, what: 'another group, no entry' },
+      { groups: { '-555': { requireMention: false, allowFrom: [] } }, fromId: 42, chat: { id: -555, type: 'group' }, what: 'empty allowFrom (anyone)' },
+      { groups: { '-555': { requireMention: false } }, fromId: 42, chat: { id: -555, type: 'group' }, what: 'no allowFrom (anyone)' },
+      { groups: { '-555': { requireMention: true, allowFrom: ['42'] } }, fromId: 42, chat: { id: -555, type: 'group' }, what: 'mention needed' },
+      { groups: { '-555': { allowFrom: ['42'] } }, fromId: 42, chat: { id: -555, type: 'group' }, what: 'mention by default' },
+      { groups: { '-100777': { requireMention: false, allowFrom: ['42'] } }, fromId: 42, chat: { id: -100777, type: 'channel' }, what: 'a channel' },
+      { groups: { '42': { requireMention: false, allowFrom: ['77'] } }, fromId: 77, chat: { id: 42, type: 'private' }, what: 'a group entry keyed like a private chat' },
+    ]
+    for (const c of cases) {
+      const h = callbackHarness(patched, { allowFrom: ['42'], groups: c.groups })
+      expectToastOnly(h, await h.press({ data: 'kbd:0', fromId: c.fromId, chat: c.chat }), NOT_ALLOWED, c.what)
+    }
+  })
+
+  it('group taps: one answer per message, also when the second tap comes from the other listed sender', async () => {
+    const h = callbackHarness(patched, { allowFrom: ['42'], groups: STAFF })
+    await h.press({ data: 'kbd:0', fromId: 77, chat: { id: -5585183078, type: 'group' } })
+    const second = await h.press({ data: 'kbd:1', fromId: 42, chat: { id: -5585183078, type: 'group' } })
+    expect(second.answers).toEqual([{ text: ALREADY }])
+    expect(h.delivered.map(d => d.text)).toEqual(['Alfa'])
   })
 
   it('AC-C3: forged data (out-of-range index, leading zero, sign, junk, trailing space/newline, hex, digits that are not ASCII, nested prefixes) gets the dead-button toast only, even when the keyboard itself carries that data', async () => {
@@ -1564,7 +1675,7 @@ describe('kbd: TELEGRAM_REPLY_BUTTONS off', () => {
     expect(text).toContain("description: 'Answer buttons are DISABLED on this install")
     expect(text).not.toContain('Optional one-tap answer buttons')
     for (const l of kbdLines(text)) expect(l.endsWith(' ' + KBD_MARKER)).toBe(true)
-    expect(kbdLines(text)).toHaveLength(35) // the ON side's 34, plus the result warning
+    expect(kbdLines(text)).toHaveLength(36) // the ON side's 35, plus the result warning
     expect(syntaxErrors(text)).toEqual([])
   })
 

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { MXD_AGENT_SOCK_DEFAULT } from '../web/agent-extra-channels.js'
+import { logger } from '../logger.js'
 import {
   codexPhysicalPath,
   codexRelayDeniedReadRoots,
@@ -10,6 +11,7 @@ import {
   codexRelayMxdRunDir,
   preflightCodexHome,
   renderCodexConfig,
+  RELAY_DAEMON_FOLDER_NOTICE,
   renderCodexOverrides,
   scaffoldCodexHome,
 } from '../web/agent-engine.js'
@@ -125,6 +127,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T3 preserves the full-access output without a home', () => {
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       `[projects.${JSON.stringify(ws)}]`, 'trust_level = "trusted"', '', '[mcp_servers]', '',
@@ -133,6 +136,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', `projects.${ws}.trust_level="trusted"`,
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]
     for (const renderOpts of [undefined, { profile: 'full-access' as const }]) {
       expect(renderCodexConfig(ws, {}, renderOpts)).toBe(config)
@@ -146,13 +150,15 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     const lines = renderCodexConfig(ws, servers, { ...opts, codexHome: home }).split('\n')
     expect(lines.filter(line => line === 'web_search = "disabled"')).toHaveLength(1)
     expect(lines.indexOf('web_search = "disabled"')).toBeLessThan(lines.findIndex(line => line.startsWith('[')))
-    expect(lines.join('\n')).toContain('[features]\napps = false\n')
+    expect(lines.join('\n')).toContain('[features]\napps = false\ndaemon_auto_start = false\n')
+    expect(lines.filter(line => line === 'daemon_auto_start = false')).toHaveLength(1)
   })
 
   it('T5 disables web search and apps once each in overrides', () => {
     const lines = renderCodexOverrides(ws, servers, { ...opts, codexHome: home })
     expect(lines.filter(line => line === 'web_search="disabled"')).toHaveLength(1)
     expect(lines.filter(line => line === 'features.apps=false')).toHaveLength(1)
+    expect(lines.filter(line => line === 'features.daemon_auto_start=false')).toHaveLength(1)
   })
 
   it('T6 scaffolds the hidden paths and accepts subsequent scaffold and preflight', () => {
@@ -162,6 +168,97 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(() => scaffoldCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
     expect(() => preflightCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
     expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+  })
+
+  it('T6 a seat rendered before #3338 gets daemon_auto_start = false at the next start, and only that line', () => {
+    const content = validSeat()
+    // The pre-#3338 renderer wrote the same file without this one line.
+    const old = content.replace('daemon_auto_start = false\n', '')
+    expect(old).not.toBe(content)
+    writeFileSync(join(home, 'config.toml'), old, { mode: 0o600 })
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    expect(statSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    expect(() => preflightCodexHome(home, ws, servers, 'seat', opts)).not.toThrow()
+  })
+
+  it('T6 the added line keeps an operator edit and goes under [features], after apps = false', () => {
+    const content = validSeat()
+    const extra = '\n[projects."/tmp/other"]\napps = false\ntrust_level = "trusted"\n'
+    const old = content.replace('apps = false\ndaemon_auto_start = false\n', 'apps = false # kept\n') + extra
+    writeFileSync(join(home, 'config.toml'), old)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(
+      content.replace('apps = false\ndaemon_auto_start = false\n', 'apps = false # kept\ndaemon_auto_start = false\n') + extra)
+  })
+
+  it('T6 preflight (agent create or edit) does not write the seat', () => {
+    const content = validSeat()
+    const old = content.replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(home, 'config.toml'), old)
+    preflightCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(old)
+  })
+
+  it('T6 a symlinked seat and a full-access seat are not written', () => {
+    const old = validSeat().replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(root, 'real.toml'), old)
+    unlinkSync(join(home, 'config.toml'))
+    symlinkSync(join(root, 'real.toml'), join(home, 'config.toml'))
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(root, 'real.toml'), 'utf8')).toBe(old)
+    expect(lstatSync(join(home, 'config.toml')).isSymbolicLink()).toBe(true)
+
+    const fullHome = join(root, 'full-home')
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    const full = readFileSync(join(fullHome, 'config.toml'), 'utf8') + '\n[features]\napps = false\n'
+    writeFileSync(join(fullHome, 'config.toml'), full)
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    expect(readFileSync(join(fullHome, 'config.toml'), 'utf8')).toBe(full)
+  })
+
+  it('T6 the added line is written by rename, not in place (#3388 N1)', () => {
+    const old = validSeat().replace('daemon_auto_start = false\n', '')
+    writeFileSync(join(home, 'config.toml'), old)
+    // A second hard link sees an in-place write but not a rename over the path.
+    linkSync(join(home, 'config.toml'), join(root, 'witness.toml'))
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toContain('daemon_auto_start = false')
+    expect(readFileSync(join(root, 'witness.toml'), 'utf8')).toBe(old)
+  })
+
+  // #3338 follow-up (decision B): an old daemon folder in a relay seat is only reported at start.
+  // Every entry with its content, so a rewrite of any seat file is caught, not only a rename or a delete (Dani, #3389 N1).
+  const seatState = (): string => JSON.stringify(readdirSync(home, { recursive: true }).map(String).sort()
+    .map(p => [p, statSync(join(home, p)).isFile() ? readFileSync(join(home, p), 'utf8') : '<dir>']))
+  const daemonWarnings = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(call => call[1] === RELAY_DAEMON_FOLDER_NOTICE)
+
+  it('T8 a relay seat holding packages/app-server-daemon gets the start notice, and nothing in the seat changes', () => {
+    validSeat()
+    mkdirSync(join(home, 'packages', 'app-server-daemon', 'current'), { recursive: true })
+    writeFileSync(join(home, 'packages', 'app-server-daemon', 'daemon.pid'), '{"pid":1}')
+    const before = seatState()
+    const spy = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    expect(daemonWarnings(spy)).toEqual([[{ home }, RELAY_DAEMON_FOLDER_NOTICE]])
+    expect(seatState()).toBe(before)
+    // The notice names the folder, never a file below it.
+    expect(JSON.stringify(spy.mock.calls)).not.toContain('app-server-daemon/')
+  })
+
+  it('T8 no notice without the folder, for a full-access seat or for an overrides seat', () => {
+    validSeat()
+    const spy = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    scaffoldCodexHome(home, ws, servers, 'seat', opts)
+    const fullHome = join(root, 'full-home')
+    mkdirSync(join(fullHome, 'packages', 'app-server-daemon'), { recursive: true })
+    scaffoldCodexHome(fullHome, ws, servers, 'seat', { profile: 'full-access', agentName: 'relay-137876' })
+    const sharedHome = join(root, 'shared-home')
+    mkdirSync(join(sharedHome, 'packages', 'app-server-daemon'), { recursive: true })
+    scaffoldCodexHome(sharedHome, ws, servers, 'overrides', opts)
+    expect(daemonWarnings(spy)).toEqual([])
   })
 
   it('T6 seeds a missing home under a symlink and accepts it after creation', () => {
@@ -201,11 +298,16 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     ['quoted features dotted key', (s: string) => '"features".apps = true\n' + s],
     ['enabled apps', (s: string) => s.replace('[features]\napps = false', '[features]\napps = true')],
     ['extra features key', (s: string) => s.replace('[features]\napps = false', '[features]\napps = false\nweb_search_request = true')],
-    ['missing features table', (s: string) => s.replace('[features]\napps = false\n', '')],
+    ['missing features table', (s: string) => s.replace('[features]\napps = false\ndaemon_auto_start = false\n', '')],
     ['missing home denial', (s: string) => s.replace(noneLine(resolve(home)), '')],
     ['missing mxd denial', (s: string) => s.replace(noneLine(codexRelayMxdRunDir()), '')],
     ['duplicate features table', (s: string) => s + '\n[features]\napps = false\n'],
     ['duplicate apps', (s: string) => s.replace('apps = false', 'apps = false\napps = false')],
+    // #3338: daemon_auto_start is accepted only as the rendered line, once, inside [features].
+    ['enabled daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = true')],
+    ['duplicate daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = false\ndaemon_auto_start = false')],
+    ['other features key next to daemon_auto_start', (s: string) => s.replace('daemon_auto_start = false', 'daemon_auto_start = false\nshell_tool = true')],
+    ['top-level features.daemon_auto_start', (s: string) => 'features.daemon_auto_start = false\n' + s],
   ] as const)('T7 refuses a seat with %s', (_name, mutate) => {
     const content = validSeat()
     const changed = mutate(content)
@@ -215,7 +317,10 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
 
   it('T7 accepts the valid config and ignores web/apps words in quoted project paths and values', () => {
     const content = validSeat()
+    expect(content).toContain('[features]\napps = false\ndaemon_auto_start = false\n')
     expect(() => checkSeat(content)).not.toThrow()
+    // A seat rendered before #3338 has no daemon_auto_start line and stays accepted (the line is allowed, not required).
+    expect(() => checkSeat(content.replace('daemon_auto_start = false\n', ''))).not.toThrow()
     // Existing validation accepts extra trusted project tables.
     expect(() => checkSeat(content + '\n[projects."/tmp/features-tools-profile"]\ntrust_level = "trusted"\n')).not.toThrow()
     expect(() => checkSeat(content + "\n[projects.'/tmp/features.tools.profile']\ntrust_level = \"trusted\"\n")).not.toThrow()

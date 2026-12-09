@@ -1,11 +1,11 @@
 import { readFileSync, existsSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { STORE_DIR, WEB_PORT } from '../config.js'
+import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
 import { AGENTS_BASE_DIR } from './agent-config.js'
 import { channelStateDir, type ChannelProviderType } from '../channel-provider.js'
 import { dashboardTokenPathFor, mainTokenPath } from './agent-tokens.js'
+import { shellWord } from './sanitize.js'
 
 const KNOWN_PROVIDERS = new Set<string>(['telegram', 'slack', 'discord', 'googlechat', 'teams'])
 
@@ -47,20 +47,12 @@ export function inboundIsAudio(kind: string | null | undefined, fileId: string |
   return AUDIO_KINDS.has(String(kind ?? '').trim().toLowerCase())
 }
 
-// Shell-quote a path as one single-quoted word.
-function shellSingleQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`
-}
+// COMTEXHELPER1205: the reply text goes in this file, in the agent's own folder (the install root for the main
+// agent), the same place as its api-uzenet.txt. The helper empties it after a delivered send, like its other payloads.
+export const TTS_PAYLOAD_FILE = 'api-hang.txt'
 
-export const TTS_TEXT_PLACEHOLDER = 'A_VÁLASZOD_SZÖVEGE'
-export const TTS_HEREDOC_END_PREFIX = 'MARVEEN_TTS_END_'
-
-// The heredoc's end marker, NEW for every directive. A fixed marker is known in advance:
-// a reply line equal to it would end the body there, and the reply's further lines would
-// run as shell commands in the agent's session (Dani's review of #2605). The reply can be
-// steered by an inbound message, so the marker must not be guessable.
-export function newTtsHeredocEnd(): string {
-  return TTS_HEREDOC_END_PREFIX + randomBytes(8).toString('hex')
+export function ttsTextFile(agentId: string): string {
+  return agentId === MAIN_AGENT_ID ? join(PROJECT_ROOT, TTS_PAYLOAD_FILE) : join(AGENTS_BASE_DIR, agentId, TTS_PAYLOAD_FILE)
 }
 
 export interface TtsRequest {
@@ -107,14 +99,15 @@ export function parseTtsRequest(
 // Build a ready-to-run TTS directive block injected after the STT transcript.
 // Returns null if the dashboard token file is missing, unreadable or empty.
 //
-// VOICETOKENLEAK1101: the directive is prompt text, so it lands in the agent's
-// pane and in its transcript. It must carry only a REFERENCE to the token file,
-// read by the shell when the command runs, never the token value itself.
+// COMTEXHELPER1205: the directive gives the helper's tts verb, not a curl. The curl named the token file in its
+// command line, and a sub-agent's gate (db-write-gate.mjs, ENVRELAXGATE1104) refuses every command that names
+// store/.dashboard-token, so a sub-agent was told to run a command it could never run and could not answer in voice.
+// The helper reads the token itself (the agent's own token through MARVEEN_TOKEN_FILE when it has one, so the
+// TTSBIND1125 binding of the agent to its caller holds), the text comes from a file the agent writes with its file
+// tool (no shell quoting, no heredoc), and the agent's name is an argument the helper also sends as X-Agent-Id.
 //
-// TTSBIND1125 (a): the reference names the AGENT's own token file when it has one
-// (AGENT_TOKENS on, the file in place: dashboardTokenPathFor), so the server knows
-// who calls and the gate binds ?agent= to that caller (auth-gate.ts). Otherwise
-// (switch off, the main agent, no file yet) the shared file, as before.
+// VOICETOKENLEAK1101: the directive is prompt text, so it lands in the agent's pane and in its transcript. It names
+// no token and no token file.
 export function buildTtsDirective(opts: {
   chatId: string
   agentId: string
@@ -126,31 +119,20 @@ export function buildTtsDirective(opts: {
     if (!existsSync(tokenPath)) return null
     // Checked, not embedded: an empty or unreadable token file still means "no directive".
     if (!readFileSync(tokenPath, 'utf-8').trim()) return null
-    const tokenRef = `$(cat ${shellSingleQuote(tokenPath)})`
     const { chatId, agentId, voiceModel } = opts
-    // #2600: the command used to build the JSON body with `jq -n --arg t "..."`. jq is not
-    // installed by install-linux.sh and a stock Ubuntu has none, so the pipe sent an empty
-    // body, the route answered 400 and the owner got no reply at all (the directive forbids a
-    // text answer). The reply text also sat in a double-quoted shell word, so the shell expanded
-    // it on the way. Now the text goes as the raw body through a QUOTED heredoc (no shell
-    // expansion, no escaping for the agent to get wrong), the fixed fields go in the query
-    // string, and the route builds the request itself (parseTtsRequest).
-    // #3118: the agent id, not the state dir. The dir sits under agents/<name>/.claude/channels/ for a sub-agent,
-    // and the sub-agent gate (db-write-gate.mjs, TGINREPLAYGATE1104) refuses any command that names it, so the
-    // directive prescribed a command the agent could never run. The route resolves the dir from the id.
-    const query = new URLSearchParams({ chat_id: chatId, agent: agentId, voice_model: voiceModel })
-    const url = `http://localhost:${WEB_PORT}/api/voice/tts?${query.toString()}`
-    const end = newTtsHeredocEnd()
+    const textFile = ttsTextFile(agentId)
+    const helper = `bash ${shellWord(join(PROJECT_ROOT, 'scripts', 'marveen-api.sh'))}`
+    const command = `${helper} tts ${shellWord(agentId)} ${shellWord(chatId)} ${shellWord(textFile)} --voice-model ${shellWord(voiceModel)}`
     return (
       `\n\n[Hang válasz direktíva]: A fenti hangüzenetre HANGBAN válaszolj. ` +
-      `Amikor megvan a válaszod szövege, futtasd le ezt a parancsot: a ${TTS_TEXT_PLACEHOLDER} sort cseréld a válaszod szövegére, ` +
-      `szó szerint, escape nélkül (több sor is lehet); a ${end} sor maradjon utolsónak, egyedül:\n` +
-      `\`\`\`bash\n` +
-      `curl -s -X POST ${shellSingleQuote(url)} -H "Content-Type: text/plain; charset=utf-8" -H "Authorization: Bearer ${tokenRef}" --data-binary @- <<'${end}'\n` +
-      `${TTS_TEXT_PLACEHOLDER}\n` +
-      `${end}\n` +
-      `\`\`\`\n` +
-      `Szöveges választ NE küldj -- CSAK a fenti curl-t futtasd le a hangküldéshez.`
+      `Amikor megvan a válaszod szövege, írd a Write eszközzel ebbe a fájlba, szó szerint, escape nélkül (több sor is lehet; ha a fájl már létezik, előbb olvasd be a Read eszközzel): ` +
+      `${textFile}\nUtána futtasd le ezt a parancsot:\n` +
+      `\`\`\`bash\n${command}\n\`\`\`\n` +
+      `Szöveges választ NE küldj -- CSAK a fenti parancsot futtasd le a hangküldéshez.\n` +
+      // The helper's timeout (exit 3, "did not answer"): the request may already have been processed, so a rerun could
+      // send the voice twice. "could not be reached" is also exit 3: usually nothing went out, but a connection that
+  // drops after the request was sent (the dashboard restarting) lands there too.
+      `Ha a parancs 3-as kóddal és "did not answer" üzenettel lép ki, NE futtasd újra: a hang ettől még elmehetett, az újrafuttatás kétszer küldené el.`
     )
   } catch {
     return null

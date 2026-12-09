@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -58,7 +58,7 @@ vi.mock('../web/context-guard-store.js', async () => {
   return { readContextGuardConfig: () => ({ ...DEFAULT_CONTEXT_GUARD, enabled: true, limitTokens }) }
 })
 
-const { getContextGuardStatus, measurePct } = await import('../web/context-guard-runner.js')
+const { getContextGuardStatus, measurePct, customProviderWindow, contextWindowAssumed } = await import('../web/context-guard-runner.js')
 const { contextLimitForModel, isKnownContextModel, contextWindowForModel } = await import('../context-guard.js')
 
 const unknownWarns = () => warn.mock.calls.filter(c => String(c[1]).includes('unknown model'))
@@ -127,6 +127,66 @@ describe('the runner on an unknown model', () => {
     model = 'claude-opus-5'
     agents = ['known2']
     expect(row('known2').assumedWindow).toBeUndefined()
+  })
+})
+
+// SPLASHCTX1206: a custom-provider agent's launch tells Claude Code its window (customProviderContextTokens ->
+// CLAUDE_CODE_MAX_CONTEXT_TOKENS). The guard measures against the same number, not the 200k fallback of an unknown id.
+describe('a custom-provider agent with a declared window', () => {
+  const config = (name: string, body: Record<string, unknown>) => {
+    mkdirSync(join(SANDBOX, 'agents', name), { recursive: true })
+    writeFileSync(join(SANDBOX, 'agents', name, 'agent-config.json'), JSON.stringify(body))
+  }
+
+  it('the pct is measured against the declared window, with no WARN and no assumed mark', () => {
+    model = 'mlx-community/Qwen4-35B-A3B-4bit'
+    agents = ['splash']
+    config('splash', { customProvider: 'splash-local', customProviderContextTokens: 524_288 })
+    expect(customProviderWindow('splash')).toBe(524_288)
+    expect(measurePct('splash', null)).toBeCloseTo(50_000 / 524_288)
+    expect(unknownWarns()).toHaveLength(0)
+    expect(contextWindowAssumed('splash', null)).toBe(false)
+    expect(row('splash').assumedWindow).toBeUndefined()
+    expect(row('splash').pct).toBeCloseTo(50_000 / 524_288)
+  })
+
+  it('a smaller declared window raises the pct: the tiers fire for the window the session really has', () => {
+    model = 'some-local-model'
+    agents = ['small']
+    config('small', { customProvider: 'splash-local', customProviderContextTokens: 64_000 })
+    expect(measurePct('small', null)).toBeCloseTo(50_000 / 64_000)
+  })
+
+  it('a pinned limitTokens still wins over the declared window', () => {
+    model = 'some-local-model'
+    agents = ['both']
+    config('both', { customProvider: 'splash-local', customProviderContextTokens: 524_288 })
+    expect(measurePct('both', 100_000)).toBeCloseTo(50_000 / 100_000)
+  })
+
+  it('the field without a custom provider is ignored: such a launch does not export it', () => {
+    model = 'qwen3:14b'
+    agents = ['orphan']
+    config('orphan', { customProviderContextTokens: 524_288 })
+    expect(customProviderWindow('orphan')).toBeNull()
+    expect(measurePct('orphan', null)).toBeCloseTo(50_000 / 200_000)
+    expect(contextWindowAssumed('orphan', null)).toBe(true)
+  })
+
+  it.each([0, -1, 1.5, '524288', null])('an unusable value (%s) is no declared window', (value) => {
+    model = 'qwen3:14b'
+    agents = ['bad']
+    config('bad', { customProvider: 'splash-local', customProviderContextTokens: value })
+    expect(customProviderWindow('bad')).toBeNull()
+    expect(measurePct('bad', null)).toBeCloseTo(50_000 / 200_000)
+  })
+
+  it('a custom provider with no window set keeps the old behaviour (the 200k fallback, marked assumed)', () => {
+    model = 'qwen3:14b'
+    agents = ['plain']
+    config('plain', { customProvider: 'splash-local' })
+    expect(customProviderWindow('plain')).toBeNull()
+    expect(contextWindowAssumed('plain', null)).toBe(true)
   })
 })
 
