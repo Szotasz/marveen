@@ -87,6 +87,10 @@ function fakeVoiceLib() {
 }
 
 const packets = (ms: number) => Array.from({ length: ms / 20 }, (_, i) => Buffer.from([0xf8, 0xff, 0xfe, i & 255]))
+const pcmSamples = async (r: AsyncIterable<Buffer>) => {
+  const b: Buffer[] = []; for await (const c of r) b.push(c)
+  const all = Buffer.concat(b); return Array.from({ length: all.length / 2 }, (_, i) => all.readInt16LE(i * 2))
+}
 
 describe('wake word', () => {
   // Transcripts from the live tests on 2026-12-04.
@@ -203,14 +207,14 @@ describe('a reply to a voice channel', () => {
   })
 })
 
-async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number; mergeMs?: number; bargeIn?: boolean; ttsByte?: number } = {}) {
+async function session(o: { allowed?: string[]; wakeWord?: string; text?: string; texts?: string[]; delayMs?: number; staleMs?: number; idleMs?: number; mergeMs?: number; bargeIn?: boolean; bargeDuckPct?: number; ttsByte?: number } = {}) {
   const h = await fakeHelper({ text: o.text, texts: o.texts, delayMs: o.delayMs, ttsByte: o.ttsByte })
   const f = fakeVoiceLib()
   const utts: Array<Record<string, unknown>> = []
   const logs: string[] = []
   const s = new mv.VoiceSession(f.lib, { socketPath: h.path, isAllowed: (id: string) => (o.allowed ?? [PAIRED]).includes(id),
     onUtterance: (u: unknown) => utts.push(u as Record<string, unknown>), log: (m: string) => logs.push(m),
-    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs, mergeMs: o.mergeMs ?? 30, bargeIn: o.bargeIn }, GUILD, VC, {})
+    wakeWord: o.wakeWord ?? 'Etelka', staleMs: o.staleMs, conversationIdleMs: o.idleMs, mergeMs: o.mergeMs ?? 30, bargeIn: o.bargeIn, bargeDuckPct: o.bargeDuckPct }, GUILD, VC, {})
   const speak = (userId: string, ms: number) => {
     f.speakings[0]!.emit('start', userId)
     const st = f.streams.get(userId)
@@ -505,6 +509,61 @@ describe('VoiceSession', () => {
       expect(new Set(back.slice(frame))).toEqual(new Set([FULL]))
       t.h.close()
     })
+    it(`${NAME}: the duck level is the configured one, not the built-in 25%`, async () => {
+      const t = await session({ wakeWord: NAME, bargeDuckPct: 40, texts: [`${NAME}, szia`, ''], ttsByte: 0x10 })
+      const FULL = 0x1010
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.f.speakings[0]!.emit('start', PAIRED)
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(900)) st.write(p)
+      const ducked = await pcmSamples(player.resources[0] as AsyncIterable<Buffer>)
+      expect(new Set(ducked.slice(mv.PCM_FRAME_BYTES / 2))).toEqual(new Set([Math.round(FULL * 0.4)]))
+      st.end(); await tick(150)
+      t.h.close()
+    })
+    it(`${NAME}: barge-in: speech still undecided after 15 s brings the reply back to full volume, it does not stop it`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, ''], ttsByte: 0x10 })
+      const FULL = 0x1010
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Egy hosszú válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      t.f.speakings[0]!.emit('start', PAIRED)
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(900)) st.write(p) // under the probe length: no early decision
+      await new Promise(r => setImmediate(r))
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback ducked`)
+      vi.advanceTimersByTime(14_000)
+      expect(t.logs.filter(l => l.includes('reason=hold-limit'))).toEqual([])
+      vi.advanceTimersByTime(1_000)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback restored reason=hold-limit`)
+      expect([player.paused, player.stopped]).toEqual([0, 0])
+      vi.useRealTimers()
+      const back = await pcmSamples(player.resources[0] as AsyncIterable<Buffer>)
+      expect(back[0]).toBe(FULL) // never ducked by a frame: the hold limit came before the player pulled one
+      st.end(); await tick(150)
+      t.h.close()
+    })
+    it(`${NAME}: after words stop a ducked reply, the next reply starts at full volume, not ramping up from the duck`, async () => {
+      const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, 'várj', 'várj, mást kérdezek'], ttsByte: 0x10 })
+      const FULL = 0x1010
+      t.speak(PAIRED, 1000); await tick(120)
+      t.s.onReply(false); await t.s.speak('Válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      t.f.speakings[0]!.emit('start', PAIRED)
+      const st = t.f.streams.get(PAIRED)!; for (const p of packets(900)) st.write(p)
+      const ducked = await pcmSamples(player.resources[0] as AsyncIterable<Buffer>) // the player pulled ducked frames
+      expect(ducked.at(-1)).toBe(Math.round(FULL * 0.25))
+      st.end(); await tick(150)
+      expect(t.logs).toContain(`voice: barge-in user=${PAIRED}, playback stopped reason=speech`)
+      player.state.status = 'idle'; t.s.onReply(false); await t.s.speak('Új válasz.')
+      const next = await pcmSamples(player.resources[1] as AsyncIterable<Buffer>)
+      expect(new Set(next)).toEqual(new Set([FULL]))
+      t.h.close()
+    })
     it(`${NAME}: barge-in: words in the first second stop the reply while the speaker goes on; the whole sentence still goes through`, async () => {
       const t = await session({ wakeWord: NAME, texts: [`${NAME}, szia`, 'várj, állj', 'várj, állj meg, mást kérdezek'] })
       t.speak(PAIRED, 1000); await tick(120)
@@ -630,15 +689,15 @@ function fakeClient(members: Record<string, Array<{ id: string; bot?: boolean }>
   }
 }
 
-async function controller(o: { texts?: string[]; channels?: string[]; groups?: string[]; members?: Record<string, Array<{ id: string; bot?: boolean }>>; owner?: string | null; guildOf?: Record<string, string> } = {}) {
-  const h = await fakeHelper({ texts: o.texts })
+async function controller(o: { texts?: string[]; channels?: string[]; groups?: string[]; members?: Record<string, Array<{ id: string; bot?: boolean }>>; owner?: string | null; guildOf?: Record<string, string>; ttsByte?: number; cfg?: Record<string, unknown> } = {}) {
+  const h = await fakeHelper({ texts: o.texts, ttsByte: o.ttsByte })
   const f = fakeVoiceLib()
   const members = o.members ?? { [VC]: [] }
   const client = fakeClient(members, o.guildOf)
   const delivered: unknown[] = []
   const logs: string[] = []
   const groups = Object.fromEntries((o.groups ?? [VC]).map(id => [id, { allowFrom: [] }]))
-  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d', endSilenceMs: 2000, conversationIdleMs: 120_000, mergeMs: 30 }
+  const cfg = { enabled: true, channels: o.channels ?? [VC], wakeWord: 'Etelka', ttsVoice: 'x', voiceDir: '/v', daemonScript: '/d', endSilenceMs: 2000, conversationIdleMs: 120_000, mergeMs: 30, ...o.cfg }
   const ctl = new mv.VoiceController(f.lib, cfg, client, { ready: true, socketPath: h.path }, {
     access: () => ({ allowFrom: [PAIRED, PAIRED2], groups }),
     ownerId: () => (o.owner === undefined ? PAIRED : o.owner),
@@ -649,6 +708,29 @@ async function controller(o: { texts?: string[]; channels?: string[]; groups?: s
 }
 
 describe('VoiceController', () => {
+  it('the barge-in settings reach the live session: DISCORD_VOICE_BARGE_IN=0 turns it off, a duck level other than 25 is used', async () => {
+    const overReply = async (cfg: Record<string, unknown>) => {
+      const t = await controller({ cfg, texts: ['Etelka, szia', ''], ttsByte: 0x10 })
+      t.client.move(PAIRED, null, VC); await tick(80)
+      const st0 = () => { t.f.speakings[0]!.emit('start', PAIRED); return t.f.streams.get(PAIRED)! }
+      let st = st0(); for (const p of packets(1000)) st.write(p); st.end(); await tick(120)
+      expect(t.delivered).toHaveLength(1)
+      await t.ctl.speak(VC, 'Válasz.')
+      const player = t.f.players[0]!
+      player.state.status = 'playing'
+      st = st0(); for (const p of packets(900)) st.write(p)
+      await tick(20)
+      return { t, st, player }
+    }
+    const off = await overReply({ bargeIn: false })
+    expect(off.t.logs.filter(l => l.includes('barge-in'))).toEqual([])
+    off.st.end(); await tick(150); off.t.h.close()
+    const duck = await overReply({ bargeDuckPct: 40 })
+    expect(duck.t.logs).toContain(`voice: barge-in user=${PAIRED}, playback ducked`)
+    const reply = await pcmSamples(duck.player.resources[1] as AsyncIterable<Buffer>)
+    expect(new Set(reply.slice(mv.PCM_FRAME_BYTES / 2))).toEqual(new Set([Math.round(0x1010 * 0.4)]))
+    duck.st.end(); await tick(150); duck.t.h.close()
+  })
   it('auto-joins a configured, opted-in channel when a paired member enters; says and writes the same notice', async () => {
     const t = await controller()
     t.client.move(PAIRED, null, VC); await tick(80)
