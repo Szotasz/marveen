@@ -20,7 +20,7 @@ const ENDPOINT = 'https://desk-1.example.net/mcp?token=the-endpoint-token-4b2c'
 const reads: string[] = []
 const writes: string[] = []
 vi.mock('../web/vault.js', () => ({
-  listSecrets: () => [{ id: ID, label: 'Desktop', createdAt: '', updatedAt: '' }, { id: 'PLAIN', label: 'p', createdAt: '', updatedAt: '' }],
+  listSecrets: () => [{ id: ID, label: 'Desktop', createdAt: '', updatedAt: '' }, { id: 'desktop-endpoint-desk-1.signkey', label: 'Desktop signing', createdAt: '', updatedAt: '' }, { id: 'PLAIN', label: 'p', createdAt: '', updatedAt: '' }],
   setSecret: (id: string) => { writes.push(id) },
   deleteSecret: (id: string) => { writes.push(`delete:${id}`); return true },
   updateSecretLabel: (id: string) => { writes.push(`label:${id}`); return true },
@@ -146,5 +146,39 @@ describe('the generic vault routes refuse a desktop bearer key (phase 4)', () =>
     const u = await call('GET', `/api/vault/${BID.toUpperCase()}`, auth)
     expect(u.statusCode).toBe(403)
     expect(reads).not.toContain(BID.toUpperCase())
+  })
+})
+
+// Review 3 (TROY-20261209-07): a paired machine's request-signing key lives at desktop-endpoint-<id>.signkey, inside
+// the endpoint prefix. Pinned through the real id builder, so a rename out of the prefix turns this red: no generic
+// path serves, resolves, lists, writes, deletes or binds it, for the owner or an agent, and it is never decrypted.
+describe('the generic vault routes refuse a paired machine\'s signing key (review 3)', () => {
+  const sid = async () => (await import('../web/desktops.js')).desktopSigningSecretId('desk-1')
+
+  it('the id is inside the desktop prefix', async () => {
+    const { isDesktopSecretId } = await import('../web/vault-acl.js')
+    expect(await sid()).toBe('desktop-endpoint-desk-1.signkey')
+    expect(isDesktopSecretId(await sid())).toBe(true)
+  })
+
+  it.each([['the owner', OWNER], ['an agent', AGENT]])('value route and resolve: refused for %s, nothing decrypted', async (_l, auth) => {
+    const SID = await sid()
+    expect((await call('GET', `/api/vault/${SID}`, auth)).statusCode).toBe(403)
+    expect((await call('GET', `/api/vault/${SID.toUpperCase()}`, auth)).statusCode).toBe(403)
+    const r = await call('POST', '/api/vault/resolve', OWNER, { ids: [SID] })
+    expect((JSON.parse(r.body) as { refused: Array<{ id: string }> }).refused.map((x) => x.id)).toEqual([SID])
+    expect(reads.filter((x) => x.toLowerCase() === SID)).toEqual([])
+  })
+
+  it('the list hides it; write, label, delete and a binding are refused, nothing written', async () => {
+    const SID = await sid()
+    const list = await call('GET', '/api/vault', OWNER)
+    expect((JSON.parse(list.body) as { secrets: Array<{ id: string }> }).secrets.map((x) => x.id)).not.toContain(SID)
+    for (const [method, path, body] of [['POST', '/api/vault', { id: SID, value: 'x', label: 'x' }], ['PATCH', `/api/vault/${SID}`, { label: 'x' }], ['DELETE', `/api/vault/${SID}`, undefined]] as const) {
+      expect((await call(method, path, OWNER, body)).statusCode, `${method} ${path}`).toBe(403)
+    }
+    const b = await call('POST', '/api/vault/bindings', OWNER, { vaultSecretId: SID, envVar: 'SIGN' })
+    expect(b.statusCode).toBe(400)
+    expect(writes).toEqual([])
   })
 })
