@@ -602,6 +602,24 @@ export function writeAgentCodeModeLaunched(name: string, launched: boolean): voi
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
+// The projects root (<claude config dir>/projects) the agent was last LAUNCHED with, recorded by startAgentProcess.
+// `--continue` resumes the newest conversation of the current root's folder, which after a config dir switch can be
+// much older than the agent's real last run in the other dir; so when the root differs from this record the next
+// start is fresh. Missing = no record yet (the decision stays as it was).
+export function readAgentProjectsRootLaunched(name: string): string | null {
+  try {
+    const v = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).projectsRootLaunched
+    return typeof v === 'string' && v !== '' ? v : null
+  } catch { return null }
+}
+
+export function writeAgentProjectsRootLaunched(name: string, projectsRoot: string): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  config.projectsRootLaunched = projectsRoot
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 // Opt-in per-agent agent-state-observer mod (default OFF, MODSTERMEK1005).
 // When true the launcher loads plugins/agent-state-observer for this agent's
 // session (see state-observer.ts for the version gate and what it writes).
