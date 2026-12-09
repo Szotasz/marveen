@@ -1931,14 +1931,22 @@ const PY_NAME_RX = /^python(?:\d+(?:\.\d+)*)?$/
 function pyArchiveExtract(vals) {
   let i = 1
   let mod = null
-  for (; i < vals.length; i++) {
+  // an option cluster is read from the left, as python reads it: the first c, m, W or X decides, and its value is the
+  // rest of the word or, when the rest is empty, the next word (-Im MOD, -mMOD, -W ignore, -Wonce, -Ximporttime)
+  outer: for (; i < vals.length; i++) {
     const v = vals[i]
-    if (!v.startsWith('-') || /^-[A-Za-z]*c/.test(v)) return null // a script, or -c code: no -m module run
-    // an option that takes the next word (-W ignore, -X utf8, --check-hash-based-pycs never), also last in a cluster
-    if (v === '--check-hash-based-pycs' || /^-[A-Za-z]*[WX]$/.test(v)) { i++; continue }
-    // -m MOD, also last in a cluster (-Im MOD), or attached (-mMOD, -ImMOD)
-    if (/^-[A-Za-z]*m$/.test(v)) { mod = vals[i + 1] ?? null; i += 2; break }
-    if (/^-[A-Za-z]*m./.test(v)) { mod = v.slice(v.indexOf('m') + 1); i++; break }
+    if (!v.startsWith('-') || v === '-') return null // a script or stdin: no -m module run
+    if (v === '--check-hash-based-pycs') { i++; continue }
+    if (v.startsWith('--')) continue
+    for (let k = 1; k < v.length; k++) {
+      const ch = v[k]
+      if (ch === 'm' || ch === 'W' || ch === 'X') {
+        let val = v.slice(k + 1)
+        if (!val) val = vals[++i] ?? ''
+        if (ch === 'm') { mod = val; i++; break outer }
+        continue outer
+      }
+    }
   }
   if (mod !== 'zipfile' && mod !== 'tarfile') return null
   const at = vals.findIndex((v, k) => k >= i && (v === '-e' || v === '--extract'))

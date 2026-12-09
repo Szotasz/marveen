@@ -67,6 +67,9 @@ describe('DBGATEEXTRACT1209: the extractors the extract rule did not know', () =
     const r = () => root
     denied([`python3 -m zipfile -e /tmp/a.zip ${r()}`, `python3 -Im zipfile -e /tmp/a.zip ${r()}`,
       `python3 -W ignore -m tarfile -e /tmp/a.tar ${r()}`, `python3 -X utf8 -Imtarfile -e /tmp/a.tar ${r()}`, `python3 -Wignore::ImportWarning -m zipfile -e /tmp/a.zip ${r()}`,
+      `python3 -Wonce -m tarfile -e /tmp/a.tar ${r()}`, `python3 -Ximporttime -m tarfile -e /tmp/a.tar ${r()}`,
+      `python3 -Xtracemalloc -m zipfile -e /tmp/a.zip ${r()}`, `python3 -IWonce -m tarfile -e /tmp/a.tar ${r()}`,
+      `python3 -Wmodule -m zipfile -e /tmp/a.zip ${r()}`,
       `python3 -m tarfile -e /tmp/a.tar ${r()}/scripts`, `unar -o ${r()} /tmp/a.zip`,
       `pax -rw /tmp/src ${r()}`, `jar --extract --file /tmp/a.jar --dir ${r()}`, `xar -xf /tmp/a.xar -C ${r()}`,
       `ar x --output=${r()} /tmp/a.ar`], () => sp)
@@ -90,7 +93,7 @@ describe('DBGATEEXTRACT1209: the extractors the extract rule did not know', () =
       'python3 -m zipfile -e /tmp/a.zip .', 'python3 -m tarfile -e /tmp/a.tar'], () => sp)
     passed(['jar tf /tmp/a.jar', 'pax -f /tmp/a.pax', 'ar t /tmp/a.ar', 'xar -tf /tmp/a.xar', 'unar -o /tmp/out /tmp/a.zip',
       'pax -rw /tmp/src /tmp/dst', 'cd /tmp && jar xf a.jar', 'python3 -m json.tool /tmp/a.json'], () => root)
-    passed(['python3 -m zipfile -l /tmp/a.zip'], () => sp)
+    passed(['python3 -m zipfile -l /tmp/a.zip', `python3 -c 'print(1)' -m zipfile -e /tmp/a.zip ${root}`], () => sp)
   })
   it('the stated cost: in a protected cwd an interpreter run that names zipfile or tarfile is read as an extract', () => {
     denied(['python3 -m zipfile -l /tmp/a.zip'], () => root)
