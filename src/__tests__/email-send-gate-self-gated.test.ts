@@ -206,12 +206,14 @@ describe('agentSelfGatedException', () => {
 })
 
 describe('gateDecision with selfGated', () => {
-  // Without the grant the command goes to the normal judges; what they say about it is their own matter,
-  // asserted in their own suites. This suite pins only that no other path yields the selfGated pass.
-  it('red control: without the grant there is no selfGated pass', () => {
-    expect(decide(command, {}).kind).not.toBe('self-gated-script')
-    expect(decide(command, config, 'other-agent').kind).not.toBe('self-gated-script')
-    expect(decide(command, { ...config, agents: { [agent]: {} } }).kind).not.toBe('self-gated-script')
+  // Without the grant the command goes to the normal judges, and the script judge denies it: the sender
+  // script stands behind node options (--permission and its grants), and the judge reads the script there
+  // too since the interpreter-options fix #3374 (email-send-gate-interpreter-options.test.ts). #3369 review,
+  // point 2: that fix had to land first, because before it this same run was not denied at all.
+  it('red control: without the grant the run is denied as a script send', () => {
+    expect(decide(command, {})).toEqual({ deny: true, kind: 'script-send' })
+    expect(decide(command, config, 'other-agent')).toEqual({ deny: true, kind: 'script-send' })
+    expect(decide(command, { ...config, agents: { [agent]: {} } })).toEqual({ deny: true, kind: 'script-send' })
   })
   itPositive('passes the selfGated run without a recipient or approval-binding check', () => {
     expect(decide(command)).toEqual({ deny: false, kind: 'self-gated-script' })
