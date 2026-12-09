@@ -6008,7 +6008,7 @@ export function ensureMemoryFactChangeSection(name: string): void {
     ? existing.replace(MEMFACTCHANGE_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'memory-search-label')
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'memory-fact-change')
 }
 
 // AUTHSECT919: the fleet auth rule existed only as hand-written prose in the

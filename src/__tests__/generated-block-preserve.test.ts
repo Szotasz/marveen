@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { writeGeneratedClaudeMd, keepHandLines, handLines, generatedBlockBody, isInsertionOf } from '../web/generated-block-preserve.js'
+import { writeGeneratedClaudeMd, keepHandLines, handLines, handLinesInOrder, generatedBlockBody, isInsertionOf } from '../web/generated-block-preserve.js'
 import { buildEvidenceBody } from '../web/agent-scaffold.js'
 
 const B = (n: string) => `<!-- BEGIN GENERATED: ${n} (auto-generated, do not edit by hand) -->`
@@ -80,14 +80,74 @@ describe('writeGeneratedClaudeMd', () => {
     expect(generatedBlockBody(after, 'evidence-rule')).toBe('\nnew template line\n')
   })
 
-  it('a hand edit plus a template change keeps the hand line (the old template line is kept too, never lost)', () => {
-    writeFileSync(file, doc('old template line'))
-    ensure('old template line')
-    writeFileSync(file, doc('old template line\nmy own rule'))
+  it('a hand edit plus a template change keeps only the hand line; the old template lines are not copied out', () => {
+    writeFileSync(file, doc('old template a\nold template b'))
+    ensure('old template a\nold template b')
+    writeFileSync(file, doc('old template a\nmy own rule\nold template b'))
     ensure('new template line')
     const after = readFileSync(file, 'utf-8')
-    expect(after).toContain('my own rule')
+    expect(after).toContain(`${E('evidence-rule')}\n\nmy own rule\n\n## After`)
+    expect(after).not.toContain('old template')
     expect(generatedBlockBody(after, 'evidence-rule')).toBe('\nnew template line\n')
+  })
+
+  it('switching to a short (compact) body with a hand line inside the full body moves only the hand line', () => {
+    const full = Array.from({ length: 30 }, (_, i) => `full rule ${i}`).join('\n')
+    writeFileSync(file, doc(full))
+    ensure(full)
+    writeFileSync(file, doc(full.replace('full rule 7\n', 'full rule 7\nmy own rule\n')))
+    ensure('short rule\nsee CLAUDE-details.md')
+    const after = readFileSync(file, 'utf-8')
+    expect(after).not.toContain('full rule')
+    expect(after.slice(after.indexOf(E('evidence-rule')))).toBe(`${E('evidence-rule')}\n\nmy own rule\n\n## After\n\ntail\n`)
+  })
+
+  it('a hand-written fenced snippet keeps its fence lines, even though the template has fences too', () => {
+    const tmpl = 'run this:\n```bash\ncmd one\n```\nend'
+    writeFileSync(file, doc(tmpl))
+    ensure(tmpl)
+    writeFileSync(file, doc(tmpl.replace('\nend', '\n```bash\nmy cmd\n```\nend')))
+    ensure(tmpl.replace('cmd one', 'cmd two'))
+    const after = readFileSync(file, 'utf-8')
+    expect(after).toContain(`${E('evidence-rule')}\n\n\`\`\`bash\nmy cmd\n\`\`\`\n\n## After`)
+  })
+
+  it('a hand line equal to a template line is kept (lines are compared in order, not as a set)', () => {
+    writeFileSync(file, doc('a\nb'))
+    ensure('a\nb')
+    writeFileSync(file, doc('a\nb\na'))
+    ensure('a\nb')
+    const after = readFileSync(file, 'utf-8')
+    expect(after).toContain(`${E('evidence-rule')}\n\na\n\n## After`)
+    expect(generatedBlockBody(after, 'evidence-rule')).toBe('\na\nb\n')
+  })
+
+  it('a pass that removes the block (profile change) keeps the hand lines where the block stood', () => {
+    writeFileSync(file, doc('gen a\ngen b'))
+    ensure('gen a\ngen b')
+    writeFileSync(file, doc('gen a\nmy own rule\ngen b'))
+    const existing = readFileSync(file, 'utf-8')
+    const removed = existing.replace(new RegExp(`\\n*${B('evidence-rule').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${E('evidence-rule')}`), '')
+    expect(writeGeneratedClaudeMd(file, existing, removed, 'evidence-rule', store)).toBe(true)
+    expect(readFileSync(file, 'utf-8')).toBe('# Persona\n\nintro\n\nmy own rule\n\n## After\n\ntail\n')
+    // without a hand line the block simply goes
+    writeFileSync(file, doc('gen a\ngen b'))
+    ensure('gen a\ngen b')
+    const clean = readFileSync(file, 'utf-8')
+    writeGeneratedClaudeMd(file, clean, clean.replace(/\n*<!-- BEGIN[\s\S]*?-->[\s\S]*?<!-- END GENERATED: evidence-rule -->/, ''), 'evidence-rule', store)
+    expect(readFileSync(file, 'utf-8')).toBe('# Persona\n\nintro\n\n## After\n\ntail\n')
+  })
+
+  it('an older store that holds only the hash still works: unchanged body replaced, inserted hand line kept', () => {
+    writeFileSync(file, doc('line one\nline two'))
+    const h = createHash('sha256').update('\nline one\nline two\n').digest('hex').slice(0, 32)
+    writeFileSync(join(store, 'generated-blocks.json'), JSON.stringify({ [file]: { 'evidence-rule': h } }))
+    ensure('line one\nline two\nline three')
+    expect(generatedBlockBody(readFileSync(file, 'utf-8'), 'evidence-rule')).toBe('\nline one\nline two\nline three\n')
+    writeFileSync(file, doc('line one\nmine\nline two\nline three'))
+    writeFileSync(join(store, 'generated-blocks.json'), JSON.stringify({ [file]: { 'evidence-rule': h } }))
+    ensure('line one\nline two\nline three')
+    expect(readFileSync(file, 'utf-8')).toContain(`${E('evidence-rule')}\n\nmine\n\n## After`)
   })
 
   it('without a store dir it still writes (the rescue runs, the hash is not recorded)', () => {
@@ -118,12 +178,22 @@ describe('keepHandLines / handLines', () => {
     expect(handLines('a\nh1\nh2\nb\n\nh3\nc', 'a\nb\nc')).toEqual(['h1', 'h2', '', 'h3'])
   })
 
-  it('a matching recorded hash means pure generator output: nothing moved', () => {
+  it('a matching recorded body (or an older store\'s matching hash) means pure generator output: nothing moved', () => {
     const existing = doc('old')
     const body = generatedBlockBody(existing, 'evidence-rule')!
     const h = createHash('sha256').update(body).digest('hex').slice(0, 32)
+    expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', { body }).moved).toEqual([])
     expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', h).moved).toEqual([])
-    expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', 'other').moved).toEqual(['old'])
+    expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', { body: '\nolder\n' }).moved).toEqual(['old'])
+    // a hash that no longer matches: the generated text is unknown, handled as no record
+    const r = keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', 'other')
+    expect([r.moved, r.dropped]).toEqual([[], ['old']])
+  })
+
+  it('handLinesInOrder: matches as early as possible, keeps hand runs whole', () => {
+    expect(handLinesInOrder('a\n```\nx\n```\n```\nmine\n```\nb', 'a\n```\nx\n```\nb')).toEqual(['```', 'mine', '```'])
+    expect(handLinesInOrder('a\nh1\nb\n\nh2\nc', 'a\nb\nc')).toEqual(['h1', '', 'h2'])
+    expect(handLinesInOrder('a\nb', 'a\nb')).toEqual([])
   })
 
   it('no recorded hash and a stale template (new lines missing from the old body): replaced, the old lines reported as dropped, nothing spilled', () => {
@@ -153,5 +223,21 @@ describe('agent-scaffold: every generated-block writer goes through the guard', 
     const direct = writers.filter((f) => /atomicWriteFileSync\(claudeMdPath, updated\)/.test(f))
       .map((f) => /function (\w+)/.exec(f)?.[1])
     expect(direct).toEqual([])
+  })
+
+  it('each writer passes the name of the block it writes (the BEGIN marker of the *_BLOCK_RE it tests)', () => {
+    const read = (p: string) => readFileSync(join(__dirname, '..', 'web', p), 'utf-8')
+    const src = read('agent-scaffold.ts')
+    const names = new Map<string, string>()
+    for (const m of (src + read('agent-package/marker.ts')).matchAll(/const (\w+)_BEGIN = ['`]<!-- BEGIN GENERATED: ([\w-]+)/g)) names.set(m[1], m[2])
+    const fns = src.split(/\n(?=(?:export )?function \w+)/)
+    const calls = fns.flatMap((f) => {
+      const passed = [...f.matchAll(/writeGeneratedClaudeMd\(claudeMdPath, existing, \w+, '([\w-]+)'\)/g)].map((m) => m[1])
+      if (!passed.length) return []
+      const written = [...f.matchAll(/(\w+)_BLOCK_RE\.test\(existing\)/g)].map((m) => names.get(m[1]))
+      return passed.map((name) => ({ fn: /function (\w+)/.exec(f)?.[1], name, ok: written.includes(name) }))
+    })
+    expect(calls.length).toBeGreaterThanOrEqual(17)
+    expect(calls.filter((c) => !c.ok)).toEqual([])
   })
 })
