@@ -48,8 +48,10 @@ describe('ISSUE3426: the sub-agent approval hook names an absolute, existing gat
 
   it('runs from a sub-agent project dir: the old form blocks every call, the new one reaches the gate', () => {
     const old = runHook(PROJECT_DIR_FORM)
+    // Blocked (2) on every platform. The wording differs: macOS sh exits 127 on the missing launcher, which the
+    // wrapper maps to 2 with its fail-closed line; Linux dash exits 2 itself ("cannot open"), which passes as is.
     expect(old.status).toBe(2)
-    expect(old.stderr).toContain('governance-kapu (fail-closed): email-approval-gate.py')
+    expect(old.stderr).toContain(join(agentDir, 'scripts', 'hooks', 'gate-run.sh'))
     const now = runHook(EMAIL_APPROVAL_COMMAND)
     expect(now.stderr).not.toContain('governance-kapu (fail-closed)')
     expect(now.status).toBe(0)
