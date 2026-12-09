@@ -2024,8 +2024,13 @@ const EMAIL_APPROVAL_MATCHERS = [
   ...EMAIL_GATE_MATCHER.split('|').slice(0, 6),
   EMAIL_GATE_MATCHER.split('|').slice(6).join('|'),
 ]
+// ISSUE3426: the command written into a SUB-AGENT's settings names this install's gate and launcher by absolute
+// path, like the email-send-gate. A sub-agent's hook runs with $CLAUDE_PROJECT_DIR = agents/<name>, which has no
+// scripts/, so the $CLAUDE_PROJECT_DIR form exited 2 there and blocked every gated call. The gate takes its store from
+// its own file (ENVRELAXGATE1104), so the absolute path also means this install's store. The tracked main-agent
+// project settings keep the $CLAUDE_PROJECT_DIR form, which is right there (the project dir is the install).
 export const EMAIL_APPROVAL_COMMAND = failClosedGateRun(
-  'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
+  `python3 -I -S "${join(PROJECT_ROOT, 'scripts', 'hooks', 'email-approval-gate.py')}"`, 'email-approval-gate.py', 10, PROJECT_ROOT,
 )
 
 // The exact approval commands earlier versions wrote (HOOKFAILCLOSED1202: before the gate ran through
@@ -2035,6 +2040,10 @@ export const LEGACY_EMAIL_APPROVAL_COMMANDS: readonly string[] = [
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
   // HOOKFAILCLOSED1202 (the launcher without the verdict mark)
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
+  // ISSUE3426 (the $CLAUDE_PROJECT_DIR form with the verdict mark; still the tracked main-agent form)
+  failClosedGateRun(
+    'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
+  ),
 ]
 
 /** Is `command` the approval hook, in the current or an earlier exact form? */
