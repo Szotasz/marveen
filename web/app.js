@@ -13151,6 +13151,7 @@ function renderDesktops() {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
         showToast(t('vault.desktop.toast.revoked'), 'success')
+        _showDesktopRestartNote(data.restartAgents)
         await loadDesktops()
       }
     } catch { showToast(t('vault.desktop.toast.error'), 'error') }
