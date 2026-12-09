@@ -5,10 +5,13 @@
 // forwarded: the holder (an expired or revoked lease is none), the key, the disabled flag and the allowed agents as they
 // are NOW. The endpoint, the arguments, the result and the key are in no answer, log line or audit row; every
 // forwarded call and every refusal that names a desktop and an agent is one audit row.
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import type http from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
 const h = vi.hoisted(() => ({
@@ -37,6 +40,8 @@ const { tryHandleDesktops } = await import('../web/routes/desktops.js')
 const { desktopDeps, desktopSecretId, desktopBearerSecretId } = await import('../web/desktops.js')
 const { isDesktopSecretId } = await import('../web/vault-acl.js')
 const { desktopForwardDeps, DESKTOP_FORWARD_TIMEOUT_MS, DESKTOP_FORWARD_MAX_BYTES } = await import('../web/desktop-forward.js')
+type DesktopSigning = import('../web/desktop-forward.js').DesktopSigning
+const { desktopEnrollDeps } = await import('../web/desktop-enroll.js')
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { isAgentAllowed } = await import('../web/auth-gate.js')
 
@@ -588,5 +593,58 @@ describe('phase 4: the optional bearer key of a desktop', () => {
     for (const t of texts) expect(t).not.toContain(BEARER_MARK)
     expect(h.logs.join('\n')).not.toContain(BEARER_MARK)
     expect(JSON.stringify(listActionLog(1000))).not.toContain(BEARER_MARK)
+  })
+})
+
+describe('review 3: a paired machine is forwarded to with signatures, not a bearer', () => {
+  const INSTALL = '00000000-0000-4000-8000-0000000000aa'
+  let sshDir = ''
+  const realMake = desktopEnrollDeps.make
+  beforeEach(() => {
+    getDb().exec('DELETE FROM desktop_pairings')
+    sshDir = mkdtempSync(join(tmpdir(), 'desk-sign-route-'))
+    desktopEnrollDeps.make = () => ({ ...realMake(), sshDir })
+  })
+  afterEach(() => { desktopEnrollDeps.make = realMake; rmSync(sshDir, { recursive: true, force: true }) })
+  async function paired(withLine = true) {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: 'http://127.0.0.1:18101/mcp', allowedAgents: ['geri'] })
+    getDb().prepare('INSERT INTO desktop_pairings (desktop_id, install_id, listen_port, device_key_id, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 0, NULL)').run('desk-1', INSTALL, 18101)
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
+    const t = Buffer.from('ssh-ed25519')
+    const body = Buffer.concat([Buffer.from([0, 0, 0, t.length]), t, Buffer.from([0, 0, 0, 32]), raw]).toString('base64')
+    if (withLine) writeFileSync(join(sshDir, 'authorized_keys'), `restrict,port-forwarding ssh-ed25519 ${body} marveen-remote:${INSTALL}\n`)
+    return publicKey
+  }
+
+  it('the forward gets the server key, the machine key of its authorized_keys line and the holder as agent; no bearer is read or sent', async () => {
+    const devicePub = await paired()
+    const key = await lease('geri')
+    mark()
+    expect((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)).status).toBe(200)
+    const opts = forwarded[0]!.opts as { signing: DesktopSigning; bearerKey?: string }
+    expect(opts.bearerKey).toBeUndefined()
+    expect(opts.signing.agent).toBe('geri')
+    expect(opts.signing.devicePub.export({ format: 'jwk' })).toEqual(devicePub.export({ format: 'jwk' }))
+    expect(opts.signing.serverKey.type).toBe('private')
+    expect(h.reads).not.toContain(desktopBearerSecretId('desk-1'))
+  })
+
+  it('without its authorized_keys line the machine is not reached: 409 no_device_key, nothing forwarded', async () => {
+    await paired(false)
+    const key = await lease('geri')
+    mark()
+    const r = await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)
+    expect([r.status, r.json().code]).toEqual([409, 'no_device_key'])
+    expect(forwarded).toHaveLength(0)
+  })
+
+  it('an unverified answer is 502 upstream_unverified, audited with that outcome', async () => {
+    await paired()
+    const key = await lease('geri')
+    answer = async () => ({ ok: false, code: 'upstream_unverified' })
+    const r = await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)
+    expect([r.status, r.json().code]).toEqual([502, 'upstream_unverified'])
+    expect(JSON.parse(audit().at(-1)!.keys)).toMatchObject({ op: 'call', tool: 'click', outcome: 'upstream_unverified' })
   })
 })

@@ -8,8 +8,8 @@
 //   2. writes the restricted authorized_keys line (restrict, port-forwarding, permitopen=<dashboard>,
 //      permitlisten=<listenPort>, command=/bin/false) through the Bridge's own locked writer,
 //   3. mints a 'desktop' scoped device key (it can only withdraw this pairing: auth-gate.ts desktopKeyGate),
-//   4. registers the remote desktop: endpoint http://127.0.0.1:<listenPort>/mcp and a fresh bearer key in the vault,
-//      with an empty allowlist: the owner picks the sub-agents on the Desktops page (the main agent has no desktop
+//   4. registers the remote desktop: endpoint http://127.0.0.1:<listenPort>/mcp, no bearer (every request is signed
+//      by this server and every answer by the machine's key, desktop-sign.ts), with an empty allowlist: the owner picks the sub-agents on the Desktops page (the main agent has no desktop
 //      proxy, so its results would reach it without the untrusted-content envelope),
 //   5. records the pairing and answers the bundle (a SECRET, shown once).
 // A failure after a write takes the earlier writes back. The machine is identified by its key's install id, never by
@@ -19,7 +19,6 @@
 // session: sshd applies authorized_keys at authentication only, so without that an established tunnel would outlive
 // the revocation. On Linux the session process (sshd, running as this user) is found by the listening socket of the
 // listen port; elsewhere the answer says the live session was not ended.
-import { randomBytes } from 'node:crypto'
 import { createConnection, createServer } from 'node:net'
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -40,6 +39,8 @@ import { defaultBridgeEnrollDeps, selectEnrollHost, type BridgeEnrollDeps } from
 import { findDeviceKeyByInstallId, mintDesktopDeviceKey, revokeDeviceKey } from './auth-device-keys.js'
 import { createDesktop, deleteDesktop, desktopBearerSecretId, desktopSecretId, getDesktop } from './desktops.js'
 import { deleteSecret } from './vault.js'
+import { publicKeyRawBase64, serverSigningKey, sshEd25519PublicKey } from './desktop-sign.js'
+import type { KeyObject } from 'node:crypto'
 
 export const DESKTOP_LISTEN_PORT_MIN = 18100
 export const DESKTOP_LISTEN_PORT_MAX = 18199
@@ -80,7 +81,7 @@ export function defaultDesktopEnrollDeps(): DesktopEnrollDeps {
 }
 
 /** The key of the authorized_keys line enrolled for an install id, or null when there is none (read only). */
-function enrolledKeyBase64(sshDir: string, installId: string): string | null {
+export function enrolledKeyBase64(sshDir: string, installId: string): string | null {
   let text = ''
   try { text = readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return null }
   for (const line of text.split('\n')) {
@@ -206,6 +207,13 @@ export function endSshSessionOnPort(port: number): number | null {
 
 // --- Pairing -------------------------------------------------------------------
 
+/** The paired machine's device key (its authorized_keys line), the only key its answers are accepted under; null
+ *  when the line is gone or is not an ed25519 key. */
+export function pairedDeviceKey(p: DesktopPairingRow, deps: Pick<DesktopEnrollDeps, 'sshDir'> = desktopEnrollDeps.make()): KeyObject | null {
+  const body = enrolledKeyBase64(deps.sshDir, p.install_id)
+  return body === null ? null : sshEd25519PublicKey(body)
+}
+
 export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnrollDeps = desktopEnrollDeps.make()): Promise<DesktopEnrollOutcome> {
   const parsed = validatePublicKeyLine(input.keyLine)
 
@@ -263,14 +271,14 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
   try {
     const { minted } = mintDesktopDeviceKey(input.name, parsed.installId)
     deviceKeyId = minted.id
-    const mcpBearer = randomBytes(32).toString('base64url')
+    const serverSignKey = publicKeyRawBase64(serverSigningKey())
     const endpointUrl = `http://127.0.0.1:${listenPort}/mcp`
     const db = getDb()
     db.transaction(() => {
-      // A re-pair replaces the desktop: a fresh bearer, the lease (if any) ends with it.
+      // A re-pair replaces the desktop: the lease (if any) ends with it.
       if (prior) deleteDesktop(desktopId)
       const created = createDesktop(
-        { id: desktopId, label: input.name, endpointUrl, bearerKey: mcpBearer, allowedAgents: [] },
+        { id: desktopId, label: input.name, endpointUrl, allowedAgents: [] },
         [],
       )
       if ('code' in created) throw new RemoteEnrollError(created.error, `desktop_${created.code}`)
@@ -291,7 +299,7 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
       webPort: WEB_PORT,
       desktopId,
       listenPort,
-      mcpBearer,
+      serverSignKey,
       dashboardToken: minted.key,
     }))
     return {

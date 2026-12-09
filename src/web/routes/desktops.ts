@@ -28,7 +28,8 @@ import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
 import { agentTokensEnabled } from '../agent-tokens.js'
 import { MAIN_AGENT_ID } from '../../config.js'
-import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
+import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps, type DesktopSigning } from '../desktop-forward.js'
+import { serverSigningKey } from '../desktop-sign.js'
 import { listAgentNames } from '../agent-config.js'
 import { desktopMcpDeps } from '../desktop-mcp.js'
 import { logConfigChange } from '../../db.js'
@@ -42,6 +43,7 @@ import {
   desktopEnrollDeps,
   findDesktopPairingByInstallId,
   getDesktopPairing,
+  pairedDeviceKey,
   pairingStatus,
   sweepDesktopPairings,
   unpairDesktop,
@@ -331,12 +333,20 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     const endpoint = desktopEndpoint(id)
     if (!endpoint) return refuse('no_endpoint', 'This desktop has no endpoint', 409)
     // Phase 4: the bearer key, the second and last vault read of this path; sent only as an Authorization header.
-    const bearerKey = desktopBearerKey(id)
+    // A paired machine has none: its requests are signed and its answers checked against its device key (review 3).
+    const pairing = getDesktopPairing(id)
+    let signing: DesktopSigning | undefined
+    if (pairing) {
+      const devicePub = pairedDeviceKey(pairing)
+      if (!devicePub) return refuse('no_device_key', 'The paired machine has no device key on this server', 409)
+      signing = { serverKey: serverSigningKey(), devicePub, agent }
+    }
+    const bearerKey = pairing ? null : desktopBearerKey(id)
 
     // 10 and 11. Forward; the outcome (never the upstream text) is logged and audited.
     let out: Awaited<ReturnType<typeof desktopForwardDeps.forward>>
     try {
-      out = await desktopForwardDeps.forward(endpoint, op === 'tools' ? { kind: 'tools' } : { kind: 'call', name, args }, { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES, ...(bearerKey ? { bearerKey } : {}) })
+      out = await desktopForwardDeps.forward(endpoint, op === 'tools' ? { kind: 'tools' } : { kind: 'call', name, args }, { timeoutMs: DESKTOP_FORWARD_TIMEOUT_MS, maxBytes: DESKTOP_FORWARD_MAX_BYTES, ...(bearerKey ? { bearerKey } : {}), ...(signing ? { signing } : {}) })
     } catch {
       out = { ok: false, code: 'upstream_error' }
     }
@@ -348,6 +358,8 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (out.ok) { json(res, op === 'tools' ? { tools: out.value } : { result: out.value }); return true }
     if (out.code === 'upstream_timeout') return fail('upstream_timeout', 'The desktop did not answer in time', 504)
     if (out.code === 'too_large') return fail('too_large', 'The desktop answer is too large', 502)
+    // Something answered on the paired machine's port without its key: never handed on (review 3).
+    if (out.code === 'upstream_unverified') return fail('upstream_unverified', 'The answer was not signed by the paired machine', 502)
     return fail('upstream_error', 'The desktop could not be reached or answered with an error', 502)
   }
 

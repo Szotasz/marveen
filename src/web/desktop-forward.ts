@@ -3,16 +3,23 @@
 // disconnects. It never throws and never hands out upstream error text: a failed desktop is a code, nothing more,
 // so the endpoint (a secret with a token in its query) cannot leak through a message or a log line. It logs nothing.
 // With opts.bearerKey every request carries Authorization: Bearer <key>, the SDK's same-origin redirect policy keeps
-// it from another origin, and the key is in no outcome.
+// it from another origin, and the key is in no outcome. With opts.signing (a paired machine, review 3) there is no
+// bearer: every request is signed for a nonce the app hands out and every answer must carry the machine's signature
+// (desktop-sign.ts); an answer without it is upstream_unverified and goes nowhere.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { KeyObject } from 'node:crypto'
+import { DesktopUnverified, signedDesktopFetch } from './desktop-sign.js'
 
 export type DesktopOp = { kind: 'tools' } | { kind: 'call'; name: string; args: Record<string, unknown> }
 
 /** A forwarded operation: the value on success (the tool list, or the tool result as the desktop sent it), else a code. */
 export type ForwardOutcome =
   | { ok: true; value: unknown }
-  | { ok: false; code: 'upstream_timeout' | 'upstream_error' | 'too_large' }
+  | { ok: false; code: 'upstream_timeout' | 'upstream_error' | 'too_large' | 'upstream_unverified' }
+
+/** A paired machine: every request signed by this server, every answer checked against the machine's device key. */
+export type DesktopSigning = { serverKey: KeyObject; devicePub: KeyObject; agent: string }
 
 export const DESKTOP_FORWARD_TIMEOUT_MS = 60_000
 export const DESKTOP_FORWARD_MAX_BYTES = 8 * 1024 * 1024
@@ -23,11 +30,16 @@ export const DESKTOP_FORWARD_MAX_BYTES = 8 * 1024 * 1024
  * (too_large); anything else that goes wrong (a bad URL, a refused connection, an HTTP or MCP error) is
  * upstream_error. Never throws.
  */
-export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { timeoutMs: number; maxBytes: number; bearerKey?: string }): Promise<ForwardOutcome> {
+export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { timeoutMs: number; maxBytes: number; bearerKey?: string; signing?: DesktopSigning }): Promise<ForwardOutcome> {
   const client = new Client({ name: 'desktop-forward', version: '1.0.0' })
   let timer: NodeJS.Timeout | undefined
+  let unverified = false
+  const signed = opts.signing && signedDesktopFetch({ ...opts.signing, maxBytes: opts.maxBytes })
+  const transportOpts = signed
+    ? { fetch: async (u: string | URL, i?: RequestInit) => { try { return await signed(u, i as Parameters<typeof signed>[1]) } catch (e) { if (e instanceof DesktopUnverified) unverified = true; throw e } } }
+    : opts.bearerKey ? { requestInit: { headers: { Authorization: `Bearer ${opts.bearerKey}` } } } : undefined
   const work = (async (): Promise<ForwardOutcome> => {
-    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), opts.bearerKey ? { requestInit: { headers: { Authorization: `Bearer ${opts.bearerKey}` } } } : undefined))
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), transportOpts))
     const value = op.kind === 'tools'
       ? (await client.listTools(undefined, { timeout: opts.timeoutMs + 1000 })).tools
       : await client.callTool({ name: op.name, arguments: op.args }, undefined, { timeout: opts.timeoutMs + 1000 })
@@ -40,7 +52,7 @@ export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { 
     timer = setTimeout(() => resolve({ ok: false, code: 'upstream_timeout' }), opts.timeoutMs)
   })
   try {
-    return await Promise.race([work.catch((): ForwardOutcome => ({ ok: false, code: 'upstream_error' })), timedOut])
+    return await Promise.race([work.catch((): ForwardOutcome => ({ ok: false, code: unverified ? 'upstream_unverified' : 'upstream_error' })), timedOut])
   } finally {
     clearTimeout(timer)
     try { await client.close() } catch { /* closing is best effort */ }

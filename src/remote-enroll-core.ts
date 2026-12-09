@@ -745,18 +745,19 @@ export interface DesktopBundleInput extends ConnectionBundleInput {
   webPort: number
   desktopId: string
   listenPort: number
-  mcpBearer: string
+  /** This server's request-signing public key (raw ed25519, base64): the app accepts only requests it signed. */
+  serverSignKey: string
   dashboardToken: string
 }
 
-/** A desktop bundle: the connection fields plus where the machine must listen and how its MCP is guarded. A SECRET
- *  (mcpBearer and dashboardToken), handed to the machine once. */
+/** A desktop bundle: the connection fields plus where the machine must listen and whose requests its MCP takes. A
+ *  SECRET (dashboardToken), handed to the machine once. */
 export interface DesktopBundle extends Omit<ConnectionBundle, 'kind'> {
   kind: 'desktop'
   hostKey: string
   desktopId: string
   listenPort: number
-  mcpBearer: string
+  serverSignKey: string
   dashboardToken: string
 }
 
@@ -773,7 +774,7 @@ export function buildDesktopBundle(input: DesktopBundleInput): DesktopBundle {
     installId: input.installId,
     desktopId: input.desktopId,
     listenPort: input.listenPort,
-    mcpBearer: input.mcpBearer,
+    serverSignKey: input.serverSignKey,
     dashboardToken: input.dashboardToken,
   }
 }

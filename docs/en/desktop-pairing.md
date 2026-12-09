@@ -22,15 +22,15 @@ This feature depends on the desktops/leases work (#3357).
    - allocates a listen port `P` for the machine (see below);
    - writes one line to `authorized_keys` (shape below);
    - mints a `desktop`-scope device key for the machine;
-   - creates the desktop with endpoint `http://127.0.0.1:<P>/mcp`, a fresh random bearer, and an allowlist holding
-     **only the main agent**;
+   - creates the desktop with endpoint `http://127.0.0.1:<P>/mcp`, no bearer (see "Signed requests"), and an
+     **empty** allowlist: the owner picks the sub-agents on the Desktops page;
    - answers `201` with a one-time **pairing code** (bundle), shown once as text and QR.
    Any failure rolls all of it back.
 4. The owner pastes the pairing code into the app. The app connects and asks the server to listen on
    `127.0.0.1:<P>`.
 
-Pairing the same key again (same `installId`) keeps the machine's desktop id and port and replaces the bearer and
-the device key. A key whose `installId` already belongs to a Bridge (remote) device is refused
+Pairing the same key again (same `installId`, with the owner's confirmation) keeps the machine's desktop id and
+port and replaces the device key. A key whose `installId` already belongs to a Bridge (remote) device is refused
 (`install_id_in_use`), and the other way round.
 
 ## The authorized_keys line
@@ -76,11 +76,31 @@ Base64 of a JSON object, format `marveen-remote/1`, kind `desktop`:
 | `remotePort` | the dashboard web port (for `-L`, self-unpair only) |
 | `installId`, `desktopId` | the machine's identities |
 | `listenPort` | `P` |
-| `mcpBearer` | the bearer the server sends to the app's MCP endpoint |
+| `serverSignKey` | this server's request-signing public key (raw ed25519, base64); the app takes only requests it signed |
 | `dashboardToken` | the machine's `desktop`-scope device key |
 
 The code is a secret. It is shown only in the pair response and is not stored or shown again; the page clears
 it when the panel closes.
+
+## Signed requests
+
+The listen port is a plain loopback port: when the tunnel is down, any local process can bind it. So a paired
+machine has no static secret a listener could catch and replay. Every HTTP request of a forward:
+
+1. takes a one-use nonce from the app: `POST /mcp/challenge` answers `{"nonce": <32 random bytes, base64url>}`,
+   valid for 30 s and for one request;
+2. goes out with `X-Marveen-Nonce`, `X-Marveen-Agent` (the lease holder) and `X-Marveen-Sig`, the server's ed25519
+   signature over `marveen-desktop-req-v1\n<nonce>\n<METHOD>\n<path>\n<agent>\n<sha256(body) hex>`;
+3. is answered with `X-Marveen-Resp-Sig`, the app's device-key signature over
+   `marveen-desktop-resp-v1\n<nonce>\n<status>\n<sha256(body) hex>`.
+
+The server checks the answer against the key of the machine's `authorized_keys` line. An answer without that
+signature is never handed on: the call answers `502 upstream_unverified`. The server's signing key is made once and
+kept in the vault (`desktop-server-signing-key`). Both repos check the same test vector
+(`src/__tests__/fixtures/desktop-sign-vector.json`).
+
+What this does not do: the request itself is not encrypted on the loopback, so a listener sees what it was asked.
+The allowlist and the lease are meant for honest agents, not hostile ones; see "Trust model" in the desktop app README.
 
 ## The desktop-scope device key
 
@@ -104,7 +124,7 @@ owner's `GET /api/desktops` adds to a paired desktop:
 ## Withdrawing a pairing
 
 Each of these removes, in one step, the `authorized_keys` line, the device key, the desktop with its vault
-entries (endpoint and bearer), the pairing row, and ends the live SSH session. They also resync the agents' MCP
+entries, the pairing row, and ends the live SSH session. They also resync the agents' MCP
 config and answer with `restartAgents`.
 
 - `DELETE /api/desktops/:id/pairing` (the card's **Withdraw pairing** button).

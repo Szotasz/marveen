@@ -1,7 +1,7 @@
 // DESKTOPPAIR1207: pairing a desktop machine from the dashboard. What is pinned: the authorized_keys line is the
-// measured B2 shape (permitopen to the dashboard AND one permitlisten); the bundle carries the listen port, the MCP
-// bearer and a 'desktop' device key; the desktop is registered with its endpoint and bearer in the vault and the main
-// agent on its allowlist; a re-pair keeps the port and the desktop id and replaces the secrets; a Bridge key cannot be
+// measured B2 shape (permitopen to the dashboard AND one permitlisten); the bundle carries the listen port, this
+// server's request-signing public key and a 'desktop' device key; the desktop is registered with its endpoint in the
+// vault, no bearer (review 3) and no agent on its allowlist; a re-pair keeps the port and the desktop id and replaces the secrets; a Bridge key cannot be
 // re-used as a desktop (nor the other way round); the desktop key reaches the self-unpair path and nothing else;
 // unpairing (owner, desktop delete, the machine itself, the device-key list) removes every part and ends the live
 // session; the service-port editor never rewrites a desktop line; the orphan flag follows last_seen_at.
@@ -42,6 +42,7 @@ const { decodeBundle, desktopRestrictOptions, rewriteServicePorts, isDesktopOpti
 const { findDeviceKeyByInstallId, resolveDeviceKey, mintBridgeDeviceKey } = await import('../web/auth-device-keys.js')
 const { desktopKeyGate, gateRequest } = await import('../web/auth-gate.js')
 const { bridgeEnroll } = await import('../web/bridge-enroll.js')
+const { publicKeyRawBase64, serverSigningKey } = await import('../web/desktop-sign.js')
 
 const HOST_KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIBkVJpdCMVisBffeou8qZw5a3/57Vkofvrlub9HHU5HG'
 const SESSION: RouteContext['auth'] = { kind: 'session', user: 'owner' }
@@ -125,28 +126,29 @@ describe('the authorized_keys line and the bundle', () => {
     expect(desktopRestrictOptions(3420, 18100)).toBe('restrict,port-forwarding,permitopen="127.0.0.1:3420",permitlisten="127.0.0.1:18100",command="/bin/false"')
   })
 
-  it('the bundle carries the listen port, the MCP bearer, the pinned host key and a desktop-scoped device key', async () => {
+  it('the bundle carries the listen port, the server signing key (no bearer), the pinned host key and a desktop-scoped device key', async () => {
     const { r, k } = await pair()
     const j = r.json()
     const b = decodeBundle(j.bundle) as unknown as Record<string, unknown>
     expect(b).toMatchObject({ format: 'marveen-remote/1', kind: 'desktop', hostKey: HOST_KEY, installId: k.installId, listenPort: j.listenPort, desktopId: j.desktopId, remotePort: WEB_PORT })
-    expect(b.mcpBearer).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(b).not.toHaveProperty('mcpBearer')
+    expect(Buffer.from(b.serverSignKey as string, 'base64')).toHaveLength(32)
+    expect(b.serverSignKey).toBe(publicKeyRawBase64(serverSigningKey()))
     const principal = resolveDeviceKey(b.dashboardToken as string)
     expect(principal?.scope).toBe('desktop')
     expect(findDeviceKeyByInstallId(k.installId)?.scope).toBe('desktop')
   })
 
-  it('the desktop is registered: endpoint and bearer in the vault (the bundle\'s bearer), no agent allowed yet (review 4a)', async () => {
+  it('the desktop is registered: endpoint in the vault, no bearer (review 3), no agent allowed yet (review 4a)', async () => {
     const { r } = await pair('Zoli PC')
     const j = r.json()
-    const b = decodeBundle(j.bundle) as unknown as Record<string, unknown>
     const d = getDesktop(j.desktopId)!
     expect(d.label).toBe('Zoli PC')
     // The main agent has no desktop proxy (its results would reach it unenveloped): the owner picks sub-agents.
     expect(parseDesktopAgents(d.allowed_agents)).toEqual([])
     expect(h.notes.join('\n')).not.toMatch(/fő ügynök/)
     expect(h.vault.get(desktopSecretId(j.desktopId))).toBe(`http://127.0.0.1:${j.listenPort}/mcp`)
-    expect(h.vault.get(desktopBearerSecretId(j.desktopId))).toBe(b.mcpBearer)
+    expect(h.vault.has(desktopBearerSecretId(j.desktopId))).toBe(false)
   })
 
   it('the owner list shows the pairing; the secrets are in no answer of the list', async () => {
@@ -156,7 +158,7 @@ describe('the authorized_keys line and the bundle', () => {
     const l = await call('GET', '/api/desktops', SESSION)
     const text = JSON.stringify(l.json())
     expect(l.json().desktops[0].pairing).toMatchObject({ listenPort: r.json().listenPort, status: 'online' })
-    expect(text).not.toContain(b.mcpBearer)
+    expect(text).not.toContain(b.dashboardToken)
     expect(text).not.toContain(b.dashboardToken)
   })
 })
@@ -179,7 +181,7 @@ describe('who may pair, and what', () => {
     expect(authorizedKeys()).toBe('')
   })
 
-  it('a re-pair keeps the port and the desktop id, replaces the bearer and the device key, and does not add a line', async () => {
+  it('a re-pair keeps the port, the desktop id and the server signing key, replaces the device key, and does not add a line', async () => {
     const k = keyLine()
     const a = (await pair('PC', k)).r.json()
     const b = (await pair('PC', k, { replace: true })).r.json()
@@ -188,7 +190,7 @@ describe('who may pair, and what', () => {
     expect(b.desktopId).toBe(a.desktopId)
     const ba = decodeBundle(a.bundle) as unknown as Record<string, string>
     const bb = decodeBundle(b.bundle) as unknown as Record<string, string>
-    expect(bb.mcpBearer).not.toBe(ba.mcpBearer)
+    expect(bb.serverSignKey).toBe(ba.serverSignKey)
     expect(resolveDeviceKey(ba.dashboardToken)).toBeNull()
     expect(resolveDeviceKey(bb.dashboardToken)?.scope).toBe('desktop')
     expect(authorizedKeys().trim().split('\n')).toHaveLength(1)
@@ -207,10 +209,9 @@ describe('who may pair, and what', () => {
       expect(r.status).toBe(409)
       expect(r.json().code).toBe('install_id_key_mismatch')
     }
-    // nothing changed: the line, the bearer, the device key
+    // nothing changed: the line, the device key
     expect(authorizedKeys()).toBe(lineBefore)
     const ba = decodeBundle(a.bundle) as unknown as Record<string, string>
-    expect(h.vault.get(desktopBearerSecretId(a.desktopId))).toBe(ba.mcpBearer)
     expect(resolveDeviceKey(ba.dashboardToken)?.scope).toBe('desktop')
   })
 

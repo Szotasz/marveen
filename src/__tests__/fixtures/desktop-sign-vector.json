@@ -1,0 +1,16 @@
+{
+  "note": "Shared test vector of the desktop request signing (Szotasz review 3), in both repos. Test seeds only. ed25519 is deterministic: both sides must reproduce these signatures byte for byte.",
+  "serverSeed": "1111111111111111111111111111111111111111111111111111111111111111",
+  "serverSignKey": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=",
+  "deviceSeed": "2222222222222222222222222222222222222222222222222222222222222222",
+  "deviceLineBody": "AAAAC3NzaC1lZDI1NTE5AAAAIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTw",
+  "nonce": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "method": "POST",
+  "path": "/mcp",
+  "agent": "geri",
+  "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":1}}}",
+  "reqSig": "ye6yKVOz359f0l45W6DBoJeTxFUSNFCMdeCqpIB/xWQ6j7qL329/sEDgm/cJU5Ya599wEaTojJtkwxiRZYS/Bg==",
+  "status": 200,
+  "respBody": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}",
+  "respSig": "Wy6aWNTSCm+2pKcDPK4OLH4huLj69dkLhrrGIeq7sc2IwlUdS6sHraLyohQcxzO+SCt9JgIMPV5NCKDA67MxCw=="
+}
