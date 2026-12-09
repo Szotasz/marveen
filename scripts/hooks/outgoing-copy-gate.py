@@ -3773,9 +3773,9 @@ def _python_module(rest):
 
 # JSCDSEND1104 (Samu 69538 / 69623): a run is ADDRESSED when the command names a recipient: --to / --cc / --bcc (any
 # value) or an e-mail address anywhere in it. The two gates differ HERE, and only here:
-#   - the sub-agent gate (email-send-gate.mjs, a hard deny) calls the fail-closed branches (an undecidable cd or -m, a
-#     missing or unreadable script) a send only on an addressed run, or a developer's `cd $WT && python3 -m pytest`
-#     would be refused; an undecidable SCRIPT PATH is a send there on every run too (ISSUE2582, Samu 72403);
+#   - the sub-agent gate (email-send-gate.mjs, a hard deny) calls the fail-closed branches (a missing or unreadable
+#     script) a send only on an addressed run; an undecidable SCRIPT PATH (ISSUE2582, Samu 72403) and an undecidable
+#     cd before a relative script or -m (MAILGATEBASHC1209) are a send there on every run too;
 #   - this gate (the main agent's approval gate) keeps them fail-closed on every run: it guards the owner's real mail,
 #     a script can carry the address inside, and the cost of a false positive is an approval request, not a denial.
 # A READABLE sender is a send on both. script-run-cases.json holds both expected verdicts per row (main / sub).
