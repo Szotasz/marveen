@@ -61,6 +61,10 @@ try {
 
 // Install-local operator grants; never redirected by the checked agent's environment.
 export const AGENT_SEND_EXCEPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'agent-send-exceptions.json')
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the autonomy switch a selfGated
+// grant must follow. Same install-local resolution, never redirected by the checked
+// agent's environment.
+export const AUTONOMY_CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'autonomy-config.json')
 const EXCEPTION_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles']
 // REPEATENVELOPE (card f2ccb0bb, round 2): the parser below returns only the FIRST
 // value of a repeatable flag (values.get(flag)?.[0]), so an entry that makes an
@@ -135,12 +139,123 @@ export function validAgentSendException(entry) {
     && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
 }
 
+// SELFGATED: a pinned script that is ITSELF the approval gate (it refuses to send until the human
+// it serves approved that exact message), so the gate checks neither recipients nor an envelope
+// digest for it. Everything else of SCRIPTBIND stays: the content hash, the loader scan, the
+// unwritable and symlink-free path, the exact interpreter list, --permission and the version probe.
+// What it adds over a send exception: any declared mode words (not only draft/send), at most ONE
+// exact read directory and ONE exact write directory, and no envelope or recipient flag at all.
+// Top-level "selfGated" map, separate from "agents": an agent named in "agents" (even by an invalid
+// entry) gets no selfGated grant, so the py approval gate -- bound only for "agents" grants -- never
+// meets a selfGated run. agent-scaffold.ts and email-approval-gate.py read "agents" only.
+const SELF_GATED_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles', 'readDir', 'writeDir']
+const SELF_GATED_FORBIDDEN_FLAGS = new Set([...NON_REPEATABLE_FLAGS, '--attach', ...RESERVED_FLAGS])
+const MODE_WORD_RX = /^[a-z][a-z0-9-]*$/
+
+// No empty, '.' or '..' component and no ',' (Node 22.22 keeps a comma in the path, measured; refused so
+// that no Node version can read it as a list separator).
+function canonicalAbsolutePath(p) {
+  return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
+    && !p.split('/').slice(1).some(s => s === '' || s === '.' || s === '..')
+}
+
+export function validSelfGatedException(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+    || Object.keys(entry).some(k => !SELF_GATED_KEYS.includes(k))) return false
+  if (!['modes', 'valueArgs', 'repeatableArgs', 'booleanArgs'].every(k => Array.isArray(entry[k])
+    && entry[k].every(v => typeof v === 'string' && v.length > 0)
+    && new Set(entry[k]).size === entry[k].length)) return false
+  if (Object.hasOwn(entry, 'readFiles') && (!Array.isArray(entry.readFiles)
+    || !entry.readFiles.every(canonicalAbsolutePath)
+    || new Set(entry.readFiles).size !== entry.readFiles.length)) return false
+  if (['readDir', 'writeDir'].some(k => Object.hasOwn(entry, k) && !canonicalAbsolutePath(entry[k]))) return false
+  const flags = [...entry.valueArgs, ...entry.repeatableArgs, ...entry.booleanArgs]
+  return validExceptionScripts(entry.scripts)
+    && entry.modes.length > 0 && entry.modes.every(m => MODE_WORD_RX.test(m))
+    && !flags.some(f => SELF_GATED_FORBIDDEN_FLAGS.has(f))
+    && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
+}
+
 export function readAgentSendExceptions() {
   try {
     const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
-    if (!config?.agents || typeof config.agents !== 'object' || Array.isArray(config.agents)) return {}
-    return { agents: Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e))) }
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
+    const out = {}
+    const agentsOk = !!config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)
+    if (agentsOk) out.agents = Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e)))
+    const sg = config.selfGated
+    if (sg && typeof sg === 'object' && !Array.isArray(sg)) {
+      out.selfGated = Object.fromEntries(Object.entries(sg).filter(([name, e]) =>
+        !(agentsOk && Object.hasOwn(config.agents, name)) && validSelfGatedException(e)))
+    }
+    return out
   } catch { return {} }
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
+// autonomy level, mirroring read_email_level() in scripts/hooks/email-approval-gate.py
+// -- including the fallbacks: a missing category, an unreadable config or a
+// malformed level all yield level 2 (fail-closed but recoverable through the pinned
+// script's own approval), never a silent hard lockout. Where the two readings still
+// differ (listed in docs/agent-send-exceptions.md) this one never reads level 2 or
+// 3 where the python gate reads level 1.
+// Mirrors python int() for JSON-decoded values (read_email_level in
+// scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
+// finite numbers TRUNCATE toward zero (int(0.5)==0, int(-2.7)==-2 -- only
+// int('2.5') on a STRING raises), numeric strings convert ("2", " +2", "1_0"),
+// and everything else -- fractional strings, null, empty/blank/non-numeric
+// strings, arrays, objects, NaN -- raises in python and yields null here
+// (caller returns 2). A number is +-Infinity here only for a literal beyond the
+// double range (the NaN/Infinity tokens are nulled before parsing): kept as
+// +-Infinity so the clamp gives 1 or 3, like python's exact int for an integer
+// literal (a float literal raises there: python 2, here 1 or 3).
+// A python int() string may carry its own whitespace and any Unicode decimal
+// digit: it strips ASCII \t\n\v\f\r and space plus the non-ASCII whitespace
+// below (\x85 yes, \ufeff no -- not String.prototype.trim's set), and reads
+// every category Nd digit as its value. Nd digits are assigned in runs of ten
+// from 0 to 9, so a digit's value is its offset from the start of its run.
+const PY_INT_SPACE = /^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
+const ND_DIGIT = /\p{Nd}/u
+const ndToAscii = s => s.replace(/\p{Nd}/gu, d => {
+  let zero = d.codePointAt(0)
+  while (ND_DIGIT.test(String.fromCodePoint(zero - 1))) zero--
+  return String((d.codePointAt(0) - zero) % 10)
+})
+function pyInt(v) {
+  if (typeof v === 'boolean') return v ? 1 : 0
+  if (typeof v === 'number') return Number.isNaN(v) ? null : Math.trunc(v)
+  if (typeof v === 'string') {
+    const t = ndToAscii(v.replace(PY_INT_SPACE, ''))
+    if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
+    return Number(t.replace(/_/g, ''))
+  }
+  return null
+}
+// python json.load also accepts the NaN, Infinity and -Infinity tokens, which
+// JSON.parse rejects: read them as null outside strings, so a stray token
+// anywhere in the file cannot turn the py gate's level 1 into the fallback 2
+// here. null fails like them where it matters: int(nan) raises, and neither is
+// an int maxLevel.
+const pyJsonText = s => s.replace(/"(?:[^"\\]|\\.)*"|-?\bInfinity\b|\bNaN\b/g, m => (m[0] === '"' ? m : 'null'))
+export function readEmailSendLevel() {
+  try {
+    const cfg = JSON.parse(pyJsonText(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8')))
+    for (const cat of cfg?.categories ?? []) {
+      if (cat?.key === 'email_send') {
+        const raw = pyInt(cat.level)
+        if (raw === null) return 2
+        let level = raw
+        // python isinstance(mx, int) is TRUE for booleans: maxLevel:true clamps
+        // to 1 exactly like the py gate, instead of being silently ignored.
+        const mx = cat.maxLevel
+        const mxInt = typeof mx === 'boolean' ? (mx ? 1 : 0)
+          : (typeof mx === 'number' && (Number.isInteger(mx) || Math.abs(mx) === Infinity) ? mx : null)
+        if (mxInt !== null) level = Math.min(level, mxInt)
+        return Math.max(1, Math.min(3, level))
+      }
+    }
+    return 2
+  } catch { return 2 }
 }
 
 // EXACTAPPROVALBIND (card 90a639ef): the approval hook command exactly as the
@@ -298,21 +413,11 @@ export function probeNodeVersion(interp) {
 let nodeVersionProbeOverride = null
 export function setNodeVersionProbeOverride(fn) { nodeVersionProbeOverride = fn }
 
-// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
-// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
-// The script is hash-bound; the text scanner is an early refusal only.
-// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
-// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
-// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
-// path component, not root -- or there is no exception, and it is never executed.
-// macOS fails closed because the permission model was not measured there.
-// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
-export function agentScriptException(cmd, agentName, config) {
-  if (process.platform === 'darwin') return null
-  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
-  const entry = config.agents[agentName]
-  if (!validAgentSendException(entry) || typeof cmd !== 'string'
-    || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
+// The literal prefix both pinned-script grants share (agentScriptException, agentSelfGatedException):
+// whole words only, one allowlisted interpreter, then --permission. Returns the interpreter and the words
+// after --permission, or null.
+function literalPermissionInvocation(cmd) {
+  if (typeof cmd !== 'string' || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
   const tokens = []
   const word = /(?:^|[ \t]+)(?:'([^']*)'|"([^"]*)"|([^ \t'"\n\r]+))(?=[ \t]|$)/gy
   let offset = 0
@@ -329,6 +434,26 @@ export function agentScriptException(cmd, agentName, config) {
   else if (NODE_INTERPRETERS.includes(tokens[0] ?? '')) interp = tokens.shift()
   else return null
   if (tokens.shift() !== '--permission') return null
+  return { interp, tokens }
+}
+
+// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
+// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
+// The script is hash-bound; the text scanner is an early refusal only.
+// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
+// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
+// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
+// path component, not root -- or there is no exception, and it is never executed.
+// macOS fails closed because the permission model was not measured there.
+// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
+export function agentScriptException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.agents[agentName]
+  if (!validAgentSendException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
   const reads = new Set()
   while (tokens[0]?.startsWith('--allow-fs-read=')) {
     const path = tokens.shift().slice('--allow-fs-read='.length)
@@ -374,6 +499,66 @@ export function agentScriptException(cmd, agentName, config) {
   if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
   return { script, mode, ...(mode === 'send' ? { envelopeSha256 } : {}), to: values.get('--to')?.[0] ?? '', cc: values.get('--cc')?.[0] ?? '',
     subject: values.get('--subject')?.[0] ?? '', bodyFile: values.get('--body-file')?.[0] ?? '', attach: values.get('--attach') ?? [] }
+}
+
+// A granted directory must be a real directory that is its own real path: Node grants the whole subtree,
+// so a symlinked or missing directory would open more (or something else) than the operator named.
+function grantedDirectoryAcceptable(path) {
+  try { return lstatSync(path).isDirectory() && realpathSync(path) === path }
+  catch { return false }
+}
+
+// SELFGATED matcher: the literal prefix of agentScriptException, then --allow-fs-read=<abs> and
+// --allow-fs-write=<abs> words in any order, the script, a declared mode word and the declared flags.
+// Reads: the script (required), readFiles, readDir and writeDir (a script that writes its state reads it
+// back; Node 22 grants no read for a write grant). Writes: writeDir only. Every flag once, except a
+// repeatableArgs flag; a value never starts with '-'. No envelope and no recipients: the pinned script is
+// the approval gate. Same SCRIPTBIND, loader scan, interpreter rule, darwin refusal and version probe.
+// Measured on Node 22.22: a directory grant covers its subtree, and ',' is part of the path, not a list.
+export function agentSelfGatedException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.selfGated ?? {}, agentName)) return null
+  // An "agents" grant for the same name wins; readAgentSendExceptions drops the selfGated entry as well.
+  if (Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.selfGated[agentName]
+  if (!validSelfGatedException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
+  const reads = new Set()
+  const writes = new Set()
+  for (;;) {
+    const t = tokens[0] ?? ''
+    const set = t.startsWith('--allow-fs-read=') ? reads : t.startsWith('--allow-fs-write=') ? writes : null
+    if (!set) break
+    tokens.shift()
+    const path = t.slice(t.indexOf('=') + 1)
+    if (!canonicalAbsolutePath(path) || set.has(path)) return null
+    set.add(path)
+  }
+  const [script, mode, ...args] = tokens
+  if (!reads.has(script)) return null
+  const grant = entry.scripts.find(s => s.path === script)
+  if (!grant || !entry.modes.includes(mode) || !scriptContentMatches(grant.path, grant.sha256)
+    || scriptPathWritable(grant.path)) return null
+  const seen = new Set()
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]
+    const repeat = entry.repeatableArgs.includes(flag)
+    if (!repeat && seen.has(flag)) return null
+    seen.add(flag)
+    if (entry.booleanArgs.includes(flag)) continue
+    if (!repeat && !entry.valueArgs.includes(flag)) return null
+    const value = args[++i]
+    if (!value || value.startsWith('-')) return null
+  }
+  const dirs = new Set([entry.readDir, entry.writeDir].filter(d => d !== undefined))
+  const readable = new Set([script, ...(entry.readFiles ?? []), ...dirs])
+  if ([...reads].some(p => !readable.has(p)) || [...writes].some(p => p !== entry.writeDir)) return null
+  if ([...reads, ...writes].some(p => (dirs.has(p) ? !grantedDirectoryAcceptable(p) : !readGrantPathAcceptable(p)))) return null
+  // Probe last: all shape, content and path checks must pass before spawning a process.
+  if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
+  return { script, mode, selfGated: true }
 }
 
 // Bash command patterns that send mail. SUBGATEPOZ822 (2026-08-22): these are
@@ -4816,7 +5001,7 @@ function ledgerLookup() {
 // (the only path the thread-reply capability below can narrow),
 // 'unverified-recipient' is a draft/manage_email address with no recorded
 // source, and everything else is the sub-agent governance block.
-export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions) {
+export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions, readEmailLevel = readEmailSendLevel) {
   const name = String(toolName ?? '')
   // Lazy: only build the ledger lookup when a call actually carries addresses,
   // so a read-shaped tool call never pays a file read.
@@ -4904,7 +5089,16 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   }
   if (name === 'Bash') {
     const cmd = String(toolInput?.command ?? '')
-    const ex = agentScriptException(cmd, agentName, readExceptionConfig())
+    const exceptionConfig = readExceptionConfig()
+    const ex = agentScriptException(cmd, agentName, exceptionConfig)
+    // SELFGATED: the pinned script is itself the approval gate (see validSelfGatedException), so there is
+    // no recipient or approval-binding check here; an "agents" grant for the same name excludes this one.
+    // SELFGATEDLEVEL1: the grant follows the email_send autonomy level like an "agents"
+    // grant does (owner decision 2026-11-17): at level 1 (signal-only autonomy) there
+    // is no send, however self-gated the script is.
+    const selfGated = !ex && agentSelfGatedException(cmd, agentName, exceptionConfig)
+    if (selfGated && readEmailLevel() === 1) return { deny: true, kind: 'self-gated-level-1' }
+    if (selfGated) return { deny: false, kind: 'self-gated-script' }
     if (ex) {
       // SENDAPPROVALBIND: a SEND-mode pass requires the py approval gate to be
       // bound in this agent's settings file, verified FIRST (before the
@@ -4987,6 +5181,18 @@ export function buildApprovalGateUnboundMsg() {
     'ezert a kapu fail-closed: a kuldes tiltva. Javitas: az ugynokot ujra kell inditani ' +
     '(respawn), hogy a scaffold bekotse az email-approval-gate.py hookot; a draft-mode ' +
     'hivasokat ez nem erinti.'
+  )
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): mirror of the py gate's level-1
+// hard deny, for the selfGated path the py gate never sees.
+export function buildSelfGatedLevel1Msg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A selfGated script-kivetel engedelyezne a kuldest, de az ' +
+    'email_send autonomia-szint eppen 1 (csak jelzes): ezen a szinten sem az "agents", ' +
+    'sem a selfGated kivetel nem kuldhet levelet (a script sajat jovahagyasa sem valt ' +
+    'erre). Javitas: az email_send szintet 2-re vagy 3-ra allitja a gazda az ' +
+    'autonomy-configban; a draft-mode hivasokat ez nem erinti.'
   )
 }
 
@@ -5252,6 +5458,7 @@ if (isInvokedDirectly()) {
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
     if (kind === 'approval-gate-unbound') deny(buildApprovalGateUnboundMsg())
+    if (kind === 'self-gated-level-1') deny(buildSelfGatedLevel1Msg())
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and
