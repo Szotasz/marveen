@@ -2591,7 +2591,7 @@ function strictCtx(cmd, opts) {
 // Pipe consumers: a reader hands its output (a file list) down the pipe, and a reader in the middle passes it on unchanged, so
 // EVERY later stage of the pipe must read, not only the next one. A sequence separator (`;`, `&&`, `||`) ends the pipe,
 // except inside a group or subshell that a pipe feeds: every command in it reads the same stdin (`ls | { echo; xargs rm; }`).
-function restOfPipeOnlyReads(segs, idx) {
+function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
   let depth = 0
   for (let j = idx + 1; j < segs.length; j++) {
     const gm = groupMarks(segs[j].own)
@@ -2601,7 +2601,7 @@ function restOfPipeOnlyReads(segs, idx) {
     if (w0 && w0.length) {
       const w = unwrapRun(w0).rest
       const n = w.length ? commandName(w) : ''
-      if (!w.length || !stageReads(w, n)) return false
+      if (!w.length || !(stageReads(w, n) || (sendersRead && senderTakesBody(w, n)))) return false
     } else if (!(gm.closes > 0 && !gm.body)) return false // an empty stage is only a bare closing `}` / `)`
     depth = Math.max(0, depth - gm.closes)
     if (depth === 0 && !(segs[j].sep === '|' || segs[j].sep === '|&')) break
@@ -2609,6 +2609,26 @@ function restOfPipeOnlyReads(segs, idx) {
   return true
 }
 const stageReads = (w, n) => READERS.has(n) || isReadOnlyFsCommand(w, n) || (n === 'xargs' && xargsParse(w).readerCommand)
+// SENDERSTDIN: a sender (curl, gh, glab) reads its stdin as a request body, except a curl that reads its CONFIG from it
+// (-K - / --config - / /dev/stdin): a config line can name an output file (`output = x`)
+const STDIN_PATH_RX = /^(?:-|\/dev\/stdin|\/dev\/fd\/0)$/
+function senderTakesBody(w, n) {
+  if (!SENDERS.has(n)) return false
+  if (n !== 'curl') return true
+  // every word is read (a `--` can be the value of an option before it, `-d -- -K -`)
+  for (let i = 1; i < w.length; i++) {
+    const v = w[i].value
+    // the config read from the stdin: -K / --config with -, /dev/stdin or /dev/fd/0
+    const long = /^--conf(?:ig?)?(?:=(.*))?$/.exec(v)
+    if (long) { if (STDIN_PATH_RX.test(long[1] ?? w[i + 1]?.value ?? '-')) return false; continue }
+    const short = /^-[A-Za-z0-9]*K(.*)$/.exec(v)
+    if (short && !v.startsWith('--') && STDIN_PATH_RX.test(short[1] || (w[i + 1]?.value ?? '-'))) return false
+    // a variable read from the stdin (`--variable NAME@-`): its value can name the output or the config (--expand-*)
+    const variable = /^--variable(?:=(.*))?$/.exec(v)
+    if (variable && /@(?:-|\/dev\/stdin|\/dev\/fd\/0)$/.test(variable[1] ?? w[i + 1]?.value ?? '')) return false
+  }
+  return true
+}
 
 // A segment's group openers (`(` and `{`, also behind a control word or inside another opener) and closers (`)` and `}`,
 // with the redirections that may follow them: `{ ls; } 2>/dev/null | ...`), and the command between them.
@@ -3618,8 +3638,11 @@ export function installFileDeny(command, opts = {}) {
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
-      if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg)))
-        || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd))) return true
+      // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
+      // its request body, so it counts as a stage that only reads (the stages after it are still judged)
+      const sendersRead = !usesTainted && hits.every((h) => h.kind === 'ancestor')
+      if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg), sendersRead))
+        || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd, sendersRead))) return true
       moveCwd(ownMove, seg, ctx, cwdReaches)
       continue
     }
