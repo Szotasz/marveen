@@ -17,6 +17,10 @@ export interface VoiceCallContext {
   /** GROMZOVOICELANG1208: the call's language: the one the owner picked in the app (sent with the request), else the
    *  install's (DASHBOARD_LANG). Absent, the instructions name none (a test's context). */
   language?: VoiceLanguage
+  /** The language the app sent with the request, as sent; absent for an app that sends none. Only this one goes to a
+   *  provider's transcription (gazda-döntés 2026-12-09, GROMZOVOICEIOSADAPT1208: the language always comes from the
+   *  app's setting; without one, the call is as before). */
+  appLanguage?: string
 }
 
 /** The languages a call may be set to: the app's own (AppLanguage resolved: hu or en). */

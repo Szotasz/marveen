@@ -145,7 +145,11 @@ export async function issueVoiceToken(req: { agent: string; main?: boolean; prov
       ? deps.call(req.agent)
       : { agentName: req.agent, team: [], nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
     // GROMZOVOICELANG1208: the language the owner picked in the app, else the install's.
-    const call: VoiceCallContext = { ...base, language: callLanguage(req.language, deps.setting('DASHBOARD_LANG')) }
+    const call: VoiceCallContext = {
+      ...base,
+      language: callLanguage(req.language, deps.setting('DASHBOARD_LANG')),
+      ...(req.language === undefined ? {} : { appLanguage: req.language }),
+    }
     grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, ...(req.voice === undefined ? {} : { voice: req.voice }), setting: deps.setting, fetch: deps.fetch, call })
   } catch (err) {
     // Only this module's own codes leave; anything else (a network error with a URL in it) becomes one fixed code.
@@ -288,16 +292,17 @@ export function openAiSessionSettings(setting: (key: string) => string): OpenAiS
  *  (GROMZOVOICEIOSADAPT1208): "hu" came back in the session, and an unknown code made the whole request a 400. */
 export const OPENAI_TRANSCRIPTION_LANGUAGES: readonly string[] = ['hu', 'en']
 
-/** The call's language for the transcription, or undefined when it is not on the list: then the field is left out
- *  and the call still starts, with the language detected by the provider. */
+/** The app's language for the transcription, or undefined when the app sent none or it is not on the list: then the
+ *  field is left out and the call still starts, with the language detected by the provider. */
 export function openAiTranscriptionLanguage(language: string | undefined): string | undefined {
   return language !== undefined && OPENAI_TRANSCRIPTION_LANGUAGES.includes(language) ? language : undefined
 }
 
 /** The secret's request body: everything the session may do is fixed here. */
 export function openAiSecretRequest(main: boolean, call: VoiceCallContext, chosen: OpenAiSessionSettings): Record<string, unknown> {
-  // The same language the instructions speak: without it the owner's first words came back in other scripts.
-  const language = openAiTranscriptionLanguage(call.language)
+  // The app's language (the instructions speak it too): without it the owner's first words came back in other scripts.
+  // An app that sends none gets the session as before, with no transcription language.
+  const language = openAiTranscriptionLanguage(call.appLanguage)
   return {
     expires_after: { anchor: 'created_at', seconds: OPENAI_SECRET_TTL_S },
     session: {
