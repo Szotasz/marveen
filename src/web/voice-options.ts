@@ -134,7 +134,7 @@ async function readElevenLabsVoices(key: string, fetch: VoiceFetch): Promise<Voi
   return out
 }
 
-async function elevenLabsVoices(key: string, deps: VoiceOptionsDeps): Promise<VoiceOption[]> {
+export async function elevenLabsVoices(key: string, deps: VoiceOptionsDeps): Promise<VoiceOption[]> {
   const fingerprint = keyFingerprint(key)
   const now = deps.nowMs()
   const hit = deps.cache.entry

@@ -10,6 +10,7 @@ import { mxdDashCall } from './mxd-dash.js'
 import { getSecret } from './vault.js'
 import { buildCallContext, issueVoiceToken, liveVoiceProviders, VOICE_PROVIDER_ADAPTERS, type VoiceCallContext, type VoiceFetch } from './voice-token.js'
 import { buildVoiceOptions, newVoiceListCache } from './voice-options.js'
+import { buildVoiceOptionsV2, newVoiceListsCache } from './voice-options-v2.js'
 import { startVoiceTokenServer } from './voice-token-server.js'
 
 /** One provider call may take this long. */
@@ -31,11 +32,13 @@ export function startLiveVoiceTokenServer(): { stop: () => void } {
   const base = { adapters: VOICE_PROVIDER_ADAPTERS, setting, secret: getSecret }
   // One ElevenLabs list cache for this process, bound to the key's fingerprint inside (voice-options.ts).
   const cache = newVoiceListCache()
+  const lists = newVoiceListsCache()
   return startVoiceTokenServer({
     call: (request, timeoutMs) => mxdDashCall(request, { timeoutMs }),
     enabled: () => liveVoiceProviders(base).length > 0,
     issue: (req) => issueVoiceToken(req, { ...base, fetch: providerFetch, call: callContext }),
     options: () => buildVoiceOptions({ ...base, fetch: providerFetch, nowMs: Date.now, cache }),
+    optionsV2: (req) => buildVoiceOptionsV2(req, { ...base, fetch: providerFetch, nowMs: Date.now, cache, lists }),
     mainAgentId: MAIN_AGENT_ID,
     record: (agent, provider) => {
       recordAction('voice_token_issued', `Live voice token issued for ${agent} (${provider})`, { agent, provider }, agent)

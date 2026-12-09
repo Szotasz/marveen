@@ -13,6 +13,7 @@ import { MxdDashError, type MxdDashCall, type MxdDashReply } from './mxd-dash.js
 import { VOICE_FIELD_RE, VoiceTokenError, type VoiceTokenGrant } from './voice-token.js'
 import { VOICE_LANGUAGES } from './voice-call-script.js'
 import type { VoiceOptions } from './voice-options.js'
+import { VOICE_MODEL_ID_RE, queryOk, type VoiceOptionsV2, type VoiceOptionsV2Request } from './voice-options-v2.js'
 
 /** mxd holds a `voice_request_wait` for 20 s (marveen-mxd voice_token.rs WAIT_S): the call's own limit is above it. */
 export const VOICE_WAIT_TIMEOUT_MS = 30_000
@@ -42,6 +43,8 @@ export interface VoiceServeDeps {
   issue: (req: { agent: string; main: boolean; provider?: string; voice?: string; language?: string }) => Promise<VoiceTokenGrant>
   /** The voice list for an options request (GROMZOVOICEPROVIDER1207 5a); throws a VoiceTokenError. */
   options: () => Promise<VoiceOptions>
+  /** The version 2 list (GROMZOVOICEPICKER1208, contract v3 C); throws a VoiceTokenError. */
+  optionsV2: (req: VoiceOptionsV2Request) => Promise<VoiceOptionsV2>
   mainAgentId: string
   /** The action-log row of a delivered grant: the agent and the provider, never the token. */
   record: (agent: string, provider: string) => void
@@ -54,6 +57,7 @@ const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 type VoiceRequest =
   | { kind: 'token'; id: string; agent: string; main: boolean; provider?: string; voice?: string; language?: string }
   | { kind: 'options'; id: string }
+  | { kind: 'options'; id: string; v: 2; req: VoiceOptionsV2Request }
 
 /** mxd's `request` object, checked: anything else is not served (and not answered: there is no id to answer).
  *  `kind` absent is a token request (an mxd from before step 5a sends no kind). */
@@ -61,6 +65,7 @@ function readRequest(v: unknown): VoiceRequest | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null
   const r = v as Record<string, unknown>
   if (typeof r.id !== 'string' || !REQUEST_ID_RE.test(r.id)) return null
+  if (r.kind === 'options' && r.v === 2) return readOptionsV2(r.id, r)
   if (r.kind === 'options') return { kind: 'options', id: r.id }
   if (r.kind !== undefined && r.kind !== null && r.kind !== 'token') return null
   if (typeof r.agent !== 'string' || !SLUG_RE.test(r.agent)) return null
@@ -85,6 +90,21 @@ function readRequest(v: unknown): VoiceRequest | null {
   return { kind: 'token', id: r.id, agent: r.agent, main, ...(provider === undefined ? {} : { provider }), ...(voice === undefined ? {} : { voice }), ...(language === undefined ? {} : { language }) }
 }
 
+/** GROMZOVOICEPICKER1208 (contract v3 B): a version 2 list request, each field in mxd's own shape (provider, model,
+ *  query; none required). One out of shape is not served: mxd lets none through, so it would be a broken mxd. */
+function readOptionsV2(id: string, r: Record<string, unknown>): VoiceRequest | null {
+  const req: VoiceOptionsV2Request = {}
+  const field = (k: 'provider' | 'model' | 'query', ok: (s: string) => boolean): boolean => {
+    const x = r[k]
+    if (x === undefined || x === null) return true
+    if (typeof x !== 'string' || !ok(x)) return false
+    req[k] = x
+    return true
+  }
+  if (!field('provider', (s) => PROVIDER_RE.test(s)) || !field('model', (s) => VOICE_MODEL_ID_RE.test(s)) || !field('query', queryOk)) return null
+  return { kind: 'options', id, v: 2, req }
+}
+
 /** One round: wait for a request, serve it, answer it. Never throws. */
 export async function serveOneVoiceRequest(deps: VoiceServeDeps): Promise<VoiceRound> {
   if (!deps.enabled()) return 'off'
@@ -102,7 +122,7 @@ export async function serveOneVoiceRequest(deps: VoiceServeDeps): Promise<VoiceR
   if (waited.request === null || waited.request === undefined) return 'idle'
   const req = readRequest(waited.request)
   if (!req) return 'bad_reply'
-  if (req.kind === 'options') return answerOptions(req.id, deps)
+  if (req.kind === 'options') return answerOptions(req.id, 'v' in req ? () => deps.optionsV2(req.req) : deps.options, deps)
 
   let answer: Record<string, unknown>
   let grant: VoiceTokenGrant | null = null
@@ -135,11 +155,11 @@ export async function serveOneVoiceRequest(deps: VoiceServeDeps): Promise<VoiceR
 
 /** An options request: the list or a fixed code, never a token field (mxd sends an options request's answer only as
  *  options, Dani 38891, 2.). Nothing is recorded: the list holds no secret and grants nothing. */
-async function answerOptions(id: string, deps: VoiceServeDeps): Promise<VoiceRound> {
+async function answerOptions(id: string, list: () => Promise<VoiceOptions | VoiceOptionsV2>, deps: VoiceServeDeps): Promise<VoiceRound> {
   let answer: Record<string, unknown>
   let listed = false
   try {
-    answer = { options: await deps.options() }
+    answer = { options: await list() }
     listed = true
   } catch (err) {
     answer = { error: err instanceof VoiceTokenError ? err.code : 'issuer_failed' }
