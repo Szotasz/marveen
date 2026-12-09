@@ -129,6 +129,12 @@ Fix: in the claude.ai field set `channelsEnabled` to `true`, and add the `gromzo
 
 Check: the Skipped sources line of the `/status` command. The dashboard's Gromzo card also signals it if the `remote-settings.json` in the agent's config folder (the local cache of the organization setting) takes out the Gromzo channel, or if the agent's latest Gromzo MCP log contains the `Channel notifications skipped: plugin gromzo-channel ... approved channels allowlist` line.
 
+### When the list leaves the main channel out (channel drop guard)
+
+If the `managed-settings.json` on your machine has an `allowedChannelPlugins` list, it replaces the default one. A channel whose plugin is not on it has its inbound messages dropped by Claude Code from the session's next start, while the bot runs and the replies go out. This happens when the setup of another channel creates the list without adding the channel that is already in use.
+
+The dashboard notices this from three signals and alerts the owner: the list leaves the main channel's plugin out; the session's MCP log has the "Channel notifications skipped" line; or (on Telegram) the plugin logged a message and a minute later the session's transcript still has no trace of it. `channels.sh` prints the same at launch. The alert carries the fix command (`scripts/lib/managed-settings-write.py ... --add-plugin <plugin>@<marketplace>`, with root rights); restart the session afterwards. The guard only reports: it writes nothing into the file and restarts nothing.
+
 ### Commands in the main chat (without a turn)
 
 Marveen answers the owner's slash commands (`/status`, `/queue`, `/runs`, `/model`, `/usage`, …) **in the same chat, with the same bot**, from measured data, **without a main-session turn** (0 model tokens). No separate bot, token or setting is needed.
