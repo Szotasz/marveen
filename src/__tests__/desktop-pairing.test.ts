@@ -10,7 +10,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
@@ -58,6 +58,7 @@ let sshDir: string
 let listening: Set<number>
 let ended: number[]
 let nowMs: number
+let endedCount = 1
 
 function deps() {
   return {
@@ -65,7 +66,7 @@ function deps() {
     keyscan: async () => `127.0.0.1 ssh-ed25519 ${HOST_KEY}\n`,
     readFile: () => null,
     portInUse: async (p: number) => listening.has(p),
-    endSession: (p: number) => { ended.push(p); return 1 },
+    endSession: (p: number) => { ended.push(p); return endedCount },
     now: () => nowMs,
   }
 }
@@ -313,6 +314,39 @@ describe('unpairing', () => {
     expect(u.status).toBe(200)
     expect(u.json()).toMatchObject({ unpaired: true, sshRemoved: true, deviceKeyRevoked: true, desktopDeleted: true, sessionsEnded: 1 })
     await expectGone(j.desktopId, k.installId, j.listenPort)
+  })
+
+  it('review D / TROY-03: a line that could not be removed is not a success, and the owner is told to remove it by hand', async () => {
+    for (const how of ['owner', 'machine'] as const) {
+      const { r, k } = await pair()
+      const j = r.json()
+      const key = findDeviceKeyByInstallId(k.installId)!
+      h.notes.length = 0
+      chmodSync(sshDir, 0o500)
+      let u
+      try {
+        u = how === 'owner'
+          ? await call('DELETE', `/api/desktops/${j.desktopId}/pairing`, SESSION)
+          : await call('POST', '/api/desktops/self/unpair', { kind: 'device', device: key.name, deviceId: key.id, scope: 'desktop' })
+      } finally { chmodSync(sshDir, 0o700) }
+      expect(u.status, how).toBe(500)
+      expect(u.json(), how).toMatchObject({ code: 'ssh_line_not_removed', sshRemoved: false, sshRemoveFailed: true })
+      expect(authorizedKeys(), how).toContain(k.installId)
+      expect(h.notes.join('\n'), how).toMatch(/NEM sikerült törölni/)
+    }
+  })
+
+  it('review D: a line already gone is still a success, and "the server ended it" only when a session was ended', async () => {
+    const { r, k } = await pair()
+    const j = r.json()
+    writeFileSync(join(sshDir, 'authorized_keys'), authorizedKeys().split('\n').filter((l) => !l.includes(k.installId)).join('\n'))
+    h.notes.length = 0
+    endedCount = 0
+    const u = await call('DELETE', `/api/desktops/${j.desktopId}/pairing`, SESSION)
+    expect(u.status).toBe(200)
+    expect(u.json()).toMatchObject({ unpaired: true, sshRemoved: false, sshRemoveFailed: false, sessionsEnded: 0 })
+    expect(h.notes.join('\n')).not.toMatch(/bontotta/)
+    endedCount = 1
   })
 
   it('the shared token alone cannot withdraw a pairing', async () => {

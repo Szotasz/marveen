@@ -328,6 +328,8 @@ export interface DesktopUnpairOutcome {
   desktopId: string
   installId: string
   sshRemoved: boolean
+  /** The line could not be removed (not merely absent): it still lets the machine connect, remove it by hand. */
+  sshRemoveFailed: boolean
   deviceKeyRevoked: boolean
   desktopDeleted: boolean
   /** Session processes ended; null when this platform cannot tell (the live session lasts until it drops). */
@@ -340,9 +342,11 @@ export async function unpairDesktop(desktopId: string, deps: Pick<DesktopEnrollD
   const p = getDesktopPairing(desktopId)
   if (!p) return null
   let sshRemoved = false
+  let sshRemoveFailed = false
   try {
     sshRemoved = (await removeEnrolledKey({ sshDir: deps.sshDir, installId: p.install_id })).removed
   } catch (err) {
+    sshRemoveFailed = true
     logger.error({ err, desktopId }, 'desktop unpair: authorized_keys removal failed')
   }
   const key = findDeviceKeyByInstallId(p.install_id)
@@ -354,7 +358,7 @@ export async function unpairDesktop(desktopId: string, deps: Pick<DesktopEnrollD
   try { sessionsEnded = deps.endSession(p.listen_port) } catch (err) {
     logger.error({ err, desktopId }, 'desktop unpair: ending the live session failed')
   }
-  return { desktopId, installId: p.install_id, sshRemoved, deviceKeyRevoked, desktopDeleted, sessionsEnded }
+  return { desktopId, installId: p.install_id, sshRemoved, sshRemoveFailed, deviceKeyRevoked, desktopDeleted, sessionsEnded }
 }
 
 // --- Status ----------------------------------------------------------------------

@@ -354,7 +354,7 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (!getDesktopPairing(id)) return fail('not_found', 'No paired machine with this desktop id', 404)
     const r = await unpairDesktop(id, desktopEnrollDeps.make())
     const restartAgents = reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
-    json(res, { ...unpairAnswer(r!), restartAgents })
+    json(res, { ...unpairAnswer(r!), restartAgents }, r!.sshRemoveFailed ? 500 : 200)
     return true
   }
 
@@ -378,7 +378,7 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (getDesktopPairing(id)) {
       const r = await unpairDesktop(id, desktopEnrollDeps.make())
       const restartAgents = reportUnpair(r!, ctx.auth?.kind ?? 'unknown', 'owner')
-      json(res, { deleted: true, restartAgents, unpaired: unpairAnswer(r!) })
+      json(res, { deleted: true, restartAgents, unpaired: unpairAnswer(r!) }, r!.sshRemoveFailed ? 500 : 200)
       return true
     }
     if (!deleteDesktop(id)) return fail('not_found', 'Desktop not found', 404)
@@ -400,6 +400,8 @@ function unpairAnswer(r: DesktopUnpairOutcome): Record<string, unknown> {
     unpaired: true,
     desktopId: r.desktopId,
     sshRemoved: r.sshRemoved,
+    sshRemoveFailed: r.sshRemoveFailed,
+    ...(r.sshRemoveFailed ? { code: 'ssh_line_not_removed', error: 'The pairing is withdrawn, but its SSH line could not be removed: remove it by hand' } : {}),
     deviceKeyRevoked: r.deviceKeyRevoked,
     desktopDeleted: r.desktopDeleted,
     // null: this platform cannot end the live session; it lasts until it drops (the line is gone, it cannot return).
@@ -415,7 +417,12 @@ export function reportUnpair(r: DesktopUnpairOutcome, actor: string, by: 'owner'
   audit('desktop.unpair', r.desktopId, `the paired machine was withdrawn (${by})`, null, { by })
   void notifySecurityEvent(
     `🖥️ Asztal-párosítás visszavonva: ${r.desktopId} (${by === 'machine' ? 'a gép eltávolítója kérte' : by === 'device-key' ? 'az eszközkulcs törlésével' : 'a dashboardról'}). ` +
-      (r.sessionsEnded === null ? 'Az élő kapcsolat a saját megszakadásáig él, újra nem épülhet fel.' : 'Az élő kapcsolatot a szerver bontotta.'),
+      (r.sshRemoveFailed
+        ? `⚠️ A gép SSH-kulcssorát az authorized_keys-ből NEM sikerült törölni (marveen-remote:${r.installId}), kézzel kell, különben a gép újra kapcsolódhat. `
+        : '') +
+      (r.sessionsEnded === null
+        ? (r.sshRemoveFailed ? 'Az élő kapcsolat a saját megszakadásáig él.' : 'Az élő kapcsolat a saját megszakadásáig él, újra nem épülhet fel.')
+        : r.sessionsEnded > 0 ? 'Az élő kapcsolatot a szerver bontotta.' : 'Élő kapcsolat nem volt.'),
   )
   return resyncDesktopMcp()
 }
@@ -502,7 +509,8 @@ async function handleSelfUnpair(ctx: RouteContext): Promise<true> {
   const r = await unpairDesktop(pairing.desktop_id, { sshDir: live.sshDir, endSession: () => null })
   if (!r) { json(res, { error: 'No pairing for this key', code: 'not_found' }, 404); return true }
   const flushed = new Promise<void>((resolve) => { res.once('finish', () => resolve()); setTimeout(resolve, 2000).unref?.() })
-  json(res, { ...unpairAnswer(r), sessionsEnded: undefined })
+  // A non-2xx tells the uninstaller the machine is not cleanly withdrawn (TROY-20261209-03).
+  json(res, { ...unpairAnswer(r), sessionsEnded: undefined }, r.sshRemoveFailed ? 500 : 200)
   await flushed
   await new Promise((resolve) => setTimeout(resolve, 250))
   try { r.sessionsEnded = live.endSession(pairing.listen_port) } catch (err) {
