@@ -31,7 +31,7 @@
  *       is on, and to every sub-agent always (EXTRA_HOOKS_PAIR there; the
  *       switch file itself is denied to every agent);
  *   (b) while the switch is on, the file is agent-writable, so only
- *       AGENT_WRITABLE_EXTRA_HOOK_EVENTS (PreToolUse, PostToolUse, Elicitation) load and no
+ *       AGENT_WRITABLE_EXTRA_HOOK_EVENTS (PreToolUse, PostToolUse) load and no
  *       "scope": "main" entry does; the rest is skipped and logged. Off, the
  *       file is the operator's and keeps the full set. Stated limit: switching
  *       it off does not vet what was written while it was on;
@@ -100,16 +100,11 @@ export const EXTRA_HOOK_EVENTS = [
  * PreCompact put their output into the session as hook context (which the harness reads as user feedback, outside the
  * trusted-peer envelope), and Stop, SubagentStop, Notification, SessionEnd and PostToolUseFailure are not a gate. A
  * PreToolUse or PostToolUse hook can still answer the model (a deny reason, additionalContext), but only tied to one
- * tool call (stated limit). Elicitation is accepted here deliberately, and it IS more than the other two: with the
- * switch on, the main agent can answer a NAMED MCP server's elicitation (the server's own "ask the human" question,
- * which a bypass-permissions session does not answer either) in every sub-agent, accept plus any content, instead of
- * the human. That is a protocol-level answer, not code execution (an agent that writes this file can already run code
- * through local-hooks/). Accepted by the install owner as a design choice, so the limits are in code: an Elicitation
- * entry needs a literal server-name matcher (validateEntry), it is never fail-closed (failClosed is PreToolUse-only,
- * a crashing hook leaves the dialog to the user), and the owner's change notice names the servers it covers.
- * With the switch off the file is the operator's own and keeps the full set.
+ * tool call (stated limit). An Elicitation extra is operator-only: an MCP server's elicitation is often the one point
+ * where a person approves an action directly, so no agent may write a hook that answers it. With the switch off the
+ * file is the operator's own and keeps the full set, Elicitation included (literal server name, see validateEntry).
  */
-export const AGENT_WRITABLE_EXTRA_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'Elicitation'] as const
+export const AGENT_WRITABLE_EXTRA_HOOK_EVENTS = ['PreToolUse', 'PostToolUse'] as const
 export const EXTRA_HOOKS_SWITCH_KEY = 'EXTRA_HOOKS_MAIN_AGENT_WRITE'
 
 const ENTRY_KEYS = new Set(['event', 'matcher', 'script', 'timeout', 'failClosed', 'scope', 'description'])
@@ -199,7 +194,7 @@ function validateEntry(raw: unknown, i: number, deps: ExtraHookDeps, reserved: s
   if (deps.agentWritable) {
     if (!(AGENT_WRITABLE_EXTRA_HOOK_EVENTS as readonly string[]).includes(event)) {
       return `${at}: event ${event} is refused while ${EXTRA_HOOKS_SWITCH_KEY} is on (the main agent may write this file): ` +
-        `only ${AGENT_WRITABLE_EXTRA_HOOK_EVENTS.join(', ')}, no context injector or non-gate event`
+        `only ${AGENT_WRITABLE_EXTRA_HOOK_EVENTS.join(' and ')}, no context injector or non-gate event`
     }
     if (scope === 'main') {
       return `${at}: "scope": "main" is refused while ${EXTRA_HOOKS_SWITCH_KEY} is on ` +

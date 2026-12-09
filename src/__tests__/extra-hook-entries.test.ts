@@ -218,9 +218,9 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
   const agentDeps = () => ({ ...deps, agentWritable: true })
   const NON_GATE = EXTRA_HOOK_EVENTS.filter((e) => !(AGENT_WRITABLE_EXTRA_HOOK_EVENTS as readonly string[]).includes(e))
 
-  it('the allowed events are exactly PreToolUse, PostToolUse and Elicitation, and every other event is a refused one', () => {
-    expect([...AGENT_WRITABLE_EXTRA_HOOK_EVENTS]).toEqual(['PreToolUse', 'PostToolUse', 'Elicitation'])
-    expect(NON_GATE).toEqual(['PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification'])
+  it('the allowed events are exactly PreToolUse and PostToolUse, and every other event is a refused one', () => {
+    expect([...AGENT_WRITABLE_EXTRA_HOOK_EVENTS]).toEqual(['PreToolUse', 'PostToolUse'])
+    expect(NON_GATE).toEqual(['PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification', 'Elicitation'])
   })
 
   it.each(NON_GATE)('%s is refused, with a reason that names the switch', (event) => {
@@ -231,7 +231,7 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
   })
 
   it('"scope": "main" is refused, for a gate event too', () => {
-    for (const event of ['PreToolUse', 'PostToolUse', 'Elicitation']) {
+    for (const event of ['PreToolUse', 'PostToolUse']) {
       const r = parseExtraHookEntries({ entries: [{ ...ok, event, failClosed: event === 'PreToolUse', scope: 'main' }] }, agentDeps())
       expect(r.entries).toEqual([])
       expect(r.errors[0]).toMatch(/"scope": "main" is refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on/)
@@ -250,20 +250,24 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
     expect(r.errors.map((e) => e.slice(0, 11))).toEqual(['entries[0]:', 'entries[2]:', 'entries[4]:'])
   })
 
-  it('Elicitation loads with the switch on and off, is never fail-closed, and an unknown event is still refused', () => {
+  it('Elicitation is operator-only: refused with the switch on, loads with it off, is never fail-closed, an unknown event is still refused', () => {
     const elicit = { event: 'Elicitation', matcher: 'gmail-google', script: 'local-hooks/gate.py', failClosed: false }
-    for (const d of [deps, agentDeps()]) {
-      const r = parseExtraHookEntries({ entries: [elicit, { ...elicit, failClosed: true }, { ...elicit, event: 'ElicitationResult' }] }, d)
-      expect(r.entries.map((e) => [e.event, e.matcher, e.scope])).toEqual([['Elicitation', '^gmail-google$', 'subagents']])
-      expect(r.errors).toHaveLength(2)
-      expect(r.errors[0]).toMatch(/failClosed is only allowed on PreToolUse/)
-      expect(r.errors[1]).toMatch(/event must be one of/)
-    }
+    const entries = [elicit, { ...elicit, failClosed: true }, { ...elicit, event: 'ElicitationResult' }]
+    const on = parseExtraHookEntries({ entries }, agentDeps())
+    expect(on.entries).toEqual([])
+    expect(on.errors).toHaveLength(3)
+    for (const e of on.errors.slice(0, 2)) expect(e).toMatch(/^entries\[\d\]: event Elicitation is refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on.*only PreToolUse and PostToolUse/)
+    expect(on.errors[2]).toMatch(/event must be one of/)
+    const off = parseExtraHookEntries({ entries }, deps)
+    expect(off.entries.map((e) => [e.event, e.matcher, e.scope])).toEqual([['Elicitation', '^gmail-google$', 'subagents']])
+    expect(off.errors).toHaveLength(2)
+    expect(off.errors[0]).toMatch(/failClosed is only allowed on PreToolUse/)
+    expect(off.errors[1]).toMatch(/event must be one of/)
   })
 
   it('the written Elicitation matcher is anchored: it covers that server name and no other', () => {
     for (const name of ['gmail', '-', 'l-g', 'gmail-google']) {
-      const e = parseExtraHookEntries({ entries: [{ event: 'Elicitation', matcher: name, script: 'local-hooks/gate.py', failClosed: false }] }, agentDeps()).entries[0]
+      const e = parseExtraHookEntries({ entries: [{ event: 'Elicitation', matcher: name, script: 'local-hooks/gate.py', failClosed: false }] }, deps).entries[0]
       expect(e.matcher).toBe(`^${name}$`)
       expect(new RegExp(e.matcher!).test(name)).toBe(true)
       for (const other of ['gmail-google', 'google-drive', 'x-gmail']) if (other !== name) expect(new RegExp(e.matcher!).test(other)).toBe(false)
@@ -277,13 +281,11 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
     ['a wildcard', '*', /not a valid regular expression/], ['a regex', 'gmail.*', /one literal MCP server name/],
     ['an alternation', 'gmail-google|drive', /one literal MCP server name/], ['a dot', 'gmail.google', /one literal MCP server name/],
     ['a trailing space', 'gmail-google ', /one literal MCP server name/], ['a newline', 'gmail-google\n', /one literal MCP server name/],
-  ])('an Elicitation entry with %s is refused, switch on or off', (_label, matcher, why) => {
-    for (const d of [deps, agentDeps()]) {
-      const r = parseExtraHookEntries({ entries: [{ event: 'Elicitation', ...(matcher === undefined ? {} : { matcher }), script: 'local-hooks/gate.py', failClosed: false }] }, d)
-      expect(r.entries).toEqual([])
-      expect(r.errors).toHaveLength(1)
-      expect(r.errors[0]).toMatch(why)
-    }
+  ])('an Elicitation entry with %s is refused (switch off: the only mode that loads one)', (_label, matcher, why) => {
+    const r = parseExtraHookEntries({ entries: [{ event: 'Elicitation', ...(matcher === undefined ? {} : { matcher }), script: 'local-hooks/gate.py', failClosed: false }] }, deps)
+    expect(r.entries).toEqual([])
+    expect(r.errors).toHaveLength(1)
+    expect(r.errors[0]).toMatch(why)
   })
 
   it('an Elicitation entry that was refused before the event existed switches on with unchanged bytes: the notice still goes out', () => {
