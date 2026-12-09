@@ -236,10 +236,12 @@ describe('validation', () => {
     expect(h.vault.get('desktop-endpoint-desk-1')).toBe(ENDPOINT)
   })
 
-  it('http is accepted (a Tailscale or LAN address), and the main agent may be listed', async () => {
+  it('http is accepted (a Tailscale or LAN address); the main agent may not be listed (it has no desktop proxy)', async () => {
     const { MAIN_AGENT_ID } = await import('../config.js')
-    const r = await call('POST', '/api/desktops', SESSION, { id: 'desk-2', endpointUrl: 'http://desk-2.tailnet.example:8000/mcp', allowedAgents: [MAIN_AGENT_ID] })
+    const r = await call('POST', '/api/desktops', SESSION, { id: 'desk-2', endpointUrl: 'http://desk-2.tailnet.example:8000/mcp', allowedAgents: ['geri'] })
     expect(r.status).toBe(201)
+    const main = await call('POST', '/api/desktops', SESSION, { id: 'desk-3', endpointUrl: 'http://desk-3.tailnet.example:8000/mcp', allowedAgents: [MAIN_AGENT_ID] })
+    expect([main.status, main.json().code]).toEqual([400, 'bad_agents'])
   })
 
   it.each([[59], [28801], [0], [-5], [1.5], ['600']])('a lease with ttlSeconds %s is 400 bad_ttl', async (ttl) => {
@@ -321,7 +323,9 @@ describe('release, revoke and the sweep', () => {
     await call('POST', '/api/desktops/desk-1/lease', ownToken('geri'))
     const r = await call('POST', '/api/desktops/desk-1/revoke', SESSION)
     expect(r.status).toBe(200)
-    expect(r.json()).toEqual({ revoked: true, agent: 'geri' })
+    expect(r.json()).toEqual({ revoked: true, agent: 'geri', restartAgents: [] })
+    // The revoke took the desktop from the holder, not only the lease.
+    expect((await call('GET', '/api/desktops', SESSION)).json().desktops[0].allowedAgents).toEqual([])
     expect(getDb().prepare('SELECT end_reason FROM desktop_leases').get()).toEqual({ end_reason: 'revoked' })
     expect((await call('POST', '/api/desktops/desk-1/revoke', SESSION)).json()).toEqual({ revoked: false })
     expect((await call('POST', '/api/desktops/nope/revoke', SESSION)).status).toBe(404)

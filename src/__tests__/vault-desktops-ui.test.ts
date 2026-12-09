@@ -70,10 +70,9 @@ describe('the desktops section of the Vault page', () => {
     expect(JS).toContain('idInput.disabled = !!entry')
   })
 
-  it('the agent checkboxes start unchecked for a new desktop, the main agent is offered first, and the hint says an empty list means nobody', () => {
+  it('the agent checkboxes start unchecked for a new desktop, the main agent is not offered, and the hint says an empty list means nobody', () => {
     expect(JS).toContain('_renderDesktopAgentChecks(entry ? entry.allowedAgents || [] : [])')
-    expect(JS).toContain('_desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]')
-    expect(JS).not.toContain('!== mainAgentId())\n')
+    expect(JS).toContain('_desktopAgents = names.filter(n => n !== mainAgentId())')
     expect(keysOf(HU).get('vault.desktop.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, az asztalt senki nem bérelheti.')
   })
 
@@ -91,22 +90,25 @@ describe('the desktops section of the Vault page', () => {
       const boxes = [...box.innerHTML.matchAll(/<input type="checkbox" value="([^"]*)"( checked)?>/g)]
       return { html: box.innerHTML, all: boxes.map((m) => m[1]), ticked: boxes.filter((m) => m[2]).map((m) => m[1]) }
     }
-    const gone = render(['main', 'a'], ['a', 'ghost'])
-    expect(gone.all).toEqual(['main', 'a', 'ghost'])
+    const gone = render(['a'], ['a', 'ghost'])
+    expect(gone.all).toEqual(['a', 'ghost'])
     expect(gone.ticked).toEqual(['a', 'ghost'])
     const failed = render([], ['a', 'b'])
     expect(failed.ticked).toEqual(['a', 'b'])
-    const fresh = render(['main', 'a'], [])
-    expect(fresh.all).toEqual(['main', 'a'])
+    const fresh = render(['a'], [])
+    expect(fresh.all).toEqual(['a'])
     expect(fresh.ticked).toEqual([])
+    // An old row that still allows the main agent: no box for it, so the next save drops it.
+    const old = render(['a'], ['main', 'a'])
+    expect(old.all).toEqual(['a'])
     const none = render([], [])
     expect(none.all).toEqual([])
     expect(none.html).toContain('vault.desktop.form.no_agents')
   })
 
-  it('the main agent is offered first even when the agent list fails, and the desktops are still shown', async () => {
-    // Run the real load function with a stubbed fetch: a failed agent list must not leave the form without the main
-    // agent (U4), and must not keep the desktops from being drawn.
+  it('the main agent is never offered, and a failing agent list still shows the desktops', async () => {
+    // Run the real load function with a stubbed fetch: the main agent has no desktop proxy (the server refuses it),
+    // and a failed agent list must not keep the desktops from being drawn.
     const src = between(JS, 'async function loadDesktops(', '\nfunction renderDesktops')
     expect(src.length).toBeGreaterThan(100)
     const load = async (agents: () => Promise<unknown>) => {
@@ -120,14 +122,14 @@ describe('the desktops section of the Vault page', () => {
       return { ...out, drawn }
     }
     const ok = await load(() => Promise.resolve({ ok: true, json: async () => [{ name: 'a' }, { name: 'main' }] }))
-    expect(ok._desktopAgents).toEqual(['main', 'a'])
+    expect(ok._desktopAgents).toEqual(['a'])
     for (const failing of [
       () => Promise.resolve({ ok: false, json: async () => ({ error: 'x' }) }),
       () => Promise.reject(new Error('network')),
       () => Promise.resolve({ ok: true, json: async () => { throw new Error('bad json') } }),
     ]) {
       const r = await load(failing)
-      expect(r._desktopAgents).toEqual(['main'])
+      expect(r._desktopAgents).toEqual([])
       expect(r._desktops).toEqual([{ id: 'd1' }])
       expect(r.drawn).toBe(1)
     }
@@ -161,7 +163,7 @@ describe('the desktops section of the Vault page', () => {
     expect(JS).toMatch(/\$\{\s*d\.lease\s*\?[\s\S]{0,600}?desktop-revoke-btn/)
   })
 
-  it('phase 3b: after a save or a delete the section names the agents to restart, as plain text', () => {
+  it('phase 3b: after a save, a delete or a revoke the section names the agents to restart, as plain text', () => {
     expect(SECTION).toMatch(/<div class="web-login-note" id="desktopRestartNote" hidden><\/div>/)
     const fn = between(JS, 'function _showDesktopRestartNote(agents) {', '\n}\n')
     expect(fn.length).toBeGreaterThan(100)
@@ -170,12 +172,14 @@ describe('the desktops section of the Vault page', () => {
     expect(fn).toContain("note.textContent = t('vault.desktop.restart_note', { agents: agents.join(', ') })")
     expect(fn).toContain('note.hidden = false')
     expect(fn).not.toContain('innerHTML')
-    // Once after the save (create or change) and once after the delete, both on success only; DESKTOPPAIR1207 adds
-    // one after a machine is paired and one after its pairing is withdrawn. Each is pinned to its own success toast, so
-    // a call that slips into an error branch fails here even though the count stays 4.
-    expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(4)
+    // Once after the save (create or change), once after the delete and once after a revoke (review #3357 G: the
+    // holder leaves allowedAgents, so its proxy goes at the next restart); DESKTOPPAIR1207 adds one after a machine is
+    // paired and one after its pairing is withdrawn. Each is pinned to its own success toast, so a call that slips into
+    // an error branch fails here even though the count stays 5.
+    expect(JS.match(/_showDesktopRestartNote\(data\.restartAgents\)/g)).toHaveLength(5)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.saved'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.deleted'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
+    expect(JS).toMatch(/showToast\(t\('vault\.desktop\.toast\.revoked'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(JS).toMatch(/showToast\(t\(data\.replaced \? 'vault\.desktop\.pair\.toast\.repaired' : 'vault\.desktop\.pair\.toast\.paired'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(JS).toMatch(/showToast\(t\(data\.sessionsEnded === null \? 'vault\.desktop\.toast\.unpaired_live' : 'vault\.desktop\.toast\.unpaired'\), 'success'\)\s*\n\s*_showDesktopRestartNote\(data\.restartAgents\)/)
     expect(keysOf(HU).get('vault.desktop.restart_note')).toContain('{agents}')

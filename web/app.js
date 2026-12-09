@@ -7086,7 +7086,7 @@ async function agentCatalogStart(name, item, status, box) {
 // branch (bad-key and write-failed occur in both). An unknown reason keeps the server's own text.
 const ONB_AUTH_ERR_KEYS = {
   claude: { missing: 'missing', 'bad-token': 'bad_token', 'bad-key': 'bad_key', 'verify-failed': 'verify_failed', 'write-failed': 'write_failed' },
-  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed' },
+  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed', 'no-stored-key': 'router_no_stored_key' },
 }
 function onbAuthErrorText(d, router) {
   const key = ONB_AUTH_ERR_KEYS[router ? 'router' : 'claude'][d && d.reason]
@@ -9184,6 +9184,9 @@ function resetScheduleForm() {
     el.value = el.defaultValue = ''
   }
   document.getElementById('schedulePreCheckGroup').hidden = true
+  const commandEl = document.getElementById('scheduleCommand')
+  commandEl.value = commandEl.defaultValue = ''
+  document.getElementById('scheduleCommandGroup').hidden = true
   scheduleFrequency.value = 'daily'
   document.getElementById('scheduleTime').value = '09:00'
   document.getElementById('scheduleCustomCron').value = ''
@@ -9194,6 +9197,7 @@ function resetScheduleForm() {
   expandAnswers = []
   document.getElementById('scheduleEditName').value = ''
   document.getElementById('scheduleType').value = 'task'
+  document.getElementById('scheduleType').disabled = false
   document.getElementById('heartbeatTemplateGroup').hidden = true
   document.getElementById('heartbeatTemplate').value = ''
   saveScheduleBtn.disabled = false
@@ -9901,9 +9905,16 @@ function openEditSchedule(task) {
     preCheckTimeoutEl.value = preCheckTimeoutEl.defaultValue = task.preCheckTimeoutSeconds ?? ''
     document.getElementById('schedulePreCheckGroup').hidden = false
 
-    // Set type (heartbeat or task; custom types fall back to task)
+    // Set type (heartbeat, command or task; custom types fall back to task). A command task keeps its type
+    // (a save would otherwise rewrite it to 'task') and shows its command; the type is not editable here.
     const typeEl = document.getElementById('scheduleType')
-    typeEl.value = (task.type === 'heartbeat') ? 'heartbeat' : 'task'
+    typeEl.value = ['heartbeat', 'command'].includes(task.type) ? task.type : 'task'
+    if (task.type === 'command') {
+      typeEl.disabled = true
+      const commandEl = document.getElementById('scheduleCommand')
+      commandEl.value = commandEl.defaultValue = typeof task.command === 'string' ? task.command : ''
+      document.getElementById('scheduleCommandGroup').hidden = false
+    }
     document.getElementById('heartbeatTemplateGroup').hidden = typeEl.value !== 'heartbeat'
 
     // Set agent
@@ -10038,12 +10049,16 @@ saveScheduleBtn.addEventListener('click', async () => {
   const preCheckEl = document.getElementById('schedulePreCheck')
   if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null
   const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
+  // command is an owner field too (OWNEREXEC1109): sent only when changed
+  const commandEl = document.getElementById('scheduleCommand')
+  if (commandEl.value.trim() !== commandEl.defaultValue.trim()) advanced.command = commandEl.value.trim()
   if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {
     advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null
   }
 
   if (!name) { document.getElementById('scheduleName').focus(); return }
   if (!prompt) { document.getElementById('schedulePrompt').focus(); return }
+  if (type === 'command' && !commandEl.value.trim()) { commandEl.focus(); return }
   if (!schedule) { showToast(t('tasks.toast.select_schedule'), 'warn'); return }
 
   saveScheduleBtn.disabled = true
@@ -13037,11 +13052,11 @@ async function loadDesktops() {
   try {
     const [res, agentsRes] = await Promise.all([fetch('/api/desktops'), fetch('/api/agents').catch(() => null)])
     if (res.ok) _desktops = (await res.json()).desktops || []
-    // A failed agent list still leaves the main agent to offer, and does not keep the desktops from being drawn.
+    // A failed agent list does not keep the desktops from being drawn.
     const list = agentsRes && agentsRes.ok ? await agentsRes.json().catch(() => null) : null
     const names = (Array.isArray(list) ? list : []).map(a => a && a.name).filter(Boolean)
-    // Unlike a web login, the main agent may lease a desktop, so it is offered first.
-    _desktopAgents = [mainAgentId(), ...names.filter(n => n !== mainAgentId())]
+    // The main agent is not offered: it has no desktop proxy, so the server refuses it (validateDesktopAgents).
+    _desktopAgents = names.filter(n => n !== mainAgentId())
     renderDesktops()
   } catch { /* ignore */ }
 }
@@ -13159,6 +13174,7 @@ function renderDesktops() {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
         showToast(t('vault.desktop.toast.revoked'), 'success')
+        _showDesktopRestartNote(data.restartAgents)
         await loadDesktops()
       }
     } catch { showToast(t('vault.desktop.toast.error'), 'error') }
@@ -13283,13 +13299,11 @@ function _renderDesktopAgentChecks(checked) {
   if (!box) return
   // The save sends exactly the ticked boxes, so an agent already allowed keeps its ticked box even when the agent
   // list failed to load or no longer names it: an unrelated edit must not drop it from the allowlist.
-  const agents = [..._desktopAgents, ...checked.filter(a => !_desktopAgents.includes(a))]
+  // The main agent never gets a box, not even from an old row: the save would be refused.
+  const agents = [..._desktopAgents, ...checked.filter(a => !_desktopAgents.includes(a))].filter(a => a !== mainAgentId())
   if (agents.length === 0) { box.innerHTML = `<span class="web-login-hint">${escapeHtml(t('vault.desktop.form.no_agents'))}</span>`; return }
-  box.innerHTML = agents.map(a => {
-    const main = a === mainAgentId()
-    return `
-    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}${main ? ` ${escapeHtml(t('vault.desktop.form.main_agent'))}` : ''}</span></label>`
-  }).join('')
+  box.innerHTML = agents.map(a => `
+    <label class="web-login-agent"><input type="checkbox" value="${escapeHtml(a)}"${checked.includes(a) ? ' checked' : ''}> <span>${escapeHtml(a)}</span></label>`).join('')
 }
 
 function openDesktopForm(id) {
@@ -18627,8 +18641,11 @@ function onbRouterChoiceHtml(s) {
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="claude" checked>${escapeHtml(t('onboarding.router.choice_claude'))}</label>`
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="router">${escapeHtml(t('onboarding.router.choice_router'))}</label>`
     + `</div>`
-    + `<div id="onbRouterSection" hidden>`
+    // HOSTINGERWIZKEY1208: a key already stored (the owner's session only learns it) is used when the field stays empty;
+    // a pasted one replaces it. The value never comes to the browser.
+    + `<div id="onbRouterSection" hidden${r.keyStored ? ' data-key-stored="1"' : ''}>`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.key_label'))}</label>`
+    + (r.keyStored ? `<div class="onb-hint" id="onbRouterKeyStored">${escapeHtml(t('onboarding.router.key_stored'))}</div>` : '')
     + `<input id="onbRouterKey" type="password" class="onb-input" placeholder="sk-hstgr-..." autocomplete="off">`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.model_label'))}</label>`
     + `<select id="onbRouterModel" class="onb-input">${opts}</select>`
@@ -18816,11 +18833,12 @@ function wireOnboarding(step) {
       const token = router ? '' : (document.getElementById('onbToken').value || '').trim()
       const routerKey = router ? (document.getElementById('onbRouterKey').value || '').trim() : ''
       const routerModel = router ? (document.getElementById('onbRouterModel').value || '') : ''
-      if (router && !routerKey) { onbMsg(t('onboarding.router.key_empty'), true); return }
+      const useStored = router && !routerKey && !!(document.getElementById('onbRouterSection') || { dataset: {} }).dataset.keyStored
+      if (router && !routerKey && !useStored) { onbMsg(t('onboarding.router.key_empty'), true); return }
       if (!router && !token) { onbMsg(t('onboarding.step1.token_empty'), true); return }
       authBtn.disabled = true; onbMsg(t('onboarding.saving'))
       try {
-        const payload = router ? { routerKey, routerModel } : { token }
+        const payload = useStored ? { useStoredRouterKey: true, routerModel } : router ? { routerKey, routerModel } : { token }
         const res = await fetch('/api/onboarding/claude-auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         const d = await res.json().catch(() => ({}))
         if (!res.ok) { authBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : onbAuthErrorText(d, router), true); return }

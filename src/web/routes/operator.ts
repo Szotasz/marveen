@@ -49,7 +49,8 @@ import {
 import { OPERATOR_API_PREFIX } from '../operator-gate.js'
 import { createOperatorSession, OPERATOR_COOKIE_NAME, revokeOperatorSession } from '../operator-sessions.js'
 import type { QuotaSnapshot, QuotaWindow } from '../quota.js'
-import { getSystemStatus, type SystemStatus } from '../system-status.js'
+import { getSystemStatus, type HealthFact, type SystemStatus } from '../system-status.js'
+import { operatorFact } from '../operator-health-facts.js'
 import { getUpdateStatus, refreshUpdateStatus, type UpdateStatus } from '../update-checker.js'
 import { listSecrets, setSecret } from '../vault.js'
 import { syncSecret } from '../vault-bindings.js'
@@ -120,23 +121,75 @@ export function projectQuota(q: QuotaSnapshot): Record<string, unknown> {
 // out: CSATORNA/Párosítás (bot name + the owner's chat id) and
 // ÜTEMEZŐ/Következő (names the owner's tasks). A new upstream row stays hidden
 // until it is listed here.
-export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, readonly string[]>> = {
-  'MARVEEN': ['Verzió', 'Fő session', 'Dashboard', 'Modell', 'Fallback', 'Auth', 'Kontextus', 'Cache'],
-  'KERET': ['5 órás', 'Heti', 'Előfizetés'],
-  'ÜTEMEZŐ (24 óra)': ['Körök'],
-  'CSATORNA': ['Forgalom', 'Telegram plugin-patch', 'Hiba-napló (24 óra)'],
-  'RENDSZER': ['Claude Code', 'Tárhely'],
+// OPSERVERTEXTEN1208 (Samu 92212): each block and row also carries a stable key; the page translates the title and
+// the label by it (operator.health.block.<key>, operator.health.row.<key>). The Hungarian title and label stay in the
+// answer, so an older page keeps working.
+export const OPERATOR_HEALTH_ROWS: Readonly<Record<string, { key: string; rows: Readonly<Record<string, string>> }>> = {
+  'MARVEEN': {
+    key: 'marveen',
+    rows: { 'Verzió': 'version', 'Fő session': 'main_session', 'Dashboard': 'dashboard', 'Modell': 'model', 'Fallback': 'fallback', 'Auth': 'auth', 'Kontextus': 'context', 'Cache': 'cache' },
+  },
+  'KERET': { key: 'quota', rows: { '5 órás': 'five_hour', 'Heti': 'weekly', 'Előfizetés': 'subscription' } },
+  'ÜTEMEZŐ (24 óra)': { key: 'scheduler', rows: { 'Körök': 'runs' } },
+  'CSATORNA': { key: 'channel', rows: { 'Forgalom': 'traffic', 'Telegram plugin-patch': 'telegram_patch', 'Hiba-napló (24 óra)': 'error_log' } },
+  'RENDSZER': { key: 'system', rows: { 'Claude Code': 'claude_code', 'Tárhely': 'storage' } },
 }
 
-export function projectSystemStatus(s: SystemStatus): Array<{ title: string; rows: Array<{ label: string; value: string | null; error?: string }> }> {
-  const out: Array<{ title: string; rows: Array<{ label: string; value: string | null; error?: string }> }> = []
+/** The one code a failed health read answers (operator.health.code.<code> on the page). */
+export const OPERATOR_HEALTH_UNAVAILABLE = 'status_unavailable' as const
+
+// OPSERVERTEXTEN1208 part 2 (Dani 92470): a row carries its key, its Hungarian label and, when it passes the schema,
+// its fact. Never the value sentence and never an error text: both can hold a path or a message. A row whose
+// collector threw gets the fact collect_failed; its text goes to the server log once per change, by row key.
+export type OperatorHealthRow = { key: string; label: string; fact?: HealthFact }
+export type OperatorHealthBlock = { key: string; title: string; rows: OperatorHealthRow[] }
+
+// Samu #3412 note 3: once per change of the text, and at most once per ROW_LOG_INTERVAL_MS per row, so a message
+// that differs on every read (a pid, a time in it) does not log at every status read. The skipped count goes along.
+// A row that recovers keeps its entry, marked recovered (Samu 92533, Dani 6247342798): a failure after it is a new
+// episode, so it logs again even with the same text, but still at most once per interval. Deleting the entry let a
+// row that flaps between failing and measured log at every failing read.
+// pending: the text of a change (or a new episode) skipped inside the interval. It stays unlogged only until the
+// interval ends: a row that then still fails with it logs it, so an episode that began inside the interval and
+// lasts is not lost. skipped counts the changes and episodes, not the reads.
+export const ROW_LOG_INTERVAL_MS = 10 * 60_000
+type RowLog = { error: string; at: number; skipped: number; recovered: boolean; pending?: string }
+const loggedRowFailures = new Map<string, RowLog>()
+export function logRowFailure(key: string, error: string, now = Date.now()): void {
+  const last = loggedRowFailures.get(key)
+  if (last) {
+    if (last.error === error && !last.recovered && last.pending === undefined) return
+    if (now - last.at < ROW_LOG_INTERVAL_MS) {
+      if (last.recovered || last.pending !== error) last.skipped++
+      last.pending = error
+      last.recovered = false
+      return
+    }
+  }
+  loggedRowFailures.set(key, { error, at: now, skipped: 0, recovered: false })
+  logger.warn({ healthRow: key, error, ...(last?.skipped ? { skippedSinceLast: last.skipped } : {}) },
+    'operator health: a status row could not be measured')
+}
+export function markRowRecovered(key: string): void {
+  const last = loggedRowFailures.get(key)
+  if (last) last.recovered = true
+}
+
+export function projectSystemStatus(s: SystemStatus): OperatorHealthBlock[] {
+  const out: OperatorHealthBlock[] = []
   for (const block of s.blocks) {
     const allowed = OPERATOR_HEALTH_ROWS[block.title]
     if (!allowed) continue
-    const rows = block.rows
-      .filter(r => allowed.includes(r.label))
-      .map(r => (r.error ? { label: r.label, value: r.value, error: r.error } : { label: r.label, value: r.value }))
-    if (rows.length > 0) out.push({ title: block.title, rows })
+    const rows: OperatorHealthRow[] = []
+    for (const r of block.rows) {
+      if (!Object.hasOwn(allowed.rows, r.label)) continue
+      const key = allowed.rows[r.label]!
+      if (r.error !== undefined) logRowFailure(key, r.error)
+      else markRowRecovered(key)
+      const fact = r.error !== undefined ? { code: 'collect_failed' } : operatorFact(r.fact)
+      rows.push(fact ? { key, label: r.label, fact } : { key, label: r.label })
+    }
+    if (rows.length > 0) out.push({ key: allowed.key, title: block.title, rows })
   }
   return out
 }
@@ -219,6 +272,8 @@ function agentFromPath(ctx: RouteContext, raw: string): string | null {
  * agent's restart (manual-restart-gate.ts). The operator route never forwards a body, so an operator cannot
  * force; the owner route's hint (send {"force": true}) offers a step the operator cannot take. Not forcing is
  * the intended default: an operator does not cut the owner's running turn.
+ * OPSERVERTEXTEN1208: the page shows operator.agents.restart_blocked by the error code; this Hungarian text stays in
+ * the answer's message for an older page, and it is the hu.js value byte for byte.
  */
 export const OPERATOR_MAIN_RESTART_BLOCKED =
   'A fő ügynök éppen dolgozik (vagy az állapota nem olvasható), ezért az újraindítás nem indult el. ' +
@@ -339,11 +394,15 @@ export async function tryHandleOperator(ctx: RouteContext, webDir: string): Prom
   }
 
   if (path === '/api/operator/status' && method === 'GET') {
-    let health: ReturnType<typeof projectSystemStatus> | { error: string }
+    // OPSERVERTEXTEN1208 (Samu 92411): a failed read answers a fixed code the page translates; the raw message stays
+    // in `error` only as the fallback text an older page shows.
+    // Part 2 (Samu 92468 (a), Dani 92470): the raw message goes to the server log, never to the operator.
+    let health: ReturnType<typeof projectSystemStatus> | { code: typeof OPERATOR_HEALTH_UNAVAILABLE }
     try {
       health = projectSystemStatus(await getSystemStatus())
     } catch (err) {
-      health = { error: err instanceof Error ? err.message : String(err) }
+      logger.warn({ error: err instanceof Error ? err.message : String(err) }, 'operator health: the system status could not be read')
+      health = { code: OPERATOR_HEALTH_UNAVAILABLE }
     }
     json(res, {
       agents: listAgentSummaries().map(projectAgentRow),

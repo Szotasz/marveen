@@ -26,6 +26,8 @@ import { recordAction } from '../../action-log.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { claimedAgentOf } from '../vault-acl.js'
+import { agentTokensEnabled } from '../agent-tokens.js'
+import { MAIN_AGENT_ID } from '../../config.js'
 import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps } from '../desktop-forward.js'
 import { listAgentNames } from '../agent-config.js'
 import { desktopMcpDeps } from '../desktop-mcp.js'
@@ -120,9 +122,18 @@ function fullLease(l: LeaseRow) {
   return { desktopId: l.desktop_id, agent: l.agent, createdAt: l.created_at, expiresAt: l.expires_at }
 }
 
-/** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted). */
+/** The agent a caller speaks for: a sub-agent's own token, or the name the shared token claims (self-asserted).
+ *  With per-agent tokens on (AGENT_TOKENS) a claim is not an identity: every agent can present the shared token and
+ *  name any other agent, so only the own token speaks for an agent. Off (the default) the claim stays the only name. */
 function callerAgent(ctx: RouteContext): string | null {
-  return ctx.auth?.kind === 'token' && ctx.auth.tokenAgent ? ctx.auth.tokenAgent : claimedAgentOf(ctx.auth)
+  if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) return ctx.auth.tokenAgent
+  return agentTokensEnabled() ? null : claimedAgentOf(ctx.auth)
+}
+
+/** A shared-token caller that claims an agent while per-agent tokens are on: refused with its own code, so the
+ *  agent learns to use its own token rather than that it named no agent. */
+function claimWithoutOwnToken(ctx: RouteContext): boolean {
+  return agentTokensEnabled() && !(ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) && claimedAgentOf(ctx.auth) !== null
 }
 
 async function readJson(ctx: RouteContext, maxBytes = BODY_MAX_BYTES): Promise<Record<string, unknown> | null> {
@@ -200,8 +211,11 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
   if (action === 'lease' || action === 'release') {
     if (method !== 'POST') return fail('method_not_allowed', 'Method not allowed', 405)
     // 1. The lease happens in a named agent's name; the body is not read for a caller that names no agent.
+    if (claimWithoutOwnToken(ctx)) return fail('agent_token_required', 'With per-agent tokens on, a desktop is leased with the agent\'s own token, not a claimed name', 403)
     const agent = callerAgent(ctx)
     if (!agent) return fail('agent_required', 'Name the agent (X-Agent-Id): a desktop is leased in that agent\'s name', 403)
+    // A row written before the main agent was refused (validateDesktopAgents) must not let it in either.
+    if (agent === MAIN_AGENT_ID) return fail('main_agent_unsupported', 'The main agent has no desktop proxy: a desktop is used by a sub-agent', 403)
 
     let ttl = DESKTOP_TTL_DEFAULT
     if (action === 'lease') {
@@ -275,8 +289,10 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
 
     // 1 to 7. Every check on every call, before the vault is read and before anything is forwarded.
     if (method !== 'POST') return fail('method_not_allowed', 'Method not allowed', 405)
+    if (claimWithoutOwnToken(ctx)) return fail('agent_token_required', 'With per-agent tokens on, a desktop is used with the agent\'s own token, not a claimed name', 403)
     const agent = callerAgent(ctx)
     if (!agent) return fail('agent_required', 'Name the agent (X-Agent-Id): a desktop is used in that agent\'s name', 403)
+    if (agent === MAIN_AGENT_ID) return fail('main_agent_unsupported', 'The main agent has no desktop proxy: a desktop is used by a sub-agent', 403)
 
     // 3 to 7. The holder checks run before the body is read, and for a call again once the call body is in,
     // before the vault is read: the lease, the desktop and its allowed agents can change while the body arrives.
@@ -344,7 +360,9 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (r.kind === 'none') { json(res, { revoked: false }); return true }
     logger.info({ event: 'desktop-revoked', id, agent: r.lease.agent }, 'desktop: lease revoked by the owner')
     audit('desktop.revoke', id, 'the lease was revoked by the owner', null, { agent: r.lease.agent })
-    json(res, { revoked: true, agent: r.lease.agent })
+    // The holder left allowedAgents, so its desktop proxy goes too.
+    const restartAgents = resyncDesktopMcp()
+    json(res, { revoked: true, agent: r.lease.agent, restartAgents })
     return true
   }
 

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
-const H = vi.hoisted(() => ({ root: '', running: false, restarts: 0, noTmux: false }))
+const H = vi.hoisted(() => ({ root: '', running: false, restarts: 0, noTmux: false, restartOk: true }))
 vi.mock('../config.js', async (orig) => {
   const a = await orig<typeof import('../config.js')>()
   return { ...a, PROJECT_ROOT: H.root, STORE_DIR: `${H.root}/store-dir`, CHANNEL_PROVIDER: 'telegram' as const }
@@ -34,7 +34,7 @@ vi.mock('../platform.js', async (orig) => {
 })
 vi.mock('../web/channel-monitor.js', async (orig) => {
   const a = await orig<typeof import('../web/channel-monitor.js')>()
-  return { ...a, hardRestartMarveenChannels: async () => { H.restarts++; return { ok: true } } }
+  return { ...a, hardRestartMarveenChannels: async () => { H.restarts++; return H.restartOk ? { ok: true } : { ok: false, error: 'tmux session gone' } } }
 })
 vi.mock('../notify.js', async (orig) => {
   const a = await orig<typeof import('../notify.js')>()
@@ -57,6 +57,9 @@ const logged: unknown[] = []
 for (const level of ['info', 'warn', 'error', 'debug'] as const) {
   vi.spyOn(logger, level).mockImplementation(((...args: unknown[]) => { logged.push(args) }) as never)
 }
+// An Error serializes to "{}", so its message and stack are written out (Dani 92197, M4: a token in an Error's
+// message passed the plain JSON.stringify).
+const loggedText = () => JSON.stringify(logged, (_k, v: unknown) => (v instanceof Error ? { message: v.message, stack: v.stack } : v))
 // after the import: the module graph resolves tmux at load time; the running-session leg must not reach the host's
 H.noTmux = true
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -65,6 +68,7 @@ afterAll(() => { Object.defineProperty(process, 'platform', realPlatform); rmSyn
 beforeEach(() => {
   H.running = false
   H.restarts = 0
+  H.restartOk = true
   logged.length = 0
   rmSync(ENV, { recursive: true, force: true })
   rmSync(FLEET, { force: true })
@@ -92,7 +96,7 @@ describe('POST /api/onboarding/claude-auth through storeClaudeCredential', () =>
     expect(readFileSync(FLEET, 'utf-8')).toBe(TOKEN)
     expect(JSON.stringify(r.body)).not.toContain(TOKEN)
     expect(logged.length).toBeGreaterThan(0)
-    expect(JSON.stringify(logged)).not.toContain(TOKEN)
+    expect(loggedText()).not.toContain(TOKEN)
   })
 
   it('the same with no session running: stored, nothing restarted', async () => {
@@ -100,6 +104,20 @@ describe('POST /api/onboarding/claude-auth through storeClaudeCredential', () =>
     const r = await save(TOKEN)
     expect(r.body).toEqual({ ok: true, verified: false, restarted: false, fleetRestart: false })
     expect(H.restarts).toBe(0)
+  })
+
+  it('the restart after the first save fails: stored, the error answered and logged, the token in neither', async () => {
+    writeFileSync(ENV, 'MAIN_AGENT_ID=marveen\n')
+    H.running = true
+    H.restartOk = false
+    const r = await save(TOKEN)
+    expect(r.status).toBe(200)
+    expect(r.body.restartError).toBe('tmux session gone')
+    expect(H.restarts).toBe(1)
+    expect(readFileSync(ENV, 'utf-8')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}\n`)
+    expect(loggedText()).toContain('channels restart after first auth FAILED')
+    expect(JSON.stringify(r.body)).not.toContain(TOKEN)
+    expect(loggedText()).not.toContain(TOKEN)
   })
 
   it('a .env that cannot be written: 500 write-failed, and the token is not in the fleet file either', async () => {
@@ -111,6 +129,6 @@ describe('POST /api/onboarding/claude-auth through storeClaudeCredential', () =>
     expect(existsSync(FLEET)).toBe(false)
     expect(H.restarts).toBe(0)
     expect(JSON.stringify(r.body)).not.toContain(TOKEN)
-    expect(JSON.stringify(logged)).not.toContain(TOKEN)
+    expect(loggedText()).not.toContain(TOKEN)
   })
 })

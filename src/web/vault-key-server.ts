@@ -30,7 +30,15 @@ export const VAULT_KEY_BUSY_MS = 5_000
  *  not one every few seconds. A dropped key is always reported (it is an event, not a state). */
 export const VAULT_KEY_ALARM_EVERY_MS = 10 * 60_000
 let lastBusyAlarmMs = -Infinity
-export function resetVaultKeyAlarmForTest(): void { lastBusyAlarmMs = -Infinity }
+/** VAULTKEYRESTARTALARM1208: a restart leaves the old process's wait alive at mxd until its own timeout, so the new
+ *  process hears already_waiting for a while with no second process anywhere (measured 12-08 14:15:19-14:15:50 and
+ *  15:01:43-15:02:13). Only that start is held: from this process's first round, for well above mxd's 20 s wait, and
+ *  the hold ends for good at its end or at the first wait answered for this process (Dani 39191). Later, the first
+ *  busy round alarms as before. A dropped key (contended) is reported at once, in the hold too. */
+export const VAULT_KEY_START_HOLD_MS = 60_000
+/** When the start hold ends (null: no round yet in this process; -Infinity: over). */
+let startHoldUntilMs: number | null = null
+export function resetVaultKeyAlarmForTest(): void { lastBusyAlarmMs = -Infinity; startHoldUntilMs = null }
 
 /** The voice providers and the setting each one's vault id lives in (the same closed list as mxd's). */
 export const VOICE_KEY_SETTINGS: Readonly<Record<string, string>> = {
@@ -181,6 +189,7 @@ export function writeHanded(h: Handed, deps: VaultKeyDeps): { fingerprint: strin
 
 /** One round: wait for a key, write it, answer it. Never throws. */
 export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRound> {
+  if (startHoldUntilMs === null) startHoldUntilMs = deps.now().getTime() + VAULT_KEY_START_HOLD_MS
   let waited: MxdDashReply
   try {
     waited = await deps.call({ verb: 'vault_key_wait' }, VAULT_KEY_WAIT_TIMEOUT_MS)
@@ -193,6 +202,7 @@ export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRoun
     // (contended: the key was dropped). An alarm to the owner; the two states at most once per period.
     if (waited.error === 'already_waiting' || waited.error === 'contended_idle' || waited.error === 'contended') {
       const nowMs = deps.now().getTime()
+      if (waited.error !== 'contended' && nowMs < startHoldUntilMs) return 'busy'
       const tell = waited.error === 'contended' || nowMs - lastBusyAlarmMs >= VAULT_KEY_ALARM_EVERY_MS
       if (waited.error !== 'contended' && tell) lastBusyAlarmMs = nowMs
       if (tell) await deps.notify(
@@ -205,6 +215,8 @@ export async function serveOneVaultKey(deps: VaultKeyDeps): Promise<VaultKeyRoun
     if (waited.error === 'unknown_verb' || waited.error === 'unavailable') return 'unsupported'
     return 'bad_reply'
   }
+  // This process was the waiter: the start hold is over for good.
+  startHoldUntilMs = -Infinity
   if (waited.key === null || waited.key === undefined) return 'idle'
   const read = readHanded(waited.key)
   if (!read.ok) {

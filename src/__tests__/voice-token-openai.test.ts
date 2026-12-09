@@ -56,7 +56,8 @@ describe('the OpenAI adapter', () => {
     // The key travels in the header only: never in the URL, never in the body.
     expect(calls[0].url).not.toContain(KEY)
     expect(calls[0].body).not.toContain(KEY)
-    expect(JSON.parse(calls[0].body!)).toEqual(openAiSecretRequest(false, CALL, CHOSEN))
+    // The mint adds the call's language (GROMZOVOICELANG1208): here only the instructions carry it.
+    expect(JSON.parse(calls[0].body!)).toEqual(openAiSecretRequest(false, { ...CALL, language: 'hu' }, CHOSEN))
   })
 
   it('builds the whole session on the install: the owner\'s model and voice, instructions, tools, transcription, turn detection', () => {

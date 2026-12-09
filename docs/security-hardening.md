@@ -537,9 +537,10 @@ customers and third parties), and since CLAUDEAICONN1205 the hosted claude.ai
 Gmail, Google Calendar, Google Drive and Claude Docs connectors (`mcp__claude_ai_Gmail__...`,
 `mcp__claude_ai_Google_Calendar__...`, `mcp__claude_ai_Google_Drive__...`,
 `mcp__claude_ai_Claude_Docs__...`) and the
-two logged-in browser servers `Claude_Browser` and `claude-in-chrome`, and since
-DESKTOPLEASE1206 the `marveen-desktop` proxy (a leased desktop's screen and window text)
-(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|marveen-desktop)__.*`):
+two logged-in browser servers `Claude_Browser` and `claude-in-chrome`,
+since GWSENVELOPE1207 the `google-workspace` server (`mcp__google-workspace__manage_email` and the rest),
+and since DESKTOPLEASE1206 the `marveen-desktop` proxy (a leased desktop's screen and window text)
+(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|marveen-desktop)__.*`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is

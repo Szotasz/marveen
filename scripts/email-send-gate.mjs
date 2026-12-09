@@ -193,7 +193,10 @@ export function scriptSourceLoadsOnlyBuiltins(buf) {
   if (text.includes('\\u')) return false
   if (['node:module', 'node:vm', 'node:worker_threads', 'node:child_process', 'node:inspector',
     'node:wasi', 'node:repl', 'child_process', 'worker_threads', '--require', '--import',
-    '--loader', '--experimental-loader'].some(s => text.includes(s))) return false
+    '--loader', '--experimental-loader',
+    // getBuiltinModule loads any builtin by a runtime string, so the node: names above cannot see it.
+    // A substring, not a word: 'getBuiltinModule_'.slice(0, -1) would pass a word boundary.
+    'getBuiltinModule'].some(s => text.includes(s))) return false
   const wordStart = '(?<![A-Za-z0-9_$])'
   const wordEnd = '(?![A-Za-z0-9_$])'
   if (new RegExp(`${wordStart}(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor)${wordEnd}`).test(text)) return false

@@ -9,6 +9,7 @@ import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
 import { isPublicRequest, issueSetupCode, markPublicRequest, publicListenerPort, SETUP_CODE_TTL_MS } from './web/public-access.js'
+import { startLoopbackCompanion } from './web/loopback-companion.js'
 import { createAgentTokenResolver } from './web/agent-tokens.js'
 import { operatorGateDecision } from './web/operator-gate.js'
 import { readOperatorAccess } from './web/operator-access.js'
@@ -486,6 +487,13 @@ export function startWebServer(port = 3420): http.Server {
       }
     })
   }
+
+  // GROMZOJOEDOCKER1208 A: a WEB_HOST that is one non-loopback address leaves 127.0.0.1 empty, and the Bridge's tunnel
+  // (its key opens only 127.0.0.1:<port>) and local tools found nothing. The same handler there too; a loopback or a
+  // wildcard WEB_HOST already covers it and gets no second listener. Its failure is logged, it never stops the dashboard.
+  // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
+  // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
+  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
 
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)

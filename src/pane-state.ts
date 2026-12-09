@@ -147,8 +147,16 @@ const FOOTER_SHELL_TAIL_RX = new RegExp(
 // command) does not start like this.
 const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 
+// Codex CLI 0.174.0, after its first turn, draws its whole idle footer as exactly
+// `  ← for agents · ? for shortcuts` (captured at 120, 80, 60 and 40 columns).
+// IDLE_FOOTER_RX finds the shortcuts words, but the arrow lead is not a
+// FOOTER_START_RX shape. The COMPLETE row only, blanks allowed at its edges: a
+// sentence that carries the row's words, or a partial hint, is not a footer.
+const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts\s*$/
+
 function isLiveFooterLine(line: string): boolean {
-  return IDLE_FOOTER_RX.test(line) && FOOTER_START_RX.test(stripAllAnsi(line))
+  const stripped = stripAllAnsi(line)
+  return IDLE_FOOTER_RX.test(line) && (FOOTER_START_RX.test(stripped) || CODEX_IDLE_FOOTER_RX.test(stripped))
 }
 
 /**
@@ -306,6 +314,10 @@ export function hasBackgroundWork(pane: string | null): boolean {
 // edit rather than a hunt for copies.
 const TURN_ELAPSED = String.raw`(?:\d+h\s*)?(?:\d+m\s*)?\d+s`
 
+// Codex-only copy of TURN_ELAPSED whose `\s` classes are `[ \t]`: `\s` also
+// spans line breaks, so a row split across two lines read as one live status.
+const CODEX_TURN_ELAPSED = TURN_ELAPSED.replace(/\\s/g, '[ \t]')
+
 const BUSY_INDICATORS: RegExp[] = [
   // NOTE: /\besc to interrupt\b/ is NOT in this list.
   // It is checked separately via BUSY_ESC_TO_INTERRUPT_RX scoped to the
@@ -356,6 +368,131 @@ const BUSY_INDICATORS: RegExp[] = [
 // in the scrollback from permanently pinning the session as busy
 // (observed incident: 81 consecutive scheduler retries on a report that
 // contained the phrase in its body).
+// Codex CLI 0.174.0 during a turn draws a status widget directly above the
+// framed composer: optional glyph (•, or the blinking ◦ frame, or none with
+// reduced motion), a variable header, a parenthesized elapsed timer, an
+// optional `• esc to interrupt`, and an optional ` · ...` inline suffix. Up to
+// three `└` detail rows may follow it. Each of those degrees of freedom made
+// the former single-literal pattern miss and the pane read idle mid-turn.
+// Both are anchored at both ends and apply to ONE row only: the caller hands
+// in the row it found at the composer, so a timer split across two rows never
+// joins, and a sentence that merely carries the words stays prose.
+// The header may itself carry parentheses (measured: "• Inspecting config
+// (TOML) (12s • esc to interrupt)"), at any depth or even unmatched ("•
+// Inspecting config (TOML (12s • esc to interrupt)"), so it is NOT parsed as a
+// parenthesis language: the header is any run free of newlines and the •/◦
+// quote glyphs, separated by horizontal whitespace, and the elapsed group is
+// simply the LAST `(elapsed)` group before the optional inline suffix.
+// Glyphs stay excluded from the header: a quoted bullet never becomes status.
+// The header is nonempty and carries no trailing whitespace of its own.
+const CODEX_STATUS_HEADER = String.raw`[^\n•◦]*[^\n•◦ \t]`
+const CODEX_STATUS_ROW_RX = new RegExp(
+  String.raw`^(?:[•◦][ \t]+)?${CODEX_STATUS_HEADER}[ \t]*\([ \t]*${CODEX_TURN_ELAPSED}[ \t]*(?:•[ \t]*esc to interrupt)?\)[ \t]*(?:·[ \t]*[^\n]*)?[ \t]*$`,
+)
+// Leading glyph + header + an opening parenthesis that never closes on the
+// row: an unknown or width-clipped status shape. Conservatively busy.
+const CODEX_STATUS_CLIPPED_ROW_RX = new RegExp(
+  String.raw`^[•◦][ \t]+${CODEX_STATUS_HEADER}[ \t]*\([^\n)]*$`,
+)
+const CODEX_STATUS_ELLIPSIS_ROW_RX = /^[•◦][ \t]+[^\n•◦]*[^\n•◦ \t]…[ \t]*$/
+// A detail row's wrapped continuation: four spaces of indent (two under the
+// marker's column, or the same under ordinary terminal left padding).
+const CODEX_DETAIL_HEAD_RX = /^[ \t]*└/
+const CODEX_DETAIL_CONTINUATION_RX = /^[ \t]{4,}(?!└)\S/
+// A wrapped status (`• Working (1m` / `16s • esc to interrupt)`) has its
+// second fragment at the composer, so position anchoring alone keeps it idle
+// without whitelisting the first fragment: an unknown or clipped shape sitting
+// directly above the composer is always busy.
+
+function isCodexStatusRow(row: string): boolean {
+  row = row.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (CODEX_STATUS_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_CLIPPED_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_ELLIPSIS_ROW_RX.test(row)) return true
+  return false
+}
+
+/**
+ * Is a Codex turn-status row drawn immediately above the live Codex composer?
+ *
+ * Position contract, not a text search: the pane is located, never scanned.
+ *  - The footer, when present, must be the exact Codex idle hint
+ *    (CODEX_IDLE_FOOTER_RX); any other engine's footer makes this false.
+ *  - The composer is the current framed input box (the pair of separators the
+ *    footer sits under, or the last two when a parked draft hides the hint)
+ *    and its first non-blank inner row must start with the Codex `›` prompt,
+ *    never the Claude `❯`.
+ *  - Walking up from the composer's top separator over blank padding, at most
+ *    three `└`-led detail rows are skipped; the next row up must be a status.
+ *    A fourth adjacent detail row means an unclassified status block, which
+ *    is busy. Ordinary output between the status and the composer breaks
+ *    adjacency.
+ *  - Matching and positioning read ANSI-stripped lines.
+ */
+function codexStatusAboveComposer(pane: string): boolean {
+  const lines = pane.split('\n').map(stripAllAnsi)
+  const footerIdx = idleFooterIndex(lines)
+  let topSep = -1
+  let bottomSep = -1
+  if (footerIdx >= 0) {
+    if (!CODEX_IDLE_FOOTER_RX.test(lines[footerIdx])) return false
+    for (let i = footerIdx - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
+    }
+    if (bottomSep <= 0) return false
+    for (let i = bottomSep - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { topSep = i; break }
+    }
+    if (topSep < 0) return false
+  } else {
+    const seps: number[] = []
+    for (let i = 0; i < lines.length; i++) if (BOX_SEP_RX.test(lines[i])) seps.push(i)
+    if (seps.length < 2) return false
+    topSep = seps[seps.length - 2]
+    bottomSep = seps[seps.length - 1]
+  }
+  const firstInner = lines.slice(topSep + 1, bottomSep).find(l => l.trim() !== '')
+  if (firstInner == null || !/^[ \t]*›/.test(firstInner)) return false
+
+  // Walking UP from the composer, a wrapped continuation row (four-space
+  // indent) is met before the `└` row that heads it, so the rows are collected
+  // bottom-up and judged once the block ends: a continuation counts only
+  // inside a block whose TOPMOST row is a `└` row. Every physical nonblank row
+  // counts, continuations included. The inspection is BOUNDED: at most three
+  // candidate rows are collected and a fourth candidate is only the overflow
+  // check -- at overflow this returns busy immediately, even when the marker
+  // that heads a pending continuation may sit above the bound, rather than
+  // scanning the whole preceding indented output block for it. A four-space
+  // row with no `└` row above it inside the block is ordinary output and
+  // breaks adjacency. A row is tested as a status row BEFORE its leading
+  // terminal padding can make it look like a continuation.
+  const block: boolean[] = [] // true = `└`-led row, bottom-up order
+  let i = topSep - 1
+  let candidate = 0
+  while (i >= 0) {
+    const row = lines[i]
+    if (row.trim() === '') { i--; continue }
+    if (isCodexStatusRow(row)) break
+    const head = CODEX_DETAIL_HEAD_RX.test(row)
+    const continuation = !head && CODEX_DETAIL_CONTINUATION_RX.test(row)
+    // A row that is not detail-shaped at all is ordinary output: it breaks
+    // adjacency and is never counted as a candidate or as overflow.
+    if (!head && !continuation) break
+    candidate++
+    // The detail budget is spent and another detail-shaped row is still
+    // adjacent: an unclassified status block. Never idle.
+    if (candidate > 3) return true
+    block.push(head)
+    i--
+  }
+  const details = block.length
+  // A four-space row with no `└` row above it inside the block is ordinary
+  // output and breaks adjacency.
+  if (details > 0 && !block[block.length - 1]) return false
+  if (i < 0) return false
+  return isCodexStatusRow(lines[i])
+}
+
 const BUSY_ESC_TO_INTERRUPT_RX = /\besc to interrupt\b/
 const LIVE_FOOTER_REGION_LINES = 5
 
@@ -540,9 +677,21 @@ const QUEUED_MESSAGES_HINT_RX = /Press up to edit queued messages/
 // Pure: a string transform, unit-testable against captured `-e` fixtures.
 // `38`/`48` extended-colour params (`38;5;N`, `38;2;R;G;B`) are consumed as a
 // unit so a colour INDEX of 2 is never mistaken for the dim attribute.
+//
+// Cursor-over-ghost: when the box is empty the terminal cursor sits on the
+// FIRST letter of the dim hint, and Claude Code paints that one cell in
+// REVERSE video at normal intensity (`ESC[7mR ESC[0;2mesend…`). Left alone,
+// that single letter survives the dim filter and reads as a parked input "R"
+// (2026-12-07: the janitor "rescued" and cleared a phantom `R` from
+// marveen-channels after an API-error "Resend your message…" hint). So a
+// reverse-video cell is held back and DROPPED when the next visible character
+// is dim (the cursor is sitting on a ghost); otherwise it is emitted as-is,
+// so a cursor over real typed text is never lost.
 export function stripGhostSuggestion(coloredPane: string): string {
   let out = ''
   let dim = false
+  let reverse = false
+  let heldCursor: string | null = null
   let i = 0
   const n = coloredPane.length
   while (i < n) {
@@ -564,16 +713,28 @@ export function stripGhostSuggestion(coloredPane: string): string {
             continue
           }
           if (c === '2') dim = true
-          else if (c === '0' || c === '22' || c === '') dim = false
+          else if (c === '22') dim = false
+          else if (c === '7') reverse = true
+          else if (c === '27') reverse = false
+          else if (c === '0' || c === '') { dim = false; reverse = false }
           k++
         }
       }
       i = j < n ? j + 1 : n // skip the whole escape sequence
       continue
     }
-    if (!dim) out += ch
+    if (heldCursor !== null) {
+      // Next visible char decides: dim => the held cell was the cursor on a ghost.
+      if (!(dim && ch !== '\n')) out += heldCursor
+      heldCursor = null
+    }
+    if (!dim) {
+      if (reverse && ch !== '\n' && ch.trim() !== '') heldCursor = ch
+      else out += ch
+    }
     i++
   }
+  if (heldCursor !== null) out += heldCursor
   return out
 }
 
@@ -1682,6 +1843,8 @@ export function detectPaneState(
   // an 18-line blank tail appended, detectPaneState went busy -> idle, and the router
   // would have delivered into a live turn. #1205 fixed this shape for the prompt
   // probes; these two windows are the same shape in the function that routes.
+  if (codexStatusAboveComposer(pane)) return 'busy'
+
   const busyRegion = liveTailRegion(paneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(busyRegion)) return 'busy'
@@ -1939,6 +2102,8 @@ export function shouldRetrySubmit(
   // Busy pane: the turn is mid-flight, no retry needed. Region-scoped (same
   // as detectPaneState) so a stale token-counter line does not suppress a
   // legitimate retry on an idle pane.
+  if (codexStatusAboveComposer(pane)) return false
+
   const retryBusyRegion = liveTailRegion(retryPaneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(retryBusyRegion)) return false
@@ -2252,6 +2417,7 @@ export function paneTurnInFlight(pane: string): boolean {
 // reply line or deep scrollback cannot trigger a false recovery.
 export function parkedPasteSignature(pane: string): string | null {
   if (!pane || !pane.trim()) return null
+  if (codexStatusAboveComposer(pane)) return null
   const lines = pane.split('\n')
   const busyRegion = lines.slice(-BUSY_LIVE_REGION_LINES).join('\n')
   for (const rx of BUSY_INDICATORS) {
