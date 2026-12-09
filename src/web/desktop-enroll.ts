@@ -22,6 +22,7 @@
 import { randomBytes } from 'node:crypto'
 import { createConnection, createServer } from 'node:net'
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { hostname, networkInterfaces, userInfo } from 'node:os'
 import { getDb } from '../db.js'
 import { logger } from '../logger.js'
@@ -78,12 +79,25 @@ export function defaultDesktopEnrollDeps(): DesktopEnrollDeps {
   }
 }
 
+/** The key of the authorized_keys line enrolled for an install id, or null when there is none (read only). */
+function enrolledKeyBase64(sshDir: string, installId: string): string | null {
+  let text = ''
+  try { text = readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return null }
+  for (const line of text.split('\n')) {
+    const m = /(?:^|\s)ssh-ed25519\s+(\S+)\s+marveen-remote:(\S+)\s*$/.exec(line.trim())
+    if (m && m[2].toLowerCase() === installId.toLowerCase()) return m[1]
+  }
+  return null
+}
+
 export interface DesktopEnrollInput {
   keyLine: string
   /** The machine's display name: the device key's name and the desktop's label. */
   name: string
   host?: string
   sshPort?: number
+  /** Replace an existing pairing of this install id (the dashboard sends it after its confirmation). */
+  replace?: boolean
 }
 
 export interface DesktopEnrollOutcome {
@@ -212,6 +226,17 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
 
   const prior = findDesktopPairingByInstallId(parsed.installId)
   const desktopId = prior?.desktop_id ?? desktopIdFor(parsed.installId)
+  if (prior) {
+    // The app always changes its install id together with its key (store.ts), so the same id under another key is
+    // not that machine re-pairing: refused, replace or not (review I, Troy).
+    const stored = enrolledKeyBase64(deps.sshDir, parsed.installId)
+    if (stored !== null && stored !== parsed.base64) {
+      throw new RemoteEnrollError('this install id is paired with another key; unpair the machine first', 'install_id_key_mismatch', { id: desktopId })
+    }
+    if (!input.replace) {
+      throw new RemoteEnrollError('this machine is already paired; pairing it again replaces its secrets and needs replace: true', 'already_paired', { id: desktopId })
+    }
+  }
   if (!prior && getDesktop(desktopId)) {
     throw new RemoteEnrollError(`a desktop with the id ${desktopId} already exists and is not a paired machine`, 'desktop_id_taken', { id: desktopId })
   }

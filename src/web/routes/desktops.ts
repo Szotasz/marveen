@@ -446,7 +446,7 @@ async function handlePair(ctx: RouteContext): Promise<true> {
     sshPort = n
   }
   try {
-    const o = await desktopEnroll({ keyLine, name, host, sshPort }, desktopEnrollDeps.make())
+    const o = await desktopEnroll({ keyLine, name, host, sshPort, replace: body.replace === true }, desktopEnrollDeps.make())
     logConfigChange('security.desktop_pair', null, `${name} ${o.desktopId} (${o.installId}) port=${o.listenPort} ${o.replaced ? 'replaced' : 'added'}`, auth?.kind ?? 'unknown')
     logger.info({ event: 'desktop-paired', id: o.desktopId, installId: o.installId, listenPort: o.listenPort, replaced: o.replaced }, 'desktop machine paired')
     audit('desktop.pair', o.desktopId, o.replaced ? 'the machine was paired again' : 'a machine was paired', null)
@@ -468,7 +468,11 @@ async function handlePair(ctx: RouteContext): Promise<true> {
       restartAgents,
     }, 201)
   } catch (err) {
-    if (err instanceof RemoteEnrollError) { json(res, { error: err.message, code: err.code, params: err.params }, 400); return true }
+    if (err instanceof RemoteEnrollError) {
+      const conflict = err.code === 'already_paired' || err.code === 'install_id_key_mismatch'
+      json(res, { error: err.message, code: err.code, params: err.params }, conflict ? 409 : 400)
+      return true
+    }
     if (isSshDirGuardError(err)) {
       logger.error({ err }, 'desktop pair refused by the ENROLL813 ssh-dir guard')
       json(res, { error: 'Pairing is refused on this install (test signal on a live install)', code: 'enroll813' }, 500)

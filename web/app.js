@@ -13227,8 +13227,22 @@ function closeDesktopPairPanel() {
     if (host) body.host = host
     if (sshPort) body.ssh_port = Number(sshPort)
     try {
-      const res = await fetch('/api/desktops/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      const data = await res.json().catch(() => ({}))
+      const post = () => fetch('/api/desktops/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      let res = await post()
+      let data = await res.json().catch(() => ({}))
+      // A paired machine is replaced only after the owner says so: its bearer and device key change (review I).
+      if (res.status === 409 && data.code === 'already_paired') {
+        const ok = await confirmDialog({
+          title: t('vault.desktop.pair.replace_title'),
+          message: t('vault.desktop.pair.replace_message'),
+          okLabel: t('vault.desktop.pair.replace_ok'),
+          danger: true,
+        })
+        if (!ok) return
+        body.replace = true
+        res = await post()
+        data = await res.json().catch(() => ({}))
+      }
       if (!res.ok) { showToast(data.error || t('vault.desktop.toast.error'), 'error'); return }
       document.getElementById('desktopPairKey').value = ''
       document.getElementById('desktopPairForm').hidden = true

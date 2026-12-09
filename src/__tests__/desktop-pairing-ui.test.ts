@@ -74,6 +74,16 @@ describe('pairing a machine from the Desktops section', () => {
     expect(seen).not.toContain('"seen":"never"')
   })
 
+  it('review I: re-pairing a paired machine asks first, and only then sends replace: true', () => {
+    const submit = between(JS, "getElementById('desktopPairSubmit')", "getElementById('desktopPairCopy')")
+    const ask = submit.indexOf("data.code === 'already_paired'")
+    expect(ask).toBeGreaterThan(-1)
+    expect(submit).toContain("t('vault.desktop.pair.replace_title')")
+    expect(submit.indexOf('if (!ok) return', ask)).toBeLessThan(submit.indexOf('body.replace = true'))
+    expect(submit.indexOf('body.replace = true')).toBeGreaterThan(ask)
+    expect(submit).not.toMatch(/replace:\s*true/)
+  })
+
   it('withdrawing a pairing asks first and uses the owner unpair route', () => {
     const handler = between(JS, "if (btn.classList.contains('desktop-unpair-btn')) {", "if (btn.classList.contains('desktop-revoke-btn')) {")
     expect(handler).toContain("t('vault.desktop.confirm.unpair_title')")

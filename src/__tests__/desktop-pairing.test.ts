@@ -46,7 +46,7 @@ const HOST_KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIBkVJpdCMVisBffeou8qZw5a3/57Vkofvrlub9
 const SESSION: RouteContext['auth'] = { kind: 'session', user: 'owner' }
 const TOKEN: RouteContext['auth'] = { kind: 'token' }
 
-function keyLine(installId = randomUUID()): { line: string; installId: string } {
+function keyLine(installId: string = randomUUID()): { line: string; installId: string } {
   const { publicKey } = generateKeyPairSync('ed25519')
   const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
   const t = Buffer.from('ssh-ed25519')
@@ -90,8 +90,8 @@ async function call(method: string, path: string, auth: RouteContext['auth'], bo
 
 const authorizedKeys = () => { try { return readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return '' } }
 
-async function pair(name = 'Zoli PC', k = keyLine()) {
-  const r = await call('POST', '/api/desktops/pair', SESSION, { key_line: k.line, name })
+async function pair(name = 'Zoli PC', k = keyLine(), extra: Record<string, unknown> = {}) {
+  const r = await call('POST', '/api/desktops/pair', SESSION, { key_line: k.line, name, ...extra })
   return { r, k }
 }
 
@@ -180,7 +180,7 @@ describe('who may pair, and what', () => {
   it('a re-pair keeps the port and the desktop id, replaces the bearer and the device key, and does not add a line', async () => {
     const k = keyLine()
     const a = (await pair('PC', k)).r.json()
-    const b = (await pair('PC', k)).r.json()
+    const b = (await pair('PC', k, { replace: true })).r.json()
     expect(b.replaced).toBe(true)
     expect(b.listenPort).toBe(a.listenPort)
     expect(b.desktopId).toBe(a.desktopId)
@@ -190,6 +190,26 @@ describe('who may pair, and what', () => {
     expect(resolveDeviceKey(ba.dashboardToken)).toBeNull()
     expect(resolveDeviceKey(bb.dashboardToken)?.scope).toBe('desktop')
     expect(authorizedKeys().trim().split('\n')).toHaveLength(1)
+  })
+
+  it('review I: a paired machine is replaced only with replace: true, and never by another key for its install id', async () => {
+    const k = keyLine()
+    const a = (await pair('PC', k)).r.json()
+    const lineBefore = authorizedKeys()
+    const again = (await pair('PC', k)).r
+    expect(again.status).toBe(409)
+    expect(again.json().code).toBe('already_paired')
+    const other = keyLine(k.installId)
+    for (const extra of [{}, { replace: true }]) {
+      const r = (await pair('PC', other, extra)).r
+      expect(r.status).toBe(409)
+      expect(r.json().code).toBe('install_id_key_mismatch')
+    }
+    // nothing changed: the line, the bearer, the device key
+    expect(authorizedKeys()).toBe(lineBefore)
+    const ba = decodeBundle(a.bundle) as unknown as Record<string, string>
+    expect(h.vault.get(desktopBearerSecretId(a.desktopId))).toBe(ba.mcpBearer)
+    expect(resolveDeviceKey(ba.dashboardToken)?.scope).toBe('desktop')
   })
 
   it('two machines get two ports; a port somebody listens on is skipped', async () => {
