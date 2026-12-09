@@ -3059,13 +3059,13 @@ def _runtime_args(prog_in, rest_in, nested=0):
         if b in _NPX_RUNNERS and nested < 2:
             out["inner"] = (b, positionals[1:])
         return out
-    # -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
+    # -e / --eval and -p <code>: the words after them are the code's arguments, nothing more runs
     # with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
     if check_only or (eval_given and not interactive):
         return out
-    if print_mode and prog != "ts-node" and not interactive:
-        if not print_code and positionals:
-            out["code"].append(positionals[0])
+    # a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word
+    # as a script, as without it (measured on node 22.22.2), so only -p <code> stops here
+    if print_mode and print_code and not interactive:
         return out
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
         out["multi"] = True

@@ -82,6 +82,26 @@ const CORPUS: Array<[string, boolean]> = [
   ['node -p -i graph-send.mjs', true],
   ['node -i -p graph-send.mjs', false],
   ['node -i -p - graph-send.mjs', false],
+  // without -i the same holds: a bare -p / --print (an option or `--` follows it) has no code of its own, and node,
+  // nodejs and tsx run the first script word as a script, never as code (measured); -p <code> runs only the code, a
+  // preload after it still loads, -c / --check run nothing
+  ['node -p --no-warnings graph-send.mjs', true],
+  ['node --print --no-warnings graph-send.mjs', true],
+  ['node -p -- graph-send.mjs', true],
+  ['node --print -- graph-send.mjs', true],
+  ['node -p --no-warnings -- graph-send.mjs', true],
+  ['node --print -r ./harmless.mjs graph-send.mjs', true],
+  ['node -p -r ./preload-send.mjs harmless.mjs', true],
+  ['nodejs -p --no-warnings graph-send.mjs', true],
+  ['tsx -p --no-warnings graph-send.mjs', true],
+  ['tsx --print -- graph-send.mjs', true],
+  ['npx node -p --no-warnings graph-send.mjs', true],
+  ['node -p 1 -r ./preload-send.mjs harmless.mjs', true],
+  ['node -p --no-warnings harmless.mjs', false],
+  ['node -p 1 graph-send.mjs', false],
+  ['node --print 1 graph-send.mjs', false],
+  ['node -p -c graph-send.mjs', false],
+  ['node -p --check graph-send.mjs', false],
   // only the first script word runs; -c / --check still run no script; bun runs the code; after `--` an -i is the
   // script's argument (all measured)
   ['node -i -e "1" harmless.mjs graph-send.mjs', false],

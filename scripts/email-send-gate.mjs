@@ -3191,10 +3191,12 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     if (NPX_RUNNERS.has(bin) && nested < 2) out.inner = { prog: bin, rest: positionals.slice(1) }
     return out
   }
-  // -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
+  // -e / --eval and -p <code>: the words after them are the code's arguments, nothing more runs
   // with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
   if (checkOnly || (evalGiven && !interactive)) return out
-  if (printMode && prog !== 'ts-node' && !interactive) { if (!printCode && positionals.length) out.code.push(positionals[0]); return out }
+  // a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word as
+  // a script, as without it (measured on node 22.22.2), so only -p <code> stops here
+  if (printMode && printCode && !interactive) return out
   const files = out.multi || (prog === 'deno' && DENO_FILES_SUBS.has(sub)) || (prog === 'bun' && sub === 'test')
   if (files) { out.multi = true; out.scripts.push(...positionals.filter((w) => w !== '-' && !w.startsWith('-'))); return out }
   const first = positionals[0]
