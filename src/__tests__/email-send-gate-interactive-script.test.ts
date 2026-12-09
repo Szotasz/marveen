@@ -125,8 +125,19 @@ const CORPUS: Array<[string, boolean]> = [
   ['node -i --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
   ['node --print=1 -i graph-send.mjs', true],
   ['node -i --print=1 -- graph-send.mjs', true],
-  // judged as before: the word after the value stays a script word with -i, though node runs it as code
+  ['npx node --print=1 graph.microsoft.com/v1.0/me/sendMail', true],
+  ['npx node -i --print=1 harmless.mjs graph-send.mjs', true],
+  ['node --print=1 -e graph.microsoft.com/v1.0/me/sendMail harmless.mjs', true],
+  // judged as before as well (the older reading: the value is the code and the next word ends the options), so no
+  // verdict gets laxer: with -i that word stays a script word, though node runs it as code, also when an option
+  // after it would stop node's own reading
   ['node -i --print=1 graph-send.mjs', true],
+  ['node -i --print=1 graph-send.mjs -c', true],
+  ['node -i --print=1 graph-send.mjs --check', true],
+  ['node --test -i --print=1 harmless.mjs --title graph-send.mjs', true],
+  // the two readings disagree on test mode (it changes how a script word is judged): undecidable, denied, though node
+  // runs nothing here (measured)
+  ['node --print=1 harmless.mjs --test graph-send.mjs', true],
   ['node --print=1 graph-send.mjs', false],
   ['node --print=1 harmless.mjs graph-send.mjs', false],
   ['node --print=1 --no-warnings harmless.mjs', false],
@@ -147,7 +158,8 @@ const CORPUS: Array<[string, boolean]> = [
 // rows denied by the code verdict, not by a script read (no such file exists)
 const CODE_SENDS = new Set(['node -p --no-warnings graph.microsoft.com/v1.0/me/sendMail',
   'node -p --no-warnings gm/graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 graph.microsoft.com/v1.0/me/sendMail',
-  'node --print= graph.microsoft.com/v1.0/me/sendMail', 'node -i --print=1 graph.microsoft.com/v1.0/me/sendMail'])
+  'node --print= graph.microsoft.com/v1.0/me/sendMail', 'node -i --print=1 graph.microsoft.com/v1.0/me/sendMail',
+  'npx node --print=1 graph.microsoft.com/v1.0/me/sendMail', 'node --print=1 -e graph.microsoft.com/v1.0/me/sendMail harmless.mjs'])
 
 function pyScriptRunSends(cmds: string[]): boolean[] {
   const gate = join(__dirname, '..', '..', 'scripts', 'hooks', 'outgoing-copy-gate.py')

@@ -2910,6 +2910,27 @@ def _npx_bin(word) -> str:
 
 def _runtime_args(prog_in, rest_in, nested=0):
     """What a JS runtime command line loads and runs (the JS twin's runtimeArgs, key for key)."""
+    # node and nodejs drop the value of --print=<value> and read the option as a bare --print (measured on node
+    # 22.22.2): the next word is then its code unless it is an option, and the options after that word are read too.
+    # The older reading (the value is the code, the next word ends the options) is judged as well, so no verdict gets
+    # laxer: the result is the union of both, and a disagreement on test mode (it changes how scripts are judged) is
+    # undecidable.
+    a = _runtime_args_reading(prog_in, rest_in, nested, True)
+    if _basename(prog_in) not in ("node", "nodejs") or not any(w.startswith("--print=") for w in rest_in):
+        return a
+    b = _runtime_args_reading(prog_in, rest_in, nested, False)
+    for k in ("scripts", "code", "shell", "preloads", "env_files", "run_names", "configs"):
+        a[k] += b[k]
+    if b["undecidable"] and not a["undecidable"]:
+        a["undecidable"] = True
+        a["why"] = b["why"]
+    if a["multi"] != b["multi"] and not a["undecidable"]:
+        a["undecidable"] = True
+        a["why"] = "the readings of --print=<value> disagree on --test"
+    return a
+
+
+def _runtime_args_reading(prog_in, rest_in, nested, value_as_code):
     prog = _basename(prog_in)
     rest = _without_redirections(rest_in)
     out = {"scripts": [], "multi": False, "code": [], "shell": [], "preloads": [], "env_files": [], "run_names": [],
@@ -2925,7 +2946,6 @@ def _runtime_args(prog_in, rest_in, nested=0):
 
     sub = None
     eval_given = print_mode = check_only = interactive = print_code = False
-    print_value_words = []
     i = 0
     positionals = []
     while i < len(rest):
@@ -2995,19 +3015,17 @@ def _runtime_args(prog_in, rest_in, nested=0):
                 check_only = True
             if kind == "print":
                 print_mode = True
-                # measured (node 22.22.2, tsx 4.21.0): tsx takes the value of --print=<value> as its code; node and
-                # nodejs drop it and read the option as a bare --print. The value is judged as code either way, as before.
+                # measured (tsx 4.21.0): tsx takes the value of --print=<value> as its code (the only reading
+                # _runtime_args asks of it); node and nodejs drop it and read a bare --print (see _runtime_args). The
+                # value is judged as code in both readings.
                 if eq > 0:
                     out["code"].append(t[eq + 1:])
-                if eq > 0 and prog == "tsx":
+                if eq > 0 and value_as_code:
                     eval_given = True
                 # measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
                 elif i + 1 < len(rest) and not rest[i + 1].startswith("-"):
                     out["code"].append(rest[i + 1])
                     print_code = True
-                    # before node's dropped value was known this word was the first script word: with -i it stays one
-                    if eq > 0:
-                        print_value_words.append(rest[i + 1])
                     i += 1
             if kind == "denyb":
                 return stop(name + " loads a file this gate does not read")
@@ -3077,8 +3095,6 @@ def _runtime_args(prog_in, rest_in, nested=0):
         return out
     if print_mode and not interactive and positionals:
         out["code"].append(positionals[0])
-    if interactive:
-        out["scripts"] += print_value_words
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
         out["multi"] = True
         out["scripts"] += [w for w in positionals if w != "-" and not w.startswith("-")]
