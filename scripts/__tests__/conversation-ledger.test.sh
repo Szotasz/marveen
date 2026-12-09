@@ -631,6 +631,25 @@ else
     fail "live drain group control: the private message was not surfaced"
 fi
 
+# (g8) FORCEDREPLY1209 (Dani, review 6267891804): a private question followed by a
+#      group message is still surfaced; the group row must not hide it.
+mkdir -p "$TMPDIR_BASE/ld8"; DB_LD8="$(case_db ld8/x)"
+emit_inbound 10000000001 1160 "Privat kerdes elobb" | run_hook ledger-capture.py "$DB_LD8"
+emit_inbound -1001654782309 1161 "Csoport uzenet utana" | run_hook ledger-capture.py "$DB_LD8"
+age_rows "$DB_LD8" 120
+assert_eq "drain precheck private-then-group: runs the turn" "" "$(run_drain_precheck "$DB_LD8")"
+OUT_G8="$(run_drain "$DB_LD8")"
+if printf '%s' "$OUT_G8" | grep -q "OPEN_QUESTION chat_id=10000000001 message_id=1160"; then
+    pass "live drain private-then-group: the private question is surfaced"
+else
+    fail "live drain private-then-group: the private question was hidden (got: $OUT_G8)"
+fi
+if printf '%s' "$OUT_G8" | grep -q -- "-1001654782309"; then
+    fail "live drain private-then-group: the group message was surfaced"
+else
+    pass "live drain private-then-group: the group message is not surfaced"
+fi
+
 # ---------------------------------------------------------------------------
 # (h) SECOND CHANNEL PROVIDER -- the ledger must not be blind to a non-Telegram
 #     channel. Regression guard: both hooks were hardcoded to

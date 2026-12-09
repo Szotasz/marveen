@@ -531,6 +531,28 @@ def main():
                         source="plugin:telegram:telegram", sender_role="owner")
         d, _r, _ = run_hook(db)
         check(f"group {gid} control: the same question in a private chat blocks", d, "block")
+    # FORCEDREPLY1209 (Dani, review 6267891804): a group message after a private question must not hide it. The
+    # open question is the latest NON-group inbound; on the base it was the group row, and skipping that row
+    # allowed the stop while the private question stood unanswered.
+    db = fresh_db()
+    lib = load_lib(db)
+    lib.log_inbound(AGENT, "8695313113", "1311", "privát kérdés a gazdától", iso(now - 40),
+                    source="plugin:telegram:telegram", sender_role="owner")
+    lib.log_inbound(AGENT, "-1001654782309", "1312", "csoport-üzenet utána", iso(now - 20),
+                    source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then group: the private question still blocks", d, "block")
+    check("private then group: the block names the private chat, not the group", "chat_id=8695313113" in r and "-1001654782309" not in r, True)
+    # Two group messages in a row: the selection walks past every group row, not just the latest one.
+    lib.log_inbound(AGENT, "-4123", "1313", "még egy csoport-üzenet", iso(now - 10),
+                    source="plugin:telegram:telegram", sender_id="3", sender_name="Másik", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then two groups: still blocks on the private question", d == "block" and "chat_id=8695313113" in r, True)
+    # A reply sent after both answers it (the same later-outbound rule as without groups).
+    lib.log_outbound(AGENT, "8695313113", "itt a válasz")
+    d, _r, _ = run_hook(db)
+    check("private then group, answered: allows", d, None)
+
     g = load_lib(fresh_db())
     for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", True), ("42", False),
                       ("8695313113", False), ("", False), (None, False), ("-", False), ("-12a", False),

@@ -459,7 +459,8 @@ def inbound_sender(agent_id, chat_id, message_id):
 # own, positive id, while a group or supergroup id is negative (supergroups with the -100 prefix, per the plugin's
 # ACCESS.md). No other channel keys a chat with a negative integer (Slack C.../D..., Discord snowflakes, Gromzo gz...),
 # so this matches Telegram groups only. A group message owes no reply: an agent that only records there must be able
-# to stay silent. telegram-reply-directive.py carries the same pattern (it imports nothing from here).
+# to stay silent (open_question_with_age skip_groups). telegram-reply-directive.py carries the same pattern (it
+# imports nothing from here).
 GROUP_CHAT_RX = re.compile(r"^-[0-9]+$")
 
 
@@ -492,20 +493,30 @@ def source_for(agent_id, chat_id):
         con.close()
 
 
-def open_question_with_age(agent_id):
+def open_question_with_age(agent_id, skip_groups=False):
     """Like open_question() but also returns the open inbound's created_at (unix
     epoch). Returns (chat_id, message_id, text, ts, created_at, attachment_kind,
     attachment_file_id) or None. Used by the live-drain hook, which needs the
-    age for its grace window."""
+    age for its grace window.
+
+    skip_groups (FORCEDREPLY1209): the question is the most recent inbound that
+    is NOT a Telegram group message (is_group_chat). A group message owes no
+    reply, and it must not hide an earlier private question either: the reply
+    guard, the live drain and the replay pass True. The later-outbound check
+    below is the same either way."""
     con = connect()
     try:
-        row = con.execute(
+        cur = con.execute(
             "SELECT chat_id, message_id, text, ts, created_at, id,"
             "       attachment_kind, attachment_file_id"
             " FROM conversation_log"
-            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC LIMIT 1",
+            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC"
+            + ("" if skip_groups else " LIMIT 1"),
             (str(agent_id),),
-        ).fetchone()
+        )
+        row = cur.fetchone()
+        while skip_groups and row is not None and is_group_chat(row[0]):
+            row = cur.fetchone()
         if not row:
             return None
         chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
@@ -533,11 +544,12 @@ def open_question_with_age(agent_id):
         con.close()
 
 
-def open_question(agent_id):
+def open_question(agent_id, skip_groups=False):
     """The most recent inbound with NO later outbound (the unanswered question),
     or None. Returns (chat_id, message_id, text, ts, attachment_kind,
-    attachment_file_id)."""
-    oq = open_question_with_age(agent_id)
+    attachment_file_id). skip_groups: as in open_question_with_age()."""
+    # The default keeps the one-argument call, so a caller (or a test stub) of the old signature is unchanged.
+    oq = open_question_with_age(agent_id, skip_groups=True) if skip_groups else open_question_with_age(agent_id)
     if not oq:
         return None
     # Prefix-slice on purpose (HOOKARITAS821): if open_question_with_age()

@@ -254,7 +254,8 @@ def main():
     agent_id = ledger_lib.agent_id_from_payload(payload)
 
     try:
-        oq = ledger_lib.open_question_with_age(agent_id)
+        # FORCEDREPLY1209: a group message owes no reply, and it must not hide an earlier private question.
+        oq = ledger_lib.open_question_with_age(agent_id, skip_groups=True)
     except Exception:
         sys.exit(0)  # ledger unavailable -> never wedge the stop
     if not oq:
@@ -265,11 +266,6 @@ def main():
     # outside the try above, so a mismatch would kill the hook and the harness
     # would read the empty stdout as "allow" -- the guard would never block).
     chat_id, message_id, text, ts, created_at = oq[:5]
-
-    # FORCEDREPLY1209: a group message owes no reply. An agent that only records in a group must be able to stay
-    # silent there; blocking the stop made it send whatever text it had, its own working notes included.
-    if ledger_lib.is_group_chat(chat_id):
-        sys.exit(0)
 
     # Pure acknowledgement -> no reply owed.
     if _is_ack(text):

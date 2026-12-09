@@ -80,7 +80,9 @@ def main():
     agent_id = ledger_lib.agent_id_from_cwd(os.getcwd())
 
     try:
-        oq = ledger_lib.open_question_with_age(agent_id)
+        # FORCEDREPLY1209: a group message is never surfaced (the task says to answer what it surfaces, and a group
+        # message owes no reply), and it must not hide an earlier private question.
+        oq = ledger_lib.open_question_with_age(agent_id, skip_groups=True)
     except Exception:
         nothing()  # ledger unavailable -> silent no-op
     if not oq:
@@ -91,11 +93,6 @@ def main():
     # question is simply never surfaced. The reply guard died exactly this way
     # for ten days (#1028).
     chat_id, message_id, text, ts, created_at, att_kind, att_file_id = oq[:7]
-
-    # FORCEDREPLY1209: a group message is not surfaced. The task tells the agent to answer what it surfaces, and a
-    # group message owes no reply (ledger_lib.is_group_chat).
-    if ledger_lib.is_group_chat(chat_id):
-        nothing()
 
     # GRACE: skip a fresh inbound the agent may be answering right now.
     try:
