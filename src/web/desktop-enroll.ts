@@ -9,7 +9,8 @@
 //      permitlisten=<listenPort>, command=/bin/false) through the Bridge's own locked writer,
 //   3. mints a 'desktop' scoped device key (it can only withdraw this pairing: auth-gate.ts desktopKeyGate),
 //   4. registers the remote desktop: endpoint http://127.0.0.1:<listenPort>/mcp and a fresh bearer key in the vault,
-//      the main agent on its allowlist (other agents are the owner's decision on the Desktops page),
+//      with an empty allowlist: the owner picks the sub-agents on the Desktops page (the main agent has no desktop
+//      proxy, so its results would reach it without the untrusted-content envelope),
 //   5. records the pairing and answers the bundle (a SECRET, shown once).
 // A failure after a write takes the earlier writes back. The machine is identified by its key's install id, never by
 // a source address (the same machine was measured arriving from two addresses).
@@ -24,7 +25,7 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs'
 import { hostname, networkInterfaces, userInfo } from 'node:os'
 import { getDb } from '../db.js'
 import { logger } from '../logger.js'
-import { MAIN_AGENT_ID, WEB_PORT } from '../config.js'
+import { WEB_PORT } from '../config.js'
 import {
   validatePublicKeyLine,
   buildDesktopRestrictedLine,
@@ -244,7 +245,7 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
       // A re-pair replaces the desktop: a fresh bearer, the lease (if any) ends with it.
       if (prior) deleteDesktop(desktopId)
       const created = createDesktop(
-        { id: desktopId, label: input.name, endpointUrl, bearerKey: mcpBearer, allowedAgents: [MAIN_AGENT_ID] },
+        { id: desktopId, label: input.name, endpointUrl, bearerKey: mcpBearer, allowedAgents: [] },
         [],
       )
       if ('code' in created) throw new RemoteEnrollError(created.error, `desktop_${created.code}`)

@@ -134,13 +134,15 @@ describe('the authorized_keys line and the bundle', () => {
     expect(findDeviceKeyByInstallId(k.installId)?.scope).toBe('desktop')
   })
 
-  it('the desktop is registered: endpoint and bearer in the vault (the bundle\'s bearer), the main agent allowed', async () => {
+  it('the desktop is registered: endpoint and bearer in the vault (the bundle\'s bearer), no agent allowed yet (review 4a)', async () => {
     const { r } = await pair('Zoli PC')
     const j = r.json()
     const b = decodeBundle(j.bundle) as unknown as Record<string, unknown>
     const d = getDesktop(j.desktopId)!
     expect(d.label).toBe('Zoli PC')
-    expect(parseDesktopAgents(d.allowed_agents)).toEqual([MAIN_AGENT_ID])
+    // The main agent has no desktop proxy (its results would reach it unenveloped): the owner picks sub-agents.
+    expect(parseDesktopAgents(d.allowed_agents)).toEqual([])
+    expect(h.notes.join('\n')).not.toMatch(/fő ügynök/)
     expect(h.vault.get(desktopSecretId(j.desktopId))).toBe(`http://127.0.0.1:${j.listenPort}/mcp`)
     expect(h.vault.get(desktopBearerSecretId(j.desktopId))).toBe(b.mcpBearer)
   })

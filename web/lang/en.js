@@ -1488,7 +1488,7 @@ window._i18n.en = {
   'vault.desktop.pair.host': 'Server address as the machine sees it (optional)',
   'vault.desktop.pair.host_hint': 'Left empty, the server\'s own address (the tailnet one, if any). The SSH port defaults to 22.',
   'vault.desktop.pair.ssh_port': 'SSH port (optional)',
-  'vault.desktop.pair.agent_warning': 'By default the main agent may control a paired machine, with the approval of the person at it. Add other agents afterwards, in the machine edit form.',
+  'vault.desktop.pair.agent_warning': 'By default no agent may control a paired machine. Allow a sub-agent afterwards, in the machine edit form; it works only with the approval of the person at the machine.',
   'vault.desktop.pair.submit': 'Pair',
   'vault.desktop.pair.bundle': 'Pairing code (paste it into the app)',
   'vault.desktop.pair.bundle_secret': 'This code is a secret and is shown only now. Do not send it by email or chat.',

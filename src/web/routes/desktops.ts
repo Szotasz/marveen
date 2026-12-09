@@ -452,7 +452,7 @@ async function handlePair(ctx: RouteContext): Promise<true> {
     audit('desktop.pair', o.desktopId, o.replaced ? 'the machine was paired again' : 'a machine was paired', null)
     void notifySecurityEvent(
       `🖥️ Asztal-párosítás a dashboardról: "${name}" (${o.replaced ? 'újrapárosítás' : 'új gép'}). A gép SSH-n kifelé kapcsolódik, ` +
-        'és a fő ügynök távvezérelheti (a gépen ülő ember jóváhagyásával). Ha nem te voltál, vond vissza az Asztalok listájában.',
+        'és egy ügynök csak akkor vezérelheti, ha az Asztalok oldalon engedélyezed neki (a gépen ülő ember jóváhagyásával). Ha nem te voltál, vond vissza az Asztalok listájában.',
     )
     const restartAgents = resyncDesktopMcp()
     json(res, {

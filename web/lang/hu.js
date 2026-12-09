@@ -1969,7 +1969,7 @@ window._i18n.hu = {
   'vault.desktop.pair.host': 'A szerver címe a gép felől (nem kötelező)',
   'vault.desktop.pair.host_hint': 'Üresen a szerver saját címe (tailnet, ha van). Az SSH-port alapból 22.',
   'vault.desktop.pair.ssh_port': 'SSH-port (nem kötelező)',
-  'vault.desktop.pair.agent_warning': 'A párosított gépet alapból a fő ügynök vezérelheti, a gépen ülő ember jóváhagyásával. Más ügynököt utána, a gép szerkesztésénél vehetsz fel.',
+  'vault.desktop.pair.agent_warning': 'A párosított gépet alapból egy ügynök sem vezérelheti. Utána, a gép szerkesztésénél engedélyezheted egy al-ügynöknek; ő is csak a gépen ülő ember jóváhagyásával dolgozik.',
   'vault.desktop.pair.submit': 'Párosítás',
   'vault.desktop.pair.bundle': 'Párosító kód (illeszd be az alkalmazásba)',
   'vault.desktop.pair.bundle_secret': 'Ez a kód titok, és csak most látszik. Ne küldd e-mailben vagy chaten.',
