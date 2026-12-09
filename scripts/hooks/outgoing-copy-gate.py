@@ -4784,7 +4784,7 @@ def unverifiable_send_construction(cmd: str, cwd=None, _depth: int = 0) -> bool:
 #   - the use comes AFTER the assignment and is a plain `$D` / `${D}`, unquoted or double-quoted, and is not followed
 #     by `:`, `[` or `(` (zsh reads `$D:h` as a modifier and `$D[1]` as a subscript); `'$D'` and `\$D` are the
 #     literal text, `${D%x}` and the like are not filled in;
-#   - a `cd $D` / `pushd $D` word is left alone (_assigned_cd_dirs has its own, older rule for it).
+#   - a `cd $D` / `pushd $D` word is bound only when the value is absolute and the use starts the word (CDABSBIND).
 # Heredoc bodies are not touched (B below judges a body only when the shell does not expand it). The JS twin
 # (email-send-gate.mjs :: bindLiteralVars) does the same; script-run-cases.json binds the two.
 # Samu 72415 (measured on 7 days of the fleet's sub-agent calls): a `for` anywhere switched the binding off, and
@@ -5074,11 +5074,13 @@ def _bind_literal_vars(cmd: str) -> str:
         for k, w in enumerate(words):
             prev = words[k - 1]["text"] if k else None
             prev2 = words[k - 2]["text"] if k > 1 else None
-            if prev in ("cd", "pushd") or (prev == "--" and prev2 in ("cd", "pushd")):
-                continue
+            at_cd = prev in ("cd", "pushd") or (prev == "--" and prev2 in ("cd", "pushd"))
             for name, start, end in w["refs"]:
                 b = binds.get(name)
                 if b is None or idx <= b[0]:
+                    continue
+                # CDABSBIND: a cd target only when the value is absolute (no CDPATH) and the use starts the word
+                if at_cd and not (b[1].startswith("/") and re.match(r'^"?\$\{?' + re.escape(name) + r'(?![A-Za-z0-9_])', w["text"])):
                     continue
                 if b[2] and any(segs[j]["sep_after"] != "&&" for j in range(b[0], idx)):
                     continue

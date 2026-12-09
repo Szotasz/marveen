@@ -4066,10 +4066,12 @@ export function bindLiteralVars(cmd) {
     words.forEach((w, k) => {
       const prev = k ? words[k - 1].text : null
       const prev2 = k > 1 ? words[k - 2].text : null
-      if (prev === 'cd' || prev === 'pushd' || (prev === '--' && (prev2 === 'cd' || prev2 === 'pushd'))) return
+      const atCd = prev === 'cd' || prev === 'pushd' || (prev === '--' && (prev2 === 'cd' || prev2 === 'pushd'))
       for (const [name, start, end] of w.refs) {
         const b = binds.get(name)
         if (b === undefined || idx <= b[0]) continue
+        // CDABSBIND: a cd target only when the value is absolute (no CDPATH) and the use starts the word
+        if (atCd && !(b[1].startsWith('/') && new RegExp(`^"?\\$\\{?${name}(?![A-Za-z0-9_])`).test(w.text))) continue
         if (b[2] && segs.slice(b[0], idx).some((s) => s.sepAfter !== '&&')) continue
         edits.push([start, end, b[1], name])
       }
