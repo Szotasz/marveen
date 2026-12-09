@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
 export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
-  endSilenceMs?: number; conversationIdleMs?: number; mergeMs?: number; joinNotice?: string }
+  endSilenceMs?: number; conversationIdleMs?: number; mergeMs?: number; joinNotice?: string; bargeIn?: boolean; bargeDuckPct?: number }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type VoiceLib = any
@@ -46,12 +46,18 @@ export const VOICE = {
   silenceMs: 800,
   mergeMs: 2_200,
   conversationIdleMs: 120_000,
-  // A barge-in needs this much speech, so a click or a cough does not pause the reply.
+  // A barge-in needs this much speech, so a click or a cough does not duck the reply.
   bargeInMs: 300,
-  // Speech that paused the reply and stayed under this is a backchannel ("aha"): the reply goes on.
+  // Speech over the reply this long is transcribed once while it goes on, so words stop the reply
+  // without waiting for the speaker to finish. Measured 2026-12-09: a real interruption stopped the
+  // reply 13 s after it began, at the end of the stretch.
+  bargeProbeMs: 1_000,
+  // Speech that ducked the reply and stayed under this is a backchannel ("aha"): full volume again at once.
   backchannelMs: 600,
-  // A paused reply is dropped if nothing decided within this.
+  // A ducked reply goes back to full volume if nothing decided within this.
   bargeHoldMs: 15_000,
+  // The reply's volume while a barge-in waits for its transcript, in percent.
+  bargeDuckPct: 25,
   minSpeechMs: 500,
   // Inside a turn a stretch this short is still a word.
   minStretchInTurnMs: 200,
@@ -123,6 +129,24 @@ export function upmixTo48kStereo(pcm: Buffer, rate: number): Buffer {
     const b = pcm.readInt16LE(Math.min(i + 1, n - 1) * 2)
     const v = Math.round(a + (b - a) * (x - i))
     out.writeInt16LE(v, j * 4); out.writeInt16LE(v, j * 4 + 2)
+  }
+  return out
+}
+
+/** One 20 ms frame of 48 kHz stereo s16le. */
+export const PCM_FRAME_BYTES = 3840
+
+/** A copy of 48 kHz stereo s16le with the gain going linearly from `from` to `to` over it: a step in
+ *  volume spread over a frame is not heard as a click. */
+export function applyGain(pcm: Buffer, from: number, to: number): Buffer {
+  const out = Buffer.alloc(pcm.length - (pcm.length % 4))
+  const frames = out.length / 4
+  for (let j = 0; j < frames; j++) {
+    const g = from + (to - from) * ((j + 1) / frames)
+    for (let c = 0; c < 4; c += 2) {
+      const v = Math.round(pcm.readInt16LE(j * 4 + c) * g)
+      out.writeInt16LE(Math.max(-32768, Math.min(32767, v)), j * 4 + c)
+    }
   }
   return out
 }
@@ -237,6 +261,9 @@ export interface SessionOptions {
   maxUtteranceMs?: number
   staleMs?: number
   mergeMs?: number
+  /** false: speech over the reply changes nothing. */
+  bargeIn?: boolean
+  bargeDuckPct?: number
 }
 
 // ---------------------------------------------------------------- where a turn ends
@@ -344,7 +371,8 @@ export class PauseMergeTurns implements TurnDetector {
   }
 }
 
-interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number; part: TurnPart; barge?: boolean }
+// probe: a copy of the speech so far, transcribed only to decide a barge-in; it has no part in a turn.
+interface SttJob { userId: string; framed: Buffer; audioMs: number; tClosed: number; part?: TurnPart; barge?: boolean; probe?: boolean }
 
 export class VoiceSession {
   readonly connection: any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -359,6 +387,10 @@ export class VoiceSession {
   private readonly conversations: Conversations
   private replyPlaying: string | null = null // the speaker the reply now playing answers
   private barge: { userId: string; awaiting: boolean; timer: ReturnType<typeof setTimeout> } | null = null
+  // The reply's volume: frames are scaled as the player pulls them, so a change is heard within the
+  // player's read-ahead, and a step is spread over one frame.
+  private gain = 1
+  private gainTarget = 1
 
   constructor(private voice: VoiceLib, private opts: SessionOptions, readonly guildId: string,
     readonly channelId: string, adapterCreator: unknown) {
@@ -410,9 +442,14 @@ export class VoiceSession {
     let packets: Buffer[] = []
     const maxPackets = (this.opts.maxUtteranceMs ?? VOICE.maxUtteranceMs) / VOICE.frameMs
     const bargeInPackets = VOICE.bargeInMs / VOICE.frameMs
+    const bargeProbePackets = VOICE.bargeProbeMs / VOICE.frameMs
     stream.on('data', (packet: Buffer) => {
       if (packet.length > 0 && packet.length < 65536) packets.push(Buffer.from(packet))
       if (packets.length === bargeInPackets) this.bargeIn(userId)
+      if (packets.length === bargeProbePackets && this.barge?.userId === userId && !this.barge.awaiting) {
+        this.sttQueue.push({ userId, framed: frameOpusPackets(packets), audioMs: VOICE.bargeProbeMs, tClosed: Date.now(), probe: true })
+        void this.pumpStt()
+      }
       // Long speech: the chunk goes to STT now, and the speech goes on in the same turn.
       if (packets.length >= maxPackets) { this.endStretch(userId, packets, true); packets = [] }
     })
@@ -432,8 +469,8 @@ export class VoiceSession {
   private endStretch(userId: string, packets: Buffer[], goingOn: boolean): void {
     const audioMs = packets.length * VOICE.frameMs
     const now = Date.now()
-    // The speech that paused the reply: under backchannelMs it was an "aha", the reply goes on;
-    // longer, its transcript decides (no text: go on; text: a real interruption).
+    // The speech that ducked the reply: under backchannelMs it was an "aha", full volume again;
+    // longer, its transcript decides (no text: full volume again; text: a real interruption).
     let barge = false
     if (this.barge?.userId === userId && !this.barge.awaiting) {
       if (!goingOn && audioMs < VOICE.backchannelMs) this.endBarge('resume', 'short')
@@ -452,7 +489,7 @@ export class VoiceSession {
     if (this.sttQueue.length > VOICE.maxQueue) {
       const dropped = this.sttQueue.shift()!
       this.drop('queue-full', dropped.userId, dropped.audioMs)
-      this.turns.transcribed(dropped.part, '', 0)
+      if (dropped.part) this.turns.transcribed(dropped.part, '', 0)
     }
     void this.pumpStt()
   }
@@ -489,7 +526,7 @@ export class VoiceSession {
       while (this.sttQueue.length && !this.destroyed) {
         const job = this.sttQueue.shift()!
         const age = Date.now() - job.tClosed
-        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); this.turns.transcribed(job.part, '', 0); continue }
+        if (age > staleMs) { this.drop('stale', job.userId, job.audioMs, `age_ms=${age}`); if (job.part) this.turns.transcribed(job.part, '', 0); continue }
         await this.transcribe(job, Date.now() + staleMs - age)
       }
     } finally { this.sttBusy = false }
@@ -509,11 +546,13 @@ export class VoiceSession {
       else {
         sttMs = Number(reply.ms) || 0
         text = String(reply.text ?? '').trim()
-        if (!text) this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${sttMs}`)
+        if (!text && !job.probe) this.drop('stt-empty', job.userId, job.audioMs, `stt_ms=${sttMs}`)
       }
     } catch (e) { this.opts.log(`voice: stt failed user=${job.userId} audio_ms=${job.audioMs}: ${(e as Error).message}`) }
+    // A probe only stops; with no text the whole stretch decides when it ends.
+    if (job.probe) { if (text && this.barge?.userId === job.userId) this.endBarge('stop', 'speech-early'); return }
     if (job.barge) this.endBarge(text ? 'stop' : 'resume', text ? 'speech' : 'no-text')
-    this.turns.transcribed(job.part, text, sttMs)
+    if (job.part) this.turns.transcribed(job.part, text, sttMs)
   }
 
   private drop(reason: string, userId: string, audioMs: number, extra = ''): void {
@@ -524,32 +563,53 @@ export class VoiceSession {
     return this.playQueue.length > 0 || this.player.state?.status !== this.voice.AudioPlayerStatus.Idle
   }
 
-  /** A speaker in an open conversation talks over the reply: the reply stops, and what they say goes
-   *  through like any sentence of the conversation. Nobody else can cut the bot off. */
+  /** A speaker in an open conversation talks over the reply: the reply goes on quieter until the
+   *  transcript decides. Only words stop it; then what they say goes through like any sentence of
+   *  the conversation. Nobody else can cut the bot off. Measured 2026-12-09: pausing on sound alone
+   *  paused a 20 s reply eight times on traffic noise through an open window, every one without text. */
   private bargeIn(userId: string): void {
+    if (this.opts.bargeIn === false) return
     if (this.destroyed || this.barge || !this.playing || !this.conversations.isOpen(userId, Date.now())) return
     this.conversations.touch(userId, Date.now())
-    // Paused, not dropped: a short sound ("aha") or speech with no text lets the reply go on.
-    try { this.player.pause(true) } catch {}
-    this.barge = { userId, awaiting: false, timer: setTimeout(() => this.endBarge('stop', 'hold-limit'), VOICE.bargeHoldMs) }
-    this.opts.log(`voice: barge-in user=${userId}, playback paused`)
+    this.gainTarget = (this.opts.bargeDuckPct ?? VOICE.bargeDuckPct) / 100
+    this.barge = { userId, awaiting: false, timer: setTimeout(() => this.endBarge('resume', 'hold-limit'), VOICE.bargeHoldMs) }
+    this.opts.log(`voice: barge-in user=${userId}, playback ducked`)
   }
 
-  /** The barge-in decided: 'resume' plays the reply on from where it paused, 'stop' drops it. */
+  /** The barge-in decided: 'resume' brings the reply back to full volume, 'stop' drops it. */
   private endBarge(how: 'resume' | 'stop', reason: string): void {
     const b = this.barge
     if (!b) return
     clearTimeout(b.timer)
     this.barge = null
+    this.gainTarget = 1
     if (how === 'stop') {
       this.playQueue.length = 0
       this.replyPlaying = null
+      this.gain = 1
       try { this.player.stop(true) } catch {}
-    } else {
-      try { this.player.unpause() } catch {}
-      if (this.player.state?.status === this.voice.AudioPlayerStatus.Idle) this.playNext()
     }
-    this.opts.log(`voice: barge-in user=${b.userId}, playback ${how === 'stop' ? 'stopped' : 'resumed'} reason=${reason}`)
+    this.opts.log(`voice: barge-in user=${b.userId}, playback ${how === 'stop' ? 'stopped' : 'restored'} reason=${reason}`)
+  }
+
+  /** The reply in 20 ms frames, each scaled to the volume at the moment the player pulls it. */
+  private async *gained(src: Iterable<Buffer> | AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+    const scaled = (frame: Buffer) => {
+      const from = this.gain
+      const to = this.gainTarget
+      this.gain = to
+      return from === 1 && to === 1 ? frame : applyGain(frame, from, to)
+    }
+    let rest = Buffer.alloc(0)
+    try {
+      for await (const chunk of src) {
+        rest = rest.length ? Buffer.concat([rest, chunk]) : chunk
+        let o = 0
+        for (; rest.length - o >= PCM_FRAME_BYTES; o += PCM_FRAME_BYTES) yield scaled(rest.subarray(o, o + PCM_FRAME_BYTES))
+        rest = rest.subarray(o)
+      }
+    } catch { return } // a reply stream cut off by a stop ends the resource, it is not an error
+    if (rest.length) yield scaled(rest)
   }
 
   /** The session replied to this channel. It answers the last speaker who got through: their
@@ -574,10 +634,10 @@ export class VoiceSession {
   }
 
   private playNext(): void {
-    if (this.barge || this.destroyed) return // held while a barge-in is undecided
+    if (this.destroyed) return
     const pcm = this.playQueue.shift()
     if (!pcm) return
-    this.player.play(this.voice.createAudioResource(Readable.from([pcm]), { inputType: this.voice.StreamType.Raw }))
+    this.player.play(this.voice.createAudioResource(Readable.from(this.gained([pcm]), { objectMode: false }), { inputType: this.voice.StreamType.Raw }))
   }
 
   leave(): void {
@@ -757,6 +817,8 @@ export class VoiceController {
         silenceMs: this.cfg.endSilenceMs,
         conversationIdleMs: this.cfg.conversationIdleMs,
         mergeMs: this.cfg.mergeMs,
+        bargeIn: this.cfg.bargeIn,
+        bargeDuckPct: this.cfg.bargeDuckPct,
       }, ch.guildId, channelId, ch.guild.voiceAdapterCreator)
       this.sessions.set(channelId, s)
       try { await s.ready() } catch (e) { this.leave(channelId); throw e }
@@ -793,6 +855,7 @@ export class VoiceController {
     const lines = [`helper: ${this.helper.ready ? 'running' : 'not running'}`,
       `wake word: ${this.cfg.wakeWord || '(off)'}`,
       `sentence end: ${this.cfg.endSilenceMs ?? VOICE.silenceMs} ms of silence, joined if speech resumes within ${this.cfg.mergeMs ?? VOICE.mergeMs} ms`,
+      `talking over a reply: ${this.cfg.bargeIn === false ? 'off' : `ducks it to ${this.cfg.bargeDuckPct ?? VOICE.bargeDuckPct}%, words stop it`}`,
       `conversation idle limit: ${Math.round((this.cfg.conversationIdleMs ?? VOICE.conversationIdleMs) / 1000)} s`,
       `auto-join channels: ${this.cfg.channels.length ? this.cfg.channels.join(', ') : '(none)'}`]
     for (const [id, s] of this.sessions) lines.push(`in ${id} (guild ${s.guildId}, DAVE ${s.daveProtocol() ?? 'none'})`)

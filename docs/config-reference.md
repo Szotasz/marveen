@@ -206,6 +206,8 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_VOICE_END_SILENCE_MS` | int (min 500, max 5000) | `800` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_CONVERSATION_IDLE_S` | int (min 15, max 1800) | `120` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_MERGE_MS` | int (min 0, max 10000) | `2200` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_IN` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_DUCK_PCT` | int (min 0, max 100) | `25` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_JOIN_NOTICE` | egy sor, max 300 karakter, `{name}` | üres (beépített szöveg) | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
@@ -444,8 +446,9 @@ felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alap
   felismerőig; másé nem is fogadódik.
 - Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
   `BOT_NAME` első szava). A név beszélgetést nyit az illetővel: amíg nyitva van, a mondatai név nélkül is
-  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás szünetel: rövid hang (pl. „aha”) vagy szöveg nélküli
-  zaj után folytatódik, valódi közbeszólásnál leáll. A beszélgetést az ágens zárja, ha a
+  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás elhalkul (`DISCORD_VOICE_BARGE_DUCK_PCT`, alapból
+  25%), és csak akkor áll le, ha a leirat szót talál a beszédében; rövid hang (pl. „aha”) vagy szöveg nélküli zaj
+  (forgalom, ventilátor) után visszahangosodik. `DISCORD_VOICE_BARGE_IN=0`: a felolvasás alatti beszéd nem hat rá. A beszélgetést az ágens zárja, ha a
   beszélő a nevével elköszön (a megfogalmazást az ágens ítéli meg, nincs szólista), vagy magától zárul
   `DISCORD_VOICE_CONVERSATION_IDLE_S` másodperc csend után. Egy mondat `DISCORD_VOICE_END_SILENCE_MS` csendnél
   zárul, de ha a beszélő `DISCORD_VOICE_MERGE_MS` ezredmásodpercen belül folytatja, a darabok egy üzenetként mennek
