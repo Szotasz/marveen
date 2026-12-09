@@ -1129,8 +1129,23 @@ function inertCurlHeaders(src) {
 }
 
 // A glob, brace or unresolved word that can expand onto a protected name.
+const QUOTEDGLOB_RESHELL_RX = /(?:^|[\s;&|(`'"/])(?:(?:ba|z|da|k)?sh|eval|exec|xargs|find|python[\d.]*|node|nodejs|perl|ruby|php|deno|bun|osascript|source|\.)(?=$|[\s;&|)`'"])|-exec|\.shell\b|\.system\b/
+function maskQuotedBareGlobs(t) {
+  if (QUOTEDGLOB_RESHELL_RX.test(t)) return t
+  let q = '', out = ''
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    if (!q && c === '\\') { out += c + (t[i + 1] ?? ''); i++; continue }
+    if (!q && (c === "'" || c === '"')) { q = c; out += c; continue }
+    if (q && c === q) { q = ''; out += c; continue }
+    const edge = (x) => x === undefined || !/[\w./~\-[\]{}*?$]/.test(x)
+    if (q && (c === '*' || c === '?') && edge(t[i - 1]) && edge(t[i + 1])) { out += ' '; continue }
+    out += c
+  }
+  return q ? t : out
+}
 function protectedPatternWord(text, ctx) {
-  const src = inertCurlHeaders(String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, ''))
+  const src = maskQuotedBareGlobs(inertCurlHeaders(String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, '')))
   // An unresolved expansion is read as any text. One that STARTS a word may be an
   // absolute path, so that word has no known parent directory.
   const words = src.replace(UNRESOLVED_EXPANSION_RX, UNRESOLVED).replace(/[\\'"]/g, '').split(/[\s;&|<>()]+/).filter(Boolean)
