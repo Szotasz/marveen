@@ -2925,6 +2925,7 @@ def _runtime_args(prog_in, rest_in, nested=0):
 
     sub = None
     eval_given = print_mode = check_only = interactive = print_code = False
+    print_value_words = []
     i = 0
     positionals = []
     while i < len(rest):
@@ -2994,13 +2995,19 @@ def _runtime_args(prog_in, rest_in, nested=0):
                 check_only = True
             if kind == "print":
                 print_mode = True
+                # measured (node 22.22.2, tsx 4.21.0): tsx takes the value of --print=<value> as its code; node and
+                # nodejs drop it and read the option as a bare --print. The value is judged as code either way, as before.
                 if eq > 0:
                     out["code"].append(t[eq + 1:])
+                if eq > 0 and prog == "tsx":
                     eval_given = True
                 # measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
                 elif i + 1 < len(rest) and not rest[i + 1].startswith("-"):
                     out["code"].append(rest[i + 1])
                     print_code = True
+                    # before node's dropped value was known this word was the first script word: with -i it stays one
+                    if eq > 0:
+                        print_value_words.append(rest[i + 1])
                     i += 1
             if kind == "denyb":
                 return stop(name + " loads a file this gate does not read")
@@ -3070,6 +3077,8 @@ def _runtime_args(prog_in, rest_in, nested=0):
         return out
     if print_mode and not interactive and positionals:
         out["code"].append(positionals[0])
+    if interactive:
+        out["scripts"] += print_value_words
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
         out["multi"] = True
         out["scripts"] += [w for w in positionals if w != "-" and not w.startswith("-")]

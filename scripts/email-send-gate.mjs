@@ -3115,6 +3115,7 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
   let checkOnly = false
   let interactive = false
   let printCode = false
+  const printValueWords = []
   let i = 0
   const positionals = []
   while (i < rest.length) {
@@ -3155,9 +3156,17 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
       if (kind === 'check') checkOnly = true
       if (kind === 'print') {
         printMode = true
-        if (eq > 0) { out.code.push(t.slice(eq + 1)); evalGiven = true }
+        // measured (node 22.22.2, tsx 4.21.0): tsx takes the value of --print=<value> as its code; node and nodejs drop
+        // it and read the option as a bare --print. The value is judged as code either way, as before.
+        if (eq > 0) out.code.push(t.slice(eq + 1))
+        if (eq > 0 && prog === 'tsx') evalGiven = true
         // measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
-        else if (rest[i + 1] !== undefined && !rest[i + 1].startsWith('-')) { out.code.push(rest[i + 1]); printCode = true; i++ }
+        else if (rest[i + 1] !== undefined && !rest[i + 1].startsWith('-')) {
+          out.code.push(rest[i + 1]); printCode = true
+          // before node's dropped value was known this word was the first script word: with -i it stays one
+          if (eq > 0) printValueWords.push(rest[i + 1])
+          i++
+        }
       }
       if (kind === 'denyb') return stop(`${name} loads a file this gate does not read`)
       i++
@@ -3199,6 +3208,7 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
   // too, as before, so no verdict gets laxer
   if (printMode && printCode && !interactive) return out
   if (printMode && !interactive && positionals.length) out.code.push(positionals[0])
+  if (interactive) out.scripts.push(...printValueWords)
   const files = out.multi || (prog === 'deno' && DENO_FILES_SUBS.has(sub)) || (prog === 'bun' && sub === 'test')
   if (files) { out.multi = true; out.scripts.push(...positionals.filter((w) => w !== '-' && !w.startsWith('-'))); return out }
   const first = positionals[0]
