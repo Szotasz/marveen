@@ -1910,6 +1910,10 @@ export function initDatabase(dbPathOverride?: string): void {
   try { db.exec('ALTER TABLE vault_ssh_servers DROP COLUMN key_expires_at') } catch { /* column absent or SQLite pre-3.35 */ }
   try { db.exec('ALTER TABLE vault_ssh_servers ADD COLUMN ssh_key_id TEXT REFERENCES vault_ssh_keys(id)') } catch { /* already exists */ }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_vault_ssh_servers_key ON vault_ssh_servers(ssh_key_id)`)
+  // An optional third field of a web login (a company id, Partslink24): where to type it and a short label. The value
+  // is a vault secret (web-login-<id>.extra), never a column. Added after the table shipped, so ALTER on old installs.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN extra_selector TEXT') } catch { /* already exists */ }
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN extra_label TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`

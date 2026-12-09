@@ -1832,6 +1832,21 @@
                 <input type="text" id="webLoginPassSelInput" class="input" placeholder="#password" autocomplete="off">
               </div>
             </div>
+            <p class="web-login-hint" data-i18n="vault.weblogin.form.extra_hint">Extra mező ugyanazon az űrlapon (pl. cégazonosító): a jelszó előtt tölti ki. Szerkesztéskor üres érték = a régi marad; a szelektor törlése az egész extra mezőt törli.</p>
+            <div class="vault-add-fields web-login-fields">
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraLabelInput" data-i18n="vault.weblogin.form.extra_label">Extra mező neve</label>
+                <input type="text" id="webLoginExtraLabelInput" class="input" maxlength="64" placeholder="Cégazonosító" data-i18n-placeholder="vault.weblogin.form.extra_label_ph" autocomplete="off">
+              </div>
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraSelInput" data-i18n="vault.weblogin.form.extra_selector">Extra mező (CSS-szelektor)</label>
+                <input type="text" id="webLoginExtraSelInput" class="input" placeholder="#companyId" autocomplete="off">
+              </div>
+              <div class="vault-field-group">
+                <label class="vault-field-label" for="webLoginExtraValueInput" data-i18n="vault.weblogin.form.extra_value">Extra mező értéke</label>
+                <input type="password" id="webLoginExtraValueInput" class="input" autocomplete="new-password">
+              </div>
+            </div>
           </details>
           <div class="vault-field-group web-login-agents-group">
             <span class="vault-field-label" data-i18n="vault.weblogin.form.agents">Ügynökök, akik használhatják</span>

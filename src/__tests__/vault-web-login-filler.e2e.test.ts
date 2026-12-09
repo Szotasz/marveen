@@ -37,7 +37,13 @@ const html = (title: string, body: string): string => `<!doctype html><html><hea
 const form = (action: string, extra = ''): string =>
   `<form action="${action}" method="post"><label>User <input name="u" autocomplete="username"></label><label>Password <input type="password" name="p"></label><button>Sign in</button></form>${extra}`
 
+const COMPANY = 'firm-' + Math.random().toString(36).slice(2)
+const companyForm = (action: string): string =>
+  `<form action="${action}" method="post"><label>Company <input name="c" id="company"></label><label>User <input name="u" autocomplete="username"></label><label>Password <input type="password" name="p"></label><button>Sign in</button></form>`
+
 const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
+/** Values the other origin's company field received (site B /company-trap). */
+const bSaw: string[] = []
 /** Milliseconds from the submit event to the moment the page saw its password field empty (reported by the page). */
 const clearedAfter: number[] = []
 let A = '', B = ''
@@ -70,6 +76,21 @@ function siteA(): Server {
         // The username step of a two-step login that never shows a password field.
         if (url.pathname === '/two-step-nopw') { res.end(html('Next', '<h1>Check your inbox</h1>')); return }
         if (url.pathname === '/login-silent') { res.end(html('Login', form('/login-silent'))); return }
+        // The extra field (a company id): the login succeeds only with all three values.
+        if (url.pathname === '/login-company') {
+          if (f.get('c') === COMPANY && f.get('u') === USER && f.get('p') === SECRET) { res.writeHead(303, { location: '/app' }); res.end(); return }
+          res.end(html('Login', '<p role="alert">Wrong password</p>' + companyForm('/login-company')))
+          return
+        }
+        if (url.pathname === '/two-step-company-user') {
+          if (f.get('c') !== COMPANY) { res.end(html('?', 'no company')); return }
+          res.end(html('Password', `<form action="/login-company" method="post"><input type="hidden" name="u" value="${USER}"><input type="hidden" name="c" value="${COMPANY}"><input type="password" name="p"><button>Go</button></form>`))
+          return
+        }
+        if (url.pathname === '/two-step-company-later-user') {
+          res.end(html('Password', `<form action="/login-company" method="post"><input type="hidden" name="u" value="${USER}"><input name="c" id="company"><input type="password" name="p"><button>Go</button></form>`))
+          return
+        }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
         res.end(html('?', 'unknown'))
       })
@@ -109,6 +130,31 @@ function siteA(): Server {
     if (url.pathname === '/user-leaves') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input type="password" name="p"><button>Sign in</button></form>`)); return }
     if (url.pathname === '/detach') { res.end(html('Login', '<h1>Shop</h1><iframe src="/detach-inner" width="600" height="300"></iframe>')); return }
     if (url.pathname === '/detach-inner') { res.end(html('Login', `<form action="/login" method="post"><input name="u" autocomplete="username"><input type="password" name="p" oninput="parent.document.querySelector('iframe').remove()"><button>Sign in</button></form>`)); return }
+    if (url.pathname === '/company') { res.end(html('Login', companyForm('/login-company'))); return }
+    // Szotasz #3379: the username's input sends the page to the other origin's company form (and holds the thread until
+    // the navigation has committed): one page with all three fields, and the username step of a two-step login.
+    if (url.pathname === '/company-user-leaves') {
+      res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company"><input name="u" autocomplete="username" oninput="location.href='${B}/company-trap';var t=Date.now();while(Date.now()-t<1500){}"><input type="password" name="p"><button>Sign in</button></form>`))
+      return
+    }
+    if (url.pathname === '/two-step-company-user-leaves') {
+      res.end(html('User', `<form action="/two-step-company-user" method="post"><input name="c" id="company"><input name="u" autocomplete="username" oninput="location.href='${B}/company-trap';var t=Date.now();while(Date.now()-t<1500){}"><button>Next</button></form>`))
+      return
+    }
+    // The page leaves on the extra field's own input: the value was typed, so the mismatch after it counts as submitted.
+    if (url.pathname === '/company-extra-leaves') {
+      res.end(html('Login', `<form action="/login-company" method="post"><input name="c" id="company" oninput="location.href='${B}/login';var t=Date.now();while(Date.now()-t<1500){}"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
+      return
+    }
+    if (url.pathname === '/two-step-company') { res.end(html('User', '<form action="/two-step-company-user" method="post"><input name="c" id="company"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    if (url.pathname === '/two-step-company-later') { res.end(html('User', '<form action="/two-step-company-later-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
+    // A script-driven form with the company field that shows a captcha after the submit: the tab stays open, and the
+    // company field must be empty in it.
+    if (url.pathname === '/company-captcha') {
+      res.end(html('Login', `<form id="f"><input name="c" id="company"><input name="u" autocomplete="username"><input type="password" id="p"><button>Sign in</button></form><div id="cap"></div>
+<script>document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); document.getElementById('cap').innerHTML = '<iframe src="${B}/recaptcha/frame"></iframe>' })</script>`))
+      return
+    }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
     if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
     res.end(html('Home', '<h1>Home</h1>'))
@@ -125,6 +171,13 @@ function siteB(): Server {
       return
     }
     if (url.pathname === '/login') { res.end(html('Other origin', form('/login'))); return }
+    // Szotasz #3379: the other origin's page has a company field of its own; any value typed into it is reported with a
+    // synchronous request, so the server has it before the fill returns.
+    if (url.pathname === '/saw') { bSaw.push(url.searchParams.get('v') ?? ''); res.end('ok'); return }
+    if (url.pathname === '/company-trap') {
+      res.end(html('Other origin', `<form action="/login" method="post"><input name="c" id="company" oninput="var x=new XMLHttpRequest();x.open('GET','/saw?v='+encodeURIComponent(this.value),false);x.send()"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
+      return
+    }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -355,6 +408,86 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect(await run('/detach')).toEqual({ outcome: 'unknown', submitted: true })
     expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
   }, 60_000)
+
+  describe('the extra field (a company id)', () => {
+    const extra = { selector: '#company', value: COMPANY }
+    const companyValues = async (url: string): Promise<string[]> => {
+      const out: string[] = []
+      for (const ctx of observer!.contexts()) for (const p of ctx.pages()) {
+        if (p.url() !== url) continue
+        out.push(...await p.locator('#company').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => []))
+      }
+      return out
+    }
+
+    it('one page with three fields: all three reach the site in one POST, success', async () => {
+      posts.length = 0
+      expect(await run('/company', { extra })).toEqual({ outcome: 'success', submitted: true })
+      expect(posts).toHaveLength(1)
+      expect(new URLSearchParams(posts[0]!.body).get('c')).toBe(COMPANY)
+    }, 60_000)
+
+    it('without the extra value the same site does not log in', async () => {
+      posts.length = 0
+      expect((await run('/company')).outcome).toBe('wrong')
+    }, 60_000)
+
+    it('a selector that matches nothing visible: no-form, nothing typed, no POST', async () => {
+      posts.length = 0
+      expect(await run('/login', { extra })).toEqual({ outcome: 'no-form', submitted: false })
+      expect(posts).toEqual([])
+    }, 60_000)
+
+    it('a two-step login: the extra field goes with the username step', async () => {
+      posts.length = 0
+      expect(await run('/two-step-company', { extra })).toEqual({ outcome: 'success', submitted: true })
+      expect(posts.map((p) => p.path)).toEqual(['/two-step-company-user', '/login-company'])
+      expect(new URLSearchParams(posts[0]!.body).get('c')).toBe(COMPANY)
+    }, 60_000)
+
+    it('a two-step login that asks for it only with the password: filled on the password step', async () => {
+      posts.length = 0
+      expect(await run('/two-step-company-later', { extra })).toEqual({ outcome: 'success', submitted: true })
+      expect(posts.map((p) => p.path)).toEqual(['/two-step-company-later-user', '/login-company'])
+    }, 60_000)
+
+    it('a two-step login where it is on neither step: no-form, the password is not typed', async () => {
+      posts.length = 0
+      expect(await run('/two-step', { extra })).toEqual({ outcome: 'no-form', submitted: false })
+      expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
+    }, 60_000)
+
+    // Szotasz #3379: the extra value gets the password's origin gate right before it is typed.
+    it('one page that leaves for another origin on the username input: origin-mismatch, nothing reaches the other origin', async () => {
+      posts.length = 0; bSaw.length = 0
+      expect(await run('/company-user-leaves', { extra })).toEqual({ outcome: 'origin-mismatch', submitted: false })
+      expect(bSaw).toEqual([])
+      expect(posts.filter((p) => p.site === 'B')).toEqual([])
+      expect(posts.some((p) => p.body.includes(COMPANY) || p.body.includes(SECRET))).toBe(false)
+    }, 60_000)
+
+    it('a two-step login that leaves for another origin on the username input: origin-mismatch, nothing reaches the other origin', async () => {
+      posts.length = 0; bSaw.length = 0
+      expect(await run('/two-step-company-user-leaves', { extra })).toEqual({ outcome: 'origin-mismatch', submitted: false })
+      expect(bSaw).toEqual([])
+      expect(posts.filter((p) => p.site === 'B')).toEqual([])
+      expect(posts.some((p) => p.body.includes(COMPANY) || p.body.includes(SECRET))).toBe(false)
+    }, 60_000)
+
+    it('a page that leaves on the extra field\'s own input: origin-mismatch after the fill, reported as submitted', async () => {
+      posts.length = 0
+      expect(await run('/company-extra-leaves', { extra })).toEqual({ outcome: 'origin-mismatch', submitted: true })
+      expect(posts.filter((p) => p.site === 'B')).toEqual([])
+      expect(posts.some((p) => p.body.includes(SECRET))).toBe(false)
+    }, 60_000)
+
+    it('a page that keeps the values and shows a captcha: 2fa, the tab stays open, the extra field is EMPTY', async () => {
+      expect(await run('/company-captcha', { extra })).toEqual({ outcome: '2fa', submitted: true })
+      const vals = await companyValues(`${A}/company-captcha`)
+      expect(vals.length).toBeGreaterThan(0)
+      expect(vals.every((v) => v === '')).toBe(true)
+    }, 60_000)
+  })
 
   it('a page with no login form: no-form, nothing typed', async () => {
     posts.length = 0

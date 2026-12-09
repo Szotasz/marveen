@@ -368,3 +368,127 @@ describe('the floor and the agent-token allowlist', () => {
     expect(isAgentAllowed('/api/vault/web-login-shop-example-com', 'GET', 'geri', () => ({ 'web-login-shop-example-com': ['geri'] }))).toBe(false)
   })
 })
+
+describe('the extra field (a company id on the same form)', () => {
+  const EXTRA = 'Firm-4711-' + 'k2'
+  const extraId = (id: string) => `web-login-${id}.extra`
+
+  it('create: the value goes to the vault, the owner view shows selector, label and hasExtra, never the value', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', extraLabel: 'Cégazonosító', allowedAgents: ['geri'] })
+    expect(e).toMatchObject({ extraSelector: '#company', extraLabel: 'Cégazonosító', hasExtra: true })
+    expect(h.vault.get(extraId(e.id))).toBe(EXTRA)
+    const owner = await call('GET', '/api/vault/web-logins', SESSION)
+    expect(owner.json().logins[0]).toMatchObject({ hasExtra: true, extraSelector: '#company' })
+    const agent = await call('GET', '/api/vault/web-logins', claims('geri'))
+    expect(Object.keys(agent.json().logins[0]).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    for (const t of [owner.text, agent.text, JSON.stringify(e)]) expect(t).not.toContain(EXTRA)
+    const login = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(login.text).not.toContain(EXTRA)
+    expect(h.logs.join('\n')).not.toContain(EXTRA)
+  })
+
+  it('the login hands the filler the extra selector and value', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', allowedAgents: ['geri'] })
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(fills[0]).toMatchObject({ extra: { selector: '#company', value: EXTRA } })
+  })
+
+  it('an entry without one: hasExtra false, the filler gets no extra', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    expect(e).toMatchObject({ hasExtra: false, extraSelector: null, extraLabel: null })
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(fills[0]!.extra).toBeNull()
+  })
+
+  it('an extra selector whose value is missing from the vault: unknown, nothing filled', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', allowedAgents: ['geri'] })
+    h.vault.delete(extraId(e.id))
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json()).toEqual({ outcome: 'unknown' })
+    expect(fills).toHaveLength(0)
+  })
+
+  it('update: an omitted value keeps the stored one while the selector and label change; a new value replaces it', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', extraLabel: 'Firma' })
+    let r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraSelector: '#firm', extraLabel: 'Company ID' })
+    expect(r.json().login).toMatchObject({ extraSelector: '#firm', extraLabel: 'Company ID', hasExtra: true })
+    expect(h.vault.get(extraId(e.id))).toBe(EXTRA)
+    r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: 'new-firm' })
+    expect(r.json().login).toMatchObject({ extraSelector: '#firm', extraLabel: 'Company ID', hasExtra: true })
+    expect(h.vault.get(extraId(e.id))).toBe('new-firm')
+    // An unrelated update leaves it alone.
+    r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { username: 'someone' })
+    expect(r.json().login).toMatchObject({ extraSelector: '#firm', hasExtra: true })
+    expect(h.vault.get(extraId(e.id))).toBe('new-firm')
+  })
+
+  // Szotasz #3379: the update log line records only whether an extra value was sent, never the value (nor the
+  // selector or the label).
+  it('the update log line says whether an extra value was sent, never the value', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', extraLabel: 'Firma' })
+    h.logs.length = 0
+    expect((await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: 'Changed-' + EXTRA })).status).toBe(200)
+    expect((await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { username: 'someone' })).status).toBe(200)
+    const lines = h.logs.filter((l) => l.includes('vault-web-login-updated'))
+    expect(lines).toHaveLength(2)
+    const fields = lines.map((l) => (JSON.parse(l.slice(l.indexOf(' ') + 1)) as Array<Record<string, unknown>>)[0]!)
+    expect(fields[0]).toEqual({ event: 'vault-web-login-updated', id: e.id, password: false, extra: true })
+    expect(fields[1]).toEqual({ event: 'vault-web-login-updated', id: e.id, password: false, extra: false })
+    expect(h.logs.join('\n')).not.toContain(EXTRA)
+    expect(h.vault.get(extraId(e.id))).toBe('Changed-' + EXTRA)
+  })
+
+  it('update: an extra field added to an entry that had none', async () => {
+    const e = await create()
+    const r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: EXTRA, extraSelector: '#company' })
+    expect(r.json().login).toMatchObject({ hasExtra: true, extraSelector: '#company', extraLabel: null })
+    expect(h.vault.get(extraId(e.id))).toBe(EXTRA)
+  })
+
+  it.each([null, ''])('update: extraValue %j clears the value, the selector and the label', async (v) => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company', extraLabel: 'Firma' })
+    const r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraValue: v })
+    expect(r.status).toBe(200)
+    expect(r.json().login).toMatchObject({ hasExtra: false, extraSelector: null, extraLabel: null })
+    expect(h.vault.has(extraId(e.id))).toBe(false)
+    expect(h.vault.has(`web-login-${e.id}`)).toBe(true)
+  })
+
+  it('delete removes the extra value too', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company' })
+    expect((await call('DELETE', `/api/vault/web-logins/${e.id}`, SESSION)).status).toBe(200)
+    expect(h.vault.size).toBe(0)
+  })
+
+  it.each([
+    [{ extraValue: 'x' }, 'a value without a selector'],
+    [{ extraValue: 'x', extraSelector: 'a'.repeat(201) }, 'a selector that is too long'],
+    [{ extraValue: 'x', extraSelector: '#c', extraLabel: 'l'.repeat(65) }, 'a label that is too long'],
+    [{ extraValue: 42, extraSelector: '#c' }, 'a value that is not a string'],
+    [{ extraSelector: '#c' }, 'a selector without a value'],
+    [{ extraLabel: 'Firma' }, 'a label without a value'],
+  ] as Array<[Record<string, unknown>, string]>)('create refuses %j (%s), nothing stored', async (extra, _why) => {
+    const r = await call('POST', '/api/vault/web-logins', SESSION, { origin: 'https://shop.example.com', username: 'u', password: 'p', ...extra })
+    expect(r.status).toBe(400)
+    expect(h.vault.size).toBe(0)
+  })
+
+  it('update refuses emptying the selector while a value stays, and writes nothing (not the password either)', async () => {
+    const e = await create({ extraValue: EXTRA, extraSelector: '#company' })
+    const r = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { extraSelector: '', password: 'changed' })
+    expect(r.status).toBe(400)
+    expect(h.vault.get(`web-login-${e.id}`)).toBe(SECRET)
+    expect(h.vault.get(extraId(e.id))).toBe(EXTRA)
+  })
+
+  it('the extra secret id is a web-login secret: never agent-readable, and no entry id produces it as a password id', async () => {
+    const { webLoginExtraSecretId, webLoginSecretId } = await import('../web/vault-web-logins.js')
+    const id = webLoginExtraSecretId('shop-example-com')
+    expect(id).toBe('web-login-shop-example-com.extra')
+    expect(isWebLoginSecretId(id)).toBe(true)
+    expect(isAgentReadableDecodedVaultId(id)).toBe(false)
+    expect(isAgentAllowed(`/api/vault/${id}`, 'GET', 'geri', () => ({ [id]: ['geri'] }))).toBe(false)
+    // An entry id never holds a dot, so web-login-<entry id> is never this id.
+    expect(webLoginSecretId('shop-example-com-extra')).not.toBe(id)
+    expect((await call('PUT', '/api/vault/web-logins/shop-example-com.extra', SESSION, {})).status).toBe(404)
+  })
+})
