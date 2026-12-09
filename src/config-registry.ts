@@ -1809,6 +1809,30 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
     valueSet: ['', ...AGENT_MODEL_CHOICES],
   },
+  {
+    key: 'WORKER_OAUTH_TOKEN_FILE',
+    type: 'string',
+    default: '',
+    description: 'A LASSÚ háttér-worker saját setup-token fájljának ABSZOLÚT útja (a fájlt a tulajdonosa hozza létre, 0600 módban, sk-ant-oat előtaggal; a token értéke SOHA nem ide kerül, csak az út). Üresen a worker a flotta-tokent használja, tehát a beállítás nélkül semmi nem változik. Ha meg van adva, de hibás (nem abszolút út, hiányzó fájl, idegen tulajdonos, 0600-nál szélesebb jog, rossz előtag, vagy a flotta-fájl vagy annak másolata), a worker NEM indul, és NEM esik vissza a flotta-tokenre. A módosítás a szolgáltatás újraindítása után, a worker következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
+  },
+  {
+    key: 'WORKER_OAUTH_TOKEN_FILE_FAST',
+    type: 'string',
+    default: '',
+    description: 'A GYORS háttér-worker saját setup-token fájljának ABSZOLÚT útja. Ugyanazok a szabályok, mint a WORKER_OAUTH_TOKEN_FILE-nál: üresen a flotta-token marad, megadva és hibásan a worker nem indul, és nem esik vissza a flotta-tokenre. A módosítás a szolgáltatás újraindítása után, a worker következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
+  },
   // --- Claude plans module (PR2b/PR2c) ---
   // Gates BOTH POST /api/claude-plans/rotate (returns 409 while off) and the
   // heartbeat script's decision to call it (scripts/claude-plan-rotate-check.ts)
@@ -1955,7 +1979,130 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     overridesOnly: true,
     validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) ? null : 'A vault-bejegyzés azonosítója kell (betű, szám, pont, kötőjel, aláhúzás).'),
   },
+  {
+    key: 'VOICE_LIVE_OPENAI_VAULT_ID',
+    type: 'string',
+    default: '',
+    description: 'Melyik vault-bejegyzés az OpenAI-kulcs az élő hangmódhoz (a bejegyzés azonosítója, nem a kulcs). Üresen az OpenAI nem választható. A hívás beállítását (modell, utasítás, eszközök, hang) a telepítés adja, nem az app.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) ? null : 'A vault-bejegyzés azonosítója kell (betű, szám, pont, kötőjel, aláhúzás).'),
+  },
+  {
+    key: 'VOICE_LIVE_OPENAI_MODEL',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hangmodell neve, ahogy a szolgáltató modell-listája írja (kisbetű, szám, pont, kötőjel). Üresen az OpenAI nem választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v) ? null : 'Modellnév kell (kisbetű, szám, pont, kötőjel, aláhúzás).'),
+  },
+  {
+    key: 'VOICE_LIVE_OPENAI_VOICE',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hang beépített hangjának neve. Üresen az OpenAI nem választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[a-z][a-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (kisbetű, szám, kötőjel, aláhúzás).'),
+  },
+  {
+    // GROMZOVOICEPROVIDER1207 5a (D1, Samu 38880; Dani 38891): the voices the owner may choose from the app. No voice
+    // name is in the code: the owner (Marveen) fills this from the provider's live source.
+    key: 'VOICE_LIVE_OPENAI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hang további választható hangjai az appban, vesszővel elválasztva (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[a-z][a-z0-9_-]{0,31}$/),
+  },
+  {
+    key: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hang átírómodellje a gazda szavaihoz. Üresen az OpenAI nem választható: az app a csapat válasza után csak a gazda átírt szavai után enged ki új feladatot.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v) ? null : 'Modellnév kell (kisbetű, szám, pont, kötőjel, aláhúzás).'),
+  },
+  {
+    key: 'VOICE_LIVE_GEMINI_VAULT_ID',
+    type: 'string',
+    default: '',
+    description: 'Melyik vault-bejegyzés a Gemini API-kulcs az élő hangmódhoz (a bejegyzés azonosítója, nem a kulcs). Üresen a Gemini Live nem választható. A hívás beállítását (modell, utasítás, eszközök, hang) a telepítés rögzíti a tokenben, nem az app.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) ? null : 'A vault-bejegyzés azonosítója kell (betű, szám, pont, kötőjel, aláhúzás).'),
+  },
+  {
+    key: 'VOICE_LIVE_GEMINI_MODEL',
+    type: 'string',
+    default: '',
+    description: 'A Gemini Live hangmodell neve, ahogy a szolgáltató modell-listája írja, a models/ előtag nélkül (kisbetű, szám, pont, kötőjel). Üresen a Gemini Live nem választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v) ? null : 'Modellnév kell a models/ előtag nélkül (kisbetű, szám, pont, kötőjel, aláhúzás).'),
+  },
+  {
+    key: 'VOICE_LIVE_GEMINI_VOICE',
+    type: 'string',
+    default: '',
+    description: 'A Gemini Live beépített hangjának neve, ahogy a szolgáltató írja (betű, szám, kötőjel). Üresen a Gemini Live nem választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (betű, szám, kötőjel, aláhúzás).'),
+  },
+  {
+    // GROMZOVOICEPROVIDER1207 5a: as VOICE_LIVE_OPENAI_VOICES, for Gemini Live.
+    key: 'VOICE_LIVE_GEMINI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'A Gemini Live további választható hangjai az appban, vesszővel elválasztva, ahogy a szolgáltató írja (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[A-Za-z][A-Za-z0-9_-]{0,31}$/),
+  },
 ]
+
+/** A voice list setting's check (GROMZOVOICEPROVIDER1207 5a): comma-separated, every item of the provider's voice
+ *  shape, at most 50, no duplicates. The same rule as parseVoiceList in web/voice-token.ts (pinned by a test). */
+function voiceListError(v: string, shape: RegExp): string | null {
+  const text = v.trim()
+  if (text === '') return null
+  const items = text.split(',').map((x) => x.trim())
+  if (items.length > 50) return 'Legfeljebb 50 hang adható meg.'
+  if (items.some((x) => !shape.test(x))) return 'Minden elem hangnév kell legyen (betű, szám, kötőjel, aláhúzás), vesszővel elválasztva.'
+  if (new Set(items).size !== items.length) return 'Egy hang csak egyszer szerepelhet.'
+  return null
+}
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {
   return SETTINGS_REGISTRY.find((s) => s.key === key)

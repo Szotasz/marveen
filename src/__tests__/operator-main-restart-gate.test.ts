@@ -8,6 +8,7 @@
  * - a failed restart reaches the operator as the owner route wrote it.
  */
 import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import { Readable } from 'node:stream'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -109,6 +110,16 @@ describe('operator main-agent restart behind the busy gate', () => {
   })
 })
 
+// HOSTINGERDOCSEN1208: the page's texts come from web/lang/hu.js through t(); the handlers run here with a t() that
+// reads the real hu.js, so the Hungarian the owner sees is what these tests check.
+const HU = (() => {
+  const ctx: { window: { _i18n?: { hu: Record<string, string> } } } = { window: {} }
+  vm.runInNewContext(readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8'), ctx)
+  return ctx.window._i18n!.hu
+})()
+const t = (k: string, p: Record<string, unknown> = {}) =>
+  String(HU[k] ?? k).replace(/\{(\w+)\}/g, (_: string, x: string) => (p[x] != null ? String(p[x]) : `{${x}}`))
+
 // --- the operator page (web/operator.js agentAction, the shipped function, fake msg/api) ---
 describe('operator page: a refused main restart shows the readable message', () => {
   const OP = readFileSync(new URL('../../web/operator.js', import.meta.url), 'utf-8')
@@ -116,9 +127,9 @@ describe('operator page: a refused main restart shows the readable message', () 
   const end = OP.indexOf('\n  function renderAgents(', start)
   const run = async (reply: { ok: boolean; status: number; data: unknown }) => {
     const shown: Array<[string, string | undefined]> = []
-    const fn = new Function('msg', 'api', 'refresh', 'setTimeout', `${OP.slice(start, end)}\nreturn agentAction`)(
+    const fn = new Function('msg', 'api', 'refresh', 'setTimeout', 't', `${OP.slice(start, end)}\nreturn agentAction`)(
       (_id: string, text: string, cls?: string) => { shown.push([text, cls]) },
-      async () => reply, () => {}, () => 0,
+      async () => reply, () => {}, () => 0, t,
     ) as (n: string, p: string, l: string) => Promise<void>
     await fn('marveen', '/api/operator/agents/marveen/restart', 'Újraindítás')
     return shown.at(-1)

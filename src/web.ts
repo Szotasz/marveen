@@ -9,6 +9,7 @@ import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
 import { isPublicRequest, issueSetupCode, markPublicRequest, publicListenerPort, SETUP_CODE_TTL_MS } from './web/public-access.js'
+import { startLoopbackCompanion } from './web/loopback-companion.js'
 import { createAgentTokenResolver } from './web/agent-tokens.js'
 import { operatorGateDecision } from './web/operator-gate.js'
 import { readOperatorAccess } from './web/operator-access.js'
@@ -48,6 +49,7 @@ import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
 import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
+import { startLiveVaultKeyServer } from './web/vault-key-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
@@ -156,6 +158,7 @@ import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
+import { upgradeBridgeKeyLinesOnStart } from './bridge-listen-limit.js'
 
 const WEB_DIR = join(PROJECT_ROOT, 'web')
 
@@ -484,6 +487,13 @@ export function startWebServer(port = 3420): http.Server {
     })
   }
 
+  // GROMZOJOEDOCKER1208 A: a WEB_HOST that is one non-loopback address leaves 127.0.0.1 empty, and the Bridge's tunnel
+  // (its key opens only 127.0.0.1:<port>) and local tools found nothing. The same handler there too; a loopback or a
+  // wildcard WEB_HOST already covers it and gets no second listener. Its failure is logged, it never stops the dashboard.
+  // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
+  // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
+  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
+
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)
     // COLLANLOCK1120: name what an active colleague LAN lock cuts off, so the owner sees it in the log at once.
@@ -636,6 +646,8 @@ export function startWebServer(port = 3420): http.Server {
   const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
   // VOICES2-1204: the live voice token server (asks nobody until a voice provider is configured).
   const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
+  // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
+  const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -745,6 +757,9 @@ export function startWebServer(port = 3420): http.Server {
   // SCHEDPROPOSAL1126: the same for schedule_change proposals
   registerScheduleChangeConsumer()
   try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // BRIDGEPERMITLISTENFIX1207: the Bridge key lines written before the listen limit get it once. Not on a second
+  // instance: it shares this user's ~/.ssh, and the live install's own start does the job.
+  if (!servicesOff) void upgradeBridgeKeyLinesOnStart()
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
@@ -1014,6 +1029,7 @@ setInterval(() => { try { sweepExpiredDesktopLeases() } catch { /* never kill th
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
     voiceTokenServer?.stop()
+    vaultKeyServer?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)

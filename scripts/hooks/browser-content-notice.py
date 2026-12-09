@@ -23,7 +23,8 @@ scaffold, the main agent through the repo-shipped .claude/settings.json.
 Since MCPUNTRUSTED1114 the same group also covers the catalog's gmail,
 gmail-v2, google-calendar, google-drive and playwright MCP servers, and since
 CLAUDEAICONN1205 the hosted claude.ai Gmail, Google Calendar, Google Drive and
-Claude Docs connectors and the Claude_Browser and claude-in-chrome browsers:
+Claude Docs connectors and the Claude_Browser and claude-in-chrome browsers,
+and since GWSENVELOPE1207 the google-workspace server:
 mail, invites, shared docs and pages are text anyone can author. Other MCP servers
 stay operator-wired: operators add their matcher to their PostToolUse hooks
 (see docs/security-hardening.md).
@@ -159,8 +160,9 @@ INSTRUCTION_PATTERNS = [
 # token). Same server list as ENVELOPE_MCP_SERVERS in src/web/agent-scaffold.ts.
 # CLAUDEAICONN1205: the hosted claude.ai Gmail, Calendar, Drive and Claude Docs connectors are the same private text, and the two
 # logged-in browser servers (Claude_Browser, claude-in-chrome) are private like playwright.
+# GWSENVELOPE1207: the google-workspace server (manage_email, manage_drive, manage_docs ...) is the same private text.
 # DESKTOPLEASE1206 G1: a leased desktop (marveen-desktop) returns screen and window text, private like a page.
-PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|marveen-desktop)__")
+PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|marveen-desktop)__")
 # The browser servers among them: their page text gets the generic label, not the mail one.
 BROWSER_RX = re.compile(r"^mcp__(playwright|Claude_Browser|claude-in-chrome|marveen-desktop)__")
 EXCERPT_CHARS = 200

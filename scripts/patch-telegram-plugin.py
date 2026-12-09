@@ -170,6 +170,8 @@ KBD_SCHEMA = ("reply schema files property", re.compile(
     "paired user, or a group whose access entry lists its senders (allowFrom) and needs no mention. "
     "Editing the message with edit_message removes the buttons; with files the buttons sit under the last text part. "
     "An empty list removes a keyboard shown earlier under the input field.' }}, "
+    "columns: {{ type: 'integer', minimum: 1, maximum: 4, description: 'Optional, with buttons: how many buttons "
+    "stand in one row, 1 to 4 (default 1, one per row). 2 gives a compact grid for a menu of short labels.' }}, "
     + KBD_MARKER + "\n")
 KBD_CHECK = ("reply chat check", re.compile(r"^( *)assertAllowedChat\(chat_id\)\n", re.MULTILINE), "insert-after",
     _kbd_lines([
@@ -177,7 +179,10 @@ KBD_CHECK = ("reply chat check", re.compile(r"^( *)assertAllowedChat\(chat_id\)\
         r"&& args.buttons.every(b => typeof b === 'string' && b.trim() !== '' && b.length <= 64 "
         r"&& !/^[^\p{L}\p{N}]*\//u.test(b) && !/[\u0000-\u001f\u007f-\u009f]/.test(b) && !PERMISSION_REPLY_RE.test(b)) "
         r"? (args.buttons as string[]) : (() => { throw new Error('buttons: a list of at most 12 non-empty labels, "
-        r"each at most 64 characters, not starting with a slash, without control characters, not a permission reply') })()",
+        r"each at most 64 characters, not starting with a slash, without control characters, not a permission reply') })(), "
+        r"kbdColumns = args.columns == null ? 1 : Number.isInteger(args.columns) && (args.columns as number) >= 1 "
+        r"&& (args.columns as number) <= 4 ? (args.columns as number) : (() => { throw new Error('columns: an integer "
+        r"from 1 to 4 (buttons per row)') })()",
         r"if (kbdButtons?.length) { const kbdAccess = loadAccess(), kbdGroup = kbdAccess.groups?.[chat_id]; "
         r"if (!kbdAccess.allowFrom.includes(chat_id) && !(kbdGroup != null && kbdGroup.requireMention === false "
         r"&& (kbdGroup.allowFrom ?? []).length > 0)) throw new Error('buttons: only in a private chat with a paired "
@@ -188,7 +193,8 @@ KBD_SEND = ("reply send options", re.compile(
     re.MULTILINE), "insert-after",
     _kbd_lines([
         "...(kbdButtons && i === chunks.length - 1 ? { reply_markup: kbdButtons.length ? { inline_keyboard: "
-        "kbdButtons.map((label, n) => [{ text: label, callback_data: 'kbd:' + n }]) } : "
+        "Array.from({ length: Math.ceil(kbdButtons.length / kbdColumns) }, (_, r) => kbdButtons.slice(r * kbdColumns, "
+        "(r + 1) * kbdColumns).map((label, k) => ({ text: label, callback_data: 'kbd:' + (r * kbdColumns + k) }))) } : "
         "{ remove_keyboard: true as const } } : {}),",
     ]))
 KBD_SET = ("permission reply regex", re.compile(r"^( *)const PERMISSION_REPLY_RE = [^\n]*\n", re.MULTILINE), "insert-after",

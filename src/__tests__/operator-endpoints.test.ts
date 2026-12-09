@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   sendResult: 'sent' as string,
   audit: [] as Array<{ key: string; newValue: unknown; actor: string }>,
   mainId: '',
+  statusThrows: '' as string,
 }))
 
 vi.mock('../web/operator-access.js', async (orig) => ({
@@ -65,7 +66,7 @@ vi.mock('../web/routes/overview.js', () => ({
   readFleetQuota: () => ({ status: 'ok', ageSec: 1, maxAgeSec: 9, fiveHour: null, sevenDay: { usedPercentage: 20, resetsAt: null, expired: false, sourceAgent: 'SECRET-AGENT' }, source: 'mod', sourceAgents: ['samu'] }),
 }))
 vi.mock('../web/system-status.js', () => ({
-  getSystemStatus: async () => ({
+  getSystemStatus: async () => h.statusThrows ? Promise.reject(new Error(h.statusThrows)) : ({
     generatedAt: 1,
     blocks: [
       { title: 'CSATORNA', rows: [
@@ -105,6 +106,7 @@ import type { RouteContext } from '../web/routes/types.js'
 
 beforeAll(() => { initDatabase(':memory:') })
 beforeEach(() => {
+  h.statusThrows = ''
   _clearDeviceKeyCacheForTest()
   _clearOperatorSessionsForTest()
   h.access = allOn()
@@ -319,9 +321,32 @@ describe('status: a projection with no content field', () => {
   it('health keeps the listed rows only: no pairing row (bot + owner chat), no unlisted block', async () => {
     const r = await call('GET', '/api/operator/status')
     expect(r.body.health).toEqual([
-      { title: 'CSATORNA', rows: [{ label: 'Forgalom', value: 'bejövő 10:00' }] },
-      { title: 'ÜTEMEZŐ (24 óra)', rows: [{ label: 'Körök', value: '3 ok' }] },
+      // Part 2 (Dani 92470): no value sentence; these mocked rows give text only, so no fact either.
+      { key: 'channel', title: 'CSATORNA', rows: [{ key: 'traffic', label: 'Forgalom' }] },
+      { key: 'scheduler', title: 'ÜTEMEZŐ (24 óra)', rows: [{ key: 'runs', label: 'Körök' }] },
     ])
+  })
+
+  it('a failed health read answers the fixed code only; the raw message never reaches the operator (OPSERVERTEXTEN1208)', async () => {
+    h.statusThrows = 'SQLITE_BUSY: /home/owner-name/store/claudeclaw.db is locked'
+    const r = await call('GET', '/api/operator/status')
+    expect(r.status).toBe(200)
+    expect(r.body.health).toEqual({ code: 'status_unavailable' })
+    expect(r.raw).not.toContain('SQLITE_BUSY')
+    expect(r.raw).not.toContain('owner-name')
+  })
+
+  it('a failed health read keeps its message in the server log (Dani 6247342798)', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
+    try {
+      h.statusThrows = 'SQLITE_BUSY: log-sentinel'
+      await call('GET', '/api/operator/status')
+      expect(warn).toHaveBeenCalledWith({ error: 'SQLITE_BUSY: log-sentinel' }, expect.stringContaining('could not be read'))
+    } finally {
+      warn.mockRestore()
+      h.statusThrows = ''
+    }
   })
 
   it('status is always on (no capability), but closed while the whole surface is off is the GATE\'s job', async () => {
@@ -486,7 +511,9 @@ describe('the operator page (web/operator.js, web/operator.html)', () => {
 
   it('never builds markup from server data, and keeps nothing in browser storage', () => {
     expect(JS).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|document\.write/)
-    expect(JS).not.toMatch(/localStorage|sessionStorage|indexedDB/)
+    // HOSTINGERDOCSEN1208: the one storage touch is reading the dashboard's language choice, like the colleague page.
+    expect(JS.match(/localStorage|sessionStorage|indexedDB/g)).toEqual(['localStorage'])
+    expect(JS).toContain("localStorage.getItem('marveen.lang')")
   })
 
   it('offers the overwrite (click a listed secret) only with vaultOverwrite on', () => {

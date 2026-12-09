@@ -10,7 +10,7 @@ const grant = (over: Partial<VoiceTokenGrant> = {}): VoiceTokenGrant => ({ provi
 
 function rig(replies: Array<MxdDashReply | Error>, over: Partial<VoiceServeDeps> = {}) {
   const calls: Array<{ request: Record<string, unknown>; timeoutMs: number }> = []
-  const issued: Array<{ agent: string; main: boolean; provider?: string }> = []
+  const issued: Array<{ agent: string; main: boolean; provider?: string; language?: string }> = []
   const recorded: Array<[string, string]> = []
   const deps: VoiceServeDeps = {
     call: async (request, timeoutMs) => {
@@ -22,6 +22,7 @@ function rig(replies: Array<MxdDashReply | Error>, over: Partial<VoiceServeDeps>
     },
     enabled: () => true,
     issue: async (req) => { issued.push(req); return grant() },
+    options: async () => { throw new VoiceTokenError('voice_off') },
     mainAgentId: 'marveen',
     record: (agent, provider) => { recorded.push([agent, provider]) },
     ...over,
@@ -60,6 +61,18 @@ describe('serveOneVoiceRequest', () => {
       { agent: 'marveen', main: false }, { agent: 'marveen', main: false }, { agent: 'marveen', main: false }, { agent: 'marveen', main: false },
       { agent: 'lucy', main: false }, { agent: 'marveen2', main: false },
     ])
+  })
+
+  // GROMZOVOICELANG1208: the language the owner picked in the app is passed to the mint, of the closed list only.
+  it('passes the request\'s language on, and does not serve one off the list', async () => {
+    const r = rig([wait({ id: ID, agent: 'lucy', language: 'hu' }), { ok: true }, wait({ id: ID, agent: 'lucy', language: 'en' }), { ok: true }, wait({ id: ID, agent: 'lucy', language: null }), { ok: true }])
+    for (let i = 0; i < 3; i++) expect(await serveOneVoiceRequest(r.deps)).toBe('granted')
+    expect(r.issued).toEqual([{ agent: 'lucy', main: false, language: 'hu' }, { agent: 'lucy', main: false, language: 'en' }, { agent: 'lucy', main: false }])
+    for (const language of ['de', 'HU', 'hu-HU', '', 7]) {
+      const bad = rig([wait({ id: ID, agent: 'lucy', language })])
+      expect(await serveOneVoiceRequest(bad.deps), String(language)).toBe('bad_reply')
+      expect(bad.issued).toEqual([])
+    }
   })
 
   it('leaves expires_in out when the grant has none', async () => {

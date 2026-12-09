@@ -1224,33 +1224,92 @@ def _undecidable_recipient_sends(rest) -> bool:
     return any(_recipient_flag(t) for t in rest) and not _fleet_to_exempt(rest)
 
 
-def _python_script_operand(rest):
-    """(script, stdin, stdin_redirect) for an interpreter's argument list."""
-    stdin_redirect = False
+# EMAILGATEOPT1207: python's own options, read letter by letter as the interpreter reads them (the JS twin's pythonArgs).
+# A value letter (W, X) takes the rest of its word or the next word, also at the end of a cluster (`-bW ignore`); -c and
+# -m end the options the same way (`-Ic CODE`, `-um MOD`). An option this table does not know hides where the script
+# is: undecidable (a send on both gates).
+_PY_NOVALUE_LETTERS = set("bBdEhiIOPqRsSuvVx?")
+_PY_VALUE_LETTERS = {"W", "X"}
+_PY_LONG_NOVALUE = {"--help", "--version", "--help-env", "--help-xoptions", "--help-all"}
+_PY_LONG_VALUE = {"--check-hash-based-pycs"}
+
+
+def _py_option_imports(letter, val):
+    """A module python imports before the script: a -W warning category (`-W error::mod.Warn`), -X presite=mod."""
+    if letter == "W":
+        parts = val.split(":")
+        category = parts[2] if len(parts) > 2 else ""
+        dot = category.rfind(".")
+        return [category[:dot]] if dot > 0 else []
+    m = re.match(r"^presite=(.+)$", val, re.S)
+    return [m.group(1)] if m else []
+
+
+def _python_args(rest):
+    out = {"script": None, "stdin": False, "stdin_redirect": False, "code": None, "module": None, "imports": [],
+           "undecidable": False}
     i = 0
     while i < len(rest):
         t = rest[i]
-        if t == "--":
-            return (rest[i + 1] if i + 1 < len(rest) else None), False, stdin_redirect
-        if t == "-":
-            return None, True, stdin_redirect
-        if re.match(r"^-[cm]", t):  # code string / module: judged elsewhere
-            return None, False, stdin_redirect
-        if t in _PY_OPT_WITH_ARG:
-            i += 2
-            continue
         if t.startswith("<"):
-            stdin_redirect = True
+            out["stdin_redirect"] = True
             i += 2 if t == "<" else 1
             continue
         if re.match(r"^[0-9]*>", t):   # ASCII digits only, as the JS twin (and bash: a file descriptor is ASCII)
             i += 2 if re.match(r"^[0-9]*>>?$", t) else 1
             continue
+        if t == "--":
+            out["script"] = rest[i + 1] if i + 1 < len(rest) else None
+            return out
+        if t == "-":
+            out["stdin"] = True
+            return out
+        if t.startswith("--"):
+            eq = t.find("=")
+            name = t[:eq] if eq > 0 else t
+            if name in _PY_LONG_NOVALUE and eq < 0:
+                i += 1
+                continue
+            if name in _PY_LONG_VALUE:
+                i += 1 if eq > 0 else 2
+                continue
+            out["undecidable"] = True
+            return out
         if t.startswith("-") and len(t) > 1:
-            i += 1
+            nxt = i + 1
+            for x in range(1, len(t)):
+                ch = t[x]
+                if ch in _PY_NOVALUE_LETTERS:
+                    continue
+                if ch in ("c", "m") or ch in _PY_VALUE_LETTERS:
+                    if x < len(t) - 1:
+                        val = t[x + 1:]
+                    else:
+                        val = rest[i + 1] if i + 1 < len(rest) else None
+                        nxt = i + 2
+                    if ch == "c":
+                        out["code"] = val
+                        return out
+                    if ch == "m":
+                        out["module"] = val
+                        return out
+                    if val is not None:
+                        out["imports"] += _py_option_imports(ch, val)
+                    break
+                out["undecidable"] = True
+                return out
+            i = nxt
             continue
-        return t, False, stdin_redirect
-    return None, False, stdin_redirect
+        out["script"] = t
+        return out
+    return out
+
+
+def _python_script_operand(rest):
+    """(script, stdin, stdin_redirect) for an interpreter's argument list."""
+    a = _python_args(rest)
+    return a["script"], a["stdin"], a["stdin_redirect"]
+
 
 
 def flatten_substitutions(cmd: str) -> str:
@@ -1389,6 +1448,23 @@ def _head_is_send(toks, depth: int) -> bool:
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
             if t in ("-c", "-e", "--eval") and i + 1 < len(rest) and _code_string_sends(rest[i + 1], _lang_of(prog)):
+                return True
+        # EMAILGATEOPT1207: the code string as the interpreter reads it (`-Ic CODE`, `--eval=CODE`, `-p CODE`, `-pe CODE`)
+        if _PYTHON.match(prog):
+            code = _python_args(rest)["code"]
+            if code and _code_string_sends(code, "py"):
+                return True
+        else:
+            a = _runtime_args(prog, rest)
+            codes = list(a["code"]) + (_runtime_args(a["inner"][0], a["inner"][1], 1)["code"] if a["inner"] else [])
+            if any(_code_string_sends(c, "js") for c in codes):
+                return True
+    if _PKG_RUNNER.match(prog):
+        p = _pkg_runner_args(prog, rest)
+        if p["inner"]:
+            a = _runtime_args(p["inner"][0], p["inner"][1], 1)
+            codes = list(a["code"]) + (_runtime_args(a["inner"][0], a["inner"][1], 2)["code"] if a["inner"] else [])
+            if any(_code_string_sends(c, "js") for c in codes):
                 return True
     # send.py futtatasa (kozvetlenul, vagy python/runner utan) --to cimzettel
     candidates = [prog] + (
@@ -2598,24 +2674,725 @@ def _resolve_script_paths(script, cwd, cmd_words):
     return out
 
 
-def _node_script_operand(prog, rest):
-    """node/tsx/bun/deno: the first non-option word is the script (-e/--eval code strings are
-    is_send_invocation's). `bun run x` / `deno run x` skip the run word; `npx tsx x` / `npx ts-node x` /
-    `npx node x` name the script after the runner, any other npx package is no script."""
-    words = []
-    for t in rest:
-        if t == "--":
+# EMAILGATEOPT1207: a JS runtime's own options, read per runtime, so the script (and every file or code string the
+# runtime loads BEFORE it) is found past them; the JS twin (runtimeArgs in email-send-gate.mjs) holds the same tables,
+# pinned equal by src/__tests__/email-gate-runtime-options-twin.test.ts. Before, the first word that started with `-`
+# ended the search, and a script after any option ran unread. Kinds: no value (b), a value in the same word or the next
+# (v), an optional value after `=` (o), a V8 value that must follow `=` (eq), code (code), -p's first operand as code
+# (print, printcode), a module loaded first (pre), an env file whose NODE_OPTIONS loads more (env), a package script
+# (run), a shell command (sh), a file this gate does not read that loads code (deny, denyb), the script is only parsed
+# (check), every operand is a file (multi). An option outside the table cannot be read: undecidable (a send here).
+def _opt_table(rows):
+    m = {}
+    for kind, names in rows:
+        for n in names.split():
+            m[n] = kind
+    return m
+
+
+_NODE_OPTS = _opt_table([
+    ("b", """--abort-on-uncaught-exception --allow-addons --allow-child-process --allow-wasi --allow-worker
+        --build-snapshot --completion-bash --cpu-prof --disable-sigusr1 --disable-wasm-trap-handler
+        --disallow-code-generation-from-strings --enable-etw-stack-walking --enable-fips
+        --enable-network-family-autoselection --enable-source-maps --entry-url
+        --experimental-addon-modules --experimental-async-context-frame --experimental-eventsource
+        --experimental-import-meta-resolve --experimental-inspector-network-resource
+        --experimental-network-inspection --experimental-permission --experimental-print-required-tla
+        --experimental-require-module --experimental-test-coverage --experimental-test-module-mocks
+        --experimental-transform-types --experimental-vm-modules --experimental-webstorage
+        --experimental-worker-inspection --expose-gc --force-context-aware --force-fips
+        --force-node-api-uncaught-exceptions-policy --frozen-intrinsics --heap-prof --help
+        --huge-max-old-generation-size --insecure-http-parser --interactive
+        --interpreted-frames-native-stack --jitless --no-addons --no-deprecation
+        --no-experimental-detect-module --no-experimental-fetch --no-experimental-global-customevent
+        --no-experimental-global-navigator --no-experimental-global-webcrypto
+        --no-experimental-repl-await --no-experimental-require-module --no-experimental-sqlite
+        --no-experimental-strip-types --no-experimental-websocket --no-extra-info-on-fatal-exception
+        --no-force-async-hooks-checks --no-global-search-paths --no-network-family-autoselection
+        --no-warnings --node-memory-debug --openssl-legacy-provider --openssl-shared-config
+        --pending-deprecation --permission --preserve-symlinks --preserve-symlinks-main --prof
+        --prof-process --report-compact --report-exclude-env --report-exclude-network
+        --report-on-fatalerror --report-on-signal --report-uncaught-exception --test-force-exit
+        --test-only --test-update-snapshots --throw-deprecation --tls-max-v1.2 --tls-max-v1.3
+        --tls-min-v1.0 --tls-min-v1.1 --tls-min-v1.2 --tls-min-v1.3 --trace-atomics-wait
+        --trace-deprecation --trace-env --trace-env-js-stack --trace-env-native-stack --trace-exit
+        --trace-promises --trace-sigint --trace-sync-io --trace-tls --trace-uncaught --trace-warnings
+        --track-heap-objects --use-bundled-ca --use-env-proxy --use-openssl-ca --use-system-ca
+        --v8-options --version --watch --watch-preserve-output --zero-fill-buffers
+        --experimental-strip-types --experimental-detect-module --experimental-sqlite
+        --experimental-websocket --experimental-fetch --experimental-repl-await --expose-internals
+        --allow-natives-syntax --harmony --no-opt --trace-gc -h -i -v"""),
+    ("check", "-c --check"),
+    ("v", """--allow-fs-read --allow-fs-write --conditions --cpu-prof-dir --cpu-prof-interval --cpu-prof-name
+        --diagnostic-dir --disable-proto --disable-warning --dns-result-order --experimental-default-type
+        --experimental-sea-config --experimental-test-isolation --heap-prof-dir --heap-prof-interval
+        --heap-prof-name --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --input-type
+        --inspect-port --debug-port --inspect-publish-uid --localstorage-file --max-http-header-size
+        --max-old-space-size-percentage --network-family-autoselection-attempt-timeout
+        --redirect-warnings --report-dir --report-directory --report-filename --report-signal
+        --secure-heap --secure-heap-min --test-concurrency --test-coverage-branches
+        --test-coverage-exclude --test-coverage-functions --test-coverage-include --test-coverage-lines
+        --test-name-pattern --test-reporter-destination --test-shard --test-skip-pattern --test-timeout
+        --title --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern
+        --trace-require-module --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal
+        --watch-path -C"""),
+    ("o", "--inspect --inspect-brk --inspect-wait"),
+    ("eq", "--max-old-space-size --max-semi-space-size --stack-size --stack-trace-limit"),
+    ("code", "-e --eval"),
+    ("print", "-p --print"),
+    ("printcode", "-pe"),
+    ("pre", "-r --require --import --loader --experimental-loader --test-reporter"),
+    ("env", "--env-file --env-file-if-exists"),
+    ("run", "--run"),
+    ("deny", "--experimental-config-file --snapshot-blob --build-snapshot-config --openssl-config"),
+    ("denyb", "--experimental-default-config-file"),
+    ("multi", "--test"),
+])
+_TSX_OPTS = _opt_table([
+    ("b", """--abort-on-uncaught-exception --allow-addons --allow-child-process --allow-wasi --allow-worker
+        --build-snapshot --completion-bash --cpu-prof --disable-sigusr1 --disable-wasm-trap-handler
+        --disallow-code-generation-from-strings --enable-etw-stack-walking --enable-fips
+        --enable-network-family-autoselection --enable-source-maps --entry-url
+        --experimental-addon-modules --experimental-async-context-frame --experimental-eventsource
+        --experimental-import-meta-resolve --experimental-inspector-network-resource
+        --experimental-network-inspection --experimental-permission --experimental-print-required-tla
+        --experimental-require-module --experimental-test-coverage --experimental-test-module-mocks
+        --experimental-transform-types --experimental-vm-modules --experimental-webstorage
+        --experimental-worker-inspection --expose-gc --force-context-aware --force-fips
+        --force-node-api-uncaught-exceptions-policy --frozen-intrinsics --heap-prof --help
+        --huge-max-old-generation-size --insecure-http-parser --interactive
+        --interpreted-frames-native-stack --jitless --no-addons --no-deprecation
+        --no-experimental-detect-module --no-experimental-fetch --no-experimental-global-customevent
+        --no-experimental-global-navigator --no-experimental-global-webcrypto
+        --no-experimental-repl-await --no-experimental-require-module --no-experimental-sqlite
+        --no-experimental-strip-types --no-experimental-websocket --no-extra-info-on-fatal-exception
+        --no-force-async-hooks-checks --no-global-search-paths --no-network-family-autoselection
+        --no-warnings --node-memory-debug --openssl-legacy-provider --openssl-shared-config
+        --pending-deprecation --permission --preserve-symlinks --preserve-symlinks-main --prof
+        --prof-process --report-compact --report-exclude-env --report-exclude-network
+        --report-on-fatalerror --report-on-signal --report-uncaught-exception --test-force-exit
+        --test-only --test-update-snapshots --throw-deprecation --tls-max-v1.2 --tls-max-v1.3
+        --tls-min-v1.0 --tls-min-v1.1 --tls-min-v1.2 --tls-min-v1.3 --trace-atomics-wait
+        --trace-deprecation --trace-env --trace-env-js-stack --trace-env-native-stack --trace-exit
+        --trace-promises --trace-sigint --trace-sync-io --trace-tls --trace-uncaught --trace-warnings
+        --track-heap-objects --use-bundled-ca --use-env-proxy --use-openssl-ca --use-system-ca
+        --v8-options --version --watch --watch-preserve-output --zero-fill-buffers
+        --experimental-strip-types --experimental-detect-module --experimental-sqlite
+        --experimental-websocket --experimental-fetch --experimental-repl-await --expose-internals
+        --allow-natives-syntax --harmony --no-opt --trace-gc -h -i -v --no-cache --no-clear-screen"""),
+    ("check", "-c --check"),
+    ("v", """--allow-fs-read --allow-fs-write --conditions --cpu-prof-dir --cpu-prof-interval --cpu-prof-name
+        --diagnostic-dir --disable-proto --disable-warning --dns-result-order --experimental-default-type
+        --experimental-sea-config --experimental-test-isolation --heap-prof-dir --heap-prof-interval
+        --heap-prof-name --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --input-type
+        --inspect-port --debug-port --inspect-publish-uid --localstorage-file --max-http-header-size
+        --max-old-space-size-percentage --network-family-autoselection-attempt-timeout
+        --redirect-warnings --report-dir --report-directory --report-filename --report-signal
+        --secure-heap --secure-heap-min --test-concurrency --test-coverage-branches
+        --test-coverage-exclude --test-coverage-functions --test-coverage-include --test-coverage-lines
+        --test-name-pattern --test-reporter-destination --test-shard --test-skip-pattern --test-timeout
+        --title --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern
+        --trace-require-module --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal
+        --watch-path -C --tsconfig --include --exclude --ignore"""),
+    ("o", "--inspect --inspect-brk --inspect-wait --clear-screen"),
+    ("eq", "--max-old-space-size --max-semi-space-size --stack-size --stack-trace-limit"),
+    ("code", "-e --eval"),
+    ("print", "-p --print"),
+    ("printcode", "-pe"),
+    ("pre", "-r --require --import --loader --experimental-loader --test-reporter"),
+    ("env", "--env-file --env-file-if-exists"),
+    ("run", "--run"),
+    ("deny", "--experimental-config-file --snapshot-blob --build-snapshot-config --openssl-config"),
+    ("denyb", "--experimental-default-config-file"),
+    ("multi", "--test"),
+])
+_TS_NODE_OPTS = _opt_table([
+    ("b", """-h --help -v --version -i --interactive -T --transpile-only -H --compiler-host --files --pretty
+        --skip-project --skip-ignore --prefer-ts-exts --log-error --esm --swc --show-config --emit
+        --cwd-mode --script-mode --type-check --scope --no-experimental-repl-await -p --print"""),
+    ("v", """-I --ignore -P --project -C --compiler -D --ignore-diagnostics -O --compiler-options --cwd --dir
+        --scope-dir --transpiler --experimental-specifier-resolution"""),
+    ("code", "-e --eval"),
+    ("pre", "-r --require"),
+])
+_DENO_OPTS = _opt_table([
+    ("b", """-A --allow-all -q --quiet --unstable --cached-only --no-remote --no-npm --no-config --no-lock
+        --no-prompt --no-clear-screen --no-code-cache --use-env-proxy --cpu-prof --cpu-prof-flamegraph
+        --cpu-prof-md -V --version --hide-stacktraces --parallel --clean --coverage-raw-data-only --doc
+        --no-run --permit-no-files --sanitize-ops --sanitize-resources --trace-leaks -u
+        --update-snapshots -p --print --hmr --open"""),
+    ("o", """-h --help --check --no-check --reload -r --watch --watch-hmr --watch-exclude --node-modules-dir
+        --vendor --frozen --inspect --inspect-brk --inspect-wait --env-file --allow-scripts
+        --permission-set -P --coverage --fail-fast --shuffle --changed --v8-flags --ignore-env
+        --ignore-read -R -W -I -N -E -S --unsafely-ignore-certificate-errors"""),
+    ("v", """-c --config --import-map --cert --location --seed --ext --log-level -L --conditions --ignore
+        --filter --reporter --junit-path --repeats --retry --shard --related --coverage-threshold
+        --minimum-dependency-age --node-modules-linker --cpu-prof-dir --cpu-prof-interval --cpu-prof-name
+        --port --host"""),
+    ("ov", "--lock"),
+    ("denyb", "--tunnel -t"),
+    ("pre", "--preload --require --eval-file"),
+    ("code", "--eval"),
+])
+_BUN_OPTS = _opt_table([
+    ("b", """--silent --workspaces --parallel --sequential --no-exit-on-error --watch --hot --no-clear-screen
+        --smol -b --bun --cpu-prof --cpu-prof-md --heap-prof --heap-prof-md --if-present --no-install
+        --prefer-offline --prefer-latest --expose-gc --no-deprecation --throw-deprecation
+        --zero-fill-buffers --use-system-ca --use-openssl-ca --use-bundled-ca --redis-preconnect
+        --sql-preconnect --no-addons --preserve-symlinks --preserve-symlinks-main --no-macros
+        --jsx-side-effects --ignore-dce-annotations --no-env-file -h --help -v --version --revision -i -u
+        --update-snapshots --todo --only --pass-with-no-tests --concurrent --randomize --coverage --dots
+        --only-failures"""),
+    ("o", "--inspect --inspect-wait --inspect-brk --bail"),
+    ("v", """--elide-lines -F --filter --shell --cpu-prof-name --cpu-prof-dir --cpu-prof-interval
+        --heap-prof-name --heap-prof-dir --install --port --conditions --fetch-preconnect
+        --max-http-header-size --dns-result-order --title --unhandled-rejections --console-depth
+        --user-agent --cron-title --cron-period --main-fields --extension-order --tsconfig-override -d
+        --define --drop --feature -l --loader --jsx-factory --jsx-fragment --jsx-import-source
+        --jsx-runtime --env-file --timeout --rerun-each --retry --seed --coverage-reporter --coverage-dir
+        -t --test-name-pattern --reporter --reporter-outfile --max-concurrency --path-ignore-patterns"""),
+    ("pre", "-r --preload --require --import"),
+    ("code", "-e --eval -p --print"),
+    ("cfg", "-c --config"),
+    ("cwd", "--cwd"),
+])
+_NPX_OPTS = _opt_table([
+    ("b", """-y --yes --no --no-install --ignore-existing -q --quiet --silent --offline --prefer-offline
+        --prefer-online --workspaces --include-workspace-root --legacy-peer-deps --no-audit --no-fund -v
+        --version -h --help"""),
+    ("v", "-p --package --prefix --registry --cache --userconfig --loglevel -w --workspace"),
+    ("sh", "-c --call"),
+    ("deny", "--node-options"),
+])
+# measured (bun 1.3.11): a test option's value is read only by `bun test`, a run option's only outside it
+_BUN_TEST_ONLY = {"--timeout", "--rerun-each", "--retry", "--seed", "--coverage-reporter", "--coverage-dir", "-t",
+                  "--test-name-pattern", "--reporter", "--reporter-outfile", "--max-concurrency", "--path-ignore-patterns"}
+_BUN_RUN_ONLY = {"--elide-lines", "-F", "--filter", "--shell"}
+_RUNTIME_OPTS = {"node": _NODE_OPTS, "nodejs": _NODE_OPTS, "tsx": _TSX_OPTS, "ts-node": _TS_NODE_OPTS,
+                 "deno": _DENO_OPTS, "bun": _BUN_OPTS, "npx": _NPX_OPTS}
+_DENO_SCRIPT_SUBS = {"run", "serve"}
+_DENO_FILES_SUBS = {"test", "bench"}
+_DENO_QUIET_SUBS = {"compile", "check", "fmt", "lint", "info", "doc", "install", "uninstall", "upgrade", "cache",
+                    "completions", "types", "coverage", "init", "jupyter", "publish", "add", "remove", "outdated",
+                    "clean", "help"}
+_BUN_QUIET_SUBS = {"install", "i", "add", "a", "remove", "rm", "update", "pm", "build", "init", "create", "upgrade",
+                   "link", "unlink", "outdated", "publish", "patch", "patch-commit", "info", "why", "audit",
+                   "completions", "repl"}
+_NPX_RUNNERS = {"tsx", "ts-node", "node"}
+_REDIR_OP = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)$")
+_REDIR_ATTACHED = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)\S")
+
+
+def _without_redirections(words):
+    """The words of a command with its redirections taken out (`> out.log`, `2>&1`): they are no operand."""
+    out = []
+    i = 0
+    while i < len(words):
+        if _REDIR_OP.match(words[i]):
+            i += 2
             continue
-        if t.startswith("-"):
-            return None
-        words.append(t)
-        if len(words) == 2:
+        if not _REDIR_ATTACHED.match(words[i]):
+            out.append(words[i])
+        i += 1
+    return out
+
+
+def _script_name_word(w) -> bool:
+    """A package script name, not a path: `bun run dev`, `bun dev`."""
+    return "/" not in w and not _SCRIPT_FILE.search(w) and not re.search(r"\.[cm]?[jt]sx?$", w, re.I) and w != "."
+
+
+def _npx_bin(word) -> str:
+    return re.sub(r"^(@?[^@]+)@.*$", r"\1", word)
+
+
+def _runtime_args(prog_in, rest_in, nested=0):
+    """What a JS runtime command line loads and runs (the JS twin's runtimeArgs, key for key)."""
+    prog = _basename(prog_in)
+    rest = _without_redirections(rest_in)
+    out = {"scripts": [], "multi": False, "code": [], "shell": [], "preloads": [], "env_files": [], "run_names": [],
+           "configs": [], "cwd_opt": None, "inner": None, "undecidable": False, "why": ""}
+    table = _RUNTIME_OPTS.get(prog)
+    if table is None:
+        return out
+
+    def stop(why):
+        out["undecidable"] = True
+        out["why"] = why
+        return out
+
+    sub = None
+    eval_given = print_mode = check_only = False
+    i = 0
+    positionals = []
+    while i < len(rest):
+        t = rest[i]
+        if t == "--":
+            positionals += rest[i + 1:]
             break
+        if t == "-" or not t.startswith("-"):
+            if sub is None and not positionals:
+                # a subcommand word, read before the script; its own options follow it
+                if prog == "tsx" and t == "watch":
+                    sub = t
+                    i += 1
+                    continue
+                if prog == "deno" and (t in _DENO_SCRIPT_SUBS or t in _DENO_FILES_SUBS or t in ("eval", "repl", "task", "x")):
+                    sub = t
+                    i += 1
+                    continue
+                if prog == "deno" and t in _DENO_QUIET_SUBS:
+                    return out
+                if prog == "bun" and t in ("run", "test", "x", "exec"):
+                    sub = t
+                    i += 1
+                    continue
+                if prog == "bun" and t in _BUN_QUIET_SUBS:
+                    return out
+            # node stops reading options at its first operand; the words after it are the script's own
+            positionals += rest[i:]
+            break
+        eq = t.find("=") if t.startswith("--") else -1
+        name = t[:eq] if eq > 0 else t
+        if prog in ("node", "nodejs", "tsx") and name.startswith("--"):
+            name = "--" + name[2:].replace("_", "-")
+        kind = table.get(name)
+        if kind is None and name.startswith("--no-") and table.get("--" + name[5:]) == "b":
+            kind = "b"
+        if kind is None and prog == "deno" and re.match(r"^--unstable-[\w-]+$", name, re.A):
+            kind = "b"
+        if kind is None and prog == "deno" and re.match(r"^--(?:allow|deny)-[\w-]+$", name, re.A):
+            kind = "o"
+        if (kind is None and prog in ("node", "nodejs", "tsx") and re.match(r"^--no-[\w-]+$", name, re.A)
+                and table.get("--" + name[5:]) is not None):
+            kind = "b"
+        if kind is None:
+            return stop("unknown option " + name)
+        # a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
+        if kind == "eq":
+            if eq < 0:
+                return stop(name + " without =")
+            i += 1
+            continue
+        # measured (bun 1.3.11): outside its own subcommand the option takes no word, so the script cannot be known
+        if prog == "bun" and name in (_BUN_RUN_ONLY if sub == "test" else _BUN_TEST_ONLY):
+            return stop(name + " outside its bun subcommand")
+        if kind == "ov":  # measured (deno 2.9.5, --lock): the next word is its value unless it is an option
+            i += 2 if eq < 0 and i + 1 < len(rest) and not rest[i + 1].startswith("-") else 1
+            continue
+        if kind == "cfg" and eq < 0:  # measured (bun 1.3.11): -c / --config take a value only after `=`
+            i += 1
+            continue
+        if kind in ("b", "o", "multi", "print", "denyb", "check"):
+            if kind == "multi":
+                out["multi"] = True
+            if kind == "check":
+                check_only = True
+            if kind == "print":
+                print_mode = True
+                if eq > 0:
+                    out["code"].append(t[eq + 1:])
+                    eval_given = True
+            if kind == "denyb":
+                return stop(name + " loads a file this gate does not read")
+            i += 1
+            continue
+        if eq > 0:
+            val = t[eq + 1:]
+            i += 1
+        else:
+            val = rest[i + 1] if i + 1 < len(rest) else None
+            i += 2
+        if val is None:
+            break
+        if kind in ("code", "printcode"):
+            out["code"].append(val)
+            eval_given = True
+            if kind == "printcode":
+                print_mode = True
+        elif kind == "pre":
+            out["preloads"] += val.split(",") if name == "--eval-file" else [val]
+        elif kind == "env":
+            out["env_files"].append(val)
+        elif kind == "run":
+            out["run_names"].append(val)
+        elif kind == "sh":
+            out["shell"].append(val)
+        elif kind == "cfg":
+            out["configs"].append(val)
+        elif kind == "cwd":
+            out["cwd_opt"] = val
+        elif kind == "deny":
+            return stop(name + " loads a file this gate does not read")
     if prog == "npx":
-        return (words[1] if len(words) > 1 else None) if words and words[0] in ("tsx", "ts-node", "node") else None
-    if prog in ("bun", "deno") and words and words[0] == "run":
-        return words[1] if len(words) > 1 else None
-    return words[0] if words else None
+        if not positionals:
+            return out
+        b = _npx_bin(positionals[0])
+        if b in _NPX_RUNNERS and nested < 2:
+            out["inner"] = (b, positionals[1:])
+        return out
+    if prog == "deno" and sub == "eval":
+        if positionals:
+            out["code"].append(positionals[0])
+        return out
+    if prog == "deno" and sub in ("task", "x"):
+        if sub == "task" and positionals:
+            out["run_names"].append(positionals[0])
+        return out
+    if prog == "deno" and sub == "repl":
+        return out
+    if prog == "bun" and sub == "exec":
+        if positionals:
+            out["shell"].append(positionals[0])
+        return out
+    if prog == "bun" and sub == "x":
+        b = _npx_bin(positionals[0] if positionals else "")
+        if b in _NPX_RUNNERS and nested < 2:
+            out["inner"] = (b, positionals[1:])
+        return out
+    # -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
+    if eval_given or check_only:
+        return out
+    if print_mode and prog != "ts-node":
+        if positionals:
+            out["code"].append(positionals[0])
+        return out
+    if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
+        out["multi"] = True
+        out["scripts"] += [w for w in positionals if w != "-" and not w.startswith("-")]
+        return out
+    if not positionals or positionals[0] == "-":
+        return out
+    if prog == "bun" and _script_name_word(positionals[0]):
+        out["run_names"].append(positionals[0])
+        return out
+    out["scripts"].append(positionals[0])
+    return out
+
+
+def _node_script_operand(prog, rest):
+    """The first script a JS runtime runs, or None (kept for the uv reader)."""
+    a = _runtime_args(prog, rest)
+    if a["inner"]:
+        a = _runtime_args(a["inner"][0], a["inner"][1], 1)
+    return None if a["undecidable"] or not a["scripts"] else a["scripts"][0]
+
+
+def _data_url_code(spec):
+    m = re.match(r"^data:([^,]*),(.*)$", spec, re.I | re.S)
+    if not m:
+        return None
+    try:
+        if re.search(r";base64$", m.group(1), re.I):
+            import base64
+            return base64.b64decode(m.group(2), validate=False).decode("utf-8")
+        if re.search(r"%(?![0-9A-Fa-f]{2})", m.group(2)):
+            return None
+        from urllib.parse import unquote
+        return unquote(m.group(2), errors="strict")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _preload_sends(spec, prog, cwd, read_script, cmd_words, addressed) -> bool:
+    """A module a runtime loads first: a path is judged like the script; a package name is an installed module, not
+    read here (as `python -m`); a data: URL is code; a variable is undecidable (a send)."""
+    if re.match(r"^data:", spec, re.I):
+        code = _data_url_code(spec)
+        return code is None or _code_string_sends(code, "js")
+    p = spec
+    if re.match(r"^file:", p, re.I):
+        from urllib.parse import unquote, urlparse
+        u = urlparse(p)
+        if u.netloc not in ("", "localhost"):
+            return True
+        p = unquote(u.path)
+    elif not (p in (".", "..", "~") or p.startswith(("./", "../", "~/")) or os.path.isabs(p)
+              or _UNDECIDABLE_PATH.search(p)):
+        return False
+    return _script_operand_sends(p, prog, "node", cwd, read_script, cmd_words, addressed)
+
+
+_ENV_NODE_OPTIONS = re.compile(r"^[ \t]*(?:export[ \t]+)?NODE_OPTIONS[ \t]*=[ \t]*(.*)$", re.M)
+
+
+def _unquote_env_value(v):
+    s = v.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        return s[1:-1]
+    return re.sub(r"[ \t]+#.*$", "", s)
+
+
+def _node_options_sends(value, cwd, read_script, depth, cmd_words, addressed) -> bool:
+    words = value.split()
+    if not words:
+        return False
+    a = _runtime_args("node", words)
+    # NODE_OPTIONS holds options only: an operand in it cannot be read as one
+    if a["undecidable"] or a["scripts"] or a["run_names"]:
+        return True
+    return _option_loads_send(a, "node", cwd, read_script, depth, cmd_words, addressed)
+
+
+def _env_file_sends(f, cwd, read_script, depth, cmd_words, addressed) -> bool:
+    if _UNDECIDABLE_PATH.search(f):
+        return True
+    for path in _resolve_script_paths(f, cwd, cmd_words):
+        text = read_script(path)
+        if text is None:
+            continue
+        for m in _ENV_NODE_OPTIONS.finditer(text):
+            if depth >= _SHELL_C_DEPTH or _node_options_sends(_unquote_env_value(m.group(1)), cwd, read_script,
+                                                                depth + 1, cmd_words, addressed):
+                return True
+    return False
+
+
+def _package_script_sends(name, cwd, read_script, depth, cmd_words) -> bool:
+    """--run / bun run NAME / deno task NAME: the package script's command line is judged like a typed one."""
+    if _UNDECIDABLE_PATH.search(name):
+        return True
+    for base in _cd_bases(cwd, cmd_words)[0]:
+        for fname, field in (("package.json", "scripts"), ("deno.json", "tasks")):
+            text = read_script(os.path.join(base, fname))
+            if text is None:
+                continue
+            try:
+                section = json.loads(text).get(field) or {}
+                v = section.get(name) if isinstance(section, dict) else None
+            except (ValueError, AttributeError):
+                return True  # a manifest that cannot be read names a script that cannot be known
+            line = v if isinstance(v, str) else v.get("command") if isinstance(v, dict) and isinstance(v.get("command"), str) else None
+            if line is None:
+                continue
+            if depth >= _SHELL_C_DEPTH:
+                return True
+            if is_send_invocation(line, _depth=depth + 1, cwd=base) or script_run_sends(line, base, read_script, depth + 1):
+                return True
+    return False
+
+
+def _option_loads_send(a, prog, cwd, read_script, depth, cmd_words, addressed) -> bool:
+    """Everything a runtime loads besides its script: code strings, shell commands, preloads, env files, scripts."""
+    if any(_code_string_sends(c, "js") for c in a["code"]):
+        return True
+    for s in a["shell"]:
+        if depth >= _SHELL_C_DEPTH:
+            return True
+        if is_send_invocation(s, _depth=depth + 1, cwd=cwd) or script_run_sends(s, cwd, read_script, depth + 1, cmd_words):
+            return True
+    if any(_preload_sends(p, prog, cwd, read_script, cmd_words, addressed) for p in a["preloads"]):
+        return True
+    if any(_env_file_sends(f, cwd, read_script, depth, cmd_words, addressed) for f in a["env_files"]):
+        return True
+    return any(_package_script_sends(n, cwd, read_script, depth, cmd_words) for n in a["run_names"])
+
+
+_NODE_OPTIONS_WORD = re.compile(r"^NODE_OPTIONS=(.*)$", re.S)
+_BUN_OPTIONS_WORD = re.compile(r"^BUN_OPTIONS=(.*)$", re.S)
+
+
+def _env_options_send(cwd, read_script, depth, cmd_words) -> bool:
+    """EMAILGATEOPT1207 (Dani 91432 F1): NODE_OPTIONS set on this command line (VAR=.. cmd, env VAR=.., export VAR=..)
+    is read by every node process the command starts, also one a package manager, npx or a tool starts (measured: npx
+    runs the preload in its own process and in the child). Its modules are judged whatever program heads the command."""
+    addressed = (not _FAIL_CLOSED_NEEDS_ADDRESS) or _SUBST_MARK in cmd_words or _run_is_addressed([], cmd_words)
+    for w in cmd_words:
+        m = _NODE_OPTIONS_WORD.match(w)
+        if m and _node_options_sends(m.group(1), cwd, read_script, depth, cmd_words, addressed):
+            return True
+    return False
+
+
+# EMAILGATEOPT1207 (Dani 91432 F2): bun's own preloads besides -r / --preload: BUN_OPTIONS on the command line (read like
+# bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and the
+# user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
+# The one shape read (Dani 38742), the JS twin's BUNFIG_PRELOAD: a `preload` word left outside it is a send.
+# Round 4 (Samu 91612, Dani 91614), as in the JS twin: a backslash outside a whole-line comment is a send too (a
+# quoted key with a \ escape ran the preload in bun 1.3.11, inline tables and the key-newline-= shape included).
+_BUNFIG_PRELOAD = re.compile(r"^[ \t]*preload[ \t]*=[ \t]*(\"[^\"\\\]\n]*\"|\[(?:[ \t\r\n,]|\"[^\"\\\]\n]*\")*\])", re.M)
+
+
+def _bunfig_sends(path, cwd, read_script, cmd_words, addressed) -> bool:
+    text = read_script(path)
+    if text is None:
+        return False
+    # Round 5 (Dani), as in the JS twin: a triple quote anywhere is a send.
+    if '"""' in text or "'''" in text:
+        return True
+    if not re.search(r"\bpreload\b|\\", text):
+        return False
+    rest = text
+    for m in _BUNFIG_PRELOAD.finditer(text):
+        rest = rest[:m.start()] + " " * (m.end() - m.start()) + rest[m.end():]
+        for q in re.finditer(r"\"([^\"\n]*)\"", m.group(1)):
+            p = os.path.join(os.path.dirname(path), q.group(1)) if q.group(1).startswith(("./", "../")) else q.group(1)
+            if _preload_sends(p, "bun", cwd, read_script, cmd_words, addressed):
+                return True
+    return bool(re.search(r"\bpreload\b|\\", re.sub(r"(?m)^[ \t]*#.*$", "", rest)))
+
+
+def _bun_loads_send(a, cwd, read_script, depth, cmd_words, addressed) -> bool:
+    configs = list(a["configs"])
+    for w in cmd_words:
+        m = _BUN_OPTIONS_WORD.match(w)
+        if not m:
+            continue
+        o = _runtime_args("bun", m.group(1).split())
+        # BUN_OPTIONS holds options only: an operand in it cannot be read as one
+        if o["undecidable"] or o["scripts"] or o["run_names"]:
+            return True
+        if _option_loads_send(o, "bun", cwd, read_script, depth, cmd_words, addressed):
+            return True
+        configs += o["configs"]
+    if configs:
+        return any(_UNDECIDABLE_PATH.search(c)
+                   or any(_bunfig_sends(p, cwd, read_script, cmd_words, addressed)
+                          for p in _resolve_script_paths(c, cwd, cmd_words)) for c in configs)
+    bases = _cd_bases(cwd, cmd_words)[0]
+    home = [os.path.join(d, ".bunfig.toml") for d in (os.environ.get("XDG_CONFIG_HOME"), os.path.expanduser("~")) if d]
+    return any(_bunfig_sends(p, cwd, read_script, cmd_words, addressed)
+               for p in [os.path.join(b, "bunfig.toml") for b in bases] + home)
+
+
+# EMAILGATEOPT1207 (Dani 91432 F3): package-manager runners. bunx is `bun x`; npm exec / npm x read npx's options;
+# pnpm exec / dlx read pnpm's own (pnpm help exec / dlx, pnpm 10.32.1), -c (shell mode) runs the words as a shell line;
+# yarn is not installed here, so it has no option table: any yarn option with exec / dlx is undecidable. An option a table does not know hides
+# which program runs: undecidable (a send). The JS twin's pkgRunnerArgs, key for key.
+_PKG_RUNNER = re.compile(r"^(bunx|pnpm|yarn|npm)$", re.I)
+_PNPM_OPTS = _opt_table([
+    ("b", """--color --no-color --aggregate-output -h --help --no-reporter-hide-prefix --parallel -r --recursive
+        --report-summary -c --shell-mode --stream --use-stderr -w --workspace-root --fail-if-no-match -s --silent
+        -v --version"""),
+    ("v", """-C --dir --loglevel --resume-from -F --filter --filter-prod --changed-files-ignore-pattern --test-pattern
+        --allow-build --package --reporter --workspace-concurrency"""),
+])
+
+
+def _pkg_runner_args(prog_in, rest):
+    prog = _basename(prog_in).lower()
+    out = {"inner": None, "shell": [], "undecidable": False, "why": ""}
+
+    def stop(why):
+        out["undecidable"] = True
+        out["why"] = why
+        return out
+
+    if prog == "bunx":
+        a = _runtime_args("bun", ["x"] + list(rest))
+        return {"inner": a["inner"], "shell": [], "undecidable": a["undecidable"], "why": a["why"]}
+    words = _without_redirections(rest)
+    runs = any(w in ("exec", "dlx", "x") for w in words)
+    table = _NPX_OPTS if prog == "npm" else _PNPM_OPTS if prog == "pnpm" else {}
+    opts, positionals = [], []
+    shell_mode = False
+    i = 0
+    while i < len(words):
+        t = words[i]
+        if t == "--":
+            positionals += words[i + 1:]
+            break
+        if not t.startswith("-") or t == "-":
+            positionals.append(t)
+            # past the command and the program word, the rest belongs to the program
+            if len(positionals) >= 2 and positionals[0] in ("exec", "dlx", "x"):
+                positionals += words[i + 1:]
+                break
+            i += 1
+            continue
+        eq = t.find("=") if t.startswith("--") else -1
+        name = t[:eq] if eq > 0 else t
+        kind = table.get(name)
+        if kind is None:
+            return stop("unknown %s option %s" % (prog, name)) if runs else out
+        if prog == "pnpm" and name in ("-c", "--shell-mode"):
+            shell_mode = True
+        if kind == "v" and eq < 0:
+            opts += [t, words[i + 1] if i + 1 < len(words) else None]
+            i += 2
+            continue
+        if kind == "sh":
+            if eq > 0:
+                out["shell"].append(t[eq + 1:])
+                i += 1
+            else:
+                out["shell"].append(words[i + 1] if i + 1 < len(words) else "")
+                i += 2
+            continue
+        if kind == "deny":
+            return stop(name + " loads code this gate does not read")
+        opts.append(t)
+        i += 1
+    sub = positionals[0] if positionals else None
+    run_words = positionals[1:]
+    if prog == "npm":
+        if sub not in ("exec", "x"):
+            return out
+        a = _runtime_args("npx", [o for o in opts if o is not None] + (["--"] + run_words if run_words else []))
+        return {"inner": a["inner"], "shell": out["shell"] + a["shell"], "undecidable": a["undecidable"], "why": a["why"]}
+    if prog == "pnpm" and sub not in ("exec", "dlx"):
+        return out
+    if prog == "yarn":
+        if sub not in ("exec", "dlx"):
+            return out
+        if sub == "exec":
+            out["shell"].append(" ".join(run_words))
+            return out
+    if shell_mode:
+        out["shell"].append(" ".join(run_words))
+        return out
+    b = _npx_bin(run_words[0] if run_words else "")
+    if b in _NPX_RUNNERS:
+        out["inner"] = (b, run_words[1:])
+    return out
+
+
+def _pkg_run_sends(prog, rest, cwd, read_script, depth, cmd_words, addressed) -> bool:
+    p = _pkg_runner_args(prog, rest)
+    if p["undecidable"]:
+        return True
+    if _option_loads_send({"code": [], "shell": p["shell"], "preloads": [], "env_files": [], "run_names": []}, "node",
+                          cwd, read_script, depth, cmd_words, addressed):
+        return True
+    if not p["inner"]:
+        return False
+    if _address_flag_given(rest):
+        return True
+    return _runtime_run_sends(p["inner"][0], p["inner"][1], cwd, read_script, depth, cmd_words, addressed, 1)
+
+
+def _runtime_run_sends(prog, rest, cwd, read_script, depth, cmd_words, addressed, nested=0) -> bool:
+    """The JS-runtime branch of _head_runs_sender_script (the JS twin's runtimeRunSends)."""
+    a = _runtime_args(prog, rest, nested)
+    if a["undecidable"]:
+        return True
+    # NODE_OPTIONS on the command line is judged in script_run_sends, for every program (Dani 91432 F1)
+    if a["cwd_opt"] is not None:
+        cmd_words = list(cmd_words) + ["cd", a["cwd_opt"]]  # bun --cwd DIR: the script and bunfig.toml are read there
+    if _option_loads_send(a, prog, cwd, read_script, depth, cmd_words, addressed):
+        return True
+    # a bun command that runs code (a script, a package script, code, tests, a runner) loads bun's preloads first
+    bun_runs = (a["scripts"] or a["run_names"] or a["code"] or a["shell"] or a["preloads"] or a["multi"] or a["inner"])
+    if prog == "bun" and bun_runs and _bun_loads_send(a, cwd, read_script, depth, cmd_words, addressed):
+        return True
+    if a["inner"]:
+        if _address_flag_given(rest):
+            return True
+        return _runtime_run_sends(a["inner"][0], a["inner"][1], cwd, read_script, depth, cmd_words, addressed, nested + 1)
+    # MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
+    if prog == "npx":
+        return False
+    if _address_flag_given(rest):
+        return True
+    for s in a["scripts"]:
+        if a["multi"] and _UNDECIDABLE_PATH.search(s) and "$" not in s:
+            if addressed:  # a test-file pattern the runner expands itself: as a missing script
+                return True
+            continue
+        if _script_operand_sends(s, prog, "node", cwd, read_script, cmd_words, addressed):
+            return True
+    return False
+
 
 
 def _nonliteral_value(val: str) -> bool:
@@ -2988,26 +3765,10 @@ def _judge_candidates(paths, kind, read_script):
 
 
 def _python_module(rest):
-    """MAILGATESCRIPT1027 R1: MOD of `-m MOD` / `-mMOD` among the interpreter options, else None."""
-    i = 0
-    while i < len(rest):
-        t = rest[i]
-        if t == "-m":
-            return rest[i + 1] if i + 1 < len(rest) else None
-        if re.match(r"^-m[^-]", t):
-            return t[2:]
-        # MAILGATEDIRZIP1027: -m at the end of a cluster of flags without a value (`-um MOD`, `-BmMOD`)
-        cluster = re.match(r"^-[bBdEhiIOPqRsSuvVx]+m(.*)$", t)
-        if cluster:
-            return cluster.group(1) or (rest[i + 1] if i + 1 < len(rest) else None)
-        if t in _PY_OPT_WITH_ARG:
-            i += 2
-            continue
-        if t.startswith("-") and t != "--" and not t.startswith("-c"):
-            i += 1
-            continue
-        return None
-    return None
+    """MAILGATESCRIPT1027 R1: MOD of `-m MOD` / `-mMOD` / `-um MOD` among the interpreter options, else None
+    (EMAILGATEOPT1207: read by _python_args, past every option python knows)."""
+    return _python_args(rest)["module"]
+
 
 
 # JSCDSEND1104 (Samu 69538 / 69623): a run is ADDRESSED when the command names a recipient: --to / --cc / --bcc (any
@@ -3080,8 +3841,11 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
     # Samu 69648 (3a): after a command-substitution cd, what runs is out of sight even without an address
     addressed = (not _FAIL_CLOSED_NEEDS_ADDRESS) or _SUBST_MARK in cmd_words or _run_is_addressed(rest, cmd_words)
     if _PYTHON.match(prog):
-        module = _python_module(rest)
-        script = None if module else _python_script_operand(rest)[0]
+        pa = _python_args(rest)
+        if pa["undecidable"]:
+            return True  # EMAILGATEOPT1207: an option this gate cannot read hides where the script is
+        module = pa["module"]
+        script = None if module else pa["script"]
         if _address_flag_given(rest):
             # COPYGATEDRAFTFP1104: an address is a send (also under -m / -c, where no file is named), unless the script
             # file and everything it imports is visible here and the walk finds no send (_py_walk_verdict). A PYTHON*
@@ -3089,20 +3853,25 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
             # 69345: code the interpreter runs at START-UP, before the script (a .pth line, sitecustomize,
             # usercustomize in a writable site-packages), is not visible to the walk; only -I with -S (or -E -s -S)
             # turns it off, so without them the old rule holds (the approval gate names the fix: draft_isolation_hint).
-            if not _address_run_judgeable(rest, module, script, cwd, cmd_words, toks[0]):
+            # EMAILGATEOPT1207: a module imported before the script (-W category, -X presite) is outside the walk
+            if pa["imports"] or not _address_run_judgeable(rest, module, script, cwd, cmd_words, toks[0]):
                 return True
             return _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script)
+        # EMAILGATEOPT1207: -W category / -X presite modules: python imports them from the script's folder (or the cwd)
+        # before the script
+        script_dirs = [os.path.dirname(p) for p in _resolve_script_paths(script, cwd, cmd_words)] if script is not None else []
+        import_words = list(cmd_words) + [w for d in script_dirs for w in ("cd", d)]
+        if any(_python_module_sends(m, cwd, import_words, read_script, addressed) for m in pa["imports"]):
+            return True
         if module:
             return _python_module_sends(module, cwd, cmd_words, read_script, addressed)
         kind = "py"
     elif _NODEISH.match(prog):
-        script = _node_script_operand(prog, rest)
-        # MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
-        if prog == "npx" and script is None:
-            return False
-        if _address_flag_given(rest):
-            return True
-        kind = "node"
+        # EMAILGATEOPT1207: the runtime's own options are read, so the script is found past them
+        return _runtime_run_sends(prog, rest, cwd, read_script, depth, cmd_words, addressed)
+    elif _PKG_RUNNER.match(prog):
+        # EMAILGATEOPT1207 (Dani 91432 F3): bunx / pnpm exec|dlx / yarn dlx|exec / npm exec|x run a runner like npx
+        return _pkg_run_sends(prog, rest, cwd, read_script, depth, cmd_words, addressed)
     elif _subst_artefact(toks[0]):
         return False  # Samu 69682: a piece of a cut command substitution, not a file that runs
     elif _SCRIPT_FILE.search(toks[0]) or "/" in toks[0]:
@@ -3137,6 +3906,11 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         return False
     if script is None:
         return False
+    return _script_operand_sends(script, prog, kind, cwd, read_script, cmd_words, addressed)
+
+
+def _script_operand_sends(script, prog, kind, cwd, read_script, cmd_words, addressed) -> bool:
+    """The script operand of an interpreter run (also a module a JS runtime preloads by path, EMAILGATEOPT1207)."""
     if _UNDECIDABLE_PATH.search(script):
         return True  # what runs is undecidable here: a send, addressed or not (ISSUE2582: the JS twin agrees now)
     if addressed and _relative_under_undecidable_cd(script, cwd, cmd_words):
@@ -4535,6 +5309,8 @@ def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=
         cmd_words.append(_PY_REBOUND_MARK)
     if any(_head_runs_sender_script(h, cwd, read_script, depth, cmd_words)
            for toks in segments for h in _command_heads(toks)):
+        return True
+    if _env_options_send(cwd, read_script, depth, cmd_words):
         return True
     return _flat_addressed_run_sends(cmd, cwd, read_script, depth, cmd_words)
 
