@@ -1955,7 +1955,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'VOICE_LIVE_PROVIDER',
     type: 'string',
     default: '',
-    description: 'Az app élő hangmódjának alapértelmezett szolgáltatója (például elevenlabs). Üresen az első olyan szolgáltató az alapértelmezett, amelyikhez van beállítás és kulcs. Ha egyikhez sincs, az élő hangmód ki van kapcsolva.',
+    // GROMZOVOICEPICKER1208: the caption's first three sentences are the owner's approved text, word for word (card
+    // 40055, Marveen 93517). A request that names a provider wins over this setting (voice-token.ts pickVoiceProvider).
+    description: 'Tartalék szolgáltató. Ha az appban szolgáltatót választasz, a hívás azzal megy, és ez a beállítás nem számít. Csak akkor érvényes, ha az app nem nevez meg szolgáltatót. Üresen az első olyan szolgáltató az alapértelmezett, amelyikhez van beállítás és kulcs. Ha egyikhez sincs, az élő hangmód ki van kapcsolva.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
