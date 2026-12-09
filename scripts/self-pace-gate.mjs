@@ -906,6 +906,21 @@ function nameSetIndirectly(src, name) {
   }
   return assigns !== 1
 }
+// DEFINITEGUARD1209: the protected-store rules of this gate read a definite literal (definiteAssignments) only under the
+// same guards as the substitution below. definiteAssignments proves that a name is ASSIGNED once, not that nothing else
+// SETS it: `F=/tmp/x; builtin read F < f; cp y $F/a.py` (also `command read`, `time source f`, `repeat 1 source f`,
+// `$B read`, `printf -vF`, `noglob read`, `builtin getopts`, `command mapfile`, `builtin unset`) was read as the
+// literal /tmp/x, so from the install root `$F/a.py` lost its "any text" reading and a write into local-hooks/ passed.
+// No literal for any name when a segment's first word blocks (rule (A)) or a name is glued from pieces; no literal for
+// a name that occurs anywhere else than its one assignment and its plain uses (rule (B)). Fail-closed: the name keeps
+// its unresolved reading, the behaviour without a definite literal. (A command with a $'...' gets no definite literal
+// at all: definiteAssignments needs a quote-aware split.)
+export function guardedDefiniteAssignments(split, command) {
+  const none = split.segs.map(() => new Map())
+  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  if (split.segs.some(firstWordBlocks) || hasGluedPieces(src)) return none
+  return definiteAssignments(split).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
+}
 export function substituteDefiniteCommand(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
   // a command that names IFS may split the value: no replacement at all
@@ -5346,7 +5361,11 @@ function decide(toolName, toolInput, opts = {}) {
     const protSplit = protectedSplit(safeCommand)
     const protSegs = protSplit.segs
     const protectedCtx = protectedContext(protSegs, opts.allowlistPath, opts.cwd)
+    // a literal resolves a name only where nothing else may set it (DEFINITEGUARD1209); the inbound-key check below
+    // reads both the plain and the guarded literal, and a denial of either stands: the plain one finds
+    // `F=.inbound-sig; time cat store/$F-key`, the guarded one keeps `F=x; builtin unset F; cat store/.inbound-sig-key$F`
     const definite = definiteAssignments(protSplit)
+    const definiteGuarded = guardedDefiniteAssignments(protSplit, safeCommand)
     // the name spelled anywhere, also split by quotes or a backslash (RIPGREP_CONFIG_PAT""H= is the same variable)
     protectedCtx.rgConfigNamed = RG_CONFIG_ENV_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     // HOME as a bare word anywhere (HOME=, export/unset/read HOME, for HOME in ...), also split by quotes: the command
@@ -5354,10 +5373,12 @@ function decide(toolName, toolInput, opts = {}) {
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {
-      protectedCtx.definite = definite[idx]
+      protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx])) return { deny: true, reason: 'inbound-sig-key' }
+      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx]) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx])) {
+        return { deny: true, reason: 'inbound-sig-key' }
+      }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
       // name only, so a segment that names one of them gets that file's message even when
       // the allowlist check below would also deny it on an unresolved word (`> $TARGET`).
