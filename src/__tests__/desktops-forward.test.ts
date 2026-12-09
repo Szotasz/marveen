@@ -37,11 +37,12 @@ vi.mock('../logger.js', async (orig) => {
 
 const { initDatabase, getDb, listActionLog } = await import('../db.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
-const { desktopDeps, desktopSecretId, desktopBearerSecretId } = await import('../web/desktops.js')
+const { desktopDeps, desktopSecretId, desktopBearerSecretId, desktopSigningSecretId } = await import('../web/desktops.js')
 const { isDesktopSecretId } = await import('../web/vault-acl.js')
 const { desktopForwardDeps, DESKTOP_FORWARD_TIMEOUT_MS, DESKTOP_FORWARD_MAX_BYTES } = await import('../web/desktop-forward.js')
 type DesktopSigning = import('../web/desktop-forward.js').DesktopSigning
-const { desktopEnrollDeps } = await import('../web/desktop-enroll.js')
+const { desktopEnrollDeps, sshKeySha256 } = await import('../web/desktop-enroll.js')
+const { newServerSigningKey, parseServerSigningKey, publicKeyRawBase64 } = await import('../web/desktop-sign.js')
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const { isAgentAllowed } = await import('../web/auth-gate.js')
 
@@ -606,37 +607,72 @@ describe('review 3: a paired machine is forwarded to with signatures, not a bear
     desktopEnrollDeps.make = () => ({ ...realMake(), sshDir })
   })
   afterEach(() => { desktopEnrollDeps.make = realMake; rmSync(sshDir, { recursive: true, force: true }) })
-  async function paired(withLine = true) {
-    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: 'http://127.0.0.1:18101/mcp', allowedAgents: ['geri'] })
-    getDb().prepare('INSERT INTO desktop_pairings (desktop_id, install_id, listen_port, device_key_id, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 0, NULL)').run('desk-1', INSTALL, 18101)
-    const { publicKey } = generateKeyPairSync('ed25519')
+  const sshBody = (publicKey: import('node:crypto').KeyObject) => {
     const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
     const t = Buffer.from('ssh-ed25519')
-    const body = Buffer.concat([Buffer.from([0, 0, 0, t.length]), t, Buffer.from([0, 0, 0, 32]), raw]).toString('base64')
-    if (withLine) writeFileSync(join(sshDir, 'authorized_keys'), `restrict,port-forwarding ssh-ed25519 ${body} marveen-remote:${INSTALL}\n`)
-    return publicKey
+    return Buffer.concat([Buffer.from([0, 0, 0, t.length]), t, Buffer.from([0, 0, 0, 32]), raw]).toString('base64')
+  }
+  const line = (body: string) => `restrict,port-forwarding ssh-ed25519 ${body} marveen-remote:${INSTALL}`
+  /** A paired desktop as pairing leaves it: the row with the key's sha256, its line, its own signing key. */
+  async function paired(o: { lines?: (body: string) => string[]; signKey?: boolean } = {}) {
+    await call('POST', '/api/desktops', SESSION, { id: 'desk-1', endpointUrl: 'http://127.0.0.1:18101/mcp', allowedAgents: ['geri'] })
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const body = sshBody(publicKey)
+    getDb().prepare('INSERT INTO desktop_pairings (desktop_id, install_id, listen_port, device_key_id, created_at, last_seen_at, key_sha256) VALUES (?, ?, ?, NULL, 0, NULL, ?)')
+      .run('desk-1', INSTALL, 18101, sshKeySha256(body))
+    writeFileSync(join(sshDir, 'authorized_keys'), (o.lines ?? ((b) => [line(b)]))(body).map((l) => l + '\n').join(''))
+    if (o.signKey !== false) h.vault.set(desktopSigningSecretId('desk-1'), newServerSigningKey().pem)
+    return { publicKey, body }
+  }
+  async function refusedWith(code: string) {
+    const key = await lease('geri')
+    mark()
+    const before = new Map(h.vault)
+    const r = await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)
+    expect([r.status, r.json().code]).toEqual([409, code])
+    expect(forwarded).toHaveLength(0)
+    expect(h.vault).toEqual(before)
   }
 
-  it('the forward gets the server key, the machine key of its authorized_keys line and the holder as agent; no bearer is read or sent', async () => {
-    const devicePub = await paired()
+  it('the forward gets the machine\'s own server key, the key of its line, its install id and the holder; no bearer is read or sent', async () => {
+    const { publicKey } = await paired()
     const key = await lease('geri')
     mark()
     expect((await call('POST', '/api/desktops/desk-1/call', ownToken('geri'), { name: 'click' }, key)).status).toBe(200)
     const opts = forwarded[0]!.opts as { signing: DesktopSigning; bearerKey?: string }
     expect(opts.bearerKey).toBeUndefined()
     expect(opts.signing.agent).toBe('geri')
-    expect(opts.signing.devicePub.export({ format: 'jwk' })).toEqual(devicePub.export({ format: 'jwk' }))
-    expect(opts.signing.serverKey.type).toBe('private')
-    expect(h.reads).not.toContain(desktopBearerSecretId('desk-1'))
+    expect(opts.signing.installId).toBe(INSTALL)
+    expect(opts.signing.devicePub.export({ format: 'jwk' })).toEqual(publicKey.export({ format: 'jwk' }))
+    expect(publicKeyRawBase64(opts.signing.serverKey)).toBe(publicKeyRawBase64(parseServerSigningKey(h.vault.get(desktopSigningSecretId('desk-1'))!)!))
+    expect(h.reads).toEqual([desktopSecretId('desk-1'), desktopSigningSecretId('desk-1')])
   })
 
   it('without its authorized_keys line the machine is not reached: 409 no_device_key, nothing forwarded', async () => {
-    await paired(false)
-    const key = await lease('geri')
-    mark()
-    const r = await call('POST', '/api/desktops/desk-1/tools', ownToken('geri'), undefined, key)
-    expect([r.status, r.json().code]).toEqual([409, 'no_device_key'])
-    expect(forwarded).toHaveLength(0)
+    await paired({ lines: () => [] })
+    await refusedWith('no_device_key')
+  })
+
+  it('Troy 13899: a commented-out line, two lines for the install id, or a line swapped to another key is no device key', async () => {
+    const other = sshBody(generateKeyPairSync('ed25519').publicKey)
+    for (const lines of [(b: string) => ['# ' + line(b)], (b: string) => [line(b), line(other)], () => [line(other)]]) {
+      getDb().exec('DELETE FROM desktops; DELETE FROM desktop_leases; DELETE FROM desktop_pairings'); h.vault.clear()
+      await paired({ lines })
+      await refusedWith('no_device_key')
+    }
+  })
+
+  it('TROY-20261209-07: without its signing key the machine is not reached, and no key is made on the way', async () => {
+    await paired({ signKey: false })
+    await refusedWith('no_signing_key')
+    expect(h.vault.has(desktopSigningSecretId('desk-1'))).toBe(false)
+  })
+
+  it('TROY-20261209-07: the signing key is a desktop secret: no generic vault path serves it, and deleting the desktop takes it out', async () => {
+    await paired()
+    expect(isDesktopSecretId(desktopSigningSecretId('desk-1'))).toBe(true)
+    expect((await call('DELETE', '/api/desktops/desk-1', SESSION)).status).toBe(200)
+    expect(h.vault.has(desktopSigningSecretId('desk-1'))).toBe(false)
   })
 
   it('an unverified answer is 502 upstream_unverified, audited with that outcome', async () => {

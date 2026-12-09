@@ -34,7 +34,7 @@ vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../noti
 const { initDatabase, getDb } = await import('../db.js')
 const { MAIN_AGENT_ID, WEB_PORT } = await import('../config.js')
 const { tryHandleDesktops } = await import('../web/routes/desktops.js')
-const { desktopDeps, desktopSecretId, desktopBearerSecretId, getDesktop, parseDesktopAgents } = await import('../web/desktops.js')
+const { desktopDeps, desktopSecretId, desktopBearerSecretId, desktopSigningSecretId, getDesktop, parseDesktopAgents } = await import('../web/desktops.js')
 const { desktopMcpDeps } = await import('../web/desktop-mcp.js')
 const enroll = await import('../web/desktop-enroll.js')
 const { desktopEnrollDeps, DESKTOP_LISTEN_PORT_MIN, listeningInodes, pairingStatus, DESKTOP_ORPHAN_AFTER_SEC, DESKTOP_NEVER_SEEN_ORPHAN_SEC } = enroll
@@ -42,7 +42,8 @@ const { decodeBundle, desktopRestrictOptions, rewriteServicePorts, isDesktopOpti
 const { findDeviceKeyByInstallId, resolveDeviceKey, mintBridgeDeviceKey } = await import('../web/auth-device-keys.js')
 const { desktopKeyGate, gateRequest } = await import('../web/auth-gate.js')
 const { bridgeEnroll } = await import('../web/bridge-enroll.js')
-const { publicKeyRawBase64, serverSigningKey } = await import('../web/desktop-sign.js')
+const { parseServerSigningKey, publicKeyRawBase64 } = await import('../web/desktop-sign.js')
+const { isDesktopSecretId } = await import('../web/vault-acl.js')
 
 const HOST_KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIBkVJpdCMVisBffeou8qZw5a3/57Vkofvrlub9HHU5HG'
 const SESSION: RouteContext['auth'] = { kind: 'session', user: 'owner' }
@@ -133,7 +134,9 @@ describe('the authorized_keys line and the bundle', () => {
     expect(b).toMatchObject({ format: 'marveen-remote/1', kind: 'desktop', hostKey: HOST_KEY, installId: k.installId, listenPort: j.listenPort, desktopId: j.desktopId, remotePort: WEB_PORT })
     expect(b).not.toHaveProperty('mcpBearer')
     expect(Buffer.from(b.serverSignKey as string, 'base64')).toHaveLength(32)
-    expect(b.serverSignKey).toBe(publicKeyRawBase64(serverSigningKey()))
+    // This machine's own key, kept under the desktop prefix no generic vault path serves (TROY-20261209-06/07).
+    expect(isDesktopSecretId(desktopSigningSecretId(j.desktopId))).toBe(true)
+    expect(b.serverSignKey).toBe(publicKeyRawBase64(parseServerSigningKey(h.vault.get(desktopSigningSecretId(j.desktopId)) ?? null)!))
     const principal = resolveDeviceKey(b.dashboardToken as string)
     expect(principal?.scope).toBe('desktop')
     expect(findDeviceKeyByInstallId(k.installId)?.scope).toBe('desktop')
@@ -181,7 +184,7 @@ describe('who may pair, and what', () => {
     expect(authorizedKeys()).toBe('')
   })
 
-  it('a re-pair keeps the port, the desktop id and the server signing key, replaces the device key, and does not add a line', async () => {
+  it('a re-pair keeps the port and the desktop id, replaces the server signing key and the device key, and does not add a line', async () => {
     const k = keyLine()
     const a = (await pair('PC', k)).r.json()
     const b = (await pair('PC', k, { replace: true })).r.json()
@@ -190,7 +193,8 @@ describe('who may pair, and what', () => {
     expect(b.desktopId).toBe(a.desktopId)
     const ba = decodeBundle(a.bundle) as unknown as Record<string, string>
     const bb = decodeBundle(b.bundle) as unknown as Record<string, string>
-    expect(bb.serverSignKey).toBe(ba.serverSignKey)
+    expect(bb.serverSignKey).not.toBe(ba.serverSignKey)
+    expect(publicKeyRawBase64(parseServerSigningKey(h.vault.get(desktopSigningSecretId(b.desktopId)) ?? null)!)).toBe(bb.serverSignKey)
     expect(resolveDeviceKey(ba.dashboardToken)).toBeNull()
     expect(resolveDeviceKey(bb.dashboardToken)?.scope).toBe('desktop')
     expect(authorizedKeys().trim().split('\n')).toHaveLength(1)
@@ -317,6 +321,7 @@ describe('unpairing', () => {
     expect(getDesktop(desktopId)).toBeNull()
     expect(h.vault.has(desktopSecretId(desktopId))).toBe(false)
     expect(h.vault.has(desktopBearerSecretId(desktopId))).toBe(false)
+    expect(h.vault.has(desktopSigningSecretId(desktopId))).toBe(false)
     expect(enroll.getDesktopPairing(desktopId)).toBeNull()
     expect(ended).toContain(port)
   }
@@ -463,7 +468,7 @@ describe('unpairing', () => {
 
 describe('status and the live session', () => {
   it('online when the forward listens; offline; orphaned after a week unseen or a day never seen', () => {
-    const base = { desktop_id: 'pc-1', install_id: 'x', listen_port: 18100, device_key_id: 1, created_at: 1000, last_seen_at: null as number | null }
+    const base = { desktop_id: 'pc-1', install_id: 'x', listen_port: 18100, device_key_id: 1, created_at: 1000, last_seen_at: null as number | null, key_sha256: null }
     expect(pairingStatus(base, true, 2000)).toBe('online')
     expect(pairingStatus(base, false, 1000 + DESKTOP_NEVER_SEEN_ORPHAN_SEC)).toBe('offline')
     expect(pairingStatus(base, false, 1001 + DESKTOP_NEVER_SEEN_ORPHAN_SEC)).toBe('orphaned')

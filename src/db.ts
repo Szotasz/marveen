@@ -1934,9 +1934,12 @@ export function initDatabase(dbPathOverride?: string): void {
       listen_port INTEGER NOT NULL UNIQUE,
       device_key_id INTEGER,
       created_at INTEGER NOT NULL,
-      last_seen_at INTEGER
+      last_seen_at INTEGER,
+      key_sha256 TEXT
     )
   `)
+  // Review 3 (Troy): the sha256 of the paired SSH key; installs that created the table before it get the column.
+  try { db.exec('ALTER TABLE desktop_pairings ADD COLUMN key_sha256 TEXT') } catch { /* already exists */ }
   // Migrations for installs that ran earlier schema versions. MUST run before
   // the ssh_key_id index below: on an install where vault_ssh_servers already
   // existed (pre-dating this column), CREATE TABLE IF NOT EXISTS above is a

@@ -74,6 +74,12 @@ export function desktopBearerSecretId(id: string): string {
   return `${desktopSecretId(id)}.bearer`
 }
 
+/** The vault id of a paired machine's own request-signing key (review 3, TROY-20261209-07): under the endpoint
+ *  prefix for the same reason as the bearer, so no generic vault path lists, serves, binds, writes or deletes it. */
+export function desktopSigningSecretId(id: string): string {
+  return `${desktopSecretId(id)}.signkey`
+}
+
 export function parseDesktopAgents(raw: string): string[] {
   try {
     const v = JSON.parse(raw) as unknown
@@ -299,6 +305,7 @@ export function deleteDesktop(id: string): boolean {
     db.prepare('DELETE FROM desktops WHERE id = ?').run(id)
     deleteSecret(desktopSecretId(id))
     deleteSecret(desktopBearerSecretId(id))
+    deleteSecret(desktopSigningSecretId(id))
     return true
   })()
   return gone
@@ -360,6 +367,13 @@ export function leaseKeyMatches(lease: LeaseRow, key: unknown): boolean {
 /** The endpoint URL of a desktop, or null when the vault holds none. The only place the forwarding path reads the vault. */
 export function desktopEndpoint(id: string): string | null {
   const v = getSecret(desktopSecretId(id))
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+/** A paired machine's request-signing key (PEM), or null when the vault holds none. Read by the forwarding path right
+ *  after the endpoint, instead of the bearer. */
+export function desktopSigningKeyPem(id: string): string | null {
+  const v = getSecret(desktopSigningSecretId(id))
   return typeof v === 'string' && v !== '' ? v : null
 }
 

@@ -29,7 +29,7 @@ import { claimedAgentOf } from '../vault-acl.js'
 import { agentTokensEnabled } from '../agent-tokens.js'
 import { MAIN_AGENT_ID } from '../../config.js'
 import { DESKTOP_FORWARD_MAX_BYTES, DESKTOP_FORWARD_TIMEOUT_MS, desktopForwardDeps, type DesktopSigning } from '../desktop-forward.js'
-import { serverSigningKey } from '../desktop-sign.js'
+import { parseServerSigningKey } from '../desktop-sign.js'
 import { listAgentNames } from '../agent-config.js'
 import { desktopMcpDeps } from '../desktop-mcp.js'
 import { logConfigChange } from '../../db.js'
@@ -60,6 +60,7 @@ import {
   desktopEndpoint,
   desktopHasBearerKey,
   desktopHasEndpoint,
+  desktopSigningKeyPem,
   getDesktop,
   leaseDesktop,
   leaseKeyMatches,
@@ -339,7 +340,10 @@ export async function tryHandleDesktops(ctx: RouteContext): Promise<boolean> {
     if (pairing) {
       const devicePub = pairedDeviceKey(pairing)
       if (!devicePub) return refuse('no_device_key', 'The paired machine has no device key on this server', 409)
-      signing = { serverKey: serverSigningKey(), devicePub, agent }
+      // Only pairing makes this key; a missing one is an error here, never a new key (TROY-20261209-07).
+      const serverKey = parseServerSigningKey(desktopSigningKeyPem(id))
+      if (!serverKey) return refuse('no_signing_key', 'The paired machine has no signing key on this server; pair it again', 409)
+      signing = { serverKey, devicePub, installId: pairing.install_id, agent }
     }
     const bearerKey = pairing ? null : desktopBearerKey(id)
 

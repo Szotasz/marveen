@@ -37,10 +37,10 @@ import {
 import { enrollAuthorizedKey, removeEnrolledKey } from '../remote-enroll-fs.js'
 import { defaultBridgeEnrollDeps, selectEnrollHost, type BridgeEnrollDeps } from './bridge-enroll.js'
 import { findDeviceKeyByInstallId, mintDesktopDeviceKey, revokeDeviceKey } from './auth-device-keys.js'
-import { createDesktop, deleteDesktop, desktopBearerSecretId, desktopSecretId, getDesktop } from './desktops.js'
-import { deleteSecret } from './vault.js'
-import { publicKeyRawBase64, serverSigningKey, sshEd25519PublicKey } from './desktop-sign.js'
-import type { KeyObject } from 'node:crypto'
+import { createDesktop, deleteDesktop, desktopBearerSecretId, desktopSecretId, desktopSigningSecretId, getDesktop } from './desktops.js'
+import { deleteSecret, setSecret } from './vault.js'
+import { newServerSigningKey, publicKeyRawBase64, sshEd25519PublicKey } from './desktop-sign.js'
+import { createHash, type KeyObject } from 'node:crypto'
 
 export const DESKTOP_LISTEN_PORT_MIN = 18100
 export const DESKTOP_LISTEN_PORT_MAX = 18199
@@ -55,6 +55,8 @@ export interface DesktopPairingRow {
   device_key_id: number | null
   created_at: number
   last_seen_at: number | null
+  /** sha256 (hex) of the paired SSH key; its answers count only under that key. */
+  key_sha256: string | null
 }
 
 export type DesktopPairingStatus = 'online' | 'offline' | 'orphaned'
@@ -80,16 +82,27 @@ export function defaultDesktopEnrollDeps(): DesktopEnrollDeps {
   }
 }
 
-/** The key of the authorized_keys line enrolled for an install id, or null when there is none (read only). */
-export function enrolledKeyBase64(sshDir: string, installId: string): string | null {
+/** The keys of every live authorized_keys line enrolled for an install id (read only). A commented-out line is not
+ *  live: sshd ignores it, so it is no key here either (Troy, 13899). */
+export function enrolledKeyBodies(sshDir: string, installId: string): string[] {
   let text = ''
-  try { text = readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return null }
-  for (const line of text.split('\n')) {
-    const m = /(?:^|\s)ssh-ed25519\s+(\S+)\s+marveen-remote:(\S+)\s*$/.exec(line.trim())
-    if (m && m[2].toLowerCase() === installId.toLowerCase()) return m[1]
+  try { text = readFileSync(join(sshDir, 'authorized_keys'), 'utf8') } catch { return [] }
+  const out: string[] = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line.startsWith('#')) continue
+    const m = /(?:^|\s)ssh-ed25519\s+(\S+)\s+marveen-remote:(\S+)\s*$/.exec(line)
+    if (m && m[2].toLowerCase() === installId.toLowerCase()) out.push(m[1])
   }
-  return null
+  return out
 }
+
+/** The key of the first live authorized_keys line enrolled for an install id, or null when there is none. */
+export function enrolledKeyBase64(sshDir: string, installId: string): string | null {
+  return enrolledKeyBodies(sshDir, installId)[0] ?? null
+}
+
+export const sshKeySha256 = (body: string) => createHash('sha256').update(Buffer.from(body, 'base64')).digest('hex')
 
 export interface DesktopEnrollInput {
   keyLine: string
@@ -207,11 +220,13 @@ export function endSshSessionOnPort(port: number): number | null {
 
 // --- Pairing -------------------------------------------------------------------
 
-/** The paired machine's device key (its authorized_keys line), the only key its answers are accepted under; null
- *  when the line is gone or is not an ed25519 key. */
+/** The paired machine's device key, the only key its answers are accepted under: exactly one live authorized_keys
+ *  line for its install id, holding the key it was paired with. Null otherwise: no line, a commented-out one, two
+ *  lines (sshd would let both in, only one could be checked), or a line swapped to another key (Troy, 13899). */
 export function pairedDeviceKey(p: DesktopPairingRow, deps: Pick<DesktopEnrollDeps, 'sshDir'> = desktopEnrollDeps.make()): KeyObject | null {
-  const body = enrolledKeyBase64(deps.sshDir, p.install_id)
-  return body === null ? null : sshEd25519PublicKey(body)
+  const bodies = enrolledKeyBodies(deps.sshDir, p.install_id)
+  if (bodies.length !== 1 || !p.key_sha256 || sshKeySha256(bodies[0]!) !== p.key_sha256) return null
+  return sshEd25519PublicKey(bodies[0]!)
 }
 
 export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnrollDeps = desktopEnrollDeps.make()): Promise<DesktopEnrollOutcome> {
@@ -271,7 +286,9 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
   try {
     const { minted } = mintDesktopDeviceKey(input.name, parsed.installId)
     deviceKeyId = minted.id
-    const serverSignKey = publicKeyRawBase64(serverSigningKey())
+    // This machine's own server key (TROY-20261209-06/07): a request signed for it is good on no other machine.
+    const signKey = newServerSigningKey()
+    const serverSignKey = publicKeyRawBase64(signKey.key)
     const endpointUrl = `http://127.0.0.1:${listenPort}/mcp`
     const db = getDb()
     db.transaction(() => {
@@ -283,10 +300,12 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
       )
       if ('code' in created) throw new RemoteEnrollError(created.error, `desktop_${created.code}`)
       db.prepare(
-        'INSERT INTO desktop_pairings (desktop_id, install_id, listen_port, device_key_id, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, NULL) ' +
-        'ON CONFLICT(desktop_id) DO UPDATE SET install_id = excluded.install_id, listen_port = excluded.listen_port, device_key_id = excluded.device_key_id, created_at = excluded.created_at, last_seen_at = NULL',
-      ).run(desktopId, parsed.installId, listenPort, minted.id, nowSec(deps))
+        'INSERT INTO desktop_pairings (desktop_id, install_id, listen_port, device_key_id, created_at, last_seen_at, key_sha256) VALUES (?, ?, ?, ?, ?, NULL, ?) ' +
+        'ON CONFLICT(desktop_id) DO UPDATE SET install_id = excluded.install_id, listen_port = excluded.listen_port, device_key_id = excluded.device_key_id, created_at = excluded.created_at, last_seen_at = NULL, key_sha256 = excluded.key_sha256',
+      ).run(desktopId, parsed.installId, listenPort, minted.id, nowSec(deps), sshKeySha256(parsed.base64))
     })()
+    // After the transaction: a re-pair's deleteDesktop above took the old key out.
+    setSecret(desktopSigningSecretId(desktopId), `Desktop ${desktopId} request signing key`, signKey.pem)
 
     const host = input.host ?? selectEnrollHost(networkInterfaces()) ?? hostname()
     const bundle = encodeBundle(buildDesktopBundle({
@@ -320,6 +339,7 @@ export async function desktopEnroll(input: DesktopEnrollInput, deps: DesktopEnro
     if (!getDesktop(desktopId)) {
       deleteSecret(desktopSecretId(desktopId))
       deleteSecret(desktopBearerSecretId(desktopId))
+      deleteSecret(desktopSigningSecretId(desktopId))
     }
     if (!prior) {
       try { await removeEnrolledKey({ sshDir: deps.sshDir, installId: parsed.installId }) } catch (e) {

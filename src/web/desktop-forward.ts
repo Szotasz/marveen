@@ -9,7 +9,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { KeyObject } from 'node:crypto'
-import { DesktopUnverified, signedDesktopFetch } from './desktop-sign.js'
+import { DesktopTooLarge, DesktopUnverified, signedDesktopFetch } from './desktop-sign.js'
 
 export type DesktopOp = { kind: 'tools' } | { kind: 'call'; name: string; args: Record<string, unknown> }
 
@@ -19,7 +19,7 @@ export type ForwardOutcome =
   | { ok: false; code: 'upstream_timeout' | 'upstream_error' | 'too_large' | 'upstream_unverified' }
 
 /** A paired machine: every request signed by this server, every answer checked against the machine's device key. */
-export type DesktopSigning = { serverKey: KeyObject; devicePub: KeyObject; agent: string }
+export type DesktopSigning = { serverKey: KeyObject; devicePub: KeyObject; installId: string; agent: string }
 
 export const DESKTOP_FORWARD_TIMEOUT_MS = 60_000
 export const DESKTOP_FORWARD_MAX_BYTES = 8 * 1024 * 1024
@@ -33,10 +33,23 @@ export const DESKTOP_FORWARD_MAX_BYTES = 8 * 1024 * 1024
 export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { timeoutMs: number; maxBytes: number; bearerKey?: string; signing?: DesktopSigning }): Promise<ForwardOutcome> {
   const client = new Client({ name: 'desktop-forward', version: '1.0.0' })
   let timer: NodeJS.Timeout | undefined
-  let unverified = false
+  // The outcome of the LAST signed request decides the failure code: an unverified background GET earlier on does
+  // not relabel a later, unrelated failure (Troy, 13899).
+  let lastSigned: 'ok' | 'unverified' | 'too_large' | 'error' = 'ok'
   const signed = opts.signing && signedDesktopFetch({ ...opts.signing, maxBytes: opts.maxBytes })
   const transportOpts = signed
-    ? { fetch: async (u: string | URL, i?: RequestInit) => { try { return await signed(u, i as Parameters<typeof signed>[1]) } catch (e) { if (e instanceof DesktopUnverified) unverified = true; throw e } } }
+    ? {
+        fetch: async (u: string | URL, i?: RequestInit) => {
+          try {
+            const r = await signed(u, i as Parameters<typeof signed>[1])
+            lastSigned = 'ok'
+            return r
+          } catch (e) {
+            lastSigned = e instanceof DesktopUnverified ? 'unverified' : e instanceof DesktopTooLarge ? 'too_large' : 'error'
+            throw e
+          }
+        },
+      }
     : opts.bearerKey ? { requestInit: { headers: { Authorization: `Bearer ${opts.bearerKey}` } } } : undefined
   const work = (async (): Promise<ForwardOutcome> => {
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), transportOpts))
@@ -52,7 +65,7 @@ export async function forwardToDesktop(endpoint: string, op: DesktopOp, opts: { 
     timer = setTimeout(() => resolve({ ok: false, code: 'upstream_timeout' }), opts.timeoutMs)
   })
   try {
-    return await Promise.race([work.catch((): ForwardOutcome => ({ ok: false, code: unverified ? 'upstream_unverified' : 'upstream_error' })), timedOut])
+    return await Promise.race([work.catch((): ForwardOutcome => ({ ok: false, code: lastSigned === 'unverified' ? 'upstream_unverified' : lastSigned === 'too_large' ? 'too_large' : 'upstream_error' })), timedOut])
   } finally {
     clearTimeout(timer)
     try { await client.close() } catch { /* closing is best effort */ }
