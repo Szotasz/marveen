@@ -13172,6 +13172,7 @@ function openWebLoginForm(id) {
   pass.value = ''
   pass.placeholder = entry ? t('vault.weblogin.form.password_keep_ph') : ''
   document.getElementById('webLoginUrlInput').value = entry && entry.loginUrl ? entry.loginUrl : ''
+  document.getElementById('webLoginStartUrlInput').value = entry && entry.startUrl ? entry.startUrl : ''
   document.getElementById('webLoginUserSelInput').value = entry && entry.userSelector ? entry.userSelector : ''
   document.getElementById('webLoginPassSelInput').value = entry && entry.passSelector ? entry.passSelector : ''
   // The extra field: label and selector are shown, the value never is (empty on edit keeps the stored one).
@@ -13210,6 +13211,7 @@ function closeWebLoginForm() {
     const passEl = document.getElementById('webLoginPassInput')
     const password = passEl.value
     const loginUrl = document.getElementById('webLoginUrlInput').value.trim()
+    const startUrl = document.getElementById('webLoginStartUrlInput').value.trim()
     const userSelector = document.getElementById('webLoginUserSelInput').value.trim()
     const passSelector = document.getElementById('webLoginPassSelInput').value.trim()
     const extraLabel = document.getElementById('webLoginExtraLabelInput').value.trim()
@@ -13226,7 +13228,7 @@ function closeWebLoginForm() {
       : !extraValue && !hadExtra && (extraSelector || extraLabel) ? ['webLoginExtraValueInput', 'vault.weblogin.form.extra_value_required']
       : null
     if (missing) { document.getElementById(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
-    const body = { username, loginUrl: loginUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
+    const body = { username, loginUrl: loginUrl || null, startUrl: startUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
     if (!isEdit) body.origin = origin
     // On edit an empty password field keeps the stored one: the key is only sent when the owner typed a new one.
     if (password) body.password = password

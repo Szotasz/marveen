@@ -492,3 +492,70 @@ describe('the extra field (a company id on the same form)', () => {
     expect((await call('PUT', '/api/vault/web-logins/shop-example-com.extra', SESSION, {})).status).toBe(404)
   })
 })
+
+// VAULTSTARTURL1209: an optional start URL that may be on another origin (an OIDC app whose login form is reached only
+// through its own redirect). It changes only where the filler starts; the origin the filler checks stays the entry's.
+describe('the start URL (VAULTSTARTURL1209)', () => {
+  it.each([
+    ['http://app.example.net/', 'plain http off loopback'],
+    ['javascript:alert(1)', 'a javascript: URL'],
+    ['data:text/html,<form>', 'a data: URL'],
+    ['file:///etc/passwd', 'a file: URL'],
+    ['ftp://app.example.net/', 'an ftp: URL'],
+    ['https://user:pw@app.example.net/', 'credentials in the URL'],
+    ['not a url', 'not a URL'],
+    [`https://app.example.net/${'a'.repeat(2100)}`, 'longer than 2048 characters'],
+    [42, 'not a string'],
+  ] as Array<[unknown, string]>)('create refuses %j (%s), and nothing goes to the vault', async (startUrl, _why) => {
+    const r = await call('POST', '/api/vault/web-logins', SESSION, { origin: 'https://idp.example.com', username: 'u', password: 'p', startUrl })
+    expect(r.status).toBe(400)
+    expect(r.json().error).toMatch(/startUrl/)
+    expect(h.vault.size).toBe(0)
+  })
+
+  it('create accepts a start URL on another origin; the owner sees it, an agent does not', async () => {
+    const e = await create({ origin: 'https://idp.example.com', startUrl: 'https://app.example.net', allowedAgents: ['geri'] })
+    expect(e.startUrl).toBe('https://app.example.net/')
+    expect(e.origin).toBe('https://idp.example.com')
+    const agent = (await call('GET', '/api/vault/web-logins', ownToken('geri'))).json().logins as Array<Record<string, unknown>>
+    expect(Object.keys(agent[0]!)).not.toContain('startUrl')
+  })
+
+  it('http on a loopback host is allowed (a local test page)', async () => {
+    expect((await create({ startUrl: 'http://localhost:9341/start' })).startUrl).toBe('http://localhost:9341/start')
+  })
+
+  it('the filler starts at the start URL, and still gets the ENTRY origin to check against', async () => {
+    const e = await create({ origin: 'https://idp.example.com', loginUrl: 'https://idp.example.com/login', startUrl: 'https://app.example.net/', allowedAgents: ['geri'] })
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'))).status).toBe(200)
+    expect(fills[0]).toMatchObject({ origin: 'https://idp.example.com', loginUrl: 'https://app.example.net/' })
+  })
+
+  it('without a start URL the navigation is unchanged: the login page, else the origin root', async () => {
+    const withLogin = await create({ loginUrl: 'https://shop.example.com/signin', allowedAgents: ['geri'] })
+    await call('POST', `/api/vault/web-logins/${withLogin.id}/login`, ownToken('geri'))
+    const bare = await create({ origin: 'https://other.example.com', allowedAgents: ['dani'] })
+    await call('POST', `/api/vault/web-logins/${bare.id}/login`, ownToken('dani'))
+    expect(fills.map((f) => f.loginUrl)).toEqual(['https://shop.example.com/signin', 'https://other.example.com/'])
+  })
+
+  it('update sets, refuses and clears it; a refused update writes nothing', async () => {
+    const e = await create()
+    const set = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { startUrl: 'https://app.example.net/start?x=1' })
+    expect(set.json().login.startUrl).toBe('https://app.example.net/start?x=1')
+    const bad = await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { startUrl: 'http://app.example.net/', password: 'new-pass' })
+    expect(bad.status).toBe(400)
+    expect(h.vault.get(`web-login-${e.id}`)).toBe(SECRET)
+    const list = (await call('GET', '/api/vault/web-logins', SESSION)).json().logins as Array<Record<string, unknown>>
+    expect(list[0]!.startUrl).toBe('https://app.example.net/start?x=1')
+    expect((await call('PUT', `/api/vault/web-logins/${e.id}`, SESSION, { startUrl: '' })).json().login.startUrl).toBeNull()
+  })
+
+  it('only the owner may set it', async () => {
+    const e = await create()
+    for (const auth of [TOKEN, claims('geri'), ownToken('geri')]) {
+      expect((await call('PUT', `/api/vault/web-logins/${e.id}`, auth, { startUrl: 'https://app.example.net/' })).status).toBe(403)
+    }
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].startUrl).toBeNull()
+  })
+})

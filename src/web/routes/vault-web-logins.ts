@@ -24,6 +24,7 @@ import {
   deleteWebLogin,
   getWebLogin,
   listWebLogins,
+  navigationTarget,
   readWebLoginExtra,
   readWebLoginPassword,
   recordAttempt,
@@ -53,6 +54,7 @@ function toApi(e: WebLogin) {
     origin: e.origin,
     username: e.username,
     loginUrl: e.loginUrl,
+    startUrl: e.startUrl,
     userSelector: e.userSelector,
     passSelector: e.passSelector,
     // The extra field: where it goes and its label, and whether a value is stored. Never the value.
@@ -213,7 +215,9 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
           const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
             origin: entry.origin,
-            loginUrl: entry.loginUrl ?? `${entry.origin}/`,
+            // VAULTSTARTURL1209: the start URL (which may be on another origin) if set, else the login page, else the
+            // origin's root. Only the first navigation uses it: every gate in the filler compares against entry.origin.
+            loginUrl: navigationTarget(entry),
             username: entry.username,
             password,
             userSelector: entry.userSelector,
