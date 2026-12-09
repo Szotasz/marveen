@@ -20,12 +20,17 @@
 //   - A missing transcribe keeps the stored transcription model: it is neither cleared nor reset (card 40050, 1.).
 //   - All values unchanged: `unchanged: true`, no write, no notice (Dani 39500 (7)).
 //   - The changed values are written as one unit; when one write fails, the ones written are restored (an override
-//     put back, or removed where there was none) and the answer is write_failed (Dani 39500 (4), 40059 (4)).
+//     put back, or removed where there was none) and the answer is write_failed (Dani 39500 (4), 40059 (4)). A value
+//     that cannot be restored is not silent (Samu 93591, 1.): an error line names its keys, its config change line is
+//     written, and the owner gets a notice of what stayed changed.
 //   - Every write: the owner's Slack notice and a config change line per key, actor gromzo-device:<device> (Dani
 //     39500 (5), (6), 40059 (6)). The device is used for these two only, never for a decision (Dani 39526 (2)).
+//     The answer does not wait for the notice (Samu 93591, 2.): mxd holds the request for 30 s, and a slow Slack
+//     must not let it expire after the write. A failed notice is a warning line.
 //   - A rate limit per device, one count per request, shared by all three values (Dani 39500 (7), 40059 (1)).
 //   - The same request id gets the same answer and writes once (Samu 93508, 3.).
 
+import { logger } from '../logger.js'
 import { OPENAI_VOICE_RE, GEMINI_VOICE_RE, type VoiceProviderAdapter } from './voice-token.js'
 import type { VoiceOption } from './voice-options.js'
 import type { SaveLists } from './voice-options-v2.js'
@@ -108,15 +113,37 @@ interface Change { what: 'model' | 'voice' | 'transcribe'; key: string; before: 
 
 /** The owner's Slack notice for one write, in Hungarian: the provider, every changed value old and new (a voice by
  *  its shown name where the list has one), the device and the time. */
-export function savedNotice(provider: string, changes: readonly Change[], voices: readonly VoiceOption[] | null, device: string, at: string): string {
-  const label = { model: 'Modell', voice: 'Hang', transcribe: 'Leirat-modell' } as const
+const LABEL = { model: 'Modell', voice: 'Hang', transcribe: 'Leirat-modell' } as const
+const changeLines = (changes: readonly Change[], voices: readonly VoiceOption[] | null) => {
   const shown = (c: Change, v: string) => (v === '' ? 'nincs beállítva' : c.what === 'voice' ? nameOf(voices, v) : v)
+  return changes.map((c) => `${LABEL[c.what]}: ${shown(c, c.after)} (eddig: ${shown(c, c.before)})`)
+}
+
+export function savedNotice(provider: string, changes: readonly Change[], voices: readonly VoiceOption[] | null, device: string, at: string): string {
   return [
     `Élő hang: a telefonodról módosult a(z) ${provider} szolgáltató beállítása.`,
-    ...changes.map((c) => `${label[c.what]}: ${shown(c, c.after)} (eddig: ${shown(c, c.before)})`),
+    ...changeLines(changes, voices),
     `Idő: ${at}. Eszköz: ${device}.`,
     'Ha nem te voltál: a dashboard Beállítások oldalán állítsd vissza, és szólj.',
   ].join('\n')
+}
+
+/** The owner's notice when a failed save could not restore everything: what stayed changed. */
+export function stuckNotice(provider: string, stuck: readonly Change[], voices: readonly VoiceOption[] | null, device: string, at: string): string {
+  return [
+    `Élő hang: a telefonodról indított mentés a(z) ${provider} szolgáltatónál félbemaradt, és nem sikerült mindent visszaállítani.`,
+    'Megváltozva maradt:',
+    ...changeLines(stuck, voices),
+    `Idő: ${at}. Eszköz: ${device}.`,
+    'A dashboard Beállítások oldalán nézd meg, és állítsd be, amit szeretnél.',
+  ].join('\n')
+}
+
+/** Sends a notice without holding the answer; a failure is a warning line. */
+function sendNotice(deps: VoiceSaveDeps, text: string, what: string): void {
+  let sent: Promise<unknown>
+  try { sent = deps.notify(text) } catch (err) { sent = Promise.reject(err) }
+  sent.catch((err: unknown) => logger.warn({ notice: what, err: err instanceof Error ? err.message : String(err) }, 'voice settings: the owner notice failed'))
 }
 
 /** Decides and writes one settings request. Never throws. */
@@ -182,8 +209,19 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
     let ok = false
     try { ok = deps.write(c.key, c.after).ok } catch { ok = false }
     if (!ok) {
+      const stuck: Change[] = []
       for (const w of written.reverse()) {
-        try { if (w.overridden) deps.write(w.key, w.before); else deps.clear(w.key) } catch { /* reported below by the code */ }
+        let back = false
+        try { back = (w.overridden ? deps.write(w.key, w.before) : deps.clear(w.key)).ok } catch { back = false }
+        if (!back) stuck.push(w)
+      }
+      if (stuck.length > 0) {
+        logger.error({ provider: ask.provider, device: ask.device, keys: stuck.map((w) => w.key) }, 'voice settings: a failed save left settings changed')
+        const actor = `gromzo-device:${ask.device}`
+        for (const w of stuck) {
+          try { deps.logChange(w.key, w.before, w.after, actor) } catch { /* the error line above names it */ }
+        }
+        sendNotice(deps, stuckNotice(ask.provider, stuck, lists.voices, ask.device, when(deps.nowMs(), deps.timeZone)), 'stuck')
       }
       return { error: 'write_failed' }
     }
@@ -193,6 +231,6 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
   for (const c of changes) {
     try { deps.logChange(c.key, c.before, c.after, actor) } catch { /* the write stands; the notice still goes */ }
   }
-  await deps.notify(savedNotice(ask.provider, changes, lists.voices, ask.device, when(deps.nowMs(), deps.timeZone))).catch(() => undefined)
+  sendNotice(deps, savedNotice(ask.provider, changes, lists.voices, ask.device, when(deps.nowMs(), deps.timeZone)), 'saved')
   return { saved: { ...result, unchanged: false } }
 }

@@ -2,7 +2,8 @@
 // in the Gromzo app. No network and no real settings file: the store, the lists, the notice and the change log are
 // fakes, and every write is recorded. The tests name the conditions they hold (Dani 39500, 40059, 40061; Samu 93508,
 // 93539). Model ids are the public catalogue (see voice-options-v2.test.ts); voice ids are invented or public.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { logger } from '../logger.js'
 import {
   SAVE_ERRORS, SAVE_RATE_MAX, SAVE_RATE_WINDOW_MS, VOICE_SAVE_KEYS, newVoiceSaveState, saveVoiceSettings, savedNotice,
   type SaveAnswer, type SettingsAsk, type VoiceSaveDeps,
@@ -79,6 +80,15 @@ function rig(over: { store?: Stored; vault?: Record<string, string>; lists?: Rec
   }
   return { ...r, deps }
 }
+let errors: unknown[][] = []
+let warns: unknown[][] = []
+beforeEach(() => {
+  errors = []
+  warns = []
+  vi.spyOn(logger, 'error').mockImplementation(((...a: unknown[]) => { errors.push(a) }) as never)
+  vi.spyOn(logger, 'warn').mockImplementation(((...a: unknown[]) => { warns.push(a) }) as never)
+})
+afterEach(() => { vi.restoreAllMocks() })
 let n = 0
 const ask = (over: Partial<SettingsAsk> = {}): SettingsAsk => ({ id: (n++).toString(16).padStart(16, '0'), device: 'DEVICEFIX01', provider: 'openai', model: 'gpt-realtime-2.1', voice: 'fixture-oa-b', ...over })
 const values = (r: Rig, p: 'openai' | 'gemini') => Object.fromEntries(Object.values(VOICE_SAVE_KEYS[p]).map((k) => [k, r.store[k].value]))
@@ -172,6 +182,33 @@ describe('the save: the triple is one unit (Dani 39500 4., 40059 4.)', () => {
     ])
     expect(r.notices).toEqual([])
     expect(r.changes).toEqual([])
+  })
+
+  it('a restore that fails too is not silent: an error line with the key, its change line, and a notice of what stayed changed (Samu 93591 1.)', async () => {
+    const r = rig({ failWrite: (k, v) => k === 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL' || (k === 'VOICE_LIVE_OPENAI_VOICE' && v === 'fixture-oa-b') })
+    expect(await saveVoiceSettings(ask({ model: 'gpt-realtime-1.5', voice: 'fixture-oa-a', transcribe: 'gpt-transcribe' }), r.deps)).toEqual({ error: 'write_failed' })
+    expect(values(r, 'openai')).toMatchObject({ VOICE_LIVE_OPENAI_MODEL: 'gpt-realtime-2.1', VOICE_LIVE_OPENAI_VOICE: 'fixture-oa-a' })
+    expect(errors).toEqual([[{ provider: 'openai', device: 'DEVICEFIX01', keys: ['VOICE_LIVE_OPENAI_VOICE'] }, 'voice settings: a failed save left settings changed']])
+    expect(r.changes).toEqual([['VOICE_LIVE_OPENAI_VOICE', 'fixture-oa-b', 'fixture-oa-a', 'gromzo-device:DEVICEFIX01']])
+    expect(r.notices).toEqual([[
+      'Élő hang: a telefonodról indított mentés a(z) openai szolgáltatónál félbemaradt, és nem sikerült mindent visszaállítani.',
+      'Megváltozva maradt:',
+      'Hang: fixture-oa-a (eddig: fixture-oa-b)',
+      'Idő: 2026. 12. 09. 20:00. Eszköz: DEVICEFIX01.',
+      'A dashboard Beállítások oldalán nézd meg, és állítsd be, amit szeretnél.',
+    ].join('\n')])
+  })
+
+  it('a removal that answers not ok, or throws, is a failed restore too', async () => {
+    for (const clear of [() => ({ ok: false }), () => { throw new Error('disk') }]) {
+      errors = []
+      const r = rig({ failWrite: (k) => k === 'VOICE_LIVE_OPENAI_VOICE' })
+      r.store.VOICE_LIVE_OPENAI_MODEL = { value: 'gpt-realtime-2.1', overridden: false }
+      r.deps.clear = clear
+      expect(await saveVoiceSettings(ask({ model: 'gpt-realtime-1.5', voice: 'fixture-oa-a' }), r.deps)).toEqual({ error: 'write_failed' })
+      expect(errors.map(([o]) => (o as { keys: string[] }).keys)).toEqual([['VOICE_LIVE_OPENAI_MODEL']])
+      expect(r.notices[0]).toContain('Modell: gpt-realtime-1.5 (eddig: gpt-realtime-2.1)')
+    }
   })
 
   it('a value that was not an override is restored by removing the override, not by pinning it', async () => {
@@ -351,6 +388,25 @@ describe('the save: rate, idempotency, codes', () => {
     expect(await saveVoiceSettings(a, r.deps)).toEqual({ error: 'write_failed' })
     expect(reads).toBe(1)
     nothingWritten(r)
+  })
+
+  it('the answer does not wait for the notice; a notice that never ends still lets the save answer (Samu 93591 2.)', async () => {
+    const r = rig()
+    let asked = 0
+    r.deps.notify = () => { asked++; return new Promise(() => undefined) }
+    expect(await saveVoiceSettings(ask({ model: 'gpt-realtime-1.5' }), r.deps)).toMatchObject({ saved: { unchanged: false } })
+    expect(asked).toBe(1)
+  })
+
+  it('a notice that fails, or throws, is a warning line, and the answer is still saved', async () => {
+    for (const notify of [() => Promise.reject(new Error('slack down')), () => { throw new Error('slack gone') }]) {
+      warns = []
+      const r = rig()
+      r.deps.notify = notify
+      expect(await saveVoiceSettings(ask({ model: 'gpt-realtime-1.5' }), r.deps)).toMatchObject({ saved: { unchanged: false } })
+      await new Promise((res) => setTimeout(res, 0))
+      expect(warns).toEqual([[{ notice: 'saved', err: expect.stringMatching(/^slack /) }, 'voice settings: the owner notice failed']])
+    }
   })
 
   it('a failed notice does not undo the write or change the answer', async () => {
