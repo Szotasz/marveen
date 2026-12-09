@@ -3904,7 +3904,8 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
 function scriptOperandSends(script, prog, kind, cwd, readScript, cmdWords, addressed) {
   // ISSUE2582 (Samu 72403): an undecidable SCRIPT PATH (`python3 $X`, `node $D/x.js`, a variable the command does not
   // provably set) is a send on this gate too, addressed or not, as on the main gate. A TIGHTENING: before, an unaddressed
-  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd or -m keeps the older rule.
+  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd before a relative script or -m
+  // is a send on every run too (MAILGATEBASHC1209).
   if (UNDECIDABLE_PATH.test(script)) return true
   if (relativeUnderUndecidableCd(script, cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
   let paths = resolveScriptPaths(script, cwd, cmdWords)
