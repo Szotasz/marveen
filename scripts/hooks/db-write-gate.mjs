@@ -2785,6 +2785,98 @@ function xargsParse(w) {
   return { cmd, fileArg, readerCommand, template, chdirs: run.chdirs }
 }
 
+// XARGSFEED (review of the stdin sender round): an xargs consumer is judged by what it runs and where its names come from,
+// not by the name of the program alone. A program that changes the names it is handed (xargsCmdWrites) passes only with a
+// literal feed the gate reads whole (the literal printer exception above): xargs splits and unquotes its input itself
+// (whitespace, quotes, backslashes, -d / -0 / -E), so names that only look bounded (a file name with a space under an
+// unprotected directory, a here-string with quotes) can still reach `scripts`. Any other program (docker inspect, ps, a
+// script) passes unless its names may be protected: a stage of its pipe lists the cwd or a directory that reaches a
+// protected place, prints bare names of a directory, names a protected word, or cannot be read (feedClass below).
+// The listers are read with an allowlist of their flag-only options: an option the gate does not know may take a value, and
+// a value read as an operand would turn a listing of the cwd into a listing of something else, so it counts as the cwd.
+const FEED_LISTER_FLAGS = { ls: 'aAbBcCdfFgGhHiklLmnopqrRsStuUvx1', exa: 'aDdFGhlRrs1', eza: 'aDdFGhlRrs1', dir: 'aAbBcCdfFgGhHiklLmnopqrRsStuUvx1',
+  vdir: 'aAbBcCdfFgGhHiklLmnopqrRsStuUvx1', du: 'achHkLmsx', grep: 'rRlLinvwxcsqHhoEFGPzZaIUb', egrep: 'rRlLinvwxcsqHhoEFGPzZaIUb', fgrep: 'rRlLinvwxcsqHhoEFGPzZaIUb' }
+const FEED_LISTER_VALUES = { grep: 'efmABCdD', egrep: 'efmABCdD', fgrep: 'efmABCdD' } // short options that take a value
+const FEED_LISTER_LONG_FLAGS = new Set(['--all', '--almost-all', '--directory', '--classify', '--human-readable', '--recursive',
+  '--dereference-recursive', '--reverse', '--size', '--inode', '--dereference', '--literal', '--files-with-matches',
+  '--files-without-match', '--count', '--ignore-case', '--null', '--no-messages', '--line-number', '--with-filename', '--no-filename',
+  '--fixed-strings', '--extended-regexp', '--basic-regexp', '--word-regexp', '--line-regexp', '--invert-match', '--summarize', '--total'])
+const FEED_LISTER_LONG_VALUE_EQ = /^--(?:include|exclude|exclude-dir|regexp|max-count|color|colour|sort|time|format|indicator-style|quoting-style|max-depth)=/
+const FEED_LISTER_LONG_VALUE_NEXT = new Set(['--include', '--exclude', '--exclude-dir', '--regexp', '--max-count'])
+const FEED_FILTERS = new Set(['head', 'tail', 'sort', 'uniq'])
+const FEED_PATH_LIKE_RX = /\/|^\.|\.\w|[*?[]/
+// -> { ops, flags (the flag letters and long flags seen), unknown (an option outside the allowlist: it may take a value) }
+function feedOperands(lead, n) {
+  const allowed = FEED_LISTER_FLAGS[n] ?? ''
+  const values = FEED_LISTER_VALUES[n] ?? ''
+  const ops = []
+  const flags = new Set()
+  let unknown = false
+  for (let i = 1; i < lead.length; i++) {
+    const v = lead[i].value
+    if (v === '--') { ops.push(...lead.slice(i + 1).map((w) => w.value)); break }
+    if (n === 'find') { if (/^[-(!]/.test(v)) break; ops.push(v); continue } // find: the paths come before the first expression word
+    if (v.startsWith('--')) {
+      if (FEED_LISTER_LONG_FLAGS.has(v)) flags.add(v)
+      else if (FEED_LISTER_LONG_VALUE_EQ.test(v)) flags.add(v.split('=')[0])
+      else if (FEED_LISTER_LONG_VALUE_NEXT.has(v)) { flags.add(v); i++ }
+      else unknown = true
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      for (let k = 1; k < v.length; k++) {
+        if (values.includes(v[k])) { flags.add(v[k]); if (k === v.length - 1) i++; break } // the rest of the word, or the next word, is its value
+        if (!allowed.includes(v[k])) { unknown = true; break }
+        flags.add(v[k])
+      }
+      continue
+    }
+    ops.push(v)
+  }
+  return { ops, flags, unknown }
+}
+// the programs that change or remove the names they are handed; a g-prefixed GNU tool (grm, gmv) counts as its plain name
+const OPERAND_WRITERS = new Set(['rm', 'rmdir', 'unlink', 'shred', 'srm', 'mv', 'cp', 'ln', 'link', 'install', 'rsync', 'ditto', 'touch',
+  'truncate', 'tee', 'dd', 'chmod', 'chown', 'chgrp', 'chflags', 'xattr', 'setfacl', 'mkdir', 'mkfifo', 'mknod', 'patch', 'tar', 'unzip',
+  'gunzip', 'gzip', 'bzip2', 'xz', 'zip', '7z', 'split', 'csplit', 'trash', 'find', 'curl', 'wget', 'scp', 'sqlite3', 'vim', 'vi', 'nvim',
+  'emacs', 'ed', 'ex', 'nano', 'open', 'make', 'npm', 'npx', 'sort', 'uniq', 'awk', 'gawk', 'mawk', 'nawk', 'busybox', 'toybox', 'cpio', 'pax',
+  'node', 'nodejs', 'bun', 'deno'])
+// wrappers that run their operand as a program (the ones unwrapRun does not take off): what they run is not read here
+const RUN_WRAPPERS_RX = /^(?:eval|source|\.|exec|command|builtin|xargs|gxargs|parallel|env|sudo|doas|timeout|gtimeout|nohup|nice|ionice|chrt|taskset|taskpolicy|arch|flock|fakeroot|setsid|stdbuf|unbuffer|caffeinate|time|watch|script|xcrun|nsenter|chroot|runuser|su)$/
+// Does the command an xargs runs (its words after the options) change the names it is handed? A shell's -c code counts when
+// one of its commands does, when it redirects, when a command word is built at run time (`"$0" "$@"`, `$1`), and always under
+// a template (`xargs -I{} sh -c '... {}'`: the name becomes code). An interpreter, a sed / perl with -i, a git that is no read,
+// a wrapper, a directory change and words the gate cannot read count too; any other program reads or prints.
+function xargsCmdWrites(cmd, template = false) {
+  if (!cmd) return true // words the gate could not split
+  if (!cmd.length) return false // a plain xargs echoes
+  const run = unwrapRun(cmd)
+  const c = run.rest
+  if (run.chdirs?.length || !c.length) return true
+  const n0 = commandName(c)
+  const n = OPERAND_WRITERS.has(n0) ? n0 : /^g[a-z]/.test(n0) && OPERAND_WRITERS.has(n0.slice(1)) ? n0.slice(1) : n0
+  const vals = c.slice(1).map((w) => w.value)
+  if (OPERAND_WRITERS.has(n) || /[$`]/.test(c[0].value)) return true
+  if (/^g?(?:sed|perl)$/.test(n) && vals.some((v) => /^-[A-Za-z]*i/.test(v) || v.startsWith('--in-place'))) return true
+  if (n === 'git') return !gitIsRead(c)
+  if (STDIN_SHELLS.has(n)) {
+    const ci = c.findIndex((w, k) => k > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))
+    if (ci < 0 || template) return true // a script file or stdin code, or a name filled into code
+    const code = c[ci + 1]?.value ?? ''
+    if (/[<>]/.test(code) || OPAQUE_CODE_RX.test(code)) return true
+    return roughCommands(code).some((w) => {
+      const r = unwrapRun(w).rest
+      return !r.length || /[$`{}]/.test(r[0].value) || xargsCmdWrites(w) || STDIN_SHELLS.has(commandName(r))
+    })
+  }
+  return CODE_RUNNER_RX.test(n) || RUN_WRAPPERS_RX.test(n)
+}
+// an expansion or substitution inside the code a shell runs: the code is built at run time (a positional parameter as a plain
+// argument, `echo "$0"`, is no code; in the command position it is, read per command above)
+const OPAQUE_CODE_RX = /\$\(|`|\$\{?[A-Za-z_]|\beval\b/
+// the xargs options that make it split its input on something else than blanks and newlines, or stop early
+const XARGS_SPLIT_OPT_RX = /^-[rtpx]*[0dEe]|^--(?:null$|delimiter|eof)/ // -0, -d X, -E X, -e[X] (flags -r -t -p -x may precede)
+
 // Pipe consumer that acts on names it reads: a stage that acts on the names it reads from its stdin or from a file: an `xargs` that runs a command which
 // is no reader, or a shell that reads its code from stdin (no -c, no script operand). Its names land in the cwd.
 const STDIN_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish', 'csh', 'tcsh'])
@@ -2890,7 +2982,9 @@ function pipedSubstConsumer(cmd, segs) {
   for (const body of [...liveSubstitutions(cmd), ...processSubstitutions(cmd)]) {
     for (const words of roughCommands(body)) {
       const lead = unwrapRun(words).rest
-      if (lead.length && (stdinConsumer(lead, commandName(lead)) || looseConsumer(lead.map((w) => w.value).join(' ')))) return true
+      // the rough words decide where they could be split: a shell with a script operand (`$(bash ./x.sh | grep y)`) and an
+      // `xargs grep` are no consumers. The first-word reading stays only for a brace the rough split may have broken.
+      if (lead.length && (stdinConsumer(lead, commandName(lead)) || (lead.some((w) => /[{}]/.test(w.value)) && looseConsumer(lead.map((w) => w.value).join(' '))))) return true
     }
   }
   return false
@@ -3455,6 +3549,101 @@ export function installFileDeny(command, opts = {}) {
       }
     })
   }
+  // XARGSFEED: the class of the names a pipe consumer at `at` is handed (see FEED_FILTERS above): the stages of its pipe, then
+  // its own input redirection. Read with the cwd the consumer runs in (a pipe moves no cwd).
+  const RANK = { bounded: 0, opaque: 1, protected: 2 }
+  const worse = (a, b) => (RANK[b] > RANK[a] ? b : a)
+  const cwdHot = () => ctx.cwdLost || cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd))
+  // a path reaches a protected place when the cwd rule says so, or when it is an ancestor of one (`grep -rl x /tmp` walks an
+  // install root under /tmp)
+  const holdsTarget = (abs) => { const key = pathKey(abs); return list.some((t) => (t.pattern ? patternRel(key, t) === 'ancestor' : underKey(t.key, key))) }
+  const pathReaches = (abs) => cwdReaches(abs) || holdsTarget(abs)
+  const opReaches = (o) => /[$`~{\\]/.test(o) || (o.startsWith('/') ? pathReaches(resolve(o))
+    : ctx.cwdLost || pathReaches(resolve(ctx.cwd ?? process.cwd(), o)) || (!!ctx.altCwd && pathReaches(resolve(ctx.altCwd, o))))
+  // ls (and its kin) prints the entries of a directory operand as bare names, which land in the cwd: an operand is bounded
+  // only when it is no directory (a glob: none of its matches is one), read from the disk at decision time
+  const isDirAt = (base, o) => {
+    const abs = resolve(base, o)
+    const dir = dirname(abs)
+    const name = basename(abs)
+    if (/[*?[]/.test(dir) || /\[[!^]|\[:/.test(name)) return true // a glob in a directory part, a negated set or a class: not read here
+    try {
+      if (!/[*?[]/.test(name)) return statSync(abs).isDirectory()
+      const rx = new RegExp('^' + name.replace(/[.+^${}()|\\\]]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\\\]/g, ']') + '$')
+      return readdirSync(dir, { withFileTypes: true }).some((e) => rx.test(e.name) && (e.isDirectory() || e.isSymbolicLink()))
+    } catch (err) { return err?.code !== 'ENOENT' } // no such path: ls prints nothing for it; any other failure counts as one
+  }
+  const opIsDir = (o) => {
+    if (ctx.cwdLost || /[$`~{\\]/.test(o)) return true
+    if (o.startsWith('/')) return isDirAt('/', o)
+    if (!ctx.cwd) return true
+    return isDirAt(ctx.cwd, o) || (!!ctx.altCwd && isDirAt(ctx.altCwd, o))
+  }
+  const stageFeed = (sg, first) => {
+    const gm = groupMarks(sg.own)
+    if (gm.opens || gm.closes || OPAQUE_RX.test(sg.own) || sg.own.includes('<(') || /^(?:fi|done|esac)(?=[\s<>;|]|$)/.test(gm.body)) return 'protected'
+    if (hitsBoth([sg.own, ...(sg.bodies ?? [])].join('\n')).length) return 'protected'
+    if (literalPrinter(sg)) return 'bounded'
+    const w = shellWords(gm.body)
+    if (!w || !w.length) return 'protected'
+    const { rest: lead, chdirs } = unwrapRun(w)
+    if (!lead.length || chdirs?.length) return 'protected'
+    const n = commandName(lead)
+    const { ops: rawOps, flags, unknown } = feedOperands(lead, n)
+    const fromStdin = first ? 'opaque' : 'filter' // a filter at the head of the pipe reads the line's own stdin
+    if (FEED_FILTERS.has(n)) return rawOps.length ? (rawOps.some(opReaches) ? 'protected' : 'opaque') : fromStdin
+    // a lister read past an option the gate does not know (it may take the next word as its value): a listing of the cwd
+    if (unknown && ['grep', 'egrep', 'fgrep', 'rg', 'ls', 'du', 'tree', 'exa', 'eza', 'dir', 'vdir'].includes(n)) return cwdHot() ? 'protected' : 'opaque'
+    if (['grep', 'egrep', 'fgrep', 'rg'].includes(n)) {
+      const rec = n === 'rg' || flags.has('r') || flags.has('R') || flags.has('--recursive') || flags.has('--dereference-recursive')
+      const patInOpt = flags.has('e') || flags.has('f') || flags.has('--regexp')
+      const ops = rawOps.slice(patInOpt ? 0 : 1)
+      const names = flags.has('l') || flags.has('L') || flags.has('--files-with-matches') || flags.has('--files-without-match')
+      if (!ops.length) return rec ? (cwdHot() ? 'protected' : names ? 'bounded' : 'opaque') : fromStdin
+      if (!ops.every((o) => FEED_PATH_LIKE_RX.test(o)) || ops.some(opReaches)) return cwdHot() || ops.some(opReaches) ? 'protected' : 'opaque'
+      return names ? 'bounded' : 'opaque'
+    }
+    if (['ls', 'find', 'du', 'tree', 'exa', 'eza', 'dir', 'vdir'].includes(n)) {
+      const ops = rawOps.filter((o) => FEED_PATH_LIKE_RX.test(o))
+      if (rawOps.some(opReaches)) return 'protected'
+      if (!ops.length || ops.length < rawOps.length) return cwdHot() ? 'protected' : 'bounded' // the cwd, or a word that is no path
+      // bare names: the entries of a directory operand of ls, a recursive listing, a find that prints or runs on its own terms
+      const bare = (['ls', 'exa', 'eza', 'dir', 'vdir'].includes(n) && (flags.has('R') || flags.has('--recursive')
+        || (!flags.has('d') && !flags.has('--directory') && ops.some(opIsDir))))
+        || n === 'tree'
+        || (n === 'find' && lead.slice(1).some((x) => /^-(?:printf|fprintf|fprint0?|fls|ls|exec|execdir|ok|okdir)$/.test(x.value)))
+      if (bare) return cwdHot() ? 'protected' : 'opaque'
+      return 'bounded'
+    }
+    // a lister the gate does not split (git, fd, locate, ag, ack), and a cwd that reaches a protected place: its names may be protected
+    if (['git', 'fd', 'fdfind', 'locate', 'mdfind', 'ag', 'ack', 'stat', 'realpath', 'readlink'].includes(n)) return n === 'locate' || n === 'mdfind' || cwdHot() ? 'protected' : 'opaque'
+    return 'opaque'
+  }
+  const feedClass = (at, seg, consumer, heredoc, fileIn) => {
+    let cls = 'bounded'
+    if (fileIn) {
+      if (hitsBoth(seg.own).length) return 'protected' // a protected file read as the list, or a protected word next to it
+      if (seg.own.includes('<(') || consumer.fileArg) cls = worse(cls, consumer.fileArg && !seg.own.includes('<(') ? 'opaque' : 'protected')
+      if (heredoc) cls = worse(cls, (seg.bodies ?? []).some((b) => OPAQUE_RX.test(b)) || hitsBoth((seg.bodies ?? []).join('\n')).length ? 'protected' : 'bounded')
+      const r = /(?<!<)<(?![<(])\s*(\S+)/.exec(seg.own)
+      if (r) cls = worse(cls, OPAQUE_RX.test(r[1]) || hitsBoth(r[1]).length ? 'protected' : 'opaque')
+      if (seg.own.includes('<<<')) cls = worse(cls, OPAQUE_RX.test(seg.own) ? 'protected' : 'bounded')
+    }
+    if (pipeIn[at]) {
+      if (!(at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&'))) return 'protected' // the pipe of a group or compound
+      let k = at - 1
+      while (k > 0 && (segs[k - 1].sep === '|' || segs[k - 1].sep === '|&')) k--
+      if (pipeIn[k]) return 'protected' // the head of the pipe reads a pipe the gate does not follow
+      let p = 'opaque'
+      for (let j = k; j < at; j++) {
+        const s = stageFeed(segs[j], j === k)
+        if (s === 'protected') return 'protected'
+        if (s !== 'filter') p = j === k ? s : worse(p, s)
+      }
+      cls = worse(cls, p)
+    }
+    return cls
+  }
   for (const seg of segs) {
     for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
@@ -3596,9 +3785,15 @@ export function installFileDeny(command, opts = {}) {
       const bWords = (armStart ? null : words) ?? shellWords(bBody) ?? shellWords(bBody.replace(/\{\}/g, 'XARGSREPL'))
       let consumer = null
       let chdirReached = false
+      let xargsCmd = null // the words the xargs runs (null: not read, judged as a writer)
+      let xargsSplits = false // an xargs that splits on something else than blanks (-d X, -0, -E): a literal word is no bound on its names
       if (bWords && bWords.length) {
         const { rest: lead, chdirs } = unwrapRun(bWords)
         consumer = lead.length ? stdinConsumer(lead, commandName(lead)) : null
+        if (consumer?.kind === 'xargs' && /^g?xargs$/.test(commandName(lead))) {
+          xargsCmd = xargsParse(lead).cmd
+          if (xargsCmd) xargsSplits = lead.slice(1, lead.length - xargsCmd.length).some((w) => XARGS_SPLIT_OPT_RX.test(w.value))
+        }
         chdirReached = chdirs.some((d) => !d.startsWith('/') || /[$`~*?[{]/.test(d) || cwdReaches(d)) // `env -C DIR xargs …` runs in DIR
       } else if (!bWords) consumer = looseConsumer(groupMarks(seg.own).body)
       // the command xargs runs may change its own directory (`xargs env -C DIR rm`): its names land there, whatever the cwd is
@@ -3612,8 +3807,17 @@ export function installFileDeny(command, opts = {}) {
           || (consumer.kind === 'xargs' && heredoc)
           || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
         // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
-        const literalFeed = !fileIn && !consumer.template && !innerReached && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
-        if ((pipeIn[at] || fileIn) && !literalFeed) return true
+        const literalFeed = !fileIn && !consumer.template && !innerReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
+        // XARGSFEED: an xargs is denied when its names may be protected, or when they are output the gate cannot bound and
+        // the program it runs changes the names it is handed; names under unprotected operands, and output it cannot bound
+        // handed to a program that only reads or prints (docker inspect, ps, a script), go on to the rules below. A shell
+        // that reads its code from stdin, and an xargs that runs in another directory, stay denied.
+        if ((pipeIn[at] || fileIn) && !literalFeed) {
+          if (xargsCmd === null || chdirReached || innerReached) return true // a shell, a parallel, words it cannot split
+          // xargs splits and unquotes its input itself, so only a literal feed bounds the names a writer gets (above)
+          if (xargsCmdWrites(xargsCmd, !!consumer.template)) return true
+          if (feedClass(at, seg, consumer, heredoc, fileIn) === 'protected') return true
+        }
       }
     }
     if (!rawHits.length && !usesTainted) {
