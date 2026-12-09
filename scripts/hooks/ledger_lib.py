@@ -454,6 +454,20 @@ def inbound_sender(agent_id, chat_id, message_id):
         con.close()
 
 
+# FORCEDREPLY1209: a Telegram group or supergroup chat. The Telegram plugin's envelope names no chat type (its meta
+# carries chat_id, user and user_id only), and chat_id is String(ctx.chat.id): in a private chat that is the sender's
+# own, positive id, while a group or supergroup id is negative (supergroups with the -100 prefix, per the plugin's
+# ACCESS.md). No other channel keys a chat with a negative integer (Slack C.../D..., Discord snowflakes, Gromzo gz...),
+# so this matches Telegram groups only. A group message owes no reply: an agent that only records there must be able
+# to stay silent. telegram-reply-directive.py carries the same pattern (it imports nothing from here).
+GROUP_CHAT_RX = re.compile(r"^-[0-9]+$")
+
+
+def is_group_chat(chat_id):
+    """True for a Telegram group or supergroup chat_id (a negative integer)."""
+    return bool(GROUP_CHAT_RX.match(str(chat_id if chat_id is not None else "").strip()))
+
+
 def source_for(agent_id, chat_id):
     """The channel envelope source ("plugin:<provider>:<server>") most recently
     recorded for this agent+chat, or None if unknown (PROVIDERVAK908).

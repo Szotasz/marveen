@@ -610,6 +610,27 @@ else
     fail "drain precheck: the question was lost after a precheck"
 fi
 
+# (g7) FORCEDREPLY1209: a Telegram group message (negative chat_id) owes no reply,
+#      and the drain task tells the agent to answer what it surfaces, so it is
+#      not surfaced and the preCheck skips the turn. Control on the same DB: a
+#      later private message is surfaced, so the skip is the group rule.
+mkdir -p "$TMPDIR_BASE/ld7"; DB_LD7="$(case_db ld7/x)"
+emit_inbound -1001654782309 1150 "Csoport kerdes, nem nekem szol" | run_hook ledger-capture.py "$DB_LD7"
+assert_eq "live drain group: the group message is in the ledger (the skip is not an empty ledger)" "-1001654782309" \
+    "$(db_scalar "$DB_LD7" "SELECT chat_id FROM conversation_log WHERE direction='in'")"
+age_rows "$DB_LD7" 120
+# The preCheck first: it never records, so a drain that surfaced the row could
+# not turn this into a dedup SKIP.
+assert_eq "drain precheck group: SKIP" "SKIP" "$(run_drain_precheck "$DB_LD7")"
+assert_eq "live drain group: an aged, unanswered group message is not surfaced" "" "$(run_drain "$DB_LD7")"
+emit_inbound 10000000001 1151 "Privat kerdes utana" | run_hook ledger-capture.py "$DB_LD7"
+age_rows "$DB_LD7" 120
+if printf '%s' "$(run_drain "$DB_LD7")" | grep -q "OPEN_QUESTION chat_id=10000000001 message_id=1151"; then
+    pass "live drain group control: a later private message on the same DB is surfaced"
+else
+    fail "live drain group control: the private message was not surfaced"
+fi
+
 # ---------------------------------------------------------------------------
 # (h) SECOND CHANNEL PROVIDER -- the ledger must not be blind to a non-Telegram
 #     channel. Regression guard: both hooks were hardcoded to

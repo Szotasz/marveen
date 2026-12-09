@@ -24,6 +24,11 @@ CHANNEL_RX = re.compile(
 )
 
 
+# FORCEDREPLY1209: a Telegram group or supergroup chat_id is negative (the envelope names no chat type); the same
+# pattern as ledger_lib.GROUP_CHAT_RX, which the reply guard and the live drain use.
+GROUP_CHAT_RX = re.compile(r"^-[0-9]+$")
+
+
 def _attr(attrs, name):
     m = re.search(name + r'="([^"]*)"', attrs)
     return m.group(1) if m else None
@@ -64,6 +69,19 @@ def main():
     # without it the directive is exactly the plain one.
     thread = _attr(m.group(1), "message_thread_id")
     target = f"chat_id={chat_id}, message_thread_id={thread}" if thread else f"chat_id={chat_id}"
+    if GROUP_CHAT_RX.match(chat_id.strip()):
+        # FORCEDREPLY1209: in a group a reply is not owed. "Mandatory" made an agent that only records there send
+        # whatever it had, its own working notes included, into the group.
+        sys.stdout.write(
+            f"[TELEGRAM-DIREKTÍVA] Ez az üzenet egy Telegram-CSOPORTBÓL érkezett ({target}). Válaszolni "
+            f"NEM kötelező: ha a szabályaid szerint ebben a csoportban nincs mit mondanod (például csak rögzítesz), "
+            f"ne hívd a reply toolt. Ha válaszolsz, a mcp__plugin_telegram_telegram__reply toolon keresztül "
+            f"menjen ki ({target}), mert a sima assistant-szöveg nem jut el a csoportba. Belső munkaszöveget, "
+            f"gondolatmenetet vagy eszköz-kimenetet soha ne küldj ki: csak a csoportnak szánt kész választ.\n"
+        )
+        if len(messages) < len(blocks):
+            sys.stdout.write(f"[TELEGRAM-REAKCIÓ] Ebben a kézbesítésben reakció is van. {NOT_CONSENT}\n")
+        sys.exit(0)
     sys.stdout.write(
         f"[TELEGRAM-DIREKTÍVA] Ez az üzenet a Telegram csatornáról érkezett "
         f"({target}). A válaszod KÖTELEZŐEN a "

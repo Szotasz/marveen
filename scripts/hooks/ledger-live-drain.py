@@ -92,6 +92,11 @@ def main():
     # for ten days (#1028).
     chat_id, message_id, text, ts, created_at, att_kind, att_file_id = oq[:7]
 
+    # FORCEDREPLY1209: a group message is not surfaced. The task tells the agent to answer what it surfaces, and a
+    # group message owes no reply (ledger_lib.is_group_chat).
+    if ledger_lib.is_group_chat(chat_id):
+        nothing()
+
     # GRACE: skip a fresh inbound the agent may be answering right now.
     try:
         if created_at is None or (int(time.time()) - int(created_at)) < GRACE_SECONDS:

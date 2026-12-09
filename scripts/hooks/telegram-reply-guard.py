@@ -266,6 +266,11 @@ def main():
     # would read the empty stdout as "allow" -- the guard would never block).
     chat_id, message_id, text, ts, created_at = oq[:5]
 
+    # FORCEDREPLY1209: a group message owes no reply. An agent that only records in a group must be able to stay
+    # silent there; blocking the stop made it send whatever text it had, its own working notes included.
+    if ledger_lib.is_group_chat(chat_id):
+        sys.exit(0)
+
     # Pure acknowledgement -> no reply owed.
     if _is_ack(text):
         sys.exit(0)

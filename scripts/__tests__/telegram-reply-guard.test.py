@@ -516,6 +516,27 @@ def main():
     check("role NULL: blocks", d, "block")
     check("role NULL: neutral label, never the owner's", "korábbi sor, a feladó ismeretlen" in r, True)
 
+    # FORCEDREPLY1209: a Telegram group message (negative chat_id) owes no reply, so the stop is not blocked. An
+    # agent that only records in a group must be able to stay silent there.
+    for gid in ("-1001654782309", "-4123"):
+        db = fresh_db()
+        lib = load_lib(db)
+        lib.log_inbound(AGENT, gid, "1301", "mikor lesz kész a betonozás?", iso(now - 30),
+                        source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid}: an unanswered question does not block", d, None)
+        # Liveness control on the same DB: the same question in a private chat after it blocks, so the allow
+        # above is the group rule, not a hook that saw nothing.
+        lib.log_inbound(AGENT, "8695313113", "1302", "mikor lesz kész a betonozás?", iso(now - 20),
+                        source="plugin:telegram:telegram", sender_role="owner")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid} control: the same question in a private chat blocks", d, "block")
+    g = load_lib(fresh_db())
+    for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", True), ("42", False),
+                      ("8695313113", False), ("", False), (None, False), ("-", False), ("-12a", False),
+                      ("C0123ABC", False), ("gz1", False)):
+        check(f"is_group_chat({cid!r})", g.is_group_chat(cid), want)
+
     if FAILS:
         print(f"\n{len(FAILS)} FAILED: {FAILS}", file=sys.stderr)
         sys.exit(1)
