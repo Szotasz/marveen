@@ -9,6 +9,7 @@
 // or stderr, never in a file. An agent whose session restarts loses its key; such a lease ends at its expiry or
 // when the owner revokes it, and until then a renewed lease in a new session cannot list tools or call.
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -20,6 +21,75 @@ const DESKTOP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const REQUEST_TIMEOUT_MS = 90_000
 const BASE = (process.env.DESKTOP_PROXY_URL || `http://127.0.0.1:${installSetting(ROOT, 'WEB_PORT', '3420')}`).replace(/\/+$/, '')
 const keys = new Map()
+
+// Review #3357 item 6: the dashboard marks the desktop's text untrusted and names the marking in `envelope`. This
+// proxy takes that marking off ONLY where this agent's PostToolUse envelope hook covers the tool, so the hook wraps the
+// text exactly once. Anywhere else the dashboard's marking stays (wrapped twice: noisy, never bare). The settings file
+// is the agent's own (agents/<name>/.claude/settings.json), read once; DESKTOP_PROXY_SETTINGS names another (tests).
+const ENVELOPE_SCHEME = 'untrusted/1'
+const ENVELOPE_SCRIPT = 'browser-content-notice.py'
+const ENVELOPE_TOOL_PREFIX = 'mcp__marveen-desktop__'
+let envelopeGroups = null
+
+function agentEnvelopeGroups() {
+  if (envelopeGroups) return envelopeGroups
+  envelopeGroups = []
+  const agent = claimedAgentName()
+  const file = process.env.DESKTOP_PROXY_SETTINGS || (agent ? join(ROOT, 'agents', agent, '.claude', 'settings.json') : '')
+  if (!file) return envelopeGroups
+  try {
+    const post = JSON.parse(readFileSync(file, 'utf-8'))?.hooks?.PostToolUse
+    if (Array.isArray(post)) {
+      envelopeGroups = post.filter((g) => Array.isArray(g?.hooks) && g.hooks.some((h) => typeof h?.command === 'string' && h.command.includes(ENVELOPE_SCRIPT)))
+    }
+  } catch { /* no settings: nothing covers the tool */ }
+  return envelopeGroups
+}
+
+// Claude Code's PostToolUse matching, as agent-scaffold's envelopeToolsCovered() reads it: a missing, '' or '*'
+// matcher matches every tool; a plain name list matches exact names split on | or ,; anything else is an unanchored
+// regex, and an invalid one (or a non-string) matches nothing.
+function matcherCovers(matcher, tool) {
+  if (matcher === undefined || matcher === '' || matcher === '*') return true
+  if (typeof matcher !== 'string') return false
+  if (/^[a-zA-Z0-9_|, -]+$/.test(matcher)) return matcher.split(/[|,]/).map((n) => n.trim()).includes(tool)
+  try { return new RegExp(matcher).test(tool) } catch { return false }
+}
+
+function hookCovers(tool) {
+  return agentEnvelopeGroups().some((g) => matcherCovers(g.matcher, ENVELOPE_TOOL_PREFIX + tool))
+}
+
+function validEnvelope(env) {
+  return env && env.scheme === ENVELOPE_SCHEME && typeof env.source === 'string' && /^[a-zA-Z0-9.:/_?&=%-]{1,160}$/.test(env.source) &&
+    typeof env.nonce === 'string' && /^[0-9a-f]{8,64}$/.test(env.nonce) &&
+    typeof env.sentinel === 'string' && /^\[\[SECURITY_TAG_REMOVED_[0-9a-f]{8}\]\]$/.test(env.sentinel)
+}
+
+// Only the exact marking this answer names comes off; any other text is left as it is. The answer's own sentinel
+// goes back to a plain <untrusted> tag, so the hook still reports the forged frame the desktop text held.
+function unwrapText(text, env) {
+  const open = `<untrusted source="${env.source}" fetch-nonce="${env.nonce}">\n`
+  const close = '\n</untrusted>'
+  if (typeof text !== 'string' || text.length < open.length + close.length || !text.startsWith(open) || !text.endsWith(close)) return text
+  return text.slice(open.length, text.length - close.length).split(env.sentinel).join('<untrusted>')
+}
+
+function unwrapDescriptions(node, env, depth = 0) {
+  if (depth > 32) return node
+  if (Array.isArray(node)) return node.map((n) => unwrapDescriptions(n, env, depth + 1))
+  if (!node || typeof node !== 'object') return node
+  const out = {}
+  for (const [k, v] of Object.entries(node)) out[k] = k === 'description' && typeof v === 'string' ? unwrapText(v, env) : unwrapDescriptions(v, env, depth + 1)
+  return out
+}
+
+/** The text the agent gets: unwrapped only for a valid envelope on a tool the agent's envelope hook covers. */
+function unwrapForHook(tool, kind, value, env) {
+  if (!validEnvelope(env) || !hookCovers(tool)) return value
+  if (kind === 'tools') return unwrapDescriptions(value, env)
+  return Array.isArray(value) ? value.map((b) => (b && b.type === 'text' ? { ...b, text: unwrapText(b.text, env) } : b)) : value
+}
 
 async function request(method, path, { body, key } = {}) {
   let token = ''
@@ -125,7 +195,7 @@ async function callTool(name, args) {
       const key = keys.get(id)
       if (!key) return failure('no_lease_key', NO_KEY(id))
       const r = await request('POST', `/api/desktops/${id}/tools`, { key })
-      return r.ok ? text(r.data.tools ?? []) : refused('desktop_tools', r)
+      return r.ok ? text(unwrapForHook('desktop_tools', 'tools', r.data.tools ?? [], r.data.envelope)) : refused('desktop_tools', r)
     }
     case 'desktop_call': {
       const key = keys.get(id)
@@ -137,7 +207,8 @@ async function callTool(name, args) {
       const r = await request('POST', `/api/desktops/${id}/call`, { key, body: { name: tool, arguments: a === undefined ? {} : a } })
       if (!r.ok) return refused('desktop_call', r)
       const result = r.data.result
-      return { content: Array.isArray(result?.content) ? result.content : [], ...(result?.isError === true ? { isError: true } : {}) }
+      const content = Array.isArray(result?.content) ? unwrapForHook('desktop_call', 'call', result.content, r.data.envelope) : []
+      return { content, ...(result?.isError === true ? { isError: true } : {}) }
     }
   }
   return failure('unknown_tool', `Unknown tool: ${name}`)
