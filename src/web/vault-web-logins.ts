@@ -5,6 +5,9 @@
 // calling agent's own browser. No generic vault path serves, resolves, binds or writes it (isWebLoginSecretId).
 // The row in vault_web_logins holds what is not secret. An entry may have ONE extra field (a company id on the same form,
 // Partslink24): its selector and label are in the row, its value in the vault as web-login-<id>.extra, read the same way.
+// An entry may also name a start URL on ANOTHER origin (an OIDC login whose form is reached only through the app's own
+// redirect, VAULTSTARTURL1209): the browser opens it first, and everything after that is gated on the entry's origin
+// exactly as without it. The password is never typed on the start URL's origin.
 //
 // allowed_agents: an empty list (the default) means NO agent may use the entry; the owner turns it on per entry.
 // A wrong password, and an unknown outcome after the password was submitted (VAULTUNKNOWNLOCK1129), lock the entry until
@@ -21,12 +24,14 @@ const SELECTOR_MAX = 200
 const USERNAME_MAX = 320
 const EXTRA_LABEL_MAX = 64
 const EXTRA_VALUE_MAX = 320
+const START_URL_MAX = 2048
 
 export interface WebLoginRow {
   id: string
   origin: string
   username: string
   login_url: string | null
+  start_url: string | null
   user_selector: string | null
   pass_selector: string | null
   extra_selector: string | null
@@ -45,6 +50,9 @@ export interface WebLogin {
   origin: string
   username: string
   loginUrl: string | null
+  /** Where the browser starts when it is not the login page itself: may be on another origin (VAULTSTARTURL1209).
+   *  Only the navigation uses it; every origin check still compares against `origin`. */
+  startUrl: string | null
   userSelector: string | null
   passSelector: string | null
   /** The optional third field (a company id): where it goes and its label. Set exactly when its secret is stored. */
@@ -84,6 +92,7 @@ function toWebLogin(r: WebLoginRow): WebLogin {
     origin: r.origin,
     username: r.username,
     loginUrl: r.login_url,
+    startUrl: r.start_url ?? null,
     userSelector: r.user_selector,
     passSelector: r.pass_selector,
     extraSelector: r.extra_selector ?? null,
@@ -147,6 +156,27 @@ export function normalizeLoginUrl(input: unknown, origin: string): string | null
   return u.href
 }
 
+/**
+ * A start URL (VAULTSTARTURL1209): the page the browser opens first, which MAY be on another origin than the entry's
+ * (an app whose login form is reached only through its own OIDC redirect, with a one-time state in the URL). https only,
+ * except a loopback host (a local test page), which may be http; no credentials; at most 2048 characters. Null when it
+ * is not one. The password is still typed only on the entry's own origin: the filler's gates do not read this.
+ */
+export function normalizeStartUrl(input: unknown): string | null {
+  if (typeof input !== 'string' || !input.trim() || input.trim().length > START_URL_MAX) return null
+  let u: URL
+  try { u = new URL(input.trim()) } catch { return null }
+  if (u.username || u.password) return null
+  const loopback = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]'
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return null
+  return u.href.length > START_URL_MAX ? null : u.href
+}
+
+/** The page the filler opens first: the start URL if set, else the login page, else the origin's root. */
+export function navigationTarget(e: Pick<WebLogin, 'origin' | 'loginUrl' | 'startUrl'>): string {
+  return e.startUrl ?? e.loginUrl ?? `${e.origin}/`
+}
+
 export function slugFromOrigin(origin: string): string {
   return new URL(origin).host.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'login'
 }
@@ -163,6 +193,8 @@ export interface WebLoginInput {
   username?: unknown
   password?: unknown
   loginUrl?: unknown
+  /** Optional; may be on another origin (normalizeStartUrl). null or '' removes it. */
+  startUrl?: unknown
   userSelector?: unknown
   passSelector?: unknown
   /** The extra field's value: a non-empty string sets it, null or '' removes the field (value, selector, label). */
@@ -227,6 +259,8 @@ export function validateAllowedAgents(v: unknown, known: readonly string[]): str
 
 export type WebLoginWriteError = { error: string; status: number }
 
+const START_URL_ERROR = 'startUrl must be an https URL without credentials (at most 2048 characters)'
+
 export function createWebLogin(input: WebLoginInput, knownAgents: readonly string[]): WebLogin | WebLoginWriteError {
   const origin = normalizeOrigin(input.origin)
   if (!origin) return { error: 'origin must be an exact https origin (scheme, host and port, nothing else)', status: 400 }
@@ -237,6 +271,11 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (input.loginUrl !== undefined && input.loginUrl !== null && input.loginUrl !== '') {
     loginUrl = normalizeLoginUrl(input.loginUrl, origin)
     if (!loginUrl) return { error: 'loginUrl must be a URL on the same origin', status: 400 }
+  }
+  let startUrl: string | null = null
+  if (input.startUrl !== undefined && input.startUrl !== null && input.startUrl !== '') {
+    startUrl = normalizeStartUrl(input.startUrl)
+    if (!startUrl) return { error: START_URL_ERROR, status: 400 }
   }
   const userSelector = optionalSelector(input.userSelector)
   const passSelector = optionalSelector(input.passSelector)
@@ -257,9 +296,9 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (withExtra) setSecret(webLoginExtraSecretId(id), `Web login extra: ${origin} (${username})`, extra.value!)
   const now = Math.floor(Date.now() / 1000)
   getDb().prepare(
-    `INSERT INTO vault_web_logins (id, origin, username, login_url, user_selector, pass_selector, extra_selector, extra_label, allowed_agents, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, origin, username, loginUrl, userSelector ?? null, passSelector ?? null,
+    `INSERT INTO vault_web_logins (id, origin, username, login_url, start_url, user_selector, pass_selector, extra_selector, extra_label, allowed_agents, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, origin, username, loginUrl, startUrl, userSelector ?? null, passSelector ?? null,
     withExtra ? extra.selector : null, withExtra ? extra.label : null, JSON.stringify(allowed), now, now)
   return getWebLogin(id)!
 }
@@ -279,6 +318,13 @@ export function updateWebLogin(id: string, input: WebLoginInput, knownAgents: re
       const l = normalizeLoginUrl(input.loginUrl, existing.origin)
       if (!l) return { error: 'loginUrl must be a URL on the same origin', status: 400 }
       sets.push('login_url = ?'); vals.push(l)
+    }
+  }
+  if (input.startUrl !== undefined) {
+    if (input.startUrl === null || input.startUrl === '') { sets.push('start_url = NULL') } else {
+      const s = normalizeStartUrl(input.startUrl)
+      if (!s) return { error: START_URL_ERROR, status: 400 }
+      sets.push('start_url = ?'); vals.push(s)
     }
   }
   for (const [key, col] of [['userSelector', 'user_selector'], ['passSelector', 'pass_selector']] as const) {

@@ -16,6 +16,8 @@ import type { LoginOutcome } from './vault-web-logins.js'
 export interface FillRequest {
   cdpEndpoint: string
   origin: string
+  /** The page opened first: the entry's start URL, login page or origin root (navigationTarget). It MAY be on another
+   *  origin (VAULTSTARTURL1209); nothing is typed unless the redirects from it end on `origin`. */
   loginUrl: string
   username: string
   password: string
@@ -55,6 +57,8 @@ export function isSubmitRequest(resourceType: string, method: string): boolean {
 
 /** How long the filler waits after the submit for the submit's request before it empties the field. */
 export const SUBMIT_GRACE_MS = 300
+/** How long a start page on another origin may take to redirect to the entry's origin (VAULTSTARTURL1209). */
+export const START_REDIRECT_WAIT_MS = 10_000
 const PASSWORD_SELECTOR = 'input[type="password"]'
 const USERNAME_SELECTOR = [
   'input[autocomplete="username"]',
@@ -199,8 +203,14 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     const context = browser.contexts()[0] ?? await browser.newContext()
     page = await context.newPage()
     await page.goto(req.loginUrl, { waitUntil: 'domcontentloaded', timeout: left() })
+    // VAULTSTARTURL1209: a start page on another origin (an OIDC app) may reach the entry's origin by a script redirect
+    // after its first load. Wait a bounded time for the top page to arrive there; the gate below decides as before.
+    if (originOf(req.loginUrl) !== req.origin) {
+      await page.waitForURL((u) => u.origin === req.origin, { waitUntil: 'domcontentloaded', timeout: Math.min(left(), START_REDIRECT_WAIT_MS) }).catch(() => undefined)
+    }
     await settle(page, Math.min(left(), 3000))
-    // ORIGIN GATE: the top page, after every redirect, must be the entry's exact origin.
+    // ORIGIN GATE: the top page, after every redirect, must be the entry's exact origin (a start page on another origin
+    // that did not lead here is origin-mismatch, nothing typed).
     if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
 
     let pw = await findPasswordField(page, req.origin, passSelector)

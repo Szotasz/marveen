@@ -178,6 +178,11 @@ function siteB(): Server {
       res.end(html('Other origin', `<form action="/login" method="post"><input name="c" id="company" oninput="var x=new XMLHttpRequest();x.open('GET','/saw?v='+encodeURIComponent(this.value),false);x.send()"><input name="u" autocomplete="username"><input type="password" name="p"><button>Sign in</button></form>`))
       return
     }
+    // VAULTSTARTURL1209: start pages on the other origin. One redirects (HTTP) to the entry origin's login form, one gets
+    // there by a script after 2.5 s (longer than the settle), one redirects within its own origin to its own login form.
+    if (url.pathname === '/start-to-a') { res.writeHead(302, { location: `${A}/login` }); res.end(); return }
+    if (url.pathname === '/start-js-to-a') { res.end(html('Loading', `<p>Redirecting</p><script>setTimeout(function () { location.href = '${A}/login' }, 2500)</script>`)); return }
+    if (url.pathname === '/start-stays') { res.writeHead(302, { location: '/login' }); res.end(); return }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -290,6 +295,37 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     posts.length = 0
     expect(await run('/redirect-user')).toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
+  }, 60_000)
+
+  // VAULTSTARTURL1209: a start URL on another origin is only where the browser starts.
+  it('start URL on another origin: the redirect chain ends on the entry origin, the form there is filled', async () => {
+    posts.length = 0
+    const r = await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.body.includes(SECRET)).map((p) => p.site)).toEqual(['A'])
+  }, 60_000)
+
+  it('start URL on another origin that reaches the entry origin by a slow script redirect: filled', async () => {
+    posts.length = 0
+    const r = await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-js-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.body.includes(SECRET)).map((p) => p.site)).toEqual(['A'])
+  }, 60_000)
+
+  it('start URL whose redirect chain ends on its own origin (a login form there): origin-mismatch, nothing typed', async () => {
+    posts.length = 0
+    expect(await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-stays`, username: USER, password: SECRET, timeoutMs: 30_000 }))
+      .toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+    for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+  }, 60_000)
+
+  it('start URL that is itself a login form on another origin: the password is never typed there', async () => {
+    posts.length = 0
+    expect(await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/login`, username: USER, password: SECRET, timeoutMs: 30_000 }))
+      .toEqual({ outcome: 'origin-mismatch', submitted: false })
+    expect(posts).toEqual([])
+    expect((await openPages()).filter((p) => p.url.startsWith(B))).toEqual([])
   }, 60_000)
 
   it('origin gate: a password field only in a foreign-origin iframe is refused, nothing typed', async () => {

@@ -1914,6 +1914,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // is a vault secret (web-login-<id>.extra), never a column. Added after the table shipped, so ALTER on old installs.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN extra_selector TEXT') } catch { /* already exists */ }
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN extra_label TEXT') } catch { /* already exists */ }
+  // VAULTSTARTURL1209: an optional start URL that may be on another origin (an OIDC login reached through the app's own
+  // redirect). Only the filler's first navigation uses it; the password is still typed only on the entry's origin.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN start_url TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`
