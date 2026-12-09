@@ -76,6 +76,12 @@ const CORPUS: Array<[string, boolean]> = [
   ['node -i -p --import=./preload-send.mjs harmless.mjs', true],
   ['node -i -p -c graph-send.mjs', false],
   ['node -i -p --check graph-send.mjs', false],
+  // -p takes the next word as its code only when that word is no option (measured): the code word is no script
+  ['node -i -p --no-warnings graph-send.mjs', true],
+  ['node -p 1 -i graph-send.mjs', true],
+  ['node -p -i graph-send.mjs', true],
+  ['node -i -p graph-send.mjs', false],
+  ['node -i -p - graph-send.mjs', false],
   // only the first script word runs; -c / --check still run no script; bun runs the code; after `--` an -i is the
   // script's argument (all measured)
   ['node -i -e "1" harmless.mjs graph-send.mjs', false],

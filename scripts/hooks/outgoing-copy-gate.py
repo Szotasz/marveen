@@ -2879,6 +2879,8 @@ _BUN_QUIET_SUBS = {"install", "i", "add", "a", "remove", "rm", "update", "pm", "
                    "link", "unlink", "outdated", "publish", "patch", "patch-commit", "info", "why", "audit",
                    "completions", "repl"}
 _NPX_RUNNERS = {"tsx", "ts-node", "node"}
+# -i / --interactive makes these run the first script word instead of the -e / -p code (node 22.22.2, ts-node 10.9.2)
+_INTERACTIVE_RUNNERS = {"node", "nodejs", "tsx", "ts-node"}
 _REDIR_OP = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)$")
 _REDIR_ATTACHED = re.compile(r"^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)\S")
 
@@ -2922,7 +2924,7 @@ def _runtime_args(prog_in, rest_in, nested=0):
         return out
 
     sub = None
-    eval_given = print_mode = check_only = False
+    eval_given = print_mode = check_only = interactive = print_code = False
     i = 0
     positionals = []
     while i < len(rest):
@@ -2968,6 +2970,8 @@ def _runtime_args(prog_in, rest_in, nested=0):
             kind = "b"
         if kind is None:
             return stop("unknown option " + name)
+        if name in ("-i", "--interactive") and prog in _INTERACTIVE_RUNNERS:
+            interactive = True
         # a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
         if kind == "eq":
             if eq < 0:
@@ -2993,6 +2997,11 @@ def _runtime_args(prog_in, rest_in, nested=0):
                 if eq > 0:
                     out["code"].append(t[eq + 1:])
                     eval_given = True
+                # measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
+                elif i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+                    out["code"].append(rest[i + 1])
+                    print_code = True
+                    i += 1
             if kind == "denyb":
                 return stop(name + " loads a file this gate does not read")
             i += 1
@@ -3051,10 +3060,11 @@ def _runtime_args(prog_in, rest_in, nested=0):
             out["inner"] = (b, positionals[1:])
         return out
     # -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
-    if eval_given or check_only:
+    # with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
+    if check_only or (eval_given and not interactive):
         return out
-    if print_mode and prog != "ts-node":
-        if positionals:
+    if print_mode and prog != "ts-node" and not interactive:
+        if not print_code and positionals:
             out["code"].append(positionals[0])
         return out
     if out["multi"] or (prog == "deno" and sub in _DENO_FILES_SUBS) or (prog == "bun" and sub == "test"):
