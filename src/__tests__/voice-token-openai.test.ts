@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest'
 import {
   OPENAI_API, OPENAI_SECRET_TTL_S, TEAM_ANSWER_PREFIX,
   VOICE_MAX_CALL_S, VOICE_PROVIDER_ADAPTERS, VoiceTokenError, buildCallContext, issueVoiceToken, liveVoiceProviders,
-  openAiSecretRequest, openAiSessionSettings, openAiTools, openAiVoice, pickVoiceProvider,
-  type OpenAiSessionSettings, type VoiceCallContext, type VoiceFetch,
+  OPENAI_TRANSCRIPTION_LANGUAGES, openAiSecretRequest, openAiSessionSettings, openAiTools, openAiTranscriptionLanguage,
+  openAiVoice, pickVoiceProvider, type OpenAiSessionSettings, type VoiceCallContext, type VoiceFetch,
 } from '../web/voice-token.js'
-import { TEAM_MAX, VOICE_CALL_BASE_INSTRUCTIONS, voiceCallInstructions, voiceCallTools } from '../web/voice-call-script.js'
+import { TEAM_MAX, VOICE_CALL_BASE_INSTRUCTIONS, voiceCallInstructions, voiceCallTools, type VoiceLanguage } from '../web/voice-call-script.js'
 import { envValueTightens, getSettingDefinition, isOverridesOnly, validateSettingValue } from '../config-registry.js'
 
 const KEY = 'fixture-vault-value-0123456789' // not a key shape on purpose (the commit gate scans fixtures too)
@@ -56,8 +56,39 @@ describe('the OpenAI adapter', () => {
     // The key travels in the header only: never in the URL, never in the body.
     expect(calls[0].url).not.toContain(KEY)
     expect(calls[0].body).not.toContain(KEY)
-    // The mint adds the call's language (GROMZOVOICELANG1208): here only the instructions carry it.
+    // The mint adds the call's language (GROMZOVOICELANG1208): the instructions and the transcription carry it.
     expect(JSON.parse(calls[0].body!)).toEqual(openAiSecretRequest(false, { ...CALL, language: 'hu' }, CHOSEN))
+  })
+
+  it('the transcription gets the call\'s language: the install\'s, or the one the app sent', async () => {
+    const bodies: Array<{ session: { instructions: string; audio: { input: { transcription: Record<string, unknown> } } } }> = []
+    const fetch: VoiceFetch = async (_url, init) => { bodies.push(JSON.parse(init.body!)); return { status: 200, json: async () => ({ value: 'ek_1', expires_at: 0 }) } }
+    const mint = (language: string | undefined, installLang: string) =>
+      issueVoiceToken({ agent: 'lucy', provider: 'openai', ...(language === undefined ? {} : { language }) },
+        { adapters: VOICE_PROVIDER_ADAPTERS, setting: settings({ DASHBOARD_LANG: installLang }), secret: vault(), fetch, call: () => CALL })
+    await mint(undefined, '') // no language anywhere: the default, hu
+    await mint(undefined, 'en') // the install's
+    await mint('hu', 'en') // the app's wins
+    expect(bodies.map((b) => b.session.audio.input.transcription)).toEqual([
+      { model: 'fixture-transcribe-model', language: 'hu' },
+      { model: 'fixture-transcribe-model', language: 'en' },
+      { model: 'fixture-transcribe-model', language: 'hu' },
+    ])
+    // The same language as the instructions ask the model to speak.
+    expect(bodies[1].session.instructions).toContain('Speak English by default')
+    expect(bodies[2].session.instructions).toContain('Speak Hungarian by default')
+  })
+
+  it('a language the provider is not known to take is left out, and the request is still built', () => {
+    // An unknown code made the provider refuse the whole request (400): no call at all is worse than no hint.
+    expect(OPENAI_TRANSCRIPTION_LANGUAGES).toEqual(['hu', 'en'])
+    expect(openAiTranscriptionLanguage('hu')).toBe('hu')
+    expect(openAiTranscriptionLanguage('en')).toBe('en')
+    expect(openAiTranscriptionLanguage(undefined)).toBeUndefined()
+    expect(openAiTranscriptionLanguage('xx')).toBeUndefined()
+    expect(openAiTranscriptionLanguage('hu-HU')).toBeUndefined()
+    const body = openAiSecretRequest(false, { ...CALL, language: 'xx' as VoiceLanguage }, CHOSEN) as { session: { audio: { input: { transcription: Record<string, unknown> } } } }
+    expect(body.session.audio.input.transcription).toEqual({ model: 'fixture-transcribe-model' })
   })
 
   it('builds the whole session on the install: the owner\'s model and voice, instructions, tools, transcription, turn detection', () => {
