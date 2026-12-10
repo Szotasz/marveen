@@ -2038,12 +2038,14 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: (v) => (v === '' || /^[a-z][a-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (kisbetű, szám, kötőjel, aláhúzás).'),
   },
   {
-    // GROMZOVOICEPROVIDER1207 5a (D1, Samu 38880; Dani 38891): the voices the owner may choose from the app. No voice
-    // name is in the code: the owner (Marveen) fills this from the provider's live source.
+    // GROMZOVOICEPROVIDER1207 5a (D1, Samu 38880; Dani 38891): the voices the owner may choose from the app.
+    // OPENAIVOICEDEFAULT1210 (owner request, 2026-12-10, Marveen 93999): the earlier "no voice name in the code" rule
+    // no longer holds for this list. While this setting is empty, the documented Realtime voices
+    // (OPENAI_DEFAULT_VOICES in src/web/voice-token.ts) are offered; a non-empty value replaces them.
     key: 'VOICE_LIVE_OPENAI_VOICES',
     type: 'string',
     default: '',
-    description: 'Az OpenAI élő hang további választható hangjai az appban, vesszővel elválasztva (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    description: 'Az OpenAI élő hang további választható hangjai az appban, vesszővel elválasztva (legfeljebb 50, a beállított hang mindig választható). Üresen az OpenAI dokumentált Realtime-hangjai választhatók (alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar); ha kitöltöd, ez a lista lép a helyükre.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
