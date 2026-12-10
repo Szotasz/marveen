@@ -18,8 +18,6 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = json.loads((ROOT / 'src/__tests__/fixtures/agent-send-exception-cases.json').read_text())
 LOADER_CORPUS = json.loads((ROOT / 'src/__tests__/fixtures/agent-send-exception-loader-cases.json').read_text())
-# The send exception is disabled on macOS; positive cases are bound to the platform.
-SEND_EXCEPTION_PLATFORM = sys.platform != 'darwin'
 
 
 def load_gate(path):
@@ -126,16 +124,6 @@ def main():
         print('PASS: a missing scripts key invalidates only that entry, without a KeyError')
         (store / 'agent-send-exceptions.json').unlink()
 
-        if not SEND_EXCEPTION_PLATFORM:
-            darwin_gate_spec = importlib.util.spec_from_file_location('darwin_gate', gate_path)
-            darwin_gate = importlib.util.module_from_spec(darwin_gate_spec)
-            darwin_gate_spec.loader.exec_module(darwin_gate)
-            for case in CORPUS['cases']:
-                if case['match']:
-                    assert darwin_gate.agent_script_exception(case['command'], CORPUS['agentName'],
-                                                              {'agents': {CORPUS['agentName']: CORPUS['entry']}}) is None, case['name']
-            print('SKIP: positive send-exception cases need a non-darwin platform; every positive case is refused here')
-            return
         # A separate, unpatched module exercises actual filesystem permissions.
         spec = importlib.util.spec_from_file_location('real_gate', gate_path)
         real_gate = importlib.util.module_from_spec(spec)
@@ -234,12 +222,51 @@ def main():
                 for version in ('v22.12.0', None):
                     with patch.object(real_gate, 'probe_node_version', return_value=version):
                         assert real_gate.agent_script_exception(positive, CORPUS['agentName'], config, check_paths=check_paths) is None
+            # NOVAMACSEND1209: no platform branch; darwin follows the same rule.
             with patch.object(real_gate.sys, 'platform', 'darwin'), patch.object(real_gate, 'probe_node_version', return_value='v22.22.2'):
-                assert real_gate.agent_script_exception(positive, CORPUS['agentName'], config) is None
+                assert real_gate.agent_script_exception(positive, CORPUS['agentName'], config)
             with patch.object(real_gate, 'probe_node_version', return_value='v22.22.2') as probe:
                 assert real_gate.agent_script_exception(positive + ' --unknown x', CORPUS['agentName'], config) is None
                 probe.assert_not_called()
-        print('PASS: runtime versions, macOS refusal and last probe')
+        print('PASS: runtime versions, darwin like Linux and last probe')
+        # NOVAMACSEND1209: the three macOS cases, twin of the JS ones. The REAL version probe runs on a planted node
+        # first on PATH, with the platform patched to darwin. _access_w_errno stands for the owner: EACCES = not
+        # writable by the agent user (a root-owned tree), 0 = writable. The granted temp script counts as unwritable
+        # throughout, so a refusal can only come from the interpreter.
+        darwin_dir = Path(os.path.realpath(tempfile.mkdtemp(prefix='script-darwin-node-')))
+        node_body = f"#!/bin/sh\ntouch '{darwin_dir}/ran'\necho v22.22.2\n"
+
+        def darwin_case(writable_path=None):
+            (darwin_dir / 'ran').unlink(missing_ok=True)
+            with patch.object(real_gate.sys, 'platform', 'darwin'), \
+                    patch.dict(os.environ, {'PATH': f"{darwin_dir}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"}), \
+                    patch.object(real_gate, '_access_w_errno',
+                                 side_effect=lambda path: 0 if path == writable_path else errno.EACCES):
+                assert real_gate.resolve_node_interpreter('node') == f'{darwin_dir}/bin/node'
+                return real_gate.agent_script_exception(positive, CORPUS['agentName'], config), (darwin_dir / 'ran').exists()
+        try:
+            (darwin_dir / 'bin').mkdir()
+            node = darwin_dir / 'bin' / 'node'
+            # (a) a root-owned real node file: the exception, and the real probe ran it
+            node.write_text(node_body)
+            node.chmod(0o755)
+            granted, ran = darwin_case()
+            assert granted and ran, (granted, ran)
+            # (c) the same real file, writable by the agent user (the nvm shape): refused, never run
+            granted, ran = darwin_case(writable_path=str(node))
+            assert granted is None and not ran, (granted, ran)
+            # (b) a symlinked node (the Homebrew shape): refused even with nothing writable, never run
+            node.unlink()
+            cellar = darwin_dir / 'Cellar' / 'node' / '22.22.2' / 'bin'
+            cellar.mkdir(parents=True)
+            (cellar / 'node').write_text(node_body)
+            (cellar / 'node').chmod(0o755)
+            node.symlink_to(cellar / 'node')
+            granted, ran = darwin_case()
+            assert granted is None and not ran, (granted, ran)
+        finally:
+            shutil.rmtree(darwin_dir)
+        print('PASS: darwin: a root-owned real node gets the exception; a symlinked or user-writable node is refused and never run')
         for case in CORPUS['cases']:
             actual = gate.agent_script_exception(bind(case['command']), CORPUS['agentName'], config)
             assert bool(actual) == case['match'], case['name']

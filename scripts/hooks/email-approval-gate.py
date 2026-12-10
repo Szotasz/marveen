@@ -385,13 +385,12 @@ def agent_script_exception(cmd, agent_name, config, *, check_paths=True):
     NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
     shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
     path component, not root -- or there is no exception, and it is never executed.
-    macOS fails closed because the permission model was not measured there.
+    macOS gets the same rule: the permission model was measured there as well (docs/agent-send-exceptions.md);
+    what keeps a typical Mac node (Homebrew, nvm: a symlink in a user-writable tree) out is the interpreter rule.
     Twin of agentScriptException in scripts/email-send-gate.mjs.
     check_paths=False is used only to DENY a recognized invocation with relative files;
     the content, path and version checks run on EVERY invocation, on both paths.
     """
-    if sys.platform == "darwin":
-        return None
     agents = config.get("agents", {}) if isinstance(config, dict) else {}
     if not agent_name or not isinstance(agents, dict) or agent_name not in agents:
         return None

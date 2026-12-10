@@ -26,7 +26,6 @@ vi.mock('node:fs', async original => {
 // @ts-expect-error -- plain .mjs hook script, no types
 import { agentSelfGatedException, agentScriptException, gateDecision, readAgentSendExceptions, readEmailSendLevel, validSelfGatedException, setNodeVersionProbeOverride } from '../../scripts/email-send-gate.mjs'
 
-const itPositive = process.platform !== 'darwin' ? it : it.skip
 const agent = 'selfgated-agent'
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'self-gated-exception-')))
 afterAll(() => { rmSync(root, { recursive: true, force: true }) })
@@ -116,11 +115,11 @@ describe('readAgentSendExceptions with selfGated', () => {
 })
 
 describe('agentSelfGatedException', () => {
-  itPositive('matches the exact invocation', () => {
+  it('matches the exact invocation', () => {
     expect(match(command)).toEqual({ script, mode: 'send', selfGated: true })
     expect(match(`node --permission ${grants} ${script} code --draft-id abc123`)).toEqual({ script, mode: 'code', selfGated: true })
   })
-  itPositive('accepts the grants in any order, /usr/bin/env node, booleans and repeated repeatables', () => {
+  it('accepts the grants in any order, /usr/bin/env node, booleans and repeated repeatables', () => {
     const shuffled = `--allow-fs-write=${writeDir} --allow-fs-read=${readDir} --allow-fs-read=${script}`
     expect(match(`/usr/bin/env node --permission ${shuffled} ${script} send --dry-run --note a --note b --draft-id x`))
       .toEqual({ script, mode: 'send', selfGated: true })
@@ -176,7 +175,7 @@ describe('agentSelfGatedException', () => {
     expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${readDir} ${script} send`,
       { selfGated: { [agent]: { ...noReadDir, readFiles: [readDir] } } })).toBeNull()
   })
-  itPositive('positive controls for the directory cases above', () => {
+  it('positive controls for the directory cases above', () => {
     const withDirs = (over: object) => ({ selfGated: { [agent]: { ...entry, ...over } } })
     expect(match(`node --permission --allow-fs-read=${script} --allow-fs-read=${readDir} ${script} send`, withDirs({}))).not.toBeNull()
     expect(match(`node --permission --allow-fs-read=${script} --allow-fs-write=${writeDir} ${script} send`, withDirs({}))).not.toBeNull()
@@ -189,17 +188,22 @@ describe('agentSelfGatedException', () => {
     expect(match(`node --permission ${grants} ${script} send --to x`)).toBeNull()
     expect(probe).not.toHaveBeenCalled()
     match(command)
-    if (process.platform !== 'darwin') expect(probe).toHaveBeenCalledWith('node')
+    expect(probe).toHaveBeenCalledWith('node')
   })
   it('is per agent, and an agents grant for the same name excludes it', () => {
     expect(match(command, config, 'other-agent')).toBeNull()
     expect(match(command, config, null)).toBeNull()
     expect(match(command, { ...config, agents: { [agent]: {} } })).toBeNull()
   })
-  it('refuses on darwin', () => {
+  // NOVAMACSEND1209: no platform branch; on darwin the interpreter rule and the version probe decide, as on Linux
+  // (the real probe on a root-owned, symlinked and writable node: email-send-gate-script-exception.test.ts).
+  it('on darwin follows the same rule: a trusted runtime matches, an untrusted one does not', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     try {
       Object.defineProperty(process, 'platform', { value: 'darwin' })
+      setNodeVersionProbeOverride(() => 'v22.22.2')
+      expect(match(command)).not.toBeNull()
+      setNodeVersionProbeOverride(() => null) // the probe refuses a symlinked or writable node: no version
       expect(match(command)).toBeNull()
     } finally { Object.defineProperty(process, 'platform', platform) }
   })
@@ -215,10 +219,10 @@ describe('gateDecision with selfGated', () => {
     expect(decide(command, config, 'other-agent')).toEqual({ deny: true, kind: 'script-send' })
     expect(decide(command, { ...config, agents: { [agent]: {} } })).toEqual({ deny: true, kind: 'script-send' })
   })
-  itPositive('passes the selfGated run without a recipient or approval-binding check', () => {
+  it('passes the selfGated run without a recipient or approval-binding check', () => {
     expect(decide(command)).toEqual({ deny: false, kind: 'self-gated-script' })
   })
-  itPositive('reads the grant from the install file through the default reader', () => {
+  it('reads the grant from the install file through the default reader', () => {
     file.content = JSON.stringify(config)
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent)).toEqual({ deny: false, kind: 'self-gated-script' })
     file.content = JSON.stringify({ agents: { [agent]: { invalid: true } }, ...config })
@@ -238,17 +242,17 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
   // email_send autonomy level like an "agents" grant does (owner decision 2026-11-17):
   // at level 1 (signal-only) there is no send; 2 and 3 keep the pinned-script pass.
   const lvl = (level: number) => () => level
-  itPositive('level 1 (signal-only) denies the selfGated run', () => {
+  it('level 1 (signal-only) denies the selfGated run', () => {
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(1)))
       .toEqual({ deny: true, kind: 'self-gated-level-1' })
   })
-  itPositive('level 2 and level 3 keep the selfGated pass', () => {
+  it('level 2 and level 3 keep the selfGated pass', () => {
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(2)))
       .toEqual({ deny: false, kind: 'self-gated-script' })
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent, () => config, lvl(3)))
       .toEqual({ deny: false, kind: 'self-gated-script' })
   })
-  itPositive('readEmailSendLevel clamps and falls back like email-approval-gate.py', () => {
+  it('readEmailSendLevel clamps and falls back like email-approval-gate.py', () => {
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: 1 }] })
     expect(readEmailSendLevel()).toBe(1)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 7 }] })
@@ -260,7 +264,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     autonomy.content = 'not json'
     expect(readEmailSendLevel()).toBe(2)
   })
-  itPositive('readEmailSendLevel mirrors python int() edge semantics (bool, null, blank, fractional, numeric strings)', () => {
+  it('readEmailSendLevel mirrors python int() edge semantics (bool, null, blank, fractional, numeric strings)', () => {
     const lvlOf = (level: unknown) => {
       autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level }] })
       return readEmailSendLevel()
@@ -286,7 +290,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     expect(lvlOf([2])).toBe(2)
     expect(lvlOf({})).toBe(2)
   })
-  itPositive('readEmailSendLevel clamps maxLevel booleans like python isinstance(True, int)', () => {
+  it('readEmailSendLevel clamps maxLevel booleans like python isinstance(True, int)', () => {
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: true }] })
     expect(readEmailSendLevel()).toBe(1)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 3, maxLevel: false }] })
@@ -302,7 +306,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     autonomy.content = '{"categories": [{"key": "email_send", "level": 3, "maxLevel": 1.0}]}'
     expect(readEmailSendLevel()).toBe(1)
   })
-  itPositive('readEmailSendLevel reads python int() strings: Unicode decimal digits and python whitespace', () => {
+  it('readEmailSendLevel reads python int() strings: Unicode decimal digits and python whitespace', () => {
     const lvlOf = (level: string) => {
       autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level }] })
       return readEmailSendLevel()
@@ -322,7 +326,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     expect(lvlOf('\x1f1')).toBe(2) // ASCII \x1c-\x1f are not stripped by int() either
     expect(lvlOf('¹')).toBe(2) // SUPERSCRIPT ONE is a digit but not decimal (No): int() raises
   })
-  itPositive('readEmailSendLevel accepts python json NaN/Infinity tokens outside strings', () => {
+  it('readEmailSendLevel accepts python json NaN/Infinity tokens outside strings', () => {
     autonomy.content = '{"x": NaN, "y": [-Infinity, Infinity], "categories": [{"key": "email_send", "level": 1}]}'
     expect(readEmailSendLevel()).toBe(1)
     autonomy.content = '{"x": "NaN \\" Infinity", "categories": [{"key": "email_send", "level": 1}]}'
@@ -334,25 +338,25 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
   })
   // JSON.parse rounds an integer literal of 309+ digits to +-Infinity; python json keeps the exact int.
   const huge = '1' + '0'.repeat(309)
-  itPositive('readEmailSendLevel: a level integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
+  it('readEmailSendLevel: a level integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
     file.content = JSON.stringify(config)
     autonomy.content = `{"categories": [{"key": "email_send", "level": -${huge}}]}`
     expect(readEmailSendLevel()).toBe(1) // python: max(1, min(3, -10**309)) == 1
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
   })
-  itPositive('readEmailSendLevel: a maxLevel integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
+  it('readEmailSendLevel: a maxLevel integer literal beyond the double range clamps to 1 like python, and the gate denies', () => {
     file.content = JSON.stringify(config)
     autonomy.content = `{"categories": [{"key": "email_send", "level": 3, "maxLevel": -${huge}}]}`
     expect(readEmailSendLevel()).toBe(1) // python: isinstance(mx, int), min(3, -10**309) -> 1
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
   })
-  itPositive('readEmailSendLevel: a positive integer literal beyond the double range reads 3 and clamps nothing', () => {
+  it('readEmailSendLevel: a positive integer literal beyond the double range reads 3 and clamps nothing', () => {
     autonomy.content = `{"categories": [{"key": "email_send", "level": ${huge}}]}`
     expect(readEmailSendLevel()).toBe(3) // python: max(1, min(3, 10**309)) == 3
     autonomy.content = `{"categories": [{"key": "email_send", "level": 2, "maxLevel": ${huge}}]}`
     expect(readEmailSendLevel()).toBe(2) // python: min(2, 10**309) == 2
   })
-  itPositive('readEmailSendLevel: a float literal beyond the double range is the documented difference (python: int(float inf) raises, a float maxLevel is not an int)', () => {
+  it('readEmailSendLevel: a float literal beyond the double range is the documented difference (python: int(float inf) raises, a float maxLevel is not an int)', () => {
     autonomy.content = '{"categories": [{"key": "email_send", "level": -1e400}]}'
     expect(readEmailSendLevel()).toBe(1) // python 2: stricter here
     autonomy.content = '{"categories": [{"key": "email_send", "level": 1e400}]}'
@@ -360,7 +364,7 @@ describe('gateDecision with selfGated and the email_send autonomy level', () => 
     autonomy.content = '{"categories": [{"key": "email_send", "level": 3, "maxLevel": -1e400}]}'
     expect(readEmailSendLevel()).toBe(1) // python 3: stricter here
   })
-  itPositive('reads the level from the install file through the default reader', () => {
+  it('reads the level from the install file through the default reader', () => {
     file.content = JSON.stringify(config)
     autonomy.content = JSON.stringify({ categories: [{ key: 'email_send', level: 1 }] })
     expect(gateDecision('Bash', { command }, () => true, process.cwd(), agent).kind).toBe('self-gated-level-1')
