@@ -90,7 +90,7 @@ export const EXTRA_HOOK_MARK = ': extra-hook;'
 
 export const EXTRA_HOOK_EVENTS = [
   'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit',
-  'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification',
+  'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification', 'Elicitation',
 ] as const
 
 /**
@@ -100,7 +100,9 @@ export const EXTRA_HOOK_EVENTS = [
  * PreCompact put their output into the session as hook context (which the harness reads as user feedback, outside the
  * trusted-peer envelope), and Stop, SubagentStop, Notification, SessionEnd and PostToolUseFailure are not a gate. A
  * PreToolUse or PostToolUse hook can still answer the model (a deny reason, additionalContext), but only tied to one
- * tool call (stated limit). With the switch off the file is the operator's own and keeps the full set.
+ * tool call (stated limit). An Elicitation extra is operator-only: an MCP server's elicitation is often the one point
+ * where a person approves an action directly, so no agent may write a hook that answers it. With the switch off the
+ * file is the operator's own and keeps the full set, Elicitation included (literal server name, see validateEntry).
  */
 export const AGENT_WRITABLE_EXTRA_HOOK_EVENTS = ['PreToolUse', 'PostToolUse'] as const
 export const EXTRA_HOOKS_SWITCH_KEY = 'EXTRA_HOOKS_MAIN_AGENT_WRITE'
@@ -111,6 +113,7 @@ const SCRIPT_EXTS = new Set(['.py', '.mjs', '.js'])
 /** The plain (non-fail-closed) .py launch: -B, so the run writes no __pycache__/ (see validateEntry). */
 const PY_NO_BYTECODE = 'python3 -B'
 const MAX_MATCHER = 500
+const ELICITATION_SERVER_RE = /^[A-Za-z0-9_-]+$/
 const MAX_TIMEOUT_SEC = 600
 const DEFAULT_TIMEOUT_SEC = 10
 
@@ -206,6 +209,10 @@ function validateEntry(raw: unknown, i: number, deps: ExtraHookDeps, reserved: s
     try { new RegExp(e.matcher) } catch { return `${at}: matcher is not a valid regular expression` }
     matcher = e.matcher
   }
+  // An Elicitation extra answers for the human, so it names the one MCP server it covers: no regex, no wildcard, no empty.
+  if (event === 'Elicitation' && (matcher === undefined || !ELICITATION_SERVER_RE.test(matcher))) {
+    return `${at}: an Elicitation entry needs a matcher that is one literal MCP server name (letters, digits, _ and -; no regex, no wildcard)`
+  }
   let timeout = DEFAULT_TIMEOUT_SEC
   if (e.timeout !== undefined) {
     if (typeof e.timeout !== 'number' || !Number.isInteger(e.timeout) || e.timeout < 1 || e.timeout > MAX_TIMEOUT_SEC) {
@@ -250,7 +257,10 @@ function validateEntry(raw: unknown, i: number, deps: ExtraHookDeps, reserved: s
     ? `${EXTRA_HOOK_MARK} ${mainScopeGuard(deps.projectRoot)} ${body}`
     : `${EXTRA_HOOK_MARK} ${body}`
   if (deps.isUnsafe(command)) return `${at}: script ${script} fails the hook registration guard (volatile tmp path or missing file)`
-  return { event, ...(matcher !== undefined ? { matcher } : {}), command, timeout, scope }
+  // Anchored for Elicitation: older Claude Code builds treat a name with "-" as an unanchored regex, so "gmail" or "-"
+  // would also cover "gmail-google". ^name$ matches the server name exactly on every build.
+  const written = event === 'Elicitation' && matcher !== undefined ? `^${matcher}$` : matcher
+  return { event, ...(written !== undefined ? { matcher: written } : {}), command, timeout, scope }
 }
 
 /** Pure: validate a parsed config object. */
@@ -337,6 +347,9 @@ export interface ExtraHooksDigest {
   files: Record<string, string | null>
   /** Present (true) only when local-hooks/ held more than MAX_DIGEST_FILES files and the rest went unhashed. */
   filesTruncated?: true
+  /** The literal MCP server names the file's Elicitation entries cover (sorted, unique); absent when none: the owner's
+   *  change notice names them, since such a hook answers a server's question instead of the human. */
+  elicitationServers?: string[]
 }
 
 const sha256Hex = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
@@ -431,7 +444,15 @@ export function extraHooksDigest(path: string, projectRoot: string): ExtraHooksD
     if (rel in scripts) continue
     try { files[rel] = sha256Hex(readFileSync(join(projectRoot, rel))) } catch { files[rel] = null }
   }
-  return { sha256: sha256Hex(bytes), scripts, files, ...(walked.truncated ? { filesTruncated: true as const } : {}) }
+  const servers = [...new Set(list.flatMap((e) => {
+    const { event, matcher } = (e ?? {}) as { event?: unknown; matcher?: unknown }
+    return event === 'Elicitation' && typeof matcher === 'string' && ELICITATION_SERVER_RE.test(matcher) ? [matcher] : []
+  }))].sort()
+  return {
+    sha256: sha256Hex(bytes), scripts, files,
+    ...(walked.truncated ? { filesTruncated: true as const } : {}),
+    ...(servers.length ? { elicitationServers: servers } : {}),
+  }
 }
 
 export type ExtraHooksChangeKind = 'new' | 'changed' | 'removed'
@@ -440,6 +461,9 @@ export interface ExtraHooksChange {
   file: ExtraHooksChangeKind | null
   /** Each local-hooks/ file (named script or helper) that appeared, changed or went, sorted by path. */
   paths: Array<{ path: string; change: ExtraHooksChangeKind }>
+  /** The set of servers the Elicitation entries cover differs (also when the file bytes are the same, e.g. an entry
+   *  that was refused before the event existed and loads now). */
+  elicitation?: true
 }
 
 // A named script that is missing hashes to null: for the comparison that is the same as not being there.
@@ -464,8 +488,9 @@ export function diffExtraHooksDigest(prev: ExtraHooksDigest | null, cur: ExtraHo
     if (x === y) continue
     paths.push({ path: p, change: x === undefined ? 'new' : y === undefined ? 'removed' : 'changed' })
   }
-  if (!file && !paths.length && !!prev?.filesTruncated === !!cur?.filesTruncated) return null
-  return { file, paths }
+  const elicitation = (prev?.elicitationServers ?? []).join('|') !== (cur.elicitationServers ?? []).join('|')
+  if (!file && !paths.length && !elicitation && !!prev?.filesTruncated === !!cur?.filesTruncated) return null
+  return { file, paths, ...(elicitation ? { elicitation: true as const } : {}) }
 }
 
 const CHANGE_WORD: Record<ExtraHooksChangeKind, string> = { new: 'új', changed: 'módosult', removed: 'törölve' }
@@ -475,16 +500,20 @@ const NOTICE_MAX_PATHS = 10
  * The owner's security notice for a change of the extras (MAINEXTRAHOOKS1123 (c)), in the Hungarian of the other
  * notifySecurityEvent texts. `first`: no digest was recorded yet (the first sync of this install, or a lost record).
  */
-export function extraHooksChangeNotice(change: ExtraHooksChange, opts: { switchOn: boolean; first: boolean; before: string | null; after: string | null }): string {
+export function extraHooksChangeNotice(change: ExtraHooksChange, opts: { switchOn: boolean; first: boolean; before: string | null; after: string | null; elicitation?: string[] }): string {
   const parts: string[] = []
   if (opts.first) parts.push('store/extra-hooks.json: első rögzítés (eddig nem volt mentett lenyomat)')
   else if (change.file) parts.push(`store/extra-hooks.json ${CHANGE_WORD[change.file]}`)
   const shown = change.paths.slice(0, NOTICE_MAX_PATHS).map((p) => `${p.path} ${CHANGE_WORD[p.change]}`)
   if (change.paths.length > NOTICE_MAX_PATHS) shown.push(`és még ${change.paths.length - NOTICE_MAX_PATHS} fájl`)
   if (shown.length) parts.push(shown.join(', '))
+  if (!parts.length && change.elicitation) parts.push('az Elicitation-hookok hatóköre változott')
   const short = (h: string | null) => (h ? h.slice(0, 12) : 'nincs')
   return `🪝 [Biztonság] Változtak a telepítés-helyi plusz hookok (MAINEXTRAHOOKS1123): ${parts.join('; ')}. ` +
     'Ezek minden sub-ügynök sessionjében futnak, kapu nélkül. ' +
+    (opts.elicitation?.length
+      ? `Elicitation-hook van rajta: ${opts.elicitation.join(', ')} (a hook az ember helyett válaszolhat az MCP-szerver kérdésére). `
+      : '') +
     (opts.switchOn
       ? `${EXTRA_HOOKS_SWITCH_KEY}: BE, tehát a fő ügynök is írhatja őket. `
       : `${EXTRA_HOOKS_SWITCH_KEY}: KI, tehát csak kézzel írhatók. `) +
@@ -550,10 +579,10 @@ export function checkExtraHooksDigestState(
     let blank = false
     try { blank = readFileSync(configPath, 'utf-8').trim() === '' } catch { /* unreadable: announce it */ }
     return announce(blank ? null : extraHooksChangeNotice(diffExtraHooksDigest(null, digest) ?? { file: 'new', paths: [] },
-      { switchOn: opts.switchOn, first: true, before: null, after: digest.sha256 }))
+      { switchOn: opts.switchOn, first: true, before: null, after: digest.sha256, elicitation: digest.elicitationServers }))
   }
   const change = diffExtraHooksDigest(state.digest, digest)
   if (!change) return { notice: null, recorded: false }
   return announce(extraHooksChangeNotice(change,
-    { switchOn: opts.switchOn, first: false, before: state.digest?.sha256 ?? null, after: digest?.sha256 ?? null }))
+    { switchOn: opts.switchOn, first: false, before: state.digest?.sha256 ?? null, after: digest?.sha256 ?? null, elicitation: digest?.elicitationServers }))
 }

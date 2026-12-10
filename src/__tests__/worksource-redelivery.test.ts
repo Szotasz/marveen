@@ -69,7 +69,9 @@ async function start(root: string, holdMs = ACK_MS * 8) {
     waitFor((m) => m.method === 'notifications/claude/channel' && m.params?.meta?.work_id === workId, `delivery of ${workId}`)
   const deliveredTimes = (workId: string, n: number, ms: number) =>
     waitFor(() => deliveries(workId) >= n, `${n} deliveries of ${workId}`, ms)
-  return { child, call, deliveries, delivered, deliveredTimes }
+  const metas = (workId: string): Record<string, string>[] =>
+    inbox.filter((m) => m.method === 'notifications/claude/channel' && m.params?.meta?.work_id === workId).map((m) => m.params!.meta!)
+  return { child, call, deliveries, delivered, deliveredTimes, metas }
 }
 
 const queue = (root: string, id: string): void =>
@@ -120,6 +122,21 @@ describe('worksource re-delivery', () => {
     await s.deliveredTimes('msg-abandoned', 2, HOLD * 2)
     await sleep(ACK_MS / 2)
     expect(s.deliveries('msg-abandoned')).toBe(2) // handed over once, not on every sweep
+  })
+
+  it('a re-delivery says which hand-off it is, and a completed id starts the count again', { timeout: 20_000 }, async () => {
+    const root = newRoot()
+    const s = await start(root)
+    queue(root, 'msg-count')
+    await s.deliveredTimes('msg-count', 3, ACK_MS * 6)
+    const [first, second, third] = s.metas('msg-count')
+    expect(first.delivery).toBeUndefined()
+    expect([second.delivery, third.delivery]).toEqual(['2', '3'])
+    await ok(s.call('work_complete', { work_id: 'msg-count', result: 'ok' }))
+    const before = s.deliveries('msg-count')
+    queue(root, 'msg-count')
+    await s.deliveredTimes('msg-count', before + 1, ACK_MS * 4)
+    expect(s.metas('msg-count')[before].delivery).toBeUndefined()
   })
 
   it('a completed id queued again is not held by its old confirmation', { timeout: 20_000 }, async () => {
