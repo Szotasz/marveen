@@ -311,8 +311,10 @@ export function readAgentClaudeConfigDir(name: string): string | null {
 // launch command (shQuoted), so it is validated strictly too.
 
 // ssh alias or user@host. NO ':' -- `ssh host:port` is not valid syntax; the
-// port belongs in the ~/.ssh/config `Port` directive.
-const REMOTE_HOST_ALLOWED = /^[A-Za-z0-9_.@-]+$/
+// port belongs in the ~/.ssh/config `Port` directive. No leading '-': the host is
+// an ssh argv element with no `--` before it, so `-Jx` or `-oX` would be read as
+// an ssh option, not a destination.
+const REMOTE_HOST_ALLOWED = /^[A-Za-z0-9_.@][A-Za-z0-9_.@-]*$/
 // Absolute path only. Tilde is rejected: a `~/proj` workdir would encode to
 // `~-proj` for the --continue probe but Claude Code stores the tilde-EXPANDED
 // path as `-home-user-proj`, so the probe would never match and --continue would
@@ -597,6 +599,24 @@ export function writeAgentCodeModeLaunched(name: string, launched: boolean): voi
   const config = readJsonObjectForWrite(configPath)
   if (launched) config.codeModeLaunched = true
   else delete config.codeModeLaunched
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
+// The projects root (<claude config dir>/projects) the agent was last LAUNCHED with, recorded by startAgentProcess.
+// `--continue` resumes the newest conversation of the current root's folder, which after a config dir switch can be
+// much older than the agent's real last run in the other dir; so when the root differs from this record the next
+// start is fresh. Missing = no record yet (the decision stays as it was).
+export function readAgentProjectsRootLaunched(name: string): string | null {
+  try {
+    const v = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).projectsRootLaunched
+    return typeof v === 'string' && v !== '' ? v : null
+  } catch { return null }
+}
+
+export function writeAgentProjectsRootLaunched(name: string, projectsRoot: string): void {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  config.projectsRootLaunched = projectsRoot
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 

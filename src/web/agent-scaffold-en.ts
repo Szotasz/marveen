@@ -531,8 +531,9 @@ export function buildMemorySearchLabelBodyEn(name: string, helper: boolean, f: S
   return [
     '## Memory search: read the HEADER too (MANDATORY)',
     '',
-    'Search is LENIENT by default: if not one of your real words matches, it drops them and',
-    'returns the rows matched by the leftover filler words. The body then looks EXACTLY like',
+    'Search is LENIENT by default: if your words do not match TOGETHER, it switches to a loose mode and',
+    'returns the rows matched by ANY of your real words (filler words and one-letter words do not',
+    'count; if only those are left, there is no loose pass either). The body then looks EXACTLY like',
     'a real hit -- the difference travels ONLY in the `X-Memory-Search` header. That is why the',
     ...(helper ? [
       'helper ALWAYS prints the header as the FIRST line of the response, and that first line MUST be read:',
@@ -551,7 +552,8 @@ export function buildMemorySearchLabelBodyEn(name: string, helper: boolean, f: S
     ]),
     '',
     '- `relaxed=true` -- nothing matched THE WAY YOU ASKED; what you see is a salvaged',
-    '  approximation, NOT evidence. A pattern that never existed answers with fifty rows this way.',
+    '  approximation, NOT evidence. Next to a word that never existed, one common real word',
+    '  brings dozens of approximate rows too (measured: `zorbaxquil heti` -> relaxed=true, hits=40).',
     '- `relaxed=false` -- the query matched the way you asked. It does NOT mean this is',
     '  EVERYTHING, and not even that there is a hit: `relaxed=false; hits=0` is a real answer.',
     '',
@@ -897,7 +899,7 @@ Search (before you answer, check whether there is a relevant memory):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${f.dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
 grep -i '^x-memory-search' /tmp/mem-fejlec-AGENT_NAME.txt`}
 
-${helper ? R.searchLabel : 'The -D is NOT decoration, and the header MUST be read.'} Search is LENIENT by default: if not one of your real words matches, it drops them and returns the rows matched by the leftover filler words. The body then looks EXACTLY like a real hit -- the difference travels ONLY in the X-Memory-Search header.
+${helper ? R.searchLabel : 'The -D is NOT decoration, and the header MUST be read.'} Search is LENIENT by default: if your words do not match TOGETHER, it switches to a loose mode and returns the rows matched by ANY of your real words (filler words and one-letter words do not count); next to a word that never existed, one common word brings dozens of rows too. The body then looks EXACTLY like a real hit -- the difference travels ONLY in the X-Memory-Search header.
 relaxed=true  -> nothing matched THE WAY YOU ASKED; what you see is a salvaged approximation, NOT evidence.
 relaxed=false -> the query matched the way you asked. It does NOT mean this is EVERYTHING, and not even that there is a hit (hits=0 can come with it).
 If the question is whether we have ANY memory AT ALL about something (an absence claim), add ${helper ? R.strictFlag : '&strict=1'}: there an empty answer means exactly what it looks like.

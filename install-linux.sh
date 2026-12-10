@@ -84,6 +84,28 @@ admin_prereq_cmd() { # $1 = the user Marveen will run as
   # (measured live: without it the script came from the branch and its texts from main, raw keys).
   echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/install-linux.sh -o \"\$d/install-linux.sh\" && MARVEEN_REF=${MARVEEN_REF:-main} bash \"\$d/install-linux.sh\" --admin-prereq --user ${1}'"
 }
+# BRIDGESSHDSTREAMLOCAL1207: no remote unix-socket forwarding through sshd for the installer user:
+# scripts/sshd-streamlocal-lock.sh writes one drop-in for that user only. A root
+# step; a failure is a warning with the manual command, never the end of the install. The manual command fetches the
+# official copy into a root-owned temp dir (never the checkout, which the user and its agents can write).
+sshd_lock_cmd() { # $1 = the installer user
+  echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/scripts/sshd-streamlocal-lock.sh -o \"\$d/sshd-streamlocal-lock.sh\" && bash \"\$d/sshd-streamlocal-lock.sh\" --user ${1}'"
+}
+sshd_lock_run() { # $1 = the script, $2 = the user, $3 = "sudo" or empty
+  local out rc=0
+  if [ ! -x /usr/sbin/sshd ]; then ok "$(_t linux.sshd_lock_none)"; return 0; fi
+  if [ ! -s "$1" ]; then rc=1; out="$1: missing"
+  else out="$($3 bash "$1" --user "$2" 2>&1)" || rc=$?; fi
+  if [ "$rc" = 0 ]; then
+    ok "$(_t linux.sshd_lock_ok) ${2}"
+  else
+    warn "$(_t linux.sshd_lock_fail) ${2}"
+    printf '%s\n' "$out" | grep -v '^[=+] ' | sed 's/^/    /'
+    echo -e "  ${DIM}$(_t linux.sshd_lock_manual)${NC}"
+    echo "    $(sshd_lock_cmd "$2")"
+  fi
+  return 0
+}
 root_only_path() { # $1 = file; 0 = root-owned, not g/o-writable, and every parent dir likewise (or sticky)
   local p="$1" m
   [ -f "$p" ] && [ ! -L "$p" ] || return 1
@@ -875,6 +897,8 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     curl -fsSL "$_raw/ensure-managed-channels-enabled.sh" -o "$GATE_SCRIPT" 2>/dev/null || : > "$GATE_SCRIPT"
     curl -fsSL "$_raw/lib/managed-settings-write.py" -o "$GATE_DIR/lib/managed-settings-write.py" 2>/dev/null \
       || rm -f "$GATE_DIR/lib/managed-settings-write.py"
+    curl -fsSL "$_raw/sshd-streamlocal-lock.sh" -o "$GATE_DIR/sshd-streamlocal-lock.sh" 2>/dev/null \
+      || rm -f "$GATE_DIR/sshd-streamlocal-lock.sh"
   }
   GATE_OUT=""
   [ -s "$GATE_SCRIPT" ] && GATE_OUT="$(bash "$GATE_SCRIPT" 2>&1 || true)"
@@ -900,6 +924,8 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     *) warn "$(_t linux.adminprereq_linger_nouser)"
        echo "      $(admin_prereq_cmd '<name>')" ;;
   esac
+  # BRIDGESSHDSTREAMLOCAL1207: the drop-in for the user Marveen will run as (no --user: the warning above names it).
+  [ -n "$ADMIN_USER" ] && sshd_lock_run "$GATE_DIR/sshd-streamlocal-lock.sh" "$ADMIN_USER" ""
   echo -e "  $(_t linux.adminprereq_next_lead)"
   echo "      $(_t linux.adminprereq_next_same)${ADMIN_USER:+   (${ADMIN_USER})}"
   exit 0
@@ -2942,6 +2968,17 @@ elif sudo loginctl enable-linger "$USER" 2>/dev/null; then
   ok "loginctl linger engedelyezve ($USER)"
 else
   warn "loginctl linger nem sikerult -- a servicek esetleg nem indulnak el boot utan (sudo szukseges)"
+fi
+
+# BRIDGESSHDSTREAMLOCAL1207: the sshd drop-in for the installer user (sshd_lock_run). A user who cannot run root steps
+# gets the command for an administrator instead of a sudo password prompt.
+if [ "$(id -u)" -eq 0 ]; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" ""
+elif admin_group_member || sudo -n true 2>/dev/null; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" sudo
+elif [ -x /usr/sbin/sshd ]; then
+  warn "$(_t linux.sshd_lock_nonadmin)"
+  echo "    $(sshd_lock_cmd "$(id -un)")"
 fi
 
 # 2. XDG_RUNTIME_DIR + DBUS garantalasa systemctl --user-hoz

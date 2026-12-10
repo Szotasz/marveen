@@ -684,6 +684,30 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // `agent-<name>` tmux probe) says stopped forever, and the router never
     // abandons its messages. Telling the sender the row "elveszik" would be
     // false, and the suggested fix (start the agent here) is not even possible.
+    // Warn-only homoglyph check -- same contract as memories/daily-log/cases.
+    //
+    // Added 2026-09-14 after a measured case. The two channels that HAD a
+    // check (kanban triggers, memories/daily-log warning field) are the
+    // low-traffic ones; this one carried 442 messages in a single day on
+    // 2026-09-11. And the damage here is not legibility: our own P1/P2/P3
+    // probes are `content LIKE` searches, so one Cyrillic letter inside a
+    // client name or an id makes every later search return zero -- the exact
+    // false-zero that cost us two wrong conclusions the same day.
+    //
+    // Warn, never block: the message is already created above, and a delivery
+    // that fails on a cosmetic check would be worse than a lookalike letter.
+    //
+    // Computed BEFORE the stopped-recipient branch below, which returns early:
+    // a message queued for a stopped sub-agent is the one that waits longest
+    // and is read last, so it is the last place the warning may go missing.
+    // The two warnings use separate fields (`warning`, `homoglyph_warning`)
+    // and travel together.
+    const homoglyphs = detectHomoglyphs(normalizedContent)
+    const homoglyphWarning = homoglyphs.length > 0 ? formatHomoglyphWarning(homoglyphs) : null
+    if (homoglyphWarning) {
+      logger.warn({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, `agent message created with ${homoglyphWarning}`)
+    }
+    const homoglyphField = homoglyphWarning ? { homoglyph_warning: homoglyphWarning } : {}
     if (!storedTo.includes('/')
         && sanitizeAgentIdent(storedTo) !== sanitizeAgentIdent(MAIN_AGENT_ID)
         && !readAgentPullDelivery(sanitizeAgentIdent(storedTo))
@@ -706,6 +730,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         ...msg,
         ...queueField,
         ...downgradedField,
+        ...homoglyphField,
         targetRunning: false,
         queued: true,
         abandonAt: msg.created_at + Math.floor(MESSAGE_ABANDON_WINDOW_MS / 1000),
@@ -713,26 +738,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       })
       return true
     }
-    // Warn-only homoglyph check -- same contract as memories/daily-log/cases.
-    //
-    // Added 2026-09-14 after a measured case. The two channels that HAD a
-    // check (kanban triggers, memories/daily-log warning field) are the
-    // low-traffic ones; this one carried 442 messages in a single day on
-    // 2026-09-11. And the damage here is not legibility: our own P1/P2/P3
-    // probes are `content LIKE` searches, so one Cyrillic letter inside a
-    // client name or an id makes every later search return zero -- the exact
-    // false-zero that cost us two wrong conclusions the same day.
-    //
-    // Warn, never block: the message is already created above, and a delivery
-    // that fails on a cosmetic check would be worse than a lookalike letter.
-    const homoglyphs = detectHomoglyphs(normalizedContent)
-    if (homoglyphs.length > 0) {
-      const warning = formatHomoglyphWarning(homoglyphs)
-      logger.warn({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, `agent message created with ${warning}`)
-      json(res, { ...msg, ...queueField, ...downgradedField, homoglyph_warning: warning })
-      return true
-    }
-    json(res, { ...msg, ...queueField, ...downgradedField })
+    json(res, { ...msg, ...queueField, ...downgradedField, ...homoglyphField })
     return true
   }
 

@@ -4619,11 +4619,27 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || t('common.unknown'))
+      // HOSTINGERAUTOSTART1208: the agent starts only with the owner's texts, so a failed save leaves it stopped.
+      throw new Error(t('agents.wizard.not_started_save_failed', { reason: err.error || t('common.unknown') }))
+    }
+
+    // HOSTINGERAUTOSTART1208: the new agent starts here, at the end of the wizard, with the texts saved above, through
+    // the same /start the agent page uses. A failed start is not a failed create: the agent exists, and the warning
+    // says why it did not start.
+    let notStarted = null
+    try {
+      const st = await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' })
+      if (!st.ok) {
+        const e = await st.json().catch(() => ({}))
+        if (e.error !== 'Agent is already running') notStarted = String(e.error || '') || t('common.unknown')
+      }
+    } catch (e) {
+      notStarted = (e && e.message) || t('common.unknown')
     }
 
     closeModal(agentWizardOverlay)
-    showToast(t('agents.wizard.created'), 'success')
+    if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
+    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : notStarted }), { kind: 'warn', duration: 12000 })
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.
@@ -7070,7 +7086,7 @@ async function agentCatalogStart(name, item, status, box) {
 // branch (bad-key and write-failed occur in both). An unknown reason keeps the server's own text.
 const ONB_AUTH_ERR_KEYS = {
   claude: { missing: 'missing', 'bad-token': 'bad_token', 'bad-key': 'bad_key', 'verify-failed': 'verify_failed', 'write-failed': 'write_failed' },
-  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed' },
+  router: { mixed: 'router_mixed', 'router-unavailable': 'router_unavailable', 'bad-key': 'router_bad_key', 'bad-model': 'router_bad_model', 'write-failed': 'router_write_failed', 'no-stored-key': 'router_no_stored_key' },
 }
 function onbAuthErrorText(d, router) {
   const key = ONB_AUTH_ERR_KEYS[router ? 'router' : 'claude'][d && d.reason]
@@ -9168,6 +9184,9 @@ function resetScheduleForm() {
     el.value = el.defaultValue = ''
   }
   document.getElementById('schedulePreCheckGroup').hidden = true
+  const commandEl = document.getElementById('scheduleCommand')
+  commandEl.value = commandEl.defaultValue = ''
+  document.getElementById('scheduleCommandGroup').hidden = true
   scheduleFrequency.value = 'daily'
   document.getElementById('scheduleTime').value = '09:00'
   document.getElementById('scheduleCustomCron').value = ''
@@ -9178,6 +9197,7 @@ function resetScheduleForm() {
   expandAnswers = []
   document.getElementById('scheduleEditName').value = ''
   document.getElementById('scheduleType').value = 'task'
+  document.getElementById('scheduleType').disabled = false
   document.getElementById('heartbeatTemplateGroup').hidden = true
   document.getElementById('heartbeatTemplate').value = ''
   saveScheduleBtn.disabled = false
@@ -9885,9 +9905,16 @@ function openEditSchedule(task) {
     preCheckTimeoutEl.value = preCheckTimeoutEl.defaultValue = task.preCheckTimeoutSeconds ?? ''
     document.getElementById('schedulePreCheckGroup').hidden = false
 
-    // Set type (heartbeat or task; custom types fall back to task)
+    // Set type (heartbeat, command or task; custom types fall back to task). A command task keeps its type
+    // (a save would otherwise rewrite it to 'task') and shows its command; the type is not editable here.
     const typeEl = document.getElementById('scheduleType')
-    typeEl.value = (task.type === 'heartbeat') ? 'heartbeat' : 'task'
+    typeEl.value = ['heartbeat', 'command'].includes(task.type) ? task.type : 'task'
+    if (task.type === 'command') {
+      typeEl.disabled = true
+      const commandEl = document.getElementById('scheduleCommand')
+      commandEl.value = commandEl.defaultValue = typeof task.command === 'string' ? task.command : ''
+      document.getElementById('scheduleCommandGroup').hidden = false
+    }
     document.getElementById('heartbeatTemplateGroup').hidden = typeEl.value !== 'heartbeat'
 
     // Set agent
@@ -10022,12 +10049,16 @@ saveScheduleBtn.addEventListener('click', async () => {
   const preCheckEl = document.getElementById('schedulePreCheck')
   if (preCheckEl.value.trim() !== preCheckEl.defaultValue.trim()) advanced.preCheck = preCheckEl.value.trim() || null
   const preCheckTimeoutEl = document.getElementById('schedulePreCheckTimeout')
+  // command is an owner field too (OWNEREXEC1109): sent only when changed
+  const commandEl = document.getElementById('scheduleCommand')
+  if (commandEl.value.trim() !== commandEl.defaultValue.trim()) advanced.command = commandEl.value.trim()
   if (preCheckTimeoutEl.value.trim() !== preCheckTimeoutEl.defaultValue) {
     advanced.preCheckTimeoutSeconds = preCheckTimeoutEl.value.trim() ? Number(preCheckTimeoutEl.value) : null
   }
 
   if (!name) { document.getElementById('scheduleName').focus(); return }
   if (!prompt) { document.getElementById('schedulePrompt').focus(); return }
+  if (type === 'command' && !commandEl.value.trim()) { commandEl.focus(); return }
   if (!schedule) { showToast(t('tasks.toast.select_schedule'), 'warn'); return }
 
   saveScheduleBtn.disabled = true
@@ -13067,6 +13098,7 @@ function renderWebLogins() {
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
           <span>${escapeHtml(t('vault.weblogin.card.agents', { agents }))}</span>
         </div>
+        ${e.hasExtra ? `<div class="ssh-card-row web-login-extra"><span>${escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))}</span></div>` : ''}
         <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
       </div>
       <div class="ssh-card-footer">
@@ -13140,8 +13172,17 @@ function openWebLoginForm(id) {
   pass.value = ''
   pass.placeholder = entry ? t('vault.weblogin.form.password_keep_ph') : ''
   document.getElementById('webLoginUrlInput').value = entry && entry.loginUrl ? entry.loginUrl : ''
+  document.getElementById('webLoginStartUrlInput').value = entry && entry.startUrl ? entry.startUrl : ''
   document.getElementById('webLoginUserSelInput').value = entry && entry.userSelector ? entry.userSelector : ''
   document.getElementById('webLoginPassSelInput').value = entry && entry.passSelector ? entry.passSelector : ''
+  // The extra field: label and selector are shown, the value never is (empty on edit keeps the stored one).
+  document.getElementById('webLoginExtraLabelInput').value = entry && entry.extraLabel ? entry.extraLabel : ''
+  document.getElementById('webLoginExtraSelInput').value = entry && entry.extraSelector ? entry.extraSelector : ''
+  const extraVal = document.getElementById('webLoginExtraValueInput')
+  extraVal.value = ''
+  extraVal.placeholder = entry && entry.hasExtra ? t('vault.weblogin.form.password_keep_ph') : ''
+  const adv = document.querySelector('#webLoginPanel .web-login-advanced')
+  if (adv) adv.open = !!(entry && (entry.hasExtra || entry.userSelector || entry.passSelector))
   _renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])
   document.getElementById('webLoginPanelTitle').textContent = entry
     ? t('vault.weblogin.form.edit_title', { name: entry.origin })
@@ -13153,6 +13194,7 @@ function openWebLoginForm(id) {
 function closeWebLoginForm() {
   // The password never stays in the DOM once the form is closed or saved.
   document.getElementById('webLoginPassInput').value = ''
+  document.getElementById('webLoginExtraValueInput').value = ''
   document.getElementById('webLoginPanel').hidden = true
   _webLoginEditingId = null
 }
@@ -13169,18 +13211,32 @@ function closeWebLoginForm() {
     const passEl = document.getElementById('webLoginPassInput')
     const password = passEl.value
     const loginUrl = document.getElementById('webLoginUrlInput').value.trim()
+    const startUrl = document.getElementById('webLoginStartUrlInput').value.trim()
     const userSelector = document.getElementById('webLoginUserSelInput').value.trim()
     const passSelector = document.getElementById('webLoginPassSelInput').value.trim()
+    const extraLabel = document.getElementById('webLoginExtraLabelInput').value.trim()
+    const extraSelector = document.getElementById('webLoginExtraSelInput').value.trim()
+    const extraEl = document.getElementById('webLoginExtraValueInput')
+    const extraValue = extraEl.value
+    const editing = isEdit ? _webLogins.find(e => e.id === _webLoginEditingId) : null
+    const hadExtra = !!(editing && editing.hasExtra)
     const allowedAgents = [...document.querySelectorAll('#webLoginAgents input[type="checkbox"]:checked')].map(c => c.value)
     const missing = !isEdit && !origin ? ['webLoginOriginInput', 'vault.weblogin.form.origin_required']
       : !username ? ['webLoginUserInput', 'vault.weblogin.form.user_required']
       : !isEdit && !password ? ['webLoginPassInput', 'vault.weblogin.form.pass_required']
+      : extraValue && !extraSelector ? ['webLoginExtraSelInput', 'vault.weblogin.form.extra_selector_required']
+      : !extraValue && !hadExtra && (extraSelector || extraLabel) ? ['webLoginExtraValueInput', 'vault.weblogin.form.extra_value_required']
       : null
     if (missing) { document.getElementById(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }
-    const body = { username, loginUrl: loginUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
+    const body = { username, loginUrl: loginUrl || null, startUrl: startUrl || null, userSelector: userSelector || null, passSelector: passSelector || null, allowedAgents }
     if (!isEdit) body.origin = origin
     // On edit an empty password field keeps the stored one: the key is only sent when the owner typed a new one.
     if (password) body.password = password
+    // The extra field: a typed value sets it; on edit an empty value keeps the stored one, and an emptied selector
+    // removes the whole extra field.
+    if (extraValue) Object.assign(body, { extraValue, extraSelector, extraLabel: extraLabel || null })
+    else if (hadExtra && !extraSelector) body.extraValue = null
+    else if (hadExtra) Object.assign(body, { extraSelector, extraLabel: extraLabel || null })
     try {
       const res = await fetch(isEdit ? `/api/vault/web-logins/${encodeURIComponent(_webLoginEditingId)}` : '/api/vault/web-logins', {
         method: isEdit ? 'PUT' : 'POST',
@@ -13190,6 +13246,7 @@ function closeWebLoginForm() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { showToast(data.error || t('common.error_save'), 'error'); return }
       passEl.value = ''
+      extraEl.value = ''
       closeWebLoginForm()
       showToast(t(isEdit ? 'vault.weblogin.toast.updated' : 'vault.weblogin.toast.added'), 'success')
       _showWebLoginRestartNote(data.restartAgents)
@@ -16242,6 +16299,17 @@ async function loadChatThread(agentName) {
   }
 }
 
+// HOSTINGERMSGREPLY1208: the state of the owner's own message under its bubble, while no reply is drawn after it.
+// The reply is the close's result (chatWithReplies), so a delivered message still waits for it, and a closed one with
+// an empty result will never get one. A reply bubble is sent by the agent, so it never matches the owner here.
+function chatReplyHint(m) {
+  const owner = chatOwnerName()
+  if (!owner || m.from_agent !== owner) return ''
+  if (m.status === 'delivered') return t('messages.reply_hint.waiting')
+  if ((m.status === 'done' || m.status === 'failed') && !String(m.result || '').trim()) return t('messages.reply_hint.none')
+  return ''
+}
+
 function buildBubbleHtml(m) {
   const isOutgoing = m.from_agent === mainAgentId()
   // senderName stays the routing id (avatar lookup keys off it); senderLabel is
@@ -16251,6 +16319,7 @@ function buildBubbleHtml(m) {
   const when = m.created_at ? new Date(m.created_at * 1000).toLocaleString('hu-HU', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : ''
   const statusMetaRaw = MSG_STATUS_META[m.status] || { label: m.status || '', cls: 'badge' }
   const statusMeta = { ...statusMetaRaw, label: typeof statusMetaRaw.label === 'function' ? statusMetaRaw.label() : statusMetaRaw.label }
+  const replyHint = chatReplyHint(m)
   return `<div class="chat-bubble-row ${isOutgoing ? 'outgoing' : 'incoming'}" data-msg-id="${m.id}">
     ${!isOutgoing ? `<div class="chat-bubble-avatar">${chatAvatarHtml(senderName, 28)}</div>` : ''}
     <div class="chat-bubble ${isOutgoing ? 'bubble-out' : 'bubble-in'}">
@@ -16259,6 +16328,7 @@ function buildBubbleHtml(m) {
         <span class="bubble-id-chip">#${m.id}</span>
         <span class="badge ${statusMeta.cls}" style="font-size:10px">${escapeHtml(statusMeta.label)}</span>
         ${m.status === 'pending' && m.to_agent === mainAgentId() ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(t('messages.pending_main_hint'))}</span>` : ''}
+        ${replyHint ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(replyHint)}</span>` : ''}
         ${m.origin_note ? `<span class="badge" style="font-size:10px" title="Self-declared by the sender, not verified (card 06f062e4)">origin: ${escapeHtml(m.origin_note)}</span>` : ''}
       </div>
       <div class="bubble-text">${escapeHtml(m.content || '')}</div>
@@ -18261,8 +18331,11 @@ function onbRouterChoiceHtml(s) {
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="claude" checked>${escapeHtml(t('onboarding.router.choice_claude'))}</label>`
     + `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="onbAuthKind" value="router">${escapeHtml(t('onboarding.router.choice_router'))}</label>`
     + `</div>`
-    + `<div id="onbRouterSection" hidden>`
+    // HOSTINGERWIZKEY1208: a key already stored (the owner's session only learns it) is used when the field stays empty;
+    // a pasted one replaces it. The value never comes to the browser.
+    + `<div id="onbRouterSection" hidden${r.keyStored ? ' data-key-stored="1"' : ''}>`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.key_label'))}</label>`
+    + (r.keyStored ? `<div class="onb-hint" id="onbRouterKeyStored">${escapeHtml(t('onboarding.router.key_stored'))}</div>` : '')
     + `<input id="onbRouterKey" type="password" class="onb-input" placeholder="sk-hstgr-..." autocomplete="off">`
     + `<label class="form-label-sm">${escapeHtml(t('onboarding.router.model_label'))}</label>`
     + `<select id="onbRouterModel" class="onb-input">${opts}</select>`
@@ -18270,12 +18343,32 @@ function onbRouterChoiceHtml(s) {
     + `<div class="onb-hint">${escapeHtml(t('onboarding.router.more_models'))}</div>`
     + `</div>`
 }
+// ONBSETUPTOKEN1208: the Claude step's login, the same setup-token relay as Settings > Claude subscriptions
+// (/api/claude-plans/login/*) with target 'onboarding': the server stores the token where a pasted one goes (.env and
+// the fleet token file), the token never reaches the browser. It sits inside #onbClaudeSection, so the Hostinger
+// router choice hides it with the paste field, which stays as the fallback.
+function onbClaudeLoginHtml() {
+  return `<div class="onb-hint">${escapeHtml(t('onboarding.step1.login_hint'))}</div>`
+    + `<button class="btn-primary btn-compact" id="onbLoginBtn">${escapeHtml(t('onboarding.step1.login_btn'))}</button>`
+    + `<div id="onbLoginStep" hidden>`
+    + `<a class="btn-secondary btn-compact" id="onbLoginLink" href="#" target="_blank" rel="noopener noreferrer">${escapeHtml(t('settings.claude_plans.login.open_link'))}</a>`
+    + `<label class="form-label-sm" for="onbLoginUrl">${escapeHtml(t('settings.claude_plans.login.copy_hint'))}</label>`
+    + `<input id="onbLoginUrl" class="onb-input" readonly spellcheck="false">`
+    + `<button class="btn-secondary btn-compact" id="onbLoginCopyBtn">${escapeHtml(t('settings.claude_plans.login.copy_btn'))}</button>`
+    + `<label class="form-label-sm" for="onbLoginCode">${escapeHtml(t('settings.claude_plans.login.code'))}</label>`
+    + `<input id="onbLoginCode" class="onb-input" autocomplete="off" spellcheck="false">`
+    + `<button class="btn-primary btn-compact" id="onbLoginCodeBtn">${escapeHtml(t('settings.claude_plans.login.submit_code'))}</button>`
+    + `<button class="btn-secondary btn-compact" id="onbLoginCancelBtn">${escapeHtml(t('onboarding.step1.login_cancel'))}</button>`
+    + `</div>`
+    + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.paste_fallback'))}</div>`
+}
 function onbStep1Html(s) {
   return `<p>${escapeHtml(t('onboarding.step1.desc'))}</p>`
     + (s.claudeAuthPresent
       ? `<p class="onb-ok-line">${escapeHtml(t('onboarding.step1.auth_done'))}</p>`
       : onbRouterChoiceHtml(s)
         + `<div id="onbClaudeSection">`
+        + onbClaudeLoginHtml()
         + `<label class="form-label-sm">${escapeHtml(t('onboarding.step1.token_label'))}</label>`
         + `<input id="onbToken" type="password" class="onb-input" placeholder="sk-ant-oat01-..." autocomplete="off">`
         + `<div class="onb-hint">${escapeHtml(t('onboarding.step1.token_hint'))}</div>`
@@ -18362,17 +18455,80 @@ function wireOnboarding(step) {
       const cs = document.getElementById('onbClaudeSection')
       if (rs) rs.hidden = !router
       if (cs) cs.hidden = router
+      // ONBSETUPTOKEN1208: a login left running behind the hidden section would hold the relay for its whole timeout.
+      if (router) onbLoginReset(true)
     }))
+    // ONBSETUPTOKEN1208: the login (onbClaudeLoginHtml). cancel: also end the server side.
+    const onbLoginReset = (cancel) => {
+      const step = document.getElementById('onbLoginStep')
+      const btn = document.getElementById('onbLoginBtn')
+      if (cancel && step && !step.hidden) fetch('/api/claude-plans/login/cancel', { method: 'POST' }).catch(() => { /* the server ends it on its own timeout */ })
+      if (step) step.hidden = true
+      if (btn) { btn.hidden = false; btn.disabled = false }
+    }
+    const loginBtn = document.getElementById('onbLoginBtn')
+    if (loginBtn) loginBtn.addEventListener('click', async () => {
+      loginBtn.disabled = true; onbMsg(t('settings.claude_plans.login.starting'))
+      try {
+        const res = await fetch('/api/claude-plans/login/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'onboarding' }) })
+        const d = await res.json().catch(() => null)
+        if (!res.ok || !d || typeof d.url !== 'string') {
+          loginBtn.disabled = false
+          if (await onbOwnerRefused(d)) return
+          onbMsg(d && d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : claudePlanLoginErrorText(d), true)
+          return
+        }
+        document.getElementById('onbLoginLink').href = safeHref(d.url) || '#'
+        document.getElementById('onbLoginUrl').value = d.url
+        document.getElementById('onbLoginCode').value = ''
+        document.getElementById('onbLoginStep').hidden = false
+        loginBtn.hidden = true
+        onbMsg(t('settings.claude_plans.login.waiting_code'))
+      } catch { loginBtn.disabled = false; onbMsg(t('onboarding.error'), true) }
+    })
+    const loginCopyBtn = document.getElementById('onbLoginCopyBtn')
+    if (loginCopyBtn) loginCopyBtn.addEventListener('click', async () => {
+      const field = document.getElementById('onbLoginUrl')
+      if (!field.value) return
+      try { await navigator.clipboard.writeText(field.value); onbMsg(t('settings.claude_plans.login.copied')) } catch { field.focus(); field.select() }
+    })
+    const loginCodeBtn = document.getElementById('onbLoginCodeBtn')
+    if (loginCodeBtn) loginCodeBtn.addEventListener('click', async () => {
+      const code = (document.getElementById('onbLoginCode').value || '').trim()
+      if (!code) return
+      loginCodeBtn.disabled = true; onbMsg(t('settings.claude_plans.login.checking'))
+      try {
+        const res = await fetch('/api/claude-plans/login/code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+        const d = await res.json().catch(() => null)
+        loginCodeBtn.disabled = false
+        if (!res.ok) {
+          // A mistyped code leaves the login waiting; anything else has ended it.
+          if (!(d && d.code === 'bad-code')) onbLoginReset(false)
+          if (await onbOwnerRefused(d)) return
+          onbMsg(d && d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : claudePlanLoginErrorText(d), true)
+          return
+        }
+        onbLoginReset(false)
+        // The same answer as the paste below (storeClaudeCredential on the server).
+        if (d.restartError) { onbMsg(t('onboarding.step1.saved_restart_failed', { cmd: d.restartCommand || '' }), true); setTimeout(refreshOnboarding, 6000); return }
+        if (d.restarted) { onbMsg(t('onboarding.step1.saved_restarted')); setTimeout(refreshOnboarding, 2500); return }
+        onbMsg(d.verified ? t('onboarding.step1.saved_verified') : t('onboarding.step1.saved_unverified'))
+        await refreshOnboarding()
+      } catch { loginCodeBtn.disabled = false; onbMsg(t('onboarding.error'), true) }
+    })
+    const loginCancelBtn = document.getElementById('onbLoginCancelBtn')
+    if (loginCancelBtn) loginCancelBtn.addEventListener('click', () => { onbLoginReset(true); onbMsg('') })
     if (authBtn) authBtn.addEventListener('click', async () => {
       const router = onbRouterSelected()
       const token = router ? '' : (document.getElementById('onbToken').value || '').trim()
       const routerKey = router ? (document.getElementById('onbRouterKey').value || '').trim() : ''
       const routerModel = router ? (document.getElementById('onbRouterModel').value || '') : ''
-      if (router && !routerKey) { onbMsg(t('onboarding.router.key_empty'), true); return }
+      const useStored = router && !routerKey && !!(document.getElementById('onbRouterSection') || { dataset: {} }).dataset.keyStored
+      if (router && !routerKey && !useStored) { onbMsg(t('onboarding.router.key_empty'), true); return }
       if (!router && !token) { onbMsg(t('onboarding.step1.token_empty'), true); return }
       authBtn.disabled = true; onbMsg(t('onboarding.saving'))
       try {
-        const payload = router ? { routerKey, routerModel } : { token }
+        const payload = useStored ? { useStoredRouterKey: true, routerModel } : router ? { routerKey, routerModel } : { token }
         const res = await fetch('/api/onboarding/claude-auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         const d = await res.json().catch(() => ({}))
         if (!res.ok) { authBtn.disabled = false; if (await onbOwnerRefused(d)) return; onbMsg(d.code === 'owner_session_required' ? t('onboarding.step1.owner_login_required') : onbAuthErrorText(d, router), true); return }

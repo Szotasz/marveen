@@ -129,6 +129,14 @@ Javítás: a claude.ai-os mezőben állítsd a `channelsEnabled` értékét `tru
 
 Ellenőrzés: a `/status` parancs Skipped sources sora. A dashboard Gromzo-kártyája is jelzi, ha az ügynök config-mappájában álló `remote-settings.json` (a szervezeti beállítás helyi gyorsítótára) kiveszi a Gromzo csatornát, vagy ha az ügynök legfrissebb Gromzo MCP-naplójában ott a `Channel notifications skipped: plugin gromzo-channel ... approved channels allowlist` sor.
 
+### Ha a lista kihagyja a fő csatornát (csatorna-őr)
+
+Ha a gépedi `managed-settings.json`-ban van `allowedChannelPlugins` lista, az felváltja az alapértelmezettet. Amelyik csatorna pluginja nincs rajta, annak a bejövő üzeneteit a Claude Code a session következő indulásától eldobja, miközben a bot fut és a válaszok kimennek. Ez akkor fordul elő, ha egy másik csatorna beállítása úgy hozza létre a listát, hogy a már használt csatornát nem veszi fel rá.
+
+A dashboard ezt három jelből veszi észre, és riasztást küld a tulajdonosnak: a lista kihagyja a fő csatorna pluginját; a session MCP-naplójában ott a „Channel notifications skipped” sor; vagy (Telegramon) a plugin naplózott egy üzenetet, de egy perc múlva sincs nyoma a session transcriptjében. A `channels.sh` induláskor ugyanezt kiírja. A riasztás tartalmazza a javító parancsot (`scripts/lib/managed-settings-write.py ... --add-plugin <plugin>@<marketplace>`, root joggal); utána indítsd újra a sessiont. Az őr csak jelez: nem ír a fájlba, és nem indít újra semmit.
+
+Az őr csak a fő session elsődleges csatornáját figyeli. Az ugyanazon a sessionön futó második csatorna pluginját (`CHANNEL_PLUGINS_EXTRA`) nem: ha a lista azt hagyja ki, nem megy riasztás, ezért kézzel nézd meg, hogy a `<plugin>@<marketplace>` eleme rajta van-e a listán.
+
 ### Parancsok a fő chatben (kör nélkül)
 
 A tulajdonos slash-parancsaira (`/status`, `/queue`, `/runs`, `/model`, `/usage`, …) a Marveen **ugyanabban a chatben, ugyanazzal a bottal** válaszol, mért adatból, **fő-session kör nélkül** (0 modell-token). Külön bot, token, beállítás nem kell.
