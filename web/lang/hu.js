@@ -107,7 +107,7 @@ window._i18n.hu = {
   'nav.agentCatalog': "Ügynök-katalógus",
   'nav.new_badge': "ÚJ",
   'agentCatalog.page_title': "Ügynök-katalógus",
-  'agentCatalog.page_subtitle': "Kész ügynökök a marveen.io-ról, ellenőrizve telepítve.",
+  'agentCatalog.page_subtitle': "Kész ügynökök a marveen.io-ról, ellenőrzötten telepítve.",
   'agentCatalog.loading': "Betöltés...",
   'agentCatalog.empty': "A katalógusban most nincs ügynök.",
   'agentCatalog.connected_as': "Összekapcsolva: {label}",
