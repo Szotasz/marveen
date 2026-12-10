@@ -238,7 +238,7 @@ describe('the version 2 list', () => {
       'https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&page_size=1000&page_token=p1',
       'https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&page_size=1000&page_token=p2',
     ])
-    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0 }])
+    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0, language_out_of_shape: 0 }])
   })
 
   it('a page token is encoded into the address, and the pages stop at five', async () => {
@@ -557,7 +557,7 @@ describe('the save lists (providerLists): the same reads and caps as the list', 
     expect(leftLines()).toEqual([])
     const gv = [gvPage([...GV, ['9digit', 'Nine']])]
     await providerLists('gemini', GE_KEY, deps({ b: { gv } }).d)
-    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0 }])
+    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 1, deprecated: 0, language_out_of_shape: 0 }])
   })
 
   it('ElevenLabs and anything else: nothing to choose from', async () => {
@@ -646,13 +646,46 @@ describe('Gemini voice names', () => {
     expect(row.name.endsWith(`${SEP}de-DE`)).toBe(true)
   })
 
-  it('a language code out of shape is not shown, and the voice counts as a base voice with its plain name', async () => {
-    // the last one's id does start with its code, lowercase: only the code's shape keeps it from the shown name
+  it('a language code there but out of shape: not a base voice (a new code shape never floods the plain view), plain name, counted', async () => {
+    // each id starts with its code, lowercase, where it has one: only the code's shape decides here
     const odd: Array<[string, string, string]> = [['xx-yy-fixture-odd', 'Fixture Odd', 'xx-YY\u0007'], ['de-de-fixture-under', 'Fixture Under', 'de_DE'],
       ['de-de-x-fixture-long', 'Fixture Long', 'de-DE-x']]
-    const ge = await gem(undefined, {}, [...ALL, ...odd])
-    expect(ge.voices.filter((v) => v.id.includes('fixture-')).map((v) => [v.id, v.name])).toEqual([
+    const plain = await gem(undefined, {}, [...ALL, ...odd])
+    expect(plain.voices.map((v) => v.id)).toEqual(['zephyr', 'achernar', 'achird', 'algenib', 'charon', 'kore', 'puck'])
+    expect(plain.voices_more).toBe(true)
+    expect(leftLines()).toContainEqual({ provider: 'gemini', list: 'voices', out_of_shape: 0, deprecated: 0, language_out_of_shape: 3 })
+    // a search finds them, with the plain name: the code is not shown and not searched
+    const hit = await gem('fixture', {}, [...ALL, ...odd])
+    expect(hit.voices.filter((v) => odd.some(([id]) => id === v.id)).map((v) => [v.id, v.name])).toEqual([
       ['de-de-x-fixture-long', 'Fixture Long'], ['xx-yy-fixture-odd', 'Fixture Odd'], ['de-de-fixture-under', 'Fixture Under']])
+    expect((await gem('de_DE', {}, [...ALL, ...odd])).voices).toEqual([])
+  })
+
+  it('a voice with no language code at all is a base voice; a code that is not a string is there, so not', async () => {
+    const page = { voices: [{ id: 'fxnocode', display_name: 'Fixture No Code', type: 'prebuilt' },
+      { id: 'fxnullcode', display_name: 'Fixture Null Code', type: 'prebuilt', language_code: null },
+      { id: 'fxnumcode', display_name: 'Fixture Num Code', type: 'prebuilt', language_code: 7 }] }
+    const { out } = await build({ provider: 'gemini' }, { set: { VOICE_LIVE_GEMINI_VOICE: '' }, b: { gv: [page] } })
+    const ge = out.providers[0]
+    expect(ge.voices).toEqual([{ id: 'fxnocode', name: 'Fixture No Code' }, { id: 'fxnullcode', name: 'Fixture Null Code' }])
+    expect(ge.voices_more).toBe(true)
+    expect(leftLines()).toEqual([{ provider: 'gemini', list: 'voices', out_of_shape: 0, deprecated: 0, language_out_of_shape: 1 }])
+  })
+
+  it('mxd takes the new names: the middle dot and the numbered guard, at the 64 limit (marveen-mxd src/dash.rs:169-170, 192)', async () => {
+    // mxd's name rule is shown_text_ok: not empty, at most 64 characters, no char::is_control (Unicode Cc). U+00B7 is Po,
+    // "(" and ")" are Ps and Pe, so only the length can refuse a name. The worst case here: a 64-character name, twice,
+    // in a language, so the second row carries both the code and the " (2)".
+    const long = 'Ű'.repeat(64)
+    const twins: Array<[string, string, string]> = [['de-de-fixture-long-a', long, 'de-DE'], ['de-de-fixture-long-b', long, 'de-DE']]
+    const ge = await gem('de-de', {}, [...ALL, ...twins])
+    const rows = ge.voices.filter((v) => v.id.startsWith('de-de-fixture-long'))
+    expect(rows.map((v) => [Array.from(v.name).length, v.name.endsWith(`${SEP}de-DE`), v.name.endsWith(`${SEP}de-DE (2)`)]))
+      .toEqual([[64, true, false], [64, false, true]])
+    expect(['\u00b7', '(', ')'].map((c) => /\p{Cc}/u.test(c))).toEqual([false, false, false])
+    // the mirror bites: one character more and mxd refuses the whole answer
+    const over = { default: null, providers: [{ ...ge, voices: [{ id: 'fxover', name: `${rows[1].name}x` }] }] }
+    expect(mxdV2Ok(over)).toBe(false)
   })
 
   it('a row carries id and name only: the language and the base flag stay in the server', async () => {
