@@ -33,7 +33,7 @@ import {
   type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
 } from './voice-token.js'
 import {
-  VOICE_LIST_CACHE_MS, VOICE_OPTIONS_MAX_BYTES, cleanVoiceName, elevenLabsVoices,
+  VOICE_LIST_CACHE_MS, VOICE_NAME_MAX, VOICE_OPTIONS_MAX_BYTES, cleanVoiceName, elevenLabsVoices,
   type VoiceListCache, type VoiceOption,
 } from './voice-options.js'
 
@@ -182,25 +182,63 @@ export async function readGeminiModels(key: string, fetch: VoiceFetch): Promise<
   return { models, left }
 }
 
-/** Gemini's prebuilt voices, every page (at most VOICE_LIST_PAGES_MAX), in the save's voice shape. */
-export async function readGeminiVoices(key: string, fetch: VoiceFetch): Promise<{ voices: VoiceOption[]; left: Left }> {
+/** A Gemini language code as the list measured it (GEMVOICENAMES1210, the 12-09 sample: aa-AA, aa-999, aaa-AA). It is
+ *  shown next to a name, so nothing else gets in. */
+export const GEMINI_LANGUAGE_RE = /^[a-z]{2,3}-(?:[A-Z]{2}|[0-9]{3})$/
+/** Between a name and its language code: "Authoritative Advisor 1 · de-DE". */
+export const GEMINI_LANGUAGE_SEP = ' \u00b7 '
+
+/** A name with something after it, still within VOICE_NAME_MAX (mxd refuses the whole list over 64 characters, so
+ *  the name gives way, never the suffix). */
+function nameWith(name: string, suffix: string): string {
+  return Array.from(name).slice(0, VOICE_NAME_MAX - Array.from(suffix).length).join('') + suffix
+}
+
+export interface GeminiVoices {
+  /** The save's voice shape: every voice, its id and its shown name. */
+  voices: VoiceOption[]
+  /** The base voices: the ones offered without a search word. */
+  base: ReadonlySet<string>
+  /** A voice's language code, where it has one in shape. */
+  language: ReadonlyMap<string, string>
+  left: Left
+}
+
+/** Gemini's prebuilt voices, every page (at most VOICE_LIST_PAGES_MAX), in the save's voice shape.
+ *
+ *  GEMVOICENAMES1210: the list repeats names across languages ("Authoritative Advisor 1" is 30 voices, one per
+ *  language), so a voice in a language is shown as "Name · language code". A base voice is one whose id does not
+ *  start with its own language code, lowercase, and a hyphen: in the 12-09 sample 2120 of 2150 ids do and the 30 that
+ *  do not are the star-named base voices (zephyr, puck, ...), which keep their plain name. A voice with no language
+ *  code in shape counts as a base voice, with its plain name. */
+export async function readGeminiVoices(key: string, fetch: VoiceFetch): Promise<GeminiVoices> {
   const left: Left = { shape: 0, deprecated: 0 }
   const out = new Map<string, string>()
+  const base = new Set<string>()
+  const language = new Map<string, string>()
   let token = ''
   for (let page = 0; page < VOICE_LIST_PAGES_MAX; page++) {
     const url = `${GEMINI_API}/v1beta/voices?type=prebuilt&page_size=1000${token === '' ? '' : `&page_token=${encodeURIComponent(token)}`}`
     const body = await getJson(fetch, url, { [GEMINI_KEY_HEADER]: key })
     if (!Array.isArray(body.voices)) throw new VoiceTokenError('provider_bad_reply')
     for (const item of body.voices) {
-      const v = item as { id?: unknown; display_name?: unknown } | null
+      const v = item as { id?: unknown; display_name?: unknown; language_code?: unknown } | null
       if (!v || typeof v.id !== 'string') continue
       if (!VOICE_FIELD_RE.test(v.id)) { left.shape++; continue }
-      if (!out.has(v.id)) out.set(v.id, shown(v.display_name, v.id))
+      if (out.has(v.id)) continue
+      const lang = typeof v.language_code === 'string' && GEMINI_LANGUAGE_RE.test(v.language_code) ? v.language_code : ''
+      if (lang !== '') language.set(v.id, lang)
+      if (lang === '' || !v.id.startsWith(`${lang.toLowerCase()}-`)) {
+        base.add(v.id)
+        out.set(v.id, shown(v.display_name, v.id))
+      } else {
+        out.set(v.id, nameWith(shown(v.display_name, v.id), `${GEMINI_LANGUAGE_SEP}${lang}`))
+      }
     }
     token = typeof body.next_page_token === 'string' ? body.next_page_token : ''
     if (token === '') break
   }
-  return { voices: [...out].map(([id, name]) => ({ id, name })), left }
+  return { voices: [...out].map(([id, name]) => ({ id, name })), base, language, left }
 }
 
 /** The search word over a list: case-insensitive, in the id or the shown name. */
@@ -220,6 +258,35 @@ function pick(voices: readonly VoiceOption[], configured: string, query: string 
   const rest = hits.filter((v) => !first.includes(v)).sort(byKey)
   const all = [...first, ...rest]
   return { voices: all.slice(0, VOICE_LIST_MAX), more: all.length > VOICE_LIST_MAX }
+}
+
+/** No two rows of one answer read the same (Marveen 94230, GEMVOICENAMES1210): a name met again gets " (2)",
+ *  " (3)" ..., within VOICE_NAME_MAX. Name and language code are unique in the measured list, so this is the guard
+ *  for a provider that one day repeats a pair. */
+export function distinctNames(voices: readonly VoiceOption[]): VoiceOption[] {
+  const used = new Set<string>()
+  return voices.map((v) => {
+    let name = v.name
+    for (let n = 2; used.has(name); n++) name = nameWith(v.name, ` (${n})`)
+    used.add(name)
+    return name === v.name ? v : { ...v, name }
+  })
+}
+
+/** Gemini's choice (GEMVOICENAMES1210). Without a search word: the configured voice first (a base voice or not),
+ *  then the base voices only; voices_more stays true while voices wait for a search. With one: every voice whose id,
+ *  shown name or language code holds it. */
+function pickGemini(read: GeminiVoices, configured: string, query: string | undefined): { voices: VoiceOption[]; more: boolean } {
+  const want = configured.toLocaleLowerCase()
+  if (query === undefined) {
+    const offered = read.voices.filter((v) => read.base.has(v.id) || (want !== '' && v.id.toLocaleLowerCase() === want))
+    const picked = pick(offered, configured, undefined)
+    return { voices: distinctNames(picked.voices), more: picked.more || offered.length < read.voices.length }
+  }
+  const q = query.normalize('NFC').toLocaleLowerCase()
+  const hits = read.voices.filter((v) => matches(v, query) || (read.language.get(v.id) ?? '').toLocaleLowerCase().includes(q))
+  const picked = pick(hits, configured, undefined)
+  return { voices: distinctNames(picked.voices), more: picked.more }
 }
 
 function logLeft(provider: string, list: string, left: Left): void {
@@ -282,7 +349,7 @@ async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   try {
     if (voices.status === 'rejected') throw voices.reason
     const read = voices.value
-    const picked = pick(read.voices, configured, req.query)
+    const picked = pickGemini(read, configured, req.query)
     out.voice_choice = read.voices.length > 0
     out.voices = picked.voices
     if (picked.more) out.voices_more = true

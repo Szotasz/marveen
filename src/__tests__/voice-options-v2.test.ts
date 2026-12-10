@@ -93,7 +93,13 @@ const GM_KEPT = ['gemini-2.5-flash-native-audio-latest', 'gemini-2.5-flash-nativ
   'gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live']
 const GV: Array<[string, string]> = [['achernar', 'Achernar'], ['achird', 'Achird'], ['algenib', 'Algenib'], ['am-et-assistant-1', 'Digital Assistant 1'],
   ['charon', 'Charon'], ['kore', 'Kore'], ['puck', 'Puck'], ['zephyr', 'Zephyr']]
-const gvPage = (rows: Array<[string, string]>, next?: string) => ({ voices: rows.map(([id, name]) => ({ id, display_name: name, type: 'prebuilt' })), ...(next ? { next_page_token: next } : {}) })
+// The measured item shape (GEMVOICENAMES1210): a base voice's id has no language prefix and is en-US; any other id
+// starts with its language code, lowercase ("am-et-..." is am-ET). A row may give its own language code.
+const langOf = (id: string) => (/^[a-z]{2,3}-[a-z0-9]{2,3}-/.test(id) ? id.replace(/^([a-z]{2,3})-([a-z0-9]{2,3})-.*$/, (_m, l: string, r: string) => `${l}-${r.toUpperCase()}`) : 'en-US')
+const gvPage = (rows: Array<[string, string] | [string, string, string]>, next?: string) => ({
+  voices: rows.map(([id, name, lang]) => ({ id, display_name: name, type: 'prebuilt', language_code: lang ?? langOf(id) })),
+  ...(next ? { next_page_token: next } : {}),
+})
 // Invented, 20 characters, the measured shape: letters and digits, some with a digit first.
 const EL_IDS = ['Fx0aBcDeFgHiJkLmNoPq', '7Fx1aBcDeFgHiJkLmNoP', 'Fx2aBcDeFgHiJkLmNoPq', '3Fx3aBcDeFgHiJkLmNoP']
 const elBody = (ids = EL_IDS) => ({ voices: ids.map((id, i) => ({ voice_id: id, name: `Fixture Voice ${i}`, category: 'premade' })), has_more: false })
@@ -182,8 +188,10 @@ describe('the version 2 list', () => {
           models: GM_KEPT.map((id) => ({ id, name: GM_BIDI.find(([g]) => g === id)![1] })),
           voice_choice: true,
           // The configured "Zephyr" is the list's "zephyr" (Gemini takes either, Marveen 93519): first, then by name.
+          // Without a search word only the base voices (GEMVOICENAMES1210): the am-ET voice waits for a search.
           voices: [['zephyr', 'Zephyr'], ['achernar', 'Achernar'], ['achird', 'Achird'], ['algenib', 'Algenib'], ['charon', 'Charon'],
-            ['am-et-assistant-1', 'Digital Assistant 1'], ['kore', 'Kore'], ['puck', 'Puck']].map(([id, name]) => ({ id, name })),
+            ['kore', 'Kore'], ['puck', 'Puck']].map(([id, name]) => ({ id, name })),
+          voices_more: true,
           model: 'gemini-4-live', voice: 'Zephyr' },
       ],
     })
@@ -222,7 +230,8 @@ describe('the version 2 list', () => {
   it('Gemini voices: every page is read, the token goes back encoded, and a voice out of the save shape is counted', async () => {
     const pages = [gvPage(GV.slice(0, 3), 'p1'), gvPage([...GV.slice(3, 6), ['9digit', 'Nine']], 'p2'), gvPage(GV.slice(6))]
     const { out, seen } = await build({ provider: 'gemini' }, { b: { gv: pages } })
-    expect(out.providers[0].voices).toHaveLength(GV.length)
+    // every base voice of the three pages; the one am-ET voice waits for a search (GEMVOICENAMES1210)
+    expect(out.providers[0].voices).toHaveLength(GV.length - 1)
     const voiceUrls = seen.filter((s) => s.url.includes('/v1beta/voices')).map((s) => s.url)
     expect(voiceUrls).toEqual([
       'https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&page_size=1000',
@@ -555,5 +564,105 @@ describe('the save lists (providerLists): the same reads and caps as the list', 
     const { d, seen } = deps()
     expect(await providerLists('elevenlabs', EL_KEY, d)).toEqual({ models: null, transcribe: null, voices: null })
     expect(seen).toEqual([])
+  })
+})
+
+// GEMVOICENAMES1210 (owner on an iPhone, build 43: "Authoritative Advisor 1" five times in a row). Invented voices in
+// the measured item shape: the base voices keep their plain name, a voice in a language reads "Name · code".
+describe('Gemini voice names', () => {
+  const SEP = ' · '
+  const NAMED: Array<[string, string, string]> = [
+    ['de-de-fixture-advisor-1', 'Fixture Advisor 1', 'de-DE'],
+    ['fr-fr-fixture-advisor-1', 'Fixture Advisor 1', 'fr-FR'],
+    ['en-au-fixture-advisor-1', 'Fixture Advisor 1', 'en-AU'],
+    ['ar-001-fixture-advisor-1', 'Fixture Advisor 1', 'ar-001'],
+    ['cmn-cn-fixture-guide', 'Fixture Guide', 'cmn-CN'],
+  ]
+  const ALL = [...GV.filter(([id]) => !id.includes('-')), ...NAMED]
+  const gem = async (query: string | undefined, set: Record<string, string> = {}, rows: Array<[string, string] | [string, string, string]> = ALL) => {
+    const { out } = await build({ provider: 'gemini', ...(query === undefined ? {} : { query }) }, { set, b: { gv: [gvPage(rows)] } })
+    expect(mxdV2Ok(out)).toBe(true)
+    return out.providers.find((p) => p.id === 'gemini')!
+  }
+  const names = (ge: { voices: Array<{ name: string }> }) => ge.voices.map((v) => v.name)
+  const distinct = (ge: { voices: Array<{ name: string }> }) => expect(new Set(names(ge)).size).toBe(ge.voices.length)
+
+  it('without a search word: the configured base voice first, then the base voices only, and more waits for a search', async () => {
+    const ge = await gem(undefined)
+    expect(ge.voices.map((v) => v.id)).toEqual(['zephyr', 'achernar', 'achird', 'algenib', 'charon', 'kore', 'puck'])
+    expect(ge.voices_more).toBe(true)
+    distinct(ge)
+  })
+
+  it('a configured voice in a language is first in the plain view too, with its language', async () => {
+    const ge = await gem(undefined, { VOICE_LIVE_GEMINI_VOICE: 'fr-fr-fixture-advisor-1' })
+    expect(ge.voices[0]).toEqual({ id: 'fr-fr-fixture-advisor-1', name: `Fixture Advisor 1${SEP}fr-FR` })
+    expect(ge.voices.slice(1).map((v) => v.id)).toEqual(['achernar', 'achird', 'algenib', 'charon', 'kore', 'puck', 'zephyr'])
+    expect(ge.voice).toBe('fr-fr-fixture-advisor-1')
+    distinct(ge)
+  })
+
+  it('only base voices and nothing else: no more flag', async () => {
+    const ge = await gem(undefined, {}, GV.filter(([id]) => !id.includes('-')))
+    expect(ge).not.toHaveProperty('voices_more')
+  })
+
+  it('a search finds every same-named voice, each with its language code, so no two rows read the same', async () => {
+    const ge = await gem('advisor')
+    expect(names(ge)).toEqual([`Fixture Advisor 1${SEP}ar-001`, `Fixture Advisor 1${SEP}de-DE`, `Fixture Advisor 1${SEP}en-AU`, `Fixture Advisor 1${SEP}fr-FR`])
+    expect(ge).not.toHaveProperty('voices_more')
+    distinct(ge)
+  })
+
+  it('the search matches the language code too, in any case', async () => {
+    expect((await gem('DE-de')).voices.map((v) => v.id)).toEqual(['de-de-fixture-advisor-1'])
+    expect((await gem('ar-001')).voices.map((v) => v.id)).toEqual(['ar-001-fixture-advisor-1'])
+    expect((await gem('cmn-CN')).voices.map((v) => v.id)).toEqual(['cmn-cn-fixture-guide'])
+    // the base voices are en-US: a search for it finds them by their code, with their plain names (the configured first)
+    const us = await gem('en-us')
+    expect(us.voices.map((v) => v.id)).toEqual(['zephyr', 'achernar', 'achird', 'algenib', 'charon', 'kore', 'puck'])
+    expect(names(us)).toEqual(['Zephyr', 'Achernar', 'Achird', 'Algenib', 'Charon', 'Kore', 'Puck'])
+  })
+
+  it('a provider that repeats a name and language pair: still no two rows alike, the later one numbered', async () => {
+    const twins: Array<[string, string, string]> = [['de-de-fixture-twin-a', 'Fixture Twin', 'de-DE'], ['de-de-fixture-twin-b', 'Fixture Twin', 'de-DE']]
+    const ge = await gem('twin', {}, [...ALL, ...twins])
+    expect(names(ge)).toEqual([`Fixture Twin${SEP}de-DE`, `Fixture Twin${SEP}de-DE (2)`])
+    // two base voices with one name: the same rule
+    const plain = await gem(undefined, { VOICE_LIVE_GEMINI_VOICE: '' }, [['fxbase', 'Fixture Base'], ['fxbasetwo', 'Fixture Base']])
+    expect(names(plain)).toEqual(['Fixture Base', 'Fixture Base (2)'])
+  })
+
+  it('no answer ever has two equal names, over every search here (Marveen 94230)', async () => {
+    const twins: Array<[string, string, string]> = [['de-de-fixture-twin-a', 'Fixture Twin', 'de-DE'], ['de-de-fixture-twin-b', 'Fixture Twin', 'de-DE']]
+    for (const q of [undefined, 'fixture', 'a', 'de', 'twin', '-', 'e']) distinct(await gem(q, {}, [...ALL, ...twins]))
+  })
+
+  it('a long name gives way to the language code: within 64 characters, the code kept whole', async () => {
+    const long = 'Ű'.repeat(64)
+    const ge = await gem('de-de', {}, [...ALL, ['de-de-fixture-long', long, 'de-DE']])
+    const row = ge.voices.find((v) => v.id === 'de-de-fixture-long')!
+    expect(Array.from(row.name)).toHaveLength(64)
+    expect(row.name.endsWith(`${SEP}de-DE`)).toBe(true)
+  })
+
+  it('a language code out of shape is not shown, and the voice counts as a base voice with its plain name', async () => {
+    // the last one's id does start with its code, lowercase: only the code's shape keeps it from the shown name
+    const odd: Array<[string, string, string]> = [['xx-yy-fixture-odd', 'Fixture Odd', 'xx-YY\u0007'], ['de-de-fixture-under', 'Fixture Under', 'de_DE'],
+      ['de-de-x-fixture-long', 'Fixture Long', 'de-DE-x']]
+    const ge = await gem(undefined, {}, [...ALL, ...odd])
+    expect(ge.voices.filter((v) => v.id.includes('fixture-')).map((v) => [v.id, v.name])).toEqual([
+      ['de-de-x-fixture-long', 'Fixture Long'], ['xx-yy-fixture-odd', 'Fixture Odd'], ['de-de-fixture-under', 'Fixture Under']])
+  })
+
+  it('a row carries id and name only: the language and the base flag stay in the server', async () => {
+    const ge = await gem('fixture')
+    for (const v of ge.voices) expect(Object.keys(v).sort()).toEqual(['id', 'name'])
+  })
+
+  it('the save list still has every voice, a voice in a language included', async () => {
+    const { d } = deps({ b: { gv: [gvPage(ALL)] } })
+    const lists = await providerLists('gemini', GE_KEY, d)
+    expect(lists.voices!.map((v) => v.id).sort()).toEqual(ALL.map(([id]) => id).sort())
   })
 })
