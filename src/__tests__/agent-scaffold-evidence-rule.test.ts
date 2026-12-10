@@ -39,10 +39,12 @@ describe('evidence-rule scaffold block', () => {
     expect(re.slice(0, 300)).toContain('[\\\\s\\\\S]*?')
   })
 
-  it('ensureEvidenceSection is exported and writes atomically', () => {
+  it('ensureEvidenceSection is exported and writes through the hand-line guard', () => {
+    // writeGeneratedClaudeMd writes atomically and keeps lines a human added
+    // inside the block (GENBLOCKKEZI1013, generated-block-preserve.test.ts).
     expect(SCAFFOLD).toContain('export function ensureEvidenceSection(')
     const fn = SCAFFOLD.slice(SCAFFOLD.indexOf('export function ensureEvidenceSection('))
-    expect(fn.slice(0, 1200)).toContain('atomicWriteFileSync')
+    expect(fn.slice(0, 1200)).toContain("writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'evidence-rule')")
   })
 
   it('resolves the main agent CLAUDE.md at PROJECT_ROOT, sub-agents under agentDir', () => {
@@ -53,8 +55,11 @@ describe('evidence-rule scaffold block', () => {
   })
 
   it('returns without writing when the computed block is unchanged', () => {
+    // The no-write branch lives in writeGeneratedClaudeMd (updated === existing).
     const fn = SCAFFOLD.slice(SCAFFOLD.indexOf('export function ensureEvidenceSection('))
-    expect(fn.slice(0, 1200)).toContain('if (updated === existing) return')
+    expect(fn.slice(0, 1200)).toContain('writeGeneratedClaudeMd(')
+    const GUARD = readFileSync(join(__dirname, '..', 'web', 'generated-block-preserve.ts'), 'utf-8')
+    expect(GUARD).toContain('if (updated === existing) {')
   })
 
   it('is applied to the main agent on startup and to every sub-agent on respawn', () => {

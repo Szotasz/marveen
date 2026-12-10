@@ -12,6 +12,7 @@ import { runAgent } from '../agent.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '../config-registry.js'
+import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
@@ -4631,8 +4632,7 @@ export function ensureEvidenceSection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'evidence-rule')
 }
 
 // Idempotently ensures the autonomy-wiring block is present and current in the
@@ -4671,8 +4671,7 @@ export function ensureMcpListChannelSection(name: string, hasChannel: (name: str
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'mcp-list-channel')
 }
 
 // ---- Message close: notify:false for an incoming report (ACKONCLOSE927) ----
@@ -4752,8 +4751,7 @@ export function ensureMessageCloseSection(name: string): void {
     ? existing.replace(MSGCLOSE_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'message-close')
 }
 
 // ---- Long background work: checkpoint and resume (BGCHECKPOINT1008) ----
@@ -4814,8 +4812,7 @@ export function ensureBackgroundCheckpointSection(name: string): void {
     ? existing.replace(BGCHECKPOINT_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'background-checkpoint')
 }
 
 // ---- Backslash before an at-sign in delivered text (ENVATLEAK1114) ----
@@ -4870,8 +4867,7 @@ export function ensurePaneAtEscapeSection(name: string): void {
     ? existing.replace(PANEATESC_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'pane-at-escape')
 }
 
 // ---- The agent's SOUL.md in its own context (SOULNOLOAD1114) ----
@@ -5010,8 +5006,7 @@ export function ensureAutonomySection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'autonomy-wiring')
 }
 
 // Idempotently ensures the fleet roster block is present and current in the
@@ -5048,8 +5043,7 @@ export function ensureFleetRosterSection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'fleet-roster')
 }
 
 /** PR-I4 (plan 8.4, v1.2.4): the marked fleet-roster block for `name`, as ensureFleetRosterSection writes it; the
@@ -5105,8 +5099,7 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
       ? PACKAGE_SHELL_PREFIX_TEXT + '\n' + block + '\n' + existing.slice(PACKAGE_SHELL_PREFIX_TEXT.length)
       : existing.trimEnd() + '\n\n' + block + '\n'
   }
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'fleet-base-rules')
 }
 
 // HOSTMOVE923: the CLAUDE.md side of the same re-anchoring (see
@@ -5299,8 +5292,7 @@ export function ensureSkillsPathTrapSection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'skills-path-trap')
 }
 
 const SKILL_SECTION_HEADING = '## Öntanulás és Skill rendszer'
@@ -5485,8 +5477,7 @@ export function ensureSystemDirectiveAuthSection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'system-directive-auth')
 }
 
 // X-Agent-Id fejléc a memória-hívásokhoz (kártya 29c8cf33, A) opció).
@@ -5570,8 +5561,7 @@ export function ensureAgentIdHeaderSection(name: string): void {
     ? existing.replace(AGENT_ID_HEADER_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'agent-id-header')
 }
 
 // THIN CHIEF handoff standard. István döntése 2026-09-07, a specialisták
@@ -5840,8 +5830,7 @@ export function ensureThinChiefHandoffSection(name: string): void {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'thin-chief-handoff')
 }
 
 // MEMKERESVAK917: the BACK-FILL half of #1380. That PR fixed the two GENERATING
@@ -5960,8 +5949,7 @@ export function ensureMemorySearchLabelSection(name: string): void {
     ? existing.replace(MEMORY_SEARCH_LABEL_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'memory-search-label')
 }
 
 // ---- When a fact changes, the old memory is fixed too (MEMFACTCHANGE1118) ----
@@ -6045,8 +6033,7 @@ export function ensureMemoryFactChangeSection(name: string): void {
     ? existing.replace(MEMFACTCHANGE_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'memory-fact-change')
 }
 
 // AUTHSECT919: the fleet auth rule existed only as hand-written prose in the
@@ -6144,8 +6131,7 @@ export function ensureFleetAuthSection(name: string): void {
     ? existing.replace(FLEET_AUTH_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'fleet-auth')
 }
 
 // #2232: the strict-profile agent's own recipe list. The generated blocks are rewritten on
@@ -6277,8 +6263,7 @@ export function ensureApiHelperSection(name: string): void {
     if (!updated.endsWith('\n')) updated += '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper')
 }
 
 export function ensureStrictApiSection(name: string): void {
@@ -6308,8 +6293,7 @@ export function ensureStrictApiSection(name: string): void {
     if (!updated.endsWith('\n')) updated += '\n'
   }
 
-  if (updated === existing) return
-  atomicWriteFileSync(claudeMdPath, updated)
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'strict-api')
 }
 
 // #2232: the helper recipes a strict-profile agent gets in place of the curl lines of the creation prompt below;
