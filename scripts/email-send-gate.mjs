@@ -3273,6 +3273,8 @@ const DENO_QUIET_SUBS = new Set(['compile', 'check', 'fmt', 'lint', 'info', 'doc
 const BUN_QUIET_SUBS = new Set(['install', 'i', 'add', 'a', 'remove', 'rm', 'update', 'pm', 'build', 'init', 'create',
   'upgrade', 'link', 'unlink', 'outdated', 'publish', 'patch', 'patch-commit', 'info', 'why', 'audit', 'completions', 'repl'])
 const NPX_RUNNERS = new Set(['tsx', 'ts-node', 'node'])
+// -i / --interactive makes these run the first script word instead of the -e / -p code (node 22.22.2, ts-node 10.9.2)
+const INTERACTIVE_RUNNERS = new Set(['node', 'nodejs', 'tsx', 'ts-node'])
 
 // A package script name, not a path: `bun run dev`, `bun dev`.
 const scriptNameWord = (w) => !w.includes('/') && !SCRIPT_FILE.test(w) && !/\.[cm]?[jt]sx?$/i.test(w) && w !== '.'
@@ -3292,7 +3294,22 @@ function withoutRedirections(words) {
   return out
 }
 
+// node and nodejs drop the value of --print=<value> and read the option as a bare --print (measured on node 22.22.2):
+// the next word is then its code unless it is an option, and the options after that word are read too. The older
+// reading (the value is the code, the next word ends the options) is judged as well, so no verdict gets laxer: the
+// result is the union of both, and a disagreement on test mode (it changes how scripts are judged) is undecidable.
 export function runtimeArgs(progIn, restIn, nested = 0) {
+  const a = runtimeArgsReading(progIn, restIn, nested, true)
+  const prog = basename(progIn)
+  if ((prog !== 'node' && prog !== 'nodejs') || !restIn.some((w) => w.startsWith('--print='))) return a
+  const b = runtimeArgsReading(progIn, restIn, nested, false)
+  for (const k of ['scripts', 'code', 'shell', 'preloads', 'envFiles', 'runNames', 'configs']) a[k].push(...b[k])
+  if (b.undecidable && !a.undecidable) { a.undecidable = true; a.why = b.why }
+  if (a.multi !== b.multi && !a.undecidable) { a.undecidable = true; a.why = 'the readings of --print=<value> disagree on --test' }
+  return a
+}
+
+function runtimeArgsReading(progIn, restIn, nested, valueAsCode) {
   const prog = basename(progIn)
   const rest = withoutRedirections(restIn)
   const out = { scripts: [], multi: false, code: [], shell: [], preloads: [], envFiles: [], runNames: [], configs: [], cwdOpt: null,
@@ -3304,6 +3321,8 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
   let evalGiven = false
   let printMode = false
   let checkOnly = false
+  let interactive = false
+  let printCode = false
   let i = 0
   const positionals = []
   while (i < rest.length) {
@@ -3331,6 +3350,7 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     if (kind === undefined && prog === 'deno' && /^--(?:allow|deny)-[\w-]+$/.test(name)) kind = 'o'
     if (kind === undefined && (prog === 'node' || prog === 'nodejs' || prog === 'tsx') && /^--no-[\w-]+$/.test(name) && table.get('--' + name.slice(5)) !== undefined) kind = 'b'
     if (kind === undefined) return stop(`unknown option ${name}`)
+    if ((name === '-i' || name === '--interactive') && INTERACTIVE_RUNNERS.has(prog)) interactive = true
     // a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
     if (kind === 'eq') { if (eq < 0) return stop(`${name} without =`); i++; continue }
     // measured (bun 1.3.11): a test option's value is read only by `bun test`, a run option's only outside it; elsewhere
@@ -3341,7 +3361,16 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     if (kind === 'b' || kind === 'o' || kind === 'multi' || kind === 'print' || kind === 'denyb' || kind === 'check') {
       if (kind === 'multi') out.multi = true
       if (kind === 'check') checkOnly = true
-      if (kind === 'print') { printMode = true; if (eq > 0) { out.code.push(t.slice(eq + 1)); evalGiven = true } }
+      if (kind === 'print') {
+        printMode = true
+        // measured (tsx 4.21.0): tsx takes the value of --print=<value> as its code (the only reading runtimeArgs asks
+        // of it); node and nodejs drop it and read a bare --print (see runtimeArgs). The value is judged as code in both
+        // readings.
+        if (eq > 0) out.code.push(t.slice(eq + 1))
+        if (eq > 0 && valueAsCode) evalGiven = true
+        // measured (node 22.22.2): -p / --print takes the next word as its code unless that word is an option
+        else if (rest[i + 1] !== undefined && !rest[i + 1].startsWith('-')) { out.code.push(rest[i + 1]); printCode = true; i++ }
+      }
       if (kind === 'denyb') return stop(`${name} loads a file this gate does not read`)
       i++
       continue
@@ -3374,9 +3403,14 @@ export function runtimeArgs(progIn, restIn, nested = 0) {
     if (NPX_RUNNERS.has(bin) && nested < 2) out.inner = { prog: bin, rest: positionals.slice(1) }
     return out
   }
-  // -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
-  if (evalGiven || checkOnly) return out
-  if (printMode && prog !== 'ts-node') { if (positionals.length) out.code.push(positionals[0]); return out }
+  // -e / --eval and -p <code>: the words after them are the code's arguments, nothing more runs
+  // with -i / --interactive the first script word runs instead of the code (measured on node 22.22.2, ts-node 10.9.2)
+  if (checkOnly || (evalGiven && !interactive)) return out
+  // a bare -p / --print (an option or `--` follows it) has no code: node, nodejs and tsx run the first script word as
+  // a script, as without it (measured on node 22.22.2), so only -p <code> stops here; the word is still judged as code
+  // too, as before, so no verdict gets laxer
+  if (printMode && printCode && !interactive) return out
+  if (printMode && !interactive && positionals.length) out.code.push(positionals[0])
   const files = out.multi || (prog === 'deno' && DENO_FILES_SUBS.has(sub)) || (prog === 'bun' && sub === 'test')
   if (files) { out.multi = true; out.scripts.push(...positionals.filter((w) => w !== '-' && !w.startsWith('-'))); return out }
   const first = positionals[0]
