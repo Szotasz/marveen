@@ -1,5 +1,7 @@
 // VAULTLOGIN1112: the filler against a REAL Chrome and local test pages (two loopback origins). What is pinned:
 //   - success: the site gets the password once, the tab is closed, the session cookie stays in the profile;
+//   - keepOpenOnSuccess (VAULTKEEPOPEN1210): after a success the tab stays open, its password fields empty; a wrong
+//     password still closes it;
 //   - origin gate: a login page that redirects to another origin, and a password field only inside a foreign-origin
 //     iframe, are refused without typing anything (the other origin receives no POST at all);
 //   - 2FA / captcha: the outcome is 2fa, the tab stays open for the owner, and every password field in it is EMPTY;
@@ -283,6 +285,26 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
     const cookies = await observer!.contexts()[0]!.cookies(A)
     expect(cookies.map((c) => c.name)).toContain('sid')
+  }, 60_000)
+
+  // VAULTKEEPOPEN1210: the owner's keepOpenOnSuccess leaves the tab open after a success, with its content readable
+  // and no password in any field; any other outcome closes it as before.
+  it('keepOpenOnSuccess: after a success the tab stays open on the content page, its password fields empty', async () => {
+    posts.length = 0
+    const r = await run('/login', { keepOpenOnSuccess: true })
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    const open = (await openPages()).filter((p) => p.url.startsWith(A))
+    expect(open.map((p) => p.url)).toEqual([`${A}/app`])
+    for (const p of open) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+    const page = observer!.contexts()[0]!.pages().find((p) => p.url() === `${A}/app`)!
+    expect(await page.locator('h1').innerText()).toBe('Signed in')
+    await page.close()
+  }, 60_000)
+
+  it('keepOpenOnSuccess: a wrong password still closes the tab', async () => {
+    const r = await run('/login', { keepOpenOnSuccess: true, password: 'not-the-password' })
+    expect(r.outcome).toBe('wrong')
+    expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
   }, 60_000)
 
   it('origin gate: a redirect to another origin is refused, nothing typed, no POST anywhere', async () => {

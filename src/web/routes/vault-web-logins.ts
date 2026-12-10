@@ -5,7 +5,9 @@
 //   PUT    /api/vault/web-logins/:id        change, a new password included (owner)
 //   DELETE /api/vault/web-logins/:id        delete, the password with it (owner)
 //   POST   /api/vault/web-logins/:id/unlock lift the lock (owner)
-//   POST   /api/vault/web-logins/:id/login  an AGENT logs in, in its own browser; the answer is the outcome only
+//   POST   /api/vault/web-logins/:id/login  an AGENT logs in, in its own browser; the answer is the outcome only.
+//                                           Body (optional): { url } a page on the entry's origin to open instead of
+//                                           the stored one, only where the owner set allowAgentUrl (VAULTKEEPOPEN1210)
 //
 // Who the calling agent is: a sub-agent's own token (AGENT_TOKENS), or the name the shared token claims (X-Agent-Id).
 // The claim is self-asserted, the same trust the vault allowlist gives it; a caller that names no agent is refused,
@@ -25,6 +27,7 @@ import {
   getWebLogin,
   listWebLogins,
   navigationTarget,
+  normalizeLoginUrl,
   readWebLoginExtra,
   readWebLoginPassword,
   recordAttempt,
@@ -61,6 +64,8 @@ function toApi(e: WebLogin) {
     extraSelector: e.extraSelector,
     extraLabel: e.extraLabel,
     hasExtra: e.extraSelector !== null,
+    keepOpenOnSuccess: e.keepOpenOnSuccess,
+    allowAgentUrl: e.allowAgentUrl,
     allowedAgents: e.allowedAgents,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
@@ -75,6 +80,9 @@ function toAgentApi(e: WebLogin) {
     id: e.id,
     origin: e.origin,
     loginUrl: e.loginUrl,
+    // VAULTKEEPOPEN1210: whether the tab stays open after a success, and whether vault-login --url is allowed.
+    keepOpenOnSuccess: e.keepOpenOnSuccess,
+    allowAgentUrl: e.allowAgentUrl,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
@@ -187,9 +195,12 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
   if (action === 'login' && method === 'POST') {
     const agent = callerAgent(ctx)
     const entry = getWebLogin(id)
+    // Whether the call named its own page (VAULTKEEPOPEN1210). The URL itself is never logged: its query carries
+    // one-time values (a message id, a nonce, an address).
+    let urlOverride = false
     const logRow = (outcome: string): void => {
       // One line per call: who, which entry, which origin, the outcome. Never the username, a URL query or the password.
-      logger.info({ event: 'vault-web-login', id, origin: entry?.origin ?? null, agent, outcome }, 'vault: web login attempt')
+      logger.info({ event: 'vault-web-login', id, origin: entry?.origin ?? null, agent, outcome, urlOverride }, 'vault: web login attempt')
     }
     if (!agent) { logRow('no-agent'); json(res, { error: 'Name the agent (X-Agent-Id): the login happens in that agent\'s browser' }, 403); return true }
     if (!entry) { logRow('not-found'); json(res, { error: 'Not found' }, 404); return true }
@@ -198,6 +209,26 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     if (refusal === 'not-allowed') { logRow('not-allowed'); json(res, { outcome: 'not-allowed' }, 403); return true }
     if (refusal === 'locked') { logRow('locked'); json(res, { outcome: 'locked' }, 423); return true }
     if (refusal === 'cooldown') { logRow('cooldown'); json(res, { outcome: 'cooldown' }, 429); return true }
+    // VAULTKEEPOPEN1210: an optional per-call page. The same check as the stored loginUrl (the entry's exact origin, no
+    // credentials), and only where the owner allowed it on the entry; it is used for this call only, never stored. A
+    // refused url is no attempt: nothing is opened, nothing recorded.
+    const body = await readJson(ctx)
+    if (!body) { logRow('bad-request'); json(res, { error: 'Invalid JSON body' }, 400); return true }
+    let callUrl: string | null = null
+    if (body.url !== undefined && body.url !== null && body.url !== '') {
+      urlOverride = true
+      if (!entry.allowAgentUrl) {
+        logRow('url-not-allowed')
+        json(res, { error: 'The owner has not allowed a per-call url for this entry (allowAgentUrl)' }, 403)
+        return true
+      }
+      callUrl = normalizeLoginUrl(body.url, entry.origin)
+      if (!callUrl) {
+        logRow('bad-url')
+        json(res, { error: `url must be a URL on the entry's origin (${entry.origin}), without credentials` }, 400)
+        return true
+      }
+    }
     if (busy.has(agent)) { logRow('busy'); json(res, { outcome: 'busy' }, 409); return true }
     busy.add(agent)
     const startedMs = Date.now()
@@ -215,14 +246,16 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
           const r = await webLoginDeps.fill({
             cdpEndpoint: endpoint,
             origin: entry.origin,
-            // VAULTSTARTURL1209: the start URL (which may be on another origin) if set, else the login page, else the
-            // origin's root. Only the first navigation uses it: every gate in the filler compares against entry.origin.
-            loginUrl: navigationTarget(entry),
+            // VAULTKEEPOPEN1210: the call's own page (on the entry's origin) if it named one. Else VAULTSTARTURL1209:
+            // the start URL (which may be on another origin) if set, else the login page, else the origin's root. Only
+            // the first navigation uses it: every gate in the filler compares against entry.origin.
+            loginUrl: callUrl ?? navigationTarget(entry),
             username: entry.username,
             password,
             userSelector: entry.userSelector,
             passSelector: entry.passSelector,
             extra: entry.extraSelector !== null && extraValue !== null ? { selector: entry.extraSelector, value: extraValue } : null,
+            keepOpenOnSuccess: entry.keepOpenOnSuccess,
           })
           outcome = r.outcome
           submitted = r.submitted

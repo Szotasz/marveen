@@ -281,7 +281,7 @@ describe('the list: the owner sees all, an agent only its own entries, without t
     const r = await call('GET', '/api/vault/web-logins', auth)
     const logins = r.json().logins as Array<Record<string, unknown>>
     expect(logins.map((e) => e.id)).toEqual([mine.id])
-    expect(Object.keys(logins[0]!).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    expect(Object.keys(logins[0]!).sort()).toEqual(['allowAgentUrl', 'id', 'keepOpenOnSuccess', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
     expect(r.text).not.toContain('owner@example.com')
   })
 
@@ -380,7 +380,7 @@ describe('the extra field (a company id on the same form)', () => {
     const owner = await call('GET', '/api/vault/web-logins', SESSION)
     expect(owner.json().logins[0]).toMatchObject({ hasExtra: true, extraSelector: '#company' })
     const agent = await call('GET', '/api/vault/web-logins', claims('geri'))
-    expect(Object.keys(agent.json().logins[0]).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    expect(Object.keys(agent.json().logins[0]).sort()).toEqual(['allowAgentUrl', 'id', 'keepOpenOnSuccess', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
     for (const t of [owner.text, agent.text, JSON.stringify(e)]) expect(t).not.toContain(EXTRA)
     const login = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
     expect(login.text).not.toContain(EXTRA)
@@ -557,5 +557,91 @@ describe('the start URL (VAULTSTARTURL1209)', () => {
       expect((await call('PUT', `/api/vault/web-logins/${e.id}`, auth, { startUrl: 'https://app.example.net/' })).status).toBe(403)
     }
     expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].startUrl).toBeNull()
+  })
+})
+
+// VAULTKEEPOPEN1210: two owner switches. keepOpenOnSuccess tells the filler to leave the tab open after a success;
+// allowAgentUrl lets the agent name, per call, a page on the entry's own origin (a per-message link), never stored.
+describe('keepOpenOnSuccess and allowAgentUrl (VAULTKEEPOPEN1210)', () => {
+  const LINK = 'https://shop.example.com/portal/decode?messageUuid=m-1&nonce=n0nce-77&recipientAddress=a%40b.hu'
+
+  it('both are off by default, set on create and on update, returned to the owner, and refused when not a boolean', async () => {
+    const plain = await create()
+    expect(plain).toMatchObject({ keepOpenOnSuccess: false, allowAgentUrl: false })
+    const on = await create({ origin: 'https://other.example.com', keepOpenOnSuccess: true, allowAgentUrl: true })
+    expect(on).toMatchObject({ keepOpenOnSuccess: true, allowAgentUrl: true })
+    const upd = await call('PUT', `/api/vault/web-logins/${plain.id}`, SESSION, { keepOpenOnSuccess: true })
+    expect(upd.json().login).toMatchObject({ keepOpenOnSuccess: true, allowAgentUrl: false })
+    // An update that omits them keeps them.
+    expect((await call('PUT', `/api/vault/web-logins/${plain.id}`, SESSION, { username: 'x@example.com' })).json().login.keepOpenOnSuccess).toBe(true)
+    expect((await call('PUT', `/api/vault/web-logins/${on.id}`, SESSION, { allowAgentUrl: false })).json().login.allowAgentUrl).toBe(false)
+    for (const v of ['true', 1, null]) {
+      expect((await call('PUT', `/api/vault/web-logins/${plain.id}`, SESSION, { keepOpenOnSuccess: v })).status).toBe(400)
+      expect((await call('POST', '/api/vault/web-logins', SESSION, { origin: 'https://third.example.com', username: 'u', password: 'p', allowAgentUrl: v })).status).toBe(400)
+    }
+    const list = (await call('GET', '/api/vault/web-logins', SESSION)).json().logins as Array<Record<string, unknown>>
+    expect(list.find((e) => e.id === plain.id)).toMatchObject({ keepOpenOnSuccess: true, allowAgentUrl: false })
+    expect(list.find((e) => e.id === on.id)).toMatchObject({ keepOpenOnSuccess: true, allowAgentUrl: false })
+  })
+
+  it('only the owner may set them', async () => {
+    const e = await create()
+    for (const auth of [TOKEN, claims('geri'), ownToken('geri')]) {
+      expect((await call('PUT', `/api/vault/web-logins/${e.id}`, auth, { keepOpenOnSuccess: true, allowAgentUrl: true })).status).toBe(403)
+    }
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0]).toMatchObject({ keepOpenOnSuccess: false, allowAgentUrl: false })
+  })
+
+  it('the filler gets keepOpenOnSuccess from the entry', async () => {
+    const off = await create({ allowedAgents: ['geri'] })
+    await call('POST', `/api/vault/web-logins/${off.id}/login`, ownToken('geri'))
+    const on = await create({ origin: 'https://other.example.com', allowedAgents: ['dani'], keepOpenOnSuccess: true })
+    await call('POST', `/api/vault/web-logins/${on.id}/login`, ownToken('dani'))
+    expect(fills.map((f) => f.keepOpenOnSuccess)).toEqual([false, true])
+  })
+
+  it('a per-call url on the entry\'s origin is opened for that call only, never stored, and its query is not logged', async () => {
+    const e = await create({ allowedAgents: ['geri'], allowAgentUrl: true, loginUrl: 'https://shop.example.com/signin' })
+    const r = await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'), { url: LINK })
+    expect(r.status).toBe(200)
+    expect(r.json()).toEqual({ outcome: 'success' })
+    expect(fills).toHaveLength(1)
+    expect(fills[0]).toMatchObject({ origin: 'https://shop.example.com', loginUrl: LINK })
+    // The next call without a url opens the stored page again: the per-call url was not kept.
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'), {})
+    expect(fills[1]!.loginUrl).toBe('https://shop.example.com/signin')
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].loginUrl).toBe('https://shop.example.com/signin')
+    const logs = h.logs.join('\n')
+    expect(logs).not.toContain('n0nce-77')
+    expect(logs).not.toContain('messageUuid')
+    expect(h.logs.filter((l) => l.includes('"event":"vault-web-login"') && l.includes('"urlOverride":true'))).toHaveLength(1)
+  })
+
+  it('a url on another origin (or with credentials, or not a URL) is 400, and no attempt is opened or recorded', async () => {
+    const e = await create({ allowedAgents: ['geri'], allowAgentUrl: true })
+    for (const url of ['https://evil.example.net/portal?x=1', 'http://shop.example.com/x', 'https://u:p@shop.example.com/x', 'not a url', 42]) {
+      const r = await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'), { url })
+      expect(r.status, String(url)).toBe(400)
+      expect(r.json().error).toMatch(/origin/)
+    }
+    expect(fills).toHaveLength(0)
+    const row = (await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0]
+    expect(row).toMatchObject({ lastResult: null, lastAgent: null, locked: false })
+    expect(h.logs.join('\n')).not.toContain('evil.example.net')
+  })
+
+  it('without the owner\'s allowAgentUrl a url is refused (403), and no attempt is opened or recorded', async () => {
+    const e = await create({ allowedAgents: ['geri'], keepOpenOnSuccess: true })
+    const r = await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'), { url: LINK })
+    expect(r.status).toBe(403)
+    expect(r.json().error).toMatch(/allowAgentUrl/)
+    expect(fills).toHaveLength(0)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0]).toMatchObject({ lastResult: null, lastAgent: null })
+  })
+
+  it('a body that is not a JSON object is 400, nothing opened', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, ownToken('geri'), '{not json')).status).toBe(400)
+    expect(fills).toHaveLength(0)
   })
 })

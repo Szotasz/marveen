@@ -1825,6 +1825,11 @@
               <p class="web-login-hint" data-i18n="vault.weblogin.form.start_url_hint">Csak itt indul a böngésző (például egy alkalmazás, amely a saját belépő oldalára irányít át). A jelszót továbbra is csak az oldal saját címén írja be.</p>
             </div>
           </div>
+          <div class="vault-field-group web-login-agents-group web-login-flags">
+            <label class="web-login-agent"><input type="checkbox" id="webLoginKeepOpenInput"> <span data-i18n="vault.weblogin.form.keep_open">Sikeres belépés után a fül nyitva marad (az ügynök elolvashatja az oldalt)</span></label>
+            <label class="web-login-agent"><input type="checkbox" id="webLoginAgentUrlInput"> <span data-i18n="vault.weblogin.form.agent_url">Az ügynök hívásonként megadhatja a megnyitandó oldalt (csak ugyanezen a címen)</span></label>
+            <p class="web-login-hint" data-i18n="vault.weblogin.form.agent_url_hint">Például egy levélben kapott, levelenként más link. A jelszót továbbra is csak az oldal saját címén írja be.</p>
+          </div>
           <details class="web-login-advanced">
             <summary data-i18n="vault.weblogin.form.advanced">Haladó beállítások</summary>
             <div class="vault-add-fields web-login-fields">

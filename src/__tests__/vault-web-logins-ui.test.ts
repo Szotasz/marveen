@@ -101,6 +101,16 @@ describe('the web logins section of the Vault page', () => {
     }
   })
 
+  // VAULTKEEPOPEN1210: the two owner switches are checkboxes in the form, filled from the entry, sent on every save.
+  it('the keep-open and agent-url switches are in the form, filled from the entry and sent with the save', () => {
+    expect(SECTION).toMatch(/<input type="checkbox" id="webLoginKeepOpenInput">/)
+    expect(SECTION).toMatch(/<input type="checkbox" id="webLoginAgentUrlInput">/)
+    expect(JS).toContain("document.getElementById('webLoginKeepOpenInput').checked = !!(entry && entry.keepOpenOnSuccess)")
+    expect(JS).toContain("document.getElementById('webLoginAgentUrlInput').checked = !!(entry && entry.allowAgentUrl)")
+    expect(JS).toMatch(/const body = \{[^}]*keepOpenOnSuccess, allowAgentUrl,[^}]*\}/)
+    expect(keysOf(HU).get('vault.weblogin.form.keep_open')).toBe('Sikeres belépés után a fül nyitva marad (az ügynök elolvashatja az oldalt)')
+  })
+
   it('the agent checkboxes start unchecked for a new entry, and the hint says an empty list means nobody', () => {
     expect(JS).toContain('_renderWebLoginAgentChecks(entry ? entry.allowedAgents || [] : [])')
     expect(keysOf(HU).get('vault.weblogin.form.agents_hint')).toBe('Ha egy ügynök sincs bejelölve, a belépést senki nem használhatja.')
