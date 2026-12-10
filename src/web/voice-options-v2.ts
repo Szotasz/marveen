@@ -1,0 +1,380 @@
+// GROMZOVOICEPICKER1208 (contract v3 C, card 39519; v3.1, 40049-40075): the version 2 voice list, for the app's model
+// and voice picker. mxd hands over {kind: 'options', v: 2, provider?, model?, query?} and sends this answer to a
+// version 2 request only, through its own allowlist (marveen-mxd dash.rs voice_options_v2_ok, #118 and #119).
+//
+// Per provider, in the adapters' order: id, live, has_key, model_choice, models, voice_choice, voices; where known
+// model, voice, error and voices_more; for OpenAI the transcription keys (transcribe_choice, transcribe_models,
+// transcribe_model). `voice` goes out only where voice_choice is true (card 40075).
+//
+// THE LISTS. Measured on the owner's account by Marveen, 2026-12-09 18:34-18:36 CET (card 40057, 40060). The samples
+// are not in this repository, because one of them holds the owner's own voices.
+//   - OpenAI models: GET /v1/models. The reply has no capability field, so the name decides (a decision, card 40057):
+//     a conversation model has "realtime" in it or starts with "gpt-live-", and has none of "transcribe",
+//     "translate" or "whisper"; a transcription model has "transcribe" or "whisper", and not "diarize". A model
+//     with a shutdown_date is deprecated and is not offered (card 39884; 47 of the 100 had one). OpenAI has no voice
+//     list call: its voices are the install's setting list, as before.
+//   - Gemini models: GET v1beta/models, those with bidiGenerateContent and none of "transcribe", "translate" or
+//     "robotics". Gemini voices: GET v1beta/voices?type=prebuilt, paged (2150 voices on 3 pages). The search word
+//     is matched HERE, on the read list, so it never reaches the provider (Dani 39526 F).
+//   - ElevenLabs: listen only (voice_choice false, no model), the list of voice-options.ts.
+// Every read is cached for VOICE_LIST_CACHE_MS, bound to the key's fingerprint, and has VOICE_LIST_READ_MS for all its
+// pages; a failed or late read is that provider's error only. The model a request names does not narrow the voices: no provider measured binds a voice to a model.
+//
+// WHAT IS LEFT OUT, AND SAID: an id the save could not take (the save's rule, mxd voice_ok and model_ok), a
+// deprecated model, and a listen-only id out of mxd's listen-only shape. The counts go to the log, per provider
+// (Samu 93508, 1.); none was out of shape on the samples (card 40057, 40060).
+
+import { createHash } from 'node:crypto'
+
+import { logger } from '../logger.js'
+import {
+  GEMINI_API, GEMINI_KEY_HEADER, OPENAI_API, OPENAI_MODEL_RE, OPENAI_VOICE_RE, VOICE_FIELD_RE, VOICE_LIST_MAX,
+  VoiceTokenError, liveVoiceProviders, parseVoiceList, pickVoiceProvider,
+  type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
+} from './voice-token.js'
+import {
+  VOICE_LIST_CACHE_MS, VOICE_OPTIONS_MAX_BYTES, cleanVoiceName, elevenLabsVoices,
+  type VoiceListCache, type VoiceOption,
+} from './voice-options.js'
+
+/** A model as the list and the save name it: mxd's model_ok (1-64, a lowercase letter or digit first). */
+export const VOICE_MODEL_ID_RE = OPENAI_MODEL_RE
+/** A listen-only provider's voice id: mxd's listen-only shape (Dani 40061). */
+export const VOICE_LISTEN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/
+/** The most models a provider's list holds: mxd's VOICE_OPTIONS_MODELS_MAX. */
+export const VOICE_MODELS_MAX = 50
+/** The most pages one list read follows. */
+export const VOICE_LIST_PAGES_MAX = 5
+/** A search word as mxd lets it through: 1-32 characters, no control character. */
+export const VOICE_QUERY_MAX = 32
+
+/** The name rules of card 40057, in one place. */
+export const OPENAI_CONVERSATION_RE = /realtime|^gpt-live-/
+export const OPENAI_TRANSCRIBE_RE = /transcribe|whisper/
+const OPENAI_NOT_CONVERSATION_RE = /transcribe|translate|whisper/
+const OPENAI_NOT_TRANSCRIBE_RE = /diarize/
+const GEMINI_NOT_CONVERSATION_RE = /transcribe|translate|robotics/
+
+export interface VoiceModelOption { id: string; name: string }
+export interface VoiceProviderOptionsV2 {
+  id: string
+  live: boolean
+  has_key: boolean
+  model_choice: boolean
+  models: VoiceModelOption[]
+  voice_choice: boolean
+  voices: VoiceOption[]
+  model?: string
+  voice?: string
+  error?: VoiceTokenFailure
+  voices_more?: boolean
+  transcribe_choice?: boolean
+  transcribe_models?: VoiceModelOption[]
+  transcribe_model?: string
+}
+export interface VoiceOptionsV2 { default: string | null; providers: VoiceProviderOptionsV2[] }
+export interface VoiceOptionsV2Request { provider?: string; model?: string; query?: string }
+
+/** The version 2 reads' cache: one entry per provider, list and key fingerprint. */
+export interface VoiceListsCache { entries: Map<string, { atMs: number; value: unknown }> }
+export const newVoiceListsCache = (): VoiceListsCache => ({ entries: new Map() })
+
+export interface VoiceOptionsV2Deps {
+  adapters: readonly VoiceProviderAdapter[]
+  setting: (key: string) => string
+  secret: (id: string) => string | null
+  fetch: VoiceFetch
+  nowMs: () => number
+  /** ElevenLabs' list cache, shared with the version 1 list. */
+  cache: VoiceListCache
+  lists: VoiceListsCache
+}
+
+const fingerprint = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 16)
+
+/** One list read's time limit, its pages together: well under mxd's 30 s hold of a request (voice_token.rs
+ *  LIMITS.ttl_s), so a slow provider is that provider's error and the other providers' lists still go out (Samu
+ *  6267588182, 1.). Each call also has its own 10 s limit (voice-token-live.ts). */
+export const VOICE_LIST_READ_MS = 15_000
+
+/** The read, or provider_unreachable when it takes longer than VOICE_LIST_READ_MS. */
+function inTime<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new VoiceTokenError('provider_unreachable')), VOICE_LIST_READ_MS) })
+  return Promise.race([read, late]).finally(() => clearTimeout(timer))
+}
+
+async function cached<T>(deps: VoiceOptionsV2Deps, name: string, key: string, read: () => Promise<T>): Promise<T> {
+  const k = `${name}:${fingerprint(key)}`
+  const now = deps.nowMs()
+  const hit = deps.lists.entries.get(k)
+  if (hit && now - hit.atMs >= 0 && now - hit.atMs < VOICE_LIST_CACHE_MS) return hit.value as T
+  const value = await inTime(read())
+  deps.lists.entries.set(k, { atMs: now, value })
+  return value
+}
+
+/** One GET, its JSON body or a fixed code. */
+async function getJson(fetch: VoiceFetch, url: string, headers: Record<string, string>): Promise<Record<string, unknown>> {
+  let res: { status: number; json: () => Promise<unknown> }
+  try {
+    res = await fetch(url, { method: 'GET', headers })
+  } catch {
+    throw new VoiceTokenError('provider_unreachable')
+  }
+  if (res.status !== 200) throw new VoiceTokenError('provider_refused')
+  let body: unknown
+  try { body = await res.json() } catch { throw new VoiceTokenError('provider_bad_reply') }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new VoiceTokenError('provider_bad_reply')
+  return body as Record<string, unknown>
+}
+
+/** A shown name: cleaned, else the id. */
+const shown = (raw: unknown, id: string) => {
+  const name = typeof raw === 'string' ? cleanVoiceName(raw) : ''
+  return name === '' ? id : name
+}
+
+interface Left { shape: number; deprecated: number }
+
+/** OpenAI's models, split by the name rules: the deprecated ones and the ids out of shape counted, not offered. */
+export async function readOpenAiModels(key: string, fetch: VoiceFetch): Promise<{ conversation: string[]; transcribe: string[]; left: Left }> {
+  const body = await getJson(fetch, `${OPENAI_API}/v1/models`, { Authorization: `Bearer ${key}` })
+  if (!Array.isArray(body.data)) throw new VoiceTokenError('provider_bad_reply')
+  const left: Left = { shape: 0, deprecated: 0 }
+  const conversation = new Set<string>()
+  const transcribe = new Set<string>()
+  for (const item of body.data) {
+    const m = item as { id?: unknown; shutdown_date?: unknown } | null
+    if (!m || typeof m.id !== 'string') continue
+    const isConversation = OPENAI_CONVERSATION_RE.test(m.id) && !OPENAI_NOT_CONVERSATION_RE.test(m.id)
+    const isTranscribe = OPENAI_TRANSCRIBE_RE.test(m.id) && !OPENAI_NOT_TRANSCRIBE_RE.test(m.id)
+    if (!isConversation && !isTranscribe) continue
+    if (!VOICE_MODEL_ID_RE.test(m.id)) { left.shape++; continue }
+    if (m.shutdown_date !== undefined && m.shutdown_date !== null) { left.deprecated++; continue }
+    ;(isConversation ? conversation : transcribe).add(m.id)
+  }
+  return { conversation: [...conversation].sort(), transcribe: [...transcribe].sort(), left }
+}
+
+/** Gemini's live conversation models, every page (at most VOICE_LIST_PAGES_MAX). */
+export async function readGeminiModels(key: string, fetch: VoiceFetch): Promise<{ models: VoiceModelOption[]; left: Left }> {
+  const left: Left = { shape: 0, deprecated: 0 }
+  const out = new Map<string, string>()
+  let token = ''
+  for (let page = 0; page < VOICE_LIST_PAGES_MAX; page++) {
+    const url = `${GEMINI_API}/v1beta/models?pageSize=1000${token === '' ? '' : `&pageToken=${encodeURIComponent(token)}`}`
+    const body = await getJson(fetch, url, { [GEMINI_KEY_HEADER]: key })
+    if (!Array.isArray(body.models)) throw new VoiceTokenError('provider_bad_reply')
+    for (const item of body.models) {
+      const m = item as { name?: unknown; displayName?: unknown; supportedGenerationMethods?: unknown } | null
+      if (!m || typeof m.name !== 'string' || !m.name.startsWith('models/')) continue
+      const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : []
+      const id = m.name.slice('models/'.length)
+      if (!methods.includes('bidiGenerateContent') || GEMINI_NOT_CONVERSATION_RE.test(id)) continue
+      if (!VOICE_MODEL_ID_RE.test(id)) { left.shape++; continue }
+      if (!out.has(id)) out.set(id, shown(m.displayName, id))
+    }
+    token = typeof body.nextPageToken === 'string' ? body.nextPageToken : ''
+    if (token === '') break
+  }
+  const models = [...out].map(([id, name]) => ({ id, name })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return { models, left }
+}
+
+/** Gemini's prebuilt voices, every page (at most VOICE_LIST_PAGES_MAX), in the save's voice shape. */
+export async function readGeminiVoices(key: string, fetch: VoiceFetch): Promise<{ voices: VoiceOption[]; left: Left }> {
+  const left: Left = { shape: 0, deprecated: 0 }
+  const out = new Map<string, string>()
+  let token = ''
+  for (let page = 0; page < VOICE_LIST_PAGES_MAX; page++) {
+    const url = `${GEMINI_API}/v1beta/voices?type=prebuilt&page_size=1000${token === '' ? '' : `&page_token=${encodeURIComponent(token)}`}`
+    const body = await getJson(fetch, url, { [GEMINI_KEY_HEADER]: key })
+    if (!Array.isArray(body.voices)) throw new VoiceTokenError('provider_bad_reply')
+    for (const item of body.voices) {
+      const v = item as { id?: unknown; display_name?: unknown } | null
+      if (!v || typeof v.id !== 'string') continue
+      if (!VOICE_FIELD_RE.test(v.id)) { left.shape++; continue }
+      if (!out.has(v.id)) out.set(v.id, shown(v.display_name, v.id))
+    }
+    token = typeof body.next_page_token === 'string' ? body.next_page_token : ''
+    if (token === '') break
+  }
+  return { voices: [...out].map(([id, name]) => ({ id, name })), left }
+}
+
+/** The search word over a list: case-insensitive, in the id or the shown name. */
+function matches(v: VoiceOption, query: string | undefined): boolean {
+  if (query === undefined) return true
+  const q = query.normalize('NFC').toLocaleLowerCase()
+  return v.id.toLocaleLowerCase().includes(q) || v.name.normalize('NFC').toLocaleLowerCase().includes(q)
+}
+
+/** The configured voice first (case-insensitive: Gemini takes "Zephyr" and "zephyr" alike, Marveen 93519), then by
+ *  name and id; at most VOICE_LIST_MAX, and whether more matched. */
+function pick(voices: readonly VoiceOption[], configured: string, query: string | undefined): { voices: VoiceOption[]; more: boolean } {
+  const want = configured.toLocaleLowerCase()
+  const hits = voices.filter((v) => matches(v, query))
+  const first = hits.filter((v) => want !== '' && v.id.toLocaleLowerCase() === want).slice(0, 1)
+  const byKey = (a: VoiceOption, b: VoiceOption) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const rest = hits.filter((v) => !first.includes(v)).sort(byKey)
+  const all = [...first, ...rest]
+  return { voices: all.slice(0, VOICE_LIST_MAX), more: all.length > VOICE_LIST_MAX }
+}
+
+function logLeft(provider: string, list: string, left: Left): void {
+  if (left.shape > 0 || left.deprecated > 0) logger.info({ provider, list, out_of_shape: left.shape, deprecated: left.deprecated }, 'voice options: left out of the list')
+}
+/** The count of a fresh read, logged once as it comes in; a cache hit is not logged again (Samu 6267588182, 2.). */
+const logged = (provider: string, list: string) => <T extends { left: Left }>(read: T): T => { logLeft(provider, list, read.left); return read }
+
+const failure = (err: unknown): VoiceTokenFailure => (err instanceof VoiceTokenError ? err.code : 'provider_unreachable')
+
+async function openAiOptions(base: VoiceProviderOptionsV2, key: string | null, req: VoiceOptionsV2Request, deps: VoiceOptionsV2Deps): Promise<VoiceProviderOptionsV2> {
+  const out: VoiceProviderOptionsV2 = { ...base }
+  const stored = (k: string) => deps.setting(k).trim()
+  const model = stored('VOICE_LIVE_OPENAI_MODEL')
+  if (VOICE_MODEL_ID_RE.test(model)) out.model = model
+  const transcribe = stored('VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL')
+  // The install's voices (no provider list call exists): the configured one and the list setting.
+  const configured = stored('VOICE_LIVE_OPENAI_VOICE')
+  const listed = parseVoiceList(stored('VOICE_LIVE_OPENAI_VOICES'), OPENAI_VOICE_RE) ?? []
+  const own = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
+  if (key === null) return out
+  try {
+    const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
+    out.models = read.conversation.slice(0, VOICE_MODELS_MAX).map((id) => ({ id, name: id }))
+    out.model_choice = out.models.length > 0
+    out.transcribe_models = read.transcribe.slice(0, VOICE_MODELS_MAX).map((id) => ({ id, name: id }))
+    out.transcribe_choice = out.transcribe_models.length > 0
+    if (VOICE_MODEL_ID_RE.test(transcribe)) out.transcribe_model = transcribe
+  } catch (err) {
+    out.error = failure(err)
+  }
+  if (own.length > 0) {
+    const picked = pick(own, configured, req.query)
+    out.voice_choice = true
+    out.voices = picked.voices
+    if (picked.more) out.voices_more = true
+    if (OPENAI_VOICE_RE.test(configured)) out.voice = configured
+  }
+  return out
+}
+
+async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, req: VoiceOptionsV2Request, deps: VoiceOptionsV2Deps): Promise<VoiceProviderOptionsV2> {
+  const out: VoiceProviderOptionsV2 = { ...base }
+  const model = deps.setting('VOICE_LIVE_GEMINI_MODEL').trim()
+  if (VOICE_MODEL_ID_RE.test(model)) out.model = model
+  const configured = deps.setting('VOICE_LIVE_GEMINI_VOICE').trim()
+  if (key === null) return out
+  // Both reads at once: mxd keeps a request for 30 s (voice_token.rs LIMITS.ttl_s), the first uncached list included.
+  const [models, voices] = await Promise.allSettled([
+    cached(deps, 'gemini-models', key, () => readGeminiModels(key, deps.fetch).then(logged('gemini', 'models'))),
+    cached(deps, 'gemini-voices', key, () => readGeminiVoices(key, deps.fetch).then(logged('gemini', 'voices'))),
+  ])
+  try {
+    if (models.status === 'rejected') throw models.reason
+    const read = models.value
+    out.models = read.models.slice(0, VOICE_MODELS_MAX)
+    out.model_choice = out.models.length > 0
+  } catch (err) {
+    out.error = failure(err)
+  }
+  try {
+    if (voices.status === 'rejected') throw voices.reason
+    const read = voices.value
+    const picked = pick(read.voices, configured, req.query)
+    out.voice_choice = read.voices.length > 0
+    out.voices = picked.voices
+    if (picked.more) out.voices_more = true
+    if (out.voice_choice && VOICE_FIELD_RE.test(configured)) out.voice = configured
+  } catch (err) {
+    out.error ??= failure(err)
+  }
+  return out
+}
+
+async function elevenLabsOptions(base: VoiceProviderOptionsV2, key: string | null, req: VoiceOptionsV2Request, deps: VoiceOptionsV2Deps): Promise<VoiceProviderOptionsV2> {
+  const out: VoiceProviderOptionsV2 = { ...base }
+  if (key === null) return out
+  try {
+    const before = deps.cache.entry
+    const all = await inTime(elevenLabsVoices(key, deps))
+    const fit = all.filter((v) => VOICE_LISTEN_ID_RE.test(v.id))
+    // Counted on a fresh read only (Samu 6267588182, 2.): a new cache entry is one.
+    if (deps.cache.entry !== before) logLeft('elevenlabs', 'voices', { shape: all.length - fit.length, deprecated: 0 })
+    const picked = pick(fit, '', req.query)
+    out.voices = picked.voices
+    if (picked.more) out.voices_more = true
+  } catch (err) {
+    out.error = failure(err)
+  }
+  return out
+}
+
+/** The answer to one version 2 options request. Throws VoiceTokenError('voice_off') when no provider has a key here
+ *  (Geri 39498 1a: a key without a live provider still gets its list, that is the owner's case). */
+export async function buildVoiceOptionsV2(req: VoiceOptionsV2Request, deps: VoiceOptionsV2Deps): Promise<VoiceOptionsV2> {
+  const live = liveVoiceProviders(deps)
+  const keyOf = (a: VoiceProviderAdapter): string | null => {
+    const id = a.secretId(deps.setting)
+    const key = id === '' ? '' : (deps.secret(id) ?? '').trim()
+    return key === '' ? null : key
+  }
+  if (!deps.adapters.some((a) => keyOf(a) !== null)) throw new VoiceTokenError('voice_off')
+  let def: string | null = null
+  try { def = pickVoiceProvider(undefined, deps) } catch { def = null }
+  // The providers are read at once, and listed in the adapters' order.
+  const providers = await Promise.all(deps.adapters.filter((a) => req.provider === undefined || a.id === req.provider).map((a) => {
+    const key = keyOf(a)
+    const base: VoiceProviderOptionsV2 = { id: a.id, live: live.includes(a.id), has_key: key !== null, model_choice: false, models: [], voice_choice: false, voices: [] }
+    if (a.id === 'openai') return openAiOptions(base, key, req, deps)
+    if (a.id === 'gemini') return geminiOptions(base, key, req, deps)
+    if (a.id === 'elevenlabs') return elevenLabsOptions(base, key, req, deps)
+    return Promise.resolve(base)
+  }))
+  const out: VoiceOptionsV2 = { default: def, providers }
+  if (Buffer.byteLength(JSON.stringify(out)) <= VOICE_OPTIONS_MAX_BYTES) return out
+  // Over the ceiling: the previews go first (the longest strings); a list still too large is not sent at all.
+  const lean: VoiceOptionsV2 = { default: def, providers: providers.map((p) => ({ ...p, voices: p.voices.map(({ id, name }) => ({ id, name })) })) }
+  if (Buffer.byteLength(JSON.stringify(lean)) <= VOICE_OPTIONS_MAX_BYTES) return lean
+  throw new VoiceTokenError('provider_bad_reply')
+}
+
+/** A search word as mxd lets it through (marveen-mxd voice_token.rs query_ok), so one that is not is not served. */
+export function queryOk(q: string): boolean {
+  const n = Array.from(q).length
+  return n >= 1 && n <= VOICE_QUERY_MAX && !/\p{Cc}/u.test(q)
+}
+
+/** GROMZOVOICEPICKER1208, the save: the lists one provider's choice is measured against, from the same cached reads
+ *  as the version 2 list (Dani 39500 (3)). A list that could not be read is null: the save answers list_unavailable
+ *  for a value that needs it, never a regex-only fallback. The voices carry their shown names for the owner's
+ *  notice. OpenAI's voices are the install's setting list (it has no voice list call), never null. The models are capped as in
+ *  the list: what the list cannot offer cannot be saved (card 40050, 4.). */
+export interface SaveLists { models: string[] | null; transcribe: string[] | null; voices: VoiceOption[] | null }
+export async function providerLists(provider: string, key: string, deps: VoiceOptionsV2Deps): Promise<SaveLists> {
+  if (provider === 'openai') {
+    const configured = deps.setting('VOICE_LIVE_OPENAI_VOICE').trim()
+    const listed = parseVoiceList(deps.setting('VOICE_LIVE_OPENAI_VOICES').trim(), OPENAI_VOICE_RE) ?? []
+    const voices = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
+    try {
+      const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
+      return { models: read.conversation.slice(0, VOICE_MODELS_MAX), transcribe: read.transcribe.slice(0, VOICE_MODELS_MAX), voices }
+    } catch {
+      return { models: null, transcribe: null, voices }
+    }
+  }
+  if (provider === 'gemini') {
+    const [models, voices] = await Promise.allSettled([
+      cached(deps, 'gemini-models', key, () => readGeminiModels(key, deps.fetch).then(logged('gemini', 'models'))),
+      cached(deps, 'gemini-voices', key, () => readGeminiVoices(key, deps.fetch).then(logged('gemini', 'voices'))),
+    ])
+    return {
+      models: models.status === 'fulfilled' ? models.value.models.slice(0, VOICE_MODELS_MAX).map((m) => m.id) : null,
+      transcribe: null,
+      voices: voices.status === 'fulfilled' ? voices.value.voices : null,
+    }
+  }
+  return { models: null, transcribe: null, voices: null }
+}

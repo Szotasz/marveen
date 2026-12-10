@@ -906,6 +906,21 @@ function nameSetIndirectly(src, name) {
   }
   return assigns !== 1
 }
+// DEFINITEGUARD1209: the protected-store rules of this gate read a definite literal (definiteAssignments) only under the
+// same guards as the substitution below. definiteAssignments proves that a name is ASSIGNED once, not that nothing else
+// SETS it: `F=/tmp/x; builtin read F < f; cp y $F/a.py` (also `command read`, `time source f`, `repeat 1 source f`,
+// `$B read`, `printf -vF`, `noglob read`, `builtin getopts`, `command mapfile`, `builtin unset`) was read as the
+// literal /tmp/x, so from the install root `$F/a.py` lost its "any text" reading and a write into local-hooks/ passed.
+// No literal for any name when a segment's first word blocks (rule (A)) or a name is glued from pieces; no literal for
+// a name that occurs anywhere else than its one assignment and its plain uses (rule (B)). Fail-closed: the name keeps
+// its unresolved reading, the behaviour without a definite literal. (A command with a $'...' gets no definite literal
+// at all: definiteAssignments needs a quote-aware split.)
+export function guardedDefiniteAssignments(split, command) {
+  const none = split.segs.map(() => new Map())
+  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  if (split.segs.some(firstWordBlocks) || hasGluedPieces(src)) return none
+  return definiteAssignments(split).map((m) => new Map([...m].filter(([n]) => !nameSetIndirectly(src, n))))
+}
 export function substituteDefiniteCommand(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
   // a command that names IFS may split the value: no replacement at all
@@ -1034,7 +1049,7 @@ export function protectedContext(segs, allowlistPath = DEFAULT_ALLOWLIST_PATH, c
   // root/store are compared as pathKey()s (real, on-disk case, every nameForms() form):
   // see realDeep and sameKey.
   const start = cwd ? resolve(String(cwd)) : null
-  return { assigns, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start] }
+  return { assigns, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start], forLits: forLiteralLists(segs) }
 }
 
 // The working directory after one segment: a literal `cd DIR` / `pushd DIR` moves it,
@@ -1082,6 +1097,78 @@ function substituteAssignments(text, assigns) {
   return out
 }
 
+// FORLITERAL: `for NAME in <literal words>`: NAME takes exactly those values (a plain path-character list, no expansion, glob,
+// quote, brace, ~ or backslash; at most MAX_ASSIGNMENT_VARIANTS), unless the command sets NAME any other way.
+function forLiteralLists(segs) {
+  const out = new Map(), bad = new Set()
+  const all = segs.join('\n')
+  // a $'...' can spell the name by escapes (`printf -v $'\x6d'`), IFS can split the value, a line continuation joins
+  // names: no literal list at all then (the guards of substituteDefiniteCommand)
+  if (all.includes("$'") || /(?<![\w$])IFS(?!\w)/.test(all) || /\\\r?\n/.test(all)) return out
+  for (const seg of segs) {
+    const m = /^\s*(?:do\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.*?)\s*$/.exec(String(seg))
+    if (!m) continue
+    const name = m[1], vals = m[2].split(/\s+/).filter(Boolean)
+    if (out.has(name) || !vals.length || vals.length > MAX_ASSIGNMENT_VARIANTS || vals.some((v) => !/^[A-Za-z0-9_.,:@%+=\/-]+$/.test(v))
+      || SHELL_MANAGED_NAMES.has(name) || SHELL_MANAGED_PREFIX_RX.test(name)) { bad.add(name); continue }
+    out.set(name, vals)
+  }
+  for (const n of bad) out.delete(n)
+  // A setter may hide behind a precommand word or a variable (`builtin read m`, `time source f`, `$B read m`): no
+  // literal list at all then (firstWordBlocks, the VARDEFDB1121 rule (A)). Plain `read m`, `export m`, `eval ...` are
+  // first words of that kind too.
+  // (a loop body starts with `do`: the word after the control words decides)
+  if (segs.some((s) => firstWordBlocks(String(s).replace(/^\s*(?:(?:do|then|else|elif|if|while|until|\{|!)\s+)+/, '')))) return new Map()
+  for (const name of [...out.keys()]) if (forNameSetElsewhere(all, name)) out.delete(name)
+  return out
+}
+// The loop NAME occurs somewhere else than its one `for NAME` header and its plain `$NAME` / `${NAME}` uses: an
+// assignment (`m=x`, `m+=x`, `m[0]=x`), a quoted one (`trap 'm=x' ERR`), an argument (`read m`, `print -v m`,
+// `set -A m`, `zstyle -s a b m`), glued to an option (`printf -vm`) or a `${m<op>...}` expansion. Then the loop is
+// not the only thing that sets it: its values are no literal list (the VARDEFDB1121 rule (B), for a loop header).
+function forNameSetElsewhere(src, name) {
+  let headers = 0
+  for (const m of src.matchAll(new RegExp(`(?<![A-Za-z0-9_])(-[A-Za-z]*)?${name}(?![A-Za-z0-9_])`, 'g'))) {
+    if (m[1]) return true
+    const before = src.slice(0, m.index)
+    if (before.endsWith('${')) { if (src[m.index + name.length] === '}') continue; return true }
+    if (before.endsWith('$')) continue
+    if (/(?:^|[\s;&|])(?:do\s+)?for\s+$/.test(before)) { headers++; continue }
+    return true
+  }
+  return headers !== 1
+}
+function substituteFor(text, forLits) {
+  if (!forLits?.size) return [text]
+  // the plain uses outside single quotes: `${NAME}`, or `$NAME` with no zsh modifier or index after it (`$m:t`, `$m[1]`);
+  // a single-quoted `$m` is text here and may be expanded later by another shell (`sh -c '... $m'`), where m is unset
+  const uses = []
+  for (let i = 0, q = null; i < text.length; i++) {
+    const c = text[i]
+    if (q === "'") { if (c === "'") q = null; continue } // single-quoted: no use
+    if (c === '\\') { i++; continue }
+    if (c === '"') { q = q === '"' ? null : '"'; continue }
+    if (c === "'" && q === null) { q = "'"; continue }
+    if (c !== '$') continue
+    const m = /^\$\{([A-Za-z_]\w*)\}|^\$([A-Za-z_]\w*)(?![\w[:])/.exec(text.slice(i))
+    if (m && forLits.has(m[1] ?? m[2])) { uses.push([i, i + m[0].length, m[1] ?? m[2]]); i += m[0].length - 1 }
+  }
+  if (!uses.length) return [text]
+  // every combination of the loops' values (two loops, nested or one after the other, meet in every pair), at most
+  // MAX_ASSIGNMENT_VARIANTS of them; more stays unresolved
+  let combos = [new Map()]
+  for (const n of new Set(uses.map((u) => u[2]))) combos = combos.flatMap((c) => forLits.get(n).map((v) => new Map([...c, [n, v]])))
+  if (combos.length > MAX_ASSIGNMENT_VARIANTS) return [text]
+  const out = combos.map((c) => {
+    let t = ''
+    let at = 0
+    for (const [a, b, n] of uses) { t += text.slice(at, a) + c.get(n); at = b }
+    return t + text.slice(at)
+  })
+  // another expansion left in a variant (`$m$n`, a single-quoted `$m`): the unresolved reading stays too (fail closed)
+  if (out.some((t) => /\$(?:\{|[A-Za-z_0-9@*#?$!-])/.test(t))) out.unshift(text)
+  return out
+}
 // Does this text spell a protected name? See "WHAT MENTIONS MEANS" above.
 export function protectedMention(text, ctx) {
   // $'...' and $"..." are quotes too; $HOME is the one variable the hook can resolve -- unless the command gives HOME
@@ -1095,7 +1182,7 @@ export function protectedMention(text, ctx) {
     : unquoted.replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir())
   // a variable that is definitely a literal here (definiteAssignments, EGRESSFP1106 (b)) has no unresolved reading
   const src = substituteDefinite(raw, ctx?.definite)
-  for (const t of substituteAssignments(src, ctx?.assigns)) {
+  for (const t of substituteFor(src, ctx?.forLits).flatMap((x) => substituteAssignments(x, ctx?.assigns))) {
     if (scheduleSurfaceVariants(t).some(mentionsProtectedName)) return true
     // implicit or `+` concatenation glued, every other quote kept as a word break:
     // ['root', 'local-hoo' 'ks'] -> root , local-hooks (scheduleSurfaceVariants'
@@ -1111,7 +1198,8 @@ export function protectedMention(text, ctx) {
 // source's name, an archive's or a patch's content). Pointed at the project root or the
 // store dir itself, the name they create is not in the command, so the command is read
 // as a mention.
-const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za'])
+const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za',
+  'jar', 'pax', 'ar', 'xar', 'unar']) // DBGATEEXTRACT1209
 
 // A curl header argument, `-H "Name: value"`, is a header, never a path, so what its
 // value expands to cannot name a protected file. The fleet's documented dashboard call,
@@ -1129,8 +1217,23 @@ function inertCurlHeaders(src) {
 }
 
 // A glob, brace or unresolved word that can expand onto a protected name.
+const QUOTEDGLOB_RESHELL_RX = /(?:^|[\s;&|(`'"/])(?:(?:ba|z|da|k)?sh|eval|exec|xargs|find|python[\d.]*|node|nodejs|perl|ruby|php|deno|bun|osascript|source|\.)(?=$|[\s;&|)`'"])|-exec|\.shell\b|\.system\b/
+function maskQuotedBareGlobs(t) {
+  if (QUOTEDGLOB_RESHELL_RX.test(t)) return t
+  let q = '', out = ''
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    if (!q && c === '\\') { out += c + (t[i + 1] ?? ''); i++; continue }
+    if (!q && (c === "'" || c === '"')) { q = c; out += c; continue }
+    if (q && c === q) { q = ''; out += c; continue }
+    const edge = (x) => x === undefined || !/[\w./~\-[\]{}*?$]/.test(x)
+    if (q && (c === '*' || c === '?') && edge(t[i - 1]) && edge(t[i + 1])) { out += ' '; continue }
+    out += c
+  }
+  return q ? t : out
+}
 function protectedPatternWord(text, ctx) {
-  const src = inertCurlHeaders(String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, ''))
+  const src = maskQuotedBareGlobs(inertCurlHeaders(String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, '')))
   // An unresolved expansion is read as any text. One that STARTS a word may be an
   // absolute path, so that word has no known parent directory.
   const words = src.replace(UNRESOLVED_EXPANSION_RX, UNRESOLVED).replace(/[\\'"]/g, '').split(/[\s;&|<>()]+/).filter(Boolean)
@@ -3373,7 +3476,9 @@ function isGitSourceCommand(words, name) {
 // The database file: a FILE-level write. Reads by any program pass; an SQL
 // write on a schedule table is caught separately (SCHEDULE_SQL_WRITE_RX), and
 // an SQL write through a script file is a stated limit.
-const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch'])
+// DBGATEEXTRACT1209: ditto copies like cp; jar, pax, ar, xar and unar extract a named member like tar and unzip
+const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch',
+  'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
 function dbSegmentWrites(words, name, text) {
   if (DB_FILE_WRITERS.has(name)) return true
@@ -4988,7 +5093,7 @@ function scanShellCode(command, strictStdin = false, ssh = false) {
 }
 
 export function shellCodeStrings(command, opts = {}) {
-  return scanShellCode(command, opts.strictStdin === true).codes.map((c) => c.value)
+  return scanShellCode(command, opts.strictStdin === true, opts.ssh === true).codes.map((c) => c.value)
 }
 
 // The command an argument-runner (xargs, GNU parallel) runs: its words after the runner's own options, and the token
@@ -5346,7 +5451,11 @@ function decide(toolName, toolInput, opts = {}) {
     const protSplit = protectedSplit(safeCommand)
     const protSegs = protSplit.segs
     const protectedCtx = protectedContext(protSegs, opts.allowlistPath, opts.cwd)
+    // a literal resolves a name only where nothing else may set it (DEFINITEGUARD1209); the inbound-key check below
+    // reads both the plain and the guarded literal, and a denial of either stands: the plain one finds
+    // `F=.inbound-sig; time cat store/$F-key`, the guarded one keeps `F=x; builtin unset F; cat store/.inbound-sig-key$F`
     const definite = definiteAssignments(protSplit)
+    const definiteGuarded = guardedDefiniteAssignments(protSplit, safeCommand)
     // the name spelled anywhere, also split by quotes or a backslash (RIPGREP_CONFIG_PAT""H= is the same variable)
     protectedCtx.rgConfigNamed = RG_CONFIG_ENV_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     // HOME as a bare word anywhere (HOME=, export/unset/read HOME, for HOME in ...), also split by quotes: the command
@@ -5354,10 +5463,12 @@ function decide(toolName, toolInput, opts = {}) {
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
     const shadowed = readerShadowed(safeCommand)
     for (const [idx, seg] of protSegs.entries()) {
-      protectedCtx.definite = definite[idx]
+      protectedCtx.definite = definiteGuarded[idx]
       protectedCtx.fragment = shadowed || (protSplit.fragments?.[idx] ?? false)
       // The inbound signature key (HMACINBOUND1125): a secret, so not even a read.
-      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx])) return { deny: true, reason: 'inbound-sig-key' }
+      if (!inboundSigKeyBashSegmentAllowed(seg, definite[idx]) || !inboundSigKeyBashSegmentAllowed(seg, definiteGuarded[idx])) {
+        return { deny: true, reason: 'inbound-sig-key' }
+      }
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
       // name only, so a segment that names one of them gets that file's message even when
       // the allowlist check below would also deny it on an unresolved word (`> $TARGET`).

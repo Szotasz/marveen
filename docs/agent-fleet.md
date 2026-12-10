@@ -182,7 +182,7 @@ Egyértelmű szerep-feladatnál az orchestrator magától delegál (nem kérdez 
 
 ### Mi ez?
 
-Az Ügynökök képernyőn elérhető **"Model javaslat"** gomb kiértékeli, hogy az egyes agensekhez rendelt Claude-modell összhangban van-e a persona szerepével és a mért terhelési mutatókkal. Az elemzés eredménye:
+Az Ügynökök képernyőn elérhető **"Javaslat"** gomb kiértékeli, hogy az egyes agensekhez rendelt Claude-modell összhangban van-e a persona szerepével és a mért terhelési mutatókkal. Az elemzés eredménye:
 
 - Megerősítés ("a jelenlegi modell megfelelő"), vagy
 - Modellváltási javaslat indoklással (pl. "ez az ágens egyszerű, rövid feladatokat végez -- Haiku elegendő és olcsóbb")

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Videó-visszajelzés</title>
+<title data-i18n="videoreview.title">Videó-visszajelzés</title>
 <link rel="stylesheet" href="/style.css">
 <style>
   /* VIDEOREVIEW1002: page-local layout on top of the dashboard tokens. */
@@ -52,22 +52,22 @@
 <body>
 <div class="vr">
   <div class="vr-head">
-    <a class="vr-btn" href="/" data-testid="vr-back">Vissza a dashboardra</a>
-    <h1>Videó-visszajelzés</h1>
+    <a class="vr-btn" href="/" data-testid="vr-back" data-i18n="videoreview.back">Vissza a dashboardra</a>
+    <h1 data-i18n="videoreview.title">Videó-visszajelzés</h1>
     <span class="vr-version" id="vr-version"></span>
     <span class="spacer"></span>
-    <button class="vr-btn" id="vr-reload" type="button" title="A Bridge-fül magától nem tölt újra">Újratöltés</button>
+    <button class="vr-btn" id="vr-reload" type="button" title="A Bridge-fül magától nem tölt újra" data-i18n-title="videoreview.reload_hint" data-i18n="videoreview.reload">Újratöltés</button>
   </div>
 
   <p class="vr-msg err" id="vr-fatal" hidden></p>
 
   <div class="vr-bar">
-    <select id="vr-video" aria-label="Videó"></select>
-    <select id="vr-compare" aria-label="Összevetés másik verzióval"><option value="">Nincs összevetés</option></select>
-    <label class="vr-time">Mód
-      <select id="vr-mode" aria-label="Összevetés módja">
-        <option value="side">Egymás mellett</option>
-        <option value="toggle">Váltva (V)</option>
+    <select id="vr-video" aria-label="Videó" data-i18n-aria="videoreview.video"></select>
+    <select id="vr-compare" aria-label="Összevetés másik verzióval" data-i18n-aria="videoreview.compare"><option value="" data-i18n="videoreview.compare_none">Nincs összevetés</option></select>
+    <label class="vr-time"><span data-i18n="videoreview.mode">Mód</span>
+      <select id="vr-mode" aria-label="Összevetés módja" data-i18n-aria="videoreview.mode_label">
+        <option value="side" data-i18n="videoreview.mode_side">Egymás mellett</option>
+        <option value="toggle" data-i18n="videoreview.mode_toggle">Váltva (V)</option>
       </select>
     </label>
     <label class="vr-time">FPS <input id="vr-fps" type="number" min="1" max="240" step="1" value="25" style="width: 4.5em"></label>
@@ -87,29 +87,31 @@
         </div>
       </div>
       <div class="vr-bar" style="margin-top: 8px">
-        <button class="vr-btn" id="vr-back1" type="button" title="Egy képkocka vissza (←)">◀ kocka</button>
-        <button class="vr-btn" id="vr-play" type="button" title="Lejátszás / szünet (szóköz)">Lejátszás</button>
-        <button class="vr-btn" id="vr-fwd1" type="button" title="Egy képkocka előre (→)">kocka ▶</button>
-        <span class="vr-time" id="vr-now" data-testid="vr-now">0:00.000 · 0. kocka</span>
+        <button class="vr-btn" id="vr-back1" type="button" title="Egy képkocka vissza (←)" data-i18n-title="videoreview.frame_back_hint" data-i18n="videoreview.frame_back">◀ kocka</button>
+        <button class="vr-btn" id="vr-play" type="button" title="Lejátszás / szünet (szóköz)" data-i18n-title="videoreview.play_hint" data-i18n="videoreview.play">Lejátszás</button>
+        <button class="vr-btn" id="vr-fwd1" type="button" title="Egy képkocka előre (→)" data-i18n-title="videoreview.frame_fwd_hint" data-i18n="videoreview.frame_fwd">kocka ▶</button>
+        <span class="vr-time" id="vr-now" data-testid="vr-now" data-i18n="videoreview.now_initial">0:00.000 · 0. kocka</span>
       </div>
-      <p class="vr-help"><kbd>←</kbd>/<kbd>→</kbd> egy képkocka, <kbd>Shift</kbd>+nyíl egy másodperc, <kbd>szóköz</kbd> lejátszás, <kbd>V</kbd> verzióváltás. A képre kattintva pontot, húzva téglalapot jelölsz; utána írd meg a megjegyzést.</p>
+      <p class="vr-help"><kbd>←</kbd>/<kbd>→</kbd> <span data-i18n="videoreview.help.frame">egy képkocka,</span> <kbd>Shift</kbd>+<span data-i18n="videoreview.help.second">nyíl egy másodperc,</span> <kbd data-i18n="videoreview.help.space_key">szóköz</kbd> <span data-i18n="videoreview.help.play">lejátszás,</span> <kbd>V</kbd> <span data-i18n="videoreview.help.toggle">verzióváltás.</span> <span data-i18n="videoreview.help.mark">A képre kattintva pontot, húzva téglalapot jelölsz; utána írd meg a megjegyzést.</span></p>
     </div>
 
     <div class="vr-side">
-      <h2>Megjegyzések</h2>
+      <h2 data-i18n="videoreview.notes">Megjegyzések</h2>
       <div class="vr-note-form">
-        <textarea id="vr-text" rows="3" maxlength="2000" placeholder="Mi a gond ennél a pontnál? (Enter: mentés, Shift+Enter: új sor)"></textarea>
+        <textarea id="vr-text" rows="3" maxlength="2000" placeholder="Mi a gond ennél a pontnál? (Enter: mentés, Shift+Enter: új sor)" data-i18n-placeholder="videoreview.note_placeholder"></textarea>
         <div class="vr-bar" style="margin: 6px 0 0">
-          <button class="vr-btn primary" id="vr-add" type="button">Megjegyzés ide</button>
+          <button class="vr-btn primary" id="vr-add" type="button" data-i18n="videoreview.add_note">Megjegyzés ide</button>
           <span class="vr-time" id="vr-pending"></span>
         </div>
       </div>
       <ul class="vr-notes" id="vr-notes" data-testid="vr-notes"></ul>
       <div class="vr-msg" id="vr-msg" role="status"></div>
-      <button class="vr-btn primary" id="vr-send" type="button" hidden>Küldés</button>
+      <button class="vr-btn primary" id="vr-send" type="button" hidden data-i18n="videoreview.send">Küldés</button>
     </div>
   </div>
 </div>
+<script src="/lang/hu.js"></script>
+<script src="/lang/en.js"></script>
 <script src="/video-review.js"></script>
 </body>
 </html>

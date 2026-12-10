@@ -1,6 +1,6 @@
 // AGENTCREATEPR2B-1119: the consumer of a spec version 2 approval, end to end at the server. After the create, through
 // the code the owner-session routes use: the team block, the MCP servers, the channel (app token, channel id, allowFrom),
-// the invite; in that order (the channel restarts the agent). Negative controls: an MCP config changed before the
+// the invite, and the start last (HOSTINGERAUTOSTART1208); in that order. Negative controls: an MCP config changed before the
 // consume (refused, nothing created) and between the create and its write (the agent stays, nothing further runs), a
 // Slack app token swapped, a team name gone, a failed invite; the invite's link is never in an alert or a log line.
 // The DB is in memory; the create, the team write, the server lookup and write, the channel setup and the invite are
@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   onCreate: null as null | (() => void),
   acl: {} as Record<string, string[]>,
   agents: ['samu', 'dani'] as string[],
+  startAnswer: { ok: true } as { ok: boolean; error?: string } | Error,
+  channelAnswer: { status: 200, body: { ok: true } } as { status: number; body: Record<string, unknown> },
 }))
 h.root = mkdtempSync(join(tmpdir(), 'agent-create-v2-'))
 afterAll(() => { rmSync(h.root, { recursive: true, force: true }) })
@@ -48,8 +50,15 @@ vi.mock('../web/routes/agents.js', async (orig) => ({
     h.steps.push('team'); h.teamInputs.push([name, data])
     return h.teamAnswer ?? { ok: true, team: {}, tagline: '', warnings: { droppedSelf: [], droppedUnknown: [] }, cycleRejected: false }
   },
-  setupAgentChannel: async (name: string, provider: string, data: Record<string, unknown>) => { h.steps.push('channel'); h.channelInputs.push([name, provider, data]); return { status: 200, body: { ok: true } } },
+  setupAgentChannel: async (name: string, provider: string, data: Record<string, unknown>) => { h.steps.push('channel'); h.channelInputs.push([name, provider, data]); return h.channelAnswer },
   issueAgentChannelInvite: async () => { h.steps.push('invite'); return h.inviteAnswer },
+  // HOSTINGERAUTOSTART1208: the /start route's start, a recorder here: a step like the others, so each test's step
+  // list also says whether the agent was started, and after which step.
+  startAgentAndKeepUp: async (name: string) => {
+    h.steps.push(`start:${name}`)
+    if (h.startAnswer instanceof Error) throw h.startAnswer
+    return h.startAnswer
+  },
 }))
 vi.mock('../web/routes/connectors.js', async (orig) => ({
   ...(await orig<typeof import('../web/routes/connectors.js')>()),
@@ -113,6 +122,8 @@ beforeEach(() => {
   for (const a of [h.steps, h.channelInputs, h.teamInputs, h.mcpWrites, h.alerts, h.logs]) a.length = 0
   h.teamAnswer = null
   h.onCreate = null
+  h.startAnswer = { ok: true }
+  h.channelAnswer = { status: 200, body: { ok: true } }
   h.inviteAnswer = { status: 200, body: { token: 'INVITE-SECRET-TOKEN-0001', link: 'https://t.me/x?start=INVITE-SECRET-TOKEN-0001' } }
 })
 
@@ -120,7 +131,7 @@ describe('a version-2 approval, after the create', () => {
   it('a full Slack spec: the team, the server, the channel with both tokens, the invite, in that order; created; no alert', async () => {
     const b = await file(SLACK_SPEC)
     await approve(b)
-    expect(h.steps).toEqual(['create', 'team', 'mcp:github', 'channel', 'invite'])
+    expect(h.steps).toEqual(['create', 'team', 'mcp:github', 'channel', 'invite', 'start:kutato'])
     expect(h.teamInputs).toEqual([['kutato', { role: 'member', reportsTo: 'samu', delegatesTo: [], autoDelegation: true, trustFrom: ['samu', 'dani'], tagline: 'piac' }]])
     expect(h.mcpWrites).toEqual([['kutato', 'github', GH]])
     expect(h.channelInputs).toEqual([['kutato', 'slack', { botToken: SL_BOT, appToken: SL_APP }]])
@@ -137,7 +148,7 @@ describe('a version-2 approval, after the create', () => {
   it('Discord: the channel id and the allowFrom list reach the channel setup; no team block, no team write', async () => {
     const b = await file({ ...SLACK_SPEC, channel: { provider: 'discord', botToken: { vault_ref: 'DC-BOT' }, channelId: '123456789012345678', allowFrom: ['42'] }, team: undefined, mcp: undefined, invite: false })
     await approve(b)
-    expect(h.steps).toEqual(['create', 'channel'])
+    expect(h.steps).toEqual(['create', 'channel', 'start:kutato'])
     expect(h.channelInputs).toEqual([['kutato', 'discord', { botToken: DC_BOT, channelId: '123456789012345678', allowFrom: ['42'] }]])
     expect(outcome(b.approvalId)).toBe('created')
   })
@@ -186,8 +197,86 @@ describe('a version-2 approval, after the create', () => {
     h.inviteAnswer = { status: 500, body: { error: 'Failed to create invite' } }
     const b = await file(SLACK_SPEC)
     await approve(b)
-    expect(h.steps).toEqual(['create', 'team', 'mcp:github', 'channel', 'invite'])
+    expect(h.steps).toEqual(['create', 'team', 'mcp:github', 'channel', 'invite', 'start:kutato'])
     expect(outcome(b.approvalId)).toBe('created_invite_failed:500')
     expect(h.alerts).toHaveLength(1)
+  })
+})
+
+// HOSTINGERAUTOSTART1208: the new agent starts at the end of the approved create, through the /start route's start.
+// The three partial outcomes that ask the owner to look first leave it stopped; a failed invite does not (everything
+// else is set). A failed start does not fail the create: the outcome stays, the main agent hears why.
+describe('the start at the end of an approved create', () => {
+  const NOT_STARTED = 'Az ügynököt nem indítottam el'
+  it.each([
+    ['a team write that is not what was approved', () => { h.teamAnswer = { ok: true, team: {}, tagline: '', warnings: { droppedSelf: [], droppedUnknown: ['dani'] }, cycleRejected: false } }, 'created_team_changed'],
+    ['an MCP config changed between the create and its write', () => { h.onCreate = () => { h.mcp.set('github', { ...GH, args: ['other'] }) } }, 'created_mcp_refused:github'],
+    ['a channel token swapped since the approval', () => { h.onCreate = () => { h.vault.set('SL-APP', SL_APP + 'x') } }, 'created_channel_refused:vault_value_changed'],
+    ['a channel setup that failed', () => { h.channelAnswer = { status: 400, body: { error: 'Invalid token' } } }, 'created_channel_failed:400:Invalid token'],
+  ])('%s: no start, and the alert says the agent was not started', async (_label, arrange, want) => {
+    arrange()
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe(want)
+    expect(h.steps.filter((s) => s.startsWith('start:'))).toEqual([])
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]).toContain(NOT_STARTED)
+  })
+  it('a full spec starts the agent once, after every other step, and says nothing more', async () => {
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(h.steps.at(-1)).toBe('start:kutato')
+    expect(h.steps.filter((s) => s.startsWith('start:'))).toHaveLength(1)
+    expect(h.alerts).toEqual([])
+  })
+  it('a spec with no channel starts the agent right after the create', async () => {
+    const b = await file({ ...SLACK_SPEC, channel: undefined, team: undefined, mcp: undefined, invite: false })
+    await approve(b)
+    expect(h.steps).toEqual(['create', 'start:kutato'])
+    expect(outcome(b.approvalId)).toBe('created')
+  })
+  it('a failed start: the outcome stays created, one alert names the agent and the reason', async () => {
+    h.startAnswer = { ok: false, error: 'Agent dir is missing its settings' }
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created')
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]).toContain('kutato')
+    expect(h.alerts[0]).toContain('nem indult el')
+    expect(h.alerts[0]).toContain('Agent dir is missing its settings')
+  })
+  it('the Hostinger router install with no Claude login (no-claude-auth): created, and the alert says what to do', async () => {
+    h.startAnswer = { ok: false, error: 'no-claude-auth: this install has no Claude subscription login. Switch the agent to the Hostinger AI Router (agent settings, Model), add a Claude login, or give the agent its own auth.' }
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created')
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]).toContain('nincs Claude-előfizetéses bejelentkezés')
+    expect(h.alerts[0]).toContain('Hostinger AI Router')
+    expect(h.alerts[0]).not.toContain('no-claude-auth:')
+  })
+  it('a start that throws: still created, alerted with the message', async () => {
+    h.startAnswer = new Error('tmux went away')
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created')
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]).toContain('tmux went away')
+  })
+  it('an agent the monitor already started counts as started: no alert', async () => {
+    h.startAnswer = { ok: false, error: 'Agent is already running' }
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created')
+    expect(h.alerts).toEqual([])
+  })
+  it('a failed invite with a failed start: both said, the outcome names the invite', async () => {
+    h.inviteAnswer = { status: 500, body: { error: 'Failed to create invite' } }
+    h.startAnswer = { ok: false, error: 'boom' }
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created_invite_failed:500')
+    expect(h.alerts).toHaveLength(2)
+    expect(h.alerts.join('\n')).toContain('nem indult el: boom')
   })
 })

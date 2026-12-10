@@ -209,6 +209,100 @@ function readVerifiedEnvelope(ex) {
 
 Let a verification error terminate with a non-zero exit before any send.
 
+## Self-gated scripts
+
+Some scripts are themselves the approval gate: they refuse to send until the
+human they serve approved that exact message (for example a reply code bound
+to a stored draft). For such a script the operator can add a top-level
+`selfGated` map next to `agents`:
+
+```json
+{
+  "selfGated": {
+    "<agent-name>": {
+      "scripts": [
+        { "path": "/absolute/path/to/sender.mjs", "sha256": "<64 lowercase hex>" }
+      ],
+      "modes": ["code", "send"],
+      "valueArgs": ["--draft-id", "--code"],
+      "repeatableArgs": [],
+      "booleanArgs": [],
+      "readFiles": ["/absolute/path/to/config.json"],
+      "readDir": "/absolute/path/to/read-dir",
+      "writeDir": "/absolute/path/to/state-dir"
+    }
+  }
+}
+```
+
+The gate passes such a run without a recipient check, an envelope digest or
+an approval-hook binding. Everything else of the script grant stays: the
+content hash and loader scan on every invocation, the unwritable and
+symlink-free script path, the exact interpreter list, `--permission`, the
+macOS refusal and the Node version floor.
+
+The limit of this grant: the script's proof of approval (its stored draft,
+reply code or state under `readFiles`, `readDir` and `writeDir`) lives where
+the agent's own uid can read and write it with plain shell commands. A
+`selfGated` grant therefore stops an accidental send, not a send without the
+human: it does not hold against an agent that sets out to send on its own.
+Grant it only where catching an accidental send is the goal.
+
+A `selfGated` grant follows the `email_send` autonomy level like an `agents`
+grant does (owner decision 2026-11-17): at level 1 (signal-only) the gate
+denies the run outright, however self-gated the script is -- the script being
+its own approval gate does not lift an install-wide signal-only setting. The
+level is read per invocation from `store/autonomy-config.json` with the same
+fail-closed-but-recoverable fallbacks as `email-approval-gate.py`: a missing
+category, an unreadable config or a malformed level all mean level 2, so a
+broken config keeps the grant usable instead of silently locking it out. The
+conversion mirrors the Python gate's `json.load` + `int()` semantics --
+booleans count as 0/1, numeric strings convert (with Python's own whitespace
+set and any Unicode decimal digit), `null`/blank/fractional values fail closed
+to 2, a boolean `maxLevel` clamps (Python `isinstance(True, int)`), and a
+`NaN`/`Infinity` token elsewhere in the file does not change the result; an
+integer literal beyond the double range (`-1` followed by 309 zeros) clamps to
+1 or 3 like Python's exact int. Where the two readings still differ, this gate
+is the stricter one: a float `maxLevel` such as `1.0` clamps here but not in
+Python (JSON cannot tell `1.0` from `1` after parsing), a non-object entry
+before `email_send` is skipped here but fails the Python read to level 2, and
+a value Python cannot convert converts here -- a digit string longer than
+Python's 4300-digit `int()` limit, a decimal digit newer than the Python
+interpreter's Unicode version (this holds while node's Unicode version is not
+older than Python's), and a float literal beyond the double range. So the
+gate never reads level 2 or 3 where the Python gate reads level 1; an upward
+difference goes only from Python's level 2 (a failed read) to 3 here, which
+allows the send on both sides.
+
+The entry differs from an `agents` entry in these points only:
+
+- `modes` are any words of lowercase letters, digits and `-` (first a letter).
+- No envelope or recipient flag at all: `--to`, `--cc`, `--subject`,
+  `--body-file`, `--attach` and the gate-reserved flags invalidate the entry.
+- `readDir` and `writeDir` (optional) each name ONE exact directory. The
+  `readFiles`, `readDir` and `writeDir` paths are absolute and canonical: no
+  empty, `.` or `..` component, no trailing `/`, no `,`. A `scripts[].path`
+  only has to be absolute, but a non-canonical one never matches, because the
+  run's read grant for the script must itself be canonical.
+
+The matching invocation is `node --permission`, then `--allow-fs-read=<path>`
+and `--allow-fs-write=<path>` words in any order, then the script, one
+declared mode and the declared flags. The reads must include the script and
+may name only the script, `readFiles`, `readDir` and `writeDir`; the only
+write is `writeDir`. Each flag appears once, except a `repeatableArgs` flag,
+and no value starts with `-`. A granted directory must exist as a real
+directory that is its own real path; a `readFiles` path must be a regular
+file or absent, as for `agents`. Measured on Node 22.22: a directory grant
+covers its whole subtree, a write grant gives no read (hence `writeDir` may
+also be read), a `,` stays part of the path, and `node:sqlite` opens a
+database file without any read grant, so the read list does not bound
+database access.
+
+An agent named in `agents` (even by an invalid entry) gets no `selfGated`
+grant, so the py approval gate and the scaffold, which read `agents` only,
+never meet a self-gated run. Removing the `selfGated` entry revokes it on the
+next invocation; no respawn is involved.
+
 ## Revoke
 
 Remove the agent's entry. The next spawn rewrites its settings and removes

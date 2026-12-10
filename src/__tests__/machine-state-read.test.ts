@@ -59,7 +59,7 @@ const READABLE = {
   topRssPid: 202,
   topRssRssMB: 3,
   topRssComm: 'largest',
-  cpu: { total: 700, idleAll: 450 },
+  cpu: { total: 700, idleAll: 450, source: 'proc' },
 }
 
 describe('readMachineState (per-section IO isolation)', () => {
@@ -76,7 +76,7 @@ describe('readMachineState (per-section IO isolation)', () => {
   })
 
   it('computes busyFrac from the previous snapshot (dTotal 200, dIdle 100 -> 0.5)', () => {
-    expect(readMachineState({ total: 500, idleAll: 350 })).toEqual({ ...READABLE, busyFrac: 0.5 })
+    expect(readMachineState({ total: 500, idleAll: 350, source: 'proc' })).toEqual({ ...READABLE, busyFrac: 0.5 })
   })
 
   it('an unreadable meminfo nulls only the memory and swap fields', () => {

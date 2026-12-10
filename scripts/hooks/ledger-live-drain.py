@@ -80,7 +80,9 @@ def main():
     agent_id = ledger_lib.agent_id_from_cwd(os.getcwd())
 
     try:
-        oq = ledger_lib.open_question_with_age(agent_id)
+        # FORCEDREPLY1209: a group message is never surfaced (the task says to answer what it surfaces, and a group
+        # message owes no reply), and it must not hide an earlier private question.
+        oq = ledger_lib.open_question_with_age(agent_id, skip_groups=True)
     except Exception:
         nothing()  # ledger unavailable -> silent no-op
     if not oq:
