@@ -254,7 +254,8 @@ def main():
     agent_id = ledger_lib.agent_id_from_payload(payload)
 
     try:
-        oq = ledger_lib.open_question_with_age(agent_id)
+        # FORCEDREPLY1209: a group message owes no reply, and it must not hide an earlier private question.
+        oq = ledger_lib.open_question_with_age(agent_id, skip_groups=True)
     except Exception:
         sys.exit(0)  # ledger unavailable -> never wedge the stop
     if not oq:

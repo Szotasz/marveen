@@ -456,6 +456,9 @@ def build_request(verb, args):
             q['until'] = until
         if limit is not None:
             q['limit'] = check(limit, ID_RE, 'limit')
+        # The server logs a matched search as a use of the top rows (memory_uses, #573), attributed to
+        # X-Agent-Id. <agent> is the filter's name, not a proven caller: self-reported, as on memory-save.
+        headers['X-Agent-Id'] = agent
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
     if verb == 'memory-save':
         supersedes = take_opt(args, '--supersedes')

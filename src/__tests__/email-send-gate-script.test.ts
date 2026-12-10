@@ -452,9 +452,12 @@ describe('a cd before the run, and a missing script (JSCDSEND1104, Bence 69475)'
     // controls: the cwd's own harmless script, a cd into a dir without a sender, a non-script run; and (Samu 69538)
     // the fail-closed forms without an address
     for (const cmd of ['python3 send.py', `cd ${cwd} && python3 send.py`, 'cd evil && ls', 'bun test', 'node --version',
-      'cd $DEST && python3 send.py', 'cd $DEST && python3 -m pkg.main', 'python3 missing.py',
-      'node missing.mjs']) {
+      'python3 missing.py', 'node missing.mjs']) {
       expect(scriptRunSends(cmd, cwd), cmd).toBe(false)
+    }
+    // MAILGATEBASHC1209: an undecidable cd is a send without an address too (a relative script or -m after it)
+    for (const cmd of ['cd $DEST && python3 send.py', 'cd $DEST && python3 -m pkg.main']) {
+      expect(scriptRunSends(cmd, cwd), cmd).toBe(true)
     }
     // ISSUE2582 TIGHTENING (Samu 72403): an undecidable script path is a send without an address too
     for (const cmd of ['python3 $S', 'node $X', 'D=$(pwd)/x; python3 $D/send.py']) {

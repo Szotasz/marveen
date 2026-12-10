@@ -107,7 +107,7 @@ A dashboard memória-oldalán force-directed (HTML5 Canvas) gráf: zoom/pan, ker
 POST /api/memories                       # mentés (agent_id, content, tier, keywords)
 GET  /api/memories?agent=&q=&tier=        # keresés (kulcsszó); &date= | &since=&until= időszakra szűr
 GET  /api/memories/search?agent=&q=&hybrid=true   # hibrid (FTS5 + vektor)
-POST /api/daily-log                       # napi napló (append-only)
+POST /api/daily-log                       # napi napló (append-only); opcionális "date": "ÉÉÉÉ-HH-NN" egy múltbeli nap pótlására (rossz vagy jövőbeli dátum: 400, nem a mai nap)
 POST /api/memories/backfill               # embedding backfill
 ```
 

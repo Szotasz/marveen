@@ -516,6 +516,53 @@ def main():
     check("role NULL: blocks", d, "block")
     check("role NULL: neutral label, never the owner's", "korábbi sor, a feladó ismeretlen" in r, True)
 
+    # FORCEDREPLY1209: a Telegram group message (negative chat_id) owes no reply, so the stop is not blocked. An
+    # agent that only records in a group must be able to stay silent there.
+    for gid in ("-1001654782309", "-4123"):
+        db = fresh_db()
+        lib = load_lib(db)
+        lib.log_inbound(AGENT, gid, "1301", "mikor lesz kész a betonozás?", iso(now - 30),
+                        source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid}: an unanswered question does not block", d, None)
+        # Liveness control on the same DB: the same question in a private chat after it blocks, so the allow
+        # above is the group rule, not a hook that saw nothing.
+        lib.log_inbound(AGENT, "8695313113", "1302", "mikor lesz kész a betonozás?", iso(now - 20),
+                        source="plugin:telegram:telegram", sender_role="owner")
+        d, _r, _ = run_hook(db)
+        check(f"group {gid} control: the same question in a private chat blocks", d, "block")
+    # FORCEDREPLY1209 (Dani, review 6267891804): a group message after a private question must not hide it. The
+    # open question is the latest NON-group inbound; on the base it was the group row, and skipping that row
+    # allowed the stop while the private question stood unanswered.
+    db = fresh_db()
+    lib = load_lib(db)
+    lib.log_inbound(AGENT, "8695313113", "1311", "privát kérdés a gazdától", iso(now - 40),
+                    source="plugin:telegram:telegram", sender_role="owner")
+    lib.log_inbound(AGENT, "-1001654782309", "1312", "csoport-üzenet utána", iso(now - 20),
+                    source="plugin:telegram:telegram", sender_id="2", sender_name="Kolléga", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then group: the private question still blocks", d, "block")
+    check("private then group: the block names the private chat, not the group", "chat_id=8695313113" in r and "-1001654782309" not in r, True)
+    # Two group messages in a row: the selection walks past every group row, not just the latest one.
+    lib.log_inbound(AGENT, "-4123", "1313", "még egy csoport-üzenet", iso(now - 10),
+                    source="plugin:telegram:telegram", sender_id="3", sender_name="Másik", sender_role="paired")
+    d, r, _ = run_hook(db)
+    check("private then two groups: still blocks on the private question", d == "block" and "chat_id=8695313113" in r, True)
+    # A reply sent after both answers it (the same later-outbound rule as without groups).
+    lib.log_outbound(AGENT, "8695313113", "itt a válasz")
+    d, _r, _ = run_hook(db)
+    check("private then group, answered: allows", d, None)
+
+    g = load_lib(fresh_db())
+    import sqlite3
+    mem = sqlite3.connect(":memory:")
+    for cid, want in (("-1001654782309", True), ("-4123", True), (" -12 ", False), ("42", False),
+                      ("8695313113", False), ("", False), ("-", False), ("-12a", False),
+                      ("-1-2", False), ("--12", False), ("C0123ABC", False), ("D0123ABC", False), ("gz1", False)):
+        # GROUP_CHAT_SQL (also in src/db.ts): only a negative integer is a group chat.
+        sql = mem.execute(f"SELECT {g.GROUP_CHAT_SQL} FROM (SELECT ? AS chat_id)", (cid,)).fetchone()[0]
+        check(f"GROUP_CHAT_SQL({cid!r})", bool(sql), want)
+
     if FAILS:
         print(f"\n{len(FAILS)} FAILED: {FAILS}", file=sys.stderr)
         sys.exit(1)

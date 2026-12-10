@@ -13,11 +13,13 @@ const SNOWFLAKE = /^[1-9][0-9]{16,19}$/
 // on/off without loading the voice module. Anything missing or malformed is "off", never a looser setting:
 // an absent wake word does not turn the gate off, it turns voice off (an empty string is the explicit "off").
 export type VoiceSettings = { enabled: boolean; channels: string[]; wakeWord: string; ttsVoice: string; voiceDir: string; daemonScript: string
-  endSilenceMs: number; conversationIdleMs: number; mergeMs: number; joinNotice: string; reason: string }
+  endSilenceMs: number; conversationIdleMs: number; mergeMs: number; joinNotice: string; bargeIn: boolean; bargeDuckPct: number; reason: string }
 // The two timings only tune when a sentence ends and when a conversation lapses: out of range means the default.
 export const VOICE_END_SILENCE = { min: 500, max: 5_000, default: 800 }
 export const VOICE_CONVERSATION_IDLE = { min: 15_000, max: 1_800_000, default: 120_000 }
 export const VOICE_MERGE = { min: 0, max: 10_000, default: 2_200 }
+// The reply's volume while speech over it waits for its transcript; 0 is silent, not stopped.
+export const VOICE_BARGE_DUCK = { min: 0, max: 100, default: 25 }
 export const VOICE_JOIN_NOTICE_MAX = 300
 // The join notice is spoken and written to a shared chat: one line of plain text, or "" for the built-in one.
 const joinNoticeOk = (x: unknown): x is string =>
@@ -25,7 +27,8 @@ const joinNoticeOk = (x: unknown): x is string =>
 const inRange = (x: unknown, r: { min: number; max: number; default: number }) =>
   typeof x === 'number' && Number.isInteger(x) && x >= r.min && x <= r.max ? x : r.default
 const VOICE_OFF = (reason: string): VoiceSettings => ({ enabled: false, channels: [], wakeWord: '', ttsVoice: '', voiceDir: '', daemonScript: '',
-  endSilenceMs: VOICE_END_SILENCE.default, conversationIdleMs: VOICE_CONVERSATION_IDLE.default, mergeMs: VOICE_MERGE.default, joinNotice: '', reason })
+  endSilenceMs: VOICE_END_SILENCE.default, conversationIdleMs: VOICE_CONVERSATION_IDLE.default, mergeMs: VOICE_MERGE.default, joinNotice: '',
+  bargeIn: true, bargeDuckPct: VOICE_BARGE_DUCK.default, reason })
 export const VOICE_CHANNELS_MAX = 20
 export function loadVoiceSettings(dir: string): VoiceSettings {
   let raw: unknown
@@ -45,7 +48,8 @@ export function parseVoiceSettings(raw: unknown): VoiceSettings {
     : []
   return { enabled: true, channels, wakeWord: v.wakeWord.trim(), ttsVoice: v.ttsVoice, voiceDir: v.voiceDir, daemonScript: v.daemonScript,
     endSilenceMs: inRange(v.endSilenceMs, VOICE_END_SILENCE), conversationIdleMs: inRange(v.conversationIdleMs, VOICE_CONVERSATION_IDLE),
-    mergeMs: inRange(v.mergeMs, VOICE_MERGE), joinNotice: joinNoticeOk(v.joinNotice) ? v.joinNotice.trim() : '', reason: '' }
+    mergeMs: inRange(v.mergeMs, VOICE_MERGE), joinNotice: joinNoticeOk(v.joinNotice) ? v.joinNotice.trim() : '',
+    bargeIn: v.bargeIn !== false, bargeDuckPct: inRange(v.bargeDuckPct, VOICE_BARGE_DUCK), reason: '' }
 }
 
 /** The reply tool's extra property with voice on: the session, not a word list, decides that a
