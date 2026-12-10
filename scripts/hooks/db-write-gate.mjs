@@ -2195,8 +2195,9 @@ function literalCdSegments(cmd, segs) {
     if (!w || !w.length || !['cd', 'pushd'].includes(w[0].value)) return
     const arg = w.slice(1).find((x) => !/^-[LPe@]+$/.test(x.value))
     // `dollar` marks an UNQUOTED expansion; a double-quoted one (`cd "$D"`) is read too, but a segment with a single quote or a
-    // backslash may hold the literal text `$D` (`cd '$D'`, `cd \$D`): left unknown
-    if (!arg || (!arg.dollar && /['\\]/.test(seg.own))) return
+    // backslash may hold the literal text `$D` (`cd '$D'`, `cd \$D`): left unknown. Only the text after the command word counts: the
+    // word itself may be written `c\d`, `\cd`, `'cd'` (ESCAPEDCD1210), the shell reads each as cd
+    if (!arg || (!arg.dollar && /['\\]/.test(String(seg.own).replace(/^\s*\S+/, '')))) return
     const m = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:\/[^$`*?[\]{}~\s'"\\]*)?)$/.exec(arg.value)
     const v = m ? known.get(m[1] ?? m[2]) : undefined
     if (v === undefined || !v.startsWith('/') || /[\s'"\\$`*?[\]{}~]/.test(v)) return
