@@ -207,6 +207,56 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
   })
 
+  it('memory-search --hybrid: mode=hybrid with the same filters, the hybrid label first, match kind per row', async () => {
+    const rows = [
+      { id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: 'k', content: 'lexikális', match_kind: 'lexical+vector', score: 0.03, similarity: 0.61234 },
+      { id: 8, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak vektor', match_kind: 'vector', score: 0.01, similarity: 0.5 },
+      { id: 9, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak kulcsszó', match_kind: 'lexical', score: 0.01 },
+    ]
+    const label = 'fts=2; vector=2; relaxed=false; vector-only=false; vector-dropped=3; date=2026-10-01..'
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': label } }
+    const r = await run(['memory-search', 'dani', 'irodai mentés', '--hybrid', '--category', 'warm', '--since', '2026-10-01', '--date', 'tegnap', '--until', '2026-12-01'])
+    expect(r.code).toBe(0)
+    const url = new URL(seen[0].url, 'http://x')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent: 'dani', q: 'irodai mentés', mode: 'hybrid', category: 'warm', date: 'tegnap', since: '2026-10-01', until: '2026-12-01', limit: '10',
+    })
+    const lines = r.stdout.split('\n')
+    expect(lines[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(lines[1]).toMatch(/^#7 warm \S+ \S+ dani match=lexical\+vector sim=0\.612 \[k\] lexikális$/)
+    expect(lines[2]).toMatch(/^#8 warm \S+ \S+ dani match=vector sim=0\.500 \[\] csak vektor$/)
+    expect(lines[3]).toMatch(/^#9 warm \S+ \S+ dani match=lexical \[\] csak kulcsszó$/)
+    // An explicit --limit wins over the hybrid default; --json is the raw answer.
+    const j = await run(['memory-search', 'dani', 'q', '--hybrid', '--limit', '25', '--json'])
+    expect(new URL(seen[1].url, 'http://x').searchParams.get('limit')).toBe('25')
+    expect(j.stdout.split('\n')[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(JSON.parse(j.stdout.split('\n').slice(1).join('\n'))).toEqual(rows)
+  })
+
+  it('memory-search without --hybrid sends no mode and no default limit, and prints no match kind', async () => {
+    reply = { status: 200, body: JSON.stringify([{ id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: '', content: 'c', match_kind: 'strict' }]), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=1' } }
+    const r = await run(['memory-search', 'dani', 'q'])
+    expect(r.code).toBe(0)
+    expect(Object.fromEntries(new URL(seen[0].url, 'http://x').searchParams)).toEqual({ agent: 'dani', q: 'q' })
+    expect(r.stdout).not.toContain('match=')
+  })
+
+  it('memory-search: --strict with --hybrid is refused before anything is sent (exit 2)', async () => {
+    for (const args of [['--strict', '--hybrid'], ['--hybrid', '--strict']]) {
+      const r = await run(['memory-search', 'dani', 'q', ...args])
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('--strict and --hybrid cannot be combined')
+      expect(r.stdout).toBe('')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('memory-search --hybrid: a missing label is printed as MISSING, as on the keyword path', async () => {
+    reply = { status: 200, body: '[]' }
+    const r = await run(['memory-search', 'dani', 'x', '--hybrid'])
+    expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
+  })
+
   it('memory-move: a category-only PATCH, never agent_id', async () => {
     const r = await run(['memory-move', '4242', 'cold', 'dani'])
     expect(r.code).toBe(0)

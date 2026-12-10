@@ -91,7 +91,11 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (several ids: one close each, no --result-file; exit 0 only if every id succeeded, else the first failure's code)
   directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
-  memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
+  memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict | --hybrid] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
+                (--hybrid: keyword + vector (meaning) search; the first line is then the hybrid label
+                 'fts=<n>; vector=<n>; relaxed=..; vector-only=..; vector-dropped=<n>', each row says match=lexical|vector|lexical+vector;
+                 vector-only=true means NO keyword matched: a meaning-based guess, not evidence. Without --limit it asks for 10 rows.
+                 --strict is keyword-only and cannot be combined with --hybrid)
   memory-save <agent> <hot|warm|cold|shared> {<keywords> | --keywords-file <file>} <content-file> [--supersedes <id>[,<id>...]]
                 (--keywords-file: the keywords from a file, one line or one keyword per line, in place of <keywords>)
                 (--supersedes: your own older memories this one replaces; the server retracts them)
@@ -443,13 +447,23 @@ def build_request(verb, args):
         as_json = take_flag(args, '--json')
         category = take_opt(args, '--category')
         strict = take_flag(args, '--strict')
+        hybrid = take_flag(args, '--hybrid')
         date = take_opt(args, '--date')
         since = take_opt(args, '--since')
         until = take_opt(args, '--until')
         limit = take_opt(args, '--limit')
+        if strict and hybrid:
+            # The server's hybrid branch has no strict mode: it always relaxes its keyword half and adds vector rows.
+            # Sending both would answer a looser question than --strict asked, under a label without strict=.
+            fail_usage('memory-search: --strict and --hybrid cannot be combined: --strict is keyword-only (an empty answer '
+                       'means no match), --hybrid adds meaning-based rows; choose one. Nothing was sent.')
         agent, query = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         q = {'agent': agent, 'q': query}
+        if hybrid:
+            # GET /api/memories?mode=hybrid: the same route, agent, category and date window go into both branches
+            # (src/web/routes/memories.ts); its X-Memory-Search label has its own fields (fts=, vector=, vector-only=).
+            q['mode'] = 'hybrid'
         if category is not None:
             q['category'] = check_category(category)
         if strict:
@@ -462,10 +476,15 @@ def build_request(verb, args):
             q['until'] = until
         if limit is not None:
             q['limit'] = check(limit, ID_RE, 'limit')
+        elif hybrid:
+            # Measured 2026-12-10 (bge-m3, 2685 rows, 20 paraphrased queries, vector margin 0.10): with the server default of 50 the keyword
+            # half fetches 100 relaxed OR-matches and their ranks crowd out the vector hits in the fusion; recall@5 was
+            # 14/20 at limit 50 and 17/20 at limit 10. An explicit --limit still wins.
+            q['limit'] = str(HYBRID_DEFAULT_LIMIT)
         # The server logs a matched search as a use of the top rows (memory_uses, #573), attributed to
         # X-Agent-Id. <agent> is the filter's name, not a proven caller: self-reported, as on memory-save.
         headers['X-Agent-Id'] = agent
-        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json, 'match_kind': hybrid}
     if verb == 'memory-save':
         supersedes = take_opt(args, '--supersedes')
         # MEMKWFILE1202: the keywords are the agent's own text, as the content is, but only the content came from a
@@ -1028,8 +1047,13 @@ def comment_rows(spec, text):
     when = lambda t: datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M')
     return '\n'.join(f"#{r.get('id')} {r.get('author')} {when(r.get('created_at') or 0)}\n{r.get('content')}" for r in rows)
 
-def memory_rows(text):
-    """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut)."""
+HYBRID_DEFAULT_LIMIT = 10
+
+
+def memory_rows(text, match_kind=False):
+    """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut).
+    match_kind (hybrid search): 'match=<lexical|vector|lexical+vector>' after the owner, with the cosine similarity when
+    the vector branch scored the row, so a row that only the vector branch vouched for is visible as such."""
     try:
         rows = json.loads(text)
     except ValueError:
@@ -1042,7 +1066,11 @@ def memory_rows(text):
     out = []
     for r in rows:
         upd = f" upd {when(r['updated_at'])}" + (f" by {r['updated_by']}" if r.get('updated_by') else '') if r.get('updated_at') else ''
-        out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')} "
+        kind = ''
+        if match_kind:
+            sim = r.get('similarity')
+            kind = f" match={r.get('match_kind') or '?'}" + (f' sim={sim:.3f}' if isinstance(sim, (int, float)) else '')
+        out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')}{kind} "
                    f"[{r.get('keywords') or ''}] {r.get('content')}")
     return '\n'.join(out)
 
@@ -1171,7 +1199,7 @@ def main(argv):
                 text = json.dumps(answer, ensure_ascii=False)
             except (ValueError, AttributeError):
                 pass  # not the JSON object we expected: print it as it came
-        out = card_rows(text) if flags.get('card_rows') else memory_rows(text) if flags.get('rows') else text
+        out = card_rows(text) if flags.get('card_rows') else memory_rows(text, flags.get('match_kind', False)) if flags.get('rows') else text
         if flags.get('comment_rows'):
             out = comment_rows(flags['comment_rows'], text)
         if flags.get('keep'):
