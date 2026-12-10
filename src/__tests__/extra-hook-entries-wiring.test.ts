@@ -31,7 +31,12 @@ import { logger } from '../logger.js'
 import * as notify from '../notify.js'
 
 // MAINEXTRAHOOKS1123 (c): a sync announces a new extras content to the owner. Here no notice may leave the test.
-vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifySecurityEvent: vi.fn(async () => {}) }))
+// EXTRAHOOKSROUTE1202: the relay to the main agent's inbox is a mock too (default: not relayed, the old owner path).
+vi.mock('../notify.js', async (orig) => ({
+  ...(await orig<typeof import('../notify.js')>()),
+  notifySecurityEvent: vi.fn(async () => {}),
+  relayAlertToMainAgent: vi.fn(async () => false),
+}))
 
 const TEST_AGENT = 'extra-hooks-probe'
 const MARK = ': extra-hook;'
@@ -372,3 +377,69 @@ describe('(c) the sync announces a change to the owner through notifySecurityEve
   })
 })
 
+// EXTRAHOOKSROUTE1202 (owner request 2026-12-02): with ALERT_ROUTE=main-agent and the switch off, the change notice goes
+// to the main agent's inbox instead of the owner's chat; with the switch on (the main agent may write the pair itself)
+// it stays with the owner; anything else falls back to the owner.
+describe('EXTRAHOOKSROUTE1202: where the change notice goes', () => {
+  const route = (scaffold as unknown as {
+    routeExtraHooksNotice: (t: string, on: boolean, d: { relay: (t: string, m?: unknown) => Promise<boolean>; owner: (t: string) => Promise<void> }) => Promise<string>
+  }).routeExtraHooksNotice
+  const fakes = (relayResult: boolean | 'throw') => {
+    const calls = { relay: [] as unknown[][], owner: [] as string[] }
+    return {
+      calls,
+      deps: {
+        relay: async (t: string, m?: unknown) => { calls.relay.push([t, m]); if (relayResult === 'throw') throw new Error('db locked'); return relayResult },
+        owner: async (t: string) => { calls.owner.push(t) },
+      },
+    }
+  }
+
+  it('switch off, the relay takes it (ALERT_ROUTE=main-agent): main agent only, the owner gets nothing', async () => {
+    const f = fakes(true)
+    expect(await route('[Biztonság] x', false, f.deps)).toBe('main-agent')
+    expect(f.calls.relay).toEqual([['[Biztonság] x', { kind: 'extra-hooks-change' }]])
+    expect(f.calls.owner).toEqual([])
+  })
+
+  it('switch on: the owner, and the relay is not even asked (no self-supervision)', async () => {
+    const f = fakes(true)
+    expect(await route('[Biztonság] x', true, f.deps)).toBe('owner')
+    expect(f.calls.relay).toEqual([])
+    expect(f.calls.owner).toEqual(['[Biztonság] x'])
+  })
+
+  it('switch off but the relay declines (ALERT_ROUTE unset, no inbox sink): the owner', async () => {
+    const f = fakes(false)
+    expect(await route('[Biztonság] x', false, f.deps)).toBe('owner')
+    expect(f.calls.owner).toEqual(['[Biztonság] x'])
+  })
+
+  it('switch off and the relay throws: the owner, the notice is never dropped', async () => {
+    const f = fakes('throw')
+    expect(await route('[Biztonság] x', false, f.deps)).toBe('owner')
+    expect(f.calls.owner).toEqual(['[Biztonság] x'])
+  })
+
+  it('wired: the sync with the switch off (the default) hands the notice to the relay; relayed, notifySecurityEvent stays silent', async () => {
+    const restart = () => (scaffold as unknown as { logExtraHooksDigest: (p?: string) => void })
+      .logExtraHooksDigest(join(agentRoot, 'elsewhere', 'none.json'))
+    vi.mocked(notify.notifySecurityEvent).mockClear()
+    vi.mocked(notify.relayAlertToMainAgent).mockClear()
+    vi.mocked(notify.relayAlertToMainAgent).mockResolvedValue(true)
+    try {
+      restart()
+      render(config([GATE]))
+      writeFileSync(join(PROJECT_ROOT, gateRel), 'import sys\nsys.exit(0)  # changed again\n')
+      ensureExtra(TEST_AGENT, configPath)
+      await new Promise((r) => setTimeout(r, 50))
+      const relayed = vi.mocked(notify.relayAlertToMainAgent).mock.calls
+      expect(relayed.length).toBeGreaterThanOrEqual(1)
+      expect(String(relayed[0][0])).toContain('[Biztonság]')
+      expect(relayed[0][1]).toEqual({ kind: 'extra-hooks-change' })
+      expect(vi.mocked(notify.notifySecurityEvent).mock.calls).toEqual([])
+    } finally {
+      vi.mocked(notify.relayAlertToMainAgent).mockResolvedValue(false)
+    }
+  })
+})

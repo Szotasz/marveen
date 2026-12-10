@@ -196,7 +196,7 @@ describe('wiring in channel-monitor.ts', () => {
     expect(branch).toMatch(/isMainAgent: t\.isMarveen,/)
     expect(branch).toMatch(/messageMainAgent: \(text\) => \{ createAgentMessage\('system', MAIN_AGENT_ID, text\) \}/)
     expect(branch.match(/sendAlert\(/g) ?? []).toHaveLength(1)
-    expect(branch).toMatch(/send: \(text, meta\) => sendAlert\(text, meta\)/)
+    expect(branch).toMatch(/send: \(text, meta\) => sendAlert\(text, t\.isMarveen \? \{ \.\.\.\(meta \?\? \{ kind: 'permission-prompt' \}\), ownerDirect: true \} : meta\)/)
   })
   it('the escalation state is dropped together with the menu spell', () => {
     expect(src).toMatch(/paneMenuState\.delete\(t\.session\)\n\s*permPromptState\.delete\(t\.session\)/)

@@ -6216,6 +6216,7 @@ async function clearStaleParkedInputInLane(
     if (stage === 'owner') {
       notifyChannel(
         mainParkedOwnerAlert(session, Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000), parked, alertIsRedirected(), detectsFeedbackDraftModal(b)),
+        { kind: 'main-parked-escalation', ownerDirect: true },
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: main-agent parked input -- owner notified with manual fix (box untouched)')
@@ -6243,6 +6244,8 @@ async function clearStaleParkedInputInLane(
         `🧹 A fő ágens (${session}) input-mezőjében ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce állt egy parkolt sor, ` +
         `és emiatt minden ütemezett feladat várakozott. A sort KIMENTETTÜK, és a mezőt kitisztítottuk, ` +
         `hogy a csatorna újra dolgozzon. A szöveg itt van: ${rescuedPath}`,
+        // ALERTINBOX1128: the rescued line may be the owner's own message: the owner hears it directly.
+        { kind: 'main-parked-rescued', ownerDirect: true },
       ).catch(() => { /* notify is best-effort */ })
       logger.warn(
         { session, parked: parked.slice(0, 60), fails, rescuedPath },

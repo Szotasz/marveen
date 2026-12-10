@@ -345,6 +345,8 @@ async function tick(): Promise<void> {
           `⚠️ A fő-ügynök inbox auto-drain ${MAX_STALE_NUDGES} noszogatás után sem vette át a függő üzenetet (#${oldest?.id}). ` +
           'Valószínű okok: a UserPromptSubmit drain-hook nincs bekötve a session cwd-jéhez (inbox-drain.py), telepítési útvonal-eltérés, ' +
           'vagy a channels-session beragadt. Kézi ellenőrzés kell; a noszogatás szünetel, amíg ez az üzenet függőben van.',
+          // ALERTINBOX1128: the main agent's inbox is what is stuck, so this one never goes there.
+          { kind: 'main-inbox-drain-stuck', ownerDirect: true },
         )
       }
       if (pre.budgetLog) {

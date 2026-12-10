@@ -988,7 +988,8 @@ describe('(c) the change is announced to the owner, once per content', () => {
   it('the sync wires it: the record is written 0600, the owner notice goes through notifySecurityEvent', () => {
     const scaffold = readFileSync(join(__dirname, '..', 'web', 'agent-scaffold.ts'), 'utf-8')
     expect(scaffold).toContain('checkExtraHooksDigestState(path, digest, {')
-    expect(scaffold).toContain("m.notifySecurityEvent(text)")
+    // EXTRAHOOKSROUTE1202: the owner path is notifySecurityEvent, the main-agent path (ALERT_ROUTE, switch off) the relay.
+    expect(scaffold).toContain('relay: m.relayAlertToMainAgent, owner: m.notifySecurityEvent')
     expect(scaffold).toContain('atomicWriteFileSync(p, data, { mode: 0o600 })')
   })
 })

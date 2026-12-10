@@ -21,7 +21,11 @@ import {
 import { sendSystemDirective } from './system-directive.js'
 import { sendResumeWithDrain } from './resume-queue-drain.js'
 import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
-import { notifyChannel } from '../notify.js'
+import { notifyChannel, type AlertMeta } from '../notify.js'
+
+// ALERTINBOX1128: these alerts are about the main agent's own context guard (handoff, resume, save), so they never
+// go to its inbox: they stay on the chat whatever ALERT_ROUTE says.
+const MAIN_SELF_ALERT: AlertMeta = { kind: 'context-guard-main', ownerDirect: true }
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
 import { readContextTokensFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
@@ -359,7 +363,7 @@ async function reportKilledFacts(name: string, episode: Episode | null, why: str
     `Az eredményük nincs meg; a kilépési kódot a ${heavyJobLogForPrompt()} adja. Ha a feladat még kell, indítsd újra a kapun át.`
   try {
     if (name === MAIN_AGENT_ID) {
-      const delivered: unknown = await notifyChannel(text)
+      const delivered: unknown = await notifyChannel(text, MAIN_SELF_ALERT)
       if (delivered === false) throw new Error('operator channel send skipped or failed')
     } else {
       const msg = createAgentMessage(name, MAIN_AGENT_ID, text, 'context-guard heavy-job stopped report')
@@ -776,7 +780,7 @@ export async function reportResumeGiveUp(name: string): Promise<void> {
   logger.warn({ name }, 'context-guard: resume give-up -- the restarted session never became ready, resume prompt not sent')
   const text = resumeGiveUpNotice(name, handoffPathFor(name))
   try {
-    if (name === MAIN_AGENT_ID) await notifyChannel(text)
+    if (name === MAIN_AGENT_ID) await notifyChannel(text, MAIN_SELF_ALERT)
     else createAgentMessage(name, MAIN_AGENT_ID, text, 'context-guard resume give-up notice')
   } catch (err) {
     logger.error({ err, name }, 'context-guard: FAILED TO RAISE the resume give-up notice')
@@ -1510,7 +1514,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
               // a build where it does not report delivery (then a send counts
               // as made, the best that build can say) and false where it does
               // (a skipped or failed send then leaves the job un-alerted).
-              const delivered: unknown = await notifyChannel(text)
+              const delivered: unknown = await notifyChannel(text, MAIN_SELF_ALERT)
               if (delivered === false) throw new Error('operator channel send skipped or failed')
             } else {
               const msg = createAgentMessage(name, MAIN_AGENT_ID, text, 'context-guard heavy-job restart alert')
@@ -1605,6 +1609,7 @@ async function checkAgent(name: string, nowMs: number): Promise<void> {
                     `Ok: ${decision.reason}` + (pctRound !== null ? ` (kontextus ~${pctRound}%)` : '') +
                     `. Utolsó hiba: ${err instanceof Error ? err.message : String(err)}. ` +
                     'A guard kb. 10 percenként újrapróbálja; ez a riasztás óránként ismétlődik, amíg tart.',
+                    MAIN_SELF_ALERT,
                   )
                 } else {
                 const msg = createAgentMessage(

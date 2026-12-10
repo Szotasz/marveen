@@ -1223,6 +1223,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
+    key: 'ALERT_ROUTE',
+    type: 'string',
+    default: '',
+    description: 'Hova menjenek az üzemeltetési riasztások (watchdog, worker, újraindítás, beragadt munkamenet). Üresen (alapértelmezés) a mostani út: ALERT_CHAT_ID, vagy a tulajdonos chatje. "main-agent": a fő ügynök inboxába mennek, és ő dönti el, mi megy tovább a tulajdonosnak. Kivétel: a fő ügynök saját állapotáról szóló riasztás (a munkamenete eltűnt, beragadt, süket, az újraindítása nem sikerült) mindig a chatre megy, mert azt a fő ügynök nem tudná elolvasni. A plusz hookok változásáról szóló értesítés is a fő ügynökhöz megy, amíg az EXTRA_HOOKS_MAIN_AGENT_WRITE ki van kapcsolva; bekapcsolva a gazdához. A többi biztonsági értesítés (jelszó, 2FA, eszközkulcs) mindig a gazdához megy. Újraindítás nélkül él.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    // ALERTINBOX1128: it takes alerts off the owner's chat, so it is overrides-only (a .env line never counts),
+    // like NOTIFY_SLACK_ALERT_TARGET.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
     key: 'NOTIFY_TELEGRAM',
     type: 'boolean',
     default: '1',
@@ -1329,7 +1341,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'EXTRA_HOOKS_MAIN_AGENT_WRITE',
     type: 'string',
     default: 'off',
-    description: 'A fő ügynök írhatja-e a telepítés-helyi plusz hookokat (store/extra-hooks.json és a local-hooks/ mappa; MAINEXTRAHOOKS1123). Kikapcsolva (alapértelmezés) mindkettőt csak a gazda írja kézzel, a db-write-gate a fő ügynöknek is tiltja. Bekapcsolva (on) a fő ügynök a gazda kérésére maga teszi be a bejegyzést és a szkriptet; sub-ügynök egyik állásban sem írhatja. Amíg be van kapcsolva, a dashboard a fájlból csak kapu jellegű bejegyzést tölt be (PreToolUse és PostToolUse, "scope": "main" nélkül), a többit kihagyja és naplózza, és a fájl vagy egy local-hooks/ fájl minden változásáról biztonsági értesítést küld a gazdának. Az értesítés kikapcsolt állásban is megy. Bekapcsolni csak bejelentkezett gazda-session vagy teljes jogú eszközkulcs tudja (a közös tokennel nem, mert azt minden ügynök birtokolja), vagy a store/config-overrides.json kézi szerkesztése. A kikapcsolás a fájl addigi tartalmát a gazdáé teszi: előtte nézd át. A változás a következő sub-ügynök-indításkor és a dashboard indulásakor lép életbe. Alapból KI.',
+    description: 'A fő ügynök írhatja-e a telepítés-helyi plusz hookokat (store/extra-hooks.json és a local-hooks/ mappa; MAINEXTRAHOOKS1123). Kikapcsolva (alapértelmezés) mindkettőt csak a gazda írja kézzel, a db-write-gate a fő ügynöknek is tiltja. Bekapcsolva (on) a fő ügynök a gazda kérésére maga teszi be a bejegyzést és a szkriptet; sub-ügynök egyik állásban sem írhatja. Amíg be van kapcsolva, a dashboard a fájlból csak kapu jellegű bejegyzést tölt be (PreToolUse és PostToolUse, "scope": "main" nélkül), a többit kihagyja és naplózza, és a fájl vagy egy local-hooks/ fájl minden változásáról biztonsági értesítést küld a gazdának. Az értesítés kikapcsolt állásban is megy: ilyenkor, ha az ALERT_ROUTE "main-agent", a fő ügynök inboxába (EXTRAHOOKSROUTE1202), egyébként a gazdának. Bekapcsolni csak bejelentkezett gazda-session vagy teljes jogú eszközkulcs tudja (a közös tokennel nem, mert azt minden ügynök birtokolja), vagy a store/config-overrides.json kézi szerkesztése. A kikapcsolás a fájl addigi tartalmát a gazdáé teszi: előtte nézd át. A változás a következő sub-ügynök-indításkor és a dashboard indulásakor lép életbe. Alapból KI.',
     module: 'agents',
     secret: false,
     requiresRestart: false,

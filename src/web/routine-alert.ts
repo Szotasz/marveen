@@ -96,7 +96,8 @@ const ownerActionStates = new Map<string, RoutineAlertState>()
 export function sendOwnerActionAlert(
   key: string,
   text: string,
-  opts: { cooldownMs?: number, now?: number } = {},
+  // ALERTINBOX1128: ownerDirect = the alert is about the main agent's own health, so it stays on the chat.
+  opts: { cooldownMs?: number, now?: number, ownerDirect?: boolean } = {},
 ): boolean {
   const cooldownMs = opts.cooldownMs ?? ROUTINE_ALERT_COOLDOWN_MS
   const now = opts.now ?? Date.now()
@@ -109,7 +110,7 @@ export function sendOwnerActionAlert(
     return false
   }
   ownerActionStates.set(key, { lastSentAt: now, suppressed: 0 })
-  notifyChannel(text + routineAlertSuffix(decision.repeats, cooldownMs), { kind: key }).catch(() => {})
+  notifyChannel(text + routineAlertSuffix(decision.repeats, cooldownMs), { kind: key, ownerDirect: opts.ownerDirect === true }).catch(() => {})
   return true
 }
 

@@ -11,10 +11,11 @@ import { appendTaskRun, markTaskRunCompleted } from "../db.js"
 import { trackDetachedGroup } from "./detached-groups.js"
 import { disableOnceTask, type ScheduledTask } from "./scheduled-tasks-io.js"
 import { rewriteRegisteredTask } from "./schedule-registry-rewrite.js"
+import { relayAlertToMainAgent } from "../notify.js"
 
 // command-type scheduled tasks run a raw shell command directly (no LLM
 // agent, no tmux session) and alert on Telegram after N consecutive
-// failures. This keeps infra heartbeats inside the one system that gets
+// failures (or, with ALERT_ROUTE=main-agent, in the main agent's inbox). This keeps infra heartbeats inside the one system that gets
 // backed up (the Marveen store) instead of a separate crontab.
 
 const HEALTH_PATH = join(STORE_DIR, "command-task-health.json")
@@ -232,16 +233,27 @@ function finish(
   }
 
   if (action === "none") return
-  const ownerChat = ownerAlertChatOverride('telegram') ?? resolveOwnerChatId()
-  if (!TELEGRAM_BOT_TOKEN || !ownerChat) {
-    logger.warn({ task: task.name }, "command task alert suppressed: missing token, or no owner chat (ALLOWED_CHAT_ID unset/placeholder and no paired channel)")
-    return
-  }
   const label = task.description || task.name
   const text = action === "alert"
     ? `\u{1F534} Hiba: ${label} nem v\u00e1laszol (${next.fails}. egym\u00e1s ut\u00e1ni hiba). R\u00e9szlet: ${detail}`
     : `\u{1F7E2} Helyre\u00e1llt: ${label} ism\u00e9t OK.`
-  sendTelegramMessage(TELEGRAM_BOT_TOKEN, ownerChat, text)
-    .then(() => logger.info({ task: task.name, action }, "command task alert sent"))
-    .catch((err) => logger.warn({ err, task: task.name }, "command task alert send failed"))
+  // ALERTINBOX1128: with ALERT_ROUTE=main-agent the alert (and its recovery) goes to the main agent's inbox, like the
+  // notifyChannel alerts; unset (the default) or no inbox sink: the chat path below, unchanged.
+  void relayAlertToMainAgent(text, { kind: "command-task", agent: null })
+    .catch(() => false)
+    .then((relayed) => {
+      if (relayed) {
+        logger.info({ task: task.name, action }, "command task alert relayed to the main agent")
+        return
+      }
+      const ownerChat = ownerAlertChatOverride('telegram') ?? resolveOwnerChatId()
+      if (!TELEGRAM_BOT_TOKEN || !ownerChat) {
+        logger.warn({ task: task.name }, "command task alert suppressed: missing token, or no owner chat (ALLOWED_CHAT_ID unset/placeholder and no paired channel)")
+        return
+      }
+      sendTelegramMessage(TELEGRAM_BOT_TOKEN, ownerChat, text)
+        .then(() => logger.info({ task: task.name, action }, "command task alert sent"))
+        .catch((err) => logger.warn({ err, task: task.name }, "command task alert send failed"))
+    })
+    .catch((err) => logger.warn({ err, task: task.name }, "command task alert could not be routed"))
 }

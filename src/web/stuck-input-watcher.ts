@@ -277,7 +277,7 @@ async function checkLocalSession(label: string, session: string, alertOnGiveUp: 
         alertedSpells.add(session)
         logger.warn({ label, session, paneState }, 'stuck-input-watcher: sub-agent input still parked after max recovery attempts at a non-busy pane, alerting for manual restart')
         if (session === MAIN_CHANNELS_SESSION) {
-          sendAlert(parkedGiveUpAlertText(label, true))
+          sendAlert(parkedGiveUpAlertText(label, true), { kind: 'main-parked-give-up', ownerDirect: true })
         } else {
           // A parked sub-agent goes to the main agent, not the owner's channel:
           // the main agent can read the pane and press Enter or restart, which
