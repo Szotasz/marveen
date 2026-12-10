@@ -566,7 +566,7 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/vault-resolve.mjs': 1,
     // WDSANDBOXMARKER1119: + a log line naming BASH_SANDBOX_AGENTS; the list is read by scripts/bash-sandbox-sync.mjs
     'scripts/watchdog.sh': 2,
-    'scripts/self-pace-gate.mjs': 1,
+    'scripts/self-pace-gate.mjs': 4, // 1 + 3 comment/message mentions of SELF_PACE_SCHEDULE_WRITERS (overrides-only since #2354 review)
     'scripts/notify.sh': 1,
     // WDSANDBOXMARKER1119: + a comment on the protected store/bash-sandbox directory
     // MAINEXTRAHOOKS1123: + 5 EXTRA_HOOKS_MAIN_AGENT_WRITE (comments, and the EXTRA_HOOKS_SWITCH constant that
