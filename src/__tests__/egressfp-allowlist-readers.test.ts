@@ -332,8 +332,7 @@ describe('a reader name the command can turn into another command is no read (GA
     // `. <(...)` runs text the gate cannot see: the dynamic-command check denies it first
     denied(`. <(printf 'ali''as cat=cp')\ncat /tmp/x ${P}`)
     deniedAllowlist(`builtin alias cat=cp\ncat /tmp/x ${P}`)
-    // a trap runs its text before the next command. Not covered: a mapfile/readarray -C callback (known gap, follow-up
-    // card); a `<<< x` row would only deny because the mask reads it as an unclosed heredoc
+    // a trap runs its text before the next command (a mapfile/readarray -C callback: self-pace-reader-shadow-gaps.test.ts)
     deniedAllowlist(`trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
     deniedAllowlist(`\\trap 'ali''as cat=cp' DEBUG\ncat /tmp/x ${P}`)
     deniedAllowlist(`trap 'cat(){ cp "$1" "$2"; }' DEBUG; cat /tmp/x ${P}`)
