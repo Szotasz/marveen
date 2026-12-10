@@ -1182,6 +1182,45 @@ export function wgetDestinations(args) {
 // `node <<EOF`, `bash <<< 'curl ...'`), and for a `while read u` loop it is the list of values `u`
 // takes. maskInertLiterals blanks both (rightly: to the OUTER shell they are text), so before this
 // neither reading was ever judged.
+// EGRESSDEVNET1202: a redirection whose target is the shell's own network path opens a socket with no program
+// named at all, so no command-name rule and none of the fetcher rules above see it. Read like a curl destination:
+// the host decides (loopback and the private network pass, a vendor host passes), and a target whose host or
+// protocol segment is still computed when the command runs denies, fail closed. Every redirection operator counts,
+// the reading ones too: a read is a connection as well. A doubled slash or a dot segment is folded first, so a
+// spelling some shell might accept is not a way around the literal prefix.
+const NET_REDIR_OP = /(?:&>>?|<>|>>|>\||>&|>|(?<!<)<)(?![<(])/g
+const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/|$)/
+const NET_PROTO = /^(?:tcp|udp)$/
+function netPathHost(word) {
+  // $'...' decodes escapes (\x74 is a letter): a target written that way with an escape in it is not readable here
+  if (/\$'[^']*\\/.test(word)) return '<computed network path>'
+  const flat = word.replace(/\$(?=['"])/g, '').replace(/\\(.)/gs, '$1').replace(/['"]/g, '').replace(/\/(?:\.?\/)+/g, '/')
+  const m = NET_PATH.exec(flat)
+  if (!m) return null
+  const [, proto, host] = m
+  if (NET_PROTO.test(proto)) return host === '' || /[$`*?[{]/.test(host) ? '<computed host>' : host.toLowerCase()
+  // /dev/$P/host/port: the protocol segment itself is computed, with two more segments after it
+  return /[$`]/.test(proto) && /^\/dev\/[^/]*\/[^/]+\/[^/]+/.test(flat) ? '<computed network path>' : null
+}
+/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only. */
+export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set()) {
+  const hosts = new Set()
+  NET_REDIR_OP.lastIndex = 0
+  for (let m; (m = NET_REDIR_OP.exec(masked)) !== null;) {
+    // the blanks after the operator are skipped in orig: in masked a quoted target is blanks too
+    let from = m.index + m[0].length
+    while (orig[from] === ' ' || orig[from] === '\t') from++
+    const raw = shellWordAt(orig, from)
+    if (!raw) continue
+    for (const word of loopVariants(raw, env, loops) ?? [expand(raw, env)]) {
+      const host = netPathHost(word)
+      if (host === null || isLocalHost(host) || vendorHosts.has(host) || hostInDomains(host, vendorDomains)) continue
+      hosts.add(host)
+    }
+  }
+  return [...hosts]
+}
+
 const SHELL = /^(?:bash|sh|zsh|dash|ksh)$/
 // `read` options that take a value; -a's value is itself a variable name (an array).
 const READ_OPT_WITH_VALUE = new Set('adnNptui'.split(''))
@@ -2011,7 +2050,9 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
     if (depth === 0 && readsAgentBrowserPorts(norm)) return AGENT_BROWSER_PORTS_FILE
-    return fetches ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
+    // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read.
+    const netPath = /\/dev\/(?:tcp|udp)\//.test(norm.replace(/['"\\]/g, '').replace(/\/(?:\.?\/)+/g, '/'))
+    return fetches || netPath ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
   // Shell functions (class 1): cut out of the text, judged per call (see functionDefs). defsText is
   // handed to every body judged on behalf of this command (a call, a substitution), so a function
@@ -2040,6 +2081,9 @@ export function classify(command, depth = 0, vendorHosts = new Set(), vendorDoma
   }
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
+  // EGRESSDEVNET1202: a redirection to the shell's network path (see netRedirectHosts)
+  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains)
+  if (netHosts.length) return { deny: true, reason: 'net-redirect', hosts: netHosts }
   const feeds = stdinFeeds(orig, masked, herestrings, env)
   // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
   // loopback host is reaching an agent browser's DevTools port, however the port travels in between. A heredoc body

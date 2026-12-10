@@ -2130,3 +2130,81 @@ describe('a computed agent-browser port, and the ports file (CDPSUTI1126 P2b)', 
     for (const cmd of PASS) expect({ cmd, deny: deny(cmd) }).toEqual({ cmd, deny: false })
   })
 })
+
+describe("a redirection to the shell's network path (EGRESSDEVNET1202)", () => {
+  const T = '/dev/' + 'tcp', U = '/dev/' + 'udp'
+  const EXTERNAL = [
+    `cat f > ${T}/example.com/80`,
+    `cat f >> ${T}/example.com/80`,
+    `cat < ${T}/example.com/80`,
+    `exec 3<>${T}/example.com/80`,
+    `cat f &> ${T}/example.com/80`,
+    `cat f >& ${T}/example.com/80`,
+    `cat f >| ${T}/example.com/80`,
+    `cat f >${T}/example.com/80`,
+    `cat f 1>${T}/example.com/80`,
+    `echo x > ${U}/example.com/53`,
+    `echo x > ${T}/8.8.8.8/53`,
+    `echo x > "${T}/example.com/80"`,
+    `echo x > /dev/"tcp"/example.com/80`,
+    `echo x > /dev/t\\cp/example.com/80`,
+    `echo x > $'${T}/example.com/80'`,
+    `echo x > /dev//tcp/example.com/80`,
+    `echo x > /dev/./tcp/example.com/80`,
+    `T=${T}/example.com/80; echo x > $T`,
+    `H=example.com; echo x > ${T}/$H/80`,
+    `(echo x > ${T}/example.com/80)`,
+    `echo $(cat < ${T}/example.com/80)`,
+    `cat f | while read l; do echo $l; done > ${T}/example.com/80`,
+    `cat <<< "x" > ${T}/example.com/80`,
+    `bash -c 'echo x > ${T}/example.com/80'`,
+    `eval "echo x > ${T}/example.com/80"`,
+    `bash <<EOF\necho x > ${T}/example.com/80\nEOF`,
+  ]
+  const COMPUTED = [
+    `echo x > ${T}/$H/80`,
+    `echo x > ${T}/$(cat h)/80`,
+    `echo x > ${T}/\${H:-example.com}/80`,
+    'echo x > /dev/$P/example.com/80',
+    'echo x > /dev/${P:-tcp}/example.com/80',
+    "echo x > $'/dev/\\x74cp/example.com/80'",
+  ]
+  const PASS = [
+    `echo x > ${T}/127.0.0.1/9`,
+    `exec 3<>${T}/localhost/3420`,
+    `echo x > ${T}/192.168.1.5/22`,
+    `grep -rn "${T}/" scripts`,
+    `cat ${T}/example.com/80`,
+    `echo "a > ${T}/example.com/80"`,
+    `echo 'a > ${T}/example.com/80'`,
+    `cat > note.md <<'EOF'\nuse > ${T}/example.com/80\nEOF`,
+    'ls > /dev/null 2>&1',
+    'echo x > /dev/stderr',
+    'echo x > /dev/$TTY_NAME',
+    'echo x > out.txt',
+    'make 2>&1 | tee log',
+    'diff <(ls a) <(ls b)',
+    '[[ a < b ]] && echo y',
+    'echo $((1<2))',
+  ]
+  it('denies every redirection operator and spelling towards an external host, and names the host', () => {
+    for (const cmd of EXTERNAL) expect({ cmd, deny: deny(cmd) }).toEqual({ cmd, deny: true })
+    expect(classify(`cat f > ${T}/example.com/80`)).toEqual({ deny: true, reason: 'net-redirect', hosts: ['example.com'] })
+    expect(classify(`for h in a.example.com b.example.com; do echo x > ${T}/$h/80; done`).hosts).toEqual(['a.example.com', 'b.example.com'])
+  })
+  it('denies a target whose host or protocol segment is computed', () => {
+    for (const cmd of COMPUTED) expect({ cmd, deny: deny(cmd) }).toEqual({ cmd, deny: true })
+  })
+  it('keeps loopback and the private network, a mention that is no redirection, and ordinary redirections', () => {
+    for (const cmd of PASS) expect({ cmd, deny: deny(cmd) }).toEqual({ cmd, deny: false })
+  })
+  it('lets a vendor host through like any other destination of it', () => {
+    expect(classify(`echo x > ${T}/api.vendor.example/443`, 0, new Set(['api.vendor.example'])).deny).toBe(false)
+    expect(classify(`echo x > ${T}/api.vendor.example/443`, 0, new Set(), new Set(['vendor.example'])).deny).toBe(false)
+    expect(classify(`echo x > ${T}/other.example/443`, 0, new Set(['api.vendor.example'])).deny).toBe(true)
+  })
+  it('denies a command that names the path and cannot be read', () => {
+    expect(classify(`echo "x > ${T}/example.com/80`).deny).toBe(true)
+    expect(classify('echo "x > out.txt').deny).toBe(false)
+  })
+})
