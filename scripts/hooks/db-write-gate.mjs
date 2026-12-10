@@ -3198,7 +3198,39 @@ function stdinConsumer(lead, n0) {
     return null // a script operand: the file is read by the gates that read scripts
   }
   if ((n === 'source' || n === '.') && w.length > 1 && /^\/dev\/(?:stdin|fd\/0)$/.test(w[1].value)) return { kind: 'shell', fileArg: false }
+  if (AWKS.has(n)) return awkRunsNames(w)
   return null
+}
+// An awk whose program runs or writes with the lines it reads (`ls | awk '{system("rm -rf " $0)}'`) acts on the names like
+// an xargs with a template: system(), a pipe to or from a command (print | "sh", "cmd" | getline), and a print redirected to a
+// computed file (print > $0) build the command or the path from the name. A program the gate cannot read (-f FILE, gawk -i /
+// --include / -l) counts as one that does (fail closed). Any other program only prints. Operands that are no assignment are
+// its input files: names the gate cannot see. -> a consumer of kind 'awk' (a template: a literal feed is no bound), or null
+const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+const AWK_RUNS_RX = /\bsystem\s*\(|(?<!\|)\|&?\s*getline\b|\bprintf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
+function awkRunsNames(w) {
+  const programs = []
+  let unreadable = false
+  let programAt = -1
+  for (let i = 1; i < w.length; i++) {
+    const v = w[i].value
+    if (v === '--') { programAt = i + 1; break }
+    if (/^--?(?:f|file|i|include|l|load)(?:=|$)/.test(v) || /^-[fil]./.test(v)) { unreadable = true; if (/^--?(?:f|file|i|include|l|load)$/.test(v)) i++; continue }
+    if (/^(?:-e|--source)$/.test(v)) { programs.push(w[i + 1]?.value ?? ''); i++; continue }
+    if (/^--source=/.test(v)) { programs.push(v.slice('--source='.length)); continue }
+    if (/^-e./.test(v)) { programs.push(v.slice(2)); continue }
+    if (/^(?:-F|-v|--field-separator|--assign)$/.test(v)) { i++; continue }
+    if (v.startsWith('-') && v !== '-') continue
+    programAt = i
+    break
+  }
+  // no -f / -e: the first operand is the program; the operands after it (no assignments) are input files
+  let operandsFrom = programAt
+  if (!unreadable && !programs.length && programAt >= 0 && programAt < w.length) { programs.push(w[programAt].value); operandsFrom = programAt + 1 }
+  // string literals are emptied first: a `|` or `>` inside one (`print $1 " | " $2`) is text, not a pipe or a redirect
+  if (!unreadable && !programs.some((p) => AWK_RUNS_RX.test(p.replace(/"(?:[^"\\\n]|\\.)*"/g, '""')))) return null
+  const fileArg = operandsFrom >= 0 && w.slice(operandsFrom).some((x) => !/^[A-Za-z_]\w*=/.test(x.value))
+  return { kind: 'awk', fileArg, template: true }
 }
 // when the words cannot be split (a brace in `xargs -I{} rm {}`), read the first word of the text
 function looseConsumer(body) {
@@ -3229,8 +3261,8 @@ function literalPrinter(sg) {
 }
 
 // The fast path below takes no early `return false` for a command with a pipe, an input redirection, or a name spelled like
-// xargs (a quote, a backslash in the name hides it from a plain text test): the segments judge those.
-const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l/
+// xargs (a quote, a backslash in the name hides it from a plain text test), or an awk (its input files are names too): the segments judge those.
+const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l|a['"\\]*w['"\\]*k/
 
 export function installFileDeny(command, opts = {}) {
   scriptDetail = null
@@ -3609,7 +3641,7 @@ export function installFileDeny(command, opts = {}) {
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
   const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
-  const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group that holds it (for the READERS branch)
+  const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group or compound that holds it (for the READERS branch)
   {
     const open = []
     segs.forEach((sg, i) => {
@@ -3641,6 +3673,8 @@ export function installFileDeny(command, opts = {}) {
         const g = open.pop()
         // a closing segment that redirects a file into the compound (`done < list`) feeds every command in it
         if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
+        // a compound piped on (`fi | xargs rm`, `done | xargs rm`): what a reader in it prints goes down that pipe, as a group's does
+        if (sg.sep === '|' || sg.sep === '|&') for (let j = g.at; j <= i; j++) pipedGroupEnd.set(j, Math.max(pipedGroupEnd.get(j) ?? -1, i))
       }
       for (let k = 0; k < closes; k++) {
         // a `)` closes a group or subshell only: the `))` of `for ((i=0; i<3; i++))` or a case arm's `)` closes no compound
@@ -3907,7 +3941,7 @@ export function installFileDeny(command, opts = {}) {
         // nobody reads as names; under a shell it is code the gate reads itself, unless an expansion builds it at run time
         const heredoc = seg.own.includes('<<') || (seg.bodies?.length ?? 0) > 0
         const fileIn = consumer.fileArg || /(?<!<)<(?!<)/.test(seg.own)
-          || (consumer.kind === 'xargs' && heredoc)
+          || ((consumer.kind === 'xargs' || consumer.kind === 'awk') && heredoc)
           || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
         // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
         const literalFeed = !fileIn && !consumer.template && !innerReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])

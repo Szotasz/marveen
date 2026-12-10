@@ -1,0 +1,148 @@
+// PIPEGAPS1210: two pipe gaps the review of #3432 found on the base, and three pipe-consumer guards with no test of their own.
+//   1. An if / while / until compound piped on (`fi | xargs ...`): a reader inside it that names a protected path hands that
+//      path down the pipe, as a group's reader does. Measured from a cwd outside the install root with an absolute path (from
+//      the root the cwd rule already denied it); for and case were denied by another rule.
+//   2. An awk that runs or writes with the lines it reads (system(), a pipe to or from a command, a print to a computed file,
+//      or a program the gate cannot read) acts on names like an xargs with a template. An awk that only prints passes.
+//   3. The guards: a shell with -s reads its code from stdin; a heredoc under xargs is a list of names; a lister operand
+//      that reaches a protected place makes the names protected.
+// Decisions on a temp install root (the main agent at the root or outside it, a sub-agent in its own directory or outside).
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+let base: string
+let root: string
+let agentDir: string
+let outside: string
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'pipe-gaps-')))
+  root = join(base, 'Install')
+  agentDir = join(root, 'agents', 'samu')
+  outside = join(base, 'elsewhere')
+  for (const d of [join(agentDir, '.claude'), join(agentDir, '.claude-config'), join(root, '.claude'), join(root, 'scripts', 'hooks'), join(root, 'store'), join(root, '.git'), outside]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(agentDir, '.claude', 'settings.json'), '{}')
+  writeFileSync(join(root, '.claude', 'settings.json'), '{}')
+  writeFileSync(join(root, 'scripts', 'hooks', 'a.mjs'), '//')
+})
+afterEach(() => { rmSync(base, { recursive: true, force: true }) })
+
+const main = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: root, subAgent: false, projectDir: root, configDir: null })
+const sub = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: agentDir, subAgent: true, projectDir: agentDir, configDir: null })
+const mainOut = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: outside, subAgent: false, projectDir: root, configDir: null })
+const subOut = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: outside, subAgent: true, projectDir: agentDir, configDir: null })
+const PASS = { deny: false }
+const denied = (v: { deny: boolean }) => v.deny === true
+// H: the protected hooks directory, written as an absolute path
+const H = () => join(root, 'scripts', 'hooks')
+
+describe('PIPEGAPS1210 1: a compound piped on hands its reader output down the pipe', () => {
+  it('if / while / until with a reader of a protected path, piped into a writing xargs: denied from outside the root', () => {
+    const cases = [
+      `if true; then ls ${H()}; fi | xargs sed -i s/a/b/`,
+      `if true; then ls -d ${H()}/*; fi | xargs rm`,
+      `while true; do ls ${H()}; break; done | xargs sed -i s/a/b/`,
+      `until false; do ls -d ${H()}/*; break; done | xargs rm`,
+      `if true; then ls -d ${H()}/*; else echo x; fi | xargs rm`,
+      `if true; then if true; then ls -d ${H()}/*; fi; fi | xargs rm`,
+      `if true; then echo ${H()}/x.mjs; fi | xargs -I{} cp /tmp/y {}`,
+    ]
+    for (const c of cases) for (const v of [mainOut(c), subOut(c), main(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('the for and case spellings and the plain pipe stay denied (controls)', () => {
+    for (const c of [
+      `for d in ${H()}; do ls -d $d/*; done | xargs sed -i s/a/b/`,
+      `case x in x) ls ${H()};; esac | xargs sed -i s/a/b/`,
+      `ls -d ${H()}/* | xargs sed -i s/a/b/`,
+    ]) for (const v of [mainOut(c), subOut(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('a compound whose output only goes on to readers passes', () => {
+    for (const c of [
+      `if true; then ls ${H()}; fi | head -3`,
+      `while true; do ls ${H()}; break; done | wc -l`,
+      `if true; then ls -d ${H()}/*; fi | xargs grep -l x`,
+      `if true; then ls ${H()}; fi`,
+      `if [ -d ${H()} ]; then echo yes; fi | cat`,
+    ]) for (const v of [mainOut(c), subOut(c), main(c)]) expect(v, c).toEqual(PASS)
+  })
+})
+
+describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', () => {
+  it('fed from a listing of the install root: denied', () => {
+    for (const c of [
+      `ls | awk '{system("rm -rf " $0)}'`,
+      `ls | gawk '{system("rm -rf " $0)}'`,
+      `ls | /usr/bin/awk '{system("rm " $0)}'`,
+      `ls | busybox awk '{system("rm -rf " $0)}'`,
+      `ls | grep -v x | awk '{system("rm -rf " $0)}'`,
+      `ls | awk '{print "rm -rf " $0 | "sh"}'`,
+      `ls | awk '{cmd = "rm -rf " $0; cmd | getline x}'`,
+      `ls | awk '{printf "" > $0}'`,
+      `ls | awk -- '{system("rm " $0)}'`,
+      `ls | gawk -e 'BEGIN{x=1}' -e '{system("rm " $0)}'`,
+      `ls | awk -f /tmp/x.awk`,
+    ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('a literal feed is no bound: the program can build a protected name from it', () => {
+    const c = `echo scr | awk '{system("rm -rf " $0 "ipts")}'`
+    for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('names from an input file, a redirect or a heredoc: denied', () => {
+    for (const c of [
+      `awk '{system("rm -rf " $0)}' names.txt`,
+      `awk '{system("rm -rf " $0)}' < names.txt`,
+      `awk '{system("rm -rf " $0)}' <<'EOF'\na\nEOF`,
+    ]) expect(denied(main(c)), c).toBe(true)
+  })
+
+  it('an awk that only prints, or writes one literal file, passes', () => {
+    for (const c of [
+      `ls | awk '{print $1}'`,
+      `ls -la | awk '{print $9}'`,
+      `ls | awk '$1 == "a" || $1 == "b"'`,
+      `ls | awk '/foo|bar/'`,
+      `ls | awk '{n++} END {print n}'`,
+      `ls | awk -F: '{print $1}'`,
+      `ls | awk -v x=1 '{print x, $1}'`,
+      `ls | awk 'NR > 2'`,
+      `ls | awk '$5 > 1000 {print $9}'`,
+      `ls | awk '{print $1 > "out.txt"}'`,
+      `ls | awk '{print $1 >> "out.txt"; next}'`,
+      // a `|` or `>` inside a string literal is text (the four new denies of the first replay, all of this form)
+      `ls -l | awk -F'\\t' '{print $1" | "$2}' | head -20`,
+      `ls | awk -F'|' '$3=="X" && $5=="false"{print $9"|"$1"#"$2"|"substr($10,1,70)}' | sort -r`,
+      `ls | awk '{print "a > b", $1}'`,
+      `awk '{print $1}' names.txt`,
+      `awk 'BEGIN{system("date")}'`,
+    ]) for (const v of [main(c), sub(c)]) expect(v, c).toEqual(PASS)
+  })
+})
+
+describe('PIPEGAPS1210 3: pipe-consumer guards', () => {
+  it('a shell with -s reads its code from stdin, a positional word after it is no script', () => {
+    for (const c of [`cat a.txt | sh -s foo`, `ls | sh -s x`, `ls | bash -s -- a b`]) {
+      for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+    }
+    // the control: a script operand is a script file, judged by the gates that read scripts
+    expect(main(`ls | sh ./x.sh`), 'script operand').toEqual(PASS)
+  })
+
+  it('a heredoc under xargs is a list of names the gate does not bound', () => {
+    for (const c of [`xargs -I{} rm -rf scr{} <<'EOF'\nipts\nEOF`, `xargs rm -rf <<'EOF'\nx\nEOF`]) {
+      for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+    }
+  })
+
+  it('a lister whose operand reaches a protected place feeds protected names, whatever the program', () => {
+    for (const c of [`du ../.. | xargs docker inspect`, `ls .. | xargs docker inspect`]) expect(denied(main(c)), c).toBe(true)
+    // the control: an operand that reaches nothing protected
+    expect(main(`du /tmp/nowhere-pipe-gaps | xargs docker inspect`), 'unprotected operand').toEqual(PASS)
+  })
+})
