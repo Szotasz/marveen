@@ -9,6 +9,8 @@
 // user's chat message or an assistant reply and cause a false badge. Pure +
 // exported for unit testing against captured pane fixtures.
 
+import { detectPaneState } from '../pane-state.js'
+
 export interface ReauthState {
   needsReauth: boolean
   reason?: string
@@ -138,6 +140,8 @@ const LAST_TURN_MAX_LINES = 40
 const PROMPT_LINE_RX = /^[❯>]\s+\S/
 const CONTENT_GLYPH_RX = /^\s*[⏺●]/
 const DONE_LINE_RX = /^\s*✻ /
+// A line that opens a reply or a tool result: the content glyphs plus the "⎿" result bar.
+const REPLY_GLYPH_RX = /^\s*[⏺●⎿]/
 const LAST_TURN_ERROR_MARKERS: { rx: RegExp; reason: string }[] = [
   { rx: /^[\s⏺●⎿]*OAuth token (?:has been )?revoked\b/i, reason: 'OAuth token revoked' },
   { rx: /^[\s⏺●⎿]*OAuth token (?:has )?expired\b/i, reason: 'OAuth token expired' },
@@ -162,6 +166,23 @@ function lastTurnErrorLine(pane: string): ReauthState {
   if (ESCALATION_QUOTE_MARKERS.some((rx) => block.some((l) => rx.test(l)))) return { needsReauth: false }
   const content = block.filter((l) => l.trim() !== '' && !DONE_LINE_RX.test(l))
   if (content.length === 0) return { needsReauth: false }
+  const verdict = replyIsAuthError(content)
+  if (verdict.needsReauth) return verdict
+  // 2026-12-10 (Alice, revoked token, no badge): a MULTI-LINE submitted prompt (an inter-agent message) renders its
+  // indented continuation lines between the "❯" line and the reply, so content[0] is a prompt line and the reply's
+  // error is never the first line. The reply starts at the first line that opens with a reply glyph; read it from
+  // there. Only when the agent is not mid-turn: a prompt that itself QUOTES an error line ("  ⎿  OAuth token
+  // revoked ...", as a forwarded pane excerpt does) looks the same until the reply starts, and a working agent
+  // always shows the spinner. Once the reply has started, condition 1 (no further glyph line) rejects the quote.
+  if (REPLY_GLYPH_RX.test(content[0])) return { needsReauth: false }
+  const replyStart = content.findIndex((l) => REPLY_GLYPH_RX.test(l))
+  if (replyStart <= 0) return { needsReauth: false }
+  if (detectPaneState(pane) === 'busy') return { needsReauth: false }
+  return replyIsAuthError(content.slice(replyStart))
+}
+
+// The two conditions above, on the non-blank, non-"✻" lines of the reply.
+function replyIsAuthError(content: string[]): ReauthState {
   // Condition 1: the error is the whole reply (no second content-glyph line after it).
   if (content.slice(1).some((l) => CONTENT_GLYPH_RX.test(l))) return { needsReauth: false }
   // Condition 2: the first line is Claude Code's own error composite.
