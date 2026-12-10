@@ -29,9 +29,9 @@
 // `..` on a missing tail too, in every case fold; normalizePathSegments; globMatchesName; expandBraces;
 // splitSegments). Nothing in those files changes.
 
-import { readFileSync, realpathSync } from 'node:fs'
+import { appendFileSync, promises as fsp, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
@@ -66,14 +66,60 @@ const MAX_LEAVES = 20000
 
 class BudgetExceeded extends Error {}
 
+// PATHGATESLOWFS1210: a time budget for the real-path lookups. On a slow drive (an rclone FUSE mount with a cold cache)
+// one realpath can take seconds, and a few of them ran the gate into the launcher's deadline, which denies (rc=137).
+// The hook entry therefore resolves real paths asynchronously, against one deadline well inside the launcher's limit,
+// and the decision itself only reads what was resolved in time (gateDecisionAsync). Past the deadline only the
+// real-path step is left out: every check that needs no filesystem (the written form with `..` resolved, the glob and
+// brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
+// `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
+// built at run time. Running out of time is no denial in itself. The count caps above (budgetRule) are unchanged.
+export const RESOLVE_BUDGET_MS = 2500
+
+// The real-path forms of a path. No resolver: pathKey, synchronously (gateDecision, the default). With one: only what it
+// has resolved; a path it has not is noted for the next round and read as null (the written form decides).
+function realKey(p, resolver) {
+  if (!resolver) return pathKey(p)
+  const real = resolver.done.get(p)
+  if (real !== undefined) return nameForms(real)
+  if (resolver.closed) resolver.unresolved.add(p)
+  else resolver.pending.add(p)
+  return null
+}
+
+// self-pace-gate.mjs realDeep, step for step, on fs.promises: the real path, a dangling symlink followed (40 hops), a
+// missing tail kept. Every step is a promise, so the deadline can leave a hung one behind.
+async function realDeepAsync(p, fs) {
+  const tail = []
+  let cur = p
+  for (let hops = 0; ;) {
+    try {
+      const real = await fs.realpath(cur)
+      return tail.length ? join(real, ...tail.reverse()) : real
+    } catch {
+      try {
+        if (hops < 40 && (await fs.lstat(cur)).isSymbolicLink()) {
+          hops++
+          cur = resolve(dirname(cur), await fs.readlink(cur))
+          continue
+        }
+      } catch { /* missing: walk up */ }
+      const up = dirname(cur)
+      if (up === cur) return p
+      tail.push(basename(cur))
+      cur = up
+    }
+  }
+}
+
 // The run dirs as compared: every nameForms() of the literal AND of its real path (realDeep follows a symlinked
 // parent, so on macOS /var/run/... reads as /private/var/run/...). Computed per call so a test may pass its own.
-function runDirTable(runDirs) {
+function runDirTable(runDirs, resolver) {
   const keys = []
   const spellings = new Set()
   for (const d of runDirs) {
     const lexical = nameForms(d)
-    const real = pathKey(d)
+    const real = realKey(d, resolver) ?? []
     keys.push(lexical, real)
     for (const f of [...lexical, ...real]) spellings.add(f.toLowerCase())
   }
@@ -306,7 +352,7 @@ function candidates(v, cwds) {
 function literalPathVerdict(p, table, ctx) {
   if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
   const lexical = nameForms(resolve(p))
-  const real = pathKey(p)
+  const real = realKey(p, ctx.resolver) ?? []
   if (keyUnderRun(lexical, table) || keyUnderRun(real, table)) return 'under'
   if (keyAncestorOfRun(lexical, table) || keyAncestorOfRun(real, table)) return 'ancestor'
   return null
@@ -335,7 +381,7 @@ function patternVerdict(v, table, ctx, raw = v) {
     if (first > 0) {
       if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
       const prefix = segs.slice(0, first).join('/') || '/'
-      for (const f of pathKey(prefix)) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
+      for (const f of realKey(prefix, ctx.resolver) ?? []) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
     }
     for (const g of forms) {
       for (const rs of table.segs) {
@@ -654,11 +700,34 @@ export function gateDecision(toolName, toolInput, opts = {}) {
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
 
+// PATHGATESLOWFS1210: the same decision with the real paths resolved asynchronously against one deadline. A first pass,
+// with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
+// early, it only makes it read on, so the second pass asks for no path the first did not). Those are resolved
+// together, raced against the deadline, and the second pass decides: with every one resolved, its answer is the one
+// gateDecision gives; a path still missing is read in its written form only and counted.
+// -> { verdict, unresolved: number }. opts.resolveBudgetMs, opts.fs: tests only.
+export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
+  const deadline = Date.now() + (opts.resolveBudgetMs ?? RESOLVE_BUDGET_MS)
+  const fs = opts.fs ?? fsp
+  const resolver = { done: new Map(), pending: new Set(), unresolved: new Set(), closed: false }
+  const first = gateDecision(toolName, toolInput, { ...opts, resolver })
+  if (resolver.pending.size === 0) return { verdict: first, unresolved: 0 }
+  let timer
+  await Promise.race([
+    Promise.all([...resolver.pending].map((p) => realDeepAsync(p, fs).then((real) => { resolver.done.set(p, real) }))),
+    new Promise((r) => { timer = setTimeout(r, Math.max(0, deadline - Date.now())) }),
+  ])
+  clearTimeout(timer)
+  resolver.closed = true
+  const verdict = gateDecision(toolName, toolInput, { ...opts, resolver })
+  return { verdict, unresolved: resolver.unresolved.size }
+}
+
 function decideFor(toolName, toolInput, opts, protectedPaths, budgetRx) {
-  const table = runDirTable(protectedPaths)
+  const table = runDirTable(protectedPaths, opts.resolver)
   const cwd = typeof opts.cwd === 'string' && isAbsolute(opts.cwd) ? opts.cwd : null
   const cdpaths = new Set(String(process.env.CDPATH ?? '').split(':').filter((d) => isAbsolute(d)))
-  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, assigns: new Map(), arrays: new Map(), cdpaths }
+  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, assigns: new Map(), arrays: new Map(), cdpaths, resolver: opts.resolver }
   const name = String(toolName ?? '')
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
   try {
@@ -700,6 +769,20 @@ export const DENY_MSG = {
   'support-ancestor': 'support-kapu: rekurziv olvasas (grep -r, rg, find, tar, cp -r, Grep eszkoz) a support-token ' +
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
 }
+// PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
+export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
+
+// One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
+// never the payload, so a deliberate slowdown shows. HOOK_ERRLOG_PATH: as in hook_errlog.py (tests).
+export function logBudgetOverrun(toolName, unresolved, denied, env = process.env) {
+  const name = String(toolName ?? '')
+  const kind = name === 'Bash' ? 'Bash' : /^mcp__/i.test(name) ? 'mcp' : FILE_TOOLS.has(name) || name === 'Grep' || name === 'Glob' ? name : 'other'
+  const file = env.HOOK_ERRLOG_PATH || join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'hook-errors.log')
+  const line = `${new Date().toISOString()} [mxd-path-gate] time budget: ${kind} call, ${unresolved} path(s) not resolved ` +
+    `within ${RESOLVE_BUDGET_MS} ms (slow drive?), decided on the written form: ${denied ? 'deny' : 'allow'}\n`
+  try { appendFileSync(file, line) } catch { /* no log, the decision stands */ }
+}
+
 const FAIL_CLOSED_MSG = (why) => `mxd-kapu: belso hiba a vizsgalat kozben (${String(why).slice(0, 200)}). ` +
   'Fail-closed: TILTVA.' + LIMIT
 
@@ -730,8 +813,10 @@ if (isInvokedDirectly()) {
     process.exit(0) // not JSON: from the harness, not the agent
   }
   try {
-    const verdict = gateDecision(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
-    if (verdict.deny) deny(DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir'])
+    // PATHGATESLOWFS1210: real paths against a deadline; process.exit leaves a hung lookup behind.
+    const { verdict, unresolved } = await gateDecisionAsync(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
+    if (unresolved > 0) logBudgetOverrun(payload?.tool_name, unresolved, verdict.deny)
+    if (verdict.deny) deny((DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir']) + (unresolved > 0 ? UNRESOLVED_NOTE : ''))
     process.exit(0)
   } catch (err) {
     deny(FAIL_CLOSED_MSG(err?.message ?? err))
