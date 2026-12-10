@@ -244,6 +244,10 @@ describe('who may pair, and what', () => {
 
   it('review E: a failure after the line and the key were written takes both back (the rollback itself)', async () => {
     const k = keyLine()
+    const desktopId = enroll.desktopIdFor(k.installId)
+    // The signing key is written only after the transaction, so this failure never reaches it: a leftover key under the
+    // desktop's id stands in for one, so that the rollback's deleteSecret of it is what this test sees.
+    h.vault.set(desktopSigningSecretId(desktopId), 'leftover')
     h.failVaultWrite = true
     let r
     try { r = await call('POST', '/api/desktops/pair', SESSION, { key_line: k.line, name: 'x' }) } finally { h.failVaultWrite = false }
@@ -251,7 +255,8 @@ describe('who may pair, and what', () => {
     expect(authorizedKeys()).not.toContain(k.installId)
     expect(findDeviceKeyByInstallId(k.installId)).toBeNull()
     expect(enroll.findDesktopPairingByInstallId(k.installId)).toBeNull()
-    expect(getDesktop(enroll.desktopIdFor(k.installId))).toBeNull()
+    expect(getDesktop(desktopId)).toBeNull()
+    expect(h.vault.has(desktopSigningSecretId(desktopId))).toBe(false)
   })
 
   it('a desktop id taken by a non-paired desktop is refused before any write', async () => {
@@ -336,7 +341,8 @@ describe('unpairing', () => {
   })
 
   it('review D / TROY-03: a line that could not be removed is not a success, and the owner is told to remove it by hand', async () => {
-    for (const how of ['owner', 'machine'] as const) {
+    // 'delete': DELETE /api/desktops/:id on a paired machine withdraws the whole pairing, so it must fail the same way.
+    for (const how of ['owner', 'machine', 'delete'] as const) {
       const { r, k } = await pair()
       const j = r.json()
       const key = findDeviceKeyByInstallId(k.installId)!
@@ -346,10 +352,12 @@ describe('unpairing', () => {
       try {
         u = how === 'owner'
           ? await call('DELETE', `/api/desktops/${j.desktopId}/pairing`, SESSION)
-          : await call('POST', '/api/desktops/self/unpair', { kind: 'device', device: key.name, deviceId: key.id, scope: 'desktop' })
+          : how === 'delete'
+            ? await call('DELETE', `/api/desktops/${j.desktopId}`, SESSION)
+            : await call('POST', '/api/desktops/self/unpair', { kind: 'device', device: key.name, deviceId: key.id, scope: 'desktop' })
       } finally { chmodSync(sshDir, 0o700) }
       expect(u.status, how).toBe(500)
-      expect(u.json(), how).toMatchObject({ code: 'ssh_line_not_removed', sshRemoved: false, sshRemoveFailed: true })
+      expect(how === 'delete' ? u.json().unpaired : u.json(), how).toMatchObject({ code: 'ssh_line_not_removed', sshRemoved: false, sshRemoveFailed: true })
       expect(authorizedKeys(), how).toContain(k.installId)
       expect(h.notes.join('\n'), how).toMatch(/NEM sikerült törölni/)
     }
