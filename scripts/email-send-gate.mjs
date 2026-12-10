@@ -61,6 +61,10 @@ try {
 
 // Install-local operator grants; never redirected by the checked agent's environment.
 export const AGENT_SEND_EXCEPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'agent-send-exceptions.json')
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the autonomy switch a selfGated
+// grant must follow. Same install-local resolution, never redirected by the checked
+// agent's environment.
+export const AUTONOMY_CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'autonomy-config.json')
 const EXCEPTION_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles']
 // REPEATENVELOPE (card f2ccb0bb, round 2): the parser below returns only the FIRST
 // value of a repeatable flag (values.get(flag)?.[0]), so an entry that makes an
@@ -135,18 +139,136 @@ export function validAgentSendException(entry) {
     && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
 }
 
+// SELFGATED: a pinned script that is ITSELF the approval gate (it refuses to send until the human
+// it serves approved that exact message), so the gate checks neither recipients nor an envelope
+// digest for it. Everything else of SCRIPTBIND stays: the content hash, the loader scan, the
+// unwritable and symlink-free path, the exact interpreter list, --permission and the version probe.
+// What it adds over a send exception: any declared mode words (not only draft/send), at most ONE
+// exact read directory and ONE exact write directory, and no envelope or recipient flag at all.
+// Top-level "selfGated" map, separate from "agents": an agent named in "agents" (even by an invalid
+// entry) gets no selfGated grant, so the py approval gate -- bound only for "agents" grants -- never
+// meets a selfGated run. agent-scaffold.ts and email-approval-gate.py read "agents" only.
+const SELF_GATED_KEYS = ['scripts', 'modes', 'valueArgs', 'repeatableArgs', 'booleanArgs', 'readFiles', 'readDir', 'writeDir']
+const SELF_GATED_FORBIDDEN_FLAGS = new Set([...NON_REPEATABLE_FLAGS, '--attach', ...RESERVED_FLAGS])
+const MODE_WORD_RX = /^[a-z][a-z0-9-]*$/
+
+// No empty, '.' or '..' component and no ',' (Node 22.22 keeps a comma in the path, measured; refused so
+// that no Node version can read it as a list separator).
+function canonicalAbsolutePath(p) {
+  return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
+    && !p.split('/').slice(1).some(s => s === '' || s === '.' || s === '..')
+}
+
+export function validSelfGatedException(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+    || Object.keys(entry).some(k => !SELF_GATED_KEYS.includes(k))) return false
+  if (!['modes', 'valueArgs', 'repeatableArgs', 'booleanArgs'].every(k => Array.isArray(entry[k])
+    && entry[k].every(v => typeof v === 'string' && v.length > 0)
+    && new Set(entry[k]).size === entry[k].length)) return false
+  if (Object.hasOwn(entry, 'readFiles') && (!Array.isArray(entry.readFiles)
+    || !entry.readFiles.every(canonicalAbsolutePath)
+    || new Set(entry.readFiles).size !== entry.readFiles.length)) return false
+  if (['readDir', 'writeDir'].some(k => Object.hasOwn(entry, k) && !canonicalAbsolutePath(entry[k]))) return false
+  const flags = [...entry.valueArgs, ...entry.repeatableArgs, ...entry.booleanArgs]
+  return validExceptionScripts(entry.scripts)
+    && entry.modes.length > 0 && entry.modes.every(m => MODE_WORD_RX.test(m))
+    && !flags.some(f => SELF_GATED_FORBIDDEN_FLAGS.has(f))
+    && flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) && new Set(flags).size === flags.length
+}
+
 export function readAgentSendExceptions() {
   try {
     const config = JSON.parse(readFileSync(AGENT_SEND_EXCEPTIONS_PATH, 'utf8'))
-    if (!config?.agents || typeof config.agents !== 'object' || Array.isArray(config.agents)) return {}
-    return { agents: Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e))) }
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
+    const out = {}
+    const agentsOk = !!config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)
+    if (agentsOk) out.agents = Object.fromEntries(Object.entries(config.agents).filter(([, e]) => validAgentSendException(e)))
+    const sg = config.selfGated
+    if (sg && typeof sg === 'object' && !Array.isArray(sg)) {
+      out.selfGated = Object.fromEntries(Object.entries(sg).filter(([name, e]) =>
+        !(agentsOk && Object.hasOwn(config.agents, name)) && validSelfGatedException(e)))
+    }
+    return out
   } catch { return {} }
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): the effective email_send
+// autonomy level, mirroring read_email_level() in scripts/hooks/email-approval-gate.py
+// -- including the fallbacks: a missing category, an unreadable config or a
+// malformed level all yield level 2 (fail-closed but recoverable through the pinned
+// script's own approval), never a silent hard lockout. Where the two readings still
+// differ (listed in docs/agent-send-exceptions.md) this one never reads level 2 or
+// 3 where the python gate reads level 1.
+// Mirrors python int() for JSON-decoded values (read_email_level in
+// scripts/hooks/email-approval-gate.py): booleans ARE ints (True->1, False->0),
+// finite numbers TRUNCATE toward zero (int(0.5)==0, int(-2.7)==-2 -- only
+// int('2.5') on a STRING raises), numeric strings convert ("2", " +2", "1_0"),
+// and everything else -- fractional strings, null, empty/blank/non-numeric
+// strings, arrays, objects, NaN -- raises in python and yields null here
+// (caller returns 2). A number is +-Infinity here only for a literal beyond the
+// double range (the NaN/Infinity tokens are nulled before parsing): kept as
+// +-Infinity so the clamp gives 1 or 3, like python's exact int for an integer
+// literal (a float literal raises there: python 2, here 1 or 3).
+// A python int() string may carry its own whitespace and any Unicode decimal
+// digit: it strips ASCII \t\n\v\f\r and space plus the non-ASCII whitespace
+// below (\x85 yes, \ufeff no -- not String.prototype.trim's set), and reads
+// every category Nd digit as its value. Nd digits are assigned in runs of ten
+// from 0 to 9, so a digit's value is its offset from the start of its run.
+const PY_INT_SPACE = /^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
+const ND_DIGIT = /\p{Nd}/u
+const ndToAscii = s => s.replace(/\p{Nd}/gu, d => {
+  let zero = d.codePointAt(0)
+  while (ND_DIGIT.test(String.fromCodePoint(zero - 1))) zero--
+  return String((d.codePointAt(0) - zero) % 10)
+})
+function pyInt(v) {
+  if (typeof v === 'boolean') return v ? 1 : 0
+  if (typeof v === 'number') return Number.isNaN(v) ? null : Math.trunc(v)
+  if (typeof v === 'string') {
+    const t = ndToAscii(v.replace(PY_INT_SPACE, ''))
+    if (!/^[+-]?\d(_?\d)*$/.test(t)) return null
+    return Number(t.replace(/_/g, ''))
+  }
+  return null
+}
+// python json.load also accepts the NaN, Infinity and -Infinity tokens, which
+// JSON.parse rejects: read them as null outside strings, so a stray token
+// anywhere in the file cannot turn the py gate's level 1 into the fallback 2
+// here. null fails like them where it matters: int(nan) raises, and neither is
+// an int maxLevel.
+const pyJsonText = s => s.replace(/"(?:[^"\\]|\\.)*"|-?\bInfinity\b|\bNaN\b/g, m => (m[0] === '"' ? m : 'null'))
+export function readEmailSendLevel() {
+  try {
+    const cfg = JSON.parse(pyJsonText(readFileSync(AUTONOMY_CONFIG_PATH, 'utf8')))
+    for (const cat of cfg?.categories ?? []) {
+      if (cat?.key === 'email_send') {
+        const raw = pyInt(cat.level)
+        if (raw === null) return 2
+        let level = raw
+        // python isinstance(mx, int) is TRUE for booleans: maxLevel:true clamps
+        // to 1 exactly like the py gate, instead of being silently ignored.
+        const mx = cat.maxLevel
+        const mxInt = typeof mx === 'boolean' ? (mx ? 1 : 0)
+          : (typeof mx === 'number' && (Number.isInteger(mx) || Math.abs(mx) === Infinity) ? mx : null)
+        if (mxInt !== null) level = Math.min(level, mxInt)
+        return Math.max(1, Math.min(3, level))
+      }
+    }
+    return 2
+  } catch { return 2 }
 }
 
 // EXACTAPPROVALBIND (card 90a639ef): the approval hook command exactly as the
 // scaffold writes it. Keep this byte-identical to EMAIL_APPROVAL_COMMAND in
 // src/web/agent-scaffold.ts; the approval command drift test pins the equality.
-export const EMAIL_APPROVAL_GATE_COMMAND = 'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"'
+// ISSUE3426: the scaffold names this install's gate and launcher by absolute path (a sub-agent's
+// $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/), so the command is built from the
+// install root, the same root agentApprovalGateBound reads the settings under.
+export function emailApprovalGateCommand(root) {
+  const run = `/bin/sh "${join(root, 'scripts', 'hooks', 'gate-run.sh')}" gate=email-approval-gate.py mark 7 python3 -I -S "${join(root, 'scripts', 'hooks', 'email-approval-gate.py')}"`
+  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 ${run}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"`
+}
+export const EMAIL_APPROVAL_GATE_COMMAND = emailApprovalGateCommand(join(dirname(fileURLToPath(import.meta.url)), '..'))
 
 // SENDAPPROVALBIND (card f2ccb0bb, round 2): is the py approval gate actually
 // BOUND for this agent? The exception config above is read live, but the
@@ -193,7 +315,10 @@ export function scriptSourceLoadsOnlyBuiltins(buf) {
   if (text.includes('\\u')) return false
   if (['node:module', 'node:vm', 'node:worker_threads', 'node:child_process', 'node:inspector',
     'node:wasi', 'node:repl', 'child_process', 'worker_threads', '--require', '--import',
-    '--loader', '--experimental-loader'].some(s => text.includes(s))) return false
+    '--loader', '--experimental-loader',
+    // getBuiltinModule loads any builtin by a runtime string, so the node: names above cannot see it.
+    // A substring, not a word: 'getBuiltinModule_'.slice(0, -1) would pass a word boundary.
+    'getBuiltinModule'].some(s => text.includes(s))) return false
   const wordStart = '(?<![A-Za-z0-9_$])'
   const wordEnd = '(?![A-Za-z0-9_$])'
   if (new RegExp(`${wordStart}(?:createRequire|dlopen|eval|Function|arguments|mainModule|binding|WebAssembly|constructor)${wordEnd}`).test(text)) return false
@@ -295,21 +420,11 @@ export function probeNodeVersion(interp) {
 let nodeVersionProbeOverride = null
 export function setNodeVersionProbeOverride(fn) { nodeVersionProbeOverride = fn }
 
-// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
-// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
-// The script is hash-bound; the text scanner is an early refusal only.
-// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
-// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
-// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
-// path component, not root -- or there is no exception, and it is never executed.
-// macOS fails closed because the permission model was not measured there.
-// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
-export function agentScriptException(cmd, agentName, config) {
-  if (process.platform === 'darwin') return null
-  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
-  const entry = config.agents[agentName]
-  if (!validAgentSendException(entry) || typeof cmd !== 'string'
-    || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
+// The literal prefix both pinned-script grants share (agentScriptException, agentSelfGatedException):
+// whole words only, one allowlisted interpreter, then --permission. Returns the interpreter and the words
+// after --permission, or null.
+function literalPermissionInvocation(cmd) {
+  if (typeof cmd !== 'string' || /[;&|<>$()`\\\n\r\0#*?{}\[\]~]/.test(cmd)) return null
   const tokens = []
   const word = /(?:^|[ \t]+)(?:'([^']*)'|"([^"]*)"|([^ \t'"\n\r]+))(?=[ \t]|$)/gy
   let offset = 0
@@ -326,6 +441,26 @@ export function agentScriptException(cmd, agentName, config) {
   else if (NODE_INTERPRETERS.includes(tokens[0] ?? '')) interp = tokens.shift()
   else return null
   if (tokens.shift() !== '--permission') return null
+  return { interp, tokens }
+}
+
+// Literal whole-word shell subset; interpreter, --permission, exact read list, script, mode, args.
+// No expansion, escapes, quote concatenation, operators or comments, even in quotes.
+// The script is hash-bound; the text scanner is an early refusal only.
+// A belt against ACCIDENTAL loading: Node refuses reads outside the list, writes and child processes.
+// NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
+// shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
+// path component, not root -- or there is no exception, and it is never executed.
+// macOS fails closed because the permission model was not measured there.
+// Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
+export function agentScriptException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.agents[agentName]
+  if (!validAgentSendException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
   const reads = new Set()
   while (tokens[0]?.startsWith('--allow-fs-read=')) {
     const path = tokens.shift().slice('--allow-fs-read='.length)
@@ -371,6 +506,66 @@ export function agentScriptException(cmd, agentName, config) {
   if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
   return { script, mode, ...(mode === 'send' ? { envelopeSha256 } : {}), to: values.get('--to')?.[0] ?? '', cc: values.get('--cc')?.[0] ?? '',
     subject: values.get('--subject')?.[0] ?? '', bodyFile: values.get('--body-file')?.[0] ?? '', attach: values.get('--attach') ?? [] }
+}
+
+// A granted directory must be a real directory that is its own real path: Node grants the whole subtree,
+// so a symlinked or missing directory would open more (or something else) than the operator named.
+function grantedDirectoryAcceptable(path) {
+  try { return lstatSync(path).isDirectory() && realpathSync(path) === path }
+  catch { return false }
+}
+
+// SELFGATED matcher: the literal prefix of agentScriptException, then --allow-fs-read=<abs> and
+// --allow-fs-write=<abs> words in any order, the script, a declared mode word and the declared flags.
+// Reads: the script (required), readFiles, readDir and writeDir (a script that writes its state reads it
+// back; Node 22 grants no read for a write grant). Writes: writeDir only. Every flag once, except a
+// repeatableArgs flag; a value never starts with '-'. No envelope and no recipients: the pinned script is
+// the approval gate. Same SCRIPTBIND, loader scan, interpreter rule, darwin refusal and version probe.
+// Measured on Node 22.22: a directory grant covers its subtree, and ',' is part of the path, not a list.
+export function agentSelfGatedException(cmd, agentName, config) {
+  if (process.platform === 'darwin') return null
+  if (!agentName || !Object.hasOwn(config?.selfGated ?? {}, agentName)) return null
+  // An "agents" grant for the same name wins; readAgentSendExceptions drops the selfGated entry as well.
+  if (Object.hasOwn(config?.agents ?? {}, agentName)) return null
+  const entry = config.selfGated[agentName]
+  if (!validSelfGatedException(entry)) return null
+  const invocation = literalPermissionInvocation(cmd)
+  if (!invocation) return null
+  const { interp, tokens } = invocation
+  const reads = new Set()
+  const writes = new Set()
+  for (;;) {
+    const t = tokens[0] ?? ''
+    const set = t.startsWith('--allow-fs-read=') ? reads : t.startsWith('--allow-fs-write=') ? writes : null
+    if (!set) break
+    tokens.shift()
+    const path = t.slice(t.indexOf('=') + 1)
+    if (!canonicalAbsolutePath(path) || set.has(path)) return null
+    set.add(path)
+  }
+  const [script, mode, ...args] = tokens
+  if (!reads.has(script)) return null
+  const grant = entry.scripts.find(s => s.path === script)
+  if (!grant || !entry.modes.includes(mode) || !scriptContentMatches(grant.path, grant.sha256)
+    || scriptPathWritable(grant.path)) return null
+  const seen = new Set()
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]
+    const repeat = entry.repeatableArgs.includes(flag)
+    if (!repeat && seen.has(flag)) return null
+    seen.add(flag)
+    if (entry.booleanArgs.includes(flag)) continue
+    if (!repeat && !entry.valueArgs.includes(flag)) return null
+    const value = args[++i]
+    if (!value || value.startsWith('-')) return null
+  }
+  const dirs = new Set([entry.readDir, entry.writeDir].filter(d => d !== undefined))
+  const readable = new Set([script, ...(entry.readFiles ?? []), ...dirs])
+  if ([...reads].some(p => !readable.has(p)) || [...writes].some(p => p !== entry.writeDir)) return null
+  if ([...reads, ...writes].some(p => (dirs.has(p) ? !grantedDirectoryAcceptable(p) : !readGrantPathAcceptable(p)))) return null
+  // Probe last: all shape, content and path checks must pass before spawning a process.
+  if (!nodePermissionVersionOk((nodeVersionProbeOverride ?? probeNodeVersion)(interp))) return null
+  return { script, mode, selfGated: true }
 }
 
 // Bash command patterns that send mail. SUBGATEPOZ822 (2026-08-22): these are
@@ -1147,7 +1342,6 @@ function xargsHeads(toks, heads) {
 // branches ask: is there a recipient flag. A variable path WITH one
 // (`python3 $P --to ...`) is still a send; `python3 $SENDER $ARGS` passes,
 // pinned as a documented limit in send-invocation-cases.json.
-const PY_OPT_WITH_ARG = new Set(['-X', '-W', '--check-hash-based-pycs'])
 const RECIPIENT_FLAG = /^--to?(=|$)/
 const UNDECIDABLE_PATH = /[*?[{$]/
 
@@ -1206,20 +1400,66 @@ function fleetToExempt(rest) {
 }
 // an undecidable program / script with a recipient flag is a send unless the fleet-agent exception holds
 const undecidableRecipientSends = (rest) => rest.some((t) => recipientFlag(t)) && !fleetToExempt(rest)
-function pythonScriptOperand(rest) {
-  let stdinRedirect = false
+// EMAILGATEOPT1207: CPython's own command line (`python3 --help`): the letters that take no value, the ones that take
+// one (in the same word or the next: -W, -X), and -c / -m, which end the options and may close a cluster (`-Ic CODE`,
+// `-um MOD`). Before, a cluster that ended in a value letter (`-uX utf8`, `-uW ignore`) left its value as the script,
+// and `-Ic CODE` was not read as code. A letter or long option outside these cannot be read: undecidable (a send).
+// -W's category and -X presite name a module python imports at start: they are judged like `-m MOD`.
+const PY_NOVALUE_LETTERS = new Set('bBdEhiIOPqRsSuvVx?'.split(''))
+const PY_VALUE_LETTERS = new Set(['W', 'X'])
+const PY_LONG_NOVALUE = new Set(['--help', '--version', '--help-env', '--help-xoptions', '--help-all'])
+const PY_LONG_VALUE = new Set(['--check-hash-based-pycs'])
+function pyOptionImports(letter, val) {
+  if (letter === 'W') {
+    const category = val.split(':')[2] ?? ''
+    const dot = category.lastIndexOf('.')
+    return dot > 0 ? [category.slice(0, dot)] : []
+  }
+  const m = /^presite=(.+)$/.exec(val)
+  return m ? [m[1]] : []
+}
+export function pythonArgs(rest) {
+  const out = { script: null, stdin: false, stdinRedirect: false, code: null, module: null, imports: [], undecidable: false }
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i]
-    if (t === '--') return { script: rest[i + 1] ?? null, stdin: false, stdinRedirect }
-    if (t === '-') return { script: null, stdin: true, stdinRedirect }
-    if (/^-[cm]/.test(t)) return { script: null, stdin: false, stdinRedirect } // code string / module: judged elsewhere
-    if (PY_OPT_WITH_ARG.has(t)) { i++; continue }
-    if (t.startsWith('<')) { stdinRedirect = true; if (t === '<') i++; continue }
+    if (t.startsWith('<')) { out.stdinRedirect = true; if (t === '<') i++; continue }
     if (/^\d*>/.test(t)) { if (/^\d*>>?$/.test(t)) i++; continue }
-    if (t.startsWith('-') && t.length > 1) continue
-    return { script: t, stdin: false, stdinRedirect }
+    if (t === '--') { out.script = rest[i + 1] ?? null; return out }
+    if (t === '-') { out.stdin = true; return out }
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=')
+      const name = eq > 0 ? t.slice(0, eq) : t
+      if (PY_LONG_NOVALUE.has(name) && eq < 0) continue
+      if (PY_LONG_VALUE.has(name)) { if (eq < 0) i++; continue }
+      out.undecidable = true
+      return out
+    }
+    if (t.startsWith('-') && t.length > 1) {
+      for (let x = 1; x < t.length; x++) {
+        const ch = t[x]
+        if (PY_NOVALUE_LETTERS.has(ch)) continue
+        if (ch === 'c' || ch === 'm' || PY_VALUE_LETTERS.has(ch)) {
+          let val
+          if (x < t.length - 1) val = t.slice(x + 1)
+          else { val = rest[i + 1] ?? null; i++ }
+          if (ch === 'c') { out.code = val; return out }
+          if (ch === 'm') { out.module = val; return out }
+          if (val !== null) out.imports.push(...pyOptionImports(ch, val))
+          break
+        }
+        out.undecidable = true
+        return out
+      }
+      continue
+    }
+    out.script = t
+    return out
   }
-  return { script: null, stdin: false, stdinRedirect }
+  return out
+}
+function pythonScriptOperand(rest) {
+  const { script, stdin, stdinRedirect } = pythonArgs(rest)
+  return { script, stdin, stdinRedirect }
 }
 // A command or process substitution as a word of the command (`$(...)`, a
 // backtick pair, `<(...)`, `>(...)`), with the substitution replaced by one
@@ -1329,6 +1569,23 @@ function headIsSend(toks, depth) {
     for (let i = 0; i < rest.length; i++) {
       if ((rest[i] === '-c' || rest[i] === '-e' || rest[i] === '--eval') &&
           rest[i + 1] && codeStringSends(rest[i + 1], langOf(prog))) return true
+    }
+    // EMAILGATEOPT1207: the code string as the interpreter reads it (`-Ic CODE`, `--eval=CODE`, `-p CODE`, `-pe CODE`)
+    if (PYTHON.test(prog)) {
+      const code = pythonArgs(rest).code
+      if (code && codeStringSends(code, 'py')) return true
+    } else {
+      let a = runtimeArgs(prog, rest)
+      if (a.inner) a = { ...a, code: [...a.code, ...runtimeArgs(a.inner.prog, a.inner.rest, 1).code] }
+      if (a.code.some((c) => codeStringSends(c, 'js'))) return true
+    }
+  }
+  if (PKG_RUNNER.test(prog)) {
+    const p = pkgRunnerArgs(prog, rest)
+    if (p.inner) {
+      const a = runtimeArgs(p.inner.prog, p.inner.rest, 1)
+      const codes = [...a.code, ...(a.inner ? runtimeArgs(a.inner.prog, a.inner.rest, 2).code : [])]
+      if (codes.some((c) => codeStringSends(c, 'js'))) return true
     }
   }
   const candidates = [prog]
@@ -1729,11 +1986,15 @@ export function buildScriptSendMsg(botName, ownerName) {
   return (
     'TILTVA (governance hard-gate): a futtatott szkript levelet kuldhet, vagy a kapu nem tudja elolvasni. ' +
     'Kuldesnek szamit, ha a szkript UTJA VALTOZOBOL JON, es a kapu nem tudja eldonteni, mi az erteke (ISSUE2582). ' +
+    'Kuldesnek szamit az is, ha egy cd / env -C celkonyvtara nem dontheto el, es utana relativ uttal fut szkript. ' +
     'Cimzettet vivo futasnal (--to/--cc/--bcc vagy e-mail-cim a parancsban), es egy cd $(...) utan mindig, kuldesnek ' +
-    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK, vagy ha egy cd / env -C celkonyvtara nem dontheto el. ' +
+    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK. ' +
     'Ha a szkriptnek nincs koze levelhez: ellenorizd, hogy a fajl letezik, es literalis uttal (vagy literalis cd utan) ' +
     'futtasd. Valtozoval is mehet, ha UGYANEBBEN a parancsban, blokkon kivul, egyszer, literalis ertekkel allitod be ' +
-    '(D=/abszolut/ut; python3 $D/x.py), es nem $(...), $HOME vagy egy elozo hivas adja az erteket. ' + buildGateMsg(botName, ownerName)
+    '(D=/abszolut/ut; python3 $D/x.py), es nem $(...), $HOME vagy egy elozo hivas adja az erteket. ' +
+    'Kuldesnek szamit az is, ha az ertelmezo (node, python3, tsx, ts-node, deno, bun, npx) egy kapcsolojat a kapu nem ' +
+    'ismeri, mert akkor nem dontheto el, melyik szkript fut; a szkript elott betoltott modult (-r, --import, --preload, ' +
+    'NODE_OPTIONS) is vizsgalja. Ha nem levelkuldes: hagyd el az ismeretlen kapcsolot. ' + buildGateMsg(botName, ownerName)
   )
 }
 
@@ -2876,21 +3137,505 @@ function resolveScriptPaths(script, cwd, cmdWords) {
   return [...new Set(cdBases(cwd, cmdWords).bases.map((b) => resolve(b, p)))]
 }
 
-// node/tsx/bun/deno: the first non-option word is the script; -e/--eval code
-// strings are isSendInvocation's to judge.
-// MAILGATESCRIPT1027: `bun run x` / `deno run x` skip the run word; `npx tsx x` / `npx ts-node x`
-// / `npx node x` name the script after the runner, any other npx package is no script.
-function nodeScriptOperand(prog, rest) {
-  const words = []
-  for (const t of rest) {
-    if (t === '--') continue
-    if (t.startsWith('-')) return null
-    words.push(t)
-    if (words.length === 2) break
+// EMAILGATEOPT1207: a JS runtime's own options, read per runtime, so the script (and every file or code string the
+// runtime loads BEFORE it) is found past them. Before, the first word that started with `-` ended the search for
+// node/tsx/ts-node/deno/bun/npx, and a script after any option ran unread. Each runtime's table names the options that
+// take no value (b), a value in the same word or the next (v), an optional value after `=` (o), a V8 value that must
+// follow `=` (eq), code to scan (code), -p's first operand as code (print), a
+// module to load first (pre), an env file whose NODE_OPTIONS loads more (env), a package script to run (run), a file
+// this gate does not read that loads code (deny, denyb without a value), and node --test's every-word-is-a-file (multi).
+// An option outside the table cannot be read (does it take the next word?), so where the script is cannot be told:
+// the run is a send (undecidable). node's lists are its own --help (v22); V8 flags take a value only after `=`
+// (measured: `node --stack-size 900 x.js` stops with "illegal value", nothing runs).
+function optTable(rows) {
+  const m = new Map()
+  for (const [kind, names] of rows) for (const n of names.split(/\s+/).filter(Boolean)) m.set(n, kind)
+  return m
+}
+const NODE_OPTS = optTable([
+  ['b', `--abort-on-uncaught-exception --allow-addons --allow-child-process --allow-wasi --allow-worker --build-snapshot
+    --completion-bash --cpu-prof --disable-sigusr1 --disable-wasm-trap-handler
+    --disallow-code-generation-from-strings --enable-etw-stack-walking --enable-fips --enable-network-family-autoselection
+    --enable-source-maps --entry-url --experimental-addon-modules --experimental-async-context-frame
+    --experimental-eventsource --experimental-import-meta-resolve --experimental-inspector-network-resource
+    --experimental-network-inspection --experimental-permission --experimental-print-required-tla
+    --experimental-require-module --experimental-test-coverage --experimental-test-module-mocks
+    --experimental-transform-types --experimental-vm-modules --experimental-webstorage --experimental-worker-inspection
+    --expose-gc --force-context-aware --force-fips --force-node-api-uncaught-exceptions-policy --frozen-intrinsics
+    --heap-prof --help --huge-max-old-generation-size --insecure-http-parser --interactive
+    --interpreted-frames-native-stack --jitless --no-addons --no-deprecation --no-experimental-detect-module
+    --no-experimental-fetch --no-experimental-global-customevent --no-experimental-global-navigator
+    --no-experimental-global-webcrypto --no-experimental-repl-await --no-experimental-require-module
+    --no-experimental-sqlite --no-experimental-strip-types --no-experimental-websocket
+    --no-extra-info-on-fatal-exception --no-force-async-hooks-checks --no-global-search-paths
+    --no-network-family-autoselection --no-warnings --node-memory-debug --openssl-legacy-provider
+    --openssl-shared-config --pending-deprecation --permission --preserve-symlinks --preserve-symlinks-main --prof
+    --prof-process --report-compact --report-exclude-env --report-exclude-network --report-on-fatalerror
+    --report-on-signal --report-uncaught-exception --test-force-exit --test-only --test-update-snapshots
+    --throw-deprecation --tls-max-v1.2 --tls-max-v1.3 --tls-min-v1.0 --tls-min-v1.1 --tls-min-v1.2 --tls-min-v1.3
+    --trace-atomics-wait --trace-deprecation --trace-env --trace-env-js-stack --trace-env-native-stack --trace-exit
+    --trace-promises --trace-sigint --trace-sync-io --trace-tls --trace-uncaught --trace-warnings --track-heap-objects
+    --use-bundled-ca --use-env-proxy --use-openssl-ca --use-system-ca --v8-options --version --watch
+    --watch-preserve-output --zero-fill-buffers --experimental-strip-types --experimental-detect-module
+    --experimental-sqlite --experimental-websocket --experimental-fetch --experimental-repl-await
+    --expose-internals --allow-natives-syntax --harmony --no-opt --trace-gc -h -i -v`],
+  // --check parses the script without running it; the modules it preloads DO run (measured, node 22)
+  ['check', '-c --check'],
+  ['v', `--allow-fs-read --allow-fs-write --conditions --cpu-prof-dir --cpu-prof-interval --cpu-prof-name
+    --diagnostic-dir --disable-proto --disable-warning --dns-result-order --experimental-default-type
+    --experimental-sea-config --experimental-test-isolation --heap-prof-dir --heap-prof-interval --heap-prof-name
+    --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --input-type --inspect-port --debug-port
+    --inspect-publish-uid --localstorage-file --max-http-header-size --max-old-space-size-percentage
+    --network-family-autoselection-attempt-timeout --redirect-warnings --report-dir --report-directory
+    --report-filename --report-signal --secure-heap --secure-heap-min --test-concurrency --test-coverage-branches
+    --test-coverage-exclude --test-coverage-functions --test-coverage-include --test-coverage-lines --test-name-pattern
+    --test-reporter-destination --test-shard --test-skip-pattern --test-timeout --title --tls-cipher-list --tls-keylog
+    --trace-event-categories --trace-event-file-pattern --trace-require-module --unhandled-rejections
+    --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C`],
+  ['o', '--inspect --inspect-brk --inspect-wait'],
+  ['eq', '--max-old-space-size --max-semi-space-size --stack-size --stack-trace-limit'],
+  ['code', '-e --eval'],
+  ['print', '-p --print'],
+  ['printcode', '-pe'],
+  ['pre', '-r --require --import --loader --experimental-loader --test-reporter'],
+  ['env', '--env-file --env-file-if-exists'],
+  ['run', '--run'],
+  ['deny', '--experimental-config-file --snapshot-blob --build-snapshot-config --openssl-config'],
+  ['denyb', '--experimental-default-config-file'],
+  ['multi', '--test'],
+])
+// tsx hands every option it does not own to node
+const TSX_OPTS = new Map([...NODE_OPTS, ...optTable([['b', '--no-cache --no-clear-screen'], ['v', '--tsconfig --include --exclude --ignore'], ['o', '--clear-screen']])])
+const TS_NODE_OPTS = optTable([
+  ['b', `-h --help -v --version -i --interactive -T --transpile-only -H --compiler-host --files --pretty --skip-project
+    --skip-ignore --prefer-ts-exts --log-error --esm --swc --show-config --emit --cwd-mode --script-mode --type-check
+    --scope --no-experimental-repl-await`],
+  ['v', `-I --ignore -P --project -C --compiler -D --ignore-diagnostics -O --compiler-options --cwd --dir --scope-dir
+    --transpiler --experimental-specifier-resolution`],
+  ['code', '-e --eval'],
+  ['b', '-p --print'], // ts-node's -p only prints the result of --eval
+  ['pre', '-r --require'],
+])
+// deno's lists are `deno run|test|eval --help` (2.9.5); --allow-* / --deny-* take an optional `=` value (read below)
+const DENO_OPTS = optTable([
+  ['b', `-A --allow-all -q --quiet --unstable --cached-only --no-remote --no-npm --no-config --no-lock --no-prompt
+    --no-clear-screen --no-code-cache --use-env-proxy --cpu-prof --cpu-prof-flamegraph --cpu-prof-md -V --version
+    --hide-stacktraces --parallel --clean --coverage-raw-data-only --doc --no-run --permit-no-files --sanitize-ops
+    --sanitize-resources --trace-leaks -u --update-snapshots -p --print --hmr --open`],
+  ['o', `-h --help --check --no-check --reload -r --watch --watch-hmr --watch-exclude --node-modules-dir --vendor --frozen
+    --inspect --inspect-brk --inspect-wait --env-file --allow-scripts --permission-set -P --coverage --fail-fast
+    --shuffle --changed --v8-flags --ignore-env --ignore-read -R -W -I -N -E -S
+    --unsafely-ignore-certificate-errors`],
+  ['v', `-c --config --import-map --cert --location --seed --ext --log-level -L --conditions --ignore --filter --reporter
+    --junit-path --repeats --retry --shard --related --coverage-threshold --minimum-dependency-age --node-modules-linker
+    --cpu-prof-dir --cpu-prof-interval --cpu-prof-name --port --host`],
+  ['ov', '--lock'], // measured (deno 2.9.5): the next word is its value unless it is an option
+  ['denyb', '--tunnel -t'], // a Deno Deploy tunnel: not measurable offline, its arity is unknown
+  ['pre', '--preload --require'],
+  ['code', '--eval'],
+  ['pre', '--eval-file'],
+])
+// bun's lists are `bun run --help` and `bun test --help` (1.3.11)
+const BUN_OPTS = optTable([
+  ['b', `--silent --workspaces --parallel --sequential --no-exit-on-error --watch --hot --no-clear-screen --smol -b --bun
+    --cpu-prof --cpu-prof-md --heap-prof --heap-prof-md --if-present --no-install --prefer-offline --prefer-latest
+    --expose-gc --no-deprecation --throw-deprecation --zero-fill-buffers --use-system-ca --use-openssl-ca
+    --use-bundled-ca --redis-preconnect --sql-preconnect --no-addons --preserve-symlinks --preserve-symlinks-main
+    --no-macros --jsx-side-effects --ignore-dce-annotations --no-env-file -h --help -v --version --revision -i
+    -u --update-snapshots --todo --only --pass-with-no-tests --concurrent --randomize --coverage --dots --only-failures`],
+  ['o', '--inspect --inspect-wait --inspect-brk --bail'],
+  ['v', `--elide-lines -F --filter --shell --cpu-prof-name --cpu-prof-dir --cpu-prof-interval --heap-prof-name
+    --heap-prof-dir --install --port --conditions --fetch-preconnect --max-http-header-size --dns-result-order --title
+    --unhandled-rejections --console-depth --user-agent --cron-title --cron-period --main-fields --extension-order
+    --tsconfig-override -d --define --drop --feature -l --loader --jsx-factory --jsx-fragment --jsx-import-source
+    --jsx-runtime --env-file --timeout --rerun-each --retry --seed --coverage-reporter --coverage-dir
+    -t --test-name-pattern --reporter --reporter-outfile --max-concurrency --path-ignore-patterns`],
+  ['pre', '-r --preload --require --import'],
+  ['code', '-e --eval -p --print'],
+  ['cfg', '-c --config'], // measured (bun 1.3.11): a value only after `=` (its preload runs); alone it takes no word
+  ['cwd', '--cwd'],
+])
+const NPX_OPTS = optTable([
+  ['b', `-y --yes --no --no-install --ignore-existing -q --quiet --silent --offline --prefer-offline --prefer-online
+    --workspaces --include-workspace-root --legacy-peer-deps --no-audit --no-fund -v --version -h --help`],
+  ['v', '-p --package --prefix --registry --cache --userconfig --loglevel -w --workspace'],
+  ['sh', '-c --call'],
+  ['deny', '--node-options'],
+])
+const BUN_TEST_ONLY = new Set(['--timeout', '--rerun-each', '--retry', '--seed', '--coverage-reporter', '--coverage-dir', '-t',
+  '--test-name-pattern', '--reporter', '--reporter-outfile', '--max-concurrency', '--path-ignore-patterns'])
+const BUN_RUN_ONLY = new Set(['--elide-lines', '-F', '--filter', '--shell'])
+export const RUNTIME_OPTS = { node: NODE_OPTS, nodejs: NODE_OPTS, tsx: TSX_OPTS, 'ts-node': TS_NODE_OPTS, deno: DENO_OPTS, bun: BUN_OPTS, npx: NPX_OPTS }
+const DENO_SCRIPT_SUBS = new Set(['run', 'serve'])
+const DENO_FILES_SUBS = new Set(['test', 'bench'])
+const DENO_QUIET_SUBS = new Set(['compile', 'check', 'fmt', 'lint', 'info', 'doc', 'install', 'uninstall', 'upgrade',
+  'cache', 'completions', 'types', 'coverage', 'init', 'jupyter', 'publish', 'add', 'remove', 'outdated', 'clean', 'help'])
+const BUN_QUIET_SUBS = new Set(['install', 'i', 'add', 'a', 'remove', 'rm', 'update', 'pm', 'build', 'init', 'create',
+  'upgrade', 'link', 'unlink', 'outdated', 'publish', 'patch', 'patch-commit', 'info', 'why', 'audit', 'completions', 'repl'])
+const NPX_RUNNERS = new Set(['tsx', 'ts-node', 'node'])
+
+// A package script name, not a path: `bun run dev`, `bun dev`.
+const scriptNameWord = (w) => !w.includes('/') && !SCRIPT_FILE.test(w) && !/\.[cm]?[jt]sx?$/i.test(w) && w !== '.'
+
+// What a JS runtime command line loads and runs:
+//   { scripts, multi, code, shell, preloads, envFiles, runNames, inner: {prog, rest} | null, undecidable, why }
+const REDIR_OP = /^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)$/
+const REDIR_ATTACHED = /^(?:\d*|&)(?:>>?|<|>&|<&|>\||&>>?)\S/
+// The words of a command with its redirections taken out (`> out.log`, `2>&1`, `2>/dev/null`): they are no operand.
+function withoutRedirections(words) {
+  const out = []
+  for (let i = 0; i < words.length; i++) {
+    if (REDIR_OP.test(words[i])) { i++; continue }
+    if (REDIR_ATTACHED.test(words[i])) continue
+    out.push(words[i])
   }
-  if (prog === 'npx') return /^(?:tsx|ts-node|node)$/.test(words[0] ?? '') ? (words[1] ?? null) : null
-  if ((prog === 'bun' || prog === 'deno') && words[0] === 'run') return words[1] ?? null
-  return words[0] ?? null
+  return out
+}
+
+export function runtimeArgs(progIn, restIn, nested = 0) {
+  const prog = basename(progIn)
+  const rest = withoutRedirections(restIn)
+  const out = { scripts: [], multi: false, code: [], shell: [], preloads: [], envFiles: [], runNames: [], configs: [], cwdOpt: null,
+    inner: null, undecidable: false, why: '' }
+  const table = RUNTIME_OPTS[prog]
+  if (!table) return out
+  const stop = (why) => { out.undecidable = true; out.why = why; return out }
+  let sub = null
+  let evalGiven = false
+  let printMode = false
+  let checkOnly = false
+  let i = 0
+  const positionals = []
+  while (i < rest.length) {
+    const t = rest[i]
+    if (t === '--') { i++; positionals.push(...rest.slice(i)); break }
+    if (t === '-' || !t.startsWith('-')) {
+      if (sub === null && positionals.length === 0) {
+        // a subcommand word, read before the script; its own options follow it
+        if (prog === 'tsx' && t === 'watch') { sub = t; i++; continue }
+        if (prog === 'deno' && (DENO_SCRIPT_SUBS.has(t) || DENO_FILES_SUBS.has(t) || ['eval', 'repl', 'task', 'x'].includes(t))) { sub = t; i++; continue }
+        if (prog === 'deno' && DENO_QUIET_SUBS.has(t)) return out
+        if (prog === 'bun' && (t === 'run' || t === 'test' || t === 'x' || t === 'exec')) { sub = t; i++; continue }
+        if (prog === 'bun' && BUN_QUIET_SUBS.has(t)) return out
+      }
+      // node stops reading options at its first operand; the words after it are the script's own
+      positionals.push(...rest.slice(i))
+      break
+    }
+    const eq = t.startsWith('--') ? t.indexOf('=') : -1
+    let name = eq > 0 ? t.slice(0, eq) : t
+    if ((prog === 'node' || prog === 'nodejs' || prog === 'tsx') && name.startsWith('--')) name = '--' + name.slice(2).replace(/_/g, '-')
+    let kind = table.get(name)
+    if (kind === undefined && name.startsWith('--no-') && table.get('--' + name.slice(5)) === 'b') kind = 'b'
+    if (kind === undefined && prog === 'deno' && /^--(?:unstable-[\w-]+)$/.test(name)) kind = 'b'
+    if (kind === undefined && prog === 'deno' && /^--(?:allow|deny)-[\w-]+$/.test(name)) kind = 'o'
+    if (kind === undefined && (prog === 'node' || prog === 'nodejs' || prog === 'tsx') && /^--no-[\w-]+$/.test(name) && table.get('--' + name.slice(5)) !== undefined) kind = 'b'
+    if (kind === undefined) return stop(`unknown option ${name}`)
+    // a V8 flag reads its value only after `=`; without one node stops before anything runs, so nothing is lost
+    if (kind === 'eq') { if (eq < 0) return stop(`${name} without =`); i++; continue }
+    // measured (bun 1.3.11): a test option's value is read only by `bun test`, a run option's only outside it; elsewhere
+    // the option takes no word, so the gate cannot tell which word is the script
+    if (prog === 'bun' && (sub === 'test' ? BUN_RUN_ONLY : BUN_TEST_ONLY).has(name)) return stop(`${name} outside its bun subcommand`)
+    if (kind === 'ov') { i += eq < 0 && rest[i + 1] !== undefined && !rest[i + 1].startsWith('-') ? 2 : 1; continue }
+    if (kind === 'cfg' && eq < 0) { i++; continue }
+    if (kind === 'b' || kind === 'o' || kind === 'multi' || kind === 'print' || kind === 'denyb' || kind === 'check') {
+      if (kind === 'multi') out.multi = true
+      if (kind === 'check') checkOnly = true
+      if (kind === 'print') { printMode = true; if (eq > 0) { out.code.push(t.slice(eq + 1)); evalGiven = true } }
+      if (kind === 'denyb') return stop(`${name} loads a file this gate does not read`)
+      i++
+      continue
+    }
+    let val
+    if (eq > 0) { val = t.slice(eq + 1); i++ } else { val = rest[i + 1]; i += 2 }
+    if (val === undefined) break
+    if (kind === 'code' || kind === 'printcode') { out.code.push(val); evalGiven = true; if (kind === 'printcode') printMode = true }
+    else if (kind === 'pre') out.preloads.push(...(name === '--eval-file' ? val.split(',') : [val]))
+    else if (kind === 'env') out.envFiles.push(val)
+    else if (kind === 'run') out.runNames.push(val)
+    else if (kind === 'sh') out.shell.push(val)
+    else if (kind === 'cfg') out.configs.push(val)
+    else if (kind === 'cwd') out.cwdOpt = val
+    else if (kind === 'deny') return stop(`${name} loads a file this gate does not read`)
+  }
+  if (prog === 'npx') {
+    const pkg = positionals[0]
+    if (pkg === undefined) return out
+    const bin = pkg.replace(/^(@?[^@]+)@.*$/, '$1')
+    if (NPX_RUNNERS.has(bin) && nested < 2) out.inner = { prog: bin, rest: positionals.slice(1) }
+    return out
+  }
+  if (prog === 'deno' && sub === 'eval') { if (positionals.length) out.code.push(positionals[0]); return out }
+  if (prog === 'deno' && (sub === 'task' || sub === 'x')) { if (sub === 'task' && positionals.length) out.runNames.push(positionals[0]); return out }
+  if (prog === 'deno' && sub === 'repl') return out
+  if (prog === 'bun' && sub === 'exec') { if (positionals.length) out.shell.push(positionals[0]); return out }
+  if (prog === 'bun' && sub === 'x') {
+    const bin = (positionals[0] ?? '').replace(/^(@?[^@]+)@.*$/, '$1')
+    if (NPX_RUNNERS.has(bin) && nested < 2) out.inner = { prog: bin, rest: positionals.slice(1) }
+    return out
+  }
+  // -e / --eval: the words after it are the code's arguments, nothing more runs; -p alone runs its first word as code
+  if (evalGiven || checkOnly) return out
+  if (printMode && prog !== 'ts-node') { if (positionals.length) out.code.push(positionals[0]); return out }
+  const files = out.multi || (prog === 'deno' && DENO_FILES_SUBS.has(sub)) || (prog === 'bun' && sub === 'test')
+  if (files) { out.multi = true; out.scripts.push(...positionals.filter((w) => w !== '-' && !w.startsWith('-'))); return out }
+  const first = positionals[0]
+  if (first === undefined || first === '-') return out
+  if (prog === 'bun' && scriptNameWord(first)) { out.runNames.push(first); return out }
+  out.scripts.push(first)
+  return out
+}
+
+// The first script a runtime runs, or null (kept for the uv reader).
+function nodeScriptOperand(prog, rest) {
+  let a = runtimeArgs(prog, rest)
+  if (a.inner) a = runtimeArgs(a.inner.prog, a.inner.rest, 1)
+  return a.undecidable ? null : (a.scripts[0] ?? null)
+}
+
+// A module a runtime loads first: a path is judged like the script; a package name is an installed module, not read
+// here (as `python -m`); a data: URL is code; a variable is undecidable (a send).
+function dataUrlCode(spec) {
+  const m = /^data:([^,]*),([\s\S]*)$/i.exec(spec)
+  if (!m) return null
+  try {
+    return /;base64$/i.test(m[1]) ? Buffer.from(m[2], 'base64').toString('utf-8') : decodeURIComponent(m[2])
+  } catch {
+    return null
+  }
+}
+function preloadSends(spec, prog, cwd, readScript, cmdWords, addressed) {
+  if (/^data:/i.test(spec)) {
+    const code = dataUrlCode(spec)
+    return code === null || codeStringSends(code, 'js')
+  }
+  let p = spec
+  if (/^file:/i.test(p)) {
+    try { p = fileURLToPath(p) } catch { return true }
+  } else if (!(p === '.' || p === '..' || p.startsWith('./') || p.startsWith('../') || isAbsolute(p) || p === '~'
+      || p.startsWith('~/') || UNDECIDABLE_PATH.test(p))) {
+    return false
+  }
+  return scriptOperandSends(p, prog, 'node', cwd, readScript, cmdWords, addressed)
+}
+
+// --env-file: a NODE_OPTIONS line in it is read like the command line's own options
+const ENV_NODE_OPTIONS = /^[ \t]*(?:export[ \t]+)?NODE_OPTIONS[ \t]*=[ \t]*(.*)$/gm
+function unquoteEnvValue(v) {
+  const s = v.trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1)
+  return s.replace(/[ \t]+#.*$/, '')
+}
+function nodeOptionsSends(value, cwd, readScript, depth, cmdWords, addressed) {
+  const words = value.split(/\s+/).filter(Boolean)
+  if (!words.length) return false
+  const a = runtimeArgs('node', words)
+  // NODE_OPTIONS holds options only: an operand in it cannot be read as one
+  if (a.undecidable || a.scripts.length || a.runNames.length) return true
+  return optionLoadsSend(a, 'node', cwd, readScript, depth, cmdWords, addressed)
+}
+function envFileSends(file, cwd, readScript, depth, cmdWords, addressed) {
+  if (UNDECIDABLE_PATH.test(file)) return true
+  for (const path of resolveScriptPaths(file, cwd, cmdWords)) {
+    const text = readScript(path)
+    if (text === null) continue
+    for (const m of text.matchAll(ENV_NODE_OPTIONS)) {
+      if (depth >= SHELL_C_DEPTH || nodeOptionsSends(unquoteEnvValue(m[1]), cwd, readScript, depth + 1, cmdWords, addressed)) return true
+    }
+  }
+  return false
+}
+
+// --run / bun run NAME / deno task NAME: the package script's command line is judged like a typed one
+function packageScriptSends(name, cwd, readScript, depth, cmdWords) {
+  if (UNDECIDABLE_PATH.test(name)) return true
+  for (const base of cdBases(cwd, cmdWords).bases) {
+    for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
+      const text = readScript(join(base, file))
+      if (text === null) continue
+      let line
+      try {
+        const v = JSON.parse(text)?.[field]?.[name]
+        line = typeof v === 'string' ? v : typeof v?.command === 'string' ? v.command : null
+      } catch {
+        return true // a manifest that cannot be read names a script that cannot be known
+      }
+      if (line === null) continue
+      if (depth >= SHELL_C_DEPTH) return true
+      if (isSendInvocation(line, depth + 1, base) || scriptRunSends(line, base, readScript, depth + 1)) return true
+    }
+  }
+  return false
+}
+
+// Everything a runtime loads besides its script: code strings, shell commands, preloaded modules, env files, scripts.
+function optionLoadsSend(a, prog, cwd, readScript, depth, cmdWords, addressed) {
+  if (a.code.some((c) => codeStringSends(c, 'js'))) return true
+  for (const s of a.shell) {
+    if (depth >= SHELL_C_DEPTH) return true
+    if (isSendInvocation(s, depth + 1, cwd) || scriptRunSends(s, cwd, readScript, depth + 1, cmdWords)) return true
+  }
+  if (a.preloads.some((p) => preloadSends(p, prog, cwd, readScript, cmdWords, addressed))) return true
+  if (a.envFiles.some((f) => envFileSends(f, cwd, readScript, depth, cmdWords, addressed))) return true
+  return a.runNames.some((n) => packageScriptSends(n, cwd, readScript, depth, cmdWords))
+}
+
+const NODE_OPTIONS_WORD = /^NODE_OPTIONS=([\s\S]*)$/
+const BUN_OPTIONS_WORD = /^BUN_OPTIONS=([\s\S]*)$/
+
+// EMAILGATEOPT1207 (Dani 91432 F1): NODE_OPTIONS set on this command line (VAR=.. cmd, env VAR=.., export VAR=..) is read
+// by every node process the command starts, also one a package manager, npx or a tool starts (measured: npx runs the
+// preload in its own process and in the child). Its modules are judged whatever program heads the command.
+function envOptionsSend(cwd, readScript, depth, cmdWords) {
+  const addressed = !FAIL_CLOSED_NEEDS_ADDRESS || cmdWords.includes(SUBST_MARK) || runIsAddressed([], cmdWords)
+  for (const w of cmdWords) {
+    const m = NODE_OPTIONS_WORD.exec(w)
+    if (m && nodeOptionsSends(m[1], cwd, readScript, depth, cmdWords, addressed)) return true
+  }
+  return false
+}
+
+// EMAILGATEOPT1207 (Dani 91432 F2): bun's own preloads besides -r / --preload: BUN_OPTIONS on the command line (read
+// like bun's options), and the `preload` list of a bunfig.toml (--config FILE, else ./bunfig.toml where bun runs, and
+// the user's $XDG_CONFIG_HOME/.bunfig.toml / ~/.bunfig.toml). Measured on bun 1.3.11: both run before the script.
+// The one shape read (Dani 38742): a bare `preload` key whose value is a "..." string or an array of them, the strings
+// without a backslash or "]", the array without a comment. Measured on bun 1.3.11: a comment holding "]", a quoted key,
+// a triple-quoted literal, a \u escape and a "]" in a string all ran. A `preload` word left outside this shape (a
+// whole-line comment aside) is code this reader cannot know: a send.
+// Round 4 (Samu 91612, Dani 91614): a key can be spelled without the word, only through a \ escape in a quoted key
+// ("pre\u006coad"). Measured on bun 1.3.11, every one ran the preload: top level, under [test], as a dotted key, in a
+// one-line or multi-line inline table (test = { "pre\u006coad" = [...] }, the key AFTER the first =), and with the
+// = on the next line. So a backslash anywhere outside a whole-line comment is a send too, checked before the word.
+// The shape read above holds no backslash, so nothing this reader reads is lost by it.
+const BUNFIG_PRELOAD = /^[ \t]*preload[ \t]*=[ \t]*("[^"\\\]\n]*"|\[(?:[ \t\r\n,]|"[^"\\\]\n]*")*\])/gm
+function bunfigSends(file, cwd, readScript, cmdWords, addressed) {
+  const text = readScript(file)
+  if (text === null) return false
+  // Round 5 (Dani): a multi-line string hides lines from the whole-line comment rule and a triple-quoted value
+  // from the shape read; bun 1.3.11 ran both. A triple quote anywhere is a send.
+  if (/"""|'''/.test(text)) return true
+  if (!/\bpreload\b|\\/.test(text)) return false
+  let rest = text
+  for (const m of text.matchAll(BUNFIG_PRELOAD)) {
+    rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length)
+    for (const q of m[1].matchAll(/"([^"\n]*)"/g)) {
+      const p = q[1].startsWith('./') || q[1].startsWith('../') ? join(dirname(file), q[1]) : q[1]
+      if (preloadSends(p, 'bun', cwd, readScript, cmdWords, addressed)) return true
+    }
+  }
+  return /\bpreload\b|\\/.test(rest.replace(/^[ \t]*#.*$/gm, ''))
+}
+function bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed) {
+  for (const w of cmdWords) {
+    const m = BUN_OPTIONS_WORD.exec(w)
+    if (!m) continue
+    const o = runtimeArgs('bun', m[1].split(/\s+/).filter(Boolean))
+    // BUN_OPTIONS holds options only: an operand in it cannot be read as one
+    if (o.undecidable || o.scripts.length || o.runNames.length) return true
+    if (optionLoadsSend(o, 'bun', cwd, readScript, depth, cmdWords, addressed)) return true
+    a = { ...a, configs: [...a.configs, ...o.configs] }
+  }
+  if (a.configs.length) {
+    return a.configs.some((c) => UNDECIDABLE_PATH.test(c)
+      || resolveScriptPaths(c, cwd, cmdWords).some((p) => bunfigSends(p, cwd, readScript, cmdWords, addressed)))
+  }
+  const { bases } = cdBases(cwd, cmdWords)
+  const home = [process.env.XDG_CONFIG_HOME, homedir()].filter(Boolean).map((d) => join(d, '.bunfig.toml'))
+  return [...bases.map((b) => join(b, 'bunfig.toml')), ...home].some((p) => bunfigSends(p, cwd, readScript, cmdWords, addressed))
+}
+
+// EMAILGATEOPT1207 (Dani 91432 F3): package-manager runners. bunx is `bun x`; npm exec / npm x read npx's options;
+// pnpm exec / dlx read pnpm's own (pnpm help exec / dlx, pnpm 10.32.1), -c (shell mode) runs the words as a shell line;
+// yarn is not installed here, so it has no option table: any yarn option with exec / dlx is undecidable. An option a table does not know hides
+// which program runs: undecidable (a send).
+const PKG_RUNNER = /^(bunx|pnpm|yarn|npm)$/i
+export const PNPM_OPTS = optTable([
+  ['b', `--color --no-color --aggregate-output -h --help --no-reporter-hide-prefix --parallel -r --recursive
+    --report-summary -c --shell-mode --stream --use-stderr -w --workspace-root --fail-if-no-match -s --silent
+    -v --version`],
+  ['v', `-C --dir --loglevel --resume-from -F --filter --filter-prod --changed-files-ignore-pattern --test-pattern
+    --allow-build --package --reporter --workspace-concurrency`],
+])
+export function pkgRunnerArgs(progIn, rest) {
+  const prog = basename(progIn).toLowerCase()
+  const out = { inner: null, shell: [], undecidable: false, why: '' }
+  const stop = (why) => { out.undecidable = true; out.why = why; return out }
+  const runs = (words) => words.some((w) => ['exec', 'dlx', 'x'].includes(w))
+  if (prog === 'bunx') {
+    const a = runtimeArgs('bun', ['x', ...rest])
+    return { inner: a.inner, shell: [], undecidable: a.undecidable, why: a.why }
+  }
+  const words = withoutRedirections(rest)
+  const table = prog === 'npm' ? NPX_OPTS : prog === 'pnpm' ? PNPM_OPTS : new Map()
+  // pnpm and npm take options before and after their command; collect them, find the command and its operands
+  const opts = []
+  const positionals = []
+  let shellMode = false
+  for (let i = 0; i < words.length; i++) {
+    const t = words[i]
+    if (t === '--') { positionals.push(...words.slice(i + 1)); break }
+    if (!t.startsWith('-') || t === '-') {
+      positionals.push(t)
+      // past the command and the program word, the rest belongs to the program
+      if (positionals.length >= 2 && ['exec', 'dlx', 'x'].includes(positionals[0])) { positionals.push(...words.slice(i + 1)); break }
+      continue
+    }
+    const eq = t.startsWith('--') ? t.indexOf('=') : -1
+    const name = eq > 0 ? t.slice(0, eq) : t
+    const kind = table.get(name)
+    if (kind === undefined) return runs(words) ? stop(`unknown ${prog} option ${name}`) : out
+    if (prog === 'pnpm' && (name === '-c' || name === '--shell-mode')) shellMode = true
+    if (kind === 'v' && eq < 0) { opts.push(t); if (words[i + 1] !== undefined) opts.push(words[i + 1]); i++; continue }
+    if (kind === 'sh') { if (eq > 0) out.shell.push(t.slice(eq + 1)); else { out.shell.push(words[i + 1] ?? ''); i++ } continue }
+    if (kind === 'deny') return stop(`${name} loads code this gate does not read`)
+    opts.push(t)
+  }
+  const sub = positionals[0]
+  const runWords = positionals.slice(1)
+  if (prog === 'npm') {
+    if (sub !== 'exec' && sub !== 'x') return out
+    const a = runtimeArgs('npx', [...opts, ...(runWords.length ? ['--', ...runWords] : [])])
+    return { inner: a.inner, shell: [...out.shell, ...a.shell], undecidable: a.undecidable, why: a.why }
+  }
+  if (prog === 'pnpm' && sub !== 'exec' && sub !== 'dlx') return out
+  if (prog === 'yarn') {
+    if (sub !== 'exec' && sub !== 'dlx') return out
+    if (sub === 'exec') { out.shell.push(runWords.join(' ')); return out }
+  }
+  if (shellMode) { out.shell.push(runWords.join(' ')); return out }
+  const bin = (runWords[0] ?? '').replace(/^(@?[^@]+)@.*$/, '$1')
+  if (NPX_RUNNERS.has(bin)) out.inner = { prog: bin, rest: runWords.slice(1) }
+  return out
+}
+function pkgRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed) {
+  const p = pkgRunnerArgs(prog, rest)
+  if (p.undecidable) return true
+  if (optionLoadsSend({ code: [], shell: p.shell, preloads: [], envFiles: [], runNames: [] }, 'node', cwd, readScript, depth, cmdWords, addressed)) return true
+  if (!p.inner) return false
+  if (addressFlagGiven(rest)) return true
+  return runtimeRunSends(p.inner.prog, p.inner.rest, cwd, readScript, depth, cmdWords, addressed, 1)
+}
+
+// The NODEISH branch of headRunsSenderScript.
+function runtimeRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed, nested = 0) {
+  const a = runtimeArgs(prog, rest, nested)
+  if (a.undecidable) return true
+  // NODE_OPTIONS on the command line is judged in scriptRunSends, for every program (Dani 91432 F1)
+  if (a.cwdOpt !== null) cmdWords = [...cmdWords, 'cd', a.cwdOpt] // bun --cwd DIR: the script and bunfig.toml are read there
+  if (optionLoadsSend(a, prog, cwd, readScript, depth, cmdWords, addressed)) return true
+  // a bun command that runs code (a script, a package script, code, tests, a runner) loads bun's preloads first
+  const bunRuns = a.scripts.length || a.runNames.length || a.code.length || a.shell.length || a.preloads.length || a.multi || a.inner
+  if (prog === 'bun' && bunRuns && bunLoadsSend(a, cwd, readScript, depth, cmdWords, addressed)) return true
+  if (a.inner) {
+    if (addressFlagGiven(rest)) return true
+    return runtimeRunSends(a.inner.prog, a.inner.rest, cwd, readScript, depth, cmdWords, addressed, nested + 1)
+  }
+  // MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
+  if (prog === 'npx') return false
+  if (addressFlagGiven(rest)) return true
+  return a.scripts.some((s) => (a.multi && UNDECIDABLE_PATH.test(s) && !s.includes('$')
+    ? addressed // a test-file pattern the runner expands itself: as a missing script
+    : scriptOperandSends(s, prog, 'node', cwd, readScript, cmdWords, addressed)))
 }
 
 // COPYSUBST1116 (Marveen 4114): a recipient value the gate cannot read as text (a substitution, also the flattened
@@ -3053,23 +3798,13 @@ function judgeCandidates(paths, kind, readScript) {
 // _python_module). `python -m MOD` runs MOD.py or MOD/__main__.py under cwd; an installed module cannot be
 // read here, so with no readable candidate it is not a send.
 function pythonModule(rest) {
-  for (let i = 0; i < rest.length; i++) {
-    const t = rest[i]
-    if (t === '-m') return rest[i + 1] ?? null
-    if (/^-m[^-]/.test(t)) return t.slice(2)
-    // -m at the end of a cluster of flags without a value (`-um MOD`, `-Im MOD`, `-BmMOD`)
-    const cluster = /^-[bBdEhiIOPqRsSuvVx]+m(.*)$/.exec(t)
-    if (cluster) return cluster[1] || (rest[i + 1] ?? null)
-    if (PY_OPT_WITH_ARG.has(t)) { i++; continue }
-    if (t.startsWith('-') && t !== '--' && !t.startsWith('-c')) continue
-    return null
-  }
-  return null
+  return pythonArgs(rest).module
 }
 // JSCDSEND1104 (Samu 69538 / 69623): a run is ADDRESSED when the command names a recipient: --to / --cc / --bcc (any
-// value) or an e-mail address anywhere in it. This gate (a hard deny) calls the fail-closed branches (an undecidable cd
-// or -m, a missing or unreadable script) a send ONLY on an addressed run: without an address, a script the gate cannot
-// read is no send (a developer's `cd $WT && python3 -m pytest`, a script written and run in one command). ISSUE2582
+// value) or an e-mail address anywhere in it. This gate (a hard deny) calls the fail-closed branches (a missing or
+// unreadable script) a send ONLY on an addressed run: without an address, a script the gate cannot read is no send (a
+// script written and run in one command). MAILGATEBASHC1209: an undecidable cd is no longer among them: after it a
+// relative script or -m is a send, addressed or not, as on the main gate. ISSUE2582
 // (Samu 72403): an undecidable SCRIPT PATH is no longer among them, it is a send on every run, as on the main gate.
 // A READABLE sender is a send either way, as it takes the address from inside. The main agent's approval gate (the
 // python twin) keeps the fail-closed branches on every run (its _FAIL_CLOSED_NEEDS_ADDRESS is false): this is the one
@@ -3084,7 +3819,7 @@ function pythonModuleSends(module, cwd, readScript, cmdWords = [], addressed = f
   if (!/^[\w.]+$/.test(module)) return false
   const rel = module.split('.').join('/')
   const { bases, undecidable } = cdBases(cwd, cmdWords)
-  if (undecidable && addressed) return true // JSCDSEND1104: a cd that cannot be resolved: fail-closed when addressed
+  if (undecidable) return true // MAILGATEBASHC1209: a cd that cannot be resolved: a send, addressed or not (as on the main gate)
   const paths = bases.flatMap((b) => [resolve(b, rel + '.py'), resolve(b, rel, '__main__.py')])
   return judgeCandidates(paths, 'py', readScript).sends
 }
@@ -3128,22 +3863,27 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   const addressed = !FAIL_CLOSED_NEEDS_ADDRESS || cmdWords.includes(SUBST_MARK) || runIsAddressed(rest, cmdWords)
   if (PYTHON.test(prog)) {
     if (addressFlagGiven(rest)) return true // also under -m / -c, where no file is named
-    const module = pythonModule(rest)
-    if (module) return pythonModuleSends(module, cwd, readScript, cmdWords, addressed)
-    script = pythonScriptOperand(rest).script
+    const pa = pythonArgs(rest)
+    if (pa.undecidable) return true // EMAILGATEOPT1207: an option this gate cannot read hides where the script is
+    // -W category / -X presite modules: python imports them from the script's folder (or the cwd) before the script
+    const scriptDirs = pa.script !== null ? resolveScriptPaths(pa.script, cwd, cmdWords).map((p) => dirname(p)) : []
+    const importWords = [...cmdWords, ...scriptDirs.flatMap((d) => ['cd', d])]
+    if (pa.imports.some((m) => pythonModuleSends(m, cwd, readScript, importWords, addressed))) return true
+    if (pa.module) return pythonModuleSends(pa.module, cwd, readScript, cmdWords, addressed)
+    script = pa.script
     kind = 'py'
   } else if (NODEISH.test(prog)) {
-    script = nodeScriptOperand(prog, rest)
-    // MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
-    if (prog === 'npx' && script === null) return false
-    if (addressFlagGiven(rest)) return true
-    kind = 'node'
+    // EMAILGATEOPT1207: the runtime's own options are read, so the script is found past them
+    return runtimeRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed)
+  } else if (PKG_RUNNER.test(prog)) {
+    // EMAILGATEOPT1207 (Dani 91432 F3): bunx / pnpm exec|dlx / yarn dlx|exec / npm exec|x run a runner like npx
+    return pkgRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed)
   } else if (substArtefact(toks[0])) {
     return false // Samu 69682: a piece of a cut command substitution, not a file that runs
   } else if (SCRIPT_FILE.test(toks[0]) || toks[0].includes('/')) {
     // a directly executed file: its #! line picks the interpreter, else its extension; every candidate on its own
     const extKind = /\.py$/i.test(toks[0]) ? 'py' : SCRIPT_FILE.test(toks[0]) ? 'node' : null
-    if (addressed && relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true
+    if (relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
     const addr = addressFlagGiven(rest)
     let readable = false
     for (const path of resolveScriptPaths(toks[0], cwd, cmdWords)) {
@@ -3164,11 +3904,17 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     return false
   }
   if (script === null) return false
+  return scriptOperandSends(script, prog, kind, cwd, readScript, cmdWords, addressed)
+}
+
+// The script operand of an interpreter run (also a module a JS runtime preloads by path, EMAILGATEOPT1207).
+function scriptOperandSends(script, prog, kind, cwd, readScript, cmdWords, addressed) {
   // ISSUE2582 (Samu 72403): an undecidable SCRIPT PATH (`python3 $X`, `node $D/x.js`, a variable the command does not
   // provably set) is a send on this gate too, addressed or not, as on the main gate. A TIGHTENING: before, an unaddressed
-  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd or -m keeps the older rule.
+  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd before a relative script or -m
+  // is a send on every run too (MAILGATEBASHC1209).
   if (UNDECIDABLE_PATH.test(script)) return true
-  if (addressed && relativeUnderUndecidableCd(script, cwd, cmdWords)) return true
+  if (relativeUnderUndecidableCd(script, cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
   let paths = resolveScriptPaths(script, cwd, cmdWords)
   if ((prog === 'node' || prog === 'nodejs') && !/\.[^/]*$/.test(basename(script))) {
     // Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
@@ -3515,10 +4261,12 @@ export function bindLiteralVars(cmd) {
     words.forEach((w, k) => {
       const prev = k ? words[k - 1].text : null
       const prev2 = k > 1 ? words[k - 2].text : null
-      if (prev === 'cd' || prev === 'pushd' || (prev === '--' && (prev2 === 'cd' || prev2 === 'pushd'))) return
+      const atCd = prev === 'cd' || prev === 'pushd' || (prev === '--' && (prev2 === 'cd' || prev2 === 'pushd'))
       for (const [name, start, end] of w.refs) {
         const b = binds.get(name)
         if (b === undefined || idx <= b[0]) continue
+        // CDABSBIND: a cd target only when the value is absolute (no CDPATH) and the use starts the word
+        if (atCd && !(b[1].startsWith('/') && new RegExp(`^"?\\$\\{?${name}(?![A-Za-z0-9_])`).test(w.text))) continue
         if (b[2] && segs.slice(b[0], idx).some((s) => s.sepAfter !== '&&')) continue
         edits.push([start, end, b[1], name])
       }
@@ -3684,6 +4432,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
   const cmdWords = [...flat, ...envChdirDirs(flat).flatMap((d) => ['cd', d]), ...assignedCdDirs(segments).flatMap((d) => ['cd', d]),
     ...(SUBST_CD.test(cmd) ? ['cd', SUBST_MARK] : [])]
   if (segments.some((toks) => commandHeads(toks).some((h) => headRunsSenderScript(h, cwd, readScript, depth, cmdWords)))) return true
+  if (envOptionsSend(cwd, readScript, depth, cmdWords)) return true
   return flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords)
 }
 
@@ -4264,7 +5013,7 @@ function ledgerLookup() {
 // (the only path the thread-reply capability below can narrow),
 // 'unverified-recipient' is a draft/manage_email address with no recorded
 // source, and everything else is the sub-agent governance block.
-export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions) {
+export function gateDecision(toolName, toolInput, isVerified = null, cwd = process.cwd(), agentName = null, readExceptionConfig = readAgentSendExceptions, readEmailLevel = readEmailSendLevel) {
   const name = String(toolName ?? '')
   // Lazy: only build the ledger lookup when a call actually carries addresses,
   // so a read-shaped tool call never pays a file read.
@@ -4352,7 +5101,16 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   }
   if (name === 'Bash') {
     const cmd = String(toolInput?.command ?? '')
-    const ex = agentScriptException(cmd, agentName, readExceptionConfig())
+    const exceptionConfig = readExceptionConfig()
+    const ex = agentScriptException(cmd, agentName, exceptionConfig)
+    // SELFGATED: the pinned script is itself the approval gate (see validSelfGatedException), so there is
+    // no recipient or approval-binding check here; an "agents" grant for the same name excludes this one.
+    // SELFGATEDLEVEL1: the grant follows the email_send autonomy level like an "agents"
+    // grant does (owner decision 2026-11-17): at level 1 (signal-only autonomy) there
+    // is no send, however self-gated the script is.
+    const selfGated = !ex && agentSelfGatedException(cmd, agentName, exceptionConfig)
+    if (selfGated && readEmailLevel() === 1) return { deny: true, kind: 'self-gated-level-1' }
+    if (selfGated) return { deny: false, kind: 'self-gated-script' }
     if (ex) {
       // SENDAPPROVALBIND: a SEND-mode pass requires the py approval gate to be
       // bound in this agent's settings file, verified FIRST (before the
@@ -4435,6 +5193,18 @@ export function buildApprovalGateUnboundMsg() {
     'ezert a kapu fail-closed: a kuldes tiltva. Javitas: az ugynokot ujra kell inditani ' +
     '(respawn), hogy a scaffold bekotse az email-approval-gate.py hookot; a draft-mode ' +
     'hivasokat ez nem erinti.'
+  )
+}
+
+// SELFGATEDLEVEL1 (Szotasz #3369 review, point 3): mirror of the py gate's level-1
+// hard deny, for the selfGated path the py gate never sees.
+export function buildSelfGatedLevel1Msg() {
+  return (
+    'EMAIL-KAPU: TILTVA. A selfGated script-kivetel engedelyezne a kuldest, de az ' +
+    'email_send autonomia-szint eppen 1 (csak jelzes): ezen a szinten sem az "agents", ' +
+    'sem a selfGated kivetel nem kuldhet levelet (a script sajat jovahagyasa sem valt ' +
+    'erre). Javitas: az email_send szintet 2-re vagy 3-ra allitja a gazda az ' +
+    'autonomy-configban; a draft-mode hivasokat ez nem erinti.'
   )
 }
 
@@ -4700,6 +5470,7 @@ if (isInvokedDirectly()) {
     if (kind === 'unverifiable-construction') deny(buildUnverifiableConstructionMsg(botName, ownerName))
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
     if (kind === 'approval-gate-unbound') deny(buildApprovalGateUnboundMsg())
+    if (kind === 'self-gated-level-1') deny(buildSelfGatedLevel1Msg())
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and

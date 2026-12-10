@@ -152,6 +152,8 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(url.pathname).toBe('/api/memories')
     expect(Object.fromEntries(url.searchParams)).toEqual({ agent: 'dani', q: 'funkcionális', category: 'warm', strict: '1', since: '2026-10-01' })
     expect(seen[0].url).toContain('q=funkcion%C3%A1lis')
+    // memory_uses attribution: without it every search use is logged with agent_id NULL.
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
     expect(r.stdout.split('\n')[0]).toBe('X-Memory-Search: strict=true; relaxed=false; hits=0')
   })
 
