@@ -206,6 +206,8 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_VOICE_END_SILENCE_MS` | int (min 500, max 5000) | `800` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_CONVERSATION_IDLE_S` | int (min 15, max 1800) | `120` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_MERGE_MS` | int (min 0, max 10000) | `2200` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_IN` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_DUCK_PCT` | int (min 0, max 100) | `25` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_JOIN_NOTICE` | egy sor, max 300 karakter, `{name}` | üres (beépített szöveg) | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
@@ -444,8 +446,9 @@ felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alap
   felismerőig; másé nem is fogadódik.
 - Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
   `BOT_NAME` első szava). A név beszélgetést nyit az illetővel: amíg nyitva van, a mondatai név nélkül is
-  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás szünetel: rövid hang (pl. „aha”) vagy szöveg nélküli
-  zaj után folytatódik, valódi közbeszólásnál leáll. A beszélgetést az ágens zárja, ha a
+  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás elhalkul (`DISCORD_VOICE_BARGE_DUCK_PCT`, alapból
+  25%), és csak akkor áll le, ha a leirat szót talál a beszédében; rövid hang (pl. „aha”) vagy szöveg nélküli zaj
+  (forgalom, ventilátor) után visszahangosodik. `DISCORD_VOICE_BARGE_IN=0`: a felolvasás alatti beszéd nem hat rá. A beszélgetést az ágens zárja, ha a
   beszélő a nevével elköszön (a megfogalmazást az ágens ítéli meg, nincs szólista), vagy magától zárul
   `DISCORD_VOICE_CONVERSATION_IDLE_S` másodperc csend után. Egy mondat `DISCORD_VOICE_END_SILENCE_MS` csendnél
   zárul, de ha a beszélő `DISCORD_VOICE_MERGE_MS` ezredmásodpercen belül folytatja, a darabok egy üzenetként mennek
@@ -781,7 +784,7 @@ Nincs hozzá beállítás: mindkettő mindig be van kapcsolva. Részletek: [memo
 
 | Mi | Viselkedés |
 |----|------------|
-| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). |
+| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). Az opcionális `date` (`ÉÉÉÉ-HH-NN`, a mai vagy korábbi nap) egy pótolt bejegyzést és a tükrét arra a napra teszi; hibás, nem létező vagy jövőbeli dátum 400, soha nem csendes visszaesés a mai napra. Egy korábbi napra pótolt bejegyzés tükrének címkéje óraidő nélküli (`[Napló ÉÉÉÉ-HH-NN] <szöveg>`), mert az írás ideje egy másik napé. A címke és a kulcsszó a pótolt napot viszi, a tükör `created_at`-je viszont az írás ideje, ezért a memória-keresés dátumszűrője (`date=`, `since`/`until`) a pótolt bejegyzést az írás napján találja meg; a pótolt napra a `napi-naplo, ÉÉÉÉ-HH-NN` kulcsszó vagy a `GET /api/daily-log?date=` keres. A válasz `date` mezője a ténylegesen tárolt nap. |
 | Backfill | `npx tsx scripts/daily-log-backfill-memories.ts [--db <út>] [--apply]`. Alapból szárazon fut és nem ír semmit (csak olvasásra nyitja az adatbázist, migráció nélkül); `--apply` ír, idempotens. |
 | Dátumszűrő | `GET /api/memories?...&date=<kifejezés>` vagy `&since=ÉÉÉÉ-HH-NN&until=ÉÉÉÉ-HH-NN`, telepítési időzóna (`APP_TZ`) szerinti naptári napokra. SQL-ben, a LIMIT előtt, minden keresési ágban. Érvénytelen érték 400. A `X-Memory-Search` fejléc `date=<tól>..<ig>` mezője mutatja a használt tartományt. |
 | Relevancia | A hasonlósági küszöb (`MEMORY_VECTOR_MIN_MARGIN`, `MEMORY_VECTOR_BASELINE_MIN_ROWS`, `MEMORY_VECTOR_SMALL_CORPUS_MIN_SIMILARITY`) a dátumablakba eső jelöltekből számolódik; egy szűk ablak a kis-korpusz padlóra eshet. |

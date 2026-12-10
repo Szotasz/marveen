@@ -112,9 +112,13 @@ describe('contextLimitForModel / calibrateLimit', () => {
     expect(contextLimitForModel('claude-opus-4-6')).toBe(1_000_000)
     expect(contextLimitForModel('claude-opus-5')).toBe(1_000_000)
     expect(contextLimitForModel('claude-opus-5[1m]')).toBe(1_000_000)
-    // Sonnet stays 200k: never observed above 198k on this host. Haiku 200k
-    // by spec; unknown models stay conservative (calibration steps them up).
-    expect(contextLimitForModel('claude-sonnet-5')).toBe(200_000)
+    // Sonnet 5 is 1M (the client's own model catalog says window:1e6). Haiku
+    // 200k by spec; unknown models stay conservative (calibration steps them up).
+    expect(contextLimitForModel('claude-sonnet-5')).toBe(1_000_000)
+    expect(contextLimitForModel('anthropic.claude-sonnet-5')).toBe(1_000_000)
+    // The widened pattern must not reach the 200k Sonnet 4 line.
+    expect(contextLimitForModel('claude-sonnet-4-5')).toBe(200_000)
+    expect(contextLimitForModel('claude-sonnet-4-0')).toBe(200_000)
     // Sonnet 5.5 runs a 1M window (status bar 216k/1M, 2026-10-12): the 200k
     // guess restarted it at ~20% real usage.
     expect(contextLimitForModel('claude-sonnet-5-5')).toBe(1_000_000)

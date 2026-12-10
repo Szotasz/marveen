@@ -10,6 +10,9 @@ import {
   RemoteEnrollError,
   RESTRICT_OPTIONS,
   restrictOptions,
+  PERMITLISTEN_PORT,
+  PERMITLISTEN_MIN_SSHD,
+  permitListenSupported,
   parseKeyscanEd25519,
   resolveHostKey,
   HOST_KEY_PUB_CANDIDATES,
@@ -122,7 +125,7 @@ describe('buildRestrictedLine', () => {
     const parsed = validatePublicKeyLine(VALID_LINE)
     const line = buildRestrictedLine(parsed)
     expect(line).toBe(
-      `restrict,port-forwarding,permitopen="127.0.0.1:3420",command="/bin/false" ssh-ed25519 ${B64} marveen-remote:${UUID}`,
+      `restrict,port-forwarding,permitopen="127.0.0.1:3420",permitlisten="127.0.0.1:1",command="/bin/false" ssh-ed25519 ${B64} marveen-remote:${UUID}`,
     )
     // Sanity: options segment is exactly as specified.
     expect(line.startsWith(RESTRICT_OPTIONS + ' ')).toBe(true)
@@ -134,7 +137,7 @@ describe('buildRestrictedLine', () => {
     const parsed = validatePublicKeyLine(VALID_LINE)
     const line = buildRestrictedLine(parsed, 3421)
     expect(line).toBe(
-      `restrict,port-forwarding,permitopen="127.0.0.1:3421",command="/bin/false" ssh-ed25519 ${B64} marveen-remote:${UUID}`,
+      `restrict,port-forwarding,permitopen="127.0.0.1:3421",permitlisten="127.0.0.1:1",command="/bin/false" ssh-ed25519 ${B64} marveen-remote:${UUID}`,
     )
     // Security narrowing preserved: exactly one loopback port, no wildcard/range,
     // restrict + forced command intact.
@@ -147,8 +150,38 @@ describe('buildRestrictedLine', () => {
   it('restrictOptions defaults to REMOTE_PORT and narrows to the given port', () => {
     expect(restrictOptions()).toBe(RESTRICT_OPTIONS)
     expect(restrictOptions(3421)).toBe(
-      'restrict,port-forwarding,permitopen="127.0.0.1:3421",command="/bin/false"',
+      'restrict,port-forwarding,permitopen="127.0.0.1:3421",permitlisten="127.0.0.1:1",command="/bin/false"',
     )
+  })
+
+  // On an sshd older than 7.8 a line with permitlisten is dropped whole (measured
+  // on 7.6 and 7.7), so there, and only there, the old shape is written.
+  it('writes the old shape only when asked to leave the listen limit out', () => {
+    const parsed = validatePublicKeyLine(VALID_LINE)
+    expect(buildRestrictedLine(parsed, 3421, false)).toBe(
+      `restrict,port-forwarding,permitopen="127.0.0.1:3421",command="/bin/false" ssh-ed25519 ${B64} marveen-remote:${UUID}`,
+    )
+    expect(restrictOptions(3420, false)).toBe('restrict,port-forwarding,permitopen="127.0.0.1:3420",command="/bin/false"')
+  })
+
+  it('the listen limit is one fixed loopback port, never none, 0 or the dashboard port', () => {
+    expect(PERMITLISTEN_PORT).toBe(1)
+    const opts = restrictOptions(3421)
+    expect(opts.match(/permitlisten=/g)?.length).toBe(1)
+    expect(opts).toContain('permitlisten="127.0.0.1:1"')
+    expect(opts).not.toMatch(/permitlisten="(none|[^"]*:0|[^"]*:3421)"/)
+  })
+})
+
+describe('permitListenSupported (the sshd floor)', () => {
+  it('7.8 and newer get the limit, older ones do not, an unknown version does', () => {
+    expect(PERMITLISTEN_MIN_SSHD).toEqual({ major: 7, minor: 8 })
+    expect(permitListenSupported({ major: 7, minor: 7 })).toBe(false)
+    expect(permitListenSupported({ major: 6, minor: 9 })).toBe(false)
+    expect(permitListenSupported({ major: 7, minor: 8 })).toBe(true)
+    expect(permitListenSupported({ major: 8, minor: 0 })).toBe(true)
+    expect(permitListenSupported({ major: 10, minor: 2 })).toBe(true)
+    expect(permitListenSupported(null)).toBe(true)
   })
 })
 

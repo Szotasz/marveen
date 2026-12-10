@@ -90,8 +90,9 @@ describe('docker/hostinger-compose.yml', () => {
   })
 
   it('the marveen service gets the main file\'s environment (MARVEEN_DOMAIN included, DOCKERHTTPS1119)', () => {
-    // HOSTINGERROUTER1122: the one extra key is the platform marker, which the main compose never carries.
-    expect(marveenEnvKeys(HOSTINGER).filter((k) => k !== 'MARVEEN_PLATFORM')).toEqual(marveenEnvKeys(MAIN))
+    // HOSTINGERROUTER1122: the extra keys are the platform marker and (HOSTINGERROUTERENV1208) the router key, which the
+    // main compose never carries: the router is offered on a Hostinger install only.
+    expect(marveenEnvKeys(HOSTINGER).filter((k) => k !== 'MARVEEN_PLATFORM' && k !== 'MARVEEN_HOSTINGER_ROUTER_KEY')).toEqual(marveenEnvKeys(MAIN))
     expect(marveenEnvKeys(HOSTINGER)).toContain('MARVEEN_DOMAIN')
     expect(marveenEnvKeys(HOSTINGER).length).toBeGreaterThan(4)
   })
@@ -99,6 +100,13 @@ describe('docker/hostinger-compose.yml', () => {
 
 // HOSTINGERROUTER1122 (Samu 83036): the Hostinger AI Router is offered only on a Hostinger install. The marker that says
 // so comes from this file alone: the main compose and the native installers must never set it.
+describe('MARVEEN_HOSTINGER_ROUTER_KEY: only in the Hostinger compose file, empty by default (HOSTINGERROUTERENV1208)', () => {
+  it('the Hostinger compose passes it through with an empty default; the main compose does not have it', () => {
+    expect(code(HOSTINGER)).toContain('MARVEEN_HOSTINGER_ROUTER_KEY: ${MARVEEN_HOSTINGER_ROUTER_KEY:-}')
+    expect(marveenEnvKeys(MAIN)).not.toContain('MARVEEN_HOSTINGER_ROUTER_KEY')
+  })
+})
+
 describe('MARVEEN_PLATFORM: only in the Hostinger compose file', () => {
   it('the Hostinger compose sets it to hostinger by default', () => {
     expect(marveenEnvKeys(HOSTINGER)).toContain('MARVEEN_PLATFORM')

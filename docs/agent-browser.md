@@ -7,6 +7,21 @@ A sub-agent that some vault web login allows gets its own Chrome (`src/web/agent
 
 The dashboard starts it, and a watchdog restarts it when it is down.
 
+## Where a login starts: the start URL (`startUrl`)
+
+A vault web login fills its form only on the entry's own origin: the top page, the field's frame, and the state before
+and after the fill are all checked against it. Some sites reach their login form only through the app's own redirect.
+The example is an OIDC login such as the KRÉTA e-register: the school's address redirects to
+`https://idp.e-kreta.hu/Account/Login?ReturnUrl=...` with a one-time `state`/`nonce`, and opening the identity
+provider directly lands on a page without a form. There is no stable login URL on the form's origin.
+
+For these the owner sets an optional **start URL** on the entry. It may be on another origin and changes only where
+this browser starts (precedence: the start URL, else the login URL, else the origin's root). When it is on another
+origin, the filler waits up to 10 seconds for the redirects to reach the entry's origin; if they end anywhere else,
+the outcome is `origin-mismatch` and nothing is typed, the start URL's origin included. For KRÉTA: origin
+`https://idp.e-kreta.hu`, start URL `https://<school>.e-kreta.hu`. The start URL is https only (http on a loopback host),
+without credentials, and only the owner can set it.
+
 ## Which browser it starts
 
 `AGENT_BROWSER_CHROME`, when set, names the executable. Otherwise the first one that exists:

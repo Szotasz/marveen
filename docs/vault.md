@@ -21,9 +21,9 @@ A vault ezt úgy oldja meg, hogy a `.mcp.json`-ben csak `vault:SECRET_ID` refere
 - **macOS**: a master key a Keychain-ben (`com.<slug>.vault` service) — az OS titkosított kulcstára, a disk encryption része, a bejelentkezéshez kötött, transzparens. Korábbi fájl-alapú kulcs (`store/.vault-key`) első induláskor automatikusan a Keychain-be migrálódik.
 - **Linux**: a Keychain nem elérhető → fájl-alapú master key (`store/.vault-key`, `chmod 600`). A titkosítás itt is AES-256-GCM; a kulcs védelme az OS fájljogosultságokra + disk encryption-re hárul (éles környezetben LUKS ajánlott).
 
-### Scan & Import
+### Keresés és import
 
-A dashboard Vault-oldalán a **Scan & Import** megkeresi a `.mcp.json` fájlokban lévő plaintext titkokat és felajánlja az importálást. Utána a `.mcp.json`-ben `vault:SECRET_ID` referencia áll a plaintext helyett, és az MCP-parancs becsomagolódik a `vault-env-wrapper.sh`-val, ami induláskor feloldja a referenciákat.
+A dashboard Vault-oldalán a **Keresés és import** megkeresi a `.mcp.json` fájlokban lévő plaintext titkokat és felajánlja az importálást. Utána a `.mcp.json`-ben `vault:SECRET_ID` referencia áll a plaintext helyett, és az MCP-parancs becsomagolódik a `vault-env-wrapper.sh`-val, ami induláskor feloldja a referenciákat.
 
 A scanner a `.mcp.json` `env` szekciójának érzékeny kulcsait fogja (`_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `API_*`, `AUTH_*`, `OAUTH_*` stb.). Az `args`-ban átadott titkokat (pl. `--api-key`) nem érzékeli — azokat manuálisan env-re kell állítani.
 
@@ -75,3 +75,19 @@ A generikus secret-vault mellett a dashboard egy dedikált **SSH Vault** modult 
 ### UI
 
 A dashboard Vault oldalán külön szekció (SSH-kulcstároló) mutatja a kulcs-készletet (lista/másolás/törlés), és a SSH Szerverek szekció (kártya- és táblázat-nézet) a szerverekhez rendelt kulcsot egy legördülőben lehet váltani. Új szerver felvételekor egy önálló, csak-kulcsválasztós info-modal mutatja a telepítési parancsokat -- szerver-kiválasztás nélkül, mivel az új szerver még nincs felvéve.
+
+---
+
+## 🌐 Webes belépések: kezdő oldal (`startUrl`)
+
+Egy webes belépés (`/api/vault/web-logins`) egy pontos origóhoz tartozik: a felhasználónevet és a jelszót a kitöltő CSAK ezen az origón írja be (a felső oldalt, a mező kereteit és a kitöltés előtti és utáni állapotot is ehhez méri).
+
+Van olyan oldal, amelynek a belépő űrlapja csak az alkalmazás saját átirányításán át érhető el. Példa: a KRÉTA e-napló OIDC-vel léptet be. Az iskola címe (`https://<intézmény>.e-kreta.hu`) átirányít a `https://idp.e-kreta.hu/Account/Login?ReturnUrl=...` oldalra, a `ReturnUrl` egyszer használható `state`/`nonce` értéket hordoz, az `idp.e-kreta.hu` közvetlen megnyitása pedig űrlap nélküli oldalra visz. Ilyenkor nincs stabil, azonos origójú belépő oldal.
+
+Erre való az opcionális **kezdő oldal** (`startUrl`, oszlop: `start_url`):
+- Más origón is lehet. https, kivéve a loopback címet (helyi tesztoldal), azon http is lehet; felhasználónév vagy jelszó nem lehet benne; legfeljebb 2048 karakter.
+- Csak azt mondja meg, hol indul a böngésző. Sorrend: `startUrl`, ha meg van adva, különben a belépő oldal (`loginUrl`), különben az origó gyökere.
+- Ha a kezdő oldal más origón van, a kitöltő legfeljebb 10 másodpercig vár, hogy az átirányítások az entry origójára érjenek. Ha nem oda érnek, az eredmény `origin-mismatch`, és semmi nem kerül beírásra (a kezdő oldal origóján sem).
+- Csak a gazda állíthatja (dashboard), ugyanúgy, mint a `loginUrl`-t. Az ügynöki lista nem mutatja.
+
+A KRÉTA-példa beállítása: origó `https://idp.e-kreta.hu`, kezdő oldal `https://<intézmény>.e-kreta.hu`.

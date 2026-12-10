@@ -933,8 +933,12 @@ import { join as join3, resolve } from "node:path";
 var REMOTE_PORT = 3420;
 var HOSTNAME_LABEL = "[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?";
 var HOSTNAME_RE = new RegExp(`^${HOSTNAME_LABEL}(?:\\.${HOSTNAME_LABEL})*\\.?$`);
-function restrictOptions(webPort = REMOTE_PORT) {
-  return `restrict,port-forwarding,permitopen="127.0.0.1:${webPort}",command="/bin/false"`;
+var PERMITLISTEN_PORT = 1;
+function listenLimitOption(listenLimit) {
+  return listenLimit ? `,permitlisten="127.0.0.1:${PERMITLISTEN_PORT}"` : "";
+}
+function restrictOptions(webPort = REMOTE_PORT, listenLimit = true) {
+  return `restrict,port-forwarding,permitopen="127.0.0.1:${webPort}"${listenLimitOption(listenLimit)},command="/bin/false"`;
 }
 var RESTRICT_OPTIONS = restrictOptions(REMOTE_PORT);
 
