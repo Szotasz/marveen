@@ -207,6 +207,21 @@ describe('keepHandLines / handLines', () => {
     expect(handLinesInOrder('```bash\nmy cmd\n```\n```bash\ncmd one\n```', '```bash\ncmd one\n```')).toEqual(['```bash', 'my cmd', '```'])
   })
 
+  it('handLinesInOrder: a hand snippet before a template fence, with template text before it, is not split (review of 45f509a)', () => {
+    expect(handLinesInOrder('a\n```\nmine\n```\n```\nx\n```\nb', 'a\n```\nx\n```\nb')).toEqual(['```', 'mine', '```'])
+    expect(handLinesInOrder('run this:\n```bash\nmy cmd\n```\n```bash\ncmd one\n```\nend', 'run this:\n```bash\ncmd one\n```\nend'))
+      .toEqual(['```bash', 'my cmd', '```'])
+    // the same snippet AFTER the template fence, and a tilde fence holding a backtick line, stay whole too
+    expect(handLinesInOrder('run this:\n```bash\ncmd one\n```\n```bash\nmy cmd\n```\nend', 'run this:\n```bash\ncmd one\n```\nend'))
+      .toEqual(['```bash', 'my cmd', '```'])
+    expect(handLinesInOrder('a\n~~~\n```\n~~~\n```\nx\n```\nb', 'a\n```\nx\n```\nb')).toEqual(['~~~', '```', '~~~'])
+  })
+
+  it('handLinesInOrder: a repeated line keeps the hand order as written (fewest hand runs, then early)', () => {
+    // generated X / Y, old X / H / X / Y: one hand run either way; the early match reads it as "H, X" inserted after X
+    expect(handLinesInOrder('X\nH\nX\nY', 'X\nY')).toEqual(['H', 'X'])
+  })
+
   it('no recorded hash and a stale template (new lines missing from the old body): replaced, the old lines reported as dropped, nothing spilled', () => {
     const existing = doc('old template a\nold template b')
     const r = keepHandLines(existing, regen(existing, 'new template a'), 'evidence-rule', undefined)

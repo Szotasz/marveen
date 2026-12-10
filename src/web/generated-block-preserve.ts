@@ -26,6 +26,11 @@ import { logger } from '../logger.js'
 // holds a hand-written line. A body equal to the recorded one is pure generator
 // output and is replaced as before.
 //
+// The store holds every generated body: about 34 KB for one sub-agent's
+// CLAUDE.md (15 blocks), so roughly 0.6 MB of JSON for a fleet of ~17 files,
+// rewritten when any block changes (an estimate from one file, not measured
+// fleet-wide).
+//
 // An older store that kept only a hash that no longer matches: the hand edit is
 // certain but the generated text unknown, so the old body's lines missing from
 // the new one are moved out as before (once; the pass then records the body).
@@ -78,53 +83,93 @@ export function handLines(oldBody: string, newBody: string): string[] {
   return out
 }
 
-/** Indexes of `a` not matched to `b` in one maximal common subsequence, matched early or late. */
-function alignHand(a: string[], b: string[], late: boolean): Set<number> {
-  const A = late ? [...a].reverse() : a
-  const Bv = late ? [...b].reverse() : b
-  // lcs[i][j] = LCS length of A[i..] and Bv[j..]
-  const lcs = Array.from({ length: A.length + 1 }, () => new Array<number>(Bv.length + 1).fill(0))
-  for (let i = A.length - 1; i >= 0; i--) {
-    for (let j = Bv.length - 1; j >= 0; j--) {
-      lcs[i][j] = A[i] === Bv[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+/** For each closing code-fence line of `lines`, the index of the line that opened it (CommonMark-lite: an opener
+ *  is ``` or ~~~ with any info string; it closes on a bare fence of the same character, at least as long).
+ *  A fence still open at the end has no closer. */
+function fenceClosers(lines: string[]): Map<number, number> {
+  const closers = new Map<number, number>()
+  let open: { at: number; ch: string; len: number } | null = null
+  lines.forEach((line, i) => {
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (!m) return
+    if (open === null) open = { at: i, ch: m[1][0], len: m[1].length }
+    else if (m[2].trim() === '' && m[1][0] === open.ch && m[1].length >= open.len) { closers.set(i, open.at); open = null }
+  })
+  return closers
+}
+
+/** Indexes of `A` not matched to `B`. Over all longest common subsequences, the one that (1) splits the fewest
+ *  code fences of `A` (opener and closer on different sides: a moved snippet would read broken), then (2) has
+ *  the fewest hand runs; ties: generated lines matched as early as possible. One DP over (i, j, side of the
+ *  previous line, side of the open fence's opener), O(n*m) like the LCS table itself. */
+function alignHand(A: string[], B: string[]): Set<number> {
+  const n = A.length
+  const m = B.length
+  const W = m + 1
+  // lcs[i*W+j] = LCS length of A[i..] and B[j..]
+  const lcs = new Int32Array((n + 1) * W)
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      lcs[i * W + j] = A[i] === B[j] ? lcs[(i + 1) * W + j + 1] + 1 : Math.max(lcs[(i + 1) * W + j], lcs[i * W + j + 1])
+    }
+  }
+  const closers = fenceClosers(A)
+  const openers = new Set(closers.values())
+  // A split fence outweighs any number of extra hand runs (at most n runs). State s = prev * 2 + fence side;
+  // side 0 = generated, 1 = hand; the line before the first is generated.
+  const SPLIT = n + 1
+  const at = (i: number, j: number, s: number) => (i * W + j) * 4 + s
+  const cost = new Int32Array((n + 1) * W * 4)
+  const canMatch = (i: number, j: number) => j < m && A[i] === B[j] && lcs[i * W + j] === lcs[(i + 1) * W + j + 1] + 1
+  const canSkipB = (i: number, j: number) => j < m && lcs[i * W + j + 1] === lcs[i * W + j]
+  const canHand = (i: number, j: number) => lcs[(i + 1) * W + j] === lcs[i * W + j]
+  // cost of putting A[i] on `side` from state s, and the state after it
+  const step = (i: number, s: number, side: number): [number, number] => {
+    const prev = s >> 1
+    const fence = s & 1
+    let c = side === 1 && prev === 0 ? 1 : 0
+    if (closers.has(i) && fence !== side) c += SPLIT
+    return [c, side * 2 + (openers.has(i) ? side : fence)]
+  }
+  const via = (i: number, j: number, s: number, side: number) => {
+    const [c, next] = step(i, s, side)
+    return c + cost[at(i + 1, side === 0 ? j + 1 : j, next)]
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m; j >= 0; j--) {
+      for (let s = 0; s < 4; s++) {
+        let best = Number.MAX_SAFE_INTEGER
+        if (canMatch(i, j)) best = Math.min(best, via(i, j, s, 0))
+        if (canSkipB(i, j)) best = Math.min(best, cost[at(i, j + 1, s)])
+        if (canHand(i, j)) best = Math.min(best, via(i, j, s, 1))
+        cost[at(i, j, s)] = best
+      }
     }
   }
   const hand = new Set<number>()
   let i = 0
   let j = 0
-  while (i < A.length) {
-    if (j < Bv.length && A[i] === Bv[j] && lcs[i][j] === lcs[i + 1][j + 1] + 1) { i++; j++ }
-    else if (j < Bv.length && lcs[i][j + 1] === lcs[i][j]) j++
-    else { hand.add(late ? A.length - 1 - i : i); i++ }
+  let s = 0
+  while (i < n) {
+    const best = cost[at(i, j, s)]
+    if (canMatch(i, j) && via(i, j, s, 0) === best) { s = step(i, s, 0)[1]; i++; j++ }
+    else if (canSkipB(i, j) && cost[at(i, j + 1, s)] === best) j++
+    else { hand.add(i); s = step(i, s, 1)[1]; i++ }
   }
   return hand
 }
 
-/** How often the lines switch between hand and generated: fewer switches = runs kept whole on both sides. */
-function switches(hand: Set<number>, n: number): number {
-  let r = 0
-  for (let k = 1; k < n; k++) if (hand.has(k) !== hand.has(k - 1)) r++
-  return r
-}
-
 /** Non-blank lines of `oldBody` that are not part of `generatedBody`, compared
- *  in order: a longest common subsequence of the non-blank lines, matched as
- *  early as possible, so a hand line equal to a generated line (a repeated line,
- *  a code fence) is still a hand line. Same output shape as handLines. */
+ *  in order: a longest common subsequence of the non-blank lines, so a hand line
+ *  equal to a generated line (a repeated line, a code fence) is still a hand
+ *  line. Among the longest ones the alignment that splits no code fence of the
+ *  old body, then has the fewest hand runs, wins (alignHand). Same output shape
+ *  as handLines. */
 export function handLinesInOrder(oldBody: string, generatedBody: string): string[] {
   const oldLines = oldBody.split('\n').map(l => l.trimEnd())
   const a = oldLines.map((l, i) => ({ l, i })).filter(x => x.l.trim() !== '')
   const b = generatedBody.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '')
-  // Two maximal alignments: generated lines matched as early as possible, and as late as possible. A hand run
-  // that repeats template lines (a fence opener) stays whole in only one of them, so the one that switches
-  // less often between hand and generated lines wins (ties: early). shortcut: two candidates, not the minimum
-  // over all alignments; enough for one hand run before or after a repeated template run, revisit if a review
-  // finds a split run between two.
-  const lines = a.map(x => x.l)
-  const early = alignHand(lines, b, false)
-  const late = alignHand(lines, b, true)
-  const pick = switches(late, a.length) < switches(early, a.length) ? late : early
-  const hand = new Set<number>([...pick].map(k => a[k].i))
+  const hand = new Set<number>([...alignHand(a.map(x => x.l), b)].map(k => a[k].i))
   const out: string[] = []
   let gap = false
   oldLines.forEach((t, idx) => {
