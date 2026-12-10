@@ -241,6 +241,8 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *   - 'onboarding-claude-auth': POST /api/onboarding/claude-auth. The wizard stores the Claude credential the fleet
  *     runs on; nothing works before it. ONLY while no Claude credential is stored yet (the call site checks
  *     noClaudeCredentialYet: none where claudeAuthPresent looks, none of its files unreadable); replacing one is strict.
+ *     ONBSETUPTOKEN1208: the wizard's login (routes/claude-plans-login.ts, target 'onboarding') stores the same credential
+ *     and takes this same gate, on top of the plan login's.
  *   - 'claude-plans-login': the plan login (routes/claude-plans-login.ts). The first Claude login of the install.
  *     ONLY while the install has no plan at all yet, the first plan (the call site checks noPlanExistsYet: no registry
  *     entry, no plan token in the vault; unreadable counts as one). A further plan could be the rotate target.

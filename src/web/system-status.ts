@@ -37,8 +37,21 @@ import { getAgentRunningSince } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { listScheduledTasks } from './scheduled-tasks-io.js'
 import { computeNextRun } from './cron.js'
+import { RUN_BUCKETS, SEMVER_RE, MODEL_RE, FALLBACK_CHAIN_MAX } from './operator-health-facts.js'
 
 const execFileAsync = promisify(execFile)
+
+/**
+ * OPSERVERTEXTEN1208 (Samu 92411 (A)): what a row measured, as a closed code and plain params, from the SAME
+ * measurement as its Hungarian text. The operator page translates it; /status keeps the text. A param is a number
+ * (a time in ms, a span in seconds, a whole percent), a boolean, null, a short identifier or a list of short
+ * identifiers (Samu 92468): never free text (a path, an error message, an account name).
+ */
+export type HealthParam = string | number | boolean | null | string[] | number[]
+export interface HealthFact {
+  code: string
+  params?: Record<string, HealthParam>
+}
 
 export interface StatusRow {
   label: string
@@ -46,7 +59,13 @@ export interface StatusRow {
   value: string | null
   source: string
   error?: string
+  /** See HealthFact; absent on a row whose collector gives text only. */
+  fact?: HealthFact
 }
+
+/** A collector's answer: the text alone, or the text with what it measured (a branch without a fact says so). */
+export type Measured = { text: string; fact?: HealthFact }
+export type Collected = string | Measured
 
 export interface StatusBlock {
   title: string
@@ -63,7 +82,7 @@ export interface SystemStatus {
 export interface RowCollector {
   label: string
   source: string
-  collect: () => string | Promise<string>
+  collect: () => Collected | Promise<Collected>
 }
 
 export interface BlockSpec {
@@ -84,7 +103,12 @@ export async function runCollectors(specs: BlockSpec[], now = Date.now()): Promi
     hideIfAllUnmeasurable: b.hideIfAllUnmeasurable,
     rows: await Promise.all(b.rows.map(async (r): Promise<StatusRow> => {
       try {
-        return { label: r.label, value: await r.collect(), source: r.source }
+        const got = await r.collect()
+        return typeof got === 'string'
+          ? { label: r.label, value: got, source: r.source }
+          : got.fact
+            ? { label: r.label, value: got.text, source: r.source, fact: got.fact }
+            : { label: r.label, value: got.text, source: r.source }
       } catch (err) {
         return { label: r.label, value: null, source: r.source, error: err instanceof Error ? err.message : String(err) }
       }
@@ -168,7 +192,16 @@ export interface TaskRunRow {
 // status. skipped-precheck stays apart from skipped. Empty window -> "nincs
 // adat", never "0 hiba".
 export function summarizeTaskRuns(rows: TaskRunRow[]): string {
-  if (rows.length === 0) return 'nincs adat (üres ablak)'
+  return taskRunsMeasure(rows).text
+}
+
+// The run buckets' names as the fact carries them; the two Hungarian bucket names get a plain id.
+const RUN_BUCKET_ID: Readonly<Record<string, string>> = { 'nyitott': 'open', 'lezárt, kimenet nélkül': 'closed_no_outcome' }
+
+// ÜTEMEZŐ / Körök. The outcome and status names come from the DB (a free TEXT column): a name outside the page's
+// closed list gives no fact at all, never a raw name in one (Samu 92468 #2, Dani 92470).
+export function taskRunsMeasure(rows: TaskRunRow[]): Measured {
+  if (rows.length === 0) return { text: 'nincs adat (üres ablak)', fact: { code: 'runs_empty' } }
   const buckets = new Map<string, number>()
   const add = (k: string) => buckets.set(k, (buckets.get(k) ?? 0) + 1)
   for (const r of rows) {
@@ -185,11 +218,17 @@ export function summarizeTaskRuns(rows: TaskRunRow[]): string {
   buckets.delete('lost')
   buckets.delete('lost-giveup')
   const parts = [`lefutott ${done}`]
+  const other: string[] = []
+  const otherN: number[] = []
   for (const [k, n] of [...buckets.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
     parts.push(`${k} ${n}`)
+    other.push(RUN_BUCKET_ID[k] ?? k)
+    otherN.push(n)
   }
   parts.push(`elveszett ${lost}`)
-  return parts.join(' · ')
+  const text = parts.join(' · ')
+  if (!other.every(k => (RUN_BUCKETS as readonly string[]).includes(k))) return { text }
+  return { text, fact: { code: 'runs', params: { done, lost, other, other_n: otherN } } }
 }
 
 // Cache hit ratio over a fixed window (CMD920 open question 2: last 24 h):
@@ -215,25 +254,119 @@ export function cacheHitRatio(lines: string[], sinceMs: number): number | null {
   return total > 0 ? read / total : null
 }
 
-function quotaWindowText(w: QuotaWindow | null): string {
-  if (!w) return notMeasurable('nincs ilyen ablak a leolvasásban')
-  if (w.expired) return notMeasurable('az ablak lejárt, azóta nincs új leolvasás')
+// KERET / 5 órás and Heti: one window of one reading (OPSERVERTEXTEN1208 part 2: text and fact together).
+function quotaWindowMeasure(w: QuotaWindow | null): Measured {
+  if (!w) return { text: notMeasurable('nincs ilyen ablak a leolvasásban'), fact: { code: 'quota_window_missing' } }
+  if (w.expired) return { text: notMeasurable('az ablak lejárt, azóta nincs új leolvasás'), fact: { code: 'quota_window_expired' } }
   const reset = w.resetsAt !== null ? ` · nullázódik ${formatDayClock(w.resetsAt * 1000)}` : ''
-  return `${Math.round(w.usedPercentage)}%${reset}`
+  const percent = Math.round(w.usedPercentage)
+  return {
+    text: `${percent}%${reset}`,
+    fact: { code: 'quota', params: { percent, resets_at: w.resetsAt !== null ? Math.round(w.resetsAt * 1000) : null } },
+  }
+}
+
+export function quotaMeasure(q: QuotaSnapshot): { fiveHour: Measured; sevenDay: Measured } {
+  if (q.status === 'missing') {
+    const reason = q.reason === 'no-file' ? 'no-file' : q.reason === 'no-rate-limits' ? 'no-rate-limits' : 'unreadable'
+    const why = reason === 'no-file' ? 'nincs keret-leolvasás a store-ban'
+      : reason === 'no-rate-limits' ? 'a leolvasásban nincs keret-adat (API kulcs?)'
+        : 'a keret-fájl olvashatatlan'
+    const m: Measured = { text: notMeasurable(why), fact: { code: 'quota_missing', params: { reason } } }
+    return { fiveHour: m, sevenDay: m }
+  }
+  if (q.status === 'stale') {
+    const age = Math.max(0, Math.floor(q.ageSec ?? 0))
+    const m: Measured = { text: notMeasurable(`elavult leolvasás, ${formatDuration(age)}`), fact: { code: 'quota_stale', params: { age_s: age } } }
+    return { fiveHour: m, sevenDay: m }
+  }
+  return { fiveHour: quotaWindowMeasure(q.fiveHour), sevenDay: quotaWindowMeasure(q.sevenDay) }
 }
 
 export function formatQuota(q: QuotaSnapshot): { fiveHour: string; sevenDay: string } {
-  if (q.status === 'missing') {
-    const why = q.reason === 'no-file' ? 'nincs keret-leolvasás a store-ban'
-      : q.reason === 'no-rate-limits' ? 'a leolvasásban nincs keret-adat (API kulcs?)'
-        : 'a keret-fájl olvashatatlan'
-    return { fiveHour: notMeasurable(why), sevenDay: notMeasurable(why) }
+  const m = quotaMeasure(q)
+  return { fiveHour: m.fiveHour.text, sevenDay: m.sevenDay.text }
+}
+
+// KERET / Előfizetés: the reading never names the plan.
+export function planMeasure(): Measured {
+  return { text: notMeasurable('a keret-leolvasás nem hordozza a csomag nevét'), fact: { code: 'plan_unknown' } }
+}
+
+// ---- row measurements: the text and the fact from ONE input (OPSERVERTEXTEN1208 part 2, Samu 92411 #1) ----------
+// Each takes what its collector read and returns both; the collectors below only read. A branch that returns no
+// fact is listed in operator-health-coverage.test.ts: the operator page shows its own fixed line there.
+
+// MARVEEN / Verzió. gitLine is `git log -1 --format=%h, %cs`, or null when git did not answer.
+export function versionMeasure(version: string | undefined, gitLine: string | null): Measured {
+  const text = `${version ?? '?'}${gitLine === null ? ' (commit nem mérhető: nincs git)' : ` (${gitLine})`}`
+  if (gitLine === null) return { text, fact: { code: 'version', params: { version: version ?? '?', commit: null, date: null } } }
+  const m = /^([0-9a-f]{7,12}), (\d{4}-\d{2}-\d{2})$/.exec(gitLine)
+  if (!m) return { text }
+  return { text, fact: { code: 'version', params: { version: version ?? '?', commit: m[1]!, date: m[2]! } } }
+}
+
+// MARVEEN / Fő session (since = tmux session_created, s) and Dashboard (the process uptime, s).
+export function sessionMeasure(since: number | null, nowSec: number): Measured {
+  if (since === null) return { text: notMeasurable('a tmux session nem található'), fact: { code: 'session_missing' } }
+  return runningMeasure(nowSec - since)
+}
+export function runningMeasure(sec: number): Measured {
+  const s = Math.max(0, Math.floor(sec))
+  return { text: `fut, ${formatDuration(s)}`, fact: { code: 'running_for', params: { seconds: s } } }
+}
+
+// MARVEEN / Modell.
+export function modelMeasure(measured: string | null, conf: { model: string; source: string; key: ModelSourceKey }): Measured {
+  const differs = measured !== null && modelsDiffer(conf.model, measured)
+  const m = measured ? `${measured} (mérve)` : notMeasurable('nincs assistant-sor a transzkriptben')
+  return {
+    text: `${m} · beállítva ${conf.model} (${conf.source})${differs ? ' · ELTÉR a beállítottól' : ''}`,
+    fact: {
+      code: 'model',
+      params: {
+        // A provider id outside the model shape (router, openrouter, ollama...) stays in the sentence only.
+        measured: measured && MODEL_RE.test(measured) ? measured : null,
+        measured_other: !!measured && !MODEL_RE.test(measured),
+        configured: conf.model, source: conf.key, differs,
+      },
+    },
   }
-  if (q.status === 'stale') {
-    const why = `elavult leolvasás, ${formatDuration(q.ageSec ?? 0)}`
-    return { fiveHour: notMeasurable(why), sevenDay: notMeasurable(why) }
+}
+
+// MARVEEN / Fallback.
+// The stored chain may hold any non-empty string: the entries outside the model shape go out only as a count.
+export function fallbackMeasure(cfg: { enabled: boolean; chain: string[] }): Measured {
+  const text = `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`
+  if (cfg.chain.length > FALLBACK_CHAIN_MAX) return { text }
+  const chain = cfg.chain.filter(m => MODEL_RE.test(m))
+  return { text, fact: { code: 'fallback', params: { enabled: cfg.enabled, chain, hidden: cfg.chain.length - chain.length } } }
+}
+
+// MARVEEN / Auth.
+export type AuthMode = 'oauth_env' | 'api_key_env' | 'cli_login'
+export function authMeasure(mode: AuthMode): Measured {
+  const text = mode === 'oauth_env' ? 'OAuth token (env)'
+    : mode === 'api_key_env' ? 'API kulcs (env)'
+      : notMeasurable('nincs env-token; a CLI saját bejelentkezése')
+  return { text, fact: { code: 'auth', params: { mode } } }
+}
+
+// MARVEEN / Kontextus.
+export function contextMeasure(tokens: number | null, gate: { enabled: boolean; thresholdTokens: number }): Measured {
+  const clear = gate.enabled ? `/clear küszöb ${formatTokens(gate.thresholdTokens)}` : '/clear gate kikapcsolva'
+  return {
+    text: `${tokens === null ? notMeasurable('nincs usage a transzkriptben') : formatTokens(tokens)} · ${clear}`,
+    fact: { code: 'context', params: { tokens, gate: gate.enabled, threshold: gate.enabled ? gate.thresholdTokens : null } },
   }
-  return { fiveHour: quotaWindowText(q.fiveHour), sevenDay: quotaWindowText(q.sevenDay) }
+}
+
+// MARVEEN / Cache. hasTranscript false: no transcript file; ratio null: no usage in the window.
+export function cacheMeasure(hasTranscript: boolean, ratio: number | null): Measured {
+  if (!hasTranscript) return { text: notMeasurable('nincs transzkript'), fact: { code: 'cache_no_transcript' } }
+  if (ratio === null) return { text: notMeasurable('nincs usage az utolsó 24 órában'), fact: { code: 'cache_no_usage' } }
+  const percent = Math.round(ratio * 100)
+  return { text: `${percent}% találat (24 óra)`, fact: { code: 'cache', params: { percent } } }
 }
 
 // ---- the live collectors ----------------------------------------------------
@@ -263,21 +396,30 @@ const PLUGIN_PATCHES = [
 const TOPICS_PLUGIN_PATCH = { name: 'topics', marker: 'MARVEEN-PATCH(tgtopics)', label: ' (témák)', fallback: 'a válasz és a gépelés-jelzés nem a témába megy, hanem a témán kívülre' }
 // Switchable the same way (TELEGRAM_REACTIONS_ENABLED).
 const REACT_PLUGIN_PATCH = { name: 'react', marker: 'MARVEEN-PATCH(tgreact1119)', label: ' (reakciók)', fallback: 'a reakciók nem jutnak el az ügynökhöz' }
+/** Every patch the row may name, for the test that pins the operator page's texts to these (OPSERVERTEXTEN1208). */
+export const ALL_PLUGIN_PATCHES: ReadonlyArray<{ name: string; marker: string; label: string; fallback: string }> = [...PLUGIN_PATCHES, TOPICS_PLUGIN_PATCH, REACT_PLUGIN_PATCH]
 
 export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-plugin-patch.json')): string {
-  if (!existsSync(stateFile)) return 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Telegram csatorna?)'
+  return telegramPluginPatchMeasure(stateFile).text
+}
+
+// CSATORNA / Telegram plugin-patch. The fact names the missing patches only: the cache path, the versions'
+// reasons and the patcher's recorded status stay in the /status sentence (free text).
+export function telegramPluginPatchMeasure(stateFile = join(STORE_DIR, 'telegram-plugin-patch.json')): Measured {
+  if (!existsSync(stateFile)) return { text: 'nincs adat (a csatorna-indítás még nem futtatta a patchert; nem Telegram csatorna?)', fact: { code: 'patch_no_state' } }
   const state = JSON.parse(readFileSync(stateFile, 'utf-8')) as {
     root?: string
     topics?: string
     reactions?: string
     files?: Array<{ version: string; status: string; patches?: Record<string, string> }>
   }
-  if (!state.root) return notMeasurable('az állapotfájlban nincs cache-útvonal')
+  if (!state.root) return { text: notMeasurable('az állapotfájlban nincs cache-útvonal'), fact: { code: 'patch_no_root' } }
   const base = join(state.root, 'claude-plugins-official', 'telegram')
   const versions = existsSync(base) ? readdirSync(base).filter(v => existsSync(join(base, v, 'server.ts'))).sort() : []
-  if (versions.length === 0) return `nincs Telegram plugin a cache-ben (${state.root})`
+  if (versions.length === 0) return { text: `nincs Telegram plugin a cache-ben (${state.root})`, fact: { code: 'patch_no_plugin' } }
   const texts = new Map(versions.map(v => [v, readFileSync(join(base, v, 'server.ts'), 'utf-8')]))
   const lines: string[] = []
+  const missingPatches: string[] = []
   const expected = [...PLUGIN_PATCHES, ...(state.topics === 'on' ? [TOPICS_PLUGIN_PATCH] : []),
     ...(state.reactions === 'on' ? [REACT_PLUGIN_PATCH] : [])]
   for (const p of expected) {
@@ -291,10 +433,17 @@ export function telegramPluginPatchStatus(stateFile = join(STORE_DIR, 'telegram-
         : recorded
       missing.push(`${v} (${why})`)
     }
-    if (missing.length) lines.push(`HIÁNYZIK${p.label}: ${missing.join(', ')} · ${p.fallback}`)
+    if (missing.length) {
+      lines.push(`HIÁNYZIK${p.label}: ${missing.join(', ')} · ${p.fallback}`)
+      missingPatches.push(p.name)
+    }
   }
-  if (lines.length === 0) return `rendben (${versions.join(', ')})`
-  return lines.join('; ')
+  if (lines.length === 0) {
+    const text = `rendben (${versions.join(', ')})`
+    // A cache folder name that is not a version gives no fact (it would be free text in one).
+    return versions.every(v => SEMVER_RE.test(v)) ? { text, fact: { code: 'patch_ok', params: { versions } } } : { text }
+  }
+  return { text: lines.join('; '), fact: { code: 'patch_missing', params: { patches: missingPatches } } }
 }
 
 // The channel a command came from (CommandContext.channel). Unknown = 'telegram': the CSATORNA block as before.
@@ -343,16 +492,30 @@ function discordToken(): string | null {
   return m?.[1]?.trim() || null
 }
 
+// CSATORNA / Hiba-napló. mtimeMs null: no error log file.
+export function errorLogMeasure(mtimeMs: number | null, now: number): Measured {
+  if (mtimeMs === null) return { text: 'nincs hiba-napló fájl', fact: { code: 'error_log_none' } }
+  if (now - mtimeMs < 24 * 3600_000) {
+    return { text: `új bejegyzés, utolsó ${formatDayClock(mtimeMs)}`, fact: { code: 'error_log_new', params: { at: Math.round(mtimeMs) } } }
+  }
+  return { text: 'nincs új bejegyzés', fact: { code: 'error_log_quiet' } }
+}
+
 function errorLogRow(now: number): BlockSpec['rows'][number] {
   return {
     label: 'Hiba-napló (24 óra)', source: 'store/channels.error.log mtime',
     collect: () => {
       const f = join(STORE_DIR, 'channels.error.log')
-      if (!existsSync(f)) return 'nincs hiba-napló fájl'
-      const m = statSync(f).mtimeMs
-      return now - m < 24 * 3600_000 ? `új bejegyzés, utolsó ${formatDayClock(m)}` : 'nincs új bejegyzés'
+      return errorLogMeasure(existsSync(f) ? statSync(f).mtimeMs : null, now)
     },
   }
+}
+
+// CSATORNA / Forgalom: the newest in and out conversation_log rows (s or ms, as the column holds them).
+export function trafficMeasure(lastIn: number | null, lastOut: number | null): Measured {
+  const at = (v: number | null) => v === null ? null : Math.round(msOf(v))
+  const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
+  return { text: `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`, fact: { code: 'traffic', params: { last_in: at(lastIn), last_out: at(lastOut) } } }
 }
 
 // The CSATORNA block for a command that came from Discord: the Discord bot, the Discord owner, the Discord traffic
@@ -386,8 +549,7 @@ export function discordChannelBlock(now: number): BlockSpec {
           const lastOut = (db.prepare(
             "SELECT MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? AND direction = 'out' AND chat_id IN (SELECT chat_id FROM conversation_log WHERE agent_id = ? AND source = 'plugin:discord:discord')",
           ).get(MAIN_AGENT_ID, MAIN_AGENT_ID) as { last: number | null }).last
-          const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
-          return `bejövő ${fmt(lastIn)} · kimenő ${fmt(lastOut)}`
+          return trafficMeasure(lastIn, lastOut)
         },
       },
       {
@@ -409,15 +571,16 @@ function newestTranscript(): string | null {
   return files.length ? join(dir, files[0].f) : null
 }
 
-export function configuredModelWithSource(): { model: string; source: string } {
+export type ModelSourceKey = 'env' | 'settings' | 'default'
+export function configuredModelWithSource(): { model: string; source: string; key: ModelSourceKey } {
   const model = readConfiguredMainModel(PROJECT_ROOT)
   const env = readEnvFile(['MAIN_AGENT_MODEL']).MAIN_AGENT_MODEL?.trim()
-  if (env) return { model, source: '.env MAIN_AGENT_MODEL' }
+  if (env) return { model, source: '.env MAIN_AGENT_MODEL', key: 'env' }
   try {
     const parsed = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8'))
-    if (typeof parsed?.model === 'string' && parsed.model.trim()) return { model, source: '.claude/settings.json' }
+    if (typeof parsed?.model === 'string' && parsed.model.trim()) return { model, source: '.claude/settings.json', key: 'settings' }
   } catch { /* fall through */ }
-  return { model, source: 'szállított alapérték' }
+  return { model, source: 'szállított alapérték', key: 'default' }
 }
 
 function dirSizeBytes(dir: string, budget = { entries: 50_000 }): number {
@@ -436,6 +599,22 @@ function mb(bytes: number): string {
   return `${Math.round(bytes / 1024 ** 2)} MB`
 }
 
+// RENDSZER / Claude Code: the first line of `claude --version`. Only a version-shaped answer gives a fact.
+export function claudeVersionMeasure(line: string): Measured {
+  const m = /^(\S+)(?: \(Claude Code\))?$/.exec(line)
+  return m && SEMVER_RE.test(m[1]!) ? { text: line, fact: { code: 'claude_version', params: { version: m[1]! } } } : { text: line }
+}
+
+// RENDSZER / Tárhely. store is the store folder's size, or the reason it could not be summed: that reason stays in
+// the /status sentence; the operator gets null (Dani 92470: the dirSizeBytes error can carry the store path).
+export function storageMeasure(dbMb: number | null, store: { bytes: number } | { error: string }, freeBytes: number): Measured {
+  const storeText = 'bytes' in store ? mb(store.bytes) : notMeasurable(store.error)
+  return {
+    text: `DB ${dbMb === null ? notMeasurable('stat hiba') : `${dbMb} MB`} · store ${storeText} · szabad ${mb(freeBytes)}`,
+    fact: { code: 'storage', params: { db_mb: dbMb, store_bytes: 'bytes' in store ? store.bytes : null, free_bytes: freeBytes } },
+  }
+}
+
 function msOf(v: number): number {
   return v > 1e12 ? v : v * 1000
 }
@@ -449,70 +628,57 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           label: 'Verzió', source: 'package.json, git log -1',
           collect: async () => {
             const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf-8')) as { version?: string }
-            let commit = ''
+            let gitLine: string | null
             try {
               const { stdout } = await execFileAsync('git', ['-C', PROJECT_ROOT, 'log', '-1', '--format=%h, %cs'], { timeout: 5_000 })
-              commit = ` (${stdout.trim()})`
+              gitLine = stdout.trim()
             } catch {
-              commit = ' (commit nem mérhető: nincs git)'
+              gitLine = null
             }
-            return `${pkg.version ?? '?'}${commit}`
+            return versionMeasure(pkg.version, gitLine)
           },
         },
         {
           label: 'Fő session', source: 'tmux #{session_created}',
-          collect: () => {
-            const since = getAgentRunningSince(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION)
-            if (since === null) return notMeasurable('a tmux session nem található')
-            return `fut, ${formatDuration(Math.floor(now / 1000) - since)}`
-          },
+          collect: () => sessionMeasure(getAgentRunningSince(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION), Math.floor(now / 1000)),
         },
         {
           label: 'Dashboard', source: 'process.uptime()',
-          collect: () => `fut, ${formatDuration(Math.floor(process.uptime()))}`,
+          collect: () => runningMeasure(process.uptime()),
         },
         {
           label: 'Modell', source: 'transzkript (mérve), konfig-lánc (beállítva)',
-          collect: () => {
-            const measured = readActiveModelFromProjectDir(PROJECT_ROOT, undefined, configDirFor(MAIN_AGENT_ID))
-            const conf = configuredModelWithSource()
-            const m = measured ? `${measured} (mérve)` : notMeasurable('nincs assistant-sor a transzkriptben')
-            const warn = measured && modelsDiffer(conf.model, measured) ? ' · ELTÉR a beállítottól' : ''
-            return `${m} · beállítva ${conf.model} (${conf.source})${warn}`
-          },
+          collect: () => modelMeasure(
+            readActiveModelFromProjectDir(PROJECT_ROOT, undefined, configDirFor(MAIN_AGENT_ID)) || null,
+            configuredModelWithSource(),
+          ),
         },
         {
           label: 'Fallback', source: 'store/model-fallback.json',
-          collect: () => {
-            const cfg = readModelFallbackConfig()
-            return `${cfg.enabled ? 'be' : 'ki'} · ${cfg.chain.join(' -> ')}`
-          },
+          collect: () => fallbackMeasure(readModelFallbackConfig()),
         },
         {
           label: 'Auth', source: 'env',
           collect: () => {
             const env = readEnvFile(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'])
-            if (process.env.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN) return 'OAuth token (env)'
-            if (process.env.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY) return 'API kulcs (env)'
-            return notMeasurable('nincs env-token; a CLI saját bejelentkezése')
+            if (process.env.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN) return authMeasure('oauth_env')
+            if (process.env.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY) return authMeasure('api_key_env')
+            return authMeasure('cli_login')
           },
         },
         {
           label: 'Kontextus', source: 'transzkript usage, store/context-restart-gate.json',
-          collect: () => {
-            const tokens = readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID))
-            const gate = readGateConfig(MAIN_AGENT_ID)
-            const clear = gate.enabled ? `/clear küszöb ${formatTokens(gate.thresholdTokens)}` : '/clear gate kikapcsolva'
-            return `${tokens === null ? notMeasurable('nincs usage a transzkriptben') : formatTokens(tokens)} · ${clear}`
-          },
+          collect: () => contextMeasure(
+            readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID)),
+            readGateConfig(MAIN_AGENT_ID),
+          ),
         },
         {
           label: 'Cache', source: 'transzkript usage, utolsó 24 óra',
           collect: () => {
             const file = newestTranscript()
-            if (!file) return notMeasurable('nincs transzkript')
-            const ratio = cacheHitRatio(readFileSync(file, 'utf-8').split('\n'), now - 24 * 3600_000)
-            return ratio === null ? notMeasurable('nincs usage az utolsó 24 órában') : `${Math.round(ratio * 100)}% találat (24 óra)`
+            if (!file) return cacheMeasure(false, null)
+            return cacheMeasure(true, cacheHitRatio(readFileSync(file, 'utf-8').split('\n'), now - 24 * 3600_000))
           },
         },
       ],
@@ -527,9 +693,9 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           Number(process.env.QUOTA_MAX_AGE_SEC) || DEFAULT_MAX_AGE_SEC,
         )
         return [
-          { label: '5 órás', source: 'store/.claude-rate-limits.json', collect: () => formatQuota(read()).fiveHour },
-          { label: 'Heti', source: 'store/.claude-rate-limits.json', collect: () => formatQuota(read()).sevenDay },
-          { label: 'Előfizetés', source: '-', collect: () => notMeasurable('a keret-leolvasás nem hordozza a csomag nevét') },
+          { label: '5 órás', source: 'store/.claude-rate-limits.json', collect: () => quotaMeasure(read()).fiveHour },
+          { label: 'Heti', source: 'store/.claude-rate-limits.json', collect: () => quotaMeasure(read()).sevenDay },
+          { label: 'Előfizetés', source: '-', collect: () => planMeasure() },
         ]
       })(),
     },
@@ -542,7 +708,7 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
             const rows = getDb().prepare(
               'SELECT status, outcome, completed_at FROM task_runs WHERE ts >= ?',
             ).all(now - 24 * 3600_000) as TaskRunRow[]
-            return summarizeTaskRuns(rows)
+            return taskRunsMeasure(rows)
           },
         },
         {
@@ -594,13 +760,12 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
               'SELECT direction, MAX(created_at) AS last FROM conversation_log WHERE agent_id = ? GROUP BY direction',
             ).all(MAIN_AGENT_ID) as Array<{ direction: string; last: number | null }>
             const get = (d: string) => q.find(r => r.direction === d)?.last ?? null
-            const fmt = (v: number | null) => v === null ? 'nincs' : formatDayClock(msOf(v))
-            return `bejövő ${fmt(get('in'))} · kimenő ${fmt(get('out'))}`
+            return trafficMeasure(get('in'), get('out'))
           },
         },
         {
           label: 'Telegram plugin-patch', source: 'store/telegram-plugin-patch.json, server.ts jelölő',
-          collect: () => telegramPluginPatchStatus(),
+          collect: () => telegramPluginPatchMeasure(),
         },
         errorLogRow(now),
       ],
@@ -612,17 +777,16 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
           label: 'Claude Code', source: 'claude --version',
           collect: async () => {
             const { stdout } = await execFileAsync(resolveFromPath('claude'), ['--version'], { timeout: 10_000 })
-            return stdout.trim().split('\n')[0]
+            return claudeVersionMeasure(stdout.trim().split('\n')[0] ?? '')
           },
         },
         {
           label: 'Tárhely', source: 'stat, statfs',
           collect: () => {
-            const db = getDbFileSizeMb()
             const fs = statfsSync(STORE_DIR)
-            let store: string
-            try { store = mb(dirSizeBytes(STORE_DIR)) } catch (err) { store = notMeasurable(err instanceof Error ? err.message : String(err)) }
-            return `DB ${db === null ? notMeasurable('stat hiba') : `${db} MB`} · store ${store} · szabad ${mb(Number(fs.bavail) * Number(fs.bsize))}`
+            let store: { bytes: number } | { error: string }
+            try { store = { bytes: dirSizeBytes(STORE_DIR) } } catch (err) { store = { error: err instanceof Error ? err.message : String(err) } }
+            return storageMeasure(getDbFileSizeMb(), store, Number(fs.bavail) * Number(fs.bsize))
           },
         },
       ],

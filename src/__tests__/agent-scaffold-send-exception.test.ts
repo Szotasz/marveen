@@ -25,7 +25,7 @@ vi.mock('../web/agent-config.js', async original => ({
 import {
   injectEmailSendGate, injectEmailApprovalGate, ensureGovernanceGateCommands,
   readAgentSendExceptions, writeAgentSettingsFromProfile, agentSettingsPath, hookCommand, EMAIL_AGENT_FLAG, EMAIL_THREAD_REPLY_FLAG,
-  removeEmailApprovalGate, failClosedGateRun, EMAIL_APPROVAL_COMMAND,
+  removeEmailApprovalGate, EMAIL_APPROVAL_COMMAND, LEGACY_EMAIL_APPROVAL_COMMANDS,
 } from '../web/agent-scaffold.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { EMAIL_APPROVAL_GATE_COMMAND } from '../../scripts/email-send-gate.mjs'
@@ -71,12 +71,18 @@ describe('send exception hook wiring', () => {
     injectEmailSendGate(settings)
     expect(JSON.stringify(settings)).not.toContain('--agent')
   })
-  it('mirrors every tracked approval entry exactly and deduplicates', () => {
+  it('mirrors every tracked approval entry (matcher, timeout) and deduplicates', () => {
     const settings = { hooks: { PreToolUse: [unrelated] } }
     injectEmailApprovalGate(settings)
     injectEmailApprovalGate(settings)
     const tracked = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude/settings.json'), 'utf8'))
-    expect(approvalEntries(settings)).toEqual(tracked.hooks.PreToolUse.filter((e: unknown) => JSON.stringify(e).includes('email-approval-gate.py')))
+    const trackedApproval = tracked.hooks.PreToolUse.filter((e: unknown) => JSON.stringify(e).includes('email-approval-gate.py'))
+    // ISSUE3426: the sub-agent command names the gate by absolute path; the tracked main-agent entries keep the
+    // $CLAUDE_PROJECT_DIR form, which is one of the legacy forms an upgrade replaces in a sub-agent's settings.
+    expect(approvalEntries(settings)).toEqual(trackedApproval.map((e: { hooks: { command: string }[] }) => {
+      for (const h of e.hooks) expect(LEGACY_EMAIL_APPROVAL_COMMANDS).toContain(h.command)
+      return { ...e, hooks: e.hooks.map(h => ({ ...h, command: EMAIL_APPROVAL_COMMAND })) }
+    }))
     expect(entries(settings)).toContainEqual(unrelated)
   })
   it('rewrites the old command, repairs approval hooks, then removes them on revocation', () => {
@@ -189,11 +195,8 @@ describe('send exception hook wiring', () => {
 // whose command is EXACTLY EMAIL_APPROVAL_COMMAND may go; a matcher whose hooks
 // array becomes empty drops out, and everything else survives.
 describe('approval-gate removal is exact-command', () => {
-  // EMAIL_APPROVAL_COMMAND is module-private; rebuild it with the same exported
-  // builder the scaffold itself composes it from.
-  const approvalCommand = failClosedGateRun(
-    'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
-  )
+  // The exact command the scaffold writes into a sub-agent's settings.
+  const approvalCommand = EMAIL_APPROVAL_COMMAND
   const approvalHook = { type: 'command', command: approvalCommand, timeout: 10 }
   const siblingHook = { type: 'command', command: 'echo sibling', timeout: 5 }
   const exactApprovalHooks = (settings: Record<string, unknown>) =>

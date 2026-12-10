@@ -211,7 +211,8 @@ function ownedByCaller(t, key) {
 //     common list above, so no agent flips it; the dashboard writes it through its owner-gated settings route.
 //   - While the switch is on, the dashboard loads only gate-shaped extras from the file (PreToolUse, PostToolUse, no
 //     "scope": "main"; condition (b), extra-hook-entries.ts) and tells the owner every change of the file or of a
-//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list).
+//     local-hooks/ file (condition (c), agent-scaffold.ts, store/.extra-hooks-digest.json on the common list). An
+//     Elicitation extra is operator-only: it loads only with the switch off, from the file the operator wrote.
 // What no extra can do, by construction (extra-hook-entries.ts): replace, remove or reorder a built-in gate, or point
 // outside local-hooks/.
 export const EXTRA_HOOKS_PAIR = [
@@ -469,7 +470,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   //   ~/.claude/agents|skills|hooks -- subagent types, skills, hook scripts every session can load
   //   agents/*/.claude-config/plugins/{installed_plugins,known_marketplaces}.json -- each agent's own registries
   { home: '.claude/plugins', dir: true },
-  { rel: 'plugins', dir: true },
+  { rel: 'plugins', dir: true, quotedGlobFree: true },
   { home: 'marveen-local-plugins', dir: true },
   { home: '.claude/agents', dir: true },
   { home: '.claude/skills', dir: true },
@@ -539,7 +540,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // INSTRSURFACE1118: the instruction surfaces other sessions load (see instructionSurfaceTargets)
   ...instructionSurfaceTargets(),
   // The install-local extra hooks (MAINEXTRAHOOKS1123): a sub-agent writes neither, whatever the switch (below).
-  ...EXTRA_HOOKS_PAIR,
+  ...MAIN_EXTRA_HOOKS_ENTRIES,
 ]
 
 // DISPOSABLECLOUD1126: a Claude Code cloud session (claude --cloud / claude.ai/code) runs on a throwaway VM that
@@ -1947,14 +1948,51 @@ const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
 const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install', 'tar', 'bsdtar', 'gtar', 'unzip',
-  'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find'])
+  'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find', 'jar', 'pax', 'ar', 'xar', 'unar'])
 
 // CPDESTDIR1104: the programs whose landing place is judged always (see landingDenied), and the extracting programs'
 // target-directory flags.
 const COPIERS = new Set(['cp', 'mv', 'install', 'ln', 'rsync', 'ditto'])
 const COPIER_WORD_RX = /(?:^|[\s;&|(/`"'])(?:cp|mv|install|ln|rsync|ditto)(?=\s|$)/
 const EXTRACT_DIR_FLAGS = { __proto__: null, tar: ['-C', '--directory', '--cd'], bsdtar: ['-C', '--directory', '--cd'], gtar: ['-C', '--directory', '--cd'],
-  unzip: ['-d'], cpio: ['-D', '--directory'], patch: ['-d', '--directory'], '7z': ['-o'], '7za': ['-o'] }
+  unzip: ['-d'], cpio: ['-D', '--directory'], patch: ['-d', '--directory'], '7z': ['-o'], '7za': ['-o'],
+  // DBGATEEXTRACT1209: jar x (-C / --dir), ar x (GNU --output), xar -x (-C), unar (-o / -output-directory)
+  jar: ['-C', '--dir'], ar: ['--output'], xar: ['-C'], unar: ['-o', '-output-directory', '--output-directory'] }
+// python -m zipfile -e ARCHIVE DIR / python -m tarfile -e ARCHIVE [DIR]: the target directory, '' for the cwd, or null
+// when the run is no such extract
+const PY_NAME_RX = /^python(?:\d+(?:\.\d+)*)?$/
+function pyArchiveExtract(vals) {
+  let i = 1
+  let mod = null
+  // an option cluster is read from the left, as python reads it: the first c, m, W or X decides, and its value is the
+  // rest of the word or, when the rest is empty, the next word (-Im MOD, -mMOD, -W ignore, -Wonce, -Ximporttime)
+  outer: for (; i < vals.length; i++) {
+    const v = vals[i]
+    if (!v.startsWith('-') || v === '-') return null // a script or stdin: no -m module run
+    if (v === '--check-hash-based-pycs') { i++; continue }
+    if (v.startsWith('--')) continue
+    for (let k = 1; k < v.length; k++) {
+      const ch = v[k]
+      if (ch === 'm' || ch === 'W' || ch === 'X') {
+        let val = v.slice(k + 1)
+        if (!val) val = vals[++i] ?? ''
+        if (ch === 'm') { mod = val; i++; break outer }
+        continue outer
+      }
+    }
+  }
+  if (mod !== 'zipfile' && mod !== 'tarfile') return null
+  const at = vals.findIndex((v, k) => k >= i && (v === '-e' || v === '--extract'))
+  if (at < 0) return null
+  const ops = vals.slice(at + 1).filter((v) => !v.startsWith('-'))
+  return ops.length >= 2 ? ops[1] : ''
+}
+// pax: -r without -w reads an archive into the cwd (-rw copies into its last operand, a directory changer's operand)
+const paxMode = (vals) => {
+  const cl = vals.slice(1).filter((v) => /^-[A-Za-z]+$/.test(v)).join('')
+  return cl.includes('r') ? (cl.includes('w') ? 'copy' : 'read') : null
+}
+const extractCluster = (v) => v === '--extract' || (!v.startsWith('--') && /^-?[A-Za-z]*x/.test(v))
 // The target directory an extracting program writes into (null when it names none, or does not extract). Joined
 // (`-Cdir`, `--directory=dir`, 7z's `-odir`) and separate (`-C dir`) forms.
 function extractTargetDir(vals, name) {
@@ -1998,7 +2036,7 @@ function claudeDirCopyIn(words, ctx) {
 // Programs that write into the CWD when no target directory is named: an
 // archive extracted, a patch applied (Dani 56276 2a). The names they create
 // come from the archive or the patch, not from the command.
-const IMPLICIT_WRITER_RX = /(?:^|[\s;&|(/`"'])(?:tar|bsdtar|gtar|unzip|patch|cpio|7z|7za)(?=\s|$)/
+const IMPLICIT_WRITER_RX = /(?:^|[\s;&|(/`"'])(?:tar|bsdtar|gtar|unzip|patch|cpio|7z|7za|jar|pax|ar|xar|unar|zipfile|tarfile)(?=\s|$)/
 // UNKCWDEXTRACT1121 (review round 2, R2/R3): a program that runs text it is given as commands: one in RESHELL_NAMES at the command
 // position (a shell -- fish, mksh, ash, busybox too --, eval, xargs, find with -exec/-execdir/-ok/-okdir, ...), or env with
 // -S/--split-string. The program word counts by its last path part (any path: fail closed). An extract word is looked for with the quotes and backslashes taken off (`t"a"r`, `un''zip`, `ta\r`).
@@ -2053,6 +2091,13 @@ function writesIntoCwd(words, name) {
   if (name === 'patch') return !named('-d', '--directory')
   if (name === 'cpio') return vals.slice(1).some((v) => /^-[A-Za-z]*i/.test(v) || v === '--extract') && !named('-D', '--directory')
   if (name === '7z' || name === '7za') return ['x', 'e'].includes(vals[1]) && !vals.some((v) => v.startsWith('-o'))
+  // DBGATEEXTRACT1209: the extractors the list above missed
+  if (name === 'jar') return extractCluster(vals[1] ?? '') && !named('-C', '--dir')
+  if (name === 'ar') return extractCluster(vals[1] ?? '') && !named('--output')
+  if (name === 'xar') return vals.slice(1).some((v) => /^-[A-Za-z]*x/.test(v)) && !named('-C')
+  if (name === 'unar') return !named('-o', '-output-directory', '--output-directory')
+  if (name === 'pax') return paxMode(vals) === 'read'
+  if (PY_NAME_RX.test(name)) return pyArchiveExtract(vals) === ''
   return false
 }
 
@@ -2696,8 +2741,8 @@ export function installFileDeny(command, opts = {}) {
   const landingDenied = (words, name) => {
     const vals = words.slice(1).map((w) => w.value)
     const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
-    if (EXTRACT_DIR_FLAGS[name]) {
-      const dir = extractTargetDir(vals, name)
+    if (EXTRACT_DIR_FLAGS[name] || PY_NAME_RX.test(name)) {
+      const dir = PY_NAME_RX.test(name) ? (pyArchiveExtract(['python', ...vals]) || null) : extractTargetDir(vals, name)
       // UNKCWDEXTRACT1121: a relative target after an unknown directory change is relative to that unknown directory
       if (dir != null && ctx.cwdLost && !(dir.startsWith('/') || dir === '~' || dir.startsWith('~/'))) return true
       // review round 2 R4: a ~user or a brace target is no directory this gate can resolve (the base read it relative to the cwd)
@@ -3426,10 +3471,25 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     // database rule (#2974) and a `cd` to an unknown directory read as the install (#2975) reach it too. It is judged in
     // the caller's cwd. This only adds denies: the outer command was already judged and passed.
     const codes = shellCodeStrings(command, { strictStdin: true })
-    if (codes.length && depth >= SHELL_CODE_DEPTH) return { deny: true, reason: 'install-file' }
+    // DBGATEEXTRACT1209: ssh's remote command (the words after the host) is shell code as well, and `ssh localhost`
+    // is this host: it is judged like a -c code, also from the home directory, where the remote shell starts
+    const left = [...codes]
+    const sshCodes = shellCodeStrings(command, { strictStdin: true, ssh: true }).filter((c) => {
+      const k = left.indexOf(c)
+      if (k < 0) return true
+      left.splice(k, 1)
+      return false
+    })
+    if ((codes.length || sshCodes.length) && depth >= SHELL_CODE_DEPTH) return { deny: true, reason: 'install-file' }
     for (const code of codes) {
       const inner = decide('Bash', { command: code }, opts, depth + 1)
       if (inner.deny) return inner
+    }
+    for (const code of sshCodes) {
+      for (const o of [opts, { ...opts, cwd: homedir() }]) {
+        const inner = decide('Bash', { command: code }, o, depth + 1)
+        if (inner.deny) return inner
+      }
     }
   }
   return { deny: false }
