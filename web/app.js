@@ -6821,10 +6821,75 @@ async function loadAgentCatalogPage() {
   }
 }
 
+// AGENTCATALOGLINK1207: the marveen.io page that issues the one-time link code (marveen-io apps/app, the (app)/machines
+// route; the host is app.marveen.io per apps/app/netlify.toml). One place, a constant: the issuing app is not the
+// package API (PACKAGE_ORIGIN is api.marveen.io), and nothing else in the dashboard needs this address.
+const AGENT_PKG_LINK_PAGE = 'https://app.marveen.io/machines'
+
+// The link code in its canonical form, or null: the same reading as the server's normalizeLinkCode
+// (src/web/routes/agent-packages.ts, Crockford base32): case does not matter, blanks and hyphens are ignored, O reads
+// as 0 and I, L as 1. A stricter client pattern would leave a pasted code with spaces unredeemed.
+function agentPkgLinkCode(raw) {
+  if (typeof raw !== 'string' || raw.length > 64) return null
+  const s = raw.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1')
+  if (!/^[0-9A-HJKMNP-TV-Z]{12}$/.test(s)) return null
+  return `${s.slice(0, 4)}-${s.slice(4)}`
+}
+
+// The Paste button is offered only where the browser lets a page read the clipboard: a secure context (https,
+// localhost, the Bridge's 127.0.0.1 tunnel) with the async clipboard API. On a plain-http LAN or Tailscale address
+// the field's own paste (below) still works.
+function agentPkgCanReadClipboard(win, nav) {
+  return !!(win && win.isSecureContext === true && nav && nav.clipboard && typeof nav.clipboard.readText === 'function')
+}
+
+// One pasted text, from the paste event or the Paste button. A link code goes into the field in its canonical form
+// and is redeemed at once; anything else goes nowhere (not the field, the console or the message): the message is a
+// fixed sentence. Returns whether a code was taken.
+function agentCatalogTakePasted(text, input, msg, redeem) {
+  const code = agentPkgLinkCode(text)
+  if (!code) {
+    msg.className = 'ac-msg ac-error'
+    msg.textContent = t('agentCatalog.connect.paste_not_code')
+    return false
+  }
+  input.value = code
+  redeem()
+  return true
+}
+
+// The field's paste: the clipboard text comes from the event (no clipboard permission), and the default insert is
+// always cancelled, so a non-code text never lands in the field.
+function agentCatalogOnPaste(e, input, msg, redeem) {
+  e.preventDefault()
+  const text = e.clipboardData && typeof e.clipboardData.getData === 'function' ? e.clipboardData.getData('text') : ''
+  agentCatalogTakePasted(text, input, msg, redeem)
+}
+
+// The Paste button: reads the clipboard only on the owner's click.
+async function agentCatalogPasteFromClipboard(nav, input, msg, redeem) {
+  let text
+  try {
+    text = await nav.clipboard.readText()
+  } catch {
+    msg.className = 'ac-msg ac-error'
+    msg.textContent = t('agentCatalog.connect.paste_failed')
+    return false
+  }
+  return agentCatalogTakePasted(text, input, msg, redeem)
+}
+
 function agentCatalogConnectForm() {
   const box = acEl('div', 'ac-panel')
   box.append(acEl('h3', null, t('agentCatalog.connect.title')))
   box.append(acEl('p', 'ac-muted', t('agentCatalog.connect.desc')))
+  // AGENTCATALOGLINK1207: the code is issued on marveen.io; a new tab, no opener, no Referer (the dashboard address
+  // stays here). In the Bridge the new window goes to the system browser (nav-policy EXTERNAL_OPEN_HOSTS).
+  const getCode = acEl('a', 'ac-get-code', t('agentCatalog.connect.get_code'))
+  getCode.href = AGENT_PKG_LINK_PAGE
+  getCode.target = '_blank'
+  getCode.rel = 'noopener noreferrer'
+  box.append(getCode, acEl('p', 'ac-muted', t('agentCatalog.connect.get_code_hint')))
   const label = acEl('label', 'form-label-sm', t('agentCatalog.connect.code_label'))
   const input = acEl('input', 'input ac-code')
   input.id = 'agentCatalogCode'
@@ -6833,10 +6898,13 @@ function agentCatalogConnectForm() {
   input.placeholder = 'XXXX-XXXXXXXX'
   label.htmlFor = input.id
   const msg = acEl('p', 'ac-msg')
-  const go = acBtn('btn-primary', t('agentCatalog.connect.btn'), async () => {
+  const redeem = async () => {
     const code = input.value.trim()
     if (!code) { msg.className = 'ac-msg ac-error'; msg.textContent = t('agentCatalog.connect.empty'); return }
+    if (go.disabled) return
     go.disabled = true
+    msg.className = 'ac-msg'
+    msg.textContent = ''
     try {
       const r = await readActionReply(await fetch('/api/agent-packages/credential', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
@@ -6850,8 +6918,15 @@ function agentCatalogConnectForm() {
     } finally {
       go.disabled = false
     }
-  })
-  box.append(label, input, go, msg, acEl('p', 'ac-muted', t('agentCatalog.connect.expiry')))
+  }
+  const go = acBtn('btn-primary', t('agentCatalog.connect.btn'), redeem)
+  input.addEventListener('paste', (e) => agentCatalogOnPaste(e, input, msg, redeem))
+  const actions = acEl('div', 'ac-connect-actions')
+  if (agentPkgCanReadClipboard(globalThis.window, globalThis.navigator)) {
+    actions.append(acBtn('btn-secondary', t('agentCatalog.connect.paste'), () => agentCatalogPasteFromClipboard(globalThis.navigator, input, msg, redeem)))
+  }
+  actions.append(go)
+  box.append(label, input, actions, msg, acEl('p', 'ac-muted', t('agentCatalog.connect.expiry')))
   return box
 }
 

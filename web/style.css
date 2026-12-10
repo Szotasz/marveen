@@ -8793,6 +8793,10 @@ body {
 .ac-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; max-width: 560px; }
 .ac-panel h3 { margin: 0 0 6px; }
 .ac-panel .input { display: block; width: 100%; max-width: 320px; margin: 4px 0 10px; box-sizing: border-box; }
+.ac-connect-actions { display: flex; align-items: stretch; gap: 8px; }
+.ac-connect-actions .btn-primary { flex: 1; width: auto; }
+.ac-connect-actions .btn-secondary { margin-top: 8px; }
+.ac-get-code { display: inline-block; margin: 2px 0 4px; color: var(--accent); font-weight: 600; }
 .ac-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .ac-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .ac-card-top { display: flex; gap: 12px; align-items: center; min-width: 0; }
