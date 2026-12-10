@@ -26,9 +26,13 @@ import { logger } from '../logger.js'
 // holds a hand-written line. A body equal to the recorded one is pure generator
 // output and is replaced as before.
 //
-// With NO recorded body (the first pass after this guard shipped, a store that
-// was reset, or an older store that kept only a hash that no longer matches)
-// the generated text is unknown. Then the lines are rescued only when the old
+// An older store that kept only a hash that no longer matches: the hand edit is
+// certain but the generated text unknown, so the old body's lines missing from
+// the new one are moved out as before (once; the pass then records the body).
+// Rather a spilled template line than a dropped hand line.
+//
+// With NO record at all (the first pass after this guard shipped, a store that
+// was reset) the generated text is unknown. Then the lines are rescued only when the old
 // body is the new template with lines inserted (the 2026-10-13 case); a body
 // that also lacks template lines is a stale template and is replaced, but the
 // dropped lines go to a WARN in the log, never silently.
@@ -74,6 +78,35 @@ export function handLines(oldBody: string, newBody: string): string[] {
   return out
 }
 
+/** Indexes of `a` not matched to `b` in one maximal common subsequence, matched early or late. */
+function alignHand(a: string[], b: string[], late: boolean): Set<number> {
+  const A = late ? [...a].reverse() : a
+  const Bv = late ? [...b].reverse() : b
+  // lcs[i][j] = LCS length of A[i..] and Bv[j..]
+  const lcs = Array.from({ length: A.length + 1 }, () => new Array<number>(Bv.length + 1).fill(0))
+  for (let i = A.length - 1; i >= 0; i--) {
+    for (let j = Bv.length - 1; j >= 0; j--) {
+      lcs[i][j] = A[i] === Bv[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+    }
+  }
+  const hand = new Set<number>()
+  let i = 0
+  let j = 0
+  while (i < A.length) {
+    if (j < Bv.length && A[i] === Bv[j] && lcs[i][j] === lcs[i + 1][j + 1] + 1) { i++; j++ }
+    else if (j < Bv.length && lcs[i][j + 1] === lcs[i][j]) j++
+    else { hand.add(late ? A.length - 1 - i : i); i++ }
+  }
+  return hand
+}
+
+/** How often the lines switch between hand and generated: fewer switches = runs kept whole on both sides. */
+function switches(hand: Set<number>, n: number): number {
+  let r = 0
+  for (let k = 1; k < n; k++) if (hand.has(k) !== hand.has(k - 1)) r++
+  return r
+}
+
 /** Non-blank lines of `oldBody` that are not part of `generatedBody`, compared
  *  in order: a longest common subsequence of the non-blank lines, matched as
  *  early as possible, so a hand line equal to a generated line (a repeated line,
@@ -82,21 +115,16 @@ export function handLinesInOrder(oldBody: string, generatedBody: string): string
   const oldLines = oldBody.split('\n').map(l => l.trimEnd())
   const a = oldLines.map((l, i) => ({ l, i })).filter(x => x.l.trim() !== '')
   const b = generatedBody.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '')
-  // lcs[i][j] = LCS length of a[i..] and b[j..]
-  const lcs = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0))
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      lcs[i][j] = a[i].l === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-    }
-  }
-  const hand = new Set<number>()
-  let i = 0
-  let j = 0
-  while (i < a.length) {
-    if (j < b.length && a[i].l === b[j] && lcs[i][j] === lcs[i + 1][j + 1] + 1) { i++; j++ }
-    else if (j < b.length && lcs[i][j + 1] === lcs[i][j]) j++
-    else { hand.add(a[i].i); i++ }
-  }
+  // Two maximal alignments: generated lines matched as early as possible, and as late as possible. A hand run
+  // that repeats template lines (a fence opener) stays whole in only one of them, so the one that switches
+  // less often between hand and generated lines wins (ties: early). shortcut: two candidates, not the minimum
+  // over all alignments; enough for one hand run before or after a repeated template run, revisit if a review
+  // finds a split run between two.
+  const lines = a.map(x => x.l)
+  const early = alignHand(lines, b, false)
+  const late = alignHand(lines, b, true)
+  const pick = switches(late, a.length) < switches(early, a.length) ? late : early
+  const hand = new Set<number>([...pick].map(k => a[k].i))
   const out: string[] = []
   let gap = false
   oldLines.forEach((t, idx) => {
@@ -142,7 +170,8 @@ export function keepHandLines(existing: string, updated: string, name: string, r
   const known = recordedBody !== undefined
   const moved = known ? handLinesInOrder(oldBody, recordedBody) : handLines(oldBody, newBody)
   if (moved.length === 0) return none
-  if (!known && !isInsertionOf(oldBody, newBody)) return { ...none, dropped: moved }
+  // an older hash-only record that does not match: the hand edit is certain, so move as before (rather spill than drop)
+  if (recorded === undefined && !isInsertionOf(oldBody, newBody)) return { ...none, dropped: moved }
   const text = updated.replace(blockRe(name), (_m, b: string, body: string, e: string) =>
     `${b}${body}${e}\n\n${moved.join('\n')}`)
   return { text, moved, dropped: [] }

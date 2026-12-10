@@ -150,6 +150,15 @@ describe('writeGeneratedClaudeMd', () => {
     expect(readFileSync(file, 'utf-8')).toContain(`${E('evidence-rule')}\n\nmine\n\n## After`)
   })
 
+  it('an older hash-only store, a hand line and a template change in one pass: the hand line is moved out, not dropped', () => {
+    const h = createHash('sha256').update('\nline one\nline two\n').digest('hex').slice(0, 32)
+    writeFileSync(file, doc('line one\nmine\nline two'))
+    writeFileSync(join(store, 'generated-blocks.json'), JSON.stringify({ [file]: { 'evidence-rule': h } }))
+    ensure('line one\nline 2 rewritten')
+    const after = readFileSync(file, 'utf-8')
+    expect(after.slice(after.indexOf(E('evidence-rule')))).toContain('mine')
+  })
+
   it('without a store dir it still writes (the rescue runs, the hash is not recorded)', () => {
     rmSync(store, { recursive: true })
     writeFileSync(file, doc('a\nmine'))
@@ -185,15 +194,17 @@ describe('keepHandLines / handLines', () => {
     expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', { body }).moved).toEqual([])
     expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', h).moved).toEqual([])
     expect(keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', { body: '\nolder\n' }).moved).toEqual(['old'])
-    // a hash that no longer matches: the generated text is unknown, handled as no record
+    // a hash that no longer matches: the hand edit is certain, the generated text unknown: moved as before (rather spill than drop)
     const r = keepHandLines(existing, regen(existing, 'new'), 'evidence-rule', 'other')
-    expect([r.moved, r.dropped]).toEqual([[], ['old']])
+    expect([r.moved, r.dropped]).toEqual([['old'], []])
   })
 
   it('handLinesInOrder: matches as early as possible, keeps hand runs whole', () => {
     expect(handLinesInOrder('a\n```\nx\n```\n```\nmine\n```\nb', 'a\n```\nx\n```\nb')).toEqual(['```', 'mine', '```'])
     expect(handLinesInOrder('a\nh1\nb\n\nh2\nc', 'a\nb\nc')).toEqual(['h1', '', 'h2'])
     expect(handLinesInOrder('a\nb', 'a\nb')).toEqual([])
+    // the mirror case: a hand snippet BEFORE a template fence with the same opener stays one balanced run
+    expect(handLinesInOrder('```bash\nmy cmd\n```\n```bash\ncmd one\n```', '```bash\ncmd one\n```')).toEqual(['```bash', 'my cmd', '```'])
   })
 
   it('no recorded hash and a stale template (new lines missing from the old body): replaced, the old lines reported as dropped, nothing spilled', () => {
