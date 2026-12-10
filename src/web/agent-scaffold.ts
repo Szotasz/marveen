@@ -2025,8 +2025,13 @@ const EMAIL_APPROVAL_MATCHERS = [
   ...EMAIL_GATE_MATCHER.split('|').slice(0, 6),
   EMAIL_GATE_MATCHER.split('|').slice(6).join('|'),
 ]
+// ISSUE3426: the command written into a SUB-AGENT's settings names this install's gate and launcher by absolute
+// path, like the email-send-gate. A sub-agent's hook runs with $CLAUDE_PROJECT_DIR = agents/<name>, which has no
+// scripts/, so the $CLAUDE_PROJECT_DIR form exited 2 there and blocked every gated call. The gate takes its store from
+// its own file (ENVRELAXGATE1104), so the absolute path also means this install's store. The tracked main-agent
+// project settings keep the $CLAUDE_PROJECT_DIR form, which is right there (the project dir is the install).
 export const EMAIL_APPROVAL_COMMAND = failClosedGateRun(
-  'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
+  `python3 -I -S "${join(PROJECT_ROOT, 'scripts', 'hooks', 'email-approval-gate.py')}"`, 'email-approval-gate.py', 10, PROJECT_ROOT,
 )
 
 // The exact approval commands earlier versions wrote (HOOKFAILCLOSED1202: before the gate ran through
@@ -2036,6 +2041,10 @@ export const LEGACY_EMAIL_APPROVAL_COMMANDS: readonly string[] = [
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
   // HOOKFAILCLOSED1202 (the launcher without the verdict mark)
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
+  // ISSUE3426 (the $CLAUDE_PROJECT_DIR form with the verdict mark; still the tracked main-agent form)
+  failClosedGateRun(
+    'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
+  ),
 ]
 
 /** Is `command` the approval hook, in the current or an earlier exact form? */
@@ -2950,18 +2959,28 @@ export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome'] as const
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace'] as const
+// GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
+// manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
+// transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
+// wrapped in an envelope costs nothing, a read left bare is the injection path.
 // Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
 export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
+// GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
+// 2026-12-08: every sub-agent of a fleet installed before #2809 still held it, kept as an operator group, so none of
+// the servers added since (stripe, the claude.ai connectors, the browser MCPs, google-workspace) got the envelope.
+const PRE_STRIPE_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright)__.*'
 // UNTRUSTEDREAD1126: the managed matcher before Read joined it. Also ours: an existing sub-agent's group is replaced
 // in place by the new one, not kept beside it as an operator group (which would leave two envelope groups).
 const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
 // CLAUDEAICONN1205: the managed matcher before the claude.ai connectors joined it. Also ours, migrated in place.
 const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
+// GWSENVELOPE1207: the managed matcher before google-workspace joined it. Also ours, migrated in place.
+const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3016,8 +3035,9 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   const kept: G[] = []
   for (const g of prev) {
     const managed = typeof g?.matcher === 'string' && (
-      g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_READ_ENVELOPE_MATCHER ||
-      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER ||
+      g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
+      g.matcher === PRE_READ_ENVELOPE_MATCHER ||
+      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
@@ -5856,8 +5876,9 @@ export function buildMemorySearchLabelBody(name: string, helper = true): string 
   return [
     '## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)',
     '',
-    'A keresés alapból ENGEDÉKENY: ha egyetlen valódi szavad sem talál, eldobja őket, és a',
-    'maradék töltelékszavakra hozott sorokat adja vissza. A body ilyenkor UGYANÚGY néz ki, mint',
+    'A keresés alapból ENGEDÉKENY: ha a szavaid EGYÜTT nem illeszkednek, laza módra vált, és',
+    'BÁRMELYIK valódi szavadra hozott sorokat visszaadja (töltelékszó és egybetűs szó ebben nem',
+    'számít; ha csak ilyen marad, laza menet sincs). A body ilyenkor UGYANÚGY néz ki, mint',
     'egy valódi találat -- a különbség KIZÁRÓLAG az `X-Memory-Search` fejlécben utazik. Ezért a',
     ...(helper ? [
       'segéd a fejlécet MINDIG kiírja a válasz ELSŐ soraként, és azt az első sort KÖTELEZŐ elolvasni:',
@@ -5876,7 +5897,8 @@ export function buildMemorySearchLabelBody(name: string, helper = true): string 
     ]),
     '',
     '- `relaxed=true` -- semmi nem illeszkedett ÚGY, AHOGY KÉRTED; amit látsz, az mentett',
-    '  közelítés, NEM bizonyíték. Egy sosem létezett minta így ötven sorral válaszol.',
+    '  közelítés, NEM bizonyíték. Egy sosem létezett szó mellett egyetlen gyakori valódi szó',
+    '  is tucatnyi közelítő sort hoz (mérve: `zorbaxquil heti` -> relaxed=true, hits=40).',
     '- `relaxed=false` -- a kérdés úgy illeszkedett, ahogy kérted. NEM jelenti azt, hogy ez',
     '  MINDEN, és azt sem, hogy van találat: a `relaxed=false; hits=0` létező válasz.',
     '',
@@ -6579,7 +6601,7 @@ Keresés (mielőtt válaszolsz, nézd meg van-e releváns emlék):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
 grep -i '^x-memory-search' /tmp/mem-fejlec-AGENT_NAME.txt`}
 
-${helper ? R.searchLabel : 'A -D NEM dísz, és a fejlécet KÖTELEZŐ elolvasni.'} A keresés alapból ENGEDÉKENY: ha egyetlen valódi szavad sem talál, eldobja őket, és a maradék töltelékszavakra hozott sorokat adja vissza. A body ilyenkor UGYANÚGY néz ki, mint egy valódi találat -- a különbség KIZÁRÓLAG az X-Memory-Search fejlécben utazik.
+${helper ? R.searchLabel : 'A -D NEM dísz, és a fejlécet KÖTELEZŐ elolvasni.'} A keresés alapból ENGEDÉKENY: ha a szavaid EGYÜTT nem illeszkednek, laza módra vált, és BÁRMELYIK valódi szavadra hozott sorokat visszaadja (töltelékszó és egybetűs szó ebben nem számít); egy sosem létezett szó mellett egyetlen gyakori szó is tucatnyi sort hoz. A body ilyenkor UGYANÚGY néz ki, mint egy valódi találat -- a különbség KIZÁRÓLAG az X-Memory-Search fejlécben utazik.
 relaxed=true  -> semmi nem illeszkedett ÚGY, AHOGY KÉRTED; amit látsz, az mentett közelítés, NEM bizonyíték.
 relaxed=false -> a kérdés úgy illeszkedett, ahogy kérted. NEM jelenti azt, hogy ez MINDEN, és azt sem, hogy van találat (hits=0 is lehet mellette).
 Ha a kérdés az, hogy VAN-E EGYÁLTALÁN emlékünk valamiről (hiány-állítás), tedd hozzá ${helper ? R.strictFlag : 'a &strict=1-et'}: ott az üres válasz pontosan azt jelenti, aminek látszik.

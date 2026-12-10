@@ -50,7 +50,8 @@ describe('OWNERGATE4-1104: the first-run callers are pinned', () => {
     expect(firstRunCalls()).toEqual({
       [join('web', 'routes', 'agents.ts')]: ['agent-create', 'channel-setup', 'first-pairing'],
       [join('web', 'routes', 'auth.ts')]: ['first-login', 'first-device'],
-      [join('web', 'routes', 'claude-plans-login.ts')]: ['claude-plans-login'],
+      // ONBSETUPTOKEN1208: + the setup wizard's login (target 'onboarding'), on the wizard's own gate.
+      [join('web', 'routes', 'claude-plans-login.ts')]: ['onboarding-claude-auth', 'claude-plans-login'],
       [join('web', 'routes', 'onboarding.ts')]: ['onboarding-identity', 'onboarding-claude-auth'],
       [join('web', 'routes', 'security.ts')]: ['first-device'],
     })

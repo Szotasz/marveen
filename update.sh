@@ -2557,6 +2557,37 @@ if [ -f "$_env_check_cli" ] && command -v node >/dev/null 2>&1; then
   done
 fi
 
+# BRIDGESSHDSTREAMLOCAL1207: an install made before the installer's sshd step may still let this user open a
+# unix-socket listener through sshd. Closing it needs root, which this update does not have: one line names the root
+# command (the official copy of this version, fetched into a root-owned temp dir, never this checkout). Linux only,
+# printed only while the answer is open or cannot be proven (silent when this user's drop-in from the step is in place
+# unchanged: placed); a hint, never a failure.
+_sl_cli="$INSTALL_DIR/dist/sshd-streamlocal-status-cli.js"
+if [ -f "$_sl_cli" ] && command -v node >/dev/null 2>&1; then
+  _sl_state="$(node "$_sl_cli" 2>/dev/null || true)"
+  _sl_user="$(id -un)"
+  _sl_ref="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || echo main)"
+  _sl_cmd="sudo bash -c 'd=\$(mktemp -d) && curl -fsSL https://raw.githubusercontent.com/Szotasz/marveen/${_sl_ref}/scripts/sshd-streamlocal-lock.sh -o \"\$d/sshd-streamlocal-lock.sh\" && bash \"\$d/sshd-streamlocal-lock.sh\" --user ${_sl_user}'"
+  case "$_sl_state" in
+    open)
+      if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
+        echo -e "  ${ORANGE:-}⚠${NC:-} Security: sshd still lets the user ${_sl_user} open a unix-socket forward. Run once as an administrator:"
+      else
+        echo -e "  ${ORANGE:-}⚠${NC:-} Biztonság: az sshd még engedi, hogy ${_sl_user} unix-socket továbbítást nyisson. Egy rendszergazda futtassa egyszer:"
+      fi
+      echo "    $_sl_cmd" ;;
+    unknown)
+      if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
+        echo -e "  ${DIM:-}The sshd unix-socket setting for ${_sl_user} cannot be checked without root. If a Bridge is paired with this machine, run once as an administrator:${NC:-}"
+      else
+        echo -e "  ${DIM:-}Az sshd unix-socket beállítása (${_sl_user}) rendszergazdai jog nélkül nem ellenőrizhető. Ha ehhez a géphez Bridge van párosítva, egy rendszergazda futtassa egyszer:${NC:-}"
+      fi
+      echo "    $_sl_cmd" ;;
+  esac
+  unset _sl_state _sl_user _sl_ref _sl_cmd
+fi
+unset _sl_cli
+
 echo ""
 if [[ "${MARVEEN_LANG:-hu}" == "en" ]]; then
   echo -e "${GREEN}✓ Update applied (${OLD_VERSION} -> ${NEW_VERSION}); restarting and health-checking...${NC}"
