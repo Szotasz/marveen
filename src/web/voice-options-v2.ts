@@ -33,7 +33,7 @@ import {
   type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
 } from './voice-token.js'
 import {
-  VOICE_LIST_CACHE_MS, VOICE_OPTIONS_MAX_BYTES, cleanVoiceName, elevenLabsVoices,
+  VOICE_LIST_CACHE_MS, VOICE_NAME_MAX, VOICE_OPTIONS_MAX_BYTES, cleanVoiceName, elevenLabsVoices,
   type VoiceListCache, type VoiceOption,
 } from './voice-options.js'
 
@@ -135,7 +135,9 @@ const shown = (raw: unknown, id: string) => {
   return name === '' ? id : name
 }
 
-interface Left { shape: number; deprecated: number }
+/** What a read left out or could not place. `language`: Gemini voices whose language code is there but not in a
+ *  measured shape (kept, for a search only, with the plain name); the other lists do not have it. */
+interface Left { shape: number; deprecated: number; language?: number }
 
 /** OpenAI's models, split by the name rules: the deprecated ones and the ids out of shape counted, not offered. */
 export async function readOpenAiModels(key: string, fetch: VoiceFetch): Promise<{ conversation: string[]; transcribe: string[]; left: Left }> {
@@ -182,25 +184,69 @@ export async function readGeminiModels(key: string, fetch: VoiceFetch): Promise<
   return { models, left }
 }
 
-/** Gemini's prebuilt voices, every page (at most VOICE_LIST_PAGES_MAX), in the save's voice shape. */
-export async function readGeminiVoices(key: string, fetch: VoiceFetch): Promise<{ voices: VoiceOption[]; left: Left }> {
-  const left: Left = { shape: 0, deprecated: 0 }
+/** A Gemini language code as the list measured it (GEMVOICENAMES1210, the 12-09 sample: aa-AA, aa-999, aaa-AA). It is
+ *  shown next to a name, so nothing else gets in. */
+export const GEMINI_LANGUAGE_RE = /^[a-z]{2,3}-(?:[A-Z]{2}|[0-9]{3})$/
+/** Between a name and its language code: "Authoritative Advisor 1 · de-DE". */
+export const GEMINI_LANGUAGE_SEP = ' \u00b7 '
+
+/** A name with something after it, still within VOICE_NAME_MAX (mxd refuses the whole list over 64 characters, so
+ *  the name gives way, never the suffix). */
+function nameWith(name: string, suffix: string): string {
+  return Array.from(name).slice(0, VOICE_NAME_MAX - Array.from(suffix).length).join('') + suffix
+}
+
+export interface GeminiVoices {
+  /** The save's voice shape: every voice, its id and its shown name. */
+  voices: VoiceOption[]
+  /** The base voices: the ones offered without a search word. */
+  base: ReadonlySet<string>
+  /** A voice's language code, where it has one in shape. */
+  language: ReadonlyMap<string, string>
+  left: Left
+}
+
+/** Gemini's prebuilt voices, every page (at most VOICE_LIST_PAGES_MAX), in the save's voice shape.
+ *
+ *  GEMVOICENAMES1210: the list repeats names across languages ("Authoritative Advisor 1" is 30 voices, one per
+ *  language), so a voice in a language is shown as "Name · language code". A base voice is one whose id does not
+ *  start with its own language code, lowercase, and a hyphen: in the 12-09 sample 2120 of 2150 ids do and the 30 that
+ *  do not are the star-named base voices (zephyr, puck, ...), which keep their plain name. A voice with no language
+ *  code counts as a base voice. A voice whose code is there but not in a measured shape is NOT a base voice (Samu
+ *  6280600883, 1.): a new code shape would otherwise move a whole language into the plain view; it waits for a
+ *  search, with its plain name, and is counted in the log line. */
+export async function readGeminiVoices(key: string, fetch: VoiceFetch): Promise<GeminiVoices> {
+  const left: Left = { shape: 0, deprecated: 0, language: 0 }
   const out = new Map<string, string>()
+  const base = new Set<string>()
+  const language = new Map<string, string>()
   let token = ''
   for (let page = 0; page < VOICE_LIST_PAGES_MAX; page++) {
     const url = `${GEMINI_API}/v1beta/voices?type=prebuilt&page_size=1000${token === '' ? '' : `&page_token=${encodeURIComponent(token)}`}`
     const body = await getJson(fetch, url, { [GEMINI_KEY_HEADER]: key })
     if (!Array.isArray(body.voices)) throw new VoiceTokenError('provider_bad_reply')
     for (const item of body.voices) {
-      const v = item as { id?: unknown; display_name?: unknown } | null
+      const v = item as { id?: unknown; display_name?: unknown; language_code?: unknown } | null
       if (!v || typeof v.id !== 'string') continue
       if (!VOICE_FIELD_RE.test(v.id)) { left.shape++; continue }
-      if (!out.has(v.id)) out.set(v.id, shown(v.display_name, v.id))
+      if (out.has(v.id)) continue
+      const given = v.language_code !== undefined && v.language_code !== null && v.language_code !== ''
+      const lang = typeof v.language_code === 'string' && GEMINI_LANGUAGE_RE.test(v.language_code) ? v.language_code : ''
+      if (lang !== '') language.set(v.id, lang)
+      if (given && lang === '') {
+        left.language!++
+        out.set(v.id, shown(v.display_name, v.id))
+      } else if (lang === '' || !v.id.startsWith(`${lang.toLowerCase()}-`)) {
+        base.add(v.id)
+        out.set(v.id, shown(v.display_name, v.id))
+      } else {
+        out.set(v.id, nameWith(shown(v.display_name, v.id), `${GEMINI_LANGUAGE_SEP}${lang}`))
+      }
     }
     token = typeof body.next_page_token === 'string' ? body.next_page_token : ''
     if (token === '') break
   }
-  return { voices: [...out].map(([id, name]) => ({ id, name })), left }
+  return { voices: [...out].map(([id, name]) => ({ id, name })), base, language, left }
 }
 
 /** The search word over a list: case-insensitive, in the id or the shown name. */
@@ -222,8 +268,45 @@ function pick(voices: readonly VoiceOption[], configured: string, query: string 
   return { voices: all.slice(0, VOICE_LIST_MAX), more: all.length > VOICE_LIST_MAX }
 }
 
+/** No two rows of one answer read the same (Marveen 94230, GEMVOICENAMES1210): a name met again gets " (2)",
+ *  " (3)" ..., within VOICE_NAME_MAX. Name and language code are unique in the measured list, so this is the guard
+ *  for a provider that one day repeats a pair. `keep`: the end of a row's name that must stay whole (its language
+ *  code), so only the part before it gives way to the number. */
+export function distinctNames(voices: readonly VoiceOption[], keep: (v: VoiceOption) => string = () => ''): VoiceOption[] {
+  const used = new Set<string>()
+  return voices.map((v) => {
+    const k = keep(v)
+    const tail = k !== '' && v.name.endsWith(k) ? k : ''
+    const head = v.name.slice(0, v.name.length - tail.length)
+    let name = v.name
+    for (let n = 2; used.has(name); n++) name = nameWith(head, `${tail} (${n})`)
+    used.add(name)
+    return name === v.name ? v : { ...v, name }
+  })
+}
+
+/** Gemini's choice (GEMVOICENAMES1210). Without a search word: the configured voice first (a base voice or not),
+ *  then the base voices only; voices_more stays true while voices wait for a search. With one: every voice whose id,
+ *  shown name or language code holds it. */
+function pickGemini(read: GeminiVoices, configured: string, query: string | undefined): { voices: VoiceOption[]; more: boolean } {
+  const want = configured.toLocaleLowerCase()
+  const keep = (v: VoiceOption) => (read.base.has(v.id) || !read.language.has(v.id) ? '' : `${GEMINI_LANGUAGE_SEP}${read.language.get(v.id)}`)
+  if (query === undefined) {
+    const offered = read.voices.filter((v) => read.base.has(v.id) || (want !== '' && v.id.toLocaleLowerCase() === want))
+    const picked = pick(offered, configured, undefined)
+    return { voices: distinctNames(picked.voices, keep), more: picked.more || offered.length < read.voices.length }
+  }
+  const q = query.normalize('NFC').toLocaleLowerCase()
+  const hits = read.voices.filter((v) => matches(v, query) || (read.language.get(v.id) ?? '').toLocaleLowerCase().includes(q))
+  const picked = pick(hits, configured, undefined)
+  return { voices: distinctNames(picked.voices, keep), more: picked.more }
+}
+
 function logLeft(provider: string, list: string, left: Left): void {
-  if (left.shape > 0 || left.deprecated > 0) logger.info({ provider, list, out_of_shape: left.shape, deprecated: left.deprecated }, 'voice options: left out of the list')
+  if (left.shape > 0 || left.deprecated > 0 || (left.language ?? 0) > 0) {
+    logger.info({ provider, list, out_of_shape: left.shape, deprecated: left.deprecated,
+      ...(left.language === undefined ? {} : { language_out_of_shape: left.language }) }, 'voice options: left out of the list')
+  }
 }
 /** The count of a fresh read, logged once as it comes in; a cache hit is not logged again (Samu 6267588182, 2.). */
 const logged = (provider: string, list: string) => <T extends { left: Left }>(read: T): T => { logLeft(provider, list, read.left); return read }
@@ -282,7 +365,7 @@ async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   try {
     if (voices.status === 'rejected') throw voices.reason
     const read = voices.value
-    const picked = pick(read.voices, configured, req.query)
+    const picked = pickGemini(read, configured, req.query)
     out.voice_choice = read.voices.length > 0
     out.voices = picked.voices
     if (picked.more) out.voices_more = true
