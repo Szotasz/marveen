@@ -11,8 +11,10 @@ import corpus from './fixtures/agent-send-exception-cases.json' with { type: 'js
 
 import loaderCorpus from './fixtures/agent-send-exception-loader-cases.json' with { type: 'json' }
 
-const accessProbe = vi.hoisted(() => ({ mode: 'stub', writablePath: null as string | null, errorCode: 'EACCES' }))
-afterEach(() => { accessProbe.mode = 'stub'; accessProbe.writablePath = null; accessProbe.errorCode = 'EACCES' })
+// executablePath: a file the stub reports as executable (X_OK) but not writable, as a root-owned node looks to an
+// agent user.
+const accessProbe = vi.hoisted(() => ({ mode: 'stub', writablePath: null as string | null, executablePath: null as string | null, errorCode: 'EACCES' }))
+afterEach(() => { accessProbe.mode = 'stub'; accessProbe.writablePath = null; accessProbe.executablePath = null; accessProbe.errorCode = 'EACCES' })
 const file = vi.hoisted(() => ({ content: '{invalid json', unreadable: false }))
 // SENDAPPROVALBIND (card f2ccb0bb round 2): the agent-side settings file the
 // gate must consult before honoring a SEND-mode exception. `null` = the file is
@@ -36,6 +38,7 @@ vi.mock('node:fs', async original => {
   return { ...fs, accessSync: (...args: Parameters<typeof fs.accessSync>) => {
     if (accessProbe.mode === 'real') return fs.accessSync(...args)
     if (String(args[0]) === accessProbe.writablePath) return
+    if (String(args[0]) === accessProbe.executablePath && args[1] === fs.constants.X_OK) return
     throw Object.assign(new Error('permission probe'), { code: accessProbe.errorCode })
   }, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
     if (String(args[0]).endsWith('/store/agent-send-exceptions.json')) {
@@ -55,10 +58,6 @@ import { scriptSourceLoadsOnlyBuiltins, scriptPathWritable, agentScriptException
 // @ts-expect-error -- plain .mjs hook script, no types
 import * as sendGate from '../../scripts/email-send-gate.mjs'
 
-// The send exception is disabled on macOS (the Node permission model was not measured there), so every
-// positive expectation is bound to the platform; the darwin branch is asserted by stubbing the platform.
-const SEND_EXCEPTION_PLATFORM = process.platform !== 'darwin'
-const itPositive = SEND_EXCEPTION_PLATFORM ? it : it.skip
 
 const { EMAIL_APPROVAL_GATE_COMMAND } = sendGate
 const { agentName } = corpus
@@ -96,24 +95,24 @@ describe('named-script exception', () => {
   it('preserves the script-send denial without an agent identity', () => {
     expect(decide(command, null)).toMatchObject({ deny: true, kind: 'script-send' })
   })
-  itPositive('allows the exact send with verified recipients', () => {
+  it('allows the exact send with verified recipients', () => {
     expect(decide()).toEqual({ deny: false, kind: 'script-exception' })
     expect(agentScriptException(command, agentName, config)).toEqual({
       script: entry.scripts[0].path, mode: 'send', envelopeSha256: 'a'.repeat(64), to: 'verified@example.invalid', cc: 'copy@example.invalid',
       subject: 'Example subject', bodyFile: '/absolute/path/to/body.txt', attach: ['/absolute/path/to/attachment.bin'],
     })
   })
-  itPositive('allows a draft with verified recipients', () => {
+  it('allows a draft with verified recipients', () => {
     expect(decide(draftCommand)).toEqual({ deny: false, kind: 'script-exception' })
   })
-  itPositive('denies an unverified draft recipient', () => {
+  it('denies an unverified draft recipient', () => {
     expect(decide(draftCommand.replace('verified@', 'unknown@')))
       .toMatchObject({ deny: true, kind: 'unverified-recipient' })
   })
-  itPositive('checks cc as well as to', () => {
+  it('checks cc as well as to', () => {
     expect(decide(command.replace('copy@', 'unknown@'))).toMatchObject({ deny: true, kind: 'unverified-recipient' })
   })
-  itPositive('denies an unparseable recipient', () => {
+  it('denies an unparseable recipient', () => {
     expect(decide(command.replace('verified@example.invalid', 'invalid@')))
       .toMatchObject({ deny: true, kind: 'unparseable-recipient' })
   })
@@ -200,7 +199,7 @@ describe('parser conformance (also read by email-approval-gate-script-exception.
     }
   })
   for (const c of cases) it(c.name, () => {
-    expect(Boolean(agentScriptException(c.command, agentName, config))).toBe(c.match && SEND_EXCEPTION_PLATFORM)
+    expect(Boolean(agentScriptException(c.command, agentName, config))).toBe(c.match)
   })
 })
 
@@ -218,7 +217,7 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     file.content = '{invalid json'
   })
 
-  itPositive('denies the send while the gate hook is not bound: missing, unreadable, or hook-less settings', () => {
+  it('denies the send while the gate hook is not bound: missing, unreadable, or hook-less settings', () => {
     agentSettings.content = null // no settings file at all (grant postdates the spawn)
     expect(decide()).toMatchObject({ deny: true, kind: 'approval-gate-unbound' })
     agentSettings.content = '{invalid json' // unreadable settings
@@ -238,21 +237,21 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     expect(msg.toLowerCase()).toContain('respawn')
   })
 
-  itPositive('allows the send again once the hook is bound', () => {
+  it('allows the send again once the hook is bound', () => {
     agentSettings.content = null
     expect(decide().deny).toBe(true)
     agentSettings.content = boundSettings
     expect(decide()).toEqual({ deny: false, kind: 'script-exception' })
   })
 
-  itPositive('a hook elsewhere in the file does not satisfy the binding: only PreToolUse counts', () => {
+  it('a hook elsewhere in the file does not satisfy the binding: only PreToolUse counts', () => {
     agentSettings.content = JSON.stringify({ hooks: { PostToolUse: [
       { matcher: '.*send_email.*', hooks: [{ type: 'command', command: EMAIL_APPROVAL_GATE_COMMAND }] },
     ] } })
     expect(decide()).toMatchObject({ deny: true, kind: 'approval-gate-unbound' })
   })
 
-  itPositive('a command that only mentions the gate is not the binding', () => {
+  it('a command that only mentions the gate is not the binding', () => {
     for (const command of [
       `${EMAIL_APPROVAL_GATE_COMMAND} --stale`,
       'echo email-approval-gate.py',
@@ -265,7 +264,7 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     }
   })
 
-  itPositive('the exact hook next to sibling hooks in the same entry is bound', () => {
+  it('the exact hook next to sibling hooks in the same entry is bound', () => {
     agentSettings.content = JSON.stringify({ hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [
         { type: 'command', command: 'echo sibling' },
@@ -275,7 +274,7 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     expect(decide()).toEqual({ deny: false, kind: 'script-exception' })
   })
 
-  itPositive('a lookalike entry does not hide an exact entry', () => {
+  it('a lookalike entry does not hide an exact entry', () => {
     agentSettings.content = JSON.stringify({ hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [{ type: 'command', command: `${EMAIL_APPROVAL_GATE_COMMAND} --stale`, timeout: 10 }] },
       { matcher: 'Bash', hooks: [{ type: 'command', command: EMAIL_APPROVAL_GATE_COMMAND, timeout: 10 }] },
@@ -283,14 +282,14 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     expect(decide()).toEqual({ deny: false, kind: 'script-exception' })
   })
 
-  itPositive('drafts are untouched by the binding check', () => {
+  it('drafts are untouched by the binding check', () => {
     for (const content of [null, '{invalid json', boundSettings]) {
       agentSettings.content = content
       expect(decide(draftCommand)).toEqual({ deny: false, kind: 'script-exception' })
     }
   })
 
-  itPositive('an unbound gate still verifies recipients first on no other path: the deny is the binding one', () => {
+  it('an unbound gate still verifies recipients first on no other path: the deny is the binding one', () => {
     agentSettings.content = null
     // The binding deny wins even for an unverified recipient: without the py
     // gate bound, no approval-level enforcement exists at all, so the call must
@@ -298,7 +297,7 @@ describe('send exception requires the bound approval gate (SEND mode only)', () 
     expect(decide(command.replace('verified@', 'unknown@'))).toMatchObject({ deny: true, kind: 'approval-gate-unbound' })
   })
 
-  itPositive('MAIN_AGENT_ID resolves the home settings file, same fail-closed rule', () => {
+  it('MAIN_AGENT_ID resolves the home settings file, same fail-closed rule', () => {
     envFile.content = `MAIN_AGENT_ID=${agentName}\n`
     agentSettings.content = boundSettings // the agents/<name> file is NOT consulted for the main id
     homeSettings.content = null
@@ -376,7 +375,7 @@ describe('the grant binds the script content (sha256, checked per invocation)', 
   // sanctioned shape, so only the content binding can fail it
   const commandAt = (granted: string) => corpus.cases[0].command.replaceAll('/absolute/path/to/runner.ext', granted)
 
-  itPositive('(a) script content changed after the grant -> no exception', () => {
+  it('(a) script content changed after the grant -> no exception', () => {
     expect(agentScriptException(command, agentName, config)).not.toBeNull()
     writeFileSync(scriptFile, '#!/usr/bin/env node\nconsole.log("tampered runner")\n')
     expect(agentScriptException(command, agentName, config)).toBeNull()
@@ -473,7 +472,7 @@ describe('script path writability', () => {
       expect(scriptPathWritable(scriptFile)).toBe(expected)
     }
   })
-  itPositive('a root runner never gets the exception', () => {
+  it('a root runner never gets the exception', () => {
     accessProbe.mode = 'stub'
     accessProbe.writablePath = null
     accessProbe.errorCode = 'EACCES'
@@ -488,7 +487,7 @@ describe('script path writability', () => {
       geteuid.mockRestore()
     }
   })
-  itPositive('refuses a symlinked path even when nothing is writable', () => {
+  it('refuses a symlinked path even when nothing is writable', () => {
     const targetParent = mkdtempSync(join(tmpdir(), 'agent-send-target-'))
     const target = join(targetParent, 'real')
     const linkDir = mkdtempSync(join(tmpdir(), 'agent-send-link-'))
@@ -537,14 +536,14 @@ describe('loader and reserved envelope digest enforcement', () => {
       expect(validAgentSendException({ ...entry, [list]: [...entry[list], '--envelope-sha256'] })).toBe(false)
     })
   }
-  itPositive('returns the valid send digest and keeps drafts unbound', () => {
+  it('returns the valid send digest and keeps drafts unbound', () => {
     expect(agentScriptException(command, agentName, config).envelopeSha256).toBe('a'.repeat(64))
     expect(agentScriptException(draftCommand, agentName, config)).not.toHaveProperty('envelopeSha256')
   })
 })
 
 describe('Node permission runtime and optional readFiles', () => {
-  itPositive('accepts only regular or missing read grants', () => {
+  it('accepts only regular or missing read grants', () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agent-send-read-grants-')))
     try {
       const body = join(dir, 'body.txt')
@@ -631,9 +630,9 @@ describe('Node permission runtime and optional readFiles', () => {
       setNodeVersionProbeOverride(null)
       expect(agentScriptException(command, agentName, config)).toBeNull()
       expect(existsSync(join(dir, 'ran'))).toBe(false)
-      // Positive control: the same command with a trusted runtime still gets the exception on Linux.
+      // Positive control: the same command with a trusted runtime still gets the exception.
       setNodeVersionProbeOverride(() => 'v22.22.2')
-      expect(Boolean(agentScriptException(command, agentName, config))).toBe(SEND_EXCEPTION_PLATFORM)
+      expect(agentScriptException(command, agentName, config)).not.toBeNull()
     } finally {
       if (previousPath === undefined) delete process.env.PATH
       else process.env.PATH = previousPath
@@ -651,7 +650,7 @@ describe('Node permission runtime and optional readFiles', () => {
     setNodeVersionProbeOverride(() => version)
     expect(agentScriptException(command, agentName, config)).toBeNull()
   })
-  itPositive('probes only after every other check', () => {
+  it('probes only after every other check', () => {
     const probe = vi.fn(() => 'v22.22.2')
     setNodeVersionProbeOverride(probe)
     expect(agentScriptException(command + ' --unknown value', agentName, config)).toBeNull()
@@ -659,15 +658,59 @@ describe('Node permission runtime and optional readFiles', () => {
     expect(agentScriptException(command, agentName, config)).not.toBeNull()
     expect(probe).toHaveBeenCalledWith('node')
   })
-  it('fails closed on macOS', () => {
-    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-    try {
-      Object.defineProperty(process, 'platform', { value: 'darwin' })
-      expect(agentScriptException(command, agentName, config)).toBeNull()
-      for (const c of cases.filter(c => c.match)) {
-        expect(agentScriptException(c.command, agentName, config), c.name).toBeNull()
+  // NOVAMACSEND1209: macOS has no platform branch any more; the interpreter rule decides there as on Linux. The
+  // three cases run the REAL version probe (no override) on a planted node first on PATH, with the platform
+  // stubbed to darwin. The access stub stands for the owner: executablePath = runnable but not writable by the
+  // agent user (a root-owned file), writablePath = writable by the agent user. The granted temp script counts as
+  // unwritable throughout, so a refusal can only come from the interpreter.
+  describe('macOS: the exception follows the interpreter rule', () => {
+    const onDarwin = (run: (dir: string) => void) => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agent-send-darwin-node-')))
+      const previousPath = process.env.PATH
+      try {
+        Object.defineProperty(process, 'platform', { value: 'darwin' })
+        mkdirSync(join(dir, 'bin'))
+        process.env.PATH = `${dir}/bin:${previousPath ?? '/usr/bin:/bin'}`
+        accessProbe.mode = 'stub'
+        setNodeVersionProbeOverride(null)
+        run(dir)
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+        if (previousPath === undefined) delete process.env.PATH
+        else process.env.PATH = previousPath
+        rmSync(dir, { recursive: true, force: true })
       }
-    } finally { Object.defineProperty(process, 'platform', platform) }
+    }
+    const nodeBody = (dir: string) => `#!/bin/sh\ntouch '${dir}/ran'\necho v22.22.2\n`
+    it('(a) a root-owned real node file gets the exception, and its version is probed', () => onDarwin(dir => {
+      writeFileSync(join(dir, 'bin', 'node'), nodeBody(dir), { mode: 0o755 })
+      accessProbe.executablePath = `${dir}/bin/node`
+      expect(resolveNodeInterpreter('node')).toBe(`${dir}/bin/node`)
+      expect(scriptPathWritable(`${dir}/bin/node`)).toBe(false)
+      expect(agentScriptException(command, agentName, config)).not.toBeNull()
+      expect(existsSync(join(dir, 'ran'))).toBe(true) // the real probe ran this node
+    }))
+    it('(b) a symlinked node (the Homebrew shape) is refused and never run', () => onDarwin(dir => {
+      const cellar = join(dir, 'Cellar', 'node', '22.22.2', 'bin')
+      mkdirSync(cellar, { recursive: true })
+      writeFileSync(join(cellar, 'node'), nodeBody(dir), { mode: 0o755 })
+      symlinkSync(join(cellar, 'node'), join(dir, 'bin', 'node'))
+      // Even with nothing writable, the link alone refuses it.
+      accessProbe.executablePath = `${dir}/bin/node`
+      expect(resolveNodeInterpreter('node')).toBe(`${dir}/bin/node`)
+      expect(scriptPathWritable(`${dir}/bin/node`)).toBe(true)
+      expect(agentScriptException(command, agentName, config)).toBeNull()
+      expect(existsSync(join(dir, 'ran'))).toBe(false)
+    }))
+    it('(c) a real node file the agent user can write (the nvm shape) is refused and never run', () => onDarwin(dir => {
+      writeFileSync(join(dir, 'bin', 'node'), nodeBody(dir), { mode: 0o755 })
+      accessProbe.writablePath = `${dir}/bin/node`
+      expect(resolveNodeInterpreter('node')).toBe(`${dir}/bin/node`)
+      expect(scriptPathWritable(`${dir}/bin/node`)).toBe(true)
+      expect(agentScriptException(command, agentName, config)).toBeNull()
+      expect(existsSync(join(dir, 'ran'))).toBe(false)
+    }))
   })
   it('real probe returns the Node version when node is on PATH', async ctx => {
     // accessSync is mocked for the script permission tests; use real fs for this control.

@@ -123,8 +123,30 @@ https://nodejs.org/api/cli.html, `--permission`) record it as stable from
 v22.13.0 and v23.5.0. These minimums are taken from the docs; only v22.22.2
 was measured locally.
 
-**macOS receives no exception** because the permission model was not measured
-there. This is a belt against accidental loading, not a sandbox against
+**macOS gets the exception under the same rules as Linux.** The permission
+model was measured there (NOVAMACSEND1209: Darwin 25.5 arm64, Node v22.22.3): every Linux-measured statement on this page held, and the
+macOS-specific aliases (letter case, `/tmp` and `/private/tmp`, the
+`/System/Volumes/Data` firmlink) were all refused, none widened a grant.
+What decides on a Mac is the interpreter rule above:
+
+- It works only with a root-owned node that is a real file, for example at
+  `/usr/local/bin/node`. The official nodejs.org macOS installer is expected
+  to put one there; that installer was not measured. If a Homebrew directory
+  comes first on `PATH`, the command must name `/usr/local/bin/node`
+  explicitly.
+- A Homebrew node (`/opt/homebrew/bin/node` is a symlink into a user-owned
+  tree) and an nvm node (a real file in a user-writable directory) are
+  refused, and the gate never runs them.
+- A root-owned copy of a Homebrew node binary is not a fix. That binary loads
+  its libraries (libuv, OpenSSL, ICU, SQLite and libnode) from the
+  user-writable Homebrew prefix, and the gate checks only the binary's own
+  path, not the libraries it loads. Use a build that links only system
+  libraries (check it with `otool -L`).
+- The granted script follows the same rule: it must sit in a root-owned
+  directory, and its path must be written without symlinks (on macOS `/tmp`,
+  `/var` and `/etc` are symlinks into `/private`).
+
+This is a belt against accidental loading, not a sandbox against
 malicious code: the script is hash-bound and Node refuses reads outside the
 list, writes and child processes. Network is open in the measured runtime;
 the trust boundary for `NODE_OPTIONS` and shell start-up files is unchanged.
@@ -238,8 +260,8 @@ to a stored draft). For such a script the operator can add a top-level
 The gate passes such a run without a recipient check, an envelope digest or
 an approval-hook binding. Everything else of the script grant stays: the
 content hash and loader scan on every invocation, the unwritable and
-symlink-free script path, the exact interpreter list, `--permission`, the
-macOS refusal and the Node version floor.
+symlink-free script path, the exact interpreter list and its trust rule (on
+macOS as on Linux), `--permission` and the Node version floor.
 
 The limit of this grant: the script's proof of approval (its stored draft,
 reply code or state under `readFiles`, `readDir` and `writeDir`) lives where

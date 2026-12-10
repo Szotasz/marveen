@@ -451,10 +451,11 @@ function literalPermissionInvocation(cmd) {
 // NOT a sandbox against malicious code: network is open; NODE_OPTIONS trust is unchanged. The interpreter the
 // shell would run (PATH resolved at gate time) must pass the same rule as the script: no symlink, no writable
 // path component, not root -- or there is no exception, and it is never executed.
-// macOS fails closed because the permission model was not measured there.
+// macOS gets the same rule: the permission model was measured there as well (docs/agent-send-exceptions.md).
+// What keeps a typical Mac node (Homebrew, nvm: a symlink in a user-writable tree) out is the interpreter
+// rule above, not the platform.
 // Keep in sync with agent_script_exception in scripts/hooks/email-approval-gate.py.
 export function agentScriptException(cmd, agentName, config) {
-  if (process.platform === 'darwin') return null
   if (!agentName || !Object.hasOwn(config?.agents ?? {}, agentName)) return null
   const entry = config.agents[agentName]
   if (!validAgentSendException(entry)) return null
@@ -520,10 +521,9 @@ function grantedDirectoryAcceptable(path) {
 // Reads: the script (required), readFiles, readDir and writeDir (a script that writes its state reads it
 // back; Node 22 grants no read for a write grant). Writes: writeDir only. Every flag once, except a
 // repeatableArgs flag; a value never starts with '-'. No envelope and no recipients: the pinned script is
-// the approval gate. Same SCRIPTBIND, loader scan, interpreter rule, darwin refusal and version probe.
+// the approval gate. Same SCRIPTBIND, loader scan, interpreter rule and version probe, on Linux and macOS.
 // Measured on Node 22.22: a directory grant covers its subtree, and ',' is part of the path, not a list.
 export function agentSelfGatedException(cmd, agentName, config) {
-  if (process.platform === 'darwin') return null
   if (!agentName || !Object.hasOwn(config?.selfGated ?? {}, agentName)) return null
   // An "agents" grant for the same name wins; readAgentSendExceptions drops the selfGated entry as well.
   if (Object.hasOwn(config?.agents ?? {}, agentName)) return null
