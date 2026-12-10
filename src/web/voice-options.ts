@@ -10,7 +10,8 @@
 //
 // THE VOICES:
 //   - OpenAI and Gemini: from the owner-gated settings (D1, Samu 38880): the configured voice and the list setting.
-//     No voice name is written in this code (Samu 38721). These voices are the app's to choose.
+//     These voices are the app's to choose. While OpenAI's list setting is empty, its documented Realtime voices are
+//     offered (OPENAI_DEFAULT_VOICES, OPENAIVOICEDEFAULT1210, owner request 2026-12-10); Gemini has no default.
 //   - ElevenLabs: GET /v2/voices with the owner's key, a free read (Marveen 91560, 2.). The voice of a call is the
 //     provider agent's, so here the list is to listen to only (D2, Marveen 91782): voice_choice is always false.
 //     The read is cached for VOICE_LIST_CACHE_MS, bound to the key's fingerprint (Dani 38891, 5.).

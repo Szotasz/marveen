@@ -29,7 +29,7 @@ import { createHash } from 'node:crypto'
 import { logger } from '../logger.js'
 import {
   GEMINI_API, GEMINI_KEY_HEADER, OPENAI_API, OPENAI_MODEL_RE, OPENAI_VOICE_RE, VOICE_FIELD_RE, VOICE_LIST_MAX,
-  VoiceTokenError, liveVoiceProviders, parseVoiceList, pickVoiceProvider,
+  VoiceTokenError, liveVoiceProviders, openAiVoices, pickVoiceProvider,
   type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
 } from './voice-token.js'
 import {
@@ -236,10 +236,9 @@ async function openAiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   const model = stored('VOICE_LIVE_OPENAI_MODEL')
   if (VOICE_MODEL_ID_RE.test(model)) out.model = model
   const transcribe = stored('VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL')
-  // The install's voices (no provider list call exists): the configured one and the list setting.
+  // The install's voices (no provider list call exists): the same list the save and the token issuer measure against.
   const configured = stored('VOICE_LIVE_OPENAI_VOICE')
-  const listed = parseVoiceList(stored('VOICE_LIVE_OPENAI_VOICES'), OPENAI_VOICE_RE) ?? []
-  const own = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
+  const own = openAiVoices(deps.setting).map((v) => ({ id: v, name: v }))
   if (key === null) return out
   try {
     const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
@@ -350,14 +349,12 @@ export function queryOk(q: string): boolean {
 /** GROMZOVOICEPICKER1208, the save: the lists one provider's choice is measured against, from the same cached reads
  *  as the version 2 list (Dani 39500 (3)). A list that could not be read is null: the save answers list_unavailable
  *  for a value that needs it, never a regex-only fallback. The voices carry their shown names for the owner's
- *  notice. OpenAI's voices are the install's setting list (it has no voice list call), never null. The models are capped as in
+ *  notice. OpenAI's voices are openAiVoices (it has no voice list call), never null. The models are capped as in
  *  the list: what the list cannot offer cannot be saved (card 40050, 4.). */
 export interface SaveLists { models: string[] | null; transcribe: string[] | null; voices: VoiceOption[] | null }
 export async function providerLists(provider: string, key: string, deps: VoiceOptionsV2Deps): Promise<SaveLists> {
   if (provider === 'openai') {
-    const configured = deps.setting('VOICE_LIVE_OPENAI_VOICE').trim()
-    const listed = parseVoiceList(deps.setting('VOICE_LIVE_OPENAI_VOICES').trim(), OPENAI_VOICE_RE) ?? []
-    const voices = [...(OPENAI_VOICE_RE.test(configured) ? [configured] : []), ...listed.filter((v) => v !== configured)].map((v) => ({ id: v, name: v }))
+    const voices = openAiVoices(deps.setting).map((v) => ({ id: v, name: v }))
     try {
       const read = await cached(deps, 'openai-models', key, () => readOpenAiModels(key, deps.fetch).then(logged('openai', 'models')))
       return { models: read.conversation.slice(0, VOICE_MODELS_MAX), transcribe: read.transcribe.slice(0, VOICE_MODELS_MAX), voices }

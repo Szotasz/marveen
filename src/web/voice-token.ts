@@ -82,12 +82,14 @@ export function parseVoiceList(raw: string, shape: RegExp): string[] | null {
 }
 
 /** The choosable voices of a provider whose voice is a setting: the configured voice first, then the list setting's
- *  other voices, at most VOICE_LIST_MAX in all; the configured voice is always on it (Samu 38880, 2.). A list setting
- *  that does not parse offers the configured voice only. [] while no voice is configured. */
-export function settingVoices(setting: (key: string) => string, voiceKey: string, listKey: string, shape: RegExp): string[] {
+ *  other voices, at most VOICE_LIST_MAX in all; the configured voice is always on it (Samu 38880, 2.). An EMPTY list
+ *  setting offers `defaults` (OPENAIVOICEDEFAULT1210); a list setting that does not parse offers the configured voice
+ *  only. [] while no voice is configured. */
+export function settingVoices(setting: (key: string) => string, voiceKey: string, listKey: string, shape: RegExp, defaults: readonly string[] = []): string[] {
   const configured = setting(voiceKey).trim()
   if (!shape.test(configured)) return []
-  const listed = parseVoiceList(setting(listKey), shape) ?? []
+  const raw = setting(listKey).trim()
+  const listed = raw === '' ? defaults.filter((v) => shape.test(v)) : parseVoiceList(raw, shape) ?? []
   return [configured, ...listed.filter((v) => v !== configured)].slice(0, VOICE_LIST_MAX)
 }
 
@@ -259,13 +261,27 @@ export const elevenLabsVoice: VoiceProviderAdapter = {
 // ---------------------------------------------------------------------------------------------------------------
 
 export const OPENAI_API = 'https://api.openai.com'
-// NO model or voice name is written here (Samu 38721): the names in the provider's documentation are a reading, not
-// a measurement, until the owner's key lists them live. They come from the owner-gated settings below, and the
-// adapter is not configured until all of them are set.
+// NO model name is written here (Samu 38721): the models come from the owner's key, live. The model, the voice and
+// the transcription model come from the owner-gated settings below, and the adapter is not configured until all of
+// them are set. The one exception is the default voice list below (owner request, 2026-12-10).
 /** A model name as the settings take it. */
 export const OPENAI_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 /** A built-in voice name as the settings take it. */
 export const OPENAI_VOICE_RE = /^[a-z][a-z0-9_-]{0,31}$/
+/** OpenAI's built-in Realtime voices, the choosable list while VOICE_LIVE_OPENAI_VOICES is empty (OPENAIVOICEDEFAULT1210:
+ *  owner request on 2026-12-10, Marveen 93999; it replaces the "no voice name in the code" rule of
+ *  GROMZOVOICEPROVIDER1207 5a for this list only). OpenAI has NO voice list call, so this is the provider's
+ *  documentation, not a measurement: https://developers.openai.com/api/docs/guides/realtime-conversations, read on
+ *  2026-12-10. Whether the chosen model takes every one of them shows only when a call starts. A non-empty setting
+ *  replaces this list. */
+export const OPENAI_DEFAULT_VOICES: readonly string[] = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse', 'marin', 'cedar']
+
+/** The OpenAI voices the app may choose: the configured voice first, then the list setting, or the documented list
+ *  while that setting is empty. The ONE source for the app's list, the save and the token issuer, so the picker never
+ *  offers a voice that the save or the issuer refuses. [] while no voice is configured. */
+export function openAiVoices(setting: (key: string) => string): string[] {
+  return settingVoices(setting, 'VOICE_LIVE_OPENAI_VOICE', 'VOICE_LIVE_OPENAI_VOICES', OPENAI_VOICE_RE, OPENAI_DEFAULT_VOICES)
+}
 /** How long the client secret may START a session (Dani 38703, 2b). */
 export const OPENAI_SECRET_TTL_S = 60
 
@@ -333,7 +349,7 @@ export const openAiVoice: VoiceProviderAdapter = {
   // The vault id, the model, the voice and the transcription model (Samu 38721, 38745); the rest is this module's.
   configured: (setting) => VAULT_ID_RE.test(setting('VOICE_LIVE_OPENAI_VAULT_ID').trim()) && openAiSessionSettings(setting) !== null,
   secretId: (setting) => setting('VOICE_LIVE_OPENAI_VAULT_ID').trim(),
-  voices: (setting) => settingVoices(setting, 'VOICE_LIVE_OPENAI_VOICE', 'VOICE_LIVE_OPENAI_VOICES', OPENAI_VOICE_RE),
+  voices: (setting) => openAiVoices(setting),
   async mint({ key, main, voice, setting, fetch, call }) {
     const configured = openAiSessionSettings(setting)
     if (configured === null) throw new VoiceTokenError('provider_not_enabled')
