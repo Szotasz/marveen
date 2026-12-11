@@ -14,7 +14,8 @@
 //     thread reply is not in the history, so in v1 a write from a thread is refused as not-found;
 //   - the author is the owner and it is plain owner text: no subtype, no bot_id, no app_id (byOwner);
 //   - it was never edited;
-//   - its text, unescaped and with the leading "!" read as "/", is the dispatched text;
+//   - its text, unescaped and with the leading "!" read as "/", is a single-line command (the hook's acceptance rule,
+//     command_prompt.SLACK_COMMAND_RX) and is the dispatched text;
 //   - users.info: the owner is a human account (not a bot, not an app user, not deleted);
 //   - last, the single-use claim (the same table as Telegram, keyed by (chat, ts)), so a refused check never burns it.
 // Slack's read methods take form fields (approval-slack.ts slackForm), and the token is only ever in a request header,
@@ -31,7 +32,7 @@ export const SLACK_TS_RX = /^[0-9]{9,11}\.[0-9]{6}$/
 
 export type SlackEvidenceRefusal =
   | 'no-message-id' | 'not-dm' | 'too-old' | 'no-token' | 'not-owner-dm' | 'not-found' | 'not-owner' | 'edited'
-  | 'text-mismatch' | 'owner-not-human' | 'rate-limited' | 'slack-error' | 'already-used'
+  | 'not-a-command' | 'text-mismatch' | 'owner-not-human' | 'rate-limited' | 'slack-error' | 'already-used'
 export type SlackEvidenceVerdict = { ok: true } | { ok: false; reason: SlackEvidenceRefusal }
 
 export interface SlackEvidenceRequest {
@@ -72,6 +73,19 @@ export function slackStoredCommandText(stored: string): string {
 
 const refuse = (reason: SlackEvidenceRefusal): SlackEvidenceVerdict => ({ ok: false, reason })
 
+// The hook takes a Slack body as a command only when it is ONE line, "!word" or "/word", then whitespace or the end
+// (command_prompt.SLACK_COMMAND_RX; the stored text here already has its "!" read as "/"). The read-back re-applies it
+// (the review's F2): without it a multi-line owner message that the hook passed to the model ("!stop" then "nem, csak
+// kérdezem") could still be run as a write by anyone posting the dispatch directly with the same text. Every line
+// break Slack or Unicode knows counts, not only "\n": stricter than the hook is fine, a refusal is one line.
+const STORED_COMMAND_RX = /^\/[A-Za-z][A-Za-z0-9_]{0,31}(?:\s|$)/
+const LINE_BREAK_RX = /[\n\r\u2028\u2029\u0085\v\f]/
+
+/** Is the stored message, as slackStoredCommandText gives it, one line that the hook would take as a command? */
+export function isSingleLineSlackCommand(stored: string): boolean {
+  return STORED_COMMAND_RX.test(stored) && !LINE_BREAK_RX.test(stored)
+}
+
 /** conversations.info: is `chatId` the 1:1 IM between the main bot and the owner? 'slack-error' when Slack answered
  * not-ok; a transport error or a rate limit is thrown (SlackRateLimited), for the caller to map. */
 async function imOfOwner(call: SlackCall, chatId: string, ownerUserId: string): Promise<boolean | 'slack-error'> {
@@ -101,7 +115,10 @@ export async function checkSlackWriteEvidence(
     if (!m || m.ts !== req.ts) return refuse('not-found')
     if (!byOwner(m, req.ownerUserId)) return refuse('not-owner')
     if (m.edited !== undefined) return refuse('edited')
-    if (typeof m.text !== 'string' || slackStoredCommandText(m.text) !== normalizeDispatchedText(req.text)) return refuse('text-mismatch')
+    if (typeof m.text !== 'string') return refuse('text-mismatch')
+    const stored = slackStoredCommandText(m.text)
+    if (!isSingleLineSlackCommand(stored)) return refuse('not-a-command')
+    if (stored !== normalizeDispatchedText(req.text)) return refuse('text-mismatch')
     const u = await call('users.info', { user: req.ownerUserId })
     const user = u.user as { id?: unknown; is_bot?: unknown; is_app_user?: unknown; deleted?: unknown } | undefined
     if (u.ok !== true || !user || user.id !== req.ownerUserId) return refuse('slack-error')

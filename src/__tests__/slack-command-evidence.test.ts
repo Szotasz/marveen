@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import { initDatabase } from '../db.js'
 import { SlackRateLimited, type SlackCall } from '../approval-slack.js'
 import { checkSlackWriteEvidence, slackStoredCommandText, normalizeDispatchedText, liveSlackCommandCaller, SLACK_WRITE_EVIDENCE_REPLY, type SlackEvidenceRequest,
-  checkSlackOwnerDm, clearSlackOwnerDmCacheForTest } from '../web/slack-command-evidence.js'
+  checkSlackOwnerDm, clearSlackOwnerDmCacheForTest, isSingleLineSlackCommand } from '../web/slack-command-evidence.js'
 
 const OWNER = 'U0OWNER01'
 const DM = 'D0OWNERDM1'
@@ -74,6 +74,30 @@ describe('checkSlackWriteEvidence', () => {
     const c = claimSpy()
     expect(await checkSlackWriteEvidence(r, world(w as Parameters<typeof world>[0]).call, c.claim)).toEqual({ ok: false, reason })
     expect(c.seen).toEqual([])
+  })
+
+  // Review F2: the hook passes only a single-line "!word" (or "/word") as a command; the read-back holds the stored
+  // message to the same rule, so a multi-line owner message cannot be run by posting the dispatch with its text.
+  it.each([
+    ['a second line', '!stop\nnem, csak kérdezem'],
+    ['a carriage return', '!stop\rnem'],
+    ['a Unicode line separator', '!stop\u2028nem'],
+    ['a paragraph separator', '!stop a\u2029b'],
+    ['no command prefix', 'stop now'],
+    ['a bot suffix the hook does not take', '!stop@marveen now'],
+    ['"! word" with a space', '! stop now'],
+  ])('the stored message is not a single-line command: not-a-command, not claimed (%s)', async (_label, stored) => {
+    const c = claimSpy()
+    const dispatched = stored.startsWith('!') ? `/${stored.slice(1)}` : stored
+    const r = await checkSlackWriteEvidence(req({ text: dispatched }), world({ message: { ts: TS, user: OWNER, text: stored } }).call, c.claim)
+    expect(r).toEqual({ ok: false, reason: 'not-a-command' })
+    expect(c.seen).toEqual([])
+  })
+
+  it('a single line passes the shape check, with or without arguments, "!" or a literal "/"', () => {
+    for (const t of ['/stop', '/stop a b', '/model opus 2h', '/stop\ta']) expect(isSingleLineSlackCommand(t), t).toBe(true)
+    for (const t of ['/stop\n', 'x/stop', '/1stop', '/']) expect(isSingleLineSlackCommand(t), JSON.stringify(t)).toBe(false)
+    expect(isSingleLineSlackCommand(slackStoredCommandText('  !stop a &amp; b  '))).toBe(true)
   })
 
   it('without a bot token there is nothing to read back with: no-token', async () => {

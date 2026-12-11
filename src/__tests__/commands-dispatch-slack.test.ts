@@ -359,6 +359,20 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     expect(runs).toBe(3)
   })
 
+  // Review F2: the owner wrote a two-line message (the hook passed it to the model, nothing ran); an agent holding the
+  // dashboard token posts the dispatch itself with that message's ts and text.
+  it('a multi-line owner message dispatched directly with the same text: refused (not-a-command), nothing runs', async () => {
+    registerCommand({ name: 'stop', kind: 'write', description: 'fagyasztás', run: async () => { writes++ } })
+    ident.writes = true
+    ident.token = BOT_TOKEN
+    const ts = freshTs()
+    slackWorld({ message: { ts, user: OWNER, type: 'message', text: '!stop\nnem, csak kérdezem' } })
+    const r = await post({ text: '/stop\nnem, csak kérdezem', chatId: DM, provider: 'slack', userId: OWNER, messageId: ts })
+    expect(r.body.outcome).toBe('write-evidence-refused')
+    expect(r.body.replies).toEqual([expect.stringContaining('(not-a-command)')])
+    expect(writes).toBe(0)
+  })
+
   it('the Telegram path is unchanged: no provider -> the Telegram owner chat decides, the Slack fields are ignored', async () => {
     const r = await post({ text: '/status', chatId: '42', userId: OWNER })
     expect(r.body).toEqual({ handled: true, outcome: 'ran', replies: ['minden rendben'] })
