@@ -82,7 +82,9 @@ if policy:
     command = ('command -v python3 >/dev/null 2>&1 || { echo "%s" >&2; exit 2; }; '
                'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 %s; else %s; fi; rc=$?; '
                '[ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "%s" >&2; exit 2; }; exit "$rc"' % (miss, run, run, fail))
-    data["hooks"] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}
+    # HOOKONFAILURE1203: gateHookHandler() in src/web/agent-scaffold.ts, same keys in the same order.
+    data["hooks"] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10,
+                                                                 "onFailure": "block"}]}]}
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".main-extra-", suffix=".tmp")
 with os.fdopen(fd, "w") as f:
     json.dump(data, f, indent=2)

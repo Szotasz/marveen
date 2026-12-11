@@ -197,7 +197,8 @@ describe('send exception hook wiring', () => {
 describe('approval-gate removal is exact-command', () => {
   // The exact command the scaffold writes into a sub-agent's settings.
   const approvalCommand = EMAIL_APPROVAL_COMMAND
-  const approvalHook = { type: 'command', command: approvalCommand, timeout: 10 }
+  // HOOKONFAILURE1203: the injector writes the gate with onFailure "block"
+  const approvalHook = { type: 'command', command: approvalCommand, timeout: 10, onFailure: 'block' }
   const siblingHook = { type: 'command', command: 'echo sibling', timeout: 5 }
   const exactApprovalHooks = (settings: Record<string, unknown>) =>
     entries(settings)

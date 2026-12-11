@@ -10,7 +10,10 @@ of theirs is used.
 
 The fingerprint is sha256 over [event, matcher, [command of each handler]]
 (a non-command handler contributes its prompt / url). Timeouts are NOT part of
-it: raising a timeout is not a behaviour change worth a metadata edit.
+it: raising a timeout is not a behaviour change worth a metadata edit. A
+handler's onFailure IS part of it whenever it differs from what the command
+implies ("block" for a fail-closed gate, the CLI default "continue" for any
+other hook): see handler_fingerprint_part (HOOKONFAILURE1203).
 
 Validation fails (exit 1) on:
   MISSING_METADATA  a matcher group in settings has no metadata entry
@@ -20,6 +23,9 @@ Validation fails (exit 1) on:
   MISSING_SCRIPT    a hook command names a script file that does not exist
   FORBIDDEN_KEY     a key outside the Claude Code hook schema (id, description...)
   SCHEMA            structurally broken hooks block
+  FAIL_OPEN_GATE    a fail-closed gate (FAIL_CLOSED_MARK in its command) whose
+                    onFailure is missing or "continue" (HOOKONFAILURE1203);
+                    --update cannot silence it
   BAD_METADATA      malformed sidecar (bad index, duplicate id, ...)
   GATE_*            gate flag and the effective lock list disagree (the
                     built-in hook_switches.DEFAULT_NON_DISABLEABLE plus the
@@ -68,7 +74,16 @@ GROUP_KEYS = frozenset({"matcher", "hooks"})
 HANDLER_KEYS = frozenset({
     "type", "command", "timeout", "statusMessage", "async",
     "url", "headers", "allowedEnvVars", "prompt", "model",
+    # HOOKONFAILURE1203: what a failed hook run does (could not start, timed out, bad exit code or JSON).
+    "onFailure",
 })
+# The values the CLI documents for onFailure ("continue" is its default).
+ON_FAILURE_VALUES = frozenset({"continue", "block"})
+ON_FAILURE_DEFAULT = "continue"
+# The marker a fail-closed gate carries in its command (src/web/hook-registration-guard.ts FAIL_CLOSED_MARK; the
+# tests pin the two copies together). A command handler with it must say onFailure "block" (HOOKONFAILURE1203).
+FAIL_CLOSED_MARK = "governance-kapu (fail-closed)"
+GATE_ON_FAILURE = "block"
 SIDECAR_KEYS = frozenset({"id", "description", "purpose", "fingerprint", "gate", "hook"})
 KNOWN_EVENTS = frozenset({
     "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
@@ -107,10 +122,33 @@ def handler_payload(handler):
     return ""
 
 
+def is_fail_closed(handler):
+    """Same rule as isFailClosedHandler (src/web/hook-fail-closed.ts): a command hook carrying FAIL_CLOSED_MARK."""
+    return (isinstance(handler, dict) and handler.get("type") == "command"
+            and isinstance(handler.get("command"), str) and FAIL_CLOSED_MARK in handler["command"])
+
+
+def handler_fingerprint_part(handler):
+    """The payload, plus the onFailure value only when it differs from what the marker implies.
+
+    A marked gate is expected to say "block", any other handler to run on the CLI default "continue". Those two
+    expected forms hash exactly as before HOOKONFAILURE1203 (a bare payload string), so existing sidecars stay
+    valid; any other value (a gate weakened to "continue" or with the field removed, a fail-open hook turned into
+    a blocking one) changes the fingerprint and shows up as DRIFT until the sidecar is updated on purpose. A value
+    the CLI does not document is left out: check_structure reports it as SCHEMA, which also stops --update.
+    """
+    payload = handler_payload(handler)
+    actual = handler.get("onFailure", ON_FAILURE_DEFAULT)
+    if not isinstance(actual, str) or actual not in ON_FAILURE_VALUES:
+        return payload
+    expected = GATE_ON_FAILURE if is_fail_closed(handler) else ON_FAILURE_DEFAULT
+    return payload if actual == expected else [payload, actual]
+
+
 def fingerprint(event, group):
     handlers = group.get("hooks") if isinstance(group.get("hooks"), list) else []
     body = [event, group.get("matcher") or "",
-            [handler_payload(h) for h in handlers if isinstance(h, dict)]]
+            [handler_fingerprint_part(h) for h in handlers if isinstance(h, dict)]]
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     # surrogatepass: identical bytes for every valid string; a lone surrogate
     # (reported as SCHEMA by check_structure) must not crash the validator.
@@ -215,6 +253,12 @@ def check_structure(events, project_dir, findings, warnings):
                         findings.append(Finding("FORBIDDEN_KEY", hwhere, "handler key %r is not in the hook schema%s" % (key, hint)))
                 if h.get("type") == "command" and not isinstance(h.get("command"), str):
                     findings.append(Finding("SCHEMA", hwhere, "command handler without a 'command' string"))
+                if "onFailure" in h and (not isinstance(h["onFailure"], str) or h["onFailure"] not in ON_FAILURE_VALUES):
+                    findings.append(Finding("SCHEMA", hwhere, "onFailure must be \"continue\" or \"block\", got %r" % (h["onFailure"],)))
+                elif is_fail_closed(h) and h.get("onFailure") != GATE_ON_FAILURE:
+                    # HOOKONFAILURE1203: without "block" a gate that cannot start or times out lets the call through.
+                    findings.append(Finding("FAIL_OPEN_GATE", hwhere, "fail-closed gate (its command carries %r) must say onFailure \"block\", %s" % (
+                        FAIL_CLOSED_MARK, "the field is missing" if "onFailure" not in h else "got %r" % h["onFailure"])))
                 for token, path in script_refs(handler_payload(h), project_dir):
                     if path is None:
                         warnings.append("%s: cannot resolve %r (unknown variable), existence not checked" % (hwhere, token))

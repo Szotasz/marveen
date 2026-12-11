@@ -146,7 +146,8 @@ function groupDescriptors(event: string): string[] {
 // The keys this file uses today. A new key (a stray `id` or `description`, a
 // handler option nobody reviewed) has to be added here on purpose.
 const GROUP_KEYS = new Set(['matcher', 'hooks'])
-const HANDLER_KEYS = new Set(['type', 'command', 'timeout'])
+// onFailure: HOOKONFAILURE1203, "block" on every fail-closed gate (hook-onfailure-block.test.ts pins where).
+const HANDLER_KEYS = new Set(['type', 'command', 'timeout', 'onFailure'])
 
 describe('tracked .claude/settings.json hook anchor (#1305)', () => {
   it('registers exactly the expected script set per event', () => {
@@ -163,7 +164,7 @@ describe('tracked .claude/settings.json hook anchor (#1305)', () => {
     }
   })
 
-  it('uses only the reviewed hook keys (matcher group: matcher, hooks; handler: type, command, timeout)', () => {
+  it('uses only the reviewed hook keys (matcher group: matcher, hooks; handler: type, command, timeout, onFailure)', () => {
     for (const [event, entries] of Object.entries(hooks)) {
       entries.forEach((e, i) => {
         for (const k of Object.keys(e)) expect(GROUP_KEYS.has(k), `${event}[${i}] group key ${k}`).toBe(true)

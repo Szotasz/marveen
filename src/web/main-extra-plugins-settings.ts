@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { senderRoleGatePolicyArg } from './agent-config.js'
-import { pythonHookCommand } from './agent-scaffold.js'
+import { gateHookHandler, pythonHookCommand } from './agent-scaffold.js'
 
 export function mainExtraPluginsSettingsPath(installDir: string): string {
   return join(installDir, 'store', '.main-extra-plugins.settings.json')
@@ -52,10 +52,11 @@ export function readMainSenderRoleGatePolicy(installDir: string): string | null 
   }
 }
 
-/** The PreToolUse entry: the same fail-closed command shape as the tracked project hooks. */
-export function mainSenderRoleGateEntry(policy: string): { matcher: string; hooks: Array<{ type: string; command: string; timeout: number }> } {
+/** The PreToolUse entry: the same fail-closed command shape as the tracked project hooks, with onFailure "block"
+ *  (HOOKONFAILURE1203; the shell twin writes the same key, in the same place). */
+export function mainSenderRoleGateEntry(policy: string): { matcher: string; hooks: Array<ReturnType<typeof gateHookHandler>> } {
   const command = pythonHookCommand('$CLAUDE_PROJECT_DIR/scripts/hooks/sender-role-gate.py', ['--policy', policy])
-  return { matcher: '*', hooks: [{ type: 'command', command, timeout: 10 }] }
+  return { matcher: '*', hooks: [gateHookHandler(command)] }
 }
 
 type MainSettings = { enabledPlugins: Record<string, true>; hooks?: { PreToolUse: Array<ReturnType<typeof mainSenderRoleGateEntry>> } }
