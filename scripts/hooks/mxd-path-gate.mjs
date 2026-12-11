@@ -29,7 +29,8 @@
 // `..` on a missing tail too, in every case fold; normalizePathSegments; globMatchesName; expandBraces;
 // splitSegments). Nothing in those files changes.
 
-import { appendFileSync, promises as fsp, readFileSync, realpathSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,8 +69,10 @@ class BudgetExceeded extends Error {}
 
 // PATHGATESLOWFS1210: a time budget for the real-path lookups. On a slow drive (an rclone FUSE mount with a cold cache)
 // one realpath can take seconds, and a few of them ran the gate into the launcher's deadline, which denies (rc=137).
-// The hook entry therefore resolves real paths asynchronously, against one deadline well inside the launcher's limit,
-// and the decision itself only reads what was resolved in time (gateDecisionAsync). Past the deadline only the
+// The hook entry therefore resolves real paths in a CHILD process, against one deadline well inside the launcher's
+// limit, and the decision itself only reads what was resolved in time (gateDecisionAsync). Not in this process: a
+// lookup stuck in a blocking system call holds a libuv pool thread, and then process.exit itself does not return
+// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Past the deadline only the
 // real-path step is left out: every check that needs no filesystem (the written form with `..` resolved, the glob and
 // brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
 // `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
@@ -87,9 +90,14 @@ function realKey(p, resolver) {
   return null
 }
 
-// self-pace-gate.mjs realDeep, step for step, on fs.promises: the real path, a dangling symlink followed (40 hops), a
-// missing tail kept. Every step is a promise, so the deadline can leave a hung one behind.
-async function realDeepAsync(p, fs) {
+// The resolver child, its source as written (a literal, so the code that runs is the code that is read): the paths as
+// JSON on stdin, one `[path, real]` JSON line on stdout per path as soon as it is resolved. realDeepAsync is
+// self-pace-gate.mjs realDeep step for step, on fs.promises: the real path, a dangling symlink followed (40 hops), a
+// missing tail kept, the written path back at the root. All paths at once, each on its own pool thread.
+export const RESOLVER_CHILD_SRC = `'use strict'
+const { basename, dirname, join, resolve } = require('node:path')
+const fs = require('node:fs').promises
+async function realDeepAsync(p) {
   const tail = []
   let cur = p
   for (let hops = 0; ;) {
@@ -110,6 +118,62 @@ async function realDeepAsync(p, fs) {
       cur = up
     }
   }
+}
+let input = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (d) => { input += d }).on('end', () => {
+  for (const p of JSON.parse(input)) realDeepAsync(p).then((r) => { process.stdout.write(JSON.stringify([p, r]) + '\\n') })
+})
+`
+
+const RESOLVER_THREADS = 64
+
+// Resolve `paths` in a child until the deadline -> Map(path -> real path) of those it answered in time. The child is
+// killed (SIGKILL) when every path is in or the deadline passes, whichever comes first; it stays in this process group,
+// so the launcher's group kill reaches it too. A child that cannot start or dies leaves its paths unresolved. Past
+// RESOLVER_THREADS stuck lookups the ones queued behind them stay unresolved too.
+export function resolveInChild(paths, deadline) {
+  return new Promise((done) => {
+    const out = new Map()
+    let finished = false
+    let timer
+    let child
+    const finish = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      try { child?.kill('SIGKILL') } catch { /* gone */ }
+      try { child?.stdout?.destroy(); child?.unref() } catch { /* gone */ }
+      done(out)
+    }
+    try {
+      // One pool thread per path (up to RESOLVER_THREADS): libuv's default 4 would let four stuck lookups hold back
+      // every fast one queued behind them (Samu's measurement on #3469).
+      const threads = String(Math.min(Math.max(paths.length, 4), RESOLVER_THREADS))
+      child = spawn(process.execPath, ['-e', RESOLVER_CHILD_SRC], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, UV_THREADPOOL_SIZE: threads } })
+    } catch {
+      return finish()
+    }
+    timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+    let buf = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d) => {
+      buf += d
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        const line = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        try {
+          const [p, r] = JSON.parse(line)
+          if (typeof p === 'string' && typeof r === 'string') out.set(p, r)
+        } catch { /* not a result line */ }
+      }
+      if (out.size >= paths.length) finish()
+    })
+    child.on('error', finish)
+    child.stdout.on('close', finish)
+    child.stdin.on('error', () => { /* the child is gone: its paths stay unresolved */ })
+    child.stdin.end(JSON.stringify(paths))
+  })
 }
 
 // The run dirs as compared: every nameForms() of the literal AND of its real path (realDeep follows a symlinked
@@ -700,24 +764,19 @@ export function gateDecision(toolName, toolInput, opts = {}) {
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
 
-// PATHGATESLOWFS1210: the same decision with the real paths resolved asynchronously against one deadline. A first pass,
+// PATHGATESLOWFS1210: the same decision with the real paths resolved in a child against one deadline. A first pass,
 // with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
 // early, it only makes it read on, so the second pass asks for no path the first did not). Those are resolved
-// together, raced against the deadline, and the second pass decides: with every one resolved, its answer is the one
-// gateDecision gives; a path still missing is read in its written form only and counted.
-// -> { verdict, unresolved: number }. opts.resolveBudgetMs, opts.fs: tests only.
+// together (resolveInChild), and the second pass decides: with every one resolved, its answer is the one gateDecision
+// gives; a path still missing is read in its written form only and counted.
+// -> { verdict, unresolved: number }. opts.resolveBudgetMs, opts.resolvePaths: tests only.
 export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
   const deadline = Date.now() + (opts.resolveBudgetMs ?? RESOLVE_BUDGET_MS)
-  const fs = opts.fs ?? fsp
+  const resolvePaths = opts.resolvePaths ?? resolveInChild
   const resolver = { done: new Map(), pending: new Set(), unresolved: new Set(), closed: false }
   const first = gateDecision(toolName, toolInput, { ...opts, resolver })
   if (resolver.pending.size === 0) return { verdict: first, unresolved: 0 }
-  let timer
-  await Promise.race([
-    Promise.all([...resolver.pending].map((p) => realDeepAsync(p, fs).then((real) => { resolver.done.set(p, real) }))),
-    new Promise((r) => { timer = setTimeout(r, Math.max(0, deadline - Date.now())) }),
-  ])
-  clearTimeout(timer)
+  for (const [p, real] of await resolvePaths([...resolver.pending], deadline)) resolver.done.set(p, real)
   resolver.closed = true
   const verdict = gateDecision(toolName, toolInput, { ...opts, resolver })
   return { verdict, unresolved: resolver.unresolved.size }
@@ -770,6 +829,8 @@ export const DENY_MSG = {
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
 }
 // PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
+// Only on a denial a path decided: an env or entry-point denial reads no real path.
+const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor'])
 export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
 
 // One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
@@ -813,10 +874,10 @@ if (isInvokedDirectly()) {
     process.exit(0) // not JSON: from the harness, not the agent
   }
   try {
-    // PATHGATESLOWFS1210: real paths against a deadline; process.exit leaves a hung lookup behind.
+    // PATHGATESLOWFS1210: real paths in a child against a deadline; this process never waits on a lookup.
     const { verdict, unresolved } = await gateDecisionAsync(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
     if (unresolved > 0) logBudgetOverrun(payload?.tool_name, unresolved, verdict.deny)
-    if (verdict.deny) deny((DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir']) + (unresolved > 0 ? UNRESOLVED_NOTE : ''))
+    if (verdict.deny) deny((DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir']) + (unresolved > 0 && PATH_REASONS.has(verdict.reason) ? UNRESOLVED_NOTE : ''))
     process.exit(0)
   } catch (err) {
     deny(FAIL_CLOSED_MSG(err?.message ?? err))
