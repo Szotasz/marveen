@@ -2645,7 +2645,7 @@ function roughCommands(cmd) {
   for (const seg of splitSegments(cmd)) {
     for (const piece of seg.split(/\$\(|`|\(|\)/)) {
       let words = piece.trim().split(/\s+/).filter(Boolean)
-        .map((v) => ({ value: v.replace(/^['"]+|['"]+$/g, ''), dollar: v.includes('$') }))
+        .map((v) => ({ value: v.replace(/^['"]+|['"]+$/g, ''), dollar: v.includes('$'), rough: true, raw: v }))
       while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
       if (words.length) out.push(words)
     }
@@ -3203,11 +3203,22 @@ function stdinConsumer(lead, n0) {
 }
 // An awk whose program runs or writes with the lines it reads (`ls | awk '{system("rm -rf " $0)}'`) acts on the names like
 // an xargs with a template: system(), a pipe to or from a command (print | "sh", "cmd" | getline), and a print redirected to a
-// computed file (print > $0) build the command or the path from the name. A program the gate cannot read (-f FILE, gawk -i /
-// --include / -l) counts as one that does (fail closed). Any other program only prints. Operands that are no assignment are
+// computed file (print > $0) build the command or the path from the name, and so do gawk's @load / @include and an
+// indirect call (@f(...)). A program the gate cannot read (-f FILE, gawk -E / --exec / -i / --include / -l, or a program
+// word the shell expands at run time: awk "$P") counts as one that does (fail closed). Any other program only prints. Operands that are no assignment are
 // its input files: names the gate cannot see. -> a consumer of kind 'awk' (a template: a literal feed is no bound), or null
 const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
-const AWK_RUNS_RX = /\bsystem\s*\(|(?<!\|)\|&?\s*getline\b|\bprintf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
+// a word the shell expands at run time: an unquoted `$` / substitution marker, or a `$` inside double quotes ("$P").
+// A rough word (split inside the quotes) marks any `$` as dollar; for it only a `$` or backtick outside a single-quoted
+// span counts, a span still open at the word's end included (`'$1=="x"{print` is the start of awk text, not an expansion).
+const expands = (x) => !!x && (x.rough
+  ? /[$`]/.test(String(x.raw ?? '').replace(/'[^']*(?:'|$)/g, ''))
+  : x.dollar === true || x.dqDollar === true)
+const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|\bsystem\s*\(|(?<!\|)\|&?\s*getline\b|\bprintf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
+// -W OPT[,OPT...] (mawk, and gawk's POSIX spelling of its long options): mawk takes any prefix of an option name
+// (-We is -W exec), so a part whose name is a prefix of exec / file / include / load / source reads code the gate cannot see
+const W_CODE_OPTS = ['exec', 'file', 'include', 'load', 'source']
+const wOptReadsCode = (val) => val.split(',').some((p) => { const n = p.split('=')[0]; return n !== '' && W_CODE_OPTS.some((k) => k.startsWith(n)) })
 function awkRunsNames(w) {
   const programs = []
   let unreadable = false
@@ -3215,10 +3226,12 @@ function awkRunsNames(w) {
   for (let i = 1; i < w.length; i++) {
     const v = w[i].value
     if (v === '--') { programAt = i + 1; break }
-    if (/^--?(?:f|file|i|include|l|load)(?:=|$)/.test(v) || /^-[fil]./.test(v)) { unreadable = true; if (/^--?(?:f|file|i|include|l|load)$/.test(v)) i++; continue }
-    if (/^(?:-e|--source)$/.test(v)) { programs.push(w[i + 1]?.value ?? ''); i++; continue }
-    if (/^--source=/.test(v)) { programs.push(v.slice('--source='.length)); continue }
-    if (/^-e./.test(v)) { programs.push(v.slice(2)); continue }
+    if (/^--?(?:f|file|E|exec|i|include|l|load)(?:=|$)/.test(v) || /^-[fEil]./.test(v)) { unreadable = true; if (/^--?(?:f|file|E|exec|i|include|l|load)$/.test(v)) i++; continue }
+    if (v === '-W') { if (expands(w[i + 1]) || wOptReadsCode(w[i + 1]?.value ?? '')) unreadable = true; i++; continue }
+    if (/^-W./.test(v)) { if (expands(w[i]) || wOptReadsCode(v.slice(2))) unreadable = true; continue }
+    if (/^(?:-e|--source)$/.test(v)) { if (expands(w[i + 1])) unreadable = true; programs.push(w[i + 1]?.value ?? ''); i++; continue }
+    if (/^--source=/.test(v)) { if (expands(w[i])) unreadable = true; programs.push(v.slice('--source='.length)); continue }
+    if (/^-e./.test(v)) { if (expands(w[i])) unreadable = true; programs.push(v.slice(2)); continue }
     if (/^(?:-F|-v|--field-separator|--assign)$/.test(v)) { i++; continue }
     if (v.startsWith('-') && v !== '-') continue
     programAt = i
@@ -3226,7 +3239,10 @@ function awkRunsNames(w) {
   }
   // no -f / -e: the first operand is the program; the operands after it (no assignments) are input files
   let operandsFrom = programAt
-  if (!unreadable && !programs.length && programAt >= 0 && programAt < w.length) { programs.push(w[programAt].value); operandsFrom = programAt + 1 }
+  if (!unreadable && !programs.length && programAt >= 0 && programAt < w.length) {
+    if (expands(w[programAt])) unreadable = true
+    programs.push(w[programAt].value); operandsFrom = programAt + 1
+  }
   // string literals are emptied first: a `|` or `>` inside one (`print $1 " | " $2`) is text, not a pipe or a redirect
   if (!unreadable && !programs.some((p) => AWK_RUNS_RX.test(p.replace(/"(?:[^"\\\n]|\\.)*"/g, '""')))) return null
   const fileArg = operandsFrom >= 0 && w.slice(operandsFrom).some((x) => !/^[A-Za-z_]\w*=/.test(x.value))

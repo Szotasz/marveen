@@ -49,6 +49,8 @@ describe('PIPEGAPS1210 1: a compound piped on hands its reader output down the p
       `if true; then ls -d ${H()}/*; else echo x; fi | xargs rm`,
       `if true; then if true; then ls -d ${H()}/*; fi; fi | xargs rm`,
       `if true; then echo ${H()}/x.mjs; fi | xargs -I{} cp /tmp/y {}`,
+      `if true; then ls -d ${H()}/*; fi |& xargs rm`,
+      `while true; do ls ${H()}; break; done |& xargs sed -i s/a/b/`,
     ]
     for (const c of cases) for (const v of [mainOut(c), subOut(c), main(c)]) expect(denied(v), c).toBe(true)
   })
@@ -94,6 +96,34 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
     for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
   })
 
+  it('a program the shell expands at run time, gawk -E / --exec, and gawk @ forms count as running: denied', () => {
+    for (const c of [
+      `P='{system("rm -rf " $0)}'; ls | awk "$P"`,
+      `ls | awk $P`,
+      `ls | awk "\${P}"`,
+      `ls | awk -e "$P"`,
+      `ls | gawk --source="$P"`,
+      `ls | gawk '{f="sys" "tem"; @f("rm -rf " $0)}'`,
+      `ls | gawk '@load "rwarray"; {a[1]=1; writea($0, a)}'`,
+      `ls | gawk '@include "/tmp/x.awk"; {f($0)}'`,
+      `ls | gawk -E /tmp/x.awk`,
+      `ls | gawk --exec=/tmp/x.awk`,
+      `ls | gawk --exec /tmp/x.awk`,
+      // mawk -W exec (any prefix of the name, alone or in a list), and a -W value the shell expands
+      `ls | mawk -W exec /tmp/x.awk`,
+      `ls | mawk -Wexec /tmp/x.awk`,
+      `ls | mawk -We /tmp/x.awk`,
+      `ls | mawk -W interactive,exec /tmp/x.awk`,
+      `ls | mawk -W "$X" /tmp/x.awk`,
+      // a command substitution inside the double-quoted program
+      `ls | awk "$(cat /tmp/p)"`,
+      // the same inside a command substitution, where the words are also read roughly
+      `X=$(ls | awk "$P")`,
+      `X=$(ls | awk $P)`,
+      'X=`ls | awk "$P"`',
+    ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
   it('names from an input file, a redirect or a heredoc: denied', () => {
     for (const c of [
       `awk '{system("rm -rf " $0)}' names.txt`,
@@ -121,6 +151,21 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
       `ls | awk '{print "a > b", $1}'`,
       `awk '{print $1}' names.txt`,
       `awk 'BEGIN{system("date")}'`,
+      // an @ in a regex or a string, a $ field in single quotes, an escaped \$ in double quotes, a -v value with a $
+      `ls | awk '/@gmail/ {print}'`,
+      `ls | awk '{print "a@b(" $1 ")"}'`,
+      `ls | awk '{print $NF}'`,
+      `ls | awk "{print \\$1}"`,
+      `ls | awk -v x="$HOME" '{print x, $1}'`,
+      // a single-quoted program with a $ field inside a command substitution (the 19 new denies of the third replay)
+      `R=$(gh pr checks 1 | awk '$1=="test"{print $2}')`,
+      `X=$(ls | awk -v x=$pp '$2==x{print $1}')`,
+      `for p in $(ls | awk '$1!=""{print $1}'); do echo $p; done`,
+      // -W options that read no code
+      `ls | mawk -W interactive '{print $1}'`,
+      `ls | mawk -W sprintf=2000 '{print $1}'`,
+      // no stdin and only an assignment operand: no names come in
+      `awk 'BEGIN{system("date")}' x=1`,
     ]) for (const v of [main(c), sub(c)]) expect(v, c).toEqual(PASS)
   })
 })
