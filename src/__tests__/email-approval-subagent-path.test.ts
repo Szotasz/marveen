@@ -89,9 +89,10 @@ describe('ISSUE3426: an upgrade replaces the old sub-agent entries', () => {
     expect(commands.filter(c => c === PROJECT_DIR_FORM)).toHaveLength(0)
     expect(commands.filter(c => c === EMAIL_APPROVAL_COMMAND)).toHaveLength(7)
     expect(settings.hooks.PreToolUse).toContainEqual(unrelated)
-    // Same matchers and timeouts as the tracked main-agent entries; only the command differs.
+    // Same matchers and timeouts as the tracked main-agent entries; only the command differs, and the
+    // fail-closed gate carries "onFailure": "block" (HOOKONFAILURE1203).
     expect(settings.hooks.PreToolUse.slice(1)).toEqual(oldEntries.map(e => ({
-      ...(e as object), hooks: [{ type: 'command', command: EMAIL_APPROVAL_COMMAND, timeout: 10 }],
+      ...(e as object), hooks: [{ type: 'command', command: EMAIL_APPROVAL_COMMAND, timeout: 10, onFailure: 'block' }],
     })))
   })
 })
