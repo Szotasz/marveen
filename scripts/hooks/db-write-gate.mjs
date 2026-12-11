@@ -2645,7 +2645,7 @@ function roughCommands(cmd) {
   for (const seg of splitSegments(cmd)) {
     for (const piece of seg.split(/\$\(|`|\(|\)/)) {
       let words = piece.trim().split(/\s+/).filter(Boolean)
-        .map((v) => ({ value: v.replace(/^['"]+|['"]+$/g, ''), dollar: v.includes('$') }))
+        .map((v) => ({ value: v.replace(/^['"]+|['"]+$/g, ''), dollar: v.includes('$'), rough: true, raw: v }))
       while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
       if (words.length) out.push(words)
     }
@@ -3198,7 +3198,156 @@ function stdinConsumer(lead, n0) {
     return null // a script operand: the file is read by the gates that read scripts
   }
   if ((n === 'source' || n === '.') && w.length > 1 && /^\/dev\/(?:stdin|fd\/0)$/.test(w[1].value)) return { kind: 'shell', fileArg: false }
+  if (AWKS.has(n)) return awkRunsNames(w)
   return null
+}
+// An awk whose program runs or writes with the lines it reads (`ls | awk '{system("rm -rf " $0)}'`) acts on the names like
+// an xargs with a template: system(), a pipe to or from a command (print | "sh", "cmd" | getline), and a print redirected to a
+// computed file (print > $0) build the command or the path from the name, and so do gawk's @load / @include and an
+// indirect call (@f(...)). A program the gate cannot read (-f FILE, gawk -E / --exec / -i / --include / -l, or a program
+// word the shell expands at run time: awk "$P") counts as one that does (fail closed). Any other program only prints. Operands that are no assignment are
+// its input files: names the gate cannot see. -> a consumer of kind 'awk' (a template: a literal feed is no bound), or null
+const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+// a word the shell expands at run time: an unquoted `$` / substitution marker, or a `$` inside double quotes ("$P").
+// A rough word (split inside the quotes) marks any `$` as dollar; for it only a `$` or backtick outside a single-quoted
+// span counts, a span still open at the word's end included (`'$1=="x"{print` is the start of awk text, not an expansion).
+const expands = (x) => !!x && (x.rough
+  ? /[$`]/.test(String(x.raw ?? '').replace(/'[^']*(?:'|$)/g, ''))
+  : x.dollar === true || x.dqDollar === true)
+// A keyword starts after any character that cannot continue a name: awk reads `1system(` as the number 1 and a call of
+// system, so a digit before it is no word boundary here (`\b` saw none). A name that only ends in it (mysystem) is no call.
+const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|(?<![A-Za-z_])system\s*\(|(?<!\|)\|&?\s*getline\b|(?<![A-Za-z_])printf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
+// -W OPT[,OPT...] (mawk, and gawk's POSIX spelling of its long options): mawk takes any prefix of an option name
+// (-We is -W exec), so a part whose name is a prefix of exec / file / include / load / source reads code the gate cannot see
+const W_CODE_OPTS = ['exec', 'file', 'include', 'load', 'source']
+const wOptReadsCode = (val) => val.split(',').some((p) => { const n = p.split('=')[0]; return n !== '' && W_CODE_OPTS.some((k) => k.startsWith(n)) })
+// A $'...' word's value is its raw text. Only the escapes that cannot spell a letter, a digit or an awk operator
+// (\t \n \r \\ \' \") are decoded; any other escape (a hex, octal or unicode one) makes the word unreadable: null.
+const awkWordValue = (x) => {
+  if (!x) return ''
+  if (!x.ansi) return x.value
+  if (/\\(?![tnr\\'"])|\\$/.test(x.value.replace(/\\[tnr\\'"]/g, ''))) return null
+  return x.value.replace(/\\([tnr\\'"])/g, (_, c) => ({ t: '\t', n: '\n', r: '\r' })[c] ?? c)
+}
+const opaque = (x) => expands(x) || (!!x && awkWordValue(x) === null)
+// gawk's options (GNU getopt). A short group (-bf FILE) is read letter by letter: a letter with no argument goes on,
+// one with an optional argument takes the rest of the group. A long option may be any unique prefix (--fil is --file).
+const AWK_SHORT_NOARG = new Set([...'bcCghMnNOPrsStV'])
+const AWK_SHORT_OPTARG = new Set([...'dDLop'])
+const AWK_LONG_CODE = ['exec', 'file', 'include', 'load']
+const AWK_LONG_ARG = ['assign', 'field-separator']
+// The program's code with its string literals emptied, read three ways. A `"` inside a regex literal (`$0 ~ /"/`) pairs
+// with the next quote when the regex is not seen, and the code between them disappears. So the strings are emptied once
+// with no regex, and twice by a scanner that also empties regex literals: with gawk's bracket rule inside a regex (`/[/]/`,
+// `[:alpha:]` included), and with the first unescaped `/` ending it. The rule checks every reading. Neither a string nor a
+// regex goes past a newline (awk refuses one that does), so a `#` comment only reaches the end of its own line.
+const AWK_REGEX_AFTER_WORD = new Set(['print', 'printf', 'return', 'case', 'do', 'else', 'exit'])
+function awkCodeReadings(p) {
+  const scan = (brackets) => {
+    let out = ''
+    let operand = false // the last token ends an operand: a `/` after it divides, anywhere else it starts a regex
+    const parens = [] // per open `(`: true when it opens an if / while / for condition (a statement, not an operand, follows)
+    let lastWord = ''
+    for (let i = 0; i < p.length;) {
+      const c = p[i]
+      if (c === '"') {
+        let j = i + 1
+        while (j < p.length && p[j] !== '"' && p[j] !== '\n') j += p[j] === '\\' ? 2 : 1
+        out += '""'; i = p[j] === '"' ? j + 1 : j; operand = true; lastWord = ''; continue
+      }
+      // a comment is the one place an unbalanced `)` can stand: it must not close an if / while / for condition
+      if (c === '#') { while (i < p.length && p[i] !== '\n') i++; continue }
+      if (c === '/' && !operand) {
+        let j = i + 1
+        let inBracket = false
+        while (j < p.length && p[j] !== '\n' && (inBracket || p[j] !== '/')) {
+          if (p[j] === '\\') { j += 2; continue }
+          if (brackets && !inBracket && p[j] === '[') { inBracket = true; if (p[j + 1] === '^') j++; if (p[j + 1] === ']') j++ } else if (brackets && inBracket && p[j] === ']') inBracket = false
+          else if (brackets && inBracket && p[j] === '[' && ':.='.includes(p[j + 1] ?? 'x')) { // [:alpha:] [.a.] [=a=]
+            const end = p.indexOf(p[j + 1] + ']', j + 2)
+            if (end >= 0 && !p.slice(j, end).includes('\n')) { j = end + 2; continue }
+          }
+          j++
+        }
+        out += '//'; i = p[j] === '/' ? j + 1 : j; operand = true; lastWord = ''; continue
+      }
+      const word = /^[A-Za-z_]\w*/.exec(p.slice(i))
+      if (word) { out += word[0]; i += word[0].length; operand = !AWK_REGEX_AFTER_WORD.has(word[0]); lastWord = word[0]; continue }
+      const num = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(p.slice(i))
+      if (num) { out += num[0]; i += num[0].length; operand = true; lastWord = ''; continue }
+      if (p.startsWith('++', i) || p.startsWith('--', i)) { out += p.slice(i, i + 2); i += 2; continue }
+      out += c; i++
+      if (/[ \t\r]/.test(c)) continue // a blank changes nothing: `if (` is still an if
+      if (c === '(') parens.push(['if', 'while', 'for'].includes(lastWord))
+      operand = c === ')' ? !parens.pop() : c === ']'
+      lastWord = ''
+    }
+    return out
+  }
+  return [p.replace(/"(?:[^"\\\n]|\\.)*"/g, '""'), scan(true), scan(false)]
+}
+function awkRunsNames(w) {
+  const programs = []
+  let unreadable = false
+  let programAt = -1
+  let unknownLong = false // a long option this rule does not know, with no `=`: the next word may be its argument
+  for (let i = 1; i < w.length; i++) {
+    const v = awkWordValue(w[i])
+    if (v === null) { unreadable = true; continue } // an option or the program: either way the gate cannot read it
+    if (v === '--') { programAt = i + 1; break }
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=')
+      const name = eq < 0 ? v.slice(2) : v.slice(2, eq)
+      const is = (list) => list.some((k) => k.startsWith(name))
+      unknownLong = false
+      if (is(AWK_LONG_CODE)) { unreadable = true; if (eq < 0) i++; continue }
+      if (is(['source'])) {
+        if (eq >= 0) { if (opaque(w[i])) unreadable = true; programs.push(v.slice(eq + 1)); continue }
+        const next = awkWordValue(w[i + 1])
+        if (opaque(w[i + 1]) || next === null) unreadable = true
+        programs.push(next ?? ''); i++; continue
+      }
+      if (is(AWK_LONG_ARG)) { if (eq < 0) i++; continue }
+      unknownLong = eq < 0
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      unknownLong = false
+      for (let j = 1; j < v.length; j++) {
+        const c = v[j]
+        const rest = v.slice(j + 1)
+        if (AWK_SHORT_NOARG.has(c)) continue
+        if (AWK_SHORT_OPTARG.has(c)) break
+        if ('fEil'.includes(c)) { unreadable = true; if (!rest) i++; break }
+        if (c === 'e' || c === 'W' || c === 'F' || c === 'v') {
+          const argWord = rest ? w[i] : w[i + 1]
+          const arg = rest || awkWordValue(w[i + 1])
+          if (!rest) i++
+          if (c === 'e') { if (opaque(argWord) || arg === null) unreadable = true; programs.push(arg ?? '') }
+          if (c === 'W' && (opaque(argWord) || arg === null || wOptReadsCode(arg))) unreadable = true
+          break
+        }
+        unreadable = true // a letter this rule does not know: its argument may be the program (fail closed)
+        break
+      }
+      continue
+    }
+    programAt = i
+    break
+  }
+  // no -f / -e: the first operand is the program; the operands after it (no assignments) are input files
+  let operandsFrom = programAt
+  if (!unreadable && !programs.length && programAt >= 0 && programAt < w.length) {
+    // after an unknown long option the program may be the word after (fail closed for both)
+    if (opaque(w[programAt]) || (unknownLong && opaque(w[programAt + 1]))) unreadable = true
+    operandsFrom = programAt + 1
+  }
+  // every operand is also read as a program: an option argument the rule did not see shifts the program one word on.
+  // The string literals and regex literals are emptied first: a `|` or `>` inside one is text, not a pipe or a redirect
+  if (programAt >= 0) for (const x of w.slice(programAt)) programs.push(awkWordValue(x) ?? '')
+  if (!unreadable && !programs.some((p) => awkCodeReadings(p).some((t) => AWK_RUNS_RX.test(t)))) return null
+  const fileArg = operandsFrom >= 0 && w.slice(operandsFrom).some((x) => !/^[A-Za-z_]\w*=/.test(x.value))
+  return { kind: 'awk', fileArg, template: true }
 }
 // when the words cannot be split (a brace in `xargs -I{} rm {}`), read the first word of the text
 function looseConsumer(body) {
@@ -3229,8 +3378,8 @@ function literalPrinter(sg) {
 }
 
 // The fast path below takes no early `return false` for a command with a pipe, an input redirection, or a name spelled like
-// xargs (a quote, a backslash in the name hides it from a plain text test): the segments judge those.
-const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l/
+// xargs (a quote, a backslash in the name hides it from a plain text test), or an awk (its input files are names too): the segments judge those.
+const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l|a['"\\]*w['"\\]*k/
 
 export function installFileDeny(command, opts = {}) {
   scriptDetail = null
@@ -3609,7 +3758,7 @@ export function installFileDeny(command, opts = {}) {
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
   const caseArmStart = segs.map(() => false) // the segment opens a case (`case W in PATTERN) cmd`) or starts a later arm (`[(]PATTERN) cmd`)
-  const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group that holds it (for the READERS branch)
+  const pipedGroupEnd = new Map() // segment index -> the closing segment of the piped group or compound that holds it (for the READERS branch)
   {
     const open = []
     segs.forEach((sg, i) => {
@@ -3641,6 +3790,8 @@ export function installFileDeny(command, opts = {}) {
         const g = open.pop()
         // a closing segment that redirects a file into the compound (`done < list`) feeds every command in it
         if (sg.own.includes('<')) for (let j = g.at; j <= i; j++) pipeIn[j] = true
+        // a compound piped on (`fi | xargs rm`, `done | xargs rm`): what a reader in it prints goes down that pipe, as a group's does
+        if (sg.sep === '|' || sg.sep === '|&') for (let j = g.at; j <= i; j++) pipedGroupEnd.set(j, Math.max(pipedGroupEnd.get(j) ?? -1, i))
       }
       for (let k = 0; k < closes; k++) {
         // a `)` closes a group or subshell only: the `))` of `for ((i=0; i<3; i++))` or a case arm's `)` closes no compound
@@ -3907,7 +4058,7 @@ export function installFileDeny(command, opts = {}) {
         // nobody reads as names; under a shell it is code the gate reads itself, unless an expansion builds it at run time
         const heredoc = seg.own.includes('<<') || (seg.bodies?.length ?? 0) > 0
         const fileIn = consumer.fileArg || /(?<!<)<(?!<)/.test(seg.own)
-          || (consumer.kind === 'xargs' && heredoc)
+          || ((consumer.kind === 'xargs' || consumer.kind === 'awk') && heredoc)
           || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
         // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
         const literalFeed = !fileIn && !consumer.template && !innerReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])

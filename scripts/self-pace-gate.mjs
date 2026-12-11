@@ -2615,6 +2615,7 @@ function readWord(s, i) {
   let dollar = false // an UNQUOTED expansion: word splitting can turn it into several words
   let star = false // an unquoted * or [ glob
   let ansi = false // a $'...' part: its \r \n escapes become real control characters
+  let dqDollar = false // a `$` inside "...": expanded at run time, but no word splitting (dollar stays false)
   while (i < s.length && !/\s/.test(s[i])) {
     const c = s[i]
     if (c === "'") {
@@ -2637,6 +2638,7 @@ function readWord(s, i) {
           value += '$`"\\\n'.includes(s[j + 1]) ? s[j + 1] : s.slice(j, j + 2)
           j += 2; continue
         }
+        if (s[j] === '$' || s[j] === '\u0000') dqDollar = true // a $ or a NUL substitution marker ("$(cat f)")
         value += s[j]; j++
       }
       if (j >= s.length) return null
@@ -2656,7 +2658,7 @@ function readWord(s, i) {
     if (c === '*' || c === '[') star = true
     value += c; i++
   }
-  return { word: { value, dollar, star, ansi }, i }
+  return { word: { value, dollar, star, ansi, dqDollar }, i }
 }
 
 export function shellWords(text) {
