@@ -3219,32 +3219,129 @@ const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|\bsy
 // (-We is -W exec), so a part whose name is a prefix of exec / file / include / load / source reads code the gate cannot see
 const W_CODE_OPTS = ['exec', 'file', 'include', 'load', 'source']
 const wOptReadsCode = (val) => val.split(',').some((p) => { const n = p.split('=')[0]; return n !== '' && W_CODE_OPTS.some((k) => k.startsWith(n)) })
+// A $'...' word's value is its raw text. Only the escapes that cannot spell a letter, a digit or an awk operator
+// (\t \n \r \\ \' \") are decoded; any other escape (a hex, octal or unicode one) makes the word unreadable: null.
+const awkWordValue = (x) => {
+  if (!x) return ''
+  if (!x.ansi) return x.value
+  if (/\\(?![tnr\\'"])|\\$/.test(x.value.replace(/\\[tnr\\'"]/g, ''))) return null
+  return x.value.replace(/\\([tnr\\'"])/g, (_, c) => ({ t: '\t', n: '\n', r: '\r' })[c] ?? c)
+}
+const opaque = (x) => expands(x) || (!!x && awkWordValue(x) === null)
+// gawk's options (GNU getopt). A short group (-bf FILE) is read letter by letter: a letter with no argument goes on,
+// one with an optional argument takes the rest of the group. A long option may be any unique prefix (--fil is --file).
+const AWK_SHORT_NOARG = new Set([...'bcCghMnNOPrsStV'])
+const AWK_SHORT_OPTARG = new Set([...'dDLop'])
+const AWK_LONG_CODE = ['exec', 'file', 'include', 'load']
+const AWK_LONG_ARG = ['assign', 'field-separator']
+// The program's code with its string literals emptied, read three ways. A `"` inside a regex literal (`$0 ~ /"/`) pairs
+// with the next quote when the regex is not seen, and the code between them disappears. So the strings are emptied once
+// with no regex, and twice by a scanner that also empties regex literals: with gawk's bracket rule inside a regex (`/[/]/`,
+// `[:alpha:]` included), and with the first unescaped `/` ending it. The rule checks every reading. Neither a string nor a
+// regex goes past a newline (awk refuses one that does), so a `#` comment only reaches the end of its own line.
+const AWK_REGEX_AFTER_WORD = new Set(['print', 'printf', 'return', 'case', 'do', 'else', 'exit'])
+function awkCodeReadings(p) {
+  const scan = (brackets) => {
+    let out = ''
+    let operand = false // the last token ends an operand: a `/` after it divides, anywhere else it starts a regex
+    const parens = [] // per open `(`: true when it opens an if / while / for condition (a statement, not an operand, follows)
+    let lastWord = ''
+    for (let i = 0; i < p.length;) {
+      const c = p[i]
+      if (c === '"') {
+        let j = i + 1
+        while (j < p.length && p[j] !== '"' && p[j] !== '\n') j += p[j] === '\\' ? 2 : 1
+        out += '""'; i = p[j] === '"' ? j + 1 : j; operand = true; lastWord = ''; continue
+      }
+      if (c === '/' && !operand) {
+        let j = i + 1
+        let inBracket = false
+        while (j < p.length && p[j] !== '\n' && (inBracket || p[j] !== '/')) {
+          if (p[j] === '\\') { j += 2; continue }
+          if (brackets && !inBracket && p[j] === '[') { inBracket = true; if (p[j + 1] === '^') j++; if (p[j + 1] === ']') j++ } else if (brackets && inBracket && p[j] === ']') inBracket = false
+          else if (brackets && inBracket && p[j] === '[' && ':.='.includes(p[j + 1] ?? 'x')) { // [:alpha:] [.a.] [=a=]
+            const end = p.indexOf(p[j + 1] + ']', j + 2)
+            if (end >= 0 && !p.slice(j, end).includes('\n')) { j = end + 2; continue }
+          }
+          j++
+        }
+        out += '//'; i = p[j] === '/' ? j + 1 : j; operand = true; lastWord = ''; continue
+      }
+      const word = /^[A-Za-z_]\w*/.exec(p.slice(i))
+      if (word) { out += word[0]; i += word[0].length; operand = !AWK_REGEX_AFTER_WORD.has(word[0]); lastWord = word[0]; continue }
+      const num = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(p.slice(i))
+      if (num) { out += num[0]; i += num[0].length; operand = true; lastWord = ''; continue }
+      if (p.startsWith('++', i) || p.startsWith('--', i)) { out += p.slice(i, i + 2); i += 2; continue }
+      out += c; i++
+      if (/[ \t\r]/.test(c)) continue // a blank changes nothing: `if (` is still an if
+      if (c === '(') parens.push(['if', 'while', 'for'].includes(lastWord))
+      operand = c === ')' ? !parens.pop() : c === ']'
+      lastWord = ''
+    }
+    return out
+  }
+  return [p.replace(/"(?:[^"\\\n]|\\.)*"/g, '""'), scan(true), scan(false)]
+}
 function awkRunsNames(w) {
   const programs = []
   let unreadable = false
   let programAt = -1
+  let unknownLong = false // a long option this rule does not know, with no `=`: the next word may be its argument
   for (let i = 1; i < w.length; i++) {
-    const v = w[i].value
+    const v = awkWordValue(w[i])
+    if (v === null) { unreadable = true; continue } // an option or the program: either way the gate cannot read it
     if (v === '--') { programAt = i + 1; break }
-    if (/^--?(?:f|file|E|exec|i|include|l|load)(?:=|$)/.test(v) || /^-[fEil]./.test(v)) { unreadable = true; if (/^--?(?:f|file|E|exec|i|include|l|load)$/.test(v)) i++; continue }
-    if (v === '-W') { if (expands(w[i + 1]) || wOptReadsCode(w[i + 1]?.value ?? '')) unreadable = true; i++; continue }
-    if (/^-W./.test(v)) { if (expands(w[i]) || wOptReadsCode(v.slice(2))) unreadable = true; continue }
-    if (/^(?:-e|--source)$/.test(v)) { if (expands(w[i + 1])) unreadable = true; programs.push(w[i + 1]?.value ?? ''); i++; continue }
-    if (/^--source=/.test(v)) { if (expands(w[i])) unreadable = true; programs.push(v.slice('--source='.length)); continue }
-    if (/^-e./.test(v)) { if (expands(w[i])) unreadable = true; programs.push(v.slice(2)); continue }
-    if (/^(?:-F|-v|--field-separator|--assign)$/.test(v)) { i++; continue }
-    if (v.startsWith('-') && v !== '-') continue
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=')
+      const name = eq < 0 ? v.slice(2) : v.slice(2, eq)
+      const is = (list) => list.some((k) => k.startsWith(name))
+      unknownLong = false
+      if (is(AWK_LONG_CODE)) { unreadable = true; if (eq < 0) i++; continue }
+      if (is(['source'])) {
+        if (eq >= 0) { if (opaque(w[i])) unreadable = true; programs.push(v.slice(eq + 1)); continue }
+        const next = awkWordValue(w[i + 1])
+        if (opaque(w[i + 1]) || next === null) unreadable = true
+        programs.push(next ?? ''); i++; continue
+      }
+      if (is(AWK_LONG_ARG)) { if (eq < 0) i++; continue }
+      unknownLong = eq < 0
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      unknownLong = false
+      for (let j = 1; j < v.length; j++) {
+        const c = v[j]
+        const rest = v.slice(j + 1)
+        if (AWK_SHORT_NOARG.has(c)) continue
+        if (AWK_SHORT_OPTARG.has(c)) break
+        if ('fEil'.includes(c)) { unreadable = true; if (!rest) i++; break }
+        if (c === 'e' || c === 'W' || c === 'F' || c === 'v') {
+          const argWord = rest ? w[i] : w[i + 1]
+          const arg = rest || awkWordValue(w[i + 1])
+          if (!rest) i++
+          if (c === 'e') { if (opaque(argWord) || arg === null) unreadable = true; programs.push(arg ?? '') }
+          if (c === 'W' && (opaque(argWord) || arg === null || wOptReadsCode(arg))) unreadable = true
+          break
+        }
+        unreadable = true // a letter this rule does not know: its argument may be the program (fail closed)
+        break
+      }
+      continue
+    }
     programAt = i
     break
   }
   // no -f / -e: the first operand is the program; the operands after it (no assignments) are input files
   let operandsFrom = programAt
   if (!unreadable && !programs.length && programAt >= 0 && programAt < w.length) {
-    if (expands(w[programAt])) unreadable = true
-    programs.push(w[programAt].value); operandsFrom = programAt + 1
+    // after an unknown long option the program may be the word after (fail closed for both)
+    if (opaque(w[programAt]) || (unknownLong && opaque(w[programAt + 1]))) unreadable = true
+    operandsFrom = programAt + 1
   }
-  // string literals are emptied first: a `|` or `>` inside one (`print $1 " | " $2`) is text, not a pipe or a redirect
-  if (!unreadable && !programs.some((p) => AWK_RUNS_RX.test(p.replace(/"(?:[^"\\\n]|\\.)*"/g, '""')))) return null
+  // every operand is also read as a program: an option argument the rule did not see shifts the program one word on.
+  // The string literals and regex literals are emptied first: a `|` or `>` inside one is text, not a pipe or a redirect
+  if (programAt >= 0) for (const x of w.slice(programAt)) programs.push(awkWordValue(x) ?? '')
+  if (!unreadable && !programs.some((p) => awkCodeReadings(p).some((t) => AWK_RUNS_RX.test(t)))) return null
   const fileArg = operandsFrom >= 0 && w.slice(operandsFrom).some((x) => !/^[A-Za-z_]\w*=/.test(x.value))
   return { kind: 'awk', fileArg, template: true }
 }

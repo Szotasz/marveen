@@ -124,6 +124,42 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
     ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
   })
 
+  it('a quote in a regex literal, a $\'...\' word, a short option group and an abbreviated long option: denied', () => {
+    for (const c of [
+      // a `"` inside a regex literal must not pair with the next quote and hide the code between
+      `ls | awk '$0 ~ /"/ {x=1} {system("rm -rf " $0)}'`,
+      `ls | awk '/"/{} {print "rm -rf " $0 | "sh"}'`,
+      `ls | awk '{ if (1) /"/; system("rm -rf " $0) }'`,
+      `ls | awk '{ if (1)/"/; system("rm -rf " $0) }'`,
+      `ls | awk '/[/"]/ {x=1} {system("rm -rf " $0)}'`,
+      `ls | awk '/[[:alpha:]/"]/ {x=1} {system("rm -rf " $0)}'`,
+      `ls | awk '# "\n{system("rm -rf " $0)} # "'`,
+      `ls | awk '# /x\n/"/ {x=1} {system("rm -rf " $0)}'`,
+      `X=$(ls | awk '$0 ~ /"/ {x=1} {system("rm -rf " $0)}')`,
+      // the shell decodes $'...': a hex or octal escape can spell the program, an option or a -W value
+      `ls | awk $'{\\x73ystem("rm -rf " $0)}'`,
+      `ls | awk $'{\\163ystem("rm -rf " $0)}'`,
+      `ls | awk $'\\x2df' /tmp/x.awk`,
+      `ls | mawk -W $'\\x65xec' /tmp/x.awk`,
+      // a short option group, read letter by letter; a letter the rule does not know fails closed
+      `ls | gawk -bf /tmp/x.awk`,
+      `ls | gawk -bE /tmp/x.awk`,
+      `ls | gawk -Si /tmp/x.awk`,
+      `ls | gawk -bl /tmp/x.so`,
+      `ls | gawk -be '{system("rm -rf " $0)}'`,
+      `ls | gawk -k /tmp/x.awk`,
+      // a long option may be any unique prefix; an option argument the rule does not see shifts the program
+      `ls | gawk --fil /tmp/x.awk`,
+      `ls | gawk --exe=/tmp/x.awk`,
+      `ls | gawk --incl /tmp/x.awk`,
+      `ls | gawk --loa /tmp/x.so`,
+      `ls | gawk --sour '{system("rm -rf " $0)}'`,
+      `ls | gawk --as x=1 '{system("rm -rf " $0)}'`,
+      `ls | gawk --locale C '{system("rm -rf " $0)}'`,
+      `ls | gawk --locale C "$P"`,
+    ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
   it('names from an input file, a redirect or a heredoc: denied', () => {
     for (const c of [
       `awk '{system("rm -rf " $0)}' names.txt`,
@@ -166,6 +202,17 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
       `ls | mawk -W sprintf=2000 '{print $1}'`,
       // no stdin and only an assignment operand: no names come in
       `awk 'BEGIN{system("date")}' x=1`,
+      // a quote or a slash in a regex literal, a division, a quote in a comment
+      `ls | awk '/"/{print $1}'`,
+      `ls | awk '/[/]/{print}'`,
+      `ls | awk '/[[:alpha:]/]/{print}'`,
+      `ls -l | awk '{print $5/1024 " KB"}'`,
+      `ls | awk '{ if (NF) x = (NF)/2; print x }'`,
+      `ls | awk '{print $1} # it"s fine'`,
+      // a $'...' word with only \t-like escapes, short groups and long options that read no code
+      `ls | awk $'BEGIN{FS="\\t"} {print $1}'`,
+      `ls | gawk -bv x=1 '{print x}'`,
+      `ls | gawk --field-separator=: '{print $1}'`,
     ]) for (const v of [main(c), sub(c)]) expect(v, c).toEqual(PASS)
   })
 })
