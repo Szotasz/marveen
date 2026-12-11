@@ -1,12 +1,95 @@
 #!/usr/bin/env bash
 # Compose a Codex pane command only after checking the launch binary.
 set -euo pipefail
+# Issue #3490, relay only, Linux only. Codex picks the first bwrap on PATH that
+# its own `--help` probe accepts (--as-pid-1 and --perms); when that bwrap lacks
+# --argv0, Codex runs the sandbox's inner stage from its arg0 helper link under
+# the Codex home, which the relay profile hides, so the agent dies at start.
+# Read from the Codex 0.172.0 source (linux-sandbox launcher.rs and
+# linux_run_main.rs) and measured with Codex 0.172.0 and Debian 12's
+# bubblewrap 0.8.0; the check follows the same probe, in the pane's own
+# environment. Prints "ok", "unsupported <path>" or "undecided <path>".
+# Nothing on PATH (or nothing Codex would take) is "ok": Codex then uses the
+# bubblewrap it ships with (measured: it does, and says so as a warning).
+relay_bwrap_verdict() {
+  [ "$(uname -s)" = Linux ] || { echo ok; return; }
+  local cwd dir candidate real bwrap=''
+  cwd=$(pwd -P)
+  local IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || continue
+    candidate="$dir/bwrap"
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    real=$(cd "$(dirname "$candidate")" && pwd -P)/bwrap
+    # Codex skips a candidate under the process cwd (the writable workspace).
+    case "$real" in "$cwd"/*) continue ;; esac
+    bwrap=$candidate
+    break
+  done
+  [ -n "$bwrap" ] || { echo ok; return; }
+  local help out pid watcher rc=0
+  # Bounded without coreutils timeout; stdin closed; the output is only matched, never printed.
+  # A file, not a pipe: a child the probe leaves behind must not hold the check open.
+  out=$(mktemp) || { echo "undecided $bwrap"; return; }
+  "$bwrap" --help >"$out" 2>&1 </dev/null &
+  pid=$!
+  ( sleep 5 && kill -KILL "$pid" ) >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" || rc=$?
+  kill "$watcher" 2>/dev/null || true
+  help=$(<"$out")
+  rm -f "$out"
+  if [ "$rc" -ge 126 ] || [ -z "$help" ]; then
+    echo "undecided $bwrap"
+  elif [[ "$help" != *--as-pid-1* || "$help" != *--perms* ]]; then
+    echo ok
+  elif [[ "$help" != *--argv0* ]]; then
+    echo "unsupported $bwrap"
+  else
+    echo ok
+  fi
+}
+
+# A stopped relay pane keeps its message on screen until the agent is stopped.
+# It never reads stdin, so text typed into the pane is not run.
+relay_hold() {
+  exec </dev/null
+  trap 'exit 0' TERM HUP
+  trap '' INT QUIT
+  while :; do
+    sleep 3600 &
+    wait $! || true
+  done
+}
+
 # Sanitize inside the pane as well: tmux may have retained a different env.
-if [ "${1:-}" = --run ]; then
+if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
   while IFS= read -r key; do
     case "$key" in CLAUDE*|ANTHROPIC*) unset "$key" ;; esac
   done < <(compgen -e)
   codex_bin=${2:?Codex binary is required}
+  if [ "$1" = --run-relay ]; then
+    verdict=$(relay_bwrap_verdict)
+    case "$verdict" in
+      ok) ;;
+      unsupported\ *)
+        bwrap=${verdict#unsupported }
+        printf '%s\n' 'CODEX_RELAY_BWRAP_UNSUPPORTED' \
+          "Codex was not started: the bubblewrap at $bwrap does not support --argv0. With it, Codex would start its sandbox helper from the Codex home, which the relay profile hides, and the agent would stop right after starting." \
+          "To fix: install a bubblewrap that supports --argv0, or take $bwrap off the agent's PATH so Codex uses the bubblewrap it ships with. Then restart the agent." \
+          'This pane stays open until the agent is stopped. Text typed here is not run.' >&2
+        relay_hold
+        ;;
+      *)
+        bwrap=${verdict#undecided }
+        printf '%s\n' 'CODEX_RELAY_BWRAP_UNDECIDED' \
+          "Codex was not started: the bubblewrap at $bwrap could not be checked (\`--help\` gave no answer). The relay profile does not start Codex without this check." \
+          "To fix: make sure \`$bwrap --help\` runs for the agent's user, or take $bwrap off the agent's PATH so Codex uses the bubblewrap it ships with. Then restart the agent." \
+          'This pane stays open until the agent is stopped. Text typed here is not run.' >&2
+        relay_hold
+        ;;
+    esac
+  fi
   # Optional third argument: the .codex-overrides file (codexIdentity=overrides).
   # One `key=value` per line becomes one `-c key=value` argv element, in file
   # order; empty lines are skipped. Nothing else is added to the command line.
@@ -75,8 +158,11 @@ if [ -n "$overrides_file" ]; then
   fi
 fi
 # Only paths enter argv. Credential values remain in the environment.
+# Relay runs the bwrap check in the pane itself (#3490): that is the PATH Codex gets.
+run_mode=--run
+[ "${MARVEEN_CODEX_SANDBOX:-}" = relay ] && run_mode=--run-relay
 if [ -n "$overrides_file" ]; then
-  printf 'export CODEX_HOME=%q && cd %q && exec bash %q --run %q %q\n' "$codex_home" "$workspace" "$0" "$codex_bin" "$overrides_file"
+  printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin" "$overrides_file"
 else
-  printf 'export CODEX_HOME=%q && cd %q && exec bash %q --run %q\n' "$codex_home" "$workspace" "$0" "$codex_bin"
+  printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin"
 fi
