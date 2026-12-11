@@ -1,8 +1,14 @@
 // HOOKONFAILURE1203: Claude Code's command-hook `onFailure` field defaults to "continue". A hook that cannot start
 // (missing script or interpreter), hits Claude Code's own timeout, exits with anything but 0/2, or prints invalid JSON
-// is then reported and the guarded action GOES AHEAD. Only "block" turns those outcomes into exit 2 (measured on the
-// installed CLI binary, 2.1.332). Our fail-closed tail (failClosedGateRun) already maps a bad exit status to 2, but it
-// cannot act when the shell never starts or when Claude Code kills it at the hook timeout first.
+// is then reported and the guarded action GOES AHEAD. Only "block" turns those outcomes into exit 2. Source: read, not
+// run: the `onFailure` handling and its messages extracted from the installed CLI binary (2.1.332, `strings`), and the
+// hooks reference. Our fail-closed tail (failClosedGateRun) already maps a bad exit status to 2, but it cannot act
+// when the shell never starts or when Claude Code kills it at the hook timeout first.
+//
+// A CLI older than the field (2.1.112, the pin on hosts without AVX) does not know `onFailure`. Its hook schemas are
+// plain zod objects (strip mode) and the settings loader keeps the parsed result, so the unknown key is dropped on
+// load: the gate still runs and exit 2 still denies; only the extra hardening is missing there (read from its cli.js,
+// not run).
 //
 // Every fail-closed gate therefore carries `onFailure: "block"`. The one marker that tells a fail-closed gate from an
 // intentionally fail-open hook is FAIL_CLOSED_MARK in its command: failClosedGateRun always writes it, the fail-open
