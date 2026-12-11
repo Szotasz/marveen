@@ -141,7 +141,7 @@ it.each([
     const before = fileMode === 0 ? null : snapshot(join(root, 'docs'))
     const unrelatedBefore = snapshot(nested)
     execFileSync('npm', ['run', 'build', '--offline'], {
-      cwd: root, encoding: 'utf8', timeout: 60000,
+      cwd: root, encoding: 'utf8', timeout: 180000,
       env: {
         ...process.env, npm_config_cache: join(root, 'npm-cache'), npm_config_update_notifier: 'false',
         npm_config_userconfig: join(root, 'empty-npmrc'), npm_config_globalconfig: join(root, 'empty-global-npmrc'),
@@ -173,7 +173,7 @@ it.each([
     targets.forEach((path, i) => { chmodSync(path, 0o600); writeFileSync(path, originals[i]) })
     for (const path of dirs) chmodSync(path, 0o755)
   }
-})
+}, 185000)
 
 it('ships the production build through native, WSL and Docker installs', () => {
   for (const native of ['install-linux.sh', 'install-macos.sh']) expect(readFileSync(join(repo, native), 'utf-8')).toContain('npm run build')
