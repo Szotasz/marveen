@@ -470,7 +470,8 @@ describe('/status CSATORNA follows the command\'s channel', () => {
       registerBuiltinCommands()
       await dispatchForDiscord('/status', '290903699524550656', '290903699524550656')
       await dispatchForChat('/status', '42', '42')
-      await dispatchForSlack('/status', 'U0OWNER01', 'D0OWNERDM1', 'U0OWNER01')
+      // Every Slack command runs only in the owner's IM as Slack confirms it (review F1); the check is injected here.
+      await dispatchForSlack('/status', 'U0OWNER01', 'D0OWNERDM1', 'U0OWNER01', { ownerDm: async () => ({ ok: true }) })
       await dispatchCommand('/status', { reply: async () => {}, ownerId: 1, now: Date.now() })
     } finally {
       sysMock.fn = null
