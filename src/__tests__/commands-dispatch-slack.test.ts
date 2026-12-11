@@ -91,6 +91,30 @@ describe('dispatchForSlack: reads', () => {
   })
 })
 
+// Review F3: Slack's entities are decoded once, server-side, before the command runs.
+describe('dispatchForSlack: Slack\'s HTML escaping in the arguments', () => {
+  let seenArgs: string[][] = []
+  beforeEach(() => {
+    seenArgs = []
+    registerCommand({ name: 'echo', kind: 'read', description: 'visszhang', run: async (ctx, a) => { seenArgs.push(a); await ctx.reply(a.join(' ')) } })
+  })
+
+  it('&amp; &lt; &gt; reach the command decoded, once or twice escaped; Telegram keeps the text as typed', async () => {
+    expect((await dispatchForSlack('/echo a &amp; b &lt;x&gt;', OWNER, DM, OWNER)).replies).toEqual(['a & b <x>'])
+    expect((await dispatchForSlack('/echo a &amp;amp; b', OWNER, DM, OWNER)).replies).toEqual(['a & b'])
+    expect(seenArgs).toEqual([['a', '&', 'b', '<x>'], ['a', '&', 'b']])
+    expect((await dispatchForChat('/echo a &amp; b', '42', '42')).replies).toEqual(['a &amp; b'])
+  })
+
+  it('a write: the read-back is asked with the decoded text, and the command runs on that same text', async () => {
+    registerCommand({ name: 'stop', kind: 'write', description: 'fagyasztás', run: async (ctx, a) => { writes++; await ctx.reply(`ok: ${a.join(' ')}`) } })
+    const seen: string[] = []
+    const r = await dispatchForSlack('/stop a &amp; b', OWNER, DM, OWNER, { writesOn: true, messageTs: freshTs(), evidence: async (q) => { seen.push(q.text); return { ok: true } } })
+    expect(r).toEqual({ handled: true, outcome: 'ran', replies: ['ok: a & b'] })
+    expect(seen).toEqual(['/stop a & b'])
+  })
+})
+
 describe('dispatchForSlack: who and where (handled:false = the model gets the message untouched)', () => {
   it('another Slack user, or no SLACK_OWNER_USER_ID: nothing runs', async () => {
     expect(await dispatchForSlack('/status', 'U0SOMEONE', DM, OWNER)).toEqual({ handled: false, outcome: 'not-owner', replies: [] })
@@ -371,6 +395,19 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     expect(r.body.outcome).toBe('write-evidence-refused')
     expect(r.body.replies).toEqual([expect.stringContaining('(not-a-command)')])
     expect(writes).toBe(0)
+  })
+
+  it('over HTTP, with Slack\'s own copy: "!stop a & b" stored escaped, verified and run as "a & b"', async () => {
+    let reason = ''
+    registerCommand({ name: 'stop', kind: 'write', description: 'fagyasztás', run: async (_ctx, a) => { writes++; reason = a.join(' ') } })
+    ident.writes = true
+    ident.token = BOT_TOKEN
+    const ts = `${Math.floor(nowS() - 5)}.000303` // its own ts: the single-use table outlives a test
+    slackWorld({ message: { ts, user: OWNER, type: 'message', text: '!stop a &amp; b' } })
+    const r = await post({ text: '/stop a &amp; b', chatId: DM, provider: 'slack', userId: OWNER, messageId: ts })
+    expect(r.body.outcome).toBe('ran')
+    expect(writes).toBe(1)
+    expect(reason).toBe('a & b')
   })
 
   it('the Telegram path is unchanged: no provider -> the Telegram owner chat decides, the Slack fields are ignored', async () => {

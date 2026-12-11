@@ -30,7 +30,7 @@ import { parseCommand, resolveCommand, dispatchCommand, botCommandList, isHelpRe
 import { resolveOwnerIdentity, readDiscordOwnerSetting, DISCORD_USER_ID_RX, OWNER_UNSET_REPLY, type OwnerIdentity,
   readSlackOwnerSetting, readSlackCommandWritesSetting, SLACK_USER_ID_RX, SLACK_COMMAND_WRITES_KEY } from '../../owner-identity.js'
 import { checkWriteEvidence, WRITE_EVIDENCE_REPLY, type WriteEvidenceCheck } from '../write-evidence.js'
-import { liveSlackWriteEvidence, liveSlackOwnerDm, SLACK_DM_RX, SLACK_TS_RX, SLACK_WRITE_EVIDENCE_REPLY, type SlackWriteEvidenceCheck,
+import { liveSlackWriteEvidence, liveSlackOwnerDm, normalizeDispatchedText, SLACK_DM_RX, SLACK_TS_RX, SLACK_WRITE_EVIDENCE_REPLY, type SlackWriteEvidenceCheck,
   type SlackOwnerDmCheck } from '../slack-command-evidence.js'
 import { onMainTurnEnded } from '../main-model.js'
 import { logger } from '../../logger.js'
@@ -236,7 +236,12 @@ export async function dispatchForSlack(
   text: string, userId: string, chatId: string, ownerUserId: string | null, opts: SlackDispatchOptions = {},
 ): Promise<DispatchResult> {
   const now = opts.now ?? Date.now()
-  const parsed = parseCommand(text)
+  // Slack stores & < > as entities and the plugin delivers that stored text (Claude Code may escape the <channel> body
+  // once more), so "!stop a & b" arrives as "/stop a &amp; b". Decoded HERE, once, for everything below (the review's
+  // F3): the command runs on the same normalized text the write evidence compares with Slack's copy, so the text that
+  // was verified is the text that runs. Telegram and Discord deliver plain text and are not touched.
+  const cmd = normalizeDispatchedText(text)
+  const parsed = parseCommand(cmd)
   const helpAsk = parsed !== null && isHelpRequest(parsed.args) && hasCommand(parsed.name, 'slack')
   const spec = parsed ? resolveCommand(parsed.name, helpAsk ? [] : parsed.args, 'slack') : null
   if (!parsed || !spec) {
@@ -265,14 +270,14 @@ export async function dispatchForSlack(
       return { handled: true, outcome: 'slack-writes-off', replies: [SLACK_WRITES_OFF_REPLY(spec.name)] }
     }
     if (opts.deferWrites) return { handled: true, outcome: 'deferred', replies: [] }
-    const v = await (opts.evidence ?? liveSlackWriteEvidence)({ chatId, ts: opts.messageTs ?? null, text, ownerUserId, now })
+    const v = await (opts.evidence ?? liveSlackWriteEvidence)({ chatId, ts: opts.messageTs ?? null, text: cmd, ownerUserId, now })
     if (!v.ok) {
       logger.warn({ command: spec.name, reason: v.reason, provider: 'slack' }, 'commands: Slack write refused, the message was not read back from Slack')
       return { handled: true, outcome: 'write-evidence-refused', replies: [SLACK_WRITE_EVIDENCE_REPLY(spec.name, v.reason)] }
     }
   }
   const replies: string[] = []
-  const outcome = await dispatchCommand(text, {
+  const outcome = await dispatchCommand(cmd, {
     reply: async (t: string) => { replies.push(t) },
     ownerId: Number(opts.telegramOwnerChatId ?? 0),
     now,
