@@ -9311,9 +9311,9 @@ function parseCronToForm(cron) {
   if (minute === '0' && hour === '*/2') { scheduleFrequency.value = 'every2h'; scheduleTimeGroup.hidden = true; customScheduleGroup.hidden = true; return }
   if (minute === '0' && hour === '*/4') { scheduleFrequency.value = 'every4h'; scheduleTimeGroup.hidden = true; customScheduleGroup.hidden = true; return }
 
-  // Time-based patterns
+  // Time-based patterns. Plain digits only: parseInt('8,17') is 8, so a list, range or step would load as one time and Save would drop the rest.
   const h = parseInt(hour); const m = parseInt(minute)
-  if (!isNaN(h) && !isNaN(m)) {
+  if (/^\d+$/.test(hour) && /^\d+$/.test(minute)) {
     const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
     document.getElementById('scheduleTime').value = timeStr
     scheduleTimeGroup.hidden = false
