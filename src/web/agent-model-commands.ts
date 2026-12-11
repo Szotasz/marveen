@@ -20,7 +20,7 @@ import { isKnownAgent, listAllAgentNames, readAgentRemoteConfig } from './agent-
 import { AGENT_NAME_RE } from '../config-registry.js'
 import { readAgentEffort, writeAgentEffort, effortWhenText, isEffortLevel } from './agent-effort.js'
 import {
-  ultracodeOn, ultracodeOff, sweepUltracode, ultracodeStatusLine, readUltracodeState, ULTRACODE_FILE, ULTRACODE_DEFAULT_MINUTES,
+  ultracodeOn, ultracodeOff, sweepUltracode, ultracodeStatusLine, ultracodeView, readUltracodeState, ULTRACODE_FILE, ULTRACODE_DEFAULT_MINUTES,
   type UltracodeDeps,
 } from './agent-ultracode.js'
 import { agentRunState, agentSessionName, capturePane, getAgentRunningSince, mainAgentConfigDirIfSeparate } from './agent-process.js'
@@ -245,4 +245,38 @@ export function registerAgentModelCommands(): void {
     matches: (args) => args.length >= 2 && resolveTarget(args[0]) !== null,
     run: (ctx, args) => runAgentModel(ctx, args),
   })
+}
+
+// ---- PUT /api/agents/:name/ultracode (the dashboard's toggle) -------------------------------------------------------
+//
+// The same ultracodeOn / ultracodeOff as the chat command, on the same deps (the route passes liveUltracodeDeps): one
+// state file, one busy/pending path, one expiry timer, one restart re-apply, one expiry notice. Only the request shape
+// is the dashboard's: { on: true, duration?: "30m" | "1h" | "2h" | ... | "keep" } or { on: false }. The duration uses
+// the chat grammar (parseHold: minutes, Nm, Nh, keep; at most 7 days); without one the window is the default 2 hours.
+
+/** The durations the dashboard offers (any parseHold value is accepted, these are the select's options). */
+export const ULTRACODE_DASHBOARD_DURATIONS = ['30m', '1h', '2h', '4h', '8h', 'keep'] as const
+
+/** The caller has checked the owner gate and that the agent exists. */
+export async function agentUltracodePut(agent: string, body: unknown, deps: UltracodeDeps):
+  Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400, body: { error: 'Request body must be a JSON object.' } }
+  const b = body as Record<string, unknown>
+  const unknown = Object.keys(b).filter((k) => k !== 'on' && k !== 'duration')
+  if (unknown.length || typeof b.on !== 'boolean') {
+    return { status: 400, body: { error: 'Expected {"on": true, "duration"?: "<30m|1h|2h|4h|8h|keep>"} or {"on": false}.', rejected: unknown } }
+  }
+  let minutes: number | 'keep' | undefined
+  if (b.duration !== undefined && b.duration !== null) {
+    if (!b.on) return { status: 400, body: { error: 'duration goes with "on": true only.' } }
+    const hold = typeof b.duration === 'string' ? parseHold(b.duration) : null
+    if (hold === null || hold === undefined) {
+      return { status: 400, body: { error: `Invalid duration: ${JSON.stringify(String(b.duration).slice(0, 20))}. Use e.g. ${ULTRACODE_DASHBOARD_DURATIONS.join(', ')} (at most 7 days).` } }
+    }
+    minutes = hold
+  }
+  const r = b.on ? await ultracodeOn(agent, minutes, deps) : await ultracodeOff(agent, deps)
+  const view = ultracodeView(agent, deps.now(), deps.file)
+  if (!r.ok) return { status: 409, body: { error: r.text, kind: r.kind, ...(r.why ? { why: r.why } : {}), ultracode: view } }
+  return { status: 200, body: { ok: true, kind: r.kind, text: r.text, ultracode: view } }
 }

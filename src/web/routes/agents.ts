@@ -224,7 +224,8 @@ import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 import { agentEffortPayload, agentEffortPut } from '../agent-effort.js'
-import { ultracodeStatusLine } from '../agent-ultracode.js'
+import { ultracodeStatusLine, ultracodeView } from '../agent-ultracode.js'
+import { agentUltracodePut, liveUltracodeDeps } from '../agent-model-commands.js'
 import { mainAgentConfigDirIfSeparate as mainOwnConfigDir } from '../agent-process.js'
 
 const execFileAsync = promisify(execFile)
@@ -1902,7 +1903,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     const ownDir = name === MAIN_AGENT_ID ? mainOwnConfigDir() !== null : true
     if (method === 'GET') {
-      json(res, { ...agentEffortPayload(name, ownDir), ultracode: ultracodeStatusLine(name, Date.now()) })
+      const now = liveUltracodeDeps.now()
+      json(res, {
+        ...agentEffortPayload(name, ownDir),
+        ultracode: ultracodeStatusLine(name, now, liveUltracodeDeps.file),
+        ultracodeState: ultracodeView(name, now, liveUltracodeDeps.file),
+      })
       return true
     }
     if (!mayActAsOwner(ctx.auth, req)) {
@@ -1913,6 +1919,26 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     try { data = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     setStoreWriteActor('dashboard')
     const out = agentEffortPut(name, data, ownDir)
+    json(res, out.body, out.status)
+    return true
+  }
+
+  // AGENTEFFORT1211: PUT /api/agents/:name/ultracode -- the dashboard's ultracode toggle, gated exactly like the effort
+  // PUT (owner only: ultracode multiplies the token cost). It runs the chat command's own path (agent-ultracode.ts on
+  // liveUltracodeDeps): the same state file, busy/pending handling, expiry timer, restart re-apply and expiry notice.
+  // Turning it on types into the agent's session when it is quiet, so this answer can take a few seconds.
+  const ultracodeMatch = path.match(/^\/api\/agents\/([^/]+)\/ultracode$/)
+  if (ultracodeMatch && method === 'PUT') {
+    const name = decodeURIComponent(ultracodeMatch[1])
+    if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, "Switching an agent's ultracode needs the dashboard login (an owner session).")
+      return true
+    }
+    let data: unknown
+    try { data = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+    setStoreWriteActor('dashboard')
+    const out = await agentUltracodePut(name, data, liveUltracodeDeps)
     json(res, out.body, out.status)
     return true
   }

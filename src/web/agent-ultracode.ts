@@ -177,7 +177,9 @@ function scheduledWarning(agent: string, deps: UltracodeDeps): string | null {
   return `Figyelem: ${tasks.length} ütemezett feladat ébreszti (${shown}); ultracode alatt ezek is indíthatnak több-ügynökös workflow-t.`
 }
 
-export interface UltracodeResult { ok: boolean; text: string }
+/** What happened, for a caller that renders its own text (the dashboard); `text` is the owner-chat reply. */
+export type UltracodeKind = 'applied' | 'unconfirmed' | 'kept' | 'busy' | 'not-running' | 'refused' | 'remote' | 'unreadable'
+export interface UltracodeResult { ok: boolean; kind: UltracodeKind; text: string; why?: string }
 
 function earliestExpiry(state: UltracodeState): number | null {
   const ends = Object.values(state).filter((e) => e.on && e.until !== null).map((e) => e.until as number)
@@ -194,7 +196,7 @@ function save(state: UltracodeState, deps: UltracodeDeps): void {
 export async function ultracodeOn(agent: string, minutes: number | 'keep' | undefined, deps: UltracodeDeps): Promise<UltracodeResult> {
   const now = deps.now()
   const { state, error } = readUltracodeState(deps.file)
-  if (error) return { ok: false, text: `Nem kapcsoltam be: az agent-ultracode.json olvashatatlan (${error}).` }
+  if (error) return { ok: false, kind: 'unreadable', text: `Nem kapcsoltam be: az agent-ultracode.json olvashatatlan (${error}).` }
   const until = minutes === 'keep' ? null : now + (minutes ?? ULTRACODE_DEFAULT_MINUTES) * 60_000
   const prev = state[agent]
   // Already typed into the session that runs now, in an open window: no second send, only the new end.
@@ -208,6 +210,7 @@ export async function ultracodeOn(agent: string, minutes: number | 'keep' | unde
   state[agent] = entry
   save(state, deps)
   const lines: string[] = []
+  let kind: UltracodeKind = 'kept'
   if (entry.applied_at !== null) {
     lines.push(`Ultracode marad: ${agent}, mostantól ${untilText(entry, now)}.`)
   } else {
@@ -217,11 +220,14 @@ export async function ultracodeOn(agent: string, minutes: number | 'keep' | unde
       save(state, deps)
       return {
         ok: false,
+        kind: out.kind,
+        ...(out.kind === 'refused' ? { why: out.why } : {}),
         text: out.kind === 'remote'
           ? `Nem kapcsoltam be: ${agent} távoli gépen fut, a munkamenetébe innen nem gépelek.`
           : `Nem kapcsoltam be: a Claude Code elutasította (${out.why || 'nincs indoklás'}). A dinamikus workflow-kat a ${agent} Claude Code-jában kell engedélyezni (/config).`,
       }
     }
+    kind = out.kind
     if (out.kind === 'applied' || out.kind === 'unconfirmed') {
       state[agent] = { ...entry, applied_at: deps.now() }
       save(state, deps)
@@ -238,29 +244,48 @@ export async function ultracodeOn(agent: string, minutes: number | 'keep' | unde
   else lines.push(`Kikapcsolás: /model ${agent} ultracode off`)
   const warn = scheduledWarning(agent, deps)
   if (warn) lines.push(warn)
-  return { ok: true, text: lines.join('\n') }
+  return { ok: true, kind, text: lines.join('\n') }
 }
 
 export async function ultracodeOff(agent: string, deps: UltracodeDeps): Promise<UltracodeResult> {
   const { state, error } = readUltracodeState(deps.file)
-  if (error) return { ok: false, text: `Nem kapcsoltam ki: az agent-ultracode.json olvashatatlan (${error}).` }
+  if (error) return { ok: false, kind: 'unreadable', text: `Nem kapcsoltam ki: az agent-ultracode.json olvashatatlan (${error}).` }
   const prev = state[agent]
   // Typed even without an entry: the owner may have turned it on by hand in the session.
   state[agent] = { on: false, until: null, set_at: prev?.set_at ?? deps.now(), applied_at: prev?.applied_at ?? null, expired: false, blocked_since: null, block_alert_at: null }
   save(state, deps)
   const out = await applyLive(agent, false, deps)
   if (out.kind === 'busy') {
-    return { ok: true, text: `Kikapcsolás elmentve: ${agent} ${deps.humanBusy(out.reason)}; amint szabad, kikapcsolom, és szólok.` }
+    return { ok: true, kind: 'busy', text: `Kikapcsolás elmentve: ${agent} ${deps.humanBusy(out.reason)}; amint szabad, kikapcsolom, és szólok.` }
   }
   delete state[agent]
   save(state, deps)
-  if (out.kind === 'applied') return { ok: true, text: `Ultracode kikapcsolva: ${agent}.` }
-  if (out.kind === 'unconfirmed') return { ok: true, text: `Ultracode kikapcsolás elküldve: ${agent} (a Claude Code még nem igazolta vissza).` }
-  if (out.kind === 'remote') return { ok: true, text: `${agent} távoli gépen fut: a munkamenetébe nem gépelek; a bejegyzést töröltem, újraindulás után nem kapcsolom vissza.` }
-  return { ok: true, text: `Ultracode ki: ${agent} most nem fut, indulás után sem kapcsolom be.` }
+  if (out.kind === 'applied') return { ok: true, kind: 'applied', text: `Ultracode kikapcsolva: ${agent}.` }
+  if (out.kind === 'unconfirmed') return { ok: true, kind: 'unconfirmed', text: `Ultracode kikapcsolás elküldve: ${agent} (a Claude Code még nem igazolta vissza).` }
+  if (out.kind === 'remote') return { ok: true, kind: 'remote', text: `${agent} távoli gépen fut: a munkamenetébe nem gépelek; a bejegyzést töröltem, újraindulás után nem kapcsolom vissza.` }
+  return { ok: true, kind: 'not-running', text: `Ultracode ki: ${agent} most nem fut, indulás után sem kapcsolom be.` }
 }
 
-/** One line for /model <agent> and the dashboard: null when it is off. */
+/** The structured state for the dashboard (it renders its own, translated text): null when it is off. */
+export interface UltracodeView {
+  /** The owner wants it on and the window is open. */
+  on: boolean
+  /** epoch ms; null = keep (or an off in progress). */
+  until: number | null
+  /** Typed into the session in this window; false = waits for a quiet or running session. */
+  applied: boolean
+  /** An off (the owner's, or the expiry's) waits for a quiet session. */
+  offPending: boolean
+}
+
+export function ultracodeView(agent: string, nowMs: number, file: string = ULTRACODE_FILE): UltracodeView | null {
+  const e = readUltracodeState(file).state[agent]
+  if (!e) return null
+  const on = ultracodeActive(e, nowMs)
+  return { on, until: on ? e.until : null, applied: e.applied_at !== null, offPending: !on }
+}
+
+/** One line for /model <agent>: null when it is off. */
 export function ultracodeStatusLine(agent: string, nowMs: number, file: string = ULTRACODE_FILE): string | null {
   const e = readUltracodeState(file).state[agent]
   if (!e) return null

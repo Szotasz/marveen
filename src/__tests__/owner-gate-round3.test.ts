@@ -163,6 +163,7 @@ const state = () => ({
   terminalInputEnabled: readTerminalInputEnabled(),
   autoRestart: read(AUTO_RESTART_FILE),
   configOverrides: read(join(STORE_ROOT, 'config-overrides.json')),
+  ultracode: read(join(STORE_ROOT, 'agent-ultracode.json')),
   contextGuard: read(CONTEXT_GUARD_FILE),
   openrouterManual: read(OPENROUTER_MANUAL_FILE),
   agentConfig: read(join(DIR, 'agent-config.json')),
@@ -329,6 +330,13 @@ const CASES: Case[] = [
     label: 'PUT /api/agents/:name/effort', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/effort`,
     body: { level: 'ultracode' },
     ownerCheck: (r) => { expect(r.status).toBe(400); expect(r.body.error).toMatch(/level must be one of low\|medium\|high\|xhigh\|max/) },
+  },
+  {
+    // AGENTEFFORT1211: the dashboard's ultracode toggle, gated like the effort PUT. An invalid duration stops the owner
+    // lanes at the validation (400), so no session is typed into and store/agent-ultracode.json is never written here.
+    label: 'PUT /api/agents/:name/ultracode', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/ultracode`,
+    body: { on: true, duration: 'soon' },
+    ownerCheck: (r) => { expect(r.status).toBe(400); expect(r.body.error).toMatch(/Invalid duration/) },
   },
   {
     label: 'PUT /api/agents/:name/voice-config', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/voice-config`,

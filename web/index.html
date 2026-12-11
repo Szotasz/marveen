@@ -2935,7 +2935,7 @@
             <label for="agentEffortLevel" data-i18n="agents.settings.effort_label">Gondolkodási szint (effort)</label>
             <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.effort_desc">
               Tartós, ügynökönkénti beállítás (AGENT_EFFORT_LEVEL): az ügynök következő indításakor lép életbe, és minden újraindulás után megmarad.
-              Magasabb szint alaposabb, de lassabb és drágább munkát jelent. Az ultracode-ot (több-ügynökös workflow minden feladatra) csak a gazda kapcsolhatja, a chatből: /model &lt;ügynök&gt; ultracode on [idő].
+              Magasabb szint alaposabb, de lassabb és drágább munkát jelent.
             </p>
             <select id="agentEffortLevel">
               <option value="" data-i18n="agents.settings.effort_inherit">Nincs saját beállítás</option>
@@ -2947,6 +2947,27 @@
             </select>
             <small id="agentEffortHint" style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.5"></small>
             <button class="btn-secondary btn-compact agent-save-section" id="saveEffortBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
+            <div id="agentUltracodeRow" style="margin-top:16px">
+              <label for="agentUltracodeDuration" data-i18n="agents.settings.ultracode_label">Ultracode</label>
+              <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.ultracode_desc">
+                Munkamenet-mód bármelyik effort-szint fölött: az ügynök minden érdemi feladatra több-ügynökös workflow-t indít, ami sokszoros tokenköltség.
+                Alapból ki van kapcsolva, és lejár. Az ütemezett feladatai (heartbeat, reggeli összefoglaló) is ultracode alatt futnak, amíg be van kapcsolva.
+                Chatből is kapcsolható: /model &lt;ügynök&gt; ultracode on [idő].
+              </p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <select id="agentUltracodeDuration">
+                  <option value="30m" data-i18n="agents.settings.ultracode_dur_30m">30 percre</option>
+                  <option value="1h" data-i18n="agents.settings.ultracode_dur_1h">1 órára</option>
+                  <option value="2h" selected data-i18n="agents.settings.ultracode_dur_2h">2 órára (alap)</option>
+                  <option value="4h" data-i18n="agents.settings.ultracode_dur_4h">4 órára</option>
+                  <option value="8h" data-i18n="agents.settings.ultracode_dur_8h">8 órára</option>
+                  <option value="keep" data-i18n="agents.settings.ultracode_dur_keep">Kikapcsolásig</option>
+                </select>
+                <button class="btn-secondary btn-compact" id="ultracodeOnBtn" data-i18n="agents.settings.ultracode_on_btn">Bekapcsolás</button>
+                <button class="btn-secondary btn-compact" id="ultracodeOffBtn" data-i18n="agents.settings.ultracode_off_btn">Kikapcsolás</button>
+              </div>
+              <small id="agentUltracodeState" style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.5"></small>
+            </div>
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
