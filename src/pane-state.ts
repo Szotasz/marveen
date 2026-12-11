@@ -2005,6 +2005,30 @@ export function idleConsideringDimGhost(plain: string, dimStripped: string | nul
   return dimStripped != null && paneLooksIdle(dimStripped)
 }
 
+/**
+ * #3490: Codex 0.172 draws its empty composer without rules and paints the
+ * placeholder dim, so the plain capture reads it as typed text ('typing'). For
+ * the callers that classify a plain capture, this re-reads the pane through the
+ * dim-stripped view, but only when the plain read is 'typing' AND the Codex
+ * hint row is on screen: a Claude pane costs no extra capture. The re-read
+ * (`readDimStripped`, a tmux capture) that fails, throws or does not read idle
+ * keeps 'typing'; it never yields idle.
+ */
+export function paneStateConsideringCodexGhost(plain: string, readDimStripped: () => string | null): PaneState {
+  const state = detectPaneState(plain)
+  if (state !== 'typing') return state
+  const lines = plain.split('\n')
+  const footerIdx = idleFooterIndex(lines)
+  if (footerIdx < 0 || !CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) return state
+  let dimStripped: string | null
+  try {
+    dimStripped = readDimStripped()
+  } catch {
+    return state
+  }
+  return dimStripped != null && paneLooksIdle(dimStripped) ? 'idle' : state
+}
+
 // Locate the live Claude Code input box and return its inner content as
 // one string. Bounded strictly to the region between the two most
 // recent BOX_SEP_RX separators above the idle footer, so a parked input
