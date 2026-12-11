@@ -16,7 +16,10 @@ import { execFileSync } from 'node:child_process'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { logger } from '../logger.js'
 import { registerCommand, type CommandContext } from './commands.js'
-import { EFFORT_LEVELS, parseHold, readModelChoices, setEffort, withRetry, MODEL_CHOICES_FILE, type StepResult } from './main-model.js'
+import {
+  EFFORT_LEVELS, parseHold, readModelChoices, setEffort, withRetry, readHold, writeHold, clearHold, scheduleHoldExpiry,
+  MODEL_CHOICES_FILE, MODEL_HOLD_FILE, type StepResult,
+} from './main-model.js'
 import { readConfiguredMainModel } from './channel-monitor.js'
 import { isKnownAgent, listAllAgentNames, readAgentRemoteConfig } from './agent-config.js'
 import { AGENT_NAME_RE } from '../config-registry.js'
@@ -132,7 +135,7 @@ export function scheduleUltracodeExpiry(untilMs: number | null, nowMs = Date.now
 }
 
 export const liveUltracodeDeps: UltracodeDeps = {
-  now: Date.now,
+  now: () => Date.now(),
   file: ULTRACODE_FILE,
   runState: (agent) => {
     if (agent === MAIN_AGENT_ID) return capturePane(MAIN_CHANNELS_SESSION) !== null ? 'running' : 'stopped'
@@ -193,6 +196,24 @@ export function agentModelShowText(agent: string, nowMs: number): string {
   return lines.join('\n')
 }
 
+/**
+ * Drops the effort part of the main agent's /model hold: an effort-only hold goes (and its expiry timer), a model hold
+ * keeps its model and its model revert. Returns the effort that was held, or null (no hold, no effort in it, or an
+ * unreadable hold file, which is left alone: the /model status names it).
+ */
+export function dropEffortHold(holdFile: string, schedule: (untilMs: number | null) => void = scheduleHoldExpiry): string | null {
+  const { state } = readHold(holdFile)
+  if (!state || state.effort === null) return null
+  if (state.model === null) {
+    clearHold(holdFile)
+    schedule(null)
+  } else {
+    writeHold(holdFile, { ...state, effort: null, revert_effort: null })
+  }
+  logger.info({ effort: state.effort, keptModel: state.model }, 'agent-model: the effort part of the main hold dropped by /model <main> <level>')
+  return state.effort
+}
+
 async function runEffort(ctx: CommandContext, text: string, agent: string, level: string | null): Promise<void> {
   const w = writeAgentEffort(agent, level, 'owner-command')
   if (!w.ok) { await ctx.reply(`Nem állítottam: ${w.error}`); return }
@@ -208,6 +229,10 @@ async function runEffort(ctx: CommandContext, text: string, agent: string, level
   const mainOwn = mainAgentConfigDirIfSeparate() !== null
   lines.push(effortWhenText(agent, mainOwn))
   if (agent === MAIN_AGENT_ID) {
+    // A temporary effort hold (/model <effort> 1h) would type its old revert level over this one at expiry (review 9):
+    // its effort part goes; a model it holds stays, with its own revert.
+    const dropped = dropEffortHold(MODEL_HOLD_FILE)
+    if (dropped) lines.push(`A korábbi ideiglenes effort-tartás (${dropped}) törölve: lejáratkor nem állítja vissza.`)
     // The main session's level changes now too, as /model <effort> always did (/effort into the main pane).
     const live: StepResult = await setEffort(level)
     lines.push(live.ok ? `Most is: ${live.text}` : live.text)
