@@ -146,9 +146,17 @@ WINDOW_LABELS = [
     ("seven_day_sonnet", "Sonnet heti"),
 ]
 
-DASHBOARD_DOWN_REPLY = "Nem futott: /{name}, mert a dashboard nem érhető el ({why}). A parancs nem ment tovább a modellhez. Napló: progress/commands-hook.log"
-USAGE_ERROR_REPLY = "Nem sikerült lekérdezni a keret-állapotot (a lekérdező script hibára futott). Nézd meg a naplót: progress/commands-hook.log"
+# {p}{name} is the command as the owner typed it, {log} where this hook's log is: see TELEGRAM_STYLE / SLACK_STYLE.
+DASHBOARD_DOWN_REPLY = "Nem futott: {p}{name}, mert a dashboard nem érhető el ({why}). A parancs nem ment tovább a modellhez. Napló: {log}"
+USAGE_ERROR_REPLY = "Nem sikerült lekérdezni a keret-állapotot (a lekérdező script hibára futott). Nézd meg a naplót: {log}"
 USAGE_MISSING_REPLY = "Nem sikerült lekérdezni a keret-állapotot: a lekérdező script nincs meg ezen a telepítésen (scripts/usage-collect.py)."
+
+# How the hook's own lines name the command and the log. Telegram (and Discord, whose slash commands are typed with
+# "/") as always: "/status", the log under that channel's state dir. Slack (SLACKCMD1211, the review's F4): as the
+# owner typed it there, "!status", and the log named as the Slack state dir's (a path is not put into Slack: the
+# dashboard-down line goes to a chat nothing has confirmed as the owner's).
+TELEGRAM_STYLE = {"p": "/", "log": "progress/commands-hook.log"}
+SLACK_STYLE = {"p": "!", "log": "progress/commands-hook.log (a Slack-csatorna állapotmappájában)"}
 
 
 def state_dir():
@@ -459,7 +467,7 @@ def format_codex_usage(snapshot, now=None):
     return "\n".join(lines)
 
 
-def quota_text(sd):
+def quota_text(sd, style=TELEGRAM_STYLE):
     if not os.path.isfile(USAGE_SCRIPT):
         log(sd, f"usage-collect.py not found at {USAGE_SCRIPT}")
         return USAGE_MISSING_REPLY
@@ -470,7 +478,7 @@ def quota_text(sd):
         return format_usage(json.loads(out))
     except Exception as e:
         log(sd, f"usage-collect failed: {type(e).__name__}")
-        return USAGE_ERROR_REPLY
+        return USAGE_ERROR_REPLY.format(log=style["log"])
 
 
 HANDLED_MARKER_MAX_AGE = 600
@@ -545,8 +553,8 @@ DEFERRED_ENV = "MARVEEN_CMD_DEFERRED"
 DEFERRED_WAIT_SECONDS = 30
 SETTLE_SECONDS = 0.5
 DEFERRED_DISPATCH_TIMEOUT = float(os.environ.get("MARVEEN_CMD_DEFERRED_TIMEOUT", "90"))
-DEFERRED_TIMEOUT_REPLY = "/{name}: elküldtem, de a dashboard {secs} mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg /status-szal, mielőtt újra kiadod."
-DEFERRED_SPAWN_FAILED_REPLY = "Nem futott: /{name} -- a késleltetett végrehajtás nem indult el. Napló: progress/commands-hook.log"
+DEFERRED_TIMEOUT_REPLY = "{p}{name}: elküldtem, de a dashboard {secs} mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg {p}status-szal, mielőtt újra kiadod."
+DEFERRED_SPAWN_FAILED_REPLY = "Nem futott: {p}{name} -- a késleltetett végrehajtás nem indult el. Napló: {log}"
 
 
 def wait_for_exit(pid, timeout):
@@ -638,10 +646,11 @@ def run_deferred():
                            message_id=job.get("message_id"), slack_user=slack_user,
                            thread_ts=job.get("thread") if slack_user else None)
     if result is None:
+        style = SLACK_STYLE if slack_user else TELEGRAM_STYLE
         if why == "TimeoutError":
-            reply = DEFERRED_TIMEOUT_REPLY.format(name=name, secs=int(DEFERRED_DISPATCH_TIMEOUT))
+            reply = DEFERRED_TIMEOUT_REPLY.format(name=name, secs=int(DEFERRED_DISPATCH_TIMEOUT), **style)
         else:
-            reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why)
+            reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why, **style)
         replies = [reply]
     else:
         replies = [r for r in (result.get("replies") or []) if isinstance(r, str) and r]
@@ -813,7 +822,7 @@ def run_discord(payload, attrs, body, sid):
         if name not in BUILTIN_NAMES | DISCORD_ONLY_NAMES:
             log(sd, f"discord /{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
             sys.exit(0)
-        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why)]
+        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why, **TELEGRAM_STYLE)]
         if name == "usage":
             replies = [quota_text(sd) + "\n\n" + replies[0]]
     elif not result.get("handled"):
@@ -974,7 +983,7 @@ def run_slack(payload, attrs, body, sid):
     result, why = dispatch(body, chat_id, True, defer_writes=True, message_id=ts, slack_user=user_id, thread_ts=thread_ts)
     if result is not None and result.get("outcome") == "deferred":
         if not spawn_deferred(sd, payload, body, chat_id, True, ts, thread_ts, slack_user=user_id):
-            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name)
+            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name, **SLACK_STYLE)
             if slack_send(sd, tok, chat_id, reply, thread_ts):
                 mark_answered(sd, payload, chat_id, reply)
         clear_slack_placeholder(sd, tok, sid, ts)
@@ -986,14 +995,14 @@ def run_slack(payload, attrs, body, sid):
             sys.exit(0)
         # No local quota text here (unlike Telegram and Discord): without the dashboard nothing confirmed that this
         # chat is the owner's IM (dispatchForSlack's IM check, the review's F1), so only the content-free line goes there.
-        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why)]
+        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why, **SLACK_STYLE)]
     elif not result.get("handled"):
         log(sd, f"slack /{name}: not a registry command ({result.get('outcome')}), passed to the model chat={chat_id} sid={sid}")
         sys.exit(0)
     else:
         replies = [r for r in (result.get("replies") or []) if isinstance(r, str) and r]
         if name == "usage" and "?" not in body.split()[1:]:
-            replies = [quota_text(sd) + ("\n\n" + replies[0] if replies else "")] + replies[1:]
+            replies = [quota_text(sd, SLACK_STYLE) + ("\n\n" + replies[0] if replies else "")] + replies[1:]
     sent_any = False
     for r in replies:
         if slack_send(sd, tok, chat_id, r, thread_ts):
@@ -1045,7 +1054,7 @@ def main():
                            message_id=message_id)
     if result is not None and result.get("outcome") == "deferred":
         if not spawn_deferred(sd, payload, body, chat_id, main_session, message_id, thread):
-            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name)
+            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name, **TELEGRAM_STYLE)
             if send(sd, tok, chat_id, reply, thread):
                 mark_answered(sd, payload, chat_id, reply)
         clear_stray_placeholder(sd, tok, sid, attr(attrs, "message_id"))
@@ -1055,7 +1064,7 @@ def main():
         if name not in BUILTIN_NAMES:
             log(sd, f"/{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
             sys.exit(0)
-        reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why)
+        reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why, **TELEGRAM_STYLE)
         if name == "usage":
             reply = quota_text(sd) + "\n\n" + reply
         if send(sd, tok, chat_id, reply, thread):

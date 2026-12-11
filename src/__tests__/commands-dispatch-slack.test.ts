@@ -224,6 +224,17 @@ describe('dispatchForSlack: writes', () => {
     const r = await dispatchForSlack('/runs stop abc', OWNER, DM, OWNER, { writesOn: false })
     expect(r.outcome).toBe('planned')
   })
+
+  // Review F4: the registry's framing lines name the command as typed on Slack; Telegram keeps "/".
+  it('the framing lines say "!word" on Slack and "/word" on Telegram (planned, error)', async () => {
+    expect((await dispatchForSlack('/runs stop abc', OWNER, DM, OWNER)).replies)
+      .toEqual(['Tervezett, még nem elérhető: !runs stop <nonce>\nNem futtattam semmit. Lásd !help.'])
+    expect((await dispatchForChat('/runs stop abc', '42', '42')).replies)
+      .toEqual(['Tervezett, még nem elérhető: /runs stop <nonce>\nNem futtattam semmit. Lásd /help.'])
+    registerCommand({ name: 'broken', kind: 'read', description: 'hibás', run: async () => { throw new Error('nincs adat') } })
+    expect((await dispatchForSlack('/broken', OWNER, DM, OWNER)).replies).toEqual(['Hiba a(z) !broken futtatásakor: nincs adat'])
+    expect((await dispatchForChat('/broken', '42', '42')).replies).toEqual(['Hiba a(z) /broken futtatásakor: nincs adat'])
+  })
 })
 
 // ---- over HTTP, with a fake Slack behind the live read-back ----

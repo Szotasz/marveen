@@ -1133,11 +1133,33 @@ describe('marveen-commands.py: Slack owner commands (SLACKCMD1211)', () => {
   it('dashboard down: a builtin gets the one-line error on Slack, blocked; an unknown word goes to the model', async () => {
     let r = await run(sl('!status'), 'marveen', 'http://127.0.0.1:9')
     expect(r.code).toBe(2)
-    expect(posts()[0].body.text).toMatch(/^Nem futott: \/status, mert a dashboard nem érhető el/)
+    // review F4: named as typed on Slack, and the log named as the Slack state dir's (no path into Slack)
+    expect(posts()[0].body.text).toMatch(/^Nem futott: !status, mert a dashboard nem érhető el \(\w+\)\. A parancs nem ment tovább a modellhez\. Napló: progress\/commands-hook\.log \(a Slack-csatorna állapotmappájában\)$/)
+    expect(posts()[0].body.text).not.toContain(slState)
     calls = []
     r = await run(sl('!fontos'), 'marveen', 'http://127.0.0.1:9')
     expect(r.code).toBe(0)
     expect(posts()).toEqual([])
+  })
+
+  it('a deferred write whose watcher cannot start: the line names !model, on Slack', async () => {
+    dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'deferred', replies: [] } })
+    const r = await runHook(sl('!model opus 2h'), base, 'marveen', [], { ...env, SLACK_STATE_DIR: slState, SLACK_API_BASE: base }, HOOK_WITHOUT_DEFERRED_SPAWN)
+    expect(r.code).toBe(2)
+    expect(posts().map(p => p.body.text)).toEqual(['Nem futott: !model -- a késleltetett végrehajtás nem indult el. Napló: progress/commands-hook.log (a Slack-csatorna állapotmappájában)'])
+    expect(sends()).toEqual([])
+  })
+
+  it('a deferred write the dashboard does not answer in time: "maybe it ran", with !model and !status', async () => {
+    dispatchReply = (b) => b.deferWrites
+      ? { status: 200, body: { handled: true, outcome: 'deferred', replies: [] } }
+      : { status: 200, body: { handled: true, outcome: 'ran', replies: ['kész'] }, delayMs: 1500 }
+    const seenLine = () => slackLog().split('\n').filter(l => l.includes('/model deferred write answered')).length
+    const seen = seenLine()
+    await run(sl('!model opus 2h'), 'marveen', base, [], { MARVEEN_CMD_DEFERRED_TIMEOUT: '0.5' })
+    const deadline = Date.now() + 6000
+    while (seenLine() === seen && Date.now() < deadline) await new Promise(res => setTimeout(res, 50))
+    expect(posts().map(p => p.body.text)).toEqual(['!model: elküldtem, de a dashboard 0 mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg !status-szal, mielőtt újra kiadod.'])
   })
 
   it('a transient Slack failure is retried; a hard error (channel_not_found) is not', async () => {

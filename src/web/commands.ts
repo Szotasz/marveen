@@ -163,6 +163,13 @@ export function commandHelpText(name: string, channel: CommandChannel = 'telegra
 
 export type DispatchOutcome = 'ran' | 'planned' | 'unknown' | 'not-command' | 'error'
 
+// A framing line names the command as the owner types it on that channel: "!status" on Slack (SLACKCMD1211, the
+// review's F4), "/status" everywhere else (unchanged). The registry's own texts (help, usage, outputs) keep "/";
+// Slack's !help says in its first line that "!" is the prefix there.
+function asTyped(channel: CommandChannel, command: string): string {
+  return channel === 'slack' && command.startsWith('/') ? `!${command.slice(1)}` : command
+}
+
 export async function dispatchCommand(text: string, ctx: CommandContext): Promise<DispatchOutcome> {
   const parsed = parseCommand(text)
   if (!parsed) return 'not-command'
@@ -176,11 +183,11 @@ export async function dispatchCommand(text: string, ctx: CommandContext): Promis
   }
   const spec = resolveCommand(parsed.name, parsed.args, channel)
   if (!spec) {
-    await ctx.reply(`Ismeretlen parancs: /${parsed.name}. Nem futtattam semmit. Lásd /help.`)
+    await ctx.reply(`Ismeretlen parancs: ${asTyped(channel, `/${parsed.name}`)}. Nem futtattam semmit. Lásd ${asTyped(channel, '/help')}.`)
     return 'unknown'
   }
   if (spec.planned || !spec.run) {
-    await ctx.reply(`Tervezett, még nem elérhető: ${usageOf(spec)}\nNem futtattam semmit. Lásd /help.`)
+    await ctx.reply(`Tervezett, még nem elérhető: ${asTyped(channel, usageOf(spec))}\nNem futtattam semmit. Lásd ${asTyped(channel, '/help')}.`)
     return 'planned'
   }
   try {
@@ -188,7 +195,7 @@ export async function dispatchCommand(text: string, ctx: CommandContext): Promis
     return 'ran'
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    await ctx.reply(`Hiba a(z) /${parsed.name} futtatásakor: ${msg}`)
+    await ctx.reply(`Hiba a(z) ${asTyped(channel, `/${parsed.name}`)} futtatásakor: ${msg}`)
     return 'error'
   }
 }
