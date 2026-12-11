@@ -62,14 +62,17 @@ it(`${KEY}: grammar -- empty, bare level, pairs, '*', explicit name beats '*', i
   expect(effortLevelFor('*=medium,uzemelteto=high', 'uzemelteto')).toBe('high')
   expect(effortLevelFor('uzemelteto=high, *=medium', 'uzemelteto')).toBe('high')
   expect(effortLevelFor('*=medium,uzemelteto=high', 'bongeszo')).toBe('medium')
-  for (const bad of ['xhigh', 'HIGH', 'auto', 'a=xhigh', 'a=', '=high', 'a=high,', 'a=high=low', 'a b=high', '*=medium;b=low']) {
+  // AGENTEFFORT1211: xhigh is a level since Claude Code knows it (2.1.332, measured in the binary); 'ultracode' is not.
+  expect(effortLevelFor('xhigh', 'a')).toBe('xhigh')
+  expect(effortLevelFor('*=high,a=xhigh', 'a')).toBe('xhigh')
+  for (const bad of ['XHIGH', 'ultracode', 'HIGH', 'auto', 'a=ultracode', 'a=', '=high', 'a=high,', 'a=high=low', 'a b=high', '*=medium;b=low']) {
     expect(effortLevelFor(bad, 'a'), bad).toBeNull()
   }
   const def = getSettingDefinition(KEY)!
   expect(def.requiresRestart).toBe(true)
   expect(def.default).toBe('')
-  for (const ok of ['', 'low', 'max', '*=medium,uzemelteto=high', 'a=low']) expect(validateSettingValue(def, ok).ok, ok).toBe(true)
-  for (const bad of ['xhigh', 'a=', 'a=high,', 'medium,high']) expect(validateSettingValue(def, bad).ok, bad).toBe(false)
+  for (const ok of ['', 'low', 'max', 'xhigh', '*=medium,uzemelteto=xhigh', 'a=low']) expect(validateSettingValue(def, ok).ok, ok).toBe(true)
+  for (const bad of ['ultracode', 'a=', 'a=high,', 'medium,high']) expect(validateSettingValue(def, bad).ok, bad).toBe(false)
   // a name that breaks AGENT_NAME_RE is refused, also when looked up by that same name
   for (const name of ['a/b', '..', '../x']) {
     expect(effortLevelFor(`${name}=high`, name), name).toBeNull()
@@ -188,5 +191,35 @@ it(`${KEY}: the main agent's /model hold reads the level it set (own config dir)
     expect(readConfiguredEffort()?.source).not.toBe(KEY)
   } finally {
     dir.mockRestore()
+  }
+})
+
+// AGENTEFFORT1211: one agent's own entry, written through the real settings store, is what its next spawn gets: the
+// persistence the owner asked for ("survives agent restarts") is this spawn path, not a session-only /effort.
+it(`${KEY}: writeAgentEffort keeps the other pairs, and the next spawn writes xhigh into both settings files`, async () => {
+  const { writeAgentEffort, readAgentEffort, liveAgentEffortDeps } = await import('../web/agent-effort.js')
+  const { getEffectiveSettingValue } = await import('../settings-store.js')
+  expect(setOverride(KEY, '*=medium,other=high')).toEqual({ ok: true })
+  const w = writeAgentEffort(NAME, 'xhigh', 'test', { ...liveAgentEffortDeps, audit: () => {} })
+  expect(w).toMatchObject({ ok: true, changed: true, now: { own: 'xhigh', effective: 'xhigh' }, previous: { own: null, effective: 'medium' } })
+  expect(getEffectiveSettingValue(KEY)).toBe(`*=medium,other=high,${NAME}=xhigh`)
+  expect(readAgentEffort('other')).toEqual({ own: 'high', effective: 'high' })
+  spawn()
+  expect(settingsOf().effortLevel).toBe('xhigh')
+  const realHome = process.env.HOME
+  const home = mkdtempSync(join(tmpdir(), 'effort-home-'))
+  process.env.HOME = home
+  try {
+    mkdirSync(join(home, '.claude'))
+    writeFileSync(join(home, '.claude', 'settings.json'), '{}')
+    expect(ensureIsolatedChannelConfigDir(NAME, null)).not.toBeNull()
+    const cfg = JSON.parse(readFileSync(join(agentDir(NAME), '.claude-config', 'settings.json'), 'utf-8'))
+    expect(cfg.env.CLAUDE_CODE_EFFORT_LEVEL).toBe('xhigh')
+    // no ultracode key is written anywhere: ultracode is session-only (agent-ultracode.ts)
+    expect(cfg).not.toHaveProperty('ultracode')
+    expect(settingsOf()).not.toHaveProperty('ultracode')
+  } finally {
+    process.env.HOME = realHome
+    rmSync(home, { recursive: true, force: true })
   }
 })

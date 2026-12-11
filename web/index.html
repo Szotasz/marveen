@@ -2931,6 +2931,23 @@
             </small>
             <div id="modelSuggestionResult" style="display:none;margin-top:8px;font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--surface-hover);color:var(--text-muted)"></div>
           </div>
+          <div class="form-group" id="agentEffortGroup">
+            <label for="agentEffortLevel" data-i18n="agents.settings.effort_label">Gondolkodási szint (effort)</label>
+            <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.effort_desc">
+              Tartós, ügynökönkénti beállítás (AGENT_EFFORT_LEVEL): az ügynök következő indításakor lép életbe, és minden újraindulás után megmarad.
+              Magasabb szint alaposabb, de lassabb és drágább munkát jelent. Az ultracode-ot (több-ügynökös workflow minden feladatra) csak a gazda kapcsolhatja, a chatből: /model &lt;ügynök&gt; ultracode on [idő].
+            </p>
+            <select id="agentEffortLevel">
+              <option value="" data-i18n="agents.settings.effort_inherit">Nincs saját beállítás</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
+            <small id="agentEffortHint" style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px;line-height:1.5"></small>
+            <button class="btn-secondary btn-compact agent-save-section" id="saveEffortBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
+          </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
             <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.auto_restart_desc">

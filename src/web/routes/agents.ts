@@ -223,6 +223,9 @@ import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
+import { agentEffortPayload, agentEffortPut } from '../agent-effort.js'
+import { ultracodeStatusLine } from '../agent-ultracode.js'
+import { mainAgentConfigDirIfSeparate as mainOwnConfigDir } from '../agent-process.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -1889,6 +1892,31 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // config rather than rejected. An unknown KEY is a different story:
   // normalization never looks at it, so it would vanish behind a 200 -- those
   // are rejected loudly (see checkConfigPutFields).
+  // AGENTEFFORT1211: GET/PUT /api/agents/:name/effort -- the agent's own AGENT_EFFORT_LEVEL entry (persistent, applied at
+  // its next start; agent-effort.ts). GET is a read for every caller of the dashboard API, and also names the ultracode
+  // window (which only the owner's chat command switches). PUT needs the owner: the level is a cost decision, and the
+  // shared token is held by every agent.
+  const effortMatch = path.match(/^\/api\/agents\/([^/]+)\/effort$/)
+  if (effortMatch && (method === 'GET' || method === 'PUT')) {
+    const name = decodeURIComponent(effortMatch[1])
+    if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
+    const ownDir = name === MAIN_AGENT_ID ? mainOwnConfigDir() !== null : true
+    if (method === 'GET') {
+      json(res, { ...agentEffortPayload(name, ownDir), ultracode: ultracodeStatusLine(name, Date.now()) })
+      return true
+    }
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, "Changing an agent's effort level needs the dashboard login (an owner session).")
+      return true
+    }
+    let data: unknown
+    try { data = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+    setStoreWriteActor('dashboard')
+    const out = agentEffortPut(name, data, ownDir)
+    json(res, out.body, out.status)
+    return true
+  }
+
   const autoRestartMatch = path.match(/^\/api\/agents\/([^/]+)\/auto-restart$/)
   if (autoRestartMatch && method === 'PUT') {
     const name = decodeURIComponent(autoRestartMatch[1])

@@ -5061,6 +5061,7 @@ async function openMarveenDetail() {
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(agentApiName())
   setupIdleFlushUI(currentAgent)
+  setupEffortUI()
 
   const displayName = m.name || 'Marveen'
   document.getElementById('agentDetailTitle').textContent = displayName
@@ -5679,6 +5680,7 @@ async function openAgentDetail(agentName) {
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(currentAgent.autoRestartId || currentAgent.name)
   setupIdleFlushUI(currentAgent)
+  setupEffortUI()
 
   // Telegram tab
   updateChannelTab(currentAgent)
@@ -7640,6 +7642,47 @@ if (importAgentBtn && importAgentFile) {
     }
   })
 }
+
+// AGENTEFFORT1211: the agent's own AGENT_EFFORT_LEVEL entry (persistent, next start). The GET also names the
+// inherited ('*') level and the ultracode window, which only the owner's chat command switches.
+async function setupEffortUI() {
+  const sel = document.getElementById('agentEffortLevel')
+  const hint = document.getElementById('agentEffortHint')
+  if (!sel || !hint) return
+  const id = agentApiName()
+  sel.value = ''
+  hint.textContent = ''
+  if (!id) return
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(id)}/effort`)
+    if (!res.ok) return
+    const e = await res.json()
+    if (agentApiName() !== id) return // another agent was opened meanwhile
+    sel.value = e.effortLevel || ''
+    const parts = []
+    if (!e.effortLevel) parts.push(e.effortLevelEffective ? t('agents.settings.effort_inherited', { level: e.effortLevelEffective }) : t('agents.settings.effort_none'))
+    if (e.mainSharedConfig) parts.push(t('agents.settings.effort_main_shared'))
+    if (e.ultracode) parts.push(t('agents.settings.effort_ultracode', { state: e.ultracode }))
+    hint.textContent = parts.join(' ')
+  } catch { /* the select stays on "no own setting" */ }
+}
+
+document.getElementById('saveEffortBtn').addEventListener('click', async () => {
+  if (!currentAgent) return
+  const id = agentApiName()
+  const level = document.getElementById('agentEffortLevel').value || null
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(id)}/effort`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level }),
+    })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+    showToast(t('agents.toast.effort_saved'), 'success')
+    setupEffortUI()
+  } catch { showToast(t('common.error_save'), 'error') }
+})
 
 document.getElementById('saveAutoRestartBtn').addEventListener('click', async () => {
   if (!currentAgent) return
