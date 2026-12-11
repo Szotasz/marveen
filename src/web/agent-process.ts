@@ -11,6 +11,7 @@ import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
 import {
   paneLooksIdle,
+  paneStateConsideringCodexGhost,
   decideSubmitFollowup,
   shouldClearTruncatedPreamble,
   detectsPastePlaceholder,
@@ -4959,7 +4960,9 @@ export async function waitForPaneIdle(
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const pane = capturePane(session, host)
-    if (pane != null && paneLooksIdle(pane)) return true
+    // #3490: a Codex 0.172 empty composer shows a dim placeholder the plain read
+    // takes for typed text; the helper re-reads that one case dim-stripped.
+    if (pane != null && paneStateConsideringCodexGhost(pane, () => captureParkedInputView(session, host)) === 'idle') return true
     if (Date.now() >= deadline) return false
     await delay(PANE_IDLE_POLL_MS)
   }

@@ -52,7 +52,7 @@ describe('Codex 0.174.0 native status rows', () => {
       '`• Working (1s • esc to interrupt)`',
     ]) {
       const pane = withStatus(quoted)
-      // Unknown is the footer warning; idle is the plain capture.
+      // The hint row carries a warning; since #3490 that row is still the footer, so idle.
       expect(['idle', 'unknown']).toContain(detectPaneState(pane))
       expect(paneTurnInFlight(pane)).toBe(false)
     }
@@ -61,7 +61,8 @@ describe('Codex 0.174.0 native status rows', () => {
     for (const prefix of ['  ', '\t']) {
       const pane = withStatus(`${prefix}${quote}`)
       expect(['idle', 'unknown']).toContain(detectPaneState(pane))
-      expect(isReadyForPrompt(pane)).toBe(false)
+      // A quote is no turn: with the warning-carrying footer recognised (#3490) the pane is ready.
+      expect(isReadyForPrompt(pane)).toBe(true)
       expect(paneTurnInFlight(pane)).toBe(false)
     }
   })

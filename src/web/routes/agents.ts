@@ -141,6 +141,7 @@ import {
   agentSessionName,
   sendPromptToSession,
   capturePane,
+  captureParkedInputView,
   withTmuxBatch,
   prefetchPaneCaptures,
   paneCurrentCommand,
@@ -825,8 +826,12 @@ const INBOX_DRAIN_CAP = 10
 // paneCommand is read for LOCAL sessions only. A remote agent would need a
 // second ssh round-trip per poll; omitting it keeps the previous behaviour
 // (paneCommand null => never 'dead') rather than paying that on every tick.
-function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null): ActivityState {
-  return activityState({ running, pane, paneCommand })
+//
+// session (#3490) is given for a LOCAL agent only: it lets a Codex composer that
+// reads 'typing' be re-read dim-stripped, at most one extra capture for such a
+// pane. A remote agent would pay that re-read over ssh on every poll.
+function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null, session: string | null = null): ActivityState {
+  return activityState({ running, pane, paneCommand, readDimStripped: session ? () => captureParkedInputView(session) : undefined })
 }
 
 // PICKERCLIKAPU923: the CLI launch gate of the model writers. It lives in agent-create.ts since the create
@@ -1348,7 +1353,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
             : capturePane(agentSessionName(name))
         }
         const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand, host ? null : agentSessionName(name))
         entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), bgAgents: bgAgentsOf(running, pane), tail: tailOf(pane) })
       }
     })
@@ -1378,8 +1383,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const tools = getAgentToolActivity(AGENT_STATUS_THRESHOLDS.TOOL_DATA_WINDOW_SEC, workStart)
 
-    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string, paneCommand: string | null = null): AgentStatusSignals => {
-      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string, paneCommand: string | null = null, session: string | null = null): AgentStatusSignals => {
+      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand, session)
       const tool = tools[name]
       const msg = messages[name]
       return {
@@ -1425,7 +1430,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
             : capturePane(agentSessionName(name))
         }
         const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand)))
+        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand, host ? null : agentSessionName(name))))
       }
     })
 
