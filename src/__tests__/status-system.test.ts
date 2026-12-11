@@ -33,7 +33,7 @@ import {
 } from '../web/system-status.js'
 import { clearCommandsForTest, dispatchCommand } from '../web/commands.js'
 import { registerBuiltinCommands } from '../web/builtin-commands.js'
-import { dispatchForChat, dispatchForDiscord } from '../web/routes/commands.js'
+import { dispatchForChat, dispatchForDiscord, dispatchForSlack } from '../web/routes/commands.js'
 import { tryHandleStatus } from '../web/routes/status.js'
 import { initDatabase } from '../db.js'
 
@@ -442,7 +442,7 @@ describe('Telegram plugin-patch row', () => {
 // Zoli 2026-11-15: a /status sent from Discord showed the Telegram bot and the Telegram plugin patch in CSATORNA.
 // The block follows the channel the command came from; an unknown source keeps the Telegram block.
 describe('/status CSATORNA follows the command\'s channel', () => {
-  const labels = (channel?: 'telegram' | 'discord') => liveBlockSpecs(Date.now(), channel).find(b => b.title === 'CSATORNA')!.rows.map(r => r.label)
+  const labels = (channel?: 'telegram' | 'discord' | 'slack') => liveBlockSpecs(Date.now(), channel).find(b => b.title === 'CSATORNA')!.rows.map(r => r.label)
 
   it('from Discord: the Discord rows, none of the Telegram ones; default and Telegram: unchanged', () => {
     expect(labels('discord')).toEqual(['Párosítás', 'Chat-parancsok', 'Forgalom', 'Discord plugin-patch', 'Hiba-napló (24 óra)'])
@@ -453,6 +453,15 @@ describe('/status CSATORNA follows the command\'s channel', () => {
     expect(discordPair.source).toContain('channels/discord/')
   })
 
+  // SLACKCMD1211: a /status from the owner's Slack DM shows the Slack rows (bot token, owner, command switches)
+  it('from Slack: the Slack rows, none of the Telegram or Discord ones', () => {
+    expect(labels('slack')).toEqual(['Párosítás', 'Chat-parancsok', 'Forgalom', 'Hiba-napló (24 óra)'])
+    const rows = liveBlockSpecs(Date.now(), 'slack').find(b => b.title === 'CSATORNA')!.rows
+    expect(rows.map(r => r.source).join()).toContain('SLACK_OWNER_USER_ID')
+    expect(rows.map(r => r.source).join()).toContain('SLACK_OWNER_COMMAND_WRITES')
+    expect(rows.map(r => r.source).join()).not.toMatch(/telegram|discord/i)
+  })
+
   it('the /status command asks for the channel it came from (Discord dispatch -> discord, Telegram -> unset)', async () => {
     const asked: unknown[] = []
     sysMock.fn = async (...a: unknown[]) => { asked.push(a[0]); return { blocks: [] } }
@@ -461,12 +470,13 @@ describe('/status CSATORNA follows the command\'s channel', () => {
       registerBuiltinCommands()
       await dispatchForDiscord('/status', '290903699524550656', '290903699524550656')
       await dispatchForChat('/status', '42', '42')
+      await dispatchForSlack('/status', 'U0OWNER01', 'D0OWNERDM1', 'U0OWNER01')
       await dispatchCommand('/status', { reply: async () => {}, ownerId: 1, now: Date.now() })
     } finally {
       sysMock.fn = null
       clearCommandsForTest()
     }
-    expect(asked).toEqual([{ channel: 'discord' }, { channel: undefined }, { channel: undefined }])
+    expect(asked).toEqual([{ channel: 'discord' }, { channel: undefined }, { channel: 'slack' }, { channel: undefined }])
   })
 
   it('one cache per channel: a Discord /status right after a Telegram one gets the Discord block', async () => {

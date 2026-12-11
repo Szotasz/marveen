@@ -60,7 +60,7 @@ function clip(s: string, n: number): string {
 
 // ---- /status ----------------------------------------------------------------
 
-async function statusText(channel?: 'telegram' | 'discord'): Promise<string> {
+async function statusText(channel?: CommandContext['channel']): Promise<string> {
   // The external lookup runs in parallel and never blocks the local rows.
   const [system, anthropic] = await Promise.all([
     getSystemStatus({ channel }),

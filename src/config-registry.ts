@@ -1258,7 +1258,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'SLACK_OWNER_USER_ID',
     type: 'string',
     default: '',
-    description: 'A gazda Slack user-azonosítója (U...), a "dm" cél ehhez nyit DM-et. Üresen a fő ágens Slack access.json-jából veszi, ha ott pontosan egy engedélyezett felhasználó áll. Ha a Slack-reakciós jóváhagyás be van kapcsolva, ennek a felhasználónak a ✅/❌ reakciója dönt; minden változásáról a RÉGI azonosító DM-et kap.',
+    description: 'A gazda Slack user-azonosítója (U...), a "dm" cél ehhez nyit DM-et. Üresen a fő ágens Slack access.json-jából veszi, ha ott pontosan egy engedélyezett felhasználó áll. Ha a Slack-reakciós jóváhagyás be van kapcsolva, ennek a felhasználónak a ✅/❌ reakciója dönt; minden változásáról a RÉGI azonosító DM-et kap. A fő bot Slack-DM-jében csak ő futtathatja a !parancsokat (!status, !usage ...); ehhez a kifejezett érték kell, az access.json-os tartalék nem számít.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
@@ -1306,6 +1306,22 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     // Switching it ON opens one more way to approve: that needs the owner's session (Samu 67693: the owner's own step).
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    // SLACKCMD1211 (the owner's decision of 12-11): WRITE commands (/model, /context clear, /stop) typed as "!word" in the
+    // main bot's Slack DM. Reads run once SLACK_OWNER_USER_ID is set; a write also needs this switch AND the dashboard's
+    // own read-back of the message from Slack (src/web/slack-command-evidence.ts). Switching it on opens one more way to
+    // change the main session, so it needs the owner's session; off by default.
+    key: 'SLACK_OWNER_COMMAND_WRITES',
+    type: 'string',
+    default: 'off',
+    description: 'Slackről kiadott író parancsok (SLACKCMD1211): bekapcsolva (on) a gazda a fő bot Slack-DM-jéből a !model, !context clear és !stop parancsot is futtathatja, nem csak az olvasókat. Csak kifejezett SLACK_OWNER_USER_ID mellett, és csak akkor, ha a dashboard a Slacktől visszaolvasta pontosan azt az üzenetet: a gazda írta (ember, nem bot), nem szerkesztett, ugyanaz a szöveg, a gazda DM-jében, 10 percen belül, és egyszer használható. Visszaolvasás nélkül a parancs egy sorral elutasítva. A saját parancsok Slackről nem futnak. Alapból KI; a bekapcsolás a gazda döntése.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    // Switching it ON lets a Slack message change the main session: that needs the owner's session.
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {

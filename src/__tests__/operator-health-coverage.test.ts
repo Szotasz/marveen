@@ -342,6 +342,9 @@ const NOT_MEASURABLE_SITES: Array<[string, Place]> = [
   ["'nincs bot-token a Discord csatorna .env-jében'", { notOperator: 'Párosítás' }],
   ["'a token nem a szokott alakú'", { notOperator: 'Párosítás' }],
   ["'nincs DISCORD_OWNER_USER_ID'", { notOperator: 'Párosítás' }],
+  // SLACKCMD1211: the Slack CSATORNA block (a /status from the owner's Slack DM), not an operator row
+  ["'nincs xoxb bot-token a fő Slack csatorna .env-jében'", { notOperator: 'Párosítás' }],
+  ["'nincs SLACK_OWNER_USER_ID'", { notOperator: 'Párosítás' }],
   ["'nincs bot-token a csatorna .env-jében'", { notOperator: 'Párosítás' }],
   ["'a bot neve még nincs lekérdezve'", { notOperator: 'Párosítás' }],
   ["'nincs ALLOWED_CHAT_ID'", { notOperator: 'Párosítás' }],

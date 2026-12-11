@@ -19,7 +19,8 @@
 // touching this file's builtin list.
 
 export type CommandKind = 'read' | 'write'
-export type CommandChannel = 'telegram' | 'discord'
+// SLACKCMD1211: 'slack' = the owner's "!word" in the main bot's Slack DM (routes/commands.ts dispatchForSlack).
+export type CommandChannel = 'telegram' | 'discord' | 'slack'
 
 export interface CommandContext {
   reply(text: string): Promise<void>
