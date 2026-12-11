@@ -52,7 +52,8 @@ describe('registry: the five targets are ownerGated, NOT loosens (their .env sta
     // The QUOTA_* keys are owner-gated too, for their own reason (quota-notice-settings.test.ts): not network targets.
     // So are the VOICE_LIVE_* keys (voice-token.test.ts): they choose whose provider account a live voice token is minted on.
     // So are WORKER_OAUTH_TOKEN_FILE(_FAST) (worker-oauth-owner-gated.test.ts): they choose whose Claude account the workers run on.
-    expect(registry.SETTINGS_REGISTRY.filter((d) => d.ownerGated && !d.key.startsWith('QUOTA_') && !d.key.startsWith('VOICE_LIVE_') && !d.key.startsWith('WORKER_OAUTH_TOKEN_FILE')).map((d) => d.key).sort()).toEqual([...TARGETS].sort())
+    // So is AGENT_EFFORT_LEVEL (agent-effort-settings-owner-gate.test.ts): a cost decision, owner-only on its own PUT too.
+    expect(registry.SETTINGS_REGISTRY.filter((d) => d.ownerGated && !d.key.startsWith('QUOTA_') && !d.key.startsWith('VOICE_LIVE_') && !d.key.startsWith('WORKER_OAUTH_TOKEN_FILE') && d.key !== 'AGENT_EFFORT_LEVEL').map((d) => d.key).sort()).toEqual([...TARGETS].sort())
   })
   it('exactly the five carry netTarget: an owner-gated switch is no network target (QUOTANOTICE1126)', () => {
     expect(registry.SETTINGS_REGISTRY.filter((d) => d.netTarget).map((d) => d.key).sort()).toEqual([...TARGETS].sort())

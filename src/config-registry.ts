@@ -1223,6 +1223,10 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // AGENTEFFORT1211 (review 8): the level is a cost decision, and PUT /api/agents/:name/effort is owner-only; without
+    // this the shared token (every agent holds it) went around that gate through POST /api/settings. Any change needs
+    // the owner; the .env line keeps working (ownerGated, unlike loosens, does not make the key overrides-only).
+    ownerGated: true,
   },
   {
     key: 'NOTIFY_SLACK_TARGET',

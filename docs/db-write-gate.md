@@ -25,8 +25,9 @@
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
    `~/.config/git/config`;
    and the owner-gated agent settings the dashboard keeps in `store/` (GATEFILES1110): `store/custom-providers.json`
-   (each provider's `baseUrl`) and `store/context-guard.json`. Their API routes are owner-gated; only the dashboard
-   writes them;
+   (each provider's `baseUrl`), `store/context-guard.json` and `store/agent-ultracode.json` (the per-agent ultracode
+   windows, AGENTEFFORT1211: a written entry would make the sweep type ultracode on for any agent, with no end). Their
+   API routes and chat commands are owner-gated; only the dashboard writes them;
    and the install-local extra hooks, `store/extra-hooks.json` and the whole `local-hooks/` directory, unless the owner
    has switched `EXTRA_HOOKS_MAIN_AGENT_WRITE` on (MAINEXTRAHOOKS1123, below), plus the extras' digest last announced to
    the owner, `store/.extra-hooks-digest.json`, always (a pre-written one would hide a change from the owner's notice);
