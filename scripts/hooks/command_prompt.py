@@ -40,11 +40,12 @@ def discord_slash(attrs):
     return len(keys) == len(set(keys)) and set(keys) <= DISCORD_SLASH_KEYS and dict(pairs).get("slash") == "1"
 
 
-# SLACKCMD1211: the owner's command typed in the main bot's Slack DM. The prefix is "!" (the Slack client takes a
-# leading "/" as its own slash command and never sends it); a literal "/word" is taken too, if Slack ever delivers one
-# as text. The block must carry exactly the plugin's attributes for a plain message: any other key (attachment_count,
-# via="answer_button" for a button press, ...) means it is not a typed command, and user-written text in an attribute
-# value must not be able to add one. DM only: a 1:1 DM id starts with D; a channel or a group DM (C/G) never counts.
+# SLACKCMD1211: the owner's command typed in the main bot's Slack DM. The prefix is "!" (the Slack client is expected
+# to take a leading "/" as its own slash command and not send it; not measured yet); a literal "/word" is taken too, if
+# Slack ever delivers one as text. The block must carry exactly the plugin's attributes for a plain message: any other
+# key (attachment_count, via="answer_button" for a button press, ...) means it is not a typed command, and user-written
+# text in an attribute value must not be able to add one. DM only: a 1:1 DM id starts with D; a channel or a group DM
+# (C/G) never counts.
 SLACK_COMMAND_RX = re.compile(r'^[!/]([A-Za-z][A-Za-z0-9_]{0,31})(?:\s|$)')
 SLACK_MESSAGE_KEYS = frozenset({"source", "chat_id", "message_id", "user", "user_id", "ts", "thread_ts"})
 SLACK_REQUIRED_KEYS = frozenset({"source", "chat_id", "message_id", "user_id", "ts"})
