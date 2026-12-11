@@ -1,0 +1,40 @@
+
+  >_ OpenAI Codex (v0.172.0)
+     /work/agents/pilot
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› please summarise the report
+
+  gpt-made-up default · /work/agents/pilot
+                                                                                               ⚠ 1 warning · f2 to view

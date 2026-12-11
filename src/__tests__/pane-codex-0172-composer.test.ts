@@ -4,11 +4,10 @@ import { describe, expect, it } from 'vitest'
 import { detectPaneState, idleConsideringDimGhost, isReadyForPrompt, stripAllAnsi, stripGhostSuggestion } from '../pane-state.js'
 
 // Issue #3490, Codex CLI 0.172 composer drawn WITHOUT rules: `›` row, status
-// row, idle hint. ASSUMED shapes, not captures: the rows come from the bug
-// report, and the colour (only the placeholder dim, SGR 2) is read from the
-// Codex 0.172.0 source (chat_composer.rs draws the placeholder `.dim()`; the
-// key hints and secondary text are `.not_dim()`). Replace with real
-// `capture-pane -e -p` captures once one exists.
+// row, idle hint. The real captures are in fixtures/codex-0172-composer (see its
+// README); the constructed panes below are synthetic variants of that shape
+// (status row with a percentage, padding, multi-line draft, busy, missing
+// composer), with the colour as captured: only the placeholder is dim (SGR 2).
 const DIM = '\x1b[2m'
 const RESET = '\x1b[0m'
 const status = '  GPT-6.2-Sol default · Context 100% left · ~/project/agents/x'
@@ -94,6 +93,25 @@ describe('Codex 0.172 composer without rules (assumed shape, #3490)', () => {
       const pane = ['─'.repeat(40), '› an old prompt', '─'.repeat(40), ...turn, '', '› please summarise', statusRow, hint, ''].join('\n')
       expect(ready(pane)).toBe(false)
     })
+  })
+})
+
+describe('Codex 0.172.0 real captures (#3490)', () => {
+  const capture = (name: string) => readFileSync(join(__dirname, 'fixtures', 'codex-0172-composer', name), 'utf-8')
+  it('the colour capture strips to the plain capture', () => {
+    for (const n of ['empty', 'typed', 'same']) expect(stripAllAnsi(capture(`${n}-120.ansi.txt`))).toBe(capture(`${n}-120.txt`))
+  })
+  it('is ready with the dim placeholder and the warning on the hint row', () => {
+    expect(detectPaneState(capture('empty-120.txt'))).toBe('typing') // plain alone cannot tell
+    expect(ready(capture('empty-120.ansi.txt'))).toBe(true)
+  })
+  it.each(['typed-120', 'same-120'])('%s is not ready', name => {
+    expect(isReadyForPrompt(capture(`${name}.txt`))).toBe(false)
+    expect(ready(capture(`${name}.ansi.txt`))).toBe(false)
+  })
+  it('does not take a sentence that runs on from the hint words as the footer', () => {
+    const pane = colored([`› ${DIM}Ask Codex to do anything${RESET}`], status, ['  ← for agents · ? for shortcuts is what the footer says'])
+    expect(ready(pane)).toBe(false)
   })
 })
 

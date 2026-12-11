@@ -152,7 +152,11 @@ const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 // IDLE_FOOTER_RX finds the shortcuts words, but the arrow lead is not a
 // FOOTER_START_RX shape. The COMPLETE row only, blanks allowed at its edges: a
 // sentence that carries the row's words, or a partial hint, is not a footer.
-const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts\s*$/
+// Codex 0.172.0 (captured, #3490) right-aligns more on the same row after a
+// wide gap: `⚠ 1 warning · f2 to view` when it falls back to its bundled
+// bubblewrap; the source also puts the context indicator there. A right-hand
+// part after two or more blanks is allowed; one blank and more words is not.
+const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts(?: {2,}\S.*)?\s*$/
 
 // Issue #3490: Codex CLI 0.172 draws its composer WITHOUT the rules 0.174
 // frames it with: the `›` row, then the status row, then the idle hint

@@ -1,0 +1,40 @@
+
+  [38;5;75m>_ [1m[39mOpenAI Codex[0;2m[39m[49m (v0.172.0)
+[0m[39m[49m     [2m/work/agents/pilot
+[0m[39m[49m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[1m›[0m[39m[49m please summarise the report
+
+  [38;5;223mgpt-made-up default[39m · [38;5;151m/work/agents/pilot
+[39m                                                                                               ⚠ [38;5;179m1 warning[39m · [1mf2[0m[39m[49m to view
