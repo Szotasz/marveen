@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Compose a Codex pane command only after checking the launch binary.
 set -euo pipefail
-# Issue #3490, relay only, Linux only. Codex picks the first bwrap on PATH that
-# its own `--help` probe accepts (--as-pid-1 and --perms); when that bwrap lacks
-# --argv0, Codex runs the sandbox's inner stage from its arg0 helper link under
-# the Codex home, which the relay profile hides, so the agent dies at start.
+# Issue #3490, relay only, Linux only. Codex takes the first bwrap on PATH that it
+# does not skip, and probes only that one with `--help`. It skips a candidate it
+# could write to: under the relay profile the only writable root is the workspace,
+# which is the process cwd, judged by the directory and by the file a link points
+# to. When the probe lacks --as-pid-1 or --perms, Codex uses the bubblewrap it ships
+# with; it does not try the next candidate. When the bwrap it takes lacks --argv0,
+# Codex runs the sandbox's inner stage from its arg0 helper link under the Codex
+# home, which the relay profile hides, so the agent dies at start.
 # Read from the Codex 0.172.0 source (linux-sandbox launcher.rs and
 # linux_run_main.rs) and measured with Codex 0.172.0 and Debian 12's
 # bubblewrap 0.8.0; the check follows the same probe, in the pane's own
@@ -23,6 +27,10 @@ relay_bwrap_verdict() {
     real=$(cd "$(dirname "$candidate")" && pwd -P)/bwrap
     # Codex skips a candidate under the process cwd (the writable workspace).
     case "$real" in "$cwd"/*) continue ;; esac
+    if [ -L "$candidate" ]; then
+      real=$(readlink -f -- "$candidate" 2>/dev/null) || { echo "undecided $candidate"; return; }
+      case "$real" in "$cwd"/*) continue ;; esac
+    fi
     bwrap=$candidate
     break
   done

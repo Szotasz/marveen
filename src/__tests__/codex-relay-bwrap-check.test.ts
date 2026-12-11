@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { detectPaneState, isReadyForPrompt } from '../pane-state.js'
 
 // Issue #3490: under codexSandbox=relay the launcher checks, in the pane, the
-// bwrap that Codex would pick (first on PATH whose --help shows --as-pid-1 and
-// --perms) and stops when it lacks --argv0 or cannot be checked. No real bwrap:
+// bwrap that Codex would take (the first on PATH it does not skip; Codex probes
+// only that one, and on a failed probe uses its bundled bwrap instead of the next
+// candidate) and stops when it lacks --argv0 or cannot be checked. No real bwrap:
 // every bwrap here is a stub on a PATH the test builds itself.
 const launcher = resolve('scripts/codex-agent.sh')
 const BASH = '/bin/bash'
@@ -27,13 +28,14 @@ function script(path: string, body: string): string {
   return path
 }
 // A PATH of our own: system tools the launcher needs, a uname stub, and optionally a bwrap stub.
-function setup(opts: { bwrap?: string, os?: string, bwrapInWorkspace?: boolean } = {}) {
+// front: extra PATH directories ahead of everything else, built by the test.
+function setup(opts: { bwrap?: string, os?: string, bwrapInWorkspace?: boolean, front?: (root: string, workspace: string) => string[], noReadlink?: boolean } = {}) {
   const root = scratch()
   const tools = join(root, 'tools')
   const workspace = join(root, 'workspace')
   mkdirSync(tools)
   mkdirSync(workspace)
-  for (const tool of ['dirname', 'sleep', 'touch', 'mktemp', 'rm']) {
+  for (const tool of ['dirname', 'sleep', 'touch', 'mktemp', 'rm', ...(opts.noReadlink ? [] : ['readlink'])]) {
     symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf-8' }).trim(), join(tools, tool))
   }
   script(join(tools, 'uname'), `echo ${opts.os ?? 'Linux'}`)
@@ -44,6 +46,7 @@ function setup(opts: { bwrap?: string, os?: string, bwrapInWorkspace?: boolean }
     script(join(bin, 'bwrap'), opts.bwrap)
     pathDirs.unshift(bin)
   }
+  if (opts.front) pathDirs.unshift(...opts.front(root, workspace))
   const ran = join(root, 'codex-ran')
   const codex = script(join(root, 'codex'), `echo started > '${ran}'`)
   return { root, workspace, codex, ran, env: { PATH: pathDirs.join(':'), HOME: root } }
@@ -134,6 +137,60 @@ describe('codex-agent.sh --run-relay bwrap check (#3490)', () => {
     expect(result.status).toBe(0)
     expect(result.stderr).toBe('')
     expect(existsSync(s.ran)).toBe(true)
+  })
+
+  // Two candidates on PATH: what Codex does with the first decides which one is checked.
+  const bwrapIn = (dir: string, help: string) => { mkdirSync(dir, { recursive: true }); script(join(dir, 'bwrap'), helpOf(help)); return dir }
+  const linkIn = (dir: string, target: string) => { mkdirSync(dir, { recursive: true }); symlinkSync(target, join(dir, 'bwrap')); return dir }
+
+  it('a first bwrap Codex would not accept is the end of the search: an old one behind it is not taken', () => {
+    const s = setup({ front: root => [bwrapIn(join(root, 'first'), 'usage: bwrap\n    --perms OCTAL\n'), bwrapIn(join(root, 'second'), OLD_HELP)] })
+    const result = runToEnd('--run-relay', s)
+    expect(result.stderr).toBe('')
+    expect(existsSync(s.ran)).toBe(true)
+  })
+
+  it('a link into the workspace is skipped like a bwrap there, and the old one behind it stops Codex', async () => {
+    const s = setup({
+      front: (root, workspace) => {
+        bwrapIn(join(workspace, 'tools'), NEW_HELP)
+        return [linkIn(join(root, 'linked'), join(workspace, 'tools', 'bwrap')), bwrapIn(join(root, 'second'), OLD_HELP)]
+      },
+    })
+    const held = await startHeld(s, 'CODEX_RELAY_BWRAP_UNSUPPORTED')
+    expect(held.stderr()).toContain(join(s.root, 'second', 'bwrap'))
+    held.child.kill('SIGTERM')
+    await held.exited
+    expect(existsSync(s.ran)).toBe(false)
+  })
+
+  it('a link to an old bwrap outside the workspace is the one checked', async () => {
+    const s = setup({
+      front: root => {
+        bwrapIn(join(root, 'real'), OLD_HELP)
+        return [linkIn(join(root, 'linked'), join(root, 'real', 'bwrap')), bwrapIn(join(root, 'second'), NEW_HELP)]
+      },
+    })
+    const held = await startHeld(s, 'CODEX_RELAY_BWRAP_UNSUPPORTED')
+    expect(held.stderr()).toContain(join(s.root, 'linked', 'bwrap'))
+    held.child.kill('SIGTERM')
+    await held.exited
+    expect(existsSync(s.ran)).toBe(false)
+  })
+
+  it('a link that cannot be resolved stops as undecided', async () => {
+    const s = setup({
+      noReadlink: true,
+      front: root => {
+        bwrapIn(join(root, 'real'), NEW_HELP)
+        return [linkIn(join(root, 'linked'), join(root, 'real', 'bwrap'))]
+      },
+    })
+    const held = await startHeld(s, 'CODEX_RELAY_BWRAP_UNDECIDED')
+    expect(held.stderr()).toContain(join(s.root, 'linked', 'bwrap'))
+    held.child.kill('SIGTERM')
+    await held.exited
+    expect(existsSync(s.ran)).toBe(false)
   })
 
   it('does not check bwrap outside the relay profile', () => {
