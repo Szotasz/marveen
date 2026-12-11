@@ -1319,6 +1319,8 @@ export function unwrapRun(words) {
     const name = wordName(words[i])
     const opts = RUN_WRAPPERS[name]
     if (!opts) break
+    // `command -v NAME` / `command -V NAME` looks the name up and runs nothing
+    if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[i + 1]?.value ?? '')) break
     wrapped = true
     i++
     while (i < words.length) {
@@ -3093,7 +3095,7 @@ function segmentRunsConsumer(own) {
     // the code an `env -S` splits is taken off by the unwrapping, so the code words are read before it too
     if ([words, lead].some((x) => x.length && codeWords(x).some((w) => namesConsumer(w.value)))) return true
     if (!lead.length) continue
-    if (stdinConsumer(lead, commandName(lead))) return true
+    if (stdinConsumer(lead, commandName(lead), STDIN_FED_RX.test(body))) return true
     if (lead.slice(1).some((w) => CONSUMER_NAMES.has(baseName(w)))) return true
   }
   return false
@@ -3127,21 +3129,113 @@ function processSubstitutions(cmd) {
   return out
 }
 function pipedSubstConsumer(cmd, segs) {
-  if (!segs.some((g) => g.sep === '|' || g.sep === '|&')) return false
+  const outerPipe = segs.some((g) => g.sep === '|' || g.sep === '|&')
   for (const body of [...liveSubstitutions(cmd), ...processSubstitutions(cmd)]) {
-    for (const words of roughCommands(body)) {
+    // with no pipe outside, a consumer reads the names only from a pipe or a redirect inside its own substitution
+    if (!outerPipe && !/[|<]/.test(body)) continue
+    for (const words of substCommandWords(body)) {
       const lead = unwrapRun(words).rest
       // the rough words decide where they could be split: a shell with a script operand (`$(bash ./x.sh | grep y)`) and an
       // `xargs grep` are no consumers. The first-word reading stays only for a brace the rough split may have broken.
-      if (lead.length && (stdinConsumer(lead, commandName(lead)) || (lead.some((w) => /[{}]/.test(w.value)) && looseConsumer(lead.map((w) => w.value).join(' '))))) return true
+      if (lead.length && (stdinConsumer(lead, commandName(lead), false, !!words.rough) || (lead.some((w) => /[{}]/.test(w.value)) && looseConsumer(lead.map((w) => w.value).join(' '))))) return true
     }
   }
   return false
 }
+// The commands of a substitution body, split where the shell splits them: a quoted `|` or `;` stays in its word
+// (`$(ls | sed 's|^|src/|')` runs one sed, not a sed and a `^`). A body or a segment the quote-aware reading cannot split
+// falls back to the rough reading, which splits everywhere (fail closed).
+function substCommandWords(body) {
+  const parsed = shellSegments(body)
+  if (!parsed) return roughCommands(body).map(asRough)
+  const out = []
+  for (const s of parsed) {
+    const before = out.length
+    for (const t of segmentCommandTexts(s.own)) {
+      const w = shellWords(t)
+      if (w && w.length) out.push(w)
+    }
+    if (out.length === before) out.push(...roughCommands(s.own).map(asRough))
+  }
+  return out
+}
+// a rough reading splits inside quotes (`re.compile('(?:node|deno)')` gives a bare `node`): such words are marked, and a
+// bare interpreter among them is not read as a program taken from the pipe
+const asRough = (w) => Object.assign(w, { rough: true })
+// The commands of a line the segmenter cannot read (a quoted substitution with an expansion inside): each substitution's
+// body quote-aware (substCommandWords), and the text around them roughly. A body the reader does not find stays in the
+// rough text.
+function consumerCommandWords(cmd) {
+  const bodies = [...liveSubstitutions(cmd), ...processSubstitutions(cmd)].filter(Boolean)
+  let outer = cmd
+  for (const b of bodies) outer = outer.split(b).join(' ')
+  return [...roughCommands(outer).map(asRough), ...bodies.flatMap((b) => substCommandWords(b))]
+}
 function pipedCompoundConsumer(segs) {
   for (let i = 1; i < segs.length; i++) {
     if (!(segs[i - 1].sep === '|' || segs[i - 1].sep === '|&') || !stageOpensCompound(segs[i].own)) continue
-    for (let j = i; j < segs.length; j++) if (segmentRunsConsumer(segs[j].own)) return true
+    const loopRead = { reads: false, depth: 0, open: true } // a `read` ran in the fed stage: the names are in its variables
+    for (let j = i; j < segs.length; j++) {
+      if (segmentRunsConsumer(segs[j].own)) return true
+      const innerPiped = j > i && (segs[j - 1].sep === '|' || segs[j - 1].sep === '|&')
+      if (loopRead.open && loopActsOnRead(segs[j].own, loopRead, j === i, innerPiped)) return true
+    }
+  }
+  return false
+}
+// PIPEGAPSREST1211: `ls | while read f; do rm "$f"; done` is an xargs written as a loop. After a read in the fed compound,
+// a command that changes the names it is handed (the xargs rule's writers), an awk / sed / interpreter whose code acts, or a
+// redirect onto a word built at run time acts on the names; a body the words cannot be split from counts too. A fed loop is
+// read to its own `done` (`... done | sort` sorts the output, not the names); any other compound to the end of the line.
+const LOOP_OPENER_RX = /^(?:while|until|for|select)(?=[\s(;&|]|$)/
+// the text with every `>` inside quotes blanked (`grep "^$c -> $c:"` redirects nothing); a backslash escapes outside single quotes
+function quotedGtOff(text) {
+  const s = String(text)
+  let out = ''
+  let q = null
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\' && q !== "'") { out += s.slice(i, i + 2); i++; continue }
+    if (q) { if (c === q) q = null; out += c === '>' ? ' ' : c; continue }
+    if (c === "'" || c === '"') q = c
+    out += c
+  }
+  return out
+}
+function loopActsOnRead(own, st, fed, piped = false) {
+  const t = String(own).replace(/^(?:\s*(?:!|do|then|else|elif|\{|\()\s+|\s*time\s+(?:-p\s+)?(?:--\s+)?)+/, '').trimStart()
+  // the fed loop's own `done`: a redirect on it (`done >> "$OUT"`) names its file before the loop reads a name
+  if (/^done(?=[\s;&|)<>]|$)/.test(t) && st.depth === 1 && st.loop) { st.depth = 0; st.open = false; return false }
+  // the reading of the command drops the redirects, so they are read on the whole segment
+  if (st.reads && /(?<![<&\d])>>?\|?\s*(?:["'][^"']*)?[$`]/.test(quotedGtOff(own))) return true
+  const texts = segmentCommandTexts(own)
+  for (let k = 0; k < texts.length; k++) {
+    const body = texts[k]
+    if (k === 0) {
+      if (LOOP_OPENER_RX.test(t)) { if (fed && !st.depth) st.loop = true; st.depth++ }
+      if (/^done(?=[\s;&|)<>]|$)/.test(t) && st.depth > 0) st.depth--
+    }
+    const words = shellWords(body)
+    // a case opener or an arm (`case $f in *) echo "$f"`) does not split into words; its command is the next text
+    if (!words) { if (st.reads && k === texts.length - 1) return true; continue }
+    const lead = unwrapRun(words).rest
+    if (!lead.length) continue
+    const n = commandName(lead)
+    if (['read', 'mapfile', 'readarray'].includes(n)) { st.reads = true; continue }
+    if (!st.reads) continue
+    // a directory change to a built word (`cd "$d"`): what the loop writes after it lands inside the read name (`rm -rf .`)
+    if (['cd', 'pushd'].includes(n) && lead.some((w) => /[$`]/.test(w.value))) { st.inName = true; continue }
+    // a shell running a script file is judged by the rules that read the script (`bash ./check.sh "$f"`), as stdinConsumer does
+    if (STDIN_SHELLS.has(n) && !stdinConsumer(lead, n) && !lead.some((w) => /^-[A-Za-z]*c/.test(w.value))) continue
+    // an awk / sed / interpreter is judged by its code; an in-place edit (-i) stays a writer
+    const lang = INTERP_NAMES.find(([rx]) => rx.test(n))?.[1]
+    const inPlace = lead.slice(1).some((w) => /^-[A-Za-z]*i/.test(w.value) || w.value.startsWith('--in-place'))
+    if (AWKS.has(n)) { if (awkRunsNames(lead)) return true; continue }
+    if (/^g?sed$/.test(n) && !inPlace) { if (sedRunsNames(lead)) return true; continue }
+    if (lang && !inPlace) { if (interpRunsNames(lead, lang, false)) return true; continue }
+    // a writer acts on a name when a word of it is expanded (`rm "$f"`) or a pipe inside the loop hands it the name
+    // (`echo "$l" | tee -a x`); `git push origin br` after a `read S` writes no name it was handed
+    if (xargsCmdWrites(lead) && (st.inName || (piped && k === 0) || lead.some((w) => /[$`]/.test(w.value)))) return true
   }
   return false
 }
@@ -3208,7 +3302,11 @@ function parallelParse(w) {
   if (cmdAt >= 0 && cmdAt < w.length) chdirs.push(...unwrapRun(w.slice(cmdAt)).chdirs)
   return { kind: 'xargs', fileArg, template, chdirs }
 }
-function stdinConsumer(lead, n0) {
+// stdinNotPipe: the command's stdin is a heredoc or a file; then an interpreter with no code and no script is not taken as
+// running the piped names as its program. rough: the words are a rough reading, split inside quotes too (`re.compile(
+// '(?:node|deno)')` gives a bare `node`, `sed 's|a|b|'` a sed with a broken script): the sed and interpreter rules, which
+// read the code word by word, are not applied to them.
+function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
   let w = lead
   let n = n0 || baseName(lead[0])
   if (n === 'busybox' && lead.length > 1) { w = lead.slice(1); n = baseName(w[0]) }
@@ -3245,6 +3343,10 @@ function stdinConsumer(lead, n0) {
   }
   if ((n === 'source' || n === '.') && w.length > 1 && /^\/dev\/(?:stdin|fd\/0)$/.test(w[1].value)) return { kind: 'shell', fileArg: false }
   if (AWKS.has(n)) return awkRunsNames(w)
+  if (rough) return null
+  if (/^g?sed$/.test(n)) return sedRunsNames(w)
+  const lang = INTERP_NAMES.find(([rx]) => rx.test(n))?.[1]
+  if (lang) return interpRunsNames(w, lang, true, stdinNotPipe)
   return null
 }
 // An awk whose program runs or writes with the lines it reads (`ls | awk '{system("rm -rf " $0)}'`) acts on the names like
@@ -3266,7 +3368,8 @@ const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|(?<!
 // -W OPT[,OPT...] (mawk, and gawk's POSIX spelling of its long options): mawk takes any prefix of an option name
 // (-We is -W exec), so a part whose name is a prefix of exec / file / include / load / source reads code the gate cannot see
 const W_CODE_OPTS = ['exec', 'file', 'include', 'load', 'source']
-const wOptReadsCode = (val) => val.split(',').some((p) => { const n = p.split('=')[0]; return n !== '' && W_CODE_OPTS.some((k) => k.startsWith(n)) })
+// the name is the leading letters of a part: a value glued on without `=` (-We/tmp/x) still names exec
+const wOptReadsCode = (val) => val.split(',').some((p) => { const n = /^[A-Za-z-]*/.exec(p)[0]; return n !== '' && W_CODE_OPTS.some((k) => k.startsWith(n)) })
 // A $'...' word's value is its raw text. Only the escapes that cannot spell a letter, a digit or an awk operator
 // (\t \n \r \\ \' \") are decoded; any other escape (a hex, octal or unicode one) makes the word unreadable: null.
 const awkWordValue = (x) => {
@@ -3394,6 +3497,264 @@ function awkRunsNames(w) {
   if (!unreadable && !programs.some((p) => awkCodeReadings(p).some((t) => AWK_RUNS_RX.test(t)))) return null
   const fileArg = operandsFrom >= 0 && w.slice(operandsFrom).some((x) => !/^[A-Za-z_]\w*=/.test(x.value))
   return { kind: 'awk', fileArg, template: true }
+}
+// PIPEGAPSREST1211: a perl / ruby / python / node that acts on the names it reads, as an awk with system() does. Its code
+// counts when it reads its input (perl / ruby -n / -p, or a read of stdin in the code) and does anything with a name but
+// print it: remove, rename, write, open a computed path, run, evaluate. A code word the gate cannot read counts (fail
+// closed). A script file, a module or program text on stdin is left to the rules that read scripts. -> { kind: 'interp' }, or null
+const INTERP_ACTS_RX = {
+  // the s///e flag evaluates the replacement (s/.*/$&/ee runs the name as code)
+  perl: /\b(?:unlink|rename|rmdir|mkdir|symlink|link|chmod|chown|utime|truncate|system|exec|qx|open|sysopen|fork|kill|eval|do|require|syscall|rmtree|remove_tree|make_path|mkpath|copy|move)\b|`|[/|#!}]\w*e\w*\s*(?:[;})]|$)/,
+  ruby: /\b(?:File|FileUtils|Dir|IO|Open3|Kernel|Process|Pathname|system|exec|spawn|fork|eval|instance_eval|class_eval|send|open|require|load|syscall)\b|`|%x/,
+  python: /\bos\s*\.\s*(?!path\b|environ\b|getenv\b|getcwd\b|sep\b|linesep\b|stat\b|lstat\b|listdir\b|scandir\b|walk\b|cpu_count\b|getpid\b|name\b|devnull\b)\w|\bfrom\s+os\b|\bimport\s+os\s+as\b|\b(?:shutil|subprocess|pathlib|Path|importlib|pty|ctypes|__import__)\b|(?<![\w.])(?:exec|eval|compile|getattr|globals|locals|vars)\s*\(|\b(?:builtins|__builtins__)\b/, // re.compile( is a method; open() is read by pythonOpenActs
+  node: /\b(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|rename|renameSync|writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|symlink|symlinkSync|link|linkSync|copyFile|copyFileSync|cp|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|utimes|utimesSync|open|openSync|createWriteStream|child_process|execSync|execFileSync|spawnSync|exec|execFile|spawn|fork|eval|Function|vm|process\s*\.\s*binding)\b|\bimport\s*\(|\brequire\s*\(\s*[^"'`\s)]/,
+}
+// A python open() that can change a file: a path that is no string literal (a literal path takes no name) opened with a mode
+// that writes, appends, creates or updates, a mode the gate cannot read, or an opener. open(name) and open(name, 'rb')
+// only read. A call whose arguments the reading cannot close counts (fail closed).
+function pythonOpenActs(code) {
+  const rx = /\bopen\s*\(/g
+  for (let m; (m = rx.exec(code));) {
+    const args = []
+    let cur = ''
+    let depth = 0
+    let quote = null
+    let closed = false
+    for (let i = m.index + m[0].length; i < code.length; i++) {
+      const c = code[i]
+      if (quote) {
+        cur += c
+        if (c === '\\') { cur += code[++i] ?? ''; continue }
+        if (c === quote) quote = null
+        continue
+      }
+      if (c === '"' || c === "'") { quote = c; cur += c; continue }
+      if ('([{'.includes(c)) depth++
+      if (')]}'.includes(c)) {
+        if (depth === 0) { closed = true; break }
+        depth--
+      }
+      if (c === ',' && depth === 0) { args.push(cur.trim()); cur = ''; continue }
+      cur += c
+    }
+    if (!closed) return true
+    if (cur.trim()) args.push(cur.trim())
+    if (/^[rbuf]*["']/i.test(args[0] ?? '')) continue
+    const kw = (k) => args.find((a) => new RegExp(`^${k}\\s*=`).test(a))
+    if (kw('opener')) return true
+    const positional = args.filter((a) => !/^\w+\s*=/.test(a))
+    const mode = positional.length > 1 ? positional[1] : kw('mode')?.replace(/^mode\s*=\s*/, '')
+    if (mode !== undefined && !/^["'][rbtU]*["']$/.test(mode)) return true
+  }
+  return false
+}
+const INTERP_READS_RX = {
+  perl: /<\s*(?:STDIN|ARGV|\$?\w*)?\s*>|\bSTDIN\b|\breadline\b|\bsysread\b/,
+  ruby: /\b(?:gets|STDIN|ARGF|readlines|readline|each_line)\b|\$stdin|\$<|\$_\b/,
+  python: /\bstdin\b|\binput\s*\(|\bfileinput\b|\bopen\s*\(\s*0\b|\bread\s*\(\s*0\b|\/dev\/stdin/,
+  node: /\bprocess\s*\.\s*stdin\b|\breadFileSync\s*\(\s*(?:0\b|["'`]\/dev\/stdin)|\bfd\s*:\s*0\b|\breadline\b|\/dev\/stdin/,
+}
+const INTERP_NAMES = [[/^perl(?:5[\d.]*)?$/, 'perl'], [/^ruby[\d.]*$/, 'ruby'], [/^(?:python[\d.]*|pypy[\d.]*)$/, 'python'], [/^(?:node|nodejs)$/, 'node']]
+// short options per language: a letter that takes the code, one that takes a value (the rest of the word or the next word),
+// one whose value is only the rest of the word; any other letter takes nothing
+const INTERP_OPTS = {
+  perl: { code: 'eE', value: 'IMm', rest: 'xilFCdD0', loop: 'npaF' },
+  ruby: { code: 'e', value: 'rICFEK', rest: 'x0WTi', loop: 'np' },
+  python: { code: 'c', value: 'mWX', rest: '', loop: '' },
+  node: { code: 'ep', value: 'r', rest: '', loop: '' },
+}
+// A code word with an expansion in it (`python3 -c "... m['id']==$i ..."`): an expansion inside a string literal of the code,
+// or right after an operator, a comma or an opening bracket, is a value, read as one. Any other place (a statement, a callee,
+// `os.$F(x)`, a value called or indexed: `$F(x)`, `$M.x`) makes the code unreadable (null). A word with no expansion is its text.
+const INTERP_VALUE_BEFORE = new Set([...'=!<>+-*/%,[(:&|^~?'])
+function interpCodeOf(x, v) {
+  if (v === null || v === undefined) return null
+  if (!expands(x)) return v
+  let out = ''
+  let quote = ''
+  let last = 0
+  for (const m of v.matchAll(SED_EXPANSION_RX)) {
+    for (let k = last; k < m.index; k++) { // the quote state of the code text before this expansion
+      const c = v[k]
+      if (c === '\\') { k++; continue }
+      if (quote ? c === quote : (c === '"' || c === "'")) quote = quote ? '' : c
+    }
+    const before = v.slice(0, m.index).trimEnd().slice(-1)
+    const after = v.slice(m.index + m[0].length).trimStart()[0] ?? ''
+    if (!quote && !(INTERP_VALUE_BEFORE.has(before) && !'(.['.includes(after || ';'))) return null
+    out += v.slice(last, m.index) + (quote ? 'X' : '0')
+    last = m.index + m[0].length
+  }
+  return out + v.slice(last)
+}
+// a heredoc operator (not a `<<<` here-string, whose text is data): the program on stdin is the heredoc, not the pipe
+const HEREDOC_RX = /(?<!<)<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/
+// stdin taken from a heredoc or from a file (`node < prog.js`, as `node prog.js`), not from the pipe; a `<(...)`,
+// `<&` or `<>` is not a file read, and /dev/stdin is the pipe itself
+const STDIN_FED_RX = new RegExp(HEREDOC_RX.source + /|(?:^|[\s;&|(])0?<(?![<(&>])(?!\s*['"]?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)\b)/.source)
+// acts: the code reads its input and does more than print; in a read loop (needRead false) the names reach the code as
+// arguments, so any act counts
+function interpRunsNames(w, lang, needRead = true, heredoc = false) {
+  const o = INTERP_OPTS[lang]
+  const codes = []
+  let unreadable = false
+  let loop = false
+  let operandsFrom = -1
+  let check = false // node -c / --check: the script is only parsed
+  let usesModule = false // python -m MOD: read as a script file is
+  const takeCode = (word, value) => { const cv = interpCodeOf(word, value); if (cv === null) unreadable = true; codes.push(cv ?? '') }
+  for (let i = 1; i < w.length; i++) {
+    const x = w[i]
+    const v = awkWordValue(x)
+    if (v === null) { unreadable = true; continue }
+    if (v === '-' || v === '--') { operandsFrom = i + 1; break }
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=')
+      const name = eq < 0 ? v.slice(2) : v.slice(2, eq)
+      if (lang === 'node' && ['eval', 'print'].includes(name)) {
+        if (eq < 0) { i++; takeCode(w[i], awkWordValue(w[i])) } else takeCode(x, v.slice(eq + 1))
+        continue
+      }
+      if (lang === 'node' && name === 'check') { check = true; continue }
+      if (lang === 'node' && ['require', 'import', 'loader', 'experimental-loader'].includes(name) && eq < 0) i++
+      continue // a long option with no value, or `--name=value`
+    }
+    if (v.startsWith('-')) {
+      let module = false
+      for (let j = 1; j < v.length; j++) {
+        const c = v[j]
+        const rest = v.slice(j + 1)
+        if (o.loop.includes(c)) loop = true
+        if (lang === 'node' && c === 'c') check = true
+        // perl -l / -0 take only digits (-0 a hex after x): the letters after them are options again (-lne, -0777pe)
+        if (lang === 'perl' && (c === 'l' || c === '0')) { j += /^(?:x[\da-fA-F]*|\d*)/.exec(rest)[0].length; continue }
+        if (o.code.includes(c)) {
+          if (rest) takeCode(x, rest); else { i++; takeCode(w[i], awkWordValue(w[i])) }
+          break
+        }
+        if (o.value.includes(c)) { if (!rest) i++; module = lang === 'python' && c === 'm'; if (module) usesModule = true; break } // -M / -r / -I: a module or a path
+        if (o.rest.includes(c)) break
+      }
+      // python -c CODE / -m MOD: the words after it are its argv; a module is judged as a script file is (below)
+      if ((codes.length || module) && lang === 'python') { operandsFrom = i + 1; break }
+      continue
+    }
+    operandsFrom = i
+    break
+  }
+  if (check) return null
+  // No code word: a script file or a module is read by the rules that read scripts, as a shell's script is. A program read
+  // from stdin (no operand, or `-`) is the names themselves when a pipe feeds it, as with `ls | sh`; a heredoc program
+  // (`python3 - <<'EOF'`, its marker still a word in the rough reading) is read by the script rules. A code word the gate
+  // cannot read stays a consumer (fail closed).
+  if (!codes.length) {
+    if (unreadable) return { kind: 'interp', fileArg: false, template: true }
+    const stdinProgram = !usesModule &&(operandsFrom < 0 || operandsFrom >= w.length || w[operandsFrom - 1]?.value === '-')
+    if (stdinProgram && needRead && !heredoc && !w.some((x) => String(x.value).startsWith('<<'))) return { kind: 'interp', fileArg: false, template: true }
+    return null
+  }
+  const files = operandsFrom >= 0 && operandsFrom < w.length && lang !== 'python' && lang !== 'node'
+  const code = codes.join('\n')
+  const reads = !needRead || loop || files || INTERP_READS_RX[lang].test(code)
+  if (!unreadable && !(reads && (INTERP_ACTS_RX[lang].test(code) || (lang === 'python' && pythonOpenActs(code))))) return null
+  return { kind: 'interp', fileArg: files, template: true }
+}
+// A sed whose script runs a command (the `e` command, the s///e flag) or writes a file (`w` / `W`, the s///w flag) with the
+// lines it reads. A script the gate cannot read (-f FILE, a word built at run time) counts; --sandbox refuses all three.
+// An expansion in a double-quoted script (`sed -n "${n},$((n+9))p"`) is marked \x01: it may stand in an address, or inside a
+// regex or a replacement, but one where a command or an s flag is read, or a script of addresses only, counts (fail closed).
+const SED_EXPANSION_RX = /\$(?:\(\([^)]*\)\)|\([^)]*\)|\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])|`[^`]*`/g
+function sedScriptActs(s) {
+  let pendingAddress = false // an expansion was read where an address or a command stands, and no command followed yet
+  for (let i = 0; i < s.length;) {
+    const c = s[i]
+    if (c === '\x01') { pendingAddress = true; i++; continue }
+    if (/[;\n}]/.test(c)) { if (pendingAddress) return true; i++; continue }
+    if (/[\s{!,0-9$~+]/.test(c)) { i++; continue }
+    pendingAddress = false
+    if (c === '#') { while (i < s.length && s[i] !== '\n') i++; continue }
+    if (c === '/' || c === '\\') { // a regex address, /re/ or \cREc
+      const d = c === '/' ? '/' : s[i + 1]
+      let j = i + (c === '/' ? 1 : 2)
+      while (j < s.length && s[j] !== d && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1
+      i = j + 1
+      while (s[i] === 'I' || s[i] === 'M') i++
+      continue
+    }
+    if (c === 'e' || c === 'w' || c === 'W') return true
+    if (c === 's' || c === 'y') {
+      const d = s[i + 1]
+      if (d === undefined || d === '\n' || d === '\\') return true // a delimiter the rule does not follow: fail closed
+      let j = i + 2
+      for (let k = 0; k < 2; k++) { while (j < s.length && s[j] !== d) j += s[j] === '\\' ? 2 : 1; j++ }
+      if (c === 's') {
+        // the flags run to a `;`, a newline, a `}` or a `#` (a comment). A flag sed does not know (`s#a#b # note#` has
+        // ` note` as flags) makes sed refuse the whole script before it reads a line: that s runs and writes nothing
+        const fl = /^[^;\n}#]*/.exec(s.slice(j))[0]
+        if (/\x01/.test(fl) || /^[\s0-9gpPiImMe]*(?:e|[wW])/.test(fl)) return true
+        j += fl.length
+      }
+      i = j
+      continue
+    }
+    if ('aic'.includes(c)) { while (i < s.length && s[i] !== '\n') i += s[i] === '\\' ? 2 : 1; continue } // its text
+    if ('btT:rRvqQlLF'.includes(c)) { i++; while (i < s.length && !/[\n;}]/.test(s[i])) i++; continue } // a label, a file, a number
+    i++
+  }
+  return pendingAddress && !s.endsWith('\x02')
+}
+// A rough word cut inside its double quotes (the rough reading splits `"${n},$((n+9))p"` at the arithmetic) ends in \x02:
+// what followed the cut is not seen, so an address with no command yet there is no finding; a command it does show still is.
+const sedScriptOf = (x, v) => {
+  if (v === null || v === undefined) return null
+  if (!expands(x)) return v
+  const cut = !!x.rough && /^"(?:[^"\\]|\\.)*$/.test(String(x.raw ?? ''))
+  return v.replace(SED_EXPANSION_RX, '\x01') + (cut ? '\x02' : '')
+}
+function sedRunsNames(w) {
+  const scripts = []
+  let unreadable = false
+  let sandbox = false
+  let operandsFrom = -1
+  for (let i = 1; i < w.length; i++) {
+    const x = w[i]
+    const v = awkWordValue(x)
+    if (v === null) { unreadable = true; continue }
+    if (v === '--') { operandsFrom = i + 1; break }
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=')
+      const name = eq < 0 ? v.slice(2) : v.slice(2, eq)
+      if (name === 'sandbox') sandbox = true
+      if ('expression'.startsWith(name) && name.length > 1) {
+        const sx = eq < 0 ? w[++i] : x
+        const sv = sedScriptOf(sx, eq < 0 ? awkWordValue(sx) : v.slice(eq + 1))
+        if (sv === null) unreadable = true
+        scripts.push(sv ?? '')
+      } else if ('file'.startsWith(name) && name.length > 1) { unreadable = true; if (eq < 0) i++ } else if ('line-length'.startsWith(name) && name.length > 1 && eq < 0) i++
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      for (let j = 1; j < v.length; j++) {
+        const c = v[j]
+        const rest = v.slice(j + 1)
+        if (c === 'e' || c === 'f') {
+          const sx = rest ? x : w[i + 1]
+          const sv = sedScriptOf(sx, rest || awkWordValue(w[i + 1]))
+          if (!rest) i++
+          if (c === 'f' || sv === null) unreadable = true
+          else scripts.push(sv)
+          break
+        }
+        if (c === 'l') { if (!rest) i++; break }
+        if (c === 'i') break // -i[SUFFIX]
+      }
+      continue
+    }
+    if (!scripts.length && !unreadable) { scripts.push(sedScriptOf(x, v)); operandsFrom = i + 1 } else operandsFrom = operandsFrom < 0 ? i : operandsFrom
+    break
+  }
+  if (sandbox || (!unreadable && !scripts.some(sedScriptActs))) return null
+  return { kind: 'interp', fileArg: operandsFrom >= 0 && operandsFrom < w.length, template: true }
 }
 // when the words cannot be split (a brace in `xargs -I{} rm {}`), read the first word of the text
 function looseConsumer(body) {
@@ -3772,9 +4133,10 @@ export function installFileDeny(command, opts = {}) {
       const asCommands = cmd.replace(/\\[nr]/g, '\n').replace(/['"`]/g, ' ')
       if (hitsIn(asCommands, ctx).some((h) => h.kind !== 'ancestor')) return true
     }
+    // pipe consumer, fail closed: a substitution's own commands are read quote-aware, the rest roughly
+    if (/[|<]/.test(cmd) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))
+      && consumerCommandWords(cmd).some((words) => { const lead = unwrapRun(words).rest; return lead.length && stdinConsumer(lead, commandName(lead), false, !!words.rough) })) return true
     for (const words of roughCommands(cmd)) {
-      const lead = unwrapRun(words).rest
-      if (lead.length && /[|<]/.test(cmd) && stdinConsumer(lead, commandName(lead)) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))) return true // pipe consumer, fail closed
       const git = gitWords(words)
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
@@ -4089,7 +4451,7 @@ export function installFileDeny(command, opts = {}) {
       let xargsSplits = false // an xargs that splits on something else than blanks (-d X, -0, -E): a literal word is no bound on its names
       if (bWords && bWords.length) {
         const { rest: lead, chdirs } = unwrapRun(bWords)
-        consumer = lead.length ? stdinConsumer(lead, commandName(lead)) : null
+        consumer = lead.length ? stdinConsumer(lead, commandName(lead), STDIN_FED_RX.test(seg.own)) : null
         if (consumer?.kind === 'xargs' && /^g?xargs$/.test(commandName(lead))) {
           xargsCmd = xargsParse(lead).cmd
           if (xargsCmd) xargsSplits = lead.slice(1, lead.length - xargsCmd.length).some((w) => XARGS_SPLIT_OPT_RX.test(w.value))
@@ -4104,7 +4466,7 @@ export function installFileDeny(command, opts = {}) {
         // nobody reads as names; under a shell it is code the gate reads itself, unless an expansion builds it at run time
         const heredoc = seg.own.includes('<<') || (seg.bodies?.length ?? 0) > 0
         const fileIn = consumer.fileArg || /(?<!<)<(?!<)/.test(seg.own)
-          || ((consumer.kind === 'xargs' || consumer.kind === 'awk') && heredoc)
+          || ((consumer.kind === 'xargs' || consumer.kind === 'awk' || consumer.kind === 'interp') && heredoc)
           || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
         // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
         const literalFeed = !fileIn && !consumer.template && !innerReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
