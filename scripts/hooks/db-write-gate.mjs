@@ -3214,7 +3214,9 @@ const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
 const expands = (x) => !!x && (x.rough
   ? /[$`]/.test(String(x.raw ?? '').replace(/'[^']*(?:'|$)/g, ''))
   : x.dollar === true || x.dqDollar === true)
-const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|\bsystem\s*\(|(?<!\|)\|&?\s*getline\b|\bprintf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
+// A keyword starts after any character that cannot continue a name: awk reads `1system(` as the number 1 and a call of
+// system, so a digit before it is no word boundary here (`\b` saw none). A name that only ends in it (mysystem) is no call.
+const AWK_RUNS_RX = /@\s*(?:load|include|nsinclude)\b|@[A-Za-z_][\w:]*\s*\(|(?<![A-Za-z_])system\s*\(|(?<!\|)\|&?\s*getline\b|(?<![A-Za-z_])printf?\b[^;{}\n]*?(?:(?<![|])\|(?!\|)|(?:>>|>(?!>))(?!\s*"[^"\n]*"\s*(?:[;}\n]|$)))/
 // -W OPT[,OPT...] (mawk, and gawk's POSIX spelling of its long options): mawk takes any prefix of an option name
 // (-We is -W exec), so a part whose name is a prefix of exec / file / include / load / source reads code the gate cannot see
 const W_CODE_OPTS = ['exec', 'file', 'include', 'load', 'source']
@@ -3253,6 +3255,8 @@ function awkCodeReadings(p) {
         while (j < p.length && p[j] !== '"' && p[j] !== '\n') j += p[j] === '\\' ? 2 : 1
         out += '""'; i = p[j] === '"' ? j + 1 : j; operand = true; lastWord = ''; continue
       }
+      // a comment is the one place an unbalanced `)` can stand: it must not close an if / while / for condition
+      if (c === '#') { while (i < p.length && p[i] !== '\n') i++; continue }
       if (c === '/' && !operand) {
         let j = i + 1
         let inBracket = false

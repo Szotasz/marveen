@@ -136,6 +136,17 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
       `ls | awk '# "\n{system("rm -rf " $0)} # "'`,
       `ls | awk '# /x\n/"/ {x=1} {system("rm -rf " $0)}'`,
       `X=$(ls | awk '$0 ~ /"/ {x=1} {system("rm -rf " $0)}')`,
+      // a `)` in a comment must not close the if / while / for condition
+      `ls | awk '{ if (1 && # )\n1) /"/; system("rm -rf " $0); z = "/" }'`,
+      `ls | awk '{ while (0 || # )\n1) /"/; system("rm -rf " $0); z = "/" }'`,
+      `ls | awk '{ for (i = 0; # )\ni < 1; i++) /"/; system("rm -rf " $0); z = "/" }'`,
+      // a number right before system( is concatenated with the call: no word boundary is needed
+      `ls | awk '1system("rm -rf " $0)'`,
+      `ls | awk '$0system("rm -rf " $0)'`,
+      `ls | awk '{x=$1 0system("rm -rf " $0)}'`,
+      `ls | awk '.5system("rm -rf " $0)'`,
+      `ls | awk '1e1system("rm -rf " $0)'`,
+      `X=$(ls | awk '1system("rm -rf " $0)')`,
       // the shell decodes $'...': a hex or octal escape can spell the program, an option or a -W value
       `ls | awk $'{\\x73ystem("rm -rf " $0)}'`,
       `ls | awk $'{\\163ystem("rm -rf " $0)}'`,
@@ -209,6 +220,10 @@ describe('PIPEGAPS1210 2: an awk that runs or writes with the names it reads', (
       `ls -l | awk '{print $5/1024 " KB"}'`,
       `ls | awk '{ if (NF) x = (NF)/2; print x }'`,
       `ls | awk '{print $1} # it"s fine'`,
+      `ls | awk '{ if (1 && # )\n1) print $1 }'`,
+      // a name that only ends in system or print is no call of it
+      `ls | awk 'function mysystem(x) { return x } {print mysystem($0)}'`,
+      `ls | awk '{ n = sprintf("%s", $1); print n }'`,
       // a $'...' word with only \t-like escapes, short groups and long options that read no code
       `ls | awk $'BEGIN{FS="\\t"} {print $1}'`,
       `ls | gawk -bv x=1 '{print x}'`,
