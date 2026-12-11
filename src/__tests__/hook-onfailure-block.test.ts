@@ -180,6 +180,51 @@ describe('(c) ensureAgentHooks on a sub-agent', () => {
   })
 })
 
+describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-closed to fail-open', () => {
+  const { upgradeLegacyHookCommands } = scaffold
+  const script = join(ROOT, 'scripts', 'hooks', 'memory-frontmatter-gate.py')
+  // The form an earlier template shipped (fail-closed, marked, "block") and the fail-open form the template ships now.
+  const closedForm = () => ({ type: 'command', command: pythonHookCommand(script), timeout: 10, onFailure: 'block' })
+  const openForm = () => ({ type: 'command', command: `bash -c '[ -f ${script} ] && exec python3 -I -S ${script}; exit 0'`, timeout: 10 })
+
+  it('the old "block" goes with the old command when the template form has no onFailure', () => {
+    expect(String(closedForm().command)).toContain(FAIL_CLOSED_MARK) // positive control: the old form is marked
+    expect(String(openForm().command)).not.toContain(FAIL_CLOSED_MARK)
+    const existing = { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [closedForm() as Handler] }] }
+    expect(upgradeLegacyHookCommands(existing, { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [openForm()] }] })).toBe(true)
+    expect(existing.PreToolUse[0].hooks[0]).toEqual(openForm())
+    expect('onFailure' in existing.PreToolUse[0].hooks[0]).toBe(false)
+  })
+
+  it('the other direction still carries "block" onto an old bare gate', () => {
+    const existing = { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [openForm() as Handler] }] }
+    expect(upgradeLegacyHookCommands(existing, { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [closedForm()] }] })).toBe(true)
+    expect(existing.PreToolUse[0].hooks[0]).toEqual(closedForm())
+  })
+
+  it('ensureAgentHooks: the downgraded hook loses "block", the marked gates keep it, and a second pass is a no-op', () => {
+    rmSync(join(ROOT, 'agents'), { recursive: true, force: true })
+    const NAME = 'onfailure-downgrade'
+    const scopes = { user: join(ROOT, 'no-user', 'settings.json'), project: join(ROOT, 'no-project', 'settings.json') }
+    // An agent written by the earlier template: memory-frontmatter-gate in its fail-closed form with "block".
+    const old = resolvedTemplate()
+    let replaced = 0
+    for (const g of (old.hooks as Record<string, Group[]>).PreToolUse) {
+      g.hooks = (g.hooks ?? []).map((h) => (String(h.command).includes('memory-frontmatter-gate.py') ? (replaced++, closedForm()) : h))
+    }
+    expect(replaced).toBe(1)
+    mkdirSync(join(ROOT, 'agents', NAME, '.claude'), { recursive: true })
+    writeFileSync(agentSettingsPath(NAME), JSON.stringify(old, null, 2))
+
+    expect(ensureAgentHooks(NAME, scopes)).toBe(true)
+    const s = JSON.parse(readFileSync(agentSettingsPath(NAME), 'utf-8')) as Record<string, unknown>
+    const mfg = handlers(s).filter((h) => String(h.command).includes('memory-frontmatter-gate.py'))
+    expect(mfg).toEqual([openForm()])
+    expect(expectOnlyMarkedBlock(s, 'downgraded').marked).toBe(4)
+    expect(ensureAgentHooks(NAME, scopes)).toBe(false)
+  })
+})
+
 describe('(d) the tracked main settings and the template', () => {
   it('.claude/settings.json: every marked handler says "block" (22), no other handler has onFailure', () => {
     const s = JSON.parse(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')) as Record<string, unknown>

@@ -216,13 +216,22 @@ class Validator(Base):
         self.p.write()
         self.assertEqual(self.p.codes()[0], [])
 
-    def test_on_failure_continue_and_block_are_allowed_and_not_drift(self):
-        # HOOKONFAILURE1203: a gate's onFailure is a handler option, not part of the fingerprint.
-        for value in ("block", "continue"):
-            with self.subTest(value=value):
-                self.p.settings["hooks"]["Stop"][0]["hooks"][0]["onFailure"] = value
-                self.p.write()
-                self.assertEqual(self.p.codes()[0], [])
+    def test_on_failure_continue_on_a_plain_hook_is_not_drift(self):
+        # HOOKONFAILURE1203: an explicit "continue" is the CLI default, the same behaviour as no field at all.
+        self.p.settings["hooks"]["Stop"][0]["hooks"][0]["onFailure"] = "continue"
+        self.p.write()
+        self.assertEqual(self.p.codes()[0], [])
+
+    def test_on_failure_block_on_a_plain_hook_is_drift(self):
+        # A fail-open hook turned into a blocking one is a behaviour change (every failure would stop the call), so
+        # the fingerprint covers it; not a FAIL_OPEN_GATE finding, the hook carries no fail-closed marker.
+        self.p.settings["hooks"]["Stop"][0]["hooks"][0]["onFailure"] = "block"
+        self.p.write()
+        codes, findings = self.p.codes()
+        self.assertEqual([(f.code, f.where) for f in findings], [("DRIFT", "Stop[0]")])
+        rc, _ = self.p.update()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.p.codes()[0], [])
 
     def test_on_failure_other_value_is_schema(self):
         for value in ("deny", "", True, None, 2):
@@ -831,6 +840,132 @@ class RepoSidecar(unittest.TestCase):
         shipped = {hook_switches.normalize(n) for n in os.listdir(HOOKS_DIR)}
         names = {e["hook"] for entries in meta["hooks"].values() for e in entries}
         self.assertEqual(sorted(names - shipped), [])
+
+
+def gate_cmd(script):
+    # The shape failClosedGateRun writes: the gate, then a tail that maps a bad exit status to 2 with the marker.
+    return ('%s; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "%s: %s: broken gate. TILTVA." >&2; exit 2; }; '
+            'exit "$rc"' % (cmd(script), hm.FAIL_CLOSED_MARK, script))
+
+
+class FailClosedGate(Base):
+    """HOOKONFAILURE1203: a marked gate must say onFailure "block", and the fingerprint covers the field."""
+
+    def setUp(self):
+        super().setUp()
+        self.gate = {"type": "command", "command": gate_cmd("outgoing-copy-gate.py"), "timeout": 10,
+                     "onFailure": "block"}
+        self.p.settings["hooks"]["PreToolUse"][0]["hooks"] = [self.gate]
+        self.p.write()
+        rc, _ = self.p.update()
+        self.assertEqual(rc, 0)
+
+    def test_marked_gate_with_block_validates(self):
+        self.assertEqual(self.p.codes()[0], [])
+
+    def test_marked_gate_with_continue_is_a_finding(self):
+        self.gate["onFailure"] = "continue"
+        self.p.write()
+        codes, findings = self.p.codes()
+        self.assertEqual(codes, ["DRIFT", "FAIL_OPEN_GATE"])
+        gate = [f for f in findings if f.code == "FAIL_OPEN_GATE"]
+        self.assertEqual([f.where for f in gate], ["PreToolUse[0].hooks[0]"])
+        self.assertIn("'continue'", gate[0].message)
+
+    def test_marked_gate_without_the_field_is_a_finding(self):
+        del self.gate["onFailure"]
+        self.p.write()
+        codes, findings = self.p.codes()
+        self.assertEqual(codes, ["DRIFT", "FAIL_OPEN_GATE"])
+        self.assertIn("missing", [f for f in findings if f.code == "FAIL_OPEN_GATE"][0].message)
+
+    def test_update_cannot_silence_a_weakened_gate(self):
+        for mutate in (lambda h: h.__setitem__("onFailure", "continue"), lambda h: h.pop("onFailure")):
+            with self.subTest(mutate=mutate):
+                self.gate["onFailure"] = "block"
+                mutate(self.gate)
+                self.p.write()
+                out = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out):
+                    rc = hm.main(["--settings", self.p.settings_path, "--update"])
+                self.assertEqual(rc, 1)
+                self.assertIn("FAIL FAIL_OPEN_GATE PreToolUse[0].hooks[0]", out.getvalue())
+                self.assertEqual(self.p.codes()[0], ["FAIL_OPEN_GATE"])
+
+    def test_cli_exit_code_is_nonzero_for_a_weakened_gate(self):
+        self.gate["onFailure"] = "continue"
+        self.p.write()
+        r = subprocess.run([sys.executable, "-I", "-B", VALIDATOR, "--settings", self.p.settings_path],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL_OPEN_GATE", r.stderr)
+
+    def test_invalid_value_on_a_gate_is_schema_not_a_second_finding(self):
+        self.gate["onFailure"] = "deny"
+        self.p.write()
+        codes, findings = self.p.codes()
+        self.assertEqual(codes, ["SCHEMA"])
+
+    def test_marker_outside_a_command_handler_is_not_a_gate(self):
+        # Same rule as isFailClosedHandler: only a command hook's command counts.
+        self.p.settings["hooks"]["Stop"][0]["hooks"].append({"type": "prompt", "prompt": "say %s" % hm.FAIL_CLOSED_MARK})
+        self.p.write()
+        rc, _ = self.p.update()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.p.codes()[0], [])
+
+    def test_expected_forms_keep_the_old_fingerprint(self):
+        # A gate with "block" and a plain hook without the field hash as before the field existed, so a sidecar
+        # written before HOOKONFAILURE1203 stays valid.
+        legacy = lambda event, group: hm.hashlib.sha256(json.dumps(
+            [event, group.get("matcher") or "", [hm.handler_payload(h) for h in group["hooks"]]],
+            ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for event, groups in self.p.settings["hooks"].items():
+            for g in groups:
+                self.assertEqual(hm.fingerprint(event, g), legacy(event, g))
+
+    def test_marker_matches_the_typescript_constant(self):
+        with open(os.path.join(ROOT, "src", "web", "hook-registration-guard.ts"), encoding="utf-8") as f:
+            m = re.search(r"export const FAIL_CLOSED_MARK = '([^']*)'", f.read())
+        self.assertIsNotNone(m)
+        self.assertEqual(hm.FAIL_CLOSED_MARK, m.group(1))
+
+
+class RepoFailClosedGates(unittest.TestCase):
+    """The committed settings and sidecar, with marked gates weakened in a copy (LELETEK H1 measurement)."""
+
+    SETTINGS = RepoSidecar.SETTINGS
+    SIDECAR = RepoSidecar.SIDECAR
+
+    def marked(self, settings):
+        return [(ev, i, j) for ev, groups in settings["hooks"].items() for i, g in enumerate(groups)
+                for j, h in enumerate(g.get("hooks") or []) if hm.is_fail_closed(h)]
+
+    def test_repo_settings_have_marked_gates_all_on_block(self):
+        with open(self.SETTINGS) as f:
+            settings = json.load(f)
+        found = self.marked(settings)
+        self.assertGreater(len(found), 1)  # positive control: the marker is found at all
+        for ev, i, j in found:
+            self.assertEqual(settings["hooks"][ev][i]["hooks"][j].get("onFailure"), "block", (ev, i, j))
+
+    def test_weakened_copy_of_repo_settings_fails(self):
+        with open(self.SETTINGS) as f:
+            settings = json.load(f)
+        (ev1, i1, j1), (ev2, i2, j2) = self.marked(settings)[:2]
+        settings["hooks"][ev1][i1]["hooks"][j1]["onFailure"] = "continue"
+        del settings["hooks"][ev2][i2]["hooks"][j2]["onFailure"]
+        with tempfile.TemporaryDirectory() as tmp:
+            weakened = os.path.join(tmp, "settings.json")
+            with open(weakened, "w") as f:
+                json.dump(settings, f)
+            findings, _ = hm.validate(weakened, self.SIDECAR, ROOT)
+        got = sorted((f.code, f.where) for f in findings)
+        self.assertEqual(got, sorted([
+            ("DRIFT", "%s[%d]" % (ev1, i1)), ("DRIFT", "%s[%d]" % (ev2, i2)),
+            ("FAIL_OPEN_GATE", "%s[%d].hooks[%d]" % (ev1, i1, j1)),
+            ("FAIL_OPEN_GATE", "%s[%d].hooks[%d]" % (ev2, i2, j2)),
+        ]))
 
 
 def sidecar(tmp, body):

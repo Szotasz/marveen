@@ -657,8 +657,13 @@ export function upgradeLegacyHookCommands(
             if (existBn === tplBn && existHook.command !== tplHook.command) {
               existHook.command = tplHook.command
               if (tplHook.timeout != null) existHook.timeout = tplHook.timeout
-              // HOOKONFAILURE1203: the template form includes its onFailure (a fail-closed gate's "block").
+              // HOOKONFAILURE1203: the template form includes its onFailure (a fail-closed gate's "block"), and so does
+              // its absence: a hook the template moved from a fail-closed to a fail-open form must not keep the old
+              // "block" (a fail-open hook under "block" stops the call on every failure, e.g. every Read for the
+              // image resizer). A handler that is still marked fail-closed gets "block" back from
+              // markFailClosedHandlers in the same ensureAgentHooks pass.
               if (tplHook.onFailure != null) existHook.onFailure = tplHook.onFailure
+              else delete existHook.onFailure
               changed = true
             }
           }
