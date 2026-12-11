@@ -104,6 +104,9 @@ function siteA(): Server {
         if (url.pathname === '/ok-back-home') { res.writeHead(302, { location: `${B}/home` }); res.end(); return }
         if (url.pathname === '/ok-menu') { res.writeHead(303, { location: '/app-menu' }); res.end(); return }
         if (url.pathname === '/ok-security-box') { res.writeHead(303, { location: '/app-security-box' }); res.end(); return }
+        if (url.pathname === '/fail-signedout-long') { res.end(html('Home', '<h1>Üdvözlünk</h1><button>Belépés Ügyfélkapuval</button>')); return }
+        if (url.pathname === '/ok-login-links') { res.writeHead(303, { location: '/app-login-links' }); res.end(); return }
+        if (url.pathname === '/fail-foreign-frame') { res.end(html('Login', '<h1>Folytatás</h1><iframe src="' + B + '/login" width="600" height="300"></iframe>')); return }
         res.end(html('?', 'unknown'))
       })
       return
@@ -169,11 +172,12 @@ function siteA(): Server {
     }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
     if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
+    if (url.pathname === '/app-login-links') { res.end(html('App', '<nav><a href="/log">Bejelentkezési napló</a><a href="/data">Belépési adatok</a><a href="/hist">Login history</a><a href="/out">Kijelentkezés</a></nav><h1>Üdv</h1>')); return }
     if (url.pathname === '/app-security-box') { res.end(html('App', '<h1>Üdv</h1><aside>Sikertelen bejelentkezési kísérletek: 0</aside><a href="/out">Kijelentkezés</a>')); return }
     if (url.pathname === '/app-menu') { res.end(html('App', '<nav><a href="/">Főoldal</a><a href="/err">Hibák listája</a><a href="/out">Kijelentkezés</a></nav><h1>Üdv</h1>')); return }
     // VAULTFALSESUCCESS1211: login pages whose submit lands on the pages above, and two script logins that replace the
     // form on the same URL: one with the app (works), one with an error the old ERROR_TEXT does not know.
-    const failForm = /^\/form-(fail-unknown-words|fail-known-words|fail-idp|fail-back-error|fail-back-signedout|ok-back-home|ok-menu|ok-security-box)$/.exec(url.pathname)
+    const failForm = /^\/form-(fail-unknown-words|fail-known-words|fail-idp|fail-back-error|fail-back-signedout|ok-back-home|ok-menu|ok-security-box|fail-signedout-long|ok-login-links|fail-foreign-frame)$/.exec(url.pathname)
     if (failForm) { res.end(html('Login', form('/' + failForm[1]))); return }
     if (url.pathname === '/spa-ok' || url.pathname === '/spa-fail') {
       const after = url.pathname === '/spa-ok' ? '<h1>Dashboard</h1><a href="/">Kijelentkezés</a>' : '<h2>Bejelentkezési hiba!</h2>'
@@ -601,10 +605,25 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect(lastSeen).toMatchObject({ origin: B, backOnStart: true, failureText: false, signInControl: true })
   }, 60_000)
 
+  // Samu #3475: a signed-out page whose sign-in button has a longer label.
+  it('a signed-out page whose button reads "Belépés Ügyfélkapuval" (no field, no error words): unknown', async () => {
+    const r = await run('/form-fail-signedout-long')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ passwordField: false, failureText: false, signInControl: true })
+  }, 60_000)
+
+  // Dani #3475: a password field only in a frame of another origin still asks for a password.
+  it('a page with a password field only in a frame of another origin: unknown, not success', async () => {
+    const r = await run('/form-fail-foreign-frame')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ passwordField: true, signInControl: false })
+  }, 60_000)
+
   it.each([
     ['a same-origin app page whose menu says "Hibák" and "Kijelentkezés"', '/form-ok-menu', null],
     ['a script login that replaces the form with the app on the same URL', '/spa-ok', null],
     ['started from the app on another origin, back on it signed in', '/form-ok-back-home', `/start-ok-back-home`],
+    ['a signed-in page with its own login links ("Bejelentkezési napló", "Belépési adatok", "Login history")', '/form-ok-login-links', null],
   ])('a confirmed login stays success: %s', async (_name, path, start) => {
     const r = start
       ? await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}${start}`, username: USER, password: SECRET, timeoutMs: 30_000 })

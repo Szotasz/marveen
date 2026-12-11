@@ -25,12 +25,14 @@ without credentials, and only the owner can set it.
 ## When a login counts as a success
 
 After the submit the filler looks at the page and reports `success` only for a login the page confirms:
-- no visible password field is left on the entry's origin;
+- no visible password field is left on the page, in any frame (a field only in a frame of another origin makes the
+  result `unknown`);
 - no second factor or captcha is shown (that is `2fa`);
 - the page does not use the words of a failed sign-in (`LOGIN_FAILED_TEXT` in `src/web/vault-web-login-filler.ts`:
   for example "bejelentkezési hiba", "hibás jelszó", "login failed", "access_denied", an Azure AD B2C error code);
-- no visible link or button reads only "Bejelentkezés", "Belépés", "Sign in" or "Log in" (`SIGN_IN_CONTROL_TEXT`):
-  a page like that is signed out.
+- no visible link or button starts with a sign-in word that ends there (`SIGN_IN_CONTROL_TEXT`): "Bejelentkezés",
+  "Belépés Ügyfélkapuval", "Sign in with ...", "Log in". A page like that is signed out. A signed-in page's own login
+  links ("Bejelentkezési napló", "Belépési adatok", "Login history") do not count. Only the top page's controls are read.
 
 A password field with an error next to it is `wrong`. Anything else after the submit is `unknown`. Both lock the
 entry until the owner unlocks it. The entry then keeps a reason code (`lastReason`: `failure-text`, `sign-in-control`,

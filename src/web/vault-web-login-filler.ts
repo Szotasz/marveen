@@ -47,7 +47,7 @@ export interface AfterSubmitSeen {
   origin: string | null
   /** The top page's URL (without its fragment) differs from the one the password was submitted on. */
   navigated: boolean
-  /** A visible password field is still on the entry's origin. */
+  /** A visible password field is still on the page, in any frame (one in a frame of another origin too). */
   passwordField: boolean
   /** A second factor or a captcha is shown. */
   secondFactor: boolean
@@ -174,8 +174,13 @@ export const LOGIN_FAILED_TEXT = new RegExp([
   "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?in", 'trouble signing you in',
   'access[_ ]denied', 'session (?:has )?expired', 'AADB2C\\d{4,}',
 ].join('|'), 'i')
-/** The whole text of a sign-in control: a signed-out page shows one, a signed-in page does not. */
-export const SIGN_IN_CONTROL_TEXT = /^(?:bejelentkez[eé]s|bel[eé]p[eé]s|bejelentkezem|bel[eé]pek|sign[- ]?in|log[- ]?in)$/i
+/**
+ * The text of a sign-in control: a signed-out page shows one, a signed-in page does not. The control's text STARTS with a
+ * sign-in word that ends there ("Belépés", "Belépés Ügyfélkapuval", "Bejelentkezés / Regisztráció", "Log in with ..."),
+ * and the next word is not one of a signed-in page's own login links ("Login history", "Belépés előzmények").
+ * "Bejelentkezési napló" or "Belépési adatok" do not match: the word does not end after the sign-in word.
+ */
+export const SIGN_IN_CONTROL_TEXT = /^(?:bejelentkez[eé]s|bel[eé]p[eé]s|bejelentkezem|bel[eé]pek|sign[- ]?in|log[- ]?in)(?=$|[\s/|:·,.-])(?![\s/|:·,.-]*(?:history|activity|settings|details|records|log|attempts?|el[oő]zm[eé]ny|napl[oó]|adat|be[aá]ll[ií]t|id[oő]pont)[a-zA-ZÀ-ž]*(?:\s|$))/i
 
 async function signInControlShown(page: Page): Promise<boolean> {
   const controls = page.locator('a, button, input[type="submit"], input[type="button"], [role="button"]')
@@ -191,7 +196,7 @@ async function signInControlShown(page: Page): Promise<boolean> {
 const withoutHash = (u: string): string => u.replace(/#.*$/, '')
 
 /**
- * The result after the submit. success only for a VERIFIED login: no password field left on the entry's origin, no second
+ * The result after the submit. success only for a VERIFIED login: no visible password field in any frame, no second
  * factor, no words of a failed login, and no sign-in control (a signed-out page). A password field with an error next to
  * it is wrong; anything else is unknown (which locks the entry after a submit). Whether the page left the submit URL and
  * whether it came back to a start page on another origin are reported in `seen`, not required: a same-origin login and
@@ -206,7 +211,9 @@ async function classifyAfterSubmit(page: Page, origin: string, passSelector: str
   seen.navigated = withoutHash(url) !== withoutHash(submitUrl)
   if (startOrigin !== null) seen.backOnStart = top === startOrigin
   const pw = await findPasswordField(page, top ?? origin, passSelector)
-  seen.passwordField = !!pw && pw !== 'foreign'
+  // Any visible password field counts, the one in a frame of another origin too (Dani #3475): a page that still asks for
+  // a password somewhere has not confirmed the login.
+  seen.passwordField = pw !== null
   seen.secondFactor = await secondFactorShown(page)
   if (seen.secondFactor) return { outcome: '2fa', seen }
   const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')

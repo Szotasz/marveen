@@ -59,12 +59,21 @@ describe('LOGIN_FAILED_TEXT: words of a login that did not go through', () => {
   })
 })
 
-describe('SIGN_IN_CONTROL_TEXT: the whole text of a sign-in control (a signed-out page)', () => {
-  it.each(['Bejelentkezés', 'bejelentkezes', 'Belépés', 'Bejelentkezem', 'Belépek', 'Sign in', 'Sign-in', 'Signin', 'Log in', 'Login'])('catches %j', (text) => {
+describe('SIGN_IN_CONTROL_TEXT: the text of a sign-in control (a signed-out page)', () => {
+  it.each([
+    'Bejelentkezés', 'bejelentkezes', 'Belépés', 'Bejelentkezem', 'Belépek', 'Sign in', 'Sign-in', 'Signin', 'Log in', 'Login',
+    // A longer label that starts with the sign-in word (Samu #3475).
+    'Belépés Ügyfélkapuval', 'Bejelentkezés / Regisztráció', 'Bejelentkezés Google-fiókkal', 'Log in with Google', 'Sign in with Microsoft', 'Belépés: ügyfeleknek', 'Login | Register',
+  ])('catches %j', (text) => {
     expect(SIGN_IN_CONTROL_TEXT.test(text)).toBe(true)
   })
 
-  it.each(['Kijelentkezés', 'Kilépés', 'Sign out', 'Log out', 'Logout', 'Bejelentkezés Google-fiókkal', 'Bejelentkezési előzmények', 'Login history', 'Signed in', 'Utolsó belépés', 'Last login'])('leaves a signed-in control alone: %j', (text) => {
+  it.each([
+    'Kijelentkezés', 'Kilépés', 'Sign out', 'Log out', 'Logout', 'Signed in', 'Utolsó belépés', 'Last login',
+    // A signed-in page's own login links, with the same start (Samu #3475).
+    'Bejelentkezési napló', 'Bejelentkezési előzmények', 'Belépési adatok', 'Belépések', 'Login history', 'Login activity', 'Sign-in settings',
+    'Log in details', 'Belépés előzmények', 'Belépés naplója', 'Bejelentkezés időpontja', 'Login attempts',
+  ])('leaves a signed-in control alone: %j', (text) => {
     expect(SIGN_IN_CONTROL_TEXT.test(text)).toBe(false)
   })
 })
