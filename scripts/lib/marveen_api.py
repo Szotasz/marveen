@@ -37,6 +37,8 @@ ID_RE = re.compile(r'^[0-9]{1,18}$')
 DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
+# EGRESSDOMAINAPPROVE1206: the server's domain rule (egress-domain-approval.ts DOMAIN_RX), checked here first.
+EGRESS_DOMAIN_RE = re.compile(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
 # SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
@@ -105,6 +107,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   taskstate-save <agent> <json-file>
   approval-request <agent> <category-key> <timeout-seconds> <description-file> [--content-hash <h>] [--payload-file <json-file>]
   approval-status <approval-id>
+  egress-request <agent> <reason-file> <domain> [<domain> ...]
+                (asks the owner to open the domains, subdomains included, for WebFetch and Bash curl; the reason is one line)
   approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>]
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
@@ -567,6 +571,23 @@ def build_request(verb, args):
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
             body['action_payload'] = json.dumps(payload, ensure_ascii=False)
         return 'POST', '/api/approvals', body, headers, {}
+    if verb == 'egress-request':
+        # EGRESSDOMAINAPPROVE1206: the owner approves (the approval bot's button or the dashboard), the server writes
+        # both egress lists; nothing here touches them. The server validates each domain again.
+        extra = [a for a in args if a.startswith('--')]
+        if extra:
+            fail_usage(f'{verb}: unknown option(s): {" ".join(extra)}')
+        if len(args) < 3:
+            fail_usage(f'{verb}: expected <agent> <reason-file> <domain> [<domain> ...]')
+        agent, reason_file, domains = args[0], args[1], args[2:]
+        check(agent, NAME_RE, 'agent name')
+        for d in domains:
+            check(d, EGRESS_DOMAIN_RE, 'domain (lowercase, at least two labels, no wildcard, IP, scheme or path)')
+        reason = read_text(reason_file).strip()
+        if not reason:
+            fail_usage(f'{verb}: the reason is empty')
+        headers['X-Agent-Id'] = agent
+        return 'POST', '/api/egress-domain-requests', {'domains': domains, 'reason': reason}, headers, {}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')

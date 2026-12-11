@@ -2062,6 +2062,24 @@ export function initDatabase(dbPathOverride?: string): void {
       outcome_at INTEGER
     )
   `)
+  // EGRESSDOMAINAPPROVE1206: the stored request behind an egress_domain approval (egress-domain-approval.ts). spec_json is
+  // the canonical {domains, reason, requested_by} the owner was shown, content_hash its sha256 (equal to the approvals
+  // row's). allowlist_before_sha / allowlist_after_sha: the egress allowlist's bytes the consumer read and wrote, set
+  // before the write, so the allowlist baseline knows that exact transition as the approved one. A security table.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS egress_domain_specs (
+      approval_id TEXT PRIMARY KEY,
+      spec_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      allowlist_before_sha TEXT,
+      allowlist_after_sha TEXT,
+      outcome TEXT,
+      outcome_at INTEGER
+    )
+  `)
   // A security table: the db-write-gate denies an agent's write on it, like approvals.
   db.exec(`
     CREATE TABLE IF NOT EXISTS approval_teams_cards (
@@ -9069,7 +9087,7 @@ export type ApprovalDecideOutcome = 'decided' | 'not_pending' | 'content_changed
  * request is approved only when it carries a content hash AND the adapter showed the owner exactly that hash; a missing
  * hash on either side is never an approval. A rejection needs neither.
  */
-export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action'])
+export const HASH_BOUND_APPROVAL_CATEGORIES: ReadonlySet<string> = new Set(['agent_create', 'schedule_change', 'voice_action', 'egress_domain'])
 
 function decideApprovalInTx(p: {
   approvalId: string; status: 'approved' | 'rejected'; resolvedBy: string; expectedContentHash?: string; now: number
@@ -9580,7 +9598,8 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // category in a generic call. schedule_change: its consumer applies the
 // proposal (schedule-change-approval.ts); the filing agent must not burn it.
 // voice_action: its consumer delivers the approved text (voice-action-approval.ts), the same way.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action']
+// egress_domain: its consumer writes the approved domains into the egress lists (egress-domain-approval.ts).
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'egress_domain']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
