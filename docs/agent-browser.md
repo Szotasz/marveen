@@ -22,6 +22,29 @@ the outcome is `origin-mismatch` and nothing is typed, the start URL's origin in
 `https://idp.e-kreta.hu`, start URL `https://<school>.e-kreta.hu`. The start URL is https only (http on a loopback host),
 without credentials, and only the owner can set it.
 
+## When a login counts as a success
+
+After the submit the filler looks at the page and reports `success` only for a login the page confirms:
+- no visible password field is left on the entry's origin;
+- no second factor or captcha is shown (that is `2fa`);
+- the page does not use the words of a failed sign-in (`LOGIN_FAILED_TEXT` in `src/web/vault-web-login-filler.ts`:
+  for example "bejelentkezési hiba", "hibás jelszó", "login failed", "access_denied", an Azure AD B2C error code);
+- no visible link or button reads only "Bejelentkezés", "Belépés", "Sign in" or "Log in" (`SIGN_IN_CONTROL_TEXT`):
+  a page like that is signed out.
+
+A password field with an error next to it is `wrong`. Anything else after the submit is `unknown`. Both lock the
+entry until the owner unlocks it. The entry then keeps a reason code (`lastReason`: `failure-text`, `sign-in-control`,
+`password-field`, `password-field-error`, `no-page`), and the Vault page shows it in words next to the lock, with
+how to go on: check the password by hand, then press Unlock, or save a new password (that also lifts the lock).
+
+The dashboard log line of each attempt carries what the page showed as flags: its origin, whether it navigated, a
+password field, a second factor, failure words, a sign-in control, and whether it came back to a start page on
+another origin. It never carries a URL path or query (an authorize URL can hold a one-time code), page text, or a
+field value.
+
+Known limit: a signed-in page that itself uses these words (a security box such as "Sikertelen bejelentkezési
+kísérletek: 0") is read as a failed login, so the attempt is `unknown` and the entry locks. The owner unlocks it.
+
 ## Which browser it starts
 
 `AGENT_BROWSER_CHROME`, when set, names the executable. Otherwise the first one that exists:

@@ -19,7 +19,8 @@ import { join } from 'node:path'
 import { createServer as netServer } from 'node:net'
 import { chromium, type Browser } from 'playwright-core'
 import { chromeExecutable, agentBrowserArgs, writePasswordManagerOff } from '../web/agent-browser.js'
-import { fillWebLogin, isSubmitRequest, playwrightDebugOn, SUBMIT_GRACE_MS } from '../web/vault-web-login-filler.js'
+import { fillWebLogin, isSubmitRequest, playwrightDebugOn, SUBMIT_GRACE_MS, type AfterSubmitSeen } from '../web/vault-web-login-filler.js'
+import type { LoginOutcome } from '../web/vault-web-logins.js'
 
 const CHROME = chromeExecutable()
 const SECRET = 'pw-' + Math.random().toString(36).slice(2) + '-Zq9'
@@ -33,7 +34,7 @@ function freePort(): Promise<number> {
   })
 }
 
-const html = (title: string, body: string): string => `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`
+const html = (title: string, body: string): string => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`
 const form = (action: string, extra = ''): string =>
   `<form action="${action}" method="post"><label>User <input name="u" autocomplete="username"></label><label>Password <input type="password" name="p"></label><button>Sign in</button></form>${extra}`
 
@@ -92,6 +93,17 @@ function siteA(): Server {
           return
         }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
+        // VAULTFALSESUCCESS1211: logins that did NOT go through, on a next page without a password field.
+        if (url.pathname === '/fail-unknown-words') { res.end(html('Error', '<h1>Bejelentkezési hiba!</h1><a href="/">Vissza</a>')); return }
+        if (url.pathname === '/fail-known-words') { res.end(html('Error', '<h1>Hibás felhasználónév vagy jelszó</h1><a href="/">Vissza</a>')); return }
+        if (url.pathname === '/fail-idp') { res.end(html('Error', '<h1>Sorry, but we are having trouble signing you in.</h1><p>AADB2C90118</p>')); return }
+        if (url.pathname === '/fail-back-error') { res.writeHead(302, { location: `${B}/callback?error=access_denied` }); res.end(); return }
+        if (url.pathname === '/fail-back-signedout') { res.writeHead(302, { location: `${B}/signedout` }); res.end(); return }
+        // Working logins the stricter rule must keep: back to the app's origin signed in, and a same-origin app page
+        // whose menu says "Hibák" and "Kijelentkezés".
+        if (url.pathname === '/ok-back-home') { res.writeHead(302, { location: `${B}/home` }); res.end(); return }
+        if (url.pathname === '/ok-menu') { res.writeHead(303, { location: '/app-menu' }); res.end(); return }
+        if (url.pathname === '/ok-security-box') { res.writeHead(303, { location: '/app-security-box' }); res.end(); return }
         res.end(html('?', 'unknown'))
       })
       return
@@ -157,6 +169,17 @@ function siteA(): Server {
     }
     if (url.pathname === '/noform') { res.end(html('Nothing', '<h1>No form here</h1>')); return }
     if (url.pathname === '/app') { res.end(html('App', '<h1>Signed in</h1>')); return }
+    if (url.pathname === '/app-security-box') { res.end(html('App', '<h1>Üdv</h1><aside>Sikertelen bejelentkezési kísérletek: 0</aside><a href="/out">Kijelentkezés</a>')); return }
+    if (url.pathname === '/app-menu') { res.end(html('App', '<nav><a href="/">Főoldal</a><a href="/err">Hibák listája</a><a href="/out">Kijelentkezés</a></nav><h1>Üdv</h1>')); return }
+    // VAULTFALSESUCCESS1211: login pages whose submit lands on the pages above, and two script logins that replace the
+    // form on the same URL: one with the app (works), one with an error the old ERROR_TEXT does not know.
+    const failForm = /^\/form-(fail-unknown-words|fail-known-words|fail-idp|fail-back-error|fail-back-signedout|ok-back-home|ok-menu|ok-security-box)$/.exec(url.pathname)
+    if (failForm) { res.end(html('Login', form('/' + failForm[1]))); return }
+    if (url.pathname === '/spa-ok' || url.pathname === '/spa-fail') {
+      const after = url.pathname === '/spa-ok' ? '<h1>Dashboard</h1><a href="/">Kijelentkezés</a>' : '<h2>Bejelentkezési hiba!</h2>'
+      res.end(html('Login', `<div id="box"><form id="f"><input name="u" autocomplete="username"><input type="password" id="p" name="p"><button>Go</button></form></div><script>document.getElementById('f').addEventListener('submit',function(e){e.preventDefault();fetch('/api/spa',{method:'POST',body:'x'}).finally(function(){document.getElementById('box').innerHTML='${after}'})})</script>`))
+      return
+    }
     res.end(html('Home', '<h1>Home</h1>'))
   })
 }
@@ -183,6 +206,12 @@ function siteB(): Server {
     if (url.pathname === '/start-to-a') { res.writeHead(302, { location: `${A}/login` }); res.end(); return }
     if (url.pathname === '/start-js-to-a') { res.end(html('Loading', `<p>Redirecting</p><script>setTimeout(function () { location.href = '${A}/login' }, 2500)</script>`)); return }
     if (url.pathname === '/start-stays') { res.writeHead(302, { location: '/login' }); res.end(); return }
+    // VAULTFALSESUCCESS1211: the app's own pages after a login on the entry origin: signed in, signed out, an error.
+    if (url.pathname === '/home') { res.end(html('App', '<h1>Welcome back</h1><a href="/out">Sign out</a>')); return }
+    if (url.pathname === '/signedout') { res.end(html('App', '<h1>Welcome</h1><a href="/login">Sign in</a>')); return }
+    if (url.pathname === '/callback') { res.end(html('App', '<h1>Could not sign in</h1>')); return }
+    const toForm = /^\/start-(fail-back-signedout|ok-back-home)$/.exec(url.pathname)
+    if (toForm) { res.writeHead(302, { location: `${A}/form-${toForm[1]}` }); res.end(); return }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -208,8 +237,16 @@ async function openPages(): Promise<Array<{ url: string; passwordValues: string[
   return out
 }
 
+/** What the last attempt saw after its submit (VAULTFALSESUCCESS1211); the outcome checks below compare the rest. */
+let lastSeen: AfterSubmitSeen | undefined
+async function fill(req: Parameters<typeof fillWebLogin>[0]): Promise<{ outcome: LoginOutcome; submitted: boolean }> {
+  const { seen, ...rest } = await fillWebLogin(req)
+  lastSeen = seen
+  return rest
+}
+
 const run = (path: string, extra: Partial<Parameters<typeof fillWebLogin>[0]> = {}) =>
-  fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${A}${path}`, username: USER, password: SECRET, timeoutMs: 30_000, ...extra })
+  fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${A}${path}`, username: USER, password: SECRET, timeoutMs: 30_000, ...extra })
 
 describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   beforeAll(async () => {
@@ -300,21 +337,21 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
   // VAULTSTARTURL1209: a start URL on another origin is only where the browser starts.
   it('start URL on another origin: the redirect chain ends on the entry origin, the form there is filled', async () => {
     posts.length = 0
-    const r = await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
+    const r = await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
     expect(r).toEqual({ outcome: 'success', submitted: true })
     expect(posts.filter((p) => p.body.includes(SECRET)).map((p) => p.site)).toEqual(['A'])
   }, 60_000)
 
   it('start URL on another origin that reaches the entry origin by a slow script redirect: filled', async () => {
     posts.length = 0
-    const r = await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-js-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
+    const r = await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-js-to-a`, username: USER, password: SECRET, timeoutMs: 30_000 })
     expect(r).toEqual({ outcome: 'success', submitted: true })
     expect(posts.filter((p) => p.body.includes(SECRET)).map((p) => p.site)).toEqual(['A'])
   }, 60_000)
 
   it('start URL whose redirect chain ends on its own origin (a login form there): origin-mismatch, nothing typed', async () => {
     posts.length = 0
-    expect(await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-stays`, username: USER, password: SECRET, timeoutMs: 30_000 }))
+    expect(await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-stays`, username: USER, password: SECRET, timeoutMs: 30_000 }))
       .toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
     for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
@@ -322,7 +359,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
 
   it('start URL that is itself a login form on another origin: the password is never typed there', async () => {
     posts.length = 0
-    expect(await fillWebLogin({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/login`, username: USER, password: SECRET, timeoutMs: 30_000 }))
+    expect(await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/login`, username: USER, password: SECRET, timeoutMs: 30_000 }))
       .toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
     expect((await openPages()).filter((p) => p.url.startsWith(B))).toEqual([])
@@ -533,7 +570,7 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
 
   it('no browser on the endpoint: browser-unavailable', async () => {
     const dead = await freePort()
-    expect(await fillWebLogin({ cdpEndpoint: `http://127.0.0.1:${dead}`, origin: A, loginUrl: `${A}/login`, username: USER, password: SECRET, timeoutMs: 5000 }))
+    expect(await fill({ cdpEndpoint: `http://127.0.0.1:${dead}`, origin: A, loginUrl: `${A}/login`, username: USER, password: SECRET, timeoutMs: 5000 }))
       .toEqual({ outcome: 'browser-unavailable', submitted: false })
   }, 30_000)
 
@@ -542,6 +579,55 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect(await run('/silent')).toEqual({ outcome: 'unknown', submitted: true })
     expect(posts.filter((p) => p.path === '/login-silent' && p.body.includes(SECRET))).toHaveLength(1)
     for (const p of await openPages()) expect(p.passwordValues.every((v) => v === '')).toBe(true)
+  }, 60_000)
+
+  // VAULTFALSESUCCESS1211: success only for a login the page confirms. A next page without a password field used to be
+  // success whatever it said.
+  it.each([
+    ['an error page in words the old pattern did not know', '/form-fail-unknown-words'],
+    ['an error page in words the old pattern knew (it was read only next to a password field)', '/form-fail-known-words'],
+    ['an identity provider error page (a used one-time request)', '/form-fail-idp'],
+    ['back on the app origin with an error and no session', '/form-fail-back-error'],
+    ['a script login that replaces the form with an error', '/spa-fail'],
+  ])('no password field after the submit, but %s: unknown, submitted (the caller locks)', async (_name, path) => {
+    const r = await run(path)
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ passwordField: false, secondFactor: false, failureText: true })
+  }, 60_000)
+
+  it('started from the app on another origin, back on it signed out (a sign-in link, no error words): unknown', async () => {
+    const r = await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}/start-fail-back-signedout`, username: USER, password: SECRET, timeoutMs: 30_000 })
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ origin: B, backOnStart: true, failureText: false, signInControl: true })
+  }, 60_000)
+
+  it.each([
+    ['a same-origin app page whose menu says "Hibák" and "Kijelentkezés"', '/form-ok-menu', null],
+    ['a script login that replaces the form with the app on the same URL', '/spa-ok', null],
+    ['started from the app on another origin, back on it signed in', '/form-ok-back-home', `/start-ok-back-home`],
+  ])('a confirmed login stays success: %s', async (_name, path, start) => {
+    const r = start
+      ? await fill({ cdpEndpoint: cdp, origin: A, loginUrl: `${B}${start}`, username: USER, password: SECRET, timeoutMs: 30_000 })
+      : await run(path)
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(lastSeen).toMatchObject({ passwordField: false, failureText: false, signInControl: false })
+  }, 60_000)
+
+  // KNOWN LIMIT, stated (VAULTFALSESUCCESS1211 (i)): a signed-in page that reports failed attempts in the words of a
+  // failed login is read as one. The attempt is unknown and locks the entry; the owner unlocks it (the reason says what
+  // the page showed). This test pins today's behaviour so a change to it is a visible decision.
+  it('KNOWN LIMIT: a signed-in page with a "Sikertelen bejelentkezési kísérletek: 0" box is unknown (the entry locks)', async () => {
+    const r = await run('/form-ok-security-box')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ passwordField: false, failureText: true, signInControl: false })
+  }, 60_000)
+
+  it('what the page showed is reported as an origin and flags only: no path, query, username or password', async () => {
+    await run('/form-fail-back-error')
+    expect(Object.keys(lastSeen!).sort()).toEqual(['backOnStart', 'failureText', 'navigated', 'origin', 'passwordField', 'secondFactor', 'signInControl'])
+    expect(lastSeen!.origin).toBe(B)
+    const text = JSON.stringify(lastSeen)
+    for (const s of [SECRET, USER, 'callback', 'access_denied']) expect(text).not.toContain(s)
   }, 60_000)
 
   it('the login page does not load (an error before anything is typed): unknown, and submitted is false', async () => {

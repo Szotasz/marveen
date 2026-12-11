@@ -5171,6 +5171,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-last { color: var(--text-muted); font-size: 12px; }
 .web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .web-login-locked { flex-shrink: 0; }
+.web-login-locked-reason { font-size: 12px; line-height: 1.45; color: var(--text); }
 .web-login-advanced { margin: 0 0 16px; }
 .web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .web-login-agents-group { margin-bottom: 16px; }

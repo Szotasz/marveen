@@ -36,6 +36,27 @@ export interface FillResult {
    *  which also covers the Enter after it. A non-success after it locks the entry (VAULTUNKNOWNLOCK1129): a second try
    *  could lock the account on the site, or type the password again into a page that already took it. */
   submitted: boolean
+  /** What the page showed after the submit, for the log (VAULTFALSESUCCESS1211). Flags and an origin only: never a
+   *  URL path or query, a field value or page text. Absent when the attempt ended before the submit. */
+  seen?: AfterSubmitSeen
+}
+
+/** The signals the result after the submit was judged on. */
+export interface AfterSubmitSeen {
+  /** The top page's origin after the submit. */
+  origin: string | null
+  /** The top page's URL (without its fragment) differs from the one the password was submitted on. */
+  navigated: boolean
+  /** A visible password field is still on the entry's origin. */
+  passwordField: boolean
+  /** A second factor or a captcha is shown. */
+  secondFactor: boolean
+  /** The page names a failed login (LOGIN_FAILED_TEXT), or an error element / ERROR_TEXT next to a password field. */
+  failureText: boolean
+  /** A visible link or button whose whole text is a sign-in word: the page is a signed-out one. */
+  signInControl: boolean
+  /** A start page on another origin was given, and the top page is back on it. null: no such start page. */
+  backOnStart: boolean | null
 }
 
 /**
@@ -140,17 +161,67 @@ async function secondFactorShown(page: Page): Promise<boolean> {
   return OTP_TEXT.test(text)
 }
 
-async function classifyAfterSubmit(page: Page, origin: string, passSelector: string): Promise<LoginOutcome> {
-  if (page.isClosed()) return 'unknown'
-  const top = originOf(page.url())
-  const pw = await findPasswordField(page, top ?? origin, passSelector)
-  if (await secondFactorShown(page)) return '2fa'
-  if (pw && pw !== 'foreign') {
-    const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')
-    const alert = await page.locator('[role="alert"], .error, .alert-danger, .invalid-feedback').first().isVisible().catch(() => false)
-    return alert || ERROR_TEXT.test(text) ? 'wrong' : 'unknown'
+// VAULTFALSESUCCESS1211: words a page uses for a login that did not go through, after the form is gone: a failed sign-in,
+// a wrong credential, a denied or expired request. Whole phrases, not single words: a signed-in page may well say
+// "error" or "hiba" somewhere (a menu, a counter). Hungarian with and without accents.
+export const LOGIN_FAILED_TEXT = new RegExp([
+  'bejelentkez[eé]si hiba', 'bel[eé]p[eé]si hiba', 'sikertelen (?:bejelentkez|bel[eé]p|azonos[ií]t)',
+  'nem siker[uü]lt (?:a )?(?:bejelentkez|bel[eé]p|azonos[ií]t)', 'hib[aá]s (?:felhaszn[aá]l|jelsz[oó]|azonos[ií]t)',
+  '[eé]rv[eé]nytelen (?:felhaszn[aá]l|jelsz[oó]|azonos[ií]t|munkamenet|k[eé]r[eé]s)', 'helytelen (?:felhaszn[aá]l|jelsz[oó])',
+  'lej[aá]rt (?:a )?munkamenet', 'hozz[aá]f[eé]r[eé]s megtagadva',
+  '(?:login|log[- ]?in|sign[- ]?in|authentication) (?:failed|error|unsuccessful|was unsuccessful)',
+  '(?:invalid|incorrect|wrong) (?:user ?name|username|e-?mail|password|credentials|login)',
+  "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?in", 'trouble signing you in',
+  'access[_ ]denied', 'session (?:has )?expired', 'AADB2C\\d{4,}',
+].join('|'), 'i')
+/** The whole text of a sign-in control: a signed-out page shows one, a signed-in page does not. */
+export const SIGN_IN_CONTROL_TEXT = /^(?:bejelentkez[eé]s|bel[eé]p[eé]s|bejelentkezem|bel[eé]pek|sign[- ]?in|log[- ]?in)$/i
+
+async function signInControlShown(page: Page): Promise<boolean> {
+  const controls = page.locator('a, button, input[type="submit"], input[type="button"], [role="button"]')
+  const n = Math.min(await controls.count().catch(() => 0), 200)
+  for (let i = 0; i < n; i++) {
+    const c = controls.nth(i)
+    const text = ((await c.innerText({ timeout: 500 }).catch(() => '')) || (await c.getAttribute('value', { timeout: 500 }).catch(() => '')) || '').trim()
+    if (text && SIGN_IN_CONTROL_TEXT.test(text) && await c.isVisible().catch(() => false)) return true
   }
-  return 'success'
+  return false
+}
+
+const withoutHash = (u: string): string => u.replace(/#.*$/, '')
+
+/**
+ * The result after the submit. success only for a VERIFIED login: no password field left on the entry's origin, no second
+ * factor, no words of a failed login, and no sign-in control (a signed-out page). A password field with an error next to
+ * it is wrong; anything else is unknown (which locks the entry after a submit). Whether the page left the submit URL and
+ * whether it came back to a start page on another origin are reported in `seen`, not required: a same-origin login and
+ * a start page that only redirects to the login are both ordinary working logins.
+ */
+async function classifyAfterSubmit(page: Page, origin: string, passSelector: string, submitUrl: string, startOrigin: string | null): Promise<{ outcome: LoginOutcome; seen: AfterSubmitSeen }> {
+  const seen: AfterSubmitSeen = { origin: null, navigated: false, passwordField: false, secondFactor: false, failureText: false, signInControl: false, backOnStart: null }
+  if (page.isClosed()) return { outcome: 'unknown', seen }
+  const url = page.url()
+  const top = originOf(url)
+  seen.origin = top
+  seen.navigated = withoutHash(url) !== withoutHash(submitUrl)
+  if (startOrigin !== null) seen.backOnStart = top === startOrigin
+  const pw = await findPasswordField(page, top ?? origin, passSelector)
+  seen.passwordField = !!pw && pw !== 'foreign'
+  seen.secondFactor = await secondFactorShown(page)
+  if (seen.secondFactor) return { outcome: '2fa', seen }
+  const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')
+  const title = await page.title().catch(() => '')
+  if (seen.passwordField) {
+    const alert = await page.locator('[role="alert"], .error, .alert-danger, .invalid-feedback').first().isVisible().catch(() => false)
+    seen.failureText = alert || ERROR_TEXT.test(text) || LOGIN_FAILED_TEXT.test(text)
+    return { outcome: seen.failureText ? 'wrong' : 'unknown', seen }
+  }
+  seen.failureText = LOGIN_FAILED_TEXT.test(text) || LOGIN_FAILED_TEXT.test(title)
+  seen.signInControl = await signInControlShown(page)
+  // backOnStart is logged, not required: a start page on another origin may be only a redirector to the login, after
+  // which the site's own pages are on the entry's origin (VAULTSTARTURL1209).
+  const verified = !seen.failureText && !seen.signInControl
+  return { outcome: verified ? 'success' : 'unknown', seen }
 }
 
 /** Attach, fill, submit, classify, clear. The browser connection is dropped at the end; the browser keeps running. */
@@ -263,15 +334,17 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     // navigate (a wrong password on a script-driven page, client validation, an XHR login) would otherwise leave the
     // value in the page for the whole settle. A native submit and a script handler have sent the value by the time the
     // submit's request leaves (isSubmitRequest); without one, SUBMIT_GRACE_MS bounds the wait.
+    const submitUrl = page.url()
     const firstRequest = page.waitForEvent('request', { predicate: (r) => isSubmitRequest(r.resourceType(), r.method()), timeout: SUBMIT_GRACE_MS }).catch(() => null)
     submitted = true
     await field.press('Enter', { timeout: left() })
     await firstRequest
     if (!page.isClosed()) { await clearPasswordFields(page); await clearField(extraField) }
     await settle(page, Math.min(left(), 8000))
-    const outcome = await classifyAfterSubmit(page, req.origin, passSelector)
-    if (outcome === '2fa') keepOpen = true
-    return result(outcome)
+    const startOrigin = originOf(req.loginUrl)
+    const judged = await classifyAfterSubmit(page, req.origin, passSelector, submitUrl, startOrigin !== null && startOrigin !== req.origin ? startOrigin : null)
+    if (judged.outcome === '2fa') keepOpen = true
+    return { ...result(judged.outcome), seen: judged.seen }
   } catch {
     // An error after the fill or the submit reports submitted (typed or submitted stays true): the caller locks on it.
     return result('unknown')

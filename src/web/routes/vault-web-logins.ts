@@ -24,6 +24,7 @@ import {
   deleteWebLogin,
   getWebLogin,
   listWebLogins,
+  loginReason,
   navigationTarget,
   readWebLoginExtra,
   readWebLoginPassword,
@@ -34,7 +35,7 @@ import {
   type WebLogin,
 } from '../vault-web-logins.js'
 import { agentBrowserOutputDir, cleanOutputDirSince, ensureAgentBrowser, syncAgentBrowserMcp } from '../agent-browser.js'
-import { fillWebLogin, type FillRequest, type FillResult } from '../vault-web-login-filler.js'
+import { fillWebLogin, type AfterSubmitSeen, type FillRequest, type FillResult } from '../vault-web-login-filler.js'
 
 const BODY_MAX_BYTES = 16 * 1024
 
@@ -64,6 +65,7 @@ function toApi(e: WebLogin) {
     allowedAgents: e.allowedAgents,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
+    lastReason: e.lastReason,
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
     lastAgent: e.lastAgent,
   }
@@ -77,6 +79,7 @@ function toAgentApi(e: WebLogin) {
     loginUrl: e.loginUrl,
     locked: e.lockedAt !== null,
     lastResult: e.lastResult,
+    lastReason: e.lastReason,
     lastAttemptAt: e.lastAttemptAt ? new Date(e.lastAttemptAt * 1000).toISOString() : null,
   }
 }
@@ -187,9 +190,10 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
   if (action === 'login' && method === 'POST') {
     const agent = callerAgent(ctx)
     const entry = getWebLogin(id)
-    const logRow = (outcome: string): void => {
-      // One line per call: who, which entry, which origin, the outcome. Never the username, a URL query or the password.
-      logger.info({ event: 'vault-web-login', id, origin: entry?.origin ?? null, agent, outcome }, 'vault: web login attempt')
+    const logRow = (outcome: string, seen?: AfterSubmitSeen): void => {
+      // One line per call: who, which entry, which origin, the outcome, and after a submit what the page showed (an
+      // origin and flags, VAULTFALSESUCCESS1211). Never the username, a URL path or query, a field value or the password.
+      logger.info({ event: 'vault-web-login', id, origin: entry?.origin ?? null, agent, outcome, ...(seen ? { seen } : {}) }, 'vault: web login attempt')
     }
     if (!agent) { logRow('no-agent'); json(res, { error: 'Name the agent (X-Agent-Id): the login happens in that agent\'s browser' }, 403); return true }
     if (!entry) { logRow('not-found'); json(res, { error: 'Not found' }, 404); return true }
@@ -203,6 +207,7 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
     const startedMs = Date.now()
     let outcome: LoginOutcome = 'unknown'
     let submitted = false
+    let seen: AfterSubmitSeen | undefined
     try {
       const endpoint = await webLoginDeps.ensureBrowser(agent)
       if (!endpoint) outcome = 'browser-unavailable'
@@ -226,12 +231,14 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
           })
           outcome = r.outcome
           submitted = r.submitted
+          seen = r.seen
         }
       }
     } catch {
       // Our own failure (the browser, the password read, a throwing filler): the password was not submitted.
       outcome = 'unknown'
       submitted = false
+      seen = undefined
     } finally {
       // Whatever the agent's browser tool wrote while the password could be in the page goes before the answer.
       const dir = webLoginDeps.outputDir(agent)
@@ -243,9 +250,10 @@ export async function tryHandleVaultWebLogins(ctx: RouteContext): Promise<boolea
       setTimeout(() => { cleanOutputDirSince(dir, startedMs, endedMs + delay) }, delay).unref?.()
       busy.delete(agent)
     }
-    recordAttempt(id, agent, outcome, submitted, nowSec)
-    logRow(outcome)
-    json(res, { outcome })
+    const reason = loginReason(outcome, submitted, seen)
+    recordAttempt(id, agent, outcome, submitted, nowSec, reason)
+    logRow(outcome, seen)
+    json(res, reason ? { outcome, reason } : { outcome })
     return true
   }
 

@@ -281,7 +281,7 @@ describe('the list: the owner sees all, an agent only its own entries, without t
     const r = await call('GET', '/api/vault/web-logins', auth)
     const logins = r.json().logins as Array<Record<string, unknown>>
     expect(logins.map((e) => e.id)).toEqual([mine.id])
-    expect(Object.keys(logins[0]!).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    expect(Object.keys(logins[0]!).sort()).toEqual(['id', 'lastAttemptAt', 'lastReason', 'lastResult', 'locked', 'loginUrl', 'origin'])
     expect(r.text).not.toContain('owner@example.com')
   })
 
@@ -380,7 +380,7 @@ describe('the extra field (a company id on the same form)', () => {
     const owner = await call('GET', '/api/vault/web-logins', SESSION)
     expect(owner.json().logins[0]).toMatchObject({ hasExtra: true, extraSelector: '#company' })
     const agent = await call('GET', '/api/vault/web-logins', claims('geri'))
-    expect(Object.keys(agent.json().logins[0]).sort()).toEqual(['id', 'lastAttemptAt', 'lastResult', 'locked', 'loginUrl', 'origin'])
+    expect(Object.keys(agent.json().logins[0]).sort()).toEqual(['id', 'lastAttemptAt', 'lastReason', 'lastResult', 'locked', 'loginUrl', 'origin'])
     for (const t of [owner.text, agent.text, JSON.stringify(e)]) expect(t).not.toContain(EXTRA)
     const login = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
     expect(login.text).not.toContain(EXTRA)
@@ -557,5 +557,58 @@ describe('the start URL (VAULTSTARTURL1209)', () => {
       expect((await call('PUT', `/api/vault/web-logins/${e.id}`, auth, { startUrl: 'https://app.example.net/' })).status).toBe(403)
     }
     expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].startUrl).toBeNull()
+  })
+})
+
+// VAULTFALSESUCCESS1211: a submitted attempt that is not a success keeps a reason code the owner reads on the locked
+// entry; the log line carries the filler's flags and the page's origin, never a path, a query, page text or a value.
+describe('the reason of a locked entry, and what the log says the page showed', () => {
+  const seenOf = (o: Partial<Record<string, unknown>>) => ({ origin: 'https://shop.example.com', navigated: true, passwordField: false, secondFactor: false, failureText: false, signInControl: false, backOnStart: null, ...o })
+  const fillWith = (outcome: string, seen: Record<string, unknown> | undefined) => {
+    webLoginDeps.fill = async (req) => { fills.push({ ...req }); return { outcome: outcome as never, submitted: true, ...(seen ? { seen: seen as never } : {}) } }
+  }
+
+  it.each([
+    ['unknown', seenOf({ failureText: true }), 'failure-text'],
+    ['unknown', seenOf({ signInControl: true }), 'sign-in-control'],
+    ['unknown', seenOf({ passwordField: true, navigated: false }), 'password-field'],
+    ['wrong', seenOf({ passwordField: true, failureText: true }), 'password-field-error'],
+    ['unknown', undefined, 'no-page'],
+  ])('%s after the submit (%j): locked, the reason in the answer, the owner list and the agent list', async (outcome, seen, reason) => {
+    const e = await create({ allowedAgents: ['geri'] })
+    fillWith(outcome, seen)
+    const r = await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    expect(r.json()).toEqual({ outcome, reason })
+    const owner = (await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0]
+    expect(owner).toMatchObject({ locked: true, lastResult: outcome, lastReason: reason })
+    expect((await call('GET', '/api/vault/web-logins', claims('geri'))).json().logins[0].lastReason).toBe(reason)
+  })
+
+  it('a success and a pre-submit outcome carry no reason', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    fillWith('success', seenOf({}))
+    expect((await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))).json()).toEqual({ outcome: 'success' })
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].lastReason).toBeNull()
+    const f = await create({ origin: 'https://other.example.com', allowedAgents: ['geri'] })
+    webLoginDeps.fill = async () => ({ outcome: 'no-form', submitted: false })
+    expect((await call('POST', `/api/vault/web-logins/${f.id}/login`, claims('geri'))).json()).toEqual({ outcome: 'no-form' })
+  })
+
+  it('a stored code the UI does not know is read back as null', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    getDb().prepare('UPDATE vault_web_logins SET last_reason = ?, locked_at = 1 WHERE id = ?').run('<b>x</b>', e.id)
+    expect((await call('GET', '/api/vault/web-logins', SESSION)).json().logins[0].lastReason).toBeNull()
+  })
+
+  it('the log line: the outcome and the seen flags with the origin only; no username or password', async () => {
+    const e = await create({ allowedAgents: ['geri'] })
+    fillWith('unknown', seenOf({ origin: 'https://app.example.net', failureText: true }))
+    await call('POST', `/api/vault/web-logins/${e.id}/login`, claims('geri'))
+    const line = h.logs.find((l) => l.includes('vault-web-login') && l.includes('"seen"'))
+    expect(line).toBeDefined()
+    const rec = (JSON.parse(line!.slice('info '.length)) as Array<Record<string, any>>)[0]!
+    expect(Object.keys(rec.seen).sort()).toEqual(['backOnStart', 'failureText', 'navigated', 'origin', 'passwordField', 'secondFactor', 'signInControl'])
+    expect(rec.seen.origin).toBe('https://app.example.net')
+    for (const s of [SECRET, 'owner@example.com']) expect(line).not.toContain(s)
   })
 })
