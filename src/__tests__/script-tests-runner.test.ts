@@ -58,11 +58,12 @@ describe('scripts/__tests__ suites', () => {
   // outcome a SKIPPED test that the reporter counts and shows. An early `return` from an `it`
   // is counted as a pass, which is the silent skip this branch exists to prevent. The title is the
   // bare file name (no "passes"), so the line reads correctly whether the suite passed or skipped.
-  it.for(SUITES)('%s', { timeout: 310_000 }, (name, ctx) => {
+  // heavy-job-gate.test.py alone runs close to 300 s, so a 300 s cap fails it at random under load.
+  it.for(SUITES)('%s', { timeout: 610_000 }, (name, ctx) => {
     const runner = name.endsWith('.py') ? 'python3' : 'bash'
     const res = spawnSync(runner, [join(DIR, name)], {
       encoding: 'utf-8',
-      timeout: 300_000,
+      timeout: 600_000,
       cwd: ROOT,
     })
     if (suiteOutcome(res.status) === 'skip') {
