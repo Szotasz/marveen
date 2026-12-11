@@ -67,7 +67,7 @@ describe('the launcher binding', () => {
     expect(block).toMatch(/installedCli: \(await measureClaudeCliVersion\(\)\)\.version/)
     expect(block).toMatch(/runAs: !!agentTmuxTarget\(name\)\.runAsUser/)
     // CODEMODEFLAG1119: the Code Mode piece sits between the observer export and cd.
-    expect(SRC).toMatch(/\$\{providerEnv\}\$\{stateObserverEnv\}\$\{codeModeEnv\}cd "\$\{launchCwd\}"/)
+    expect(SRC).toMatch(/\$\{providerEnv\}\$\{stateObserverEnv\}\$\{connectorsHuEnv\}\$\{codeModeEnv\}cd "\$\{launchCwd\}"/)
   })
 
   it('reads the flag from agent-config.json as a strict boolean', () => {

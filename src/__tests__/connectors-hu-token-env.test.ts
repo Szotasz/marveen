@@ -1,7 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { describe, expect, it, vi, afterAll } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connectorsHuTokenLaunchEnv } from '../web/connectors-hu-token-env.js'
+
+const tmpRoot = mkdtempSync(join(tmpdir(), 'connectors-hu-token-'))
+afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: tmpRoot }))
+const { readAgentConnectorsHuToken } = await import('../web/agent-config.js')
+const agentConfig = (name: string, raw: string) => {
+  mkdirSync(join(tmpRoot, 'agents', name), { recursive: true })
+  writeFileSync(join(tmpRoot, 'agents', name, 'agent-config.json'), raw)
+}
 
 const FAKE = 'fake-token-value-123'
 const ref = (v: string) => (v === FAKE ? `"$(cat '/tmp/launch-secrets/a.CONNECTORS_HU_TOKEN')"` : 'WRONG')
@@ -34,5 +44,46 @@ describe('connectorsHuTokenLaunchEnv', () => {
     const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
     expect(src).toContain('${stateObserverEnv}${connectorsHuEnv}')
     expect(src).toMatch(/launchSecretRef\(`\$\{name\}\.CONNECTORS_HU_TOKEN`, value\)/)
+  })
+})
+
+describe('readAgentConnectorsHuToken: default off', () => {
+  it('only a literal true is on; missing, false, a string, a number or a broken file is off', () => {
+    agentConfig('on', '{"connectorsHuToken":true}')
+    agentConfig('off', '{"connectorsHuToken":false}')
+    agentConfig('missing', '{"model":"claude-opus-5"}')
+    agentConfig('string', '{"connectorsHuToken":"true"}')
+    agentConfig('number', '{"connectorsHuToken":1}')
+    agentConfig('broken', '{not json')
+    expect(readAgentConnectorsHuToken('on')).toBe(true)
+    expect(readAgentConnectorsHuToken('off')).toBe(false)
+    expect(readAgentConnectorsHuToken('missing')).toBe(false)
+    expect(readAgentConnectorsHuToken('string')).toBe(false)
+    expect(readAgentConnectorsHuToken('number')).toBe(false)
+    expect(readAgentConnectorsHuToken('broken')).toBe(false)
+    expect(readAgentConnectorsHuToken('no-such-agent')).toBe(false)
+  })
+})
+
+describe('the launcher binding', () => {
+  const SRC = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
+  const at = SRC.indexOf('const connectorsHuEnv = connectorsHuTokenLaunchEnv(')
+  const call = SRC.slice(at, SRC.indexOf('\n    )\n', at))
+
+  it('feeds the per-agent flag, the main-agent exclusion and the vault reader into the decision', () => {
+    expect(at).toBeGreaterThan(0)
+    expect(call).toMatch(/readAgentConnectorsHuToken\(name\),/)
+    expect(call).toMatch(/name === MAIN_AGENT_ID,/)
+    expect(call).toMatch(/\bgetSecret,/)
+  })
+
+  it('the piece sits between the observer export and cd, before the final command', () => {
+    expect(SRC).toMatch(/\$\{stateObserverEnv\}\$\{connectorsHuEnv\}\$\{codeModeEnv\}cd "\$\{launchCwd\}"/)
+  })
+
+  it('documents who can read the token (the owner-readable secret file), and that remote and run-as agents are not covered', () => {
+    const MOD = readFileSync(join(__dirname, '..', 'web', 'connectors-hu-token-env.ts'), 'utf-8')
+    expect(MOD).toMatch(/run-as/)
+    expect(MOD).toMatch(/remote/)
   })
 })

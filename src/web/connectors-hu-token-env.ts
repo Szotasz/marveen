@@ -5,6 +5,21 @@
 // The value never reaches the command line: `makeRef` (launchSecretRef in the launcher) writes it
 // to a 0600 file and returns a shell reference. This module only ever sees the value to hand it
 // to `makeRef`, and never logs it.
+//
+// Who can read the token, and for how long:
+//  - the file lives in store/.launch-secrets (dir 0700, file 0600), so only the dashboard's OS user;
+//  - the launch shell expands it into the agent's environment, so the agent's own processes (and
+//    any child it starts, e.g. the `connectors` CLI) see it, as does any process of the same OS user
+//    that can read that session's environment;
+//  - it stays until the agent session ends. clearLaunchSecrets() deletes the file on a normal stop
+//    (the name `<agent>.CONNECTORS_HU_TOKEN` matches its `<agent>.` prefix); after a crash or an
+//    external kill it stays until the next start overwrites it. After rotating the vault value,
+//    restart the agent.
+//
+// Not covered: an agent that runs on a remote host or as another OS user (run-as). The reference is
+// expanded by the launching shell, and nothing here makes the 0600 file readable there (or keeps
+// it from being readable by the wrong user), so enable the flag only for local agents of the
+// dashboard's own OS user.
 
 export const CONNECTORS_HU_VAULT_ID = 'CONNECTORS_HU_TOKEN'
 
