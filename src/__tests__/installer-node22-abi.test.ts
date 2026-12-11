@@ -118,7 +118,9 @@ function runNpmInstallStep(): { code: number; out: string; nodes: string[] } {
   let out = ''
 
   try {
-    out = execFileSync('/bin/bash', [file], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
+    // NODE_PATH is dropped: an inherited one makes resolve_service_node return early, so the result would depend on the caller's shell.
+    const { NODE_PATH: _nodePath, ...env } = process.env
+    out = execFileSync('/bin/bash', [file], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], env })
   } catch (e: unknown) {
     const err = e as { status?: number; stdout?: string; stderr?: string }
     code = err.status ?? -1
