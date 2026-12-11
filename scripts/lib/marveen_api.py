@@ -38,6 +38,8 @@ DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
+MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
+CONSUME_MAX_WINDOW_S = 24 * 3600   # src/db.ts CATEGORY_CONSUME_MAX_WINDOW_S
 # SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
 # a card id is one path segment: no '/', '.', '?' or '#', so it cannot leave /api/kanban/<id>/
@@ -105,7 +107,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   taskstate-save <agent> <json-file>
   approval-request <agent> <category-key> <timeout-seconds> <description-file> [--content-hash <h>] [--payload-file <json-file>]
   approval-status <approval-id>
-  approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>]
+  approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>] [--max-age-seconds <n>]
+                (--max-age-seconds: accept an approval decided at most n seconds ago, 1..86400;
+                 without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
   kanban-list [--json]
@@ -573,6 +577,7 @@ def build_request(verb, args):
         return 'GET', f'/api/approvals/{approval_id}', None, headers, {}
     if verb == 'approval-consume':
         content_hash = take_opt(args, '--content-hash')
+        max_age = take_opt(args, '--max-age-seconds')
         approval_id, category, consumer = positional(args, 3, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
         check(category, CATEGORY_KEY_RE, 'category key')
@@ -580,6 +585,12 @@ def build_request(verb, args):
         body = {'category': category, 'consumer': consumer}
         if content_hash is not None:
             body['content_hash'] = check(content_hash, HASH_RE, 'content hash')
+        if max_age is not None:
+            # the server's consume window (CATEGORY_CONSUME_MAX_WINDOW_S): a whole number of seconds, 1..86400
+            check(max_age, MAX_AGE_RE, 'max age seconds')
+            if int(max_age) > CONSUME_MAX_WINDOW_S:
+                fail_usage(f'invalid max age seconds: {max_age!r} (at most {CONSUME_MAX_WINDOW_S})')
+            body['max_age_seconds'] = int(max_age)
         return 'POST', f'/api/approvals/{approval_id}/consume', body, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
