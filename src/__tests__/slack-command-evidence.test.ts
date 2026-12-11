@@ -1,10 +1,11 @@
 // SLACKCMD1211: the write evidence of a Slack owner command is Slack's own copy of the message, read back by the
 // dashboard with the main bot token (src/web/slack-command-evidence.ts). Every check is exercised against a fake
 // SlackCall; nothing reaches Slack.
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import { initDatabase } from '../db.js'
 import { SlackRateLimited, type SlackCall } from '../approval-slack.js'
-import { checkSlackWriteEvidence, slackStoredCommandText, normalizeDispatchedText, liveSlackCommandCaller, SLACK_WRITE_EVIDENCE_REPLY, type SlackEvidenceRequest } from '../web/slack-command-evidence.js'
+import { checkSlackWriteEvidence, slackStoredCommandText, normalizeDispatchedText, liveSlackCommandCaller, SLACK_WRITE_EVIDENCE_REPLY, type SlackEvidenceRequest,
+  checkSlackOwnerDm, clearSlackOwnerDmCacheForTest } from '../web/slack-command-evidence.js'
 
 const OWNER = 'U0OWNER01'
 const DM = 'D0OWNERDM1'
@@ -101,6 +102,58 @@ describe('checkSlackWriteEvidence', () => {
     expect(SLACK_WRITE_EVIDENCE_REPLY('model', 'already-used')).toMatch(/already-used/)
     expect(SLACK_WRITE_EVIDENCE_REPLY('stop', 'not-owner')).toMatch(/^!stop: nem futtatom, mert a Slack nem igazolta vissza .*\(not-owner\)/)
     for (const r of ['too-old', 'already-used', 'edited'] as const) expect(SLACK_WRITE_EVIDENCE_REPLY('model', r)).not.toContain('\n')
+  })
+})
+
+// Review F1: the IM check alone binds every command (reads too) to the owner's IM, cached per (owner, chat).
+describe('checkSlackOwnerDm', () => {
+  beforeEach(() => { clearSlackOwnerDmCacheForTest() })
+  const asked = (w: ReturnType<typeof world>) => w.calls.map(([m, b]) => [m, b])
+
+  it('the owner\'s IM: ok, and remembered (the second check makes no call and needs no token)', async () => {
+    const w = world()
+    let gets = 0
+    const get = () => { gets++; return w.call }
+    expect(await checkSlackOwnerDm(DM, OWNER, get)).toEqual({ ok: true })
+    expect(await checkSlackOwnerDm(DM, OWNER, () => null)).toEqual({ ok: true })
+    expect(asked(w)).toEqual([['conversations.info', { channel: DM }]])
+    expect(gets).toBe(1)
+  })
+
+  it.each([
+    ['the IM of another user', { im: { id: DM, is_im: true, user: 'U0SOMEONE' } }],
+    ['not an IM', { im: { id: DM, is_im: false, user: OWNER } }],
+    ['another channel came back', { im: { id: 'D0ELSEWHR1', is_im: true, user: OWNER } }],
+    ['no user named', { im: { id: DM, is_im: true } }],
+  ])('refused as not-owner-dm, and remembered: %s', async (_label, w) => {
+    const ww = world(w as Parameters<typeof world>[0])
+    expect(await checkSlackOwnerDm(DM, OWNER, () => ww.call)).toEqual({ ok: false, reason: 'not-owner-dm' })
+    expect(await checkSlackOwnerDm(DM, OWNER, () => ww.call)).toEqual({ ok: false, reason: 'not-owner-dm' })
+    expect(ww.calls).toHaveLength(1)
+  })
+
+  it.each([
+    ['Slack says not ok', { info: { ok: false, error: 'missing_scope' } }, 'slack-error'],
+    ['a network error', { throwOn: 'conversations.info', err: new TypeError('fetch failed') }, 'slack-error'],
+    ['a rate limit', { throwOn: 'conversations.info', err: new SlackRateLimited(30) }, 'rate-limited'],
+  ])('refused and NOT remembered (asked again next time): %s', async (_label, w, reason) => {
+    const ww = world(w as Parameters<typeof world>[0])
+    expect(await checkSlackOwnerDm(DM, OWNER, () => ww.call)).toEqual({ ok: false, reason })
+    expect(await checkSlackOwnerDm(DM, OWNER, () => world().call)).toEqual({ ok: true })
+  })
+
+  it('no token: no-token; not a 1:1 DM id: not-dm without asking Slack', async () => {
+    expect(await checkSlackOwnerDm(DM, OWNER, () => null)).toEqual({ ok: false, reason: 'no-token' })
+    const w = world()
+    for (const chat of ['C0CHANNEL1', 'G0GROUPDM1', '42', '']) expect(await checkSlackOwnerDm(chat, OWNER, () => w.call)).toEqual({ ok: false, reason: 'not-dm' })
+    expect(w.calls).toEqual([])
+  })
+
+  it('remembered per owner: a changed SLACK_OWNER_USER_ID is asked again', async () => {
+    const w = world()
+    expect(await checkSlackOwnerDm(DM, OWNER, () => w.call)).toEqual({ ok: true })
+    expect(await checkSlackOwnerDm(DM, 'U0NEWOWNER', () => w.call)).toEqual({ ok: false, reason: 'not-owner-dm' })
+    expect(w.calls).toHaveLength(2)
   })
 })
 

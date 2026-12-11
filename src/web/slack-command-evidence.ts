@@ -19,6 +19,7 @@
 //   - last, the single-use claim (the same table as Telegram, keyed by (chat, ts)), so a refused check never burns it.
 // Slack's read methods take form fields (approval-slack.ts slackForm), and the token is only ever in a request header,
 // never logged and never on a command line.
+// The IM check alone, cached per chat, also binds every READ to the owner's IM (checkSlackOwnerDm, below).
 
 import { byOwner, slackCaller, SlackRateLimited, type SlackCall } from '../approval-slack.js'
 import { claimCommandWriteEvidence } from '../db.js'
@@ -71,6 +72,15 @@ export function slackStoredCommandText(stored: string): string {
 
 const refuse = (reason: SlackEvidenceRefusal): SlackEvidenceVerdict => ({ ok: false, reason })
 
+/** conversations.info: is `chatId` the 1:1 IM between the main bot and the owner? 'slack-error' when Slack answered
+ * not-ok; a transport error or a rate limit is thrown (SlackRateLimited), for the caller to map. */
+async function imOfOwner(call: SlackCall, chatId: string, ownerUserId: string): Promise<boolean | 'slack-error'> {
+  const info = await call('conversations.info', { channel: chatId })
+  if (info.ok !== true) return 'slack-error'
+  const ch = info.channel as { id?: unknown; is_im?: unknown; user?: unknown } | undefined
+  return !!ch && ch.id === chatId && ch.is_im === true && ch.user === ownerUserId
+}
+
 export async function checkSlackWriteEvidence(
   req: SlackEvidenceRequest,
   call: SlackCall | null,
@@ -82,10 +92,9 @@ export async function checkSlackWriteEvidence(
   if (req.now - atMs > EVIDENCE_WINDOW_MS || atMs - req.now > 60_000) return refuse('too-old')
   if (!call) return refuse('no-token')
   try {
-    const info = await call('conversations.info', { channel: req.chatId })
-    if (info.ok !== true) return refuse('slack-error')
-    const ch = info.channel as { id?: unknown; is_im?: unknown; user?: unknown } | undefined
-    if (!ch || ch.id !== req.chatId || ch.is_im !== true || ch.user !== req.ownerUserId) return refuse('not-owner-dm')
+    const im = await imOfOwner(call, req.chatId, req.ownerUserId)
+    if (im === 'slack-error') return refuse('slack-error')
+    if (!im) return refuse('not-owner-dm')
     const h = await call('conversations.history', { channel: req.chatId, latest: req.ts, oldest: req.ts, inclusive: true, limit: 1 })
     if (h.ok !== true) return refuse('slack-error')
     const m = (h.messages as Array<Record<string, unknown>> | undefined)?.[0]
@@ -115,6 +124,50 @@ export function liveSlackCommandCaller(token: string | null = mainBotToken()): S
 }
 
 export const liveSlackWriteEvidence: SlackWriteEvidenceCheck = (req) => checkSlackWriteEvidence(req, liveSlackCommandCaller())
+
+// Where ANY Slack command's answer may go (the review's F1 of SLACKCMD1211). The hook posts the answer into the chat its
+// <channel> block names, and that block is only a prompt: an inter-agent message can carry a forged one (the owner's
+// user_id, another user's DM id), and a read's output (approvals, board, jobs) would then be posted into that user's
+// DM. On Telegram the same forged block can only reach the owner's own chat (dispatchForChat). So every Slack command,
+// a read too, runs only in a chat that Slack itself says is the main bot's IM with the owner -- the write evidence's
+// conversations.info check (imOfOwner), here cached per (owner, chat): an IM's counterpart never changes, so one call
+// per new chat. Only Slack's definite answers are cached; no token, an error or a rate limit refuses and is asked
+// again next time (fail closed: the dispatch is handled:false, nothing is posted, the model gets the message).
+export type SlackOwnerDmRefusal = 'not-dm' | 'no-token' | 'not-owner-dm' | 'slack-error' | 'rate-limited'
+export type SlackOwnerDmVerdict = { ok: true } | { ok: false; reason: SlackOwnerDmRefusal }
+export type SlackOwnerDmCheck = (chatId: string, ownerUserId: string) => Promise<SlackOwnerDmVerdict>
+
+const OWNER_DM_CACHE_MAX = 256
+const ownerDmCache = new Map<string, boolean>()
+
+export function clearSlackOwnerDmCacheForTest(): void {
+  ownerDmCache.clear()
+}
+
+/** `getCall` is asked only on a cache miss (the live one reads the bot token from disk). */
+export async function checkSlackOwnerDm(
+  chatId: string, ownerUserId: string, getCall: () => SlackCall | null,
+): Promise<SlackOwnerDmVerdict> {
+  if (!SLACK_DM_RX.test(chatId)) return { ok: false, reason: 'not-dm' }
+  const key = `${ownerUserId} ${chatId}`
+  const known = ownerDmCache.get(key)
+  if (known !== undefined) return known ? { ok: true } : { ok: false, reason: 'not-owner-dm' }
+  const call = getCall()
+  if (!call) return { ok: false, reason: 'no-token' }
+  let mine: boolean | 'slack-error'
+  try {
+    mine = await imOfOwner(call, chatId, ownerUserId)
+  } catch (err) {
+    return { ok: false, reason: err instanceof SlackRateLimited ? 'rate-limited' : 'slack-error' }
+  }
+  if (mine === 'slack-error') return { ok: false, reason: 'slack-error' }
+  if (ownerDmCache.size >= OWNER_DM_CACHE_MAX) ownerDmCache.delete(ownerDmCache.keys().next().value as string)
+  ownerDmCache.set(key, mine)
+  return mine ? { ok: true } : { ok: false, reason: 'not-owner-dm' }
+}
+
+export const liveSlackOwnerDm: SlackOwnerDmCheck = (chatId, ownerUserId) =>
+  checkSlackOwnerDm(chatId, ownerUserId, () => liveSlackCommandCaller())
 
 export const SLACK_WRITE_EVIDENCE_REPLY = (name: string, reason: SlackEvidenceRefusal): string =>
   reason === 'too-old'

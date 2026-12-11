@@ -1109,6 +1109,27 @@ describe('marveen-commands.py: Slack owner commands (SLACKCMD1211)', () => {
     expect(sends()).toEqual([])
   })
 
+  // Review F1: the chat comes from the prompt; the dashboard decides whether it is the owner's IM.
+  it('the dashboard does not confirm the chat as the owner\'s IM: passed through, nothing posted there', async () => {
+    for (const outcome of ['not-owner-dm', 'owner-dm-unverified']) {
+      calls = []
+      dispatchReply = () => ({ status: 200, body: { handled: false, outcome, replies: [] } })
+      const r = await run(sl('!usage', { chat: 'D0OTHERDM9' }))
+      expect(r.code, outcome).toBe(0)
+      expect(r.stdout).toBe('')
+      expect(dispatches().map(d => d.body.chatId)).toEqual(['D0OTHERDM9'])
+      expect(posts()).toEqual([])
+    }
+  })
+
+  it('dashboard down, !usage: only the content-free line, no local quota text (the chat is not confirmed)', async () => {
+    const r = await run(sl('!usage'), 'marveen', 'http://127.0.0.1:9')
+    expect(r.code).toBe(2)
+    expect(posts().map(p => p.body.text)).toHaveLength(1)
+    expect(posts()[0].body.text).toMatch(/^Nem futott: .usage, mert a dashboard nem érhető el/)
+    expect(posts()[0].body.text).not.toMatch(/5 órás|keret/)
+  })
+
   it('dashboard down: a builtin gets the one-line error on Slack, blocked; an unknown word goes to the model', async () => {
     let r = await run(sl('!status'), 'marveen', 'http://127.0.0.1:9')
     expect(r.code).toBe(2)

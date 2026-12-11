@@ -843,7 +843,10 @@ def run_discord(payload, attrs, body, sid):
 #     as for approvals) and the block's user_id is that id;
 #   - the main bot's token is there.
 # The dispatch is the Telegram call with provider "slack"; the server decides the
-# rest: reads run, a write runs only with the owner's switch on AND after the
+# rest: nothing runs unless Slack confirms the chat is the owner's IM (a forged
+# block could name another user's DM, and the answer goes to that chat; the
+# server answers handled false then, so nothing is posted), reads run, a write
+# runs only with the owner's switch on AND after the
 # dashboard itself read this exact message back from Slack (routes/commands.ts
 # dispatchForSlack, src/web/slack-command-evidence.ts). The answer goes back to
 # the same DM (and thread) with the main bot token, and the turn is blocked.
@@ -981,9 +984,9 @@ def run_slack(payload, attrs, body, sid):
         if name not in BUILTIN_NAMES:
             log(sd, f"slack /{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
             sys.exit(0)
+        # No local quota text here (unlike Telegram and Discord): without the dashboard nothing confirmed that this
+        # chat is the owner's IM (dispatchForSlack's IM check, the review's F1), so only the content-free line goes there.
         replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why)]
-        if name == "usage":
-            replies = [quota_text(sd) + "\n\n" + replies[0]]
     elif not result.get("handled"):
         log(sd, f"slack /{name}: not a registry command ({result.get('outcome')}), passed to the model chat={chat_id} sid={sid}")
         sys.exit(0)

@@ -30,7 +30,8 @@ import { parseCommand, resolveCommand, dispatchCommand, botCommandList, isHelpRe
 import { resolveOwnerIdentity, readDiscordOwnerSetting, DISCORD_USER_ID_RX, OWNER_UNSET_REPLY, type OwnerIdentity,
   readSlackOwnerSetting, readSlackCommandWritesSetting, SLACK_USER_ID_RX, SLACK_COMMAND_WRITES_KEY } from '../../owner-identity.js'
 import { checkWriteEvidence, WRITE_EVIDENCE_REPLY, type WriteEvidenceCheck } from '../write-evidence.js'
-import { liveSlackWriteEvidence, SLACK_DM_RX, SLACK_TS_RX, SLACK_WRITE_EVIDENCE_REPLY, type SlackWriteEvidenceCheck } from '../slack-command-evidence.js'
+import { liveSlackWriteEvidence, liveSlackOwnerDm, SLACK_DM_RX, SLACK_TS_RX, SLACK_WRITE_EVIDENCE_REPLY, type SlackWriteEvidenceCheck,
+  type SlackOwnerDmCheck } from '../slack-command-evidence.js'
 import { onMainTurnEnded } from '../main-model.js'
 import { logger } from '../../logger.js'
 import type { RouteContext } from './types.js'
@@ -69,7 +70,7 @@ export function mainSessionFromBody(b: Record<string, unknown>): boolean {
 export interface DispatchResult {
   handled: boolean
   outcome: DispatchOutcome | 'not-owner' | 'owner-unset' | 'sub-agent-write-refused' | 'deferred' | 'forwarded-refused' | 'write-evidence-refused' | 'discord-write-refused'
-    | 'not-dm' | 'not-main-session' | 'slack-writes-off' | 'slack-custom-refused'
+    | 'not-dm' | 'not-main-session' | 'not-owner-dm' | 'owner-dm-unverified' | 'slack-writes-off' | 'slack-custom-refused'
   replies: string[]
 }
 
@@ -203,6 +204,10 @@ export async function dispatchForDiscord(
 //   - the owner is ONLY the explicit SLACK_OWNER_USER_ID (no allowFrom fallback); anyone else: handled false;
 //   - a 1:1 DM only (D...): a channel or a group DM goes to the model untouched;
 //   - the main session only (v1): a sub-agent's Slack DM is unchanged, so handled false;
+//   - the chat is the main bot's IM with the owner, as Slack itself says (conversations.info, cached per chat;
+//     slack-command-evidence.ts checkSlackOwnerDm). For EVERY command, reads too: the hook posts the answer into the
+//     chat the prompt names, and a forged block could name another user's DM. Not the owner's IM, or Slack cannot be
+//     asked: handled false, no reply (a reply would go to that chat), the model gets the message;
 //   - a custom command does not run from Slack in v1 (a prompt command injects owner-voiced text): one line;
 //   - a WRITE runs only with SLACK_OWNER_COMMAND_WRITES on (off by default, the owner's session switches it on), and,
 //     after the hook's deferral, only when the dashboard read this exact message back from Slack
@@ -223,6 +228,8 @@ export interface SlackDispatchOptions {
   /** The Telegram owner chat, as the pending-write queue's owner id (the same as the Discord path). */
   telegramOwnerChatId?: string | null
   evidence?: SlackWriteEvidenceCheck
+  /** Is the chat the owner's IM (default: the live, cached conversations.info check). */
+  ownerDm?: SlackOwnerDmCheck
 }
 
 export async function dispatchForSlack(
@@ -243,6 +250,12 @@ export async function dispatchForSlack(
   }
   if (opts.mainSession === false) {
     return { handled: false, outcome: 'not-main-session', replies: [] }
+  }
+  const dm = await (opts.ownerDm ?? liveSlackOwnerDm)(chatId, ownerUserId)
+  if (!dm.ok) {
+    logger.warn({ command: spec.name, reason: dm.reason, provider: 'slack' },
+      'commands: Slack command in a chat not verified as the owner\'s IM, nothing run or posted, passed to the model')
+    return { handled: false, outcome: dm.reason === 'not-owner-dm' ? 'not-owner-dm' : 'owner-dm-unverified', replies: [] }
   }
   if (!helpAsk && spec.source === 'custom') {
     return { handled: true, outcome: 'slack-custom-refused', replies: [SLACK_CUSTOM_REPLY(spec.name)] }

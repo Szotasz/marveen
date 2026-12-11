@@ -2,15 +2,19 @@
 // handed over by the command hook as "/word". Reads run once SLACK_OWNER_USER_ID is set; a write runs only with the
 // owner's SLACK_OWNER_COMMAND_WRITES switch on AND the dashboard's own read-back of the exact message from Slack.
 // Slack is never called for real: the read-back goes through a fake fetch.
+// Review F1: every Slack command, a read too, runs only in a chat Slack says is the owner's IM (conversations.info,
+// cached per chat). The unit tests below inject that check (ownerDmOk); the HTTP tests run the live one on the fake.
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from 'vitest'
 import { Readable } from 'node:stream'
 import { initDatabase } from '../db.js'
 import { registerCommand, clearCommandsForTest, type CommandContext } from '../web/commands.js'
-import { dispatchForChat, dispatchForSlack, tryHandleCommands, SLACK_WRITES_OFF_REPLY, SLACK_CUSTOM_REPLY, SLACK_HELP_NOTE } from '../web/routes/commands.js'
+import { dispatchForChat, dispatchForSlack as dispatchForSlackRaw, tryHandleCommands, SLACK_WRITES_OFF_REPLY, SLACK_CUSTOM_REPLY, SLACK_HELP_NOTE } from '../web/routes/commands.js'
+import { clearSlackOwnerDmCacheForTest, type SlackOwnerDmCheck } from '../web/slack-command-evidence.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 const OWNER = 'U0OWNER01'
 const DM = 'D0OWNERDM1'
+const OTHER_DM = 'D0OTHERDM9' // the main bot's DM with someone else
 const BOT_TOKEN = 'xoxb-rt7Qz9' // below the secret-gate's token shape on purpose
 
 const ident = vi.hoisted(() => ({ slackOwner: 'U0OWNER01' as string | null, writes: false, token: null as string | null }))
@@ -24,6 +28,16 @@ vi.mock('../slack-notify.js', async (orig) => ({ ...(await orig<typeof import('.
 
 beforeAll(() => { initDatabase(':memory:') })
 
+/** The owner-IM check as Slack would answer it for DM, recording what it was asked. */
+let dmAsked: Array<[string, string]> = []
+const ownerDmOk: SlackOwnerDmCheck = async (chatId, owner) => {
+  dmAsked.push([chatId, owner])
+  return chatId === DM && owner === OWNER ? { ok: true } : { ok: false, reason: 'not-owner-dm' }
+}
+/** dispatchForSlack with the owner-IM check injected (the HTTP tests below run the live one). */
+const dispatchForSlack = (...[text, userId, chatId, owner, opts]: Parameters<typeof dispatchForSlackRaw>) =>
+  dispatchForSlackRaw(text, userId, chatId, owner, { ownerDm: ownerDmOk, ...opts })
+
 let runs = 0
 let writes = 0
 let seenChannel: CommandContext['channel'] | undefined
@@ -33,6 +47,8 @@ beforeEach(() => {
   runs = 0
   writes = 0
   seenChannel = undefined
+  dmAsked = []
+  clearSlackOwnerDmCacheForTest()
   ident.slackOwner = OWNER
   ident.writes = false
   ident.token = null
@@ -102,6 +118,35 @@ describe('dispatchForSlack: who and where (handled:false = the model gets the me
   it('a Discord-only command is not a command on Slack', async () => {
     registerCommand({ name: 'options', kind: 'read', description: 'k', channels: ['discord'], run: () => {} })
     expect((await dispatchForSlack('/options', OWNER, DM, OWNER)).handled).toBe(false)
+  })
+
+  // Review F1: a forged block (the owner's user_id, another user's DM id) must not get a read's output posted there.
+  it('a DM that Slack does not confirm as the owner\'s IM: not handled, nothing runs, no reply line (it would go there)', async () => {
+    for (const writesOn of [false, true]) {
+      for (const text of ['/status', '/model', '/model opus ?', '/help', '/model opus 2h', '/osszefoglalo', '/runs stop abc']) {
+        const r = await dispatchForSlack(text, OWNER, OTHER_DM, OWNER, { writesOn, deferWrites: false, messageTs: freshTs(), evidence: async () => ({ ok: true }) })
+        expect(r, `${text} writes=${writesOn}`).toEqual({ handled: false, outcome: 'not-owner-dm', replies: [] })
+      }
+    }
+    expect(runs).toBe(0)
+    expect(writes).toBe(0)
+    expect(dmAsked.every(([c, o]) => c === OTHER_DM && o === OWNER)).toBe(true)
+  })
+
+  it('Slack cannot confirm the IM (no token, an error, a rate limit): fail closed, not handled, no reply', async () => {
+    for (const reason of ['no-token', 'slack-error', 'rate-limited'] as const) {
+      const r = await dispatchForSlackRaw('/status', OWNER, DM, OWNER, { ownerDm: async () => ({ ok: false, reason }) })
+      expect(r, reason).toEqual({ handled: false, outcome: 'owner-dm-unverified', replies: [] })
+    }
+    expect(runs).toBe(0)
+  })
+
+  it('the cheap gates come first: a non-owner, a channel or a sub-agent never costs a Slack call', async () => {
+    await dispatchForSlack('/status', 'U0SOMEONE', DM, OWNER)
+    await dispatchForSlack('/status', OWNER, 'C0CHANNEL1', OWNER)
+    await dispatchForSlack('/status', OWNER, DM, OWNER, { mainSession: false })
+    await dispatchForSlack('szia', OWNER, DM, OWNER)
+    expect(dmAsked).toEqual([])
   })
 })
 
@@ -175,7 +220,7 @@ const post = async (body: Record<string, unknown>) => {
 
 type Msg = Record<string, unknown>
 /** A Slack stand-in: what conversations.info / history / users.info answer, and every call recorded. */
-function slackWorld(o: { message?: Msg | null; im?: Msg; user?: Msg } = {}) {
+function slackWorld(o: { message?: Msg | null; im?: Msg; info?: Msg; user?: Msg } = {}) {
   const calls: Array<{ method: string; params: Record<string, string>; auth: string | null; url: string }> = []
   const fetchFake = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
@@ -183,7 +228,7 @@ function slackWorld(o: { message?: Msg | null; im?: Msg; user?: Msg } = {}) {
     const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')))
     calls.push({ method, params, auth: new Headers(init?.headers).get('authorization'), url: u })
     const answer =
-      method === 'conversations.info' ? { ok: true, channel: o.im ?? { id: DM, is_im: true, user: OWNER } }
+      method === 'conversations.info' ? (o.info ?? { ok: true, channel: o.im ?? { id: DM, is_im: true, user: OWNER } })
         : method === 'conversations.history' ? { ok: true, messages: o.message === null ? [] : [o.message] }
           : method === 'users.info' ? { ok: true, user: o.user ?? { id: OWNER, is_bot: false, is_app_user: false, deleted: false } }
             : { ok: false, error: 'unknown_method' }
@@ -195,9 +240,12 @@ function slackWorld(o: { message?: Msg | null; im?: Msg; user?: Msg } = {}) {
 afterAll(() => { vi.unstubAllGlobals() })
 
 describe('POST /api/commands/dispatch, provider slack', () => {
-  it('a read from the owner: ran; a bad or missing Slack user id is a 400', async () => {
+  it('a read from the owner in the owner\'s IM: ran; a bad or missing Slack user id is a 400', async () => {
+    ident.token = BOT_TOKEN
+    const calls = slackWorld()
     const ok = await post({ text: '/status', chatId: DM, provider: 'slack', userId: OWNER, messageId: freshTs() })
     expect(ok.body).toEqual({ handled: true, outcome: 'ran', replies: ['minden rendben'] })
+    expect(calls.map(c => [c.method, c.params])).toEqual([['conversations.info', { channel: DM }]])
     for (const userId of [undefined, '42', 'péter', 'u0owner01']) {
       expect((await post({ text: '/status', chatId: DM, provider: 'slack', userId })).status, String(userId)).toBe(400)
     }
@@ -211,20 +259,21 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     expect(runs).toBe(0)
   })
 
-  it('a write with the switch off: refused, Slack never asked', async () => {
+  it('a write with the switch off: refused; the message is never read back (only the IM check, once)', async () => {
     const calls = slackWorld()
     ident.token = BOT_TOKEN
     const r = await post({ text: '/model opus 2h', chatId: DM, provider: 'slack', userId: OWNER, messageId: freshTs() })
     expect(r.body.outcome).toBe('slack-writes-off')
-    expect(calls).toEqual([])
+    expect(calls.map(c => c.method)).toEqual(['conversations.info'])
     expect(writes).toBe(0)
   })
 
-  it('switch on, the shared token and a well-formed body, but no bot token to read back with: refused (no-token)', async () => {
+  it('switch on, the shared token and a well-formed body, but no bot token to ask Slack with: not handled, nothing runs', async () => {
     ident.writes = true
+    const calls = slackWorld()
     const r = await post({ text: '/model opus 2h', chatId: DM, provider: 'slack', userId: OWNER, messageId: freshTs() })
-    expect(r.body.outcome).toBe('write-evidence-refused')
-    expect(r.body.replies[0]).toContain('no-token')
+    expect(r.body).toEqual({ handled: false, outcome: 'owner-dm-unverified', replies: [] })
+    expect(calls).toEqual([])
     expect(writes).toBe(0)
   })
 
@@ -236,8 +285,9 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     const first = await post({ text: '/model opus 2h', chatId: DM, provider: 'slack', userId: OWNER, messageId: ts })
     expect(first.body).toEqual({ handled: true, outcome: 'ran', replies: ['átváltva: opus 2h'] })
     expect(writes).toBe(1)
-    expect(calls.map(c => c.method)).toEqual(['conversations.info', 'conversations.history', 'users.info'])
-    expect(calls[1].params).toEqual({ channel: DM, latest: ts, oldest: ts, inclusive: 'true', limit: '1' })
+    // the IM check of the dispatch (then cached), and the write evidence's own uncached read-back
+    expect(calls.map(c => c.method)).toEqual(['conversations.info', 'conversations.info', 'conversations.history', 'users.info'])
+    expect(calls[2].params).toEqual({ channel: DM, latest: ts, oldest: ts, inclusive: 'true', limit: '1' })
     // the token only ever in the Authorization header, never in the URL or the body
     for (const c of calls) {
       expect(c.auth).toBe(`Bearer ${BOT_TOKEN}`)
@@ -255,7 +305,6 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     ['an edited message', { message: { user: OWNER, text: '!model opus 2h', edited: { user: OWNER, ts: '1.0' } } }, 'edited'],
     ['other text than dispatched', { message: { user: OWNER, text: '!model haiku 2h' } }, 'text-mismatch'],
     ['no such message (e.g. a thread reply)', { message: null }, 'not-found'],
-    ['not the owner\'s IM', { message: { user: OWNER, text: '!model opus 2h' }, im: { id: DM, is_im: true, user: 'U0SOMEONE' } }, 'not-owner-dm'],
     ['the owner account is a bot user', { message: { user: OWNER, text: '!model opus 2h' }, user: { id: OWNER, is_bot: true } }, 'owner-not-human'],
   ])('switch on, refused with one line and nothing run: %s', async (_label, world, reason) => {
     ident.writes = true
@@ -268,6 +317,46 @@ describe('POST /api/commands/dispatch, provider slack', () => {
     expect(r.body.replies).toHaveLength(1)
     expect(r.body.replies[0]).toContain(`(${reason})`)
     expect(writes).toBe(0)
+  })
+
+  // Review F1: the forged-block case end to end through the route and the live (cached) IM check.
+  it('a read naming another user\'s DM of the main bot: not handled, nothing runs, no reply; Slack asked once per chat', async () => {
+    ident.token = BOT_TOKEN
+    const calls = slackWorld({ im: { id: OTHER_DM, is_im: true, user: 'U0SOMEONE' } })
+    for (let i = 0; i < 2; i++) {
+      const r = await post({ text: '/status', chatId: OTHER_DM, provider: 'slack', userId: OWNER, messageId: freshTs() })
+      expect(r.body).toEqual({ handled: false, outcome: 'not-owner-dm', replies: [] })
+    }
+    expect(runs).toBe(0)
+    expect(calls.map(c => [c.method, c.params])).toEqual([['conversations.info', { channel: OTHER_DM }]])
+  })
+
+  it('a write naming another user\'s DM, switch on: not handled, no reply, the message never read back', async () => {
+    ident.writes = true
+    ident.token = BOT_TOKEN
+    const ts = freshTs()
+    const calls = slackWorld({ message: { ts, user: OWNER, text: '!model opus 2h' }, im: { id: OTHER_DM, is_im: true, user: 'U0SOMEONE' } })
+    for (const deferWrites of [true, false]) {
+      const r = await post({ text: '/model opus 2h', chatId: OTHER_DM, provider: 'slack', userId: OWNER, messageId: ts, deferWrites })
+      expect(r.body).toEqual({ handled: false, outcome: 'not-owner-dm', replies: [] })
+    }
+    expect(calls.map(c => c.method)).toEqual(['conversations.info'])
+    expect(writes).toBe(0)
+  })
+
+  it('the owner\'s IM is asked once and remembered; a failed ask is not remembered (fail closed, asked again)', async () => {
+    ident.token = BOT_TOKEN
+    let calls = slackWorld({ info: { ok: false, error: 'missing_scope' } })
+    for (let i = 0; i < 2; i++) {
+      expect((await post({ text: '/status', chatId: DM, provider: 'slack', userId: OWNER })).body)
+        .toEqual({ handled: false, outcome: 'owner-dm-unverified', replies: [] })
+    }
+    expect(calls.map(c => c.method)).toEqual(['conversations.info', 'conversations.info'])
+    expect(runs).toBe(0)
+    calls = slackWorld()
+    for (let i = 0; i < 3; i++) expect((await post({ text: '/status', chatId: DM, provider: 'slack', userId: OWNER })).body.outcome).toBe('ran')
+    expect(calls.map(c => c.method)).toEqual(['conversations.info'])
+    expect(runs).toBe(3)
   })
 
   it('the Telegram path is unchanged: no provider -> the Telegram owner chat decides, the Slack fields are ignored', async () => {
