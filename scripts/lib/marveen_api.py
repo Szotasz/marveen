@@ -119,6 +119,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-release <card-id> <agent>
   kanban-comment <card-id> <author> <content-file> [--json]
                 (prints the answer without the echoed content; --json prints it whole)
+  kanban-comments <card-id> [--since <comment-id>] [--limit <n>] [--json]
+                (read only: the card's comments, oldest first, one per row '#id author time' then the whole text; --since keeps the ids after it, --limit the first <n> of those)
   kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins <agent>
@@ -741,6 +743,19 @@ def build_request(verb, args):
             fail_usage('kanban-comment: the content is empty')
         # The answer echoes the whole comment back; the caller wrote it from its own file.
         return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-comments':
+        # The comment list had no verb: a card's discussion could not be read without sqlite3 or a token curl.
+        as_json = take_flag(args, '--json')
+        since = take_opt(args, '--since')
+        limit = take_opt(args, '--limit')
+        (card,) = positional(args, 1, verb)
+        check(card, CARD_ID_RE, 'card id')
+        if since is not None:
+            check(since, ID_RE, 'comment id')
+        if limit is not None:
+            check(limit, ID_RE, 'limit')
+        return 'GET', f'/api/kanban/{card}/comments', None, headers, {'comment_rows': {
+            'since': int(since) if since else 0, 'limit': int(limit) if limit else None, 'json': as_json}}
     if verb == 'kanban-project':
         # The dashboard's Projects page groups cards by this field; PUT /api/kanban/<id> already accepts it.
         card, project = positional(args, 2, verb)
@@ -985,6 +1000,23 @@ def card_rows(text):
         return '(0 cards)'
     return '\n'.join(f"{c.get('id')} {c.get('status')} {c.get('assignee')} {c.get('priority')} {c.get('title')}" for c in cards)
 
+def comment_rows(spec, text):
+    """The card's comments after spec['since'], the first spec['limit'] of them, oldest first: '#id author time' and the
+    WHOLE text per comment (--json: the filtered list). Anything but a JSON list as it came."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(rows, list):
+        return text
+    rows = [r for r in rows if isinstance(r, dict) and (r.get('id') or 0) > spec['since']][:spec['limit']]
+    if spec['json']:
+        return json.dumps(rows, ensure_ascii=False)
+    if not rows:
+        return '(0 comments)'
+    when = lambda t: datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M')
+    return '\n'.join(f"#{r.get('id')} {r.get('author')} {when(r.get('created_at') or 0)}\n{r.get('content')}" for r in rows)
+
 def memory_rows(text):
     """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut)."""
     try:
@@ -1129,6 +1161,8 @@ def main(argv):
             except (ValueError, AttributeError):
                 pass  # not the JSON object we expected: print it as it came
         out = card_rows(text) if flags.get('card_rows') else memory_rows(text) if flags.get('rows') else text
+        if flags.get('comment_rows'):
+            out = comment_rows(flags['comment_rows'], text)
         if flags.get('keep'):
             try:
                 answer = json.loads(text)
