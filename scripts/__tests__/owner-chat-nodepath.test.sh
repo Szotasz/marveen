@@ -23,9 +23,11 @@ mkdir -p "$TMP/nonode" "$TMP/fake1" "$TMP/fake2" "$TMP/empty"
 printf '#!/bin/sh\necho fake-node\n' > "$TMP/fake1/node"; chmod 755 "$TMP/fake1/node"
 printf '#!/bin/sh\necho fake-node-2\n' > "$TMP/fake2/node"; chmod 755 "$TMP/fake2/node"
 
+# Every clean-shell call below reads </dev/null: when stdin is a socket (a Node spawn with stdio pipe) and SHLVL
+# is unset (env -i), bash sources /etc/bash.bashrc, which on some hosts prepends entries to PATH.
 # source the lib in a clean shell with the given PATH and candidate dirs; print the PATH it leaves behind
 path_after() {  # $1 PATH, $2 OWNER_CHAT_NODE_DIRS
-  env -i PATH="$1" OWNER_CHAT_NODE_DIRS="$2" /bin/bash -c '. "$0"; printf "%s" "$PATH"' "$LIB"
+  env -i PATH="$1" OWNER_CHAT_NODE_DIRS="$2" /bin/bash -c '. "$0"; printf "%s" "$PATH"' "$LIB" </dev/null
 }
 
 echo "owner-chat.sh NODEPATH1204"
@@ -39,13 +41,13 @@ assert_eq "node missing, no candidate has node: PATH unchanged" \
 assert_eq "node already on PATH: PATH unchanged (no candidate added)" \
   "$TMP/fake2:$TMP/nonode" "$(path_after "$TMP/fake2:$TMP/nonode" "$TMP/fake1")"
 
-out="$(env -i PATH="$TMP/nonode" OWNER_CHAT_NODE_DIRS="$TMP/fake1" /bin/bash -c '. "$0"; node' "$LIB")"
+out="$(env -i PATH="$TMP/nonode" OWNER_CHAT_NODE_DIRS="$TMP/fake1" /bin/bash -c '. "$0"; node' "$LIB" </dev/null)"
 assert_eq "after sourcing, node is callable by the lib's callers" "fake-node" "$out"
 
-out="$(env -i PATH="$TMP/nonode" OWNER_CHAT_NODE_DIRS="$TMP/fake1" /bin/bash -c '. "$0"; printf "%s" "${_oc_d-unset}"' "$LIB")"
+out="$(env -i PATH="$TMP/nonode" OWNER_CHAT_NODE_DIRS="$TMP/fake1" /bin/bash -c '. "$0"; printf "%s" "${_oc_d-unset}"' "$LIB" </dev/null)"
 assert_eq "the loop variable does not leak into the caller" "unset" "$out"
 
-if env -i PATH="$TMP/nonode" /bin/bash -c '. "$0"' "$LIB"; then pass "sourcing never fails (default candidate list)"; else fail "sourcing never fails (default candidate list)"; fi
+if env -i PATH="$TMP/nonode" /bin/bash -c '. "$0"' "$LIB" </dev/null; then pass "sourcing never fails (default candidate list)"; else fail "sourcing never fails (default candidate list)"; fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
