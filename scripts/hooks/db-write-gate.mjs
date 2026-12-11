@@ -2574,9 +2574,54 @@ function gitIsRead(words) {
   return GIT_READ.has(words[i]?.value) && !words.some((w) => /^--(?:ext-diff|output)(?:=|$)/.test(w.value))
 }
 
+// A run-time wrapper in front of the program (WRAPEXEC1117, measured 2026-11-17: `timeout 300 python3
+// <skills>/xlsx/scripts/recalc.py <workbook>` was denied as a write, the same line without `timeout` passed). Only
+// shapes whose every word is known are peeled: `timeout [-k D] [-s SIG] [--preserve-status] [--foreground] [-v] D`
+// and `nice [-n N | -N | --adjustment=N]`. `env` is NOT peeled: an environment variable can change what the run
+// does, so `env VAR=value <interpreter> <protected script>` is not proven to be a plain run. Anything else returns
+// null and the exemption does not apply (the deny stands).
+const DURATION_RX = /^\d+(?:\.\d+)?[smhd]?$/
+const ASSIGN_WORD_RX = /^[A-Za-z_][A-Za-z0-9_]*=/
+function peelWrappers(words) {
+  let i = 0
+  for (let guard = 0; guard < 8; guard++) {
+    const w = words[i]
+    if (!w || w.dollar || /\$/.test(w.value)) return i ? null : words
+    const name = commandName(words.slice(i))
+    if (name === 'timeout') {
+      i++
+      while (words[i] && words[i].value.startsWith('-')) {
+        const o = words[i].value
+        if (o === '-k' || o === '--kill-after' || o === '-s' || o === '--signal') {
+          const arg = words[i + 1]?.value ?? ''
+          if (o.includes('k') && !DURATION_RX.test(arg)) return null
+          if (o.includes('s') && !/^[A-Z0-9]+$/.test(arg)) return null
+          i += 2
+        } else if (['--preserve-status', '--foreground', '-v', '--verbose'].includes(o)) i++
+        else return null
+      }
+      if (!DURATION_RX.test(words[i]?.value ?? '')) return null
+      i++
+    } else if (name === 'nice') {
+      i++
+      if (words[i]?.value === '-n') { if (!/^-?\d+$/.test(words[i + 1]?.value ?? '')) return null; i += 2 }
+      else if (/^(?:-\d+|--adjustment=-?\d+)$/.test(words[i]?.value ?? '')) i++
+      else if (words[i]?.value.startsWith('-')) return null
+    } else return i ? words.slice(i) : words
+  }
+  return null
+}
+
 // Running a protected script is not writing it: `node <path>`, `python3 <path>`,
 // `bash <path>`, or the path as the command word, with the hit as the script.
-function isExecOf(words, name, hitWords) {
+// A known wrapper in front (peelWrappers) is looked through; its own words are never a hit.
+function isExecOf(allWords, outerName, hitWords) {
+  const words = peelWrappers(allWords)
+  if (!words || !words.length) return false
+  // The wrapper's own words are never the hit, an assignment's value (`env A=<hit> ...`) included.
+  const wrapperNamesHit = (w) => hitWords.has(w.value) || hitWords.has(w.value.replace(ASSIGN_WORD_RX, ''))
+  if (words !== allWords && allWords.slice(0, allWords.length - words.length).some(wrapperNamesHit)) return false
+  const name = words === allWords ? outerName : commandName(words)
   if (hitWords.has(words[0]?.value) && !words.slice(1).some((w) => hitWords.has(w.value))) return true
   if (!INTERPRETERS.has(name)) return false
   const script = words.findIndex((w, i) => i > 0 && !w.value.startsWith('-'))
