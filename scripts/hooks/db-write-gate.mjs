@@ -3225,6 +3225,9 @@ function loopActsOnRead(own, st, fed, piped = false) {
     if (!st.reads) continue
     // a directory change to a built word (`cd "$d"`): what the loop writes after it lands inside the read name (`rm -rf .`)
     if (['cd', 'pushd'].includes(n) && lead.some((w) => /[$`]/.test(w.value))) { st.inName = true; continue }
+    // ... and a wrapper that changes the directory first (`env -C "$d" rm -rf .`, `env --chdir=$d ...`)
+    const wrap = words.slice(0, words.length - lead.length).map((w) => w.value)
+    if (wrap.some((v, i) => (/^-[A-Za-z]*C$/.test(v) || v === '--chdir') ? /[$`]/.test(wrap[i + 1] ?? '') : /^(?:-[A-Za-z]*C.|--chdir=)/.test(v) && /[$`]/.test(v))) st.inName = true
     // a shell running a script file is judged by the rules that read the script (`bash ./check.sh "$f"`), as stdinConsumer does
     if (STDIN_SHELLS.has(n) && !stdinConsumer(lead, n) && !lead.some((w) => /^-[A-Za-z]*c/.test(w.value))) continue
     // an awk / sed / interpreter is judged by its code; an in-place edit (-i) stays a writer

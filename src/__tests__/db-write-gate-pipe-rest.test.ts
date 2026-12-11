@@ -95,6 +95,10 @@ const LOOPS_ACT = [
   // a writer with no expanded word after a cd into the read name
   'ls | while read d; do cd "$d" && rm -rf .; done',
   'ls | while read d; do pushd "$d"; git clean -fdx; popd; done',
+  // ... and a wrapper that changes into it first (Dani 95098)
+  'ls | while read d; do env -C "$d" rm -rf .; done',
+  'ls | while read d; do env --chdir="$d" rm -rf .; done',
+  'ls | while read d; do timeout 5 env -C "$d" rm -rf .; done',
 ]
 const SUBSTITUTIONS_ACT = [
   'X=$(ls | xargs rm -f)',
@@ -197,6 +201,7 @@ const REPLAY_PASS = [
   // fifth replay: a writer after a read that is handed no read name (a fixed branch)
   `cd /tmp/b && git add a && gh pr view 66 --json state -q .state | { read S; echo "state=$S"; [ "$S" = OPEN ] && git push -q origin br 2>&1 | tail -1; }; git log --oneline -1`,
   'cd /tmp/b && git log | while read l; do git push -q origin br; done',
+  'cd /tmp/b && git log | while read l; do env -C /tmp/c git push -q origin br; done',
 ]
 
 describe('PIPEGAPSREST1211 item 1: an interpreter whose code acts on the names it reads', () => {
