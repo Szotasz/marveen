@@ -68,7 +68,11 @@ GROUP_KEYS = frozenset({"matcher", "hooks"})
 HANDLER_KEYS = frozenset({
     "type", "command", "timeout", "statusMessage", "async",
     "url", "headers", "allowedEnvVars", "prompt", "model",
+    # HOOKONFAILURE1203: what a failed hook run does (could not start, timed out, bad exit code or JSON).
+    "onFailure",
 })
+# The values the CLI documents for onFailure ("continue" is its default).
+ON_FAILURE_VALUES = frozenset({"continue", "block"})
 SIDECAR_KEYS = frozenset({"id", "description", "purpose", "fingerprint", "gate", "hook"})
 KNOWN_EVENTS = frozenset({
     "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
@@ -215,6 +219,8 @@ def check_structure(events, project_dir, findings, warnings):
                         findings.append(Finding("FORBIDDEN_KEY", hwhere, "handler key %r is not in the hook schema%s" % (key, hint)))
                 if h.get("type") == "command" and not isinstance(h.get("command"), str):
                     findings.append(Finding("SCHEMA", hwhere, "command handler without a 'command' string"))
+                if "onFailure" in h and (not isinstance(h["onFailure"], str) or h["onFailure"] not in ON_FAILURE_VALUES):
+                    findings.append(Finding("SCHEMA", hwhere, "onFailure must be \"continue\" or \"block\", got %r" % (h["onFailure"],)))
                 for token, path in script_refs(handler_payload(h), project_dir):
                     if path is None:
                         warnings.append("%s: cannot resolve %r (unknown variable), existence not checked" % (hwhere, token))

@@ -216,6 +216,23 @@ class Validator(Base):
         self.p.write()
         self.assertEqual(self.p.codes()[0], [])
 
+    def test_on_failure_continue_and_block_are_allowed_and_not_drift(self):
+        # HOOKONFAILURE1203: a gate's onFailure is a handler option, not part of the fingerprint.
+        for value in ("block", "continue"):
+            with self.subTest(value=value):
+                self.p.settings["hooks"]["Stop"][0]["hooks"][0]["onFailure"] = value
+                self.p.write()
+                self.assertEqual(self.p.codes()[0], [])
+
+    def test_on_failure_other_value_is_schema(self):
+        for value in ("deny", "", True, None, 2):
+            with self.subTest(value=value):
+                self.p.settings["hooks"]["Stop"][0]["hooks"][0]["onFailure"] = value
+                self.p.write()
+                codes, findings = self.p.codes()
+                self.assertEqual(codes, ["SCHEMA"])
+                self.assertTrue(any("onFailure" in f.message for f in findings))
+
     def test_bad_metadata_duplicate_id_and_index(self):
         meta = self.p.meta()
         meta["hooks"]["PostToolUse"][1]["id"] = meta["hooks"]["PostToolUse"][0]["id"]

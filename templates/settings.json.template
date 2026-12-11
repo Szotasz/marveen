@@ -201,7 +201,8 @@
           {
             "type": "command",
             "command": "if command -v timeout >/dev/null 2>&1; then timeout -k 1 13 /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=fleet-freeze-gate.sh mark 12 bash \"{{PROJECT_ROOT}}/scripts/hooks/fleet-freeze-gate.sh\"; else /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=fleet-freeze-gate.sh mark 12 bash \"{{PROJECT_ROOT}}/scripts/hooks/fleet-freeze-gate.sh\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): fleet-freeze-gate.sh: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\"",
-            "timeout": 15
+            "timeout": 15,
+            "onFailure": "block"
           }
         ]
       },
@@ -241,7 +242,8 @@
           {
             "type": "command",
             "command": "command -v python3 >/dev/null 2>&1 || { echo \"governance-kapu: a hook interpretere nem talalhato (python3 nincs a PATH-on). A kapu ezert BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.\" >&2; exit 2; }; if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=shell-rescan-guard.py mark 7 python3 -I -S \"{{PROJECT_ROOT}}/scripts/hooks/shell-rescan-guard.py\"; else /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=shell-rescan-guard.py mark 7 python3 -I -S \"{{PROJECT_ROOT}}/scripts/hooks/shell-rescan-guard.py\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): shell-rescan-guard.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -261,7 +263,8 @@
           {
             "type": "command",
             "command": "command -v node >/dev/null 2>&1 || { echo \"governance-kapu: node interpreter hianyzik, a kapu BLOKKOL\" >&2; exit 2; }; if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=woo-webhook-egress-gate.mjs mark 7 node \"{{PROJECT_ROOT}}/scripts/hooks/woo-webhook-egress-gate.mjs\"; else /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=woo-webhook-egress-gate.mjs mark 7 node \"{{PROJECT_ROOT}}/scripts/hooks/woo-webhook-egress-gate.mjs\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): woo-webhook-egress-gate.mjs: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -271,7 +274,8 @@
           {
             "type": "command",
             "command": "command -v python3 >/dev/null 2>&1 || { echo \"governance-kapu: a hook interpretere nem talalhato (python3 nincs a PATH-on). A kapu ezert BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.\" >&2; exit 2; }; if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=repl-code-gate.py mark 7 python3 -I -S \"{{PROJECT_ROOT}}/scripts/hooks/repl-code-gate.py\"; else /bin/sh \"{{PROJECT_ROOT}}/scripts/hooks/gate-run.sh\" gate=repl-code-gate.py mark 7 python3 -I -S \"{{PROJECT_ROOT}}/scripts/hooks/repl-code-gate.py\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): repl-code-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }

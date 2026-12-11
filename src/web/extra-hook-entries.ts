@@ -77,6 +77,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, extname, isAbsolute, join, relative } from 'node:path'
+import { GATE_ON_FAILURE, isFailClosedHandler } from './hook-fail-closed.js'
 
 export const EXTRA_HOOKS_FILE = 'extra-hooks.json'
 /** The only directory an extra's script may live in, relative to the project root. */
@@ -328,9 +329,12 @@ export function applyExtraHookEntries(settings: Record<string, unknown>, entries
   for (const e of entries) {
     if (hooks[e.event] !== undefined && !Array.isArray(hooks[e.event])) continue // never overwrite a malformed event
     const list = (hooks[e.event] ??= []) as unknown[]
+    // HOOKONFAILURE1203: a `failClosed: true` entry is written with onFailure "block". Its command came from the
+    // fail-closed builder (validateEntry), so the marker in it is the flag; ExtraHookEntry itself stays as it was.
+    const handler = { type: 'command', command: e.command, timeout: e.timeout }
     list.push({
       ...(e.matcher !== undefined ? { matcher: e.matcher } : {}),
-      hooks: [{ type: 'command', command: e.command, timeout: e.timeout }],
+      hooks: [isFailClosedHandler(handler) ? { ...handler, onFailure: GATE_ON_FAILURE } : handler],
     })
   }
   return JSON.stringify(settings.hooks ?? null) !== before

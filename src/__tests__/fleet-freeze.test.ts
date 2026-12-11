@@ -301,7 +301,7 @@ describe("the dashboard's own Claude calls and the worker session", () => {
     const twice = withFleetFreezeGate(once)
     const pre = (twice.hooks as any).PreToolUse
     expect(pre).toHaveLength(2)
-    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15 }] })
+    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15, onFailure: 'block' }] })
     expect(pre[1]).toEqual(other)
     expect((twice.hooks as any).Stop).toEqual([{ hooks: [] }])
     expect(twice.enabledPlugins).toEqual({ x: false })

@@ -29,7 +29,8 @@ import { notifyChannel } from '../notify.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY } from './hook-registration-guard.js'
 import { exactTmuxTarget } from '../tmux-target.js'
-import { injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun } from './agent-scaffold.js'
+import { injectDbWriteGate, injectEmailSendGate, pythonHookCommand, isUnsafeHookCommand, EMAIL_GATE_MATCHER, failClosedGateRun, gateHookHandler } from './agent-scaffold.js'
+import { markFailClosedHandlers } from './hook-fail-closed.js'
 
 // =============================================================================
 // Interactive-tmux agent worker (jun.15 subscription migration).
@@ -579,7 +580,7 @@ export function withFleetFreezeGate(settings: WorkerSettings): WorkerSettings {
   const hooks = (settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks) ? settings.hooks : {}) as Record<string, unknown>
   const pre = (Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []) as unknown[]
   const preToolUse = [
-    { matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15 }] },
+    { matcher: '*', hooks: [gateHookHandler(WORKER_FREEZE_GATE_CMD, 15)] },
     ...pre.filter((e) => !JSON.stringify(e).includes('fleet-freeze-gate.sh')),
   ]
   return { ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }
@@ -608,7 +609,7 @@ function injectWorkerMailGate(existing: Record<string, unknown>, script: string)
   hooks.PreToolUse = [
     // same dedupe discipline as injectTelegramCopyGate: only this script under this matcher is replaced
     ...prev.filter((e) => !(JSON.stringify(e).includes(script) && (e as { matcher?: unknown })?.matcher === WORKER_MAIL_GATE_MATCHER)),
-    { matcher: WORKER_MAIL_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] },
+    { matcher: WORKER_MAIL_GATE_MATCHER, hooks: [gateHookHandler(command)] },
   ]
 }
 
@@ -633,6 +634,9 @@ export function withWorkerGates(settings: WorkerSettings): WorkerSettings {
   injectDbWriteGate(out)
   injectEmailSendGate(out)
   injectWorkerCopyGate(out)
+  // HOOKONFAILURE1203: every fail-closed gate in the worker's settings says onFailure "block", an entry an older
+  // version wrote included (the injectors above write it themselves).
+  markFailClosedHandlers(out)
   return out
 }
 
