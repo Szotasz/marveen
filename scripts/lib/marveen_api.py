@@ -94,7 +94,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict | --hybrid] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
                 (--hybrid: keyword + vector (meaning) search; the first line is then the hybrid label
                  'fts=<n>; vector=<n>; relaxed=..; vector-only=..; vector-dropped=<n>', each row says match=lexical|vector|lexical+vector;
-                 vector-only=true means NO keyword matched: a meaning-based guess, not evidence. Without --limit it asks for 10 rows.
+                 vector-only=true means NO keyword matched: a meaning-based guess, not evidence; relaxed=true: the keyword rows are OR near-misses too.
+                 Without --limit it asks for 10 rows.
                  --strict is keyword-only and cannot be combined with --hybrid)
   memory-save <agent> <hot|warm|cold|shared> {<keywords> | --keywords-file <file>} <content-file> [--supersedes <id>[,<id>...]]
                 (--keywords-file: the keywords from a file, one line or one keyword per line, in place of <keywords>)
