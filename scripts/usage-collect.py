@@ -39,9 +39,11 @@ noted in the summary/snapshot instead of raising.
 import argparse
 import glob
 import json
+import math
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -50,6 +52,10 @@ from zoneinfo import ZoneInfo
 # --------------------------------------------------------------------------
 # Config -- tune thresholds here.
 # --------------------------------------------------------------------------
+
+# Taken at import: the run budget below counts from the start of the process,
+# because the caller's timeout does too.
+_PROCESS_START = time.monotonic()
 
 CONFIG = {
     # Time-proportional "pace" model: for every window, compare how much of
@@ -80,7 +86,20 @@ CONFIG = {
     # last sees it; anything older would let the gate act on a number that
     # has had a long time to move. Older -> not used, fall through (fail open).
     "claude_statusline_max_age_min": 10,
+    # The transcript estimate is the last fallback and the only step without a
+    # timeout of its own: it reads every transcript line of the last 7 days.
+    # The scheduler kills the whole run at its task timeout (30 s by default),
+    # and a killed run writes no snapshot at all. So the estimate stops reading
+    # this many seconds after the process started and returns what it has,
+    # marked "estimate_partial". USAGE_COLLECT_BUDGET_SEC overrides it (an
+    # install that gave the task a longer timeout); 0 or less = no limit.
+    "run_budget_sec": 24,
 }
+
+# A transcript line is stamped before it is appended, so a file whose mtime is
+# older than the 7-day cutoff cannot hold a line inside the window. The slack
+# covers a clock step between the stamp and the write.
+ESTIMATE_MTIME_SLACK_SEC = 3600
 
 
 # Window length in seconds, keyed by the Claude window's dict key. Codex
@@ -779,15 +798,41 @@ def _claude_transcript_globs():
     return [os.path.join(r, "*", "*.jsonl") for r in roots]
 
 
-def _collect_claude_estimate(patterns=None):
+def _estimate_deadline():
+    """time.monotonic() value after which the transcript estimate stops
+    reading, or None for no limit."""
+    budget = CONFIG["run_budget_sec"]
+    raw = os.environ.get("USAGE_COLLECT_BUDGET_SEC")
+    if raw is not None and raw.strip():
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        # A typo keeps the default: a monitor must not lose its limit to one.
+        # "nan" and "inf" parse as floats and would never compare as reached.
+        if value is not None and math.isfinite(value):
+            budget = value
+    if budget <= 0:
+        return None
+    return _PROCESS_START + budget
+
+
+_DEADLINE_FROM_CONFIG = object()
+
+
+def _collect_claude_estimate(patterns=None, deadline=_DEADLINE_FROM_CONFIG):
+    if deadline is _DEADLINE_FROM_CONFIG:
+        deadline = _estimate_deadline()
     now = datetime.now(timezone.utc)
     five_h_cutoff = now - timedelta(hours=5)
     seven_d_cutoff = now - timedelta(days=7)
+    mtime_cutoff = seven_d_cutoff.timestamp() - ESTIMATE_MTIME_SLACK_SEC
 
     five_hour_tokens = 0
     seven_day_tokens = 0
     seven_day_opus_tokens = 0
     files_scanned = 0
+    files_skipped_old = 0
 
     # De-duplicate by real path: a projects dir that is a symlink to another
     # root would otherwise be counted twice.
@@ -798,12 +843,31 @@ def _collect_claude_estimate(patterns=None):
             real = os.path.realpath(path)
             if real not in seen:
                 seen.add(real)
-                files.append(path)
-    for path in files:
+                # Not opened at all when it was last written before the
+                # window: on a long-lived install most transcripts are.
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    mtime = None  # vanished or unreadable: the open below decides
+                if mtime is not None and mtime < mtime_cutoff:
+                    files_skipped_old += 1
+                    continue
+                files.append((mtime if mtime is not None else float("inf"), path))
+    # Newest first: if the budget runs out, the lines that are missing are the
+    # oldest ones, and the 5-hour figure is the last to be cut short.
+    files.sort(key=lambda item: item[0], reverse=True)
+    partial = False
+    for _mtime, path in files:
+        if deadline is not None and time.monotonic() >= deadline:
+            partial = True
+            break
         files_scanned += 1
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        partial = True
+                        break
                     if '"type":"assistant"' not in line:
                         continue
                     try:
@@ -840,13 +904,22 @@ def _collect_claude_estimate(patterns=None):
                         five_hour_tokens += total
         except Exception:
             continue
+        # no break needed after a partial file: the check at the top of the
+        # loop sees the same passed deadline and stops there
 
-    return {
+    result = {
         "five_hour_est_tokens": five_hour_tokens,
         "seven_day_est_tokens": seven_day_tokens,
         "seven_day_opus_est_tokens": seven_day_opus_tokens,
         "files_scanned": files_scanned,
+        "files_skipped_old": files_skipped_old,
     }
+    if partial:
+        # The figures are a lower bound: say so instead of passing them off as
+        # the whole window. files_scanned counts the file the budget ended in.
+        result["estimate_partial"] = True
+        result["files_unread"] = len(files) - files_scanned
+    return result
 
 
 def collect_claude():
@@ -1013,7 +1086,12 @@ def render_summary(snapshot):
         lines.append(f"  5-hour estimated token volume: {claude.get('five_hour_est_tokens', '?')}")
         lines.append(f"  weekly estimated token volume: {claude.get('seven_day_est_tokens', '?')}")
         lines.append(f"  weekly Opus estimated token volume: {claude.get('seven_day_opus_est_tokens', '?')}")
-        lines.append(f"  ({claude.get('files_scanned', 0)} transcript files scanned, no %/reset info from estimate)")
+        lines.append(f"  ({claude.get('files_scanned', 0)} transcript files scanned, "
+                     f"{claude.get('files_skipped_old', 0)} older than the window skipped, "
+                     "no %/reset info from estimate)")
+        if claude.get("estimate_partial"):
+            lines.append(f"  (estimate INCOMPLETE, a lower bound: the run budget ended it, "
+                         f"{claude.get('files_unread', 0)} files unread)")
 
     return "\n".join(lines)
 
