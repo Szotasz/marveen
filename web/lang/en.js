@@ -2287,6 +2287,7 @@ window._i18n.en = {
   'agents.settings.ultracode_on_btn': 'Turn on',
   'agents.settings.ultracode_off_btn': 'Turn off',
   'agents.settings.ultracode_state_off': 'Now: off.',
+  'agents.settings.ultracode_state_unknown': 'Now: unknown, the state file (store/agent-ultracode.json) is unreadable. Turning off works, turning on does not.',
   'agents.settings.ultracode_state_off_pending': 'Now: turning off (the session is busy).',
   'agents.settings.ultracode_state_on_until': 'Now: on, until {time}.',
   'agents.settings.ultracode_state_on_keep': 'Now: on, until turned off.',

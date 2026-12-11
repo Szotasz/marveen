@@ -2290,6 +2290,7 @@ window._i18n.hu = {
   'agents.settings.ultracode_on_btn': 'Bekapcsolás',
   'agents.settings.ultracode_off_btn': 'Kikapcsolás',
   'agents.settings.ultracode_state_off': 'Most: ki.',
+  'agents.settings.ultracode_state_unknown': 'Most: ismeretlen, az állapotfájl (store/agent-ultracode.json) olvashatatlan. Kikapcsolni lehet, bekapcsolni nem.',
   'agents.settings.ultracode_state_off_pending': 'Most: kikapcsolás folyamatban (a munkamenet foglalt).',
   'agents.settings.ultracode_state_on_until': 'Most: be, eddig: {time}.',
   'agents.settings.ultracode_state_on_keep': 'Most: be, kikapcsolásig.',

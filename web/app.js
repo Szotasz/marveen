@@ -7674,6 +7674,8 @@ function renderUltracodeState(st) {
   const el = document.getElementById('agentUltracodeState')
   if (!el) return
   if (!st) { el.textContent = t('agents.settings.ultracode_state_off'); return }
+  // The state file is unreadable (agent-ultracode.ts): on or off is not known, an off still works.
+  if (st.unknown) { el.textContent = t('agents.settings.ultracode_state_unknown'); return }
   if (st.offPending) { el.textContent = t('agents.settings.ultracode_state_off_pending'); return }
   const when = st.until === null
     ? t('agents.settings.ultracode_state_on_keep')
