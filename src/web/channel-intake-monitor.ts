@@ -279,7 +279,8 @@ async function probeIntake(token: string): Promise<IntakeProbe> {
   }
 }
 
-async function checkAgentIntake(agentName: string, projectRoot: string): Promise<void> {
+// Exported for tests.
+export async function checkAgentIntake(agentName: string, projectRoot: string): Promise<void> {
   const token = readTelegramToken(agentName)
   if (!token) return
 
@@ -327,7 +328,9 @@ async function checkAgentIntake(agentName: string, projectRoot: string): Promise
   sendOwnerActionAlert(
     `channel-intake:${agentName}:${decision.verdict}`,
     formatIntakeAlert(agentName, decision, probe, silentForMs),
-    { cooldownMs: INTAKE_ALERT_COOLDOWN_MS },
+    // ALERTINBOX1128: when the intake of the main agent itself is dead, the messages of the owner do not reach it and
+    // only the owner can act, so this one stays on the chat whatever ALERT_ROUTE says. For a sub-agent it follows the route.
+    { cooldownMs: INTAKE_ALERT_COOLDOWN_MS, ownerDirect: agentName === MAIN_AGENT_ID },
   )
 }
 

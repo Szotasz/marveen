@@ -1831,7 +1831,7 @@ export function createMainChannelsSession(opts: { fromFreshRespawn?: boolean } =
     // boot instead of stacking a respawn on a session that is still coming up.
     writeRespawnStamp()
     logger.warn({ session: MAIN_CHANNELS_SESSION }, 'Main channels session absent -- recreating via channels.sh')
-    sendRoutineAlert('main-session-recreate', `♻️ A ${MAIN_CHANNELS_SESSION} session eltűnt -- újraindítom (channels.sh). Enélkül minden ütemezett feladat csendben kimaradna.`)
+    sendRoutineAlert('main-session-recreate', `♻️ A ${MAIN_CHANNELS_SESSION} session eltűnt -- újraindítom (channels.sh). Enélkül minden ütemezett feladat csendben kimaradna.`, { ownerDirect: true })
     return 'started'
   } catch (err) {
     logger.error({ err }, 'Failed to recreate main channels session via channels.sh')
@@ -1969,7 +1969,7 @@ function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
         return
       }
       logger.warn({ provider }, 'Post-resume guard: --continue resume came up WITHOUT the channels plugin (CC 2.1.193) -- escalating to fresh respawn (context dropped, memory persists)')
-      sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
+      sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`, { ownerDirect: true })
       await respawnMarveenSessionFresh()
     } catch (err) {
       logger.warn({ err }, 'Post-resume guard probe failed (leaving recovery to the down-cascade)')
@@ -2766,7 +2766,7 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
   const staleDueToSleep = ageMs != null && systemSleptBetween(now - ageMs, now)
   logger.warn({ ageMs, paneState, staleDueToSleep }, 'Channel keep-alive stale -- main session likely wedged/deaf, respawning via respawn-pane')
   if (!staleDueToSleep) {
-    sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
+    sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`, { ownerDirect: true })
   }
   if ((await respawnMarveenSessionFresh()).ok) {
     marveenLastKeepaliveRespawn = now
@@ -3264,7 +3264,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
               escalation: permPromptState,
               isMainAgent: t.isMarveen,
               messageMainAgent: (text) => { createAgentMessage('system', MAIN_AGENT_ID, text) },
-              send: (text, meta) => sendAlert(text, t.isMarveen ? { ...(meta ?? { kind: 'permission-prompt' }), ownerDirect: true } : meta),
+              send: (text, meta) => sendAlert(text, meta),
             })
             logger.warn({ session: t.session, agent: label, escalation }, 'Blocking "menu" is a tool-permission prompt -- a human decides, NO keystrokes sent')
           } else {

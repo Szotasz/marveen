@@ -71,14 +71,15 @@ describe('ALERT_CHAT_ID edge cases (review follow-up)', () => {
     cfg.alertChatId = '0'
     await notifyChannel('alert')
     expect(sentTo()).toEqual(['111'])
-    expect(alertIsRedirected()).toBe(false)
+    expect(await alertIsRedirected()).toBe(false)
   })
 
-  it('alertIsRedirected is true only for a real alert chat', () => {
+  // ALERTINBOX1128: alertIsRedirected is async now (it also reads ALERT_ROUTE, see alert-route-main-agent.test.ts).
+  it('alertIsRedirected is true only for a real alert chat', async () => {
     cfg.alertChatId = ''
-    expect(alertIsRedirected()).toBe(false)
+    expect(await alertIsRedirected()).toBe(false)
     cfg.alertChatId = '222'
-    expect(alertIsRedirected()).toBe(true)
+    expect(await alertIsRedirected()).toBe(true)
   })
 
   it('the heartbeat summary is owner content: it is sent with notifyOwner, not notifyChannel', () => {
@@ -89,11 +90,15 @@ describe('ALERT_CHAT_ID edge cases (review follow-up)', () => {
 
   it('parked-line alerts drop the conversation preview when the alert is redirected', () => {
     const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
-    const uses = src.match(/alertIsRedirected\(\) \? '' :/g) || []
+    // The sub-agent alert asks with the meta it is sent with, and drops the preview on a redirect.
+    expect(src).toContain('const redirected = await alertIsRedirected(meta)')
+    const uses = src.match(/\(redirected \? '' : ` Részlet: "\$\{preview\}"`\)/g) || []
     expect(uses.length).toBe(1)
+    // The answer is always awaited: a bare call would be a Promise, which is truthy.
+    expect(src.match(/alertIsRedirected\(/g) || []).toHaveLength((src.match(/await alertIsRedirected\(/g) || []).length)
     // The MAIN_PARKED owner page is built by mainParkedOwnerAlert: its call site
     // passes the redirect flag, and the builder drops the preview on it.
-    expect(src).toMatch(/mainParkedOwnerAlert\([^\n]*alertIsRedirected\(\)/)
+    expect(src).toMatch(/mainParkedOwnerAlert\([^\n]*await alertIsRedirected\(meta\)/)
     expect(src).toMatch(/\(redirected \? '' : ` A parkolt sor eleje/)
   })
 })

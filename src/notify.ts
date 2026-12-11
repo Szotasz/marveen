@@ -162,20 +162,28 @@ export interface AlertMeta {
   agent?: string | null
   /** Which case raised it, e.g. 'permission-prompt'. */
   kind: string
-  /** ALERTINBOX1128: the alert is about the main agent's own health (its session is gone, wedged or deaf, or its
-   *  restart did not take). It never goes to the main agent's inbox, whatever ALERT_ROUTE says: the main agent
-   *  could not read it, so it stays on the owner/alert chat. */
+  /** ALERTINBOX1128: the alert is about the main agent's own session (it is gone, wedged, deaf or being restarted,
+   *  its restart did not take, or the owner's messages do not reach it), or its text was written for the owner's
+   *  chat (it carries conversation content), or it asks for a human decision (a permission prompt, which the
+   *  main agent is told about separately). It never goes to the main agent's inbox, whatever ALERT_ROUTE says:
+   *  it stays on the owner/alert chat. */
   ownerDirect?: boolean
 }
 
 type AlertRecipient = 'owner' | 'alert-chat' | 'main-agent'
 type AlertOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'relayed' | 'queued'
 
-// True when operational alerts go to a chat other than the owner's. Callers
-// must then leave owner/partner conversation content (e.g. a preview of a
-// parked input line) out of the alert text.
-export function alertIsRedirected(): boolean {
-  return normalizeChatId(ALERT_CHAT_ID) !== null
+// True when this operational alert goes somewhere other than the owner's chat:
+// ALERT_CHAT_ID is set, or ALERT_ROUTE=main-agent takes it to the main agent's
+// inbox (ALERTINBOX1128; an ownerDirect alert never takes that route, so pass
+// the SAME meta the send gets). Callers must then leave owner/partner
+// conversation content (e.g. a preview of a parked input line) out of the
+// alert text. A caller that keeps such content on a false must send with
+// ownerDirect, so a route switched on between this answer and the send cannot
+// carry the content into the inbox. Never throws.
+export async function alertIsRedirected(meta?: AlertMeta): Promise<boolean> {
+  if (normalizeChatId(ALERT_CHAT_ID) !== null) return true
+  return alertTakesMainAgentRoute(meta)
 }
 
 // Operational alert (watchdogs, restarts, stuck sessions). Goes to
@@ -212,10 +220,13 @@ export function alertRouteIsMainAgent(get: SettingFn): boolean {
 }
 /** Also used by the command-task alerts (src/web/command-task.ts), which send straight to a chat, not through
  *  notifyChannel: true = the main agent got it, do not send it to the chat as well. */
-export async function relayAlertToMainAgent(text: string, meta?: AlertMeta): Promise<boolean> {
+// The one decision both the relay and alertIsRedirected() read: does this alert go to the main agent's inbox?
+async function alertTakesMainAgentRoute(meta?: AlertMeta): Promise<boolean> {
   if (meta?.ownerDirect || !alertInboxSink) return false
-  const setting = await loadSetting()
-  if (!alertRouteIsMainAgent(setting)) return false
+  return alertRouteIsMainAgent(await loadSetting())
+}
+export async function relayAlertToMainAgent(text: string, meta?: AlertMeta): Promise<boolean> {
+  if (!(await alertTakesMainAgentRoute(meta)) || !alertInboxSink) return false
   let lang: 'hu' | 'en' = 'hu'
   try { lang = relayLang() } catch { /* the default */ }
   try {

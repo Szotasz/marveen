@@ -830,6 +830,8 @@ async function checkSession(label: string, session: string): Promise<void> {
       sendRoutineAlert(
         `main-stuck-tool-call:${session}`,
         `🔧 A fő session beragadt: a kijelző számlálója ${Math.round(next.lastSeconds ?? 0)}s-nál megállt, és több mint ${THRESHOLDS.freezeSeconds}s-ig nem mozdult. Automatikusan újraindítottam a beszélgetés megtartásával. Ha volt megválaszolatlan üzeneted, mindjárt válaszolok rá.`,
+        // ALERTINBOX1128: about the wedge and restart of the main session itself, so it stays on the chat.
+        { ownerDirect: true },
       )
     } else {
       // STUCKALLCLEAR923: remember the unresolved alert so the sweep above can
