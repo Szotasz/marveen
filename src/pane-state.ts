@@ -1239,7 +1239,39 @@ export function detectQuotaWall(pane: string): QuotaWall | null {
 // The tmux-visible selection marker Claude Code draws on the active option.
 const CURSOR_GLYPH = '\u276f'
 
-export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels'
+export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels' | 'external-imports'
+
+// The external CLAUDE.md import consent (EXTIMPORT1211). When an agent's
+// CLAUDE.md imports a file OUTSIDE its working directory (`@/abs/path.md`, e.g.
+// a sub-agent that wraps an existing project's rulebook), Claude Code asks on
+// start, before the prompt renders. Strings measured in the shipped 2.1.339
+// binary:
+//
+//   Allow external CLAUDE.md file imports?
+//   This project's CLAUDE.md or .claude/rules imports files outside the current
+//   working directory. Never allow this for third-party repositories.
+//   ...
+//   Yes, allow external imports
+//   No, disable external imports
+//
+// Measured on a live install (agent with one approved external import): the
+// answer is persisted per project in the agent's .claude.json
+// (hasClaudeMdExternalIncludesApproved), but the restart at 03:00 rewrote that
+// file WITHOUT the key, so the dialog came back on the next start. Nothing in
+// the fleet recognised it -- detectsFirstRunGate returned null -- so the
+// post-spawn identity `/rename <name>` typed into it, and its Enter confirmed
+// the highlighted "No, disable external imports": the agent then ran without
+// its rulebook, silently, until a human noticed days later.
+//
+// Recognised as a first-run gate so that (a) nothing types text+Enter into it
+// (paneRefusesIdentityCommand), (b) the monitor's generic blocking-menu Escape
+// does not touch it, and (c) answerFirstRunGates can answer it -- but ONLY for
+// an agent whose owner approved exactly these imports (agent-config.json
+// approvedExternalImports); every other agent parks and the owner is alerted.
+// Both the question and the accepting option are required, as for the other
+// gates, so a pane that merely quotes one line is not read as the dialog.
+const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
+const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1272,6 +1304,7 @@ const DEV_CHANNELS_OPTION_RX = /I am using this for local development/
 // Claude Code" banner, so the more specific matches must win before the
 // generic welcome fallback.
 const FIRST_RUN_GATES: Array<{ kind: FirstRunGateKind; rx: RegExp }> = [
+  { kind: 'external-imports', rx: new RegExp(`^(?=[\\s\\S]*${EXTERNAL_IMPORTS_TITLE_RX.source})(?=[\\s\\S]*${EXTERNAL_IMPORTS_YES_RX.source})`) },
   { kind: 'dev-channels', rx: new RegExp(`^(?=[\\s\\S]*${DEV_CHANNELS_TITLE_RX.source})(?=[\\s\\S]*${DEV_CHANNELS_OPTION_RX.source})`) },
   // MCP server-approval dialog (2026-09-03, PR #1099 review). A worksource
   // agent gets its queue as a project-scope MCP server, and on the first start
@@ -1397,6 +1430,66 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
   const isTarget = (l: string) => DEV_CHANNELS_OPTION_RX.test(l) && !/\bexit\b/i.test(l)
   if (lines.filter(isTarget).length !== 1) return null
   return isTarget(cursorLines[0]) ? ['Enter'] : null
+}
+
+// Keys that select "Yes, allow external imports" on the external CLAUDE.md
+// import consent, cursor-relative, or null -- meaning PARK, send nothing. Same
+// discipline as mcpTrustAcceptKeys: never by number (the option prefixes are
+// vendor copy), never a bare Enter on whatever is highlighted, and the refusal
+// row is excluded explicitly so a reworded layout cannot land on it. Whether
+// this agent MAY accept is not decided here -- see externalImportsApproved.
+export function externalImportsAcceptKeys(pane: string): string[] | null {
+  if (!pane || !pane.trim()) return null
+  if (!EXTERNAL_IMPORTS_TITLE_RX.test(pane)) return null
+  const lines = pane.split('\n')
+  const cursorIdx = lines.findIndex(l => l.includes(CURSOR_GLYPH))
+  if (cursorIdx < 0) return null
+  let first = cursorIdx
+  while (first > 0 && lines[first - 1].trim() !== '') first--
+  let last = cursorIdx
+  while (last < lines.length - 1 && lines[last + 1].trim() !== '') last++
+  const block = lines.slice(first, last + 1)
+
+  const isTarget = (l: string) => EXTERNAL_IMPORTS_YES_RX.test(l) && !/\bno,\s*disable\b/i.test(l)
+  const idx = block.findIndex(isTarget)
+  if (idx < 0) return null
+  // Ambiguity is a reason to stop, not to guess.
+  if (block.filter(isTarget).length !== 1) return null
+
+  const delta = idx - (cursorIdx - first)
+  const keys: string[] = []
+  for (let i = 0; i < Math.abs(delta); i++) keys.push(delta > 0 ? 'Down' : 'Up')
+  keys.push('Enter')
+  return keys
+}
+
+// The `.md` paths the external-import dialog shows, if it shows any. The panel
+// may list the imported files; whatever it lists must be on the approved list
+// too, so a pane naming a file the owner never approved is not accepted even
+// when the agent's own CLAUDE.md scan looked clean.
+export function externalImportPathsInPane(pane: string): string[] {
+  if (!pane) return []
+  const out = new Set<string>()
+  for (const m of pane.matchAll(/(?:^|[\s(`'"])(\/[^\s)`'"]+\.md)\b/g)) out.add(m[1])
+  return [...out]
+}
+
+// Pure decision: may an agent accept the external-import dialog by itself?
+// Yes only when ALL of these hold:
+//   - the owner approved at least one path (approvedExternalImports);
+//   - the agent's CLAUDE.md declares at least one external import, and every
+//     declared one is approved (an import added later is a new decision);
+//   - every .md path the dialog itself shows is approved.
+// Anything else -- no approval list, an unapproved import, nothing declared
+// (the dialog is then about a file we cannot see) -- returns false: park.
+export function externalImportsApproved(
+  declared: readonly string[],
+  approved: readonly string[],
+  panePaths: readonly string[],
+): boolean {
+  if (approved.length === 0 || declared.length === 0) return false
+  const ok = new Set(approved)
+  return declared.every(p => ok.has(p)) && panePaths.every(p => ok.has(p))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {
