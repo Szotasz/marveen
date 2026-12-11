@@ -11,6 +11,8 @@
 // meaning. The write entry is a registry WRITE: owner chat, Telegram inbound evidence, main session only
 // (routes/commands.ts), exactly like /model.
 
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { logger } from '../logger.js'
 import { registerCommand, type CommandContext } from './commands.js'
@@ -20,10 +22,11 @@ import { isKnownAgent, listAllAgentNames, readAgentRemoteConfig } from './agent-
 import { AGENT_NAME_RE } from '../config-registry.js'
 import { readAgentEffort, writeAgentEffort, effortWhenText, isEffortLevel } from './agent-effort.js'
 import {
-  ultracodeOn, ultracodeOff, sweepUltracode, ultracodeStatusLine, ultracodeView, readUltracodeState, ULTRACODE_FILE, ULTRACODE_DEFAULT_MINUTES,
+  ultracodeOn, ultracodeOff, sweepUltracode, ultracodeStatusLine, ultracodeView, readUltracodeState, startTicksFromProcStat,
+  ULTRACODE_FILE, ULTRACODE_DEFAULT_MINUTES,
   type UltracodeDeps,
 } from './agent-ultracode.js'
-import { agentRunState, agentSessionName, capturePane, getAgentRunningSince, mainAgentConfigDirIfSeparate } from './agent-process.js'
+import { agentRunState, agentSessionName, capturePane, panePidOf, mainAgentConfigDirIfSeparate } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { gatherGateInputs, sendSlashCommand } from './context-restart-gate-runner.js'
 import { switchVerdict, humanBusy } from './session-control.js'
@@ -97,6 +100,23 @@ function sessionOf(agent: string): string {
   return agent === MAIN_AGENT_ID ? MAIN_CHANNELS_SESSION : agentSessionName(agent)
 }
 
+/**
+ * The pane process of a session: "<pane pid>:<its start time>" (Linux: the start ticks from /proc/<pid>/stat; elsewhere
+ * `ps -o lstart=`), so a respawn (`respawn-pane -k` keeps the tmux session) and a reused pid both read as new. Null when
+ * the pane cannot be read.
+ */
+export function sessionIdentityOf(session: string, pidOf: (s: string) => number | null = panePidOf): string | null {
+  const pid = pidOf(session)
+  if (pid === null) return null
+  let start: string | null = null
+  try {
+    start = startTicksFromProcStat(readFileSync(`/proc/${pid}/stat`, 'utf-8'))
+  } catch {
+    try { start = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf-8', timeout: 3000 }).trim() || null } catch { start = null }
+  }
+  return `${pid}:${start ?? '?'}`
+}
+
 let ultracodeTimer: ReturnType<typeof setTimeout> | null = null
 
 export function scheduleUltracodeExpiry(untilMs: number | null, nowMs = Date.now()): void {
@@ -119,10 +139,8 @@ export const liveUltracodeDeps: UltracodeDeps = {
     if (readAgentRemoteConfig(agent).host) return 'remote'
     return agentRunState(agent) === 'running' ? 'running' : 'stopped'
   },
-  runningSince: (agent) => {
-    const s = agent === MAIN_AGENT_ID ? getAgentRunningSince(MAIN_AGENT_ID, MAIN_CHANNELS_SESSION) : getAgentRunningSince(agent)
-    return s === null ? null : s * 1000
-  },
+  sessionId: (agent) => sessionIdentityOf(sessionOf(agent)),
+  exists: (agent) => isKnownAgent(agent),
   quiet: (agent, nowMs) => {
     const { cfg, inputs } = gatherGateInputs(agent, nowMs)
     return switchVerdict(inputs, cfg)

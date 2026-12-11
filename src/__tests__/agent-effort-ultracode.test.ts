@@ -165,7 +165,9 @@ function fake(file: string, sessions: Record<string, FakeSession>, startMs = 1_0
     now: () => clock.now,
     file,
     runState: (a) => (sessions[a]?.remote ? 'remote' : sessions[a]?.running ? 'running' : 'stopped'),
-    runningSince: (a) => sessions[a]?.since ?? null,
+    // the pane process identity: these tests model a restart by a new start time
+    sessionId: (a) => (sessions[a]?.since == null ? null : `pane-${sessions[a].since}`),
+    exists: () => true,
     quiet: (a) => (sessions[a]?.busy ? { quiet: false, reason: sessions[a].busy as string } : { quiet: true }),
     send: async (a, cmd) => {
       sent.push([a, cmd])
@@ -365,7 +367,7 @@ describe('ultracode on/off', () => {
 
   it('the state file: hand-edited junk is dropped on read, never typed (names reach a tmux target)', () => {
     const f = freshFile()
-    writeUltracodeState({ vince: { on: true, until: null, set_at: 1, applied_at: null, expired: false, blocked_since: null, block_alert_at: null } }, f)
+    writeUltracodeState({ vince: { on: true, until: null, set_at: 1, applied_at: null, applied_session: null, owner_off: false, expired: false, blocked_since: null, block_alert_at: null } }, f)
     const raw = JSON.parse(readFileSync(f, 'utf-8'))
     raw['../x'] = raw.vince
     raw['bad'] = { on: 'yes' }

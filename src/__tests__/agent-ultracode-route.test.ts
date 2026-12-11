@@ -41,7 +41,8 @@ vi.mock('../web/agent-model-commands.js', async (importOriginal) => {
     now: () => box.now,
     file: join(sandbox.root, 'store', 'agent-ultracode.json'),
     runState: () => (s.running ? 'running' : 'stopped'),
-    runningSince: () => s.since,
+    sessionId: () => `pane-${s.since}`,
+    exists: () => true,
     quiet: () => (s.busy ? { quiet: false, reason: s.busy } : { quiet: true }),
     send: async (_agent, cmd) => {
       box.sent.push(cmd)
@@ -134,9 +135,12 @@ describe('PUT /api/agents/:name/ultracode: the owner gate', () => {
     expect((await put({ on: false }, TOKEN, ownerCookie())).status).toBe(200)
   })
 
-  it('an unknown agent is 404, for the owner and for the token alike; nothing written', async () => {
+  it('an unknown agent is 404 for the owner; the bare token is refused before the lookup (no probing names); nothing written', async () => {
     expect((await put({ on: true }, SESSION, {}, 'no-such-agent')).status).toBe(404)
-    expect((await put({ on: true }, TOKEN, {}, 'no-such-agent')).status).toBe(404)
+    expect(refusedByOwnerGate(await put({ on: true }, TOKEN, {}, 'no-such-agent'))).toBe(true)
+    // the effort PUT too
+    expect((await hit('PUT', '/api/agents/no-such-agent/effort', SESSION, { level: 'high' })).status).toBe(404)
+    expect(refusedByOwnerGate(await hit('PUT', '/api/agents/no-such-agent/effort', TOKEN, { level: 'high' }))).toBe(true)
     expect(existsSync(FILE)).toBe(false)
   })
 })

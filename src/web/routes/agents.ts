@@ -225,7 +225,6 @@ import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, re
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 import { agentEffortPayload, agentEffortPut } from '../agent-effort.js'
 import { ultracodeStatusLine, ultracodeView } from '../agent-ultracode.js'
-import { agentUltracodePut, liveUltracodeDeps } from '../agent-model-commands.js'
 import { mainAgentConfigDirIfSeparate as mainOwnConfigDir } from '../agent-process.js'
 
 const execFileAsync = promisify(execFile)
@@ -1884,35 +1883,29 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
-  // PUT /api/agents/:name/auto-restart -- set the per-agent auto-restart config.
-  // Accepts the main orchestrator id too (auto-restart applies to it as well).
-  // The body is MERGED over the stored config -- an omitted key keeps its
-  // value, and a valid dailyTime or intervalHours sent alone clears the other
-  // half of the schedule (see writeAutoRestartConfig) -- and the result is
-  // normalized server-side, so a partial/garbled VALUE is coerced to a safe
-  // config rather than rejected. An unknown KEY is a different story:
-  // normalization never looks at it, so it would vanish behind a 200 -- those
-  // are rejected loudly (see checkConfigPutFields).
   // AGENTEFFORT1211: GET/PUT /api/agents/:name/effort -- the agent's own AGENT_EFFORT_LEVEL entry (persistent, applied at
   // its next start; agent-effort.ts). GET is a read for every caller of the dashboard API, and also names the ultracode
-  // window (which only the owner's chat command switches). PUT needs the owner: the level is a cost decision, and the
-  // shared token is held by every agent.
+  // window. PUT needs the owner: the level is a cost decision, and the shared token is held by every agent. The owner
+  // gate runs BEFORE the agent lookup on the writes, so a token holder cannot probe agent names with them.
+  // The ultracode live wiring is imported lazily: agent-model-commands pulls main-model -> pending-write, whose module
+  // load reads notifyChannel, and this route module is loaded by tests that mock notify.js without it (review B1).
   const effortMatch = path.match(/^\/api\/agents\/([^/]+)\/effort$/)
   if (effortMatch && (method === 'GET' || method === 'PUT')) {
     const name = decodeURIComponent(effortMatch[1])
+    if (method === 'PUT' && !mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, "Changing an agent's effort level needs the dashboard login (an owner session).")
+      return true
+    }
     if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     const ownDir = name === MAIN_AGENT_ID ? mainOwnConfigDir() !== null : true
     if (method === 'GET') {
+      const { liveUltracodeDeps } = await import('../agent-model-commands.js')
       const now = liveUltracodeDeps.now()
       json(res, {
         ...agentEffortPayload(name, ownDir),
         ultracode: ultracodeStatusLine(name, now, liveUltracodeDeps.file),
         ultracodeState: ultracodeView(name, now, liveUltracodeDeps.file),
       })
-      return true
-    }
-    if (!mayActAsOwner(ctx.auth, req)) {
-      refuseOwner(res, "Changing an agent's effort level needs the dashboard login (an owner session).")
       return true
     }
     let data: unknown
@@ -1924,25 +1917,36 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   }
 
   // AGENTEFFORT1211: PUT /api/agents/:name/ultracode -- the dashboard's ultracode toggle, gated exactly like the effort
-  // PUT (owner only: ultracode multiplies the token cost). It runs the chat command's own path (agent-ultracode.ts on
-  // liveUltracodeDeps): the same state file, busy/pending handling, expiry timer, restart re-apply and expiry notice.
-  // Turning it on types into the agent's session when it is quiet, so this answer can take a few seconds.
+  // PUT (owner only, before the agent lookup: ultracode multiplies the token cost). It runs the chat command's own path
+  // (agent-ultracode.ts on liveUltracodeDeps): the same state file and lock, busy/pending handling, expiry timer,
+  // restart re-apply and expiry notice. Turning it on types into the agent's session when it is quiet, so this answer
+  // can take a few seconds.
   const ultracodeMatch = path.match(/^\/api\/agents\/([^/]+)\/ultracode$/)
   if (ultracodeMatch && method === 'PUT') {
     const name = decodeURIComponent(ultracodeMatch[1])
-    if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     if (!mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, "Switching an agent's ultracode needs the dashboard login (an owner session).")
       return true
     }
+    if (!isKnownAgent(name)) { json(res, { error: 'Agent not found' }, 404); return true }
     let data: unknown
     try { data = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'invalid JSON' }, 400); return true }
     setStoreWriteActor('dashboard')
+    const { agentUltracodePut, liveUltracodeDeps } = await import('../agent-model-commands.js')
     const out = await agentUltracodePut(name, data, liveUltracodeDeps)
     json(res, out.body, out.status)
     return true
   }
 
+  // PUT /api/agents/:name/auto-restart -- set the per-agent auto-restart config.
+  // Accepts the main orchestrator id too (auto-restart applies to it as well).
+  // The body is MERGED over the stored config -- an omitted key keeps its
+  // value, and a valid dailyTime or intervalHours sent alone clears the other
+  // half of the schedule (see writeAutoRestartConfig) -- and the result is
+  // normalized server-side, so a partial/garbled VALUE is coerced to a safe
+  // config rather than rejected. An unknown KEY is a different story:
+  // normalization never looks at it, so it would vanish behind a 200 -- those
+  // are rejected loudly (see checkConfigPutFields).
   const autoRestartMatch = path.match(/^\/api\/agents\/([^/]+)\/auto-restart$/)
   if (autoRestartMatch && method === 'PUT') {
     const name = decodeURIComponent(autoRestartMatch[1])
