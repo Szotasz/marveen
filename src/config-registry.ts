@@ -113,6 +113,11 @@ export interface SettingDefinition {
    */
   ownerGated?: boolean
   /**
+   * Optional: the refusal text of an ownerGated key, when the generic one (it names the network targets: "chooses where
+   * the token, a prompt or memory text is sent") is not true for it. English, like the other route errors.
+   */
+  ownerGatedReason?: string
+  /**
    * Optional (QUOTANOTICE1126): the key is a NETWORK TARGET (NETTARGETENV1104): its origin is recorded and a change is
    * told to the owner (src/net-target-notice.ts). Before this flag the notice took every `ownerGated` key as a target;
    * an owner-gated switch or number (QUOTA_NOTICE ...) is no target, so the two are named apart.
@@ -1227,6 +1232,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     // this the shared token (every agent holds it) went around that gate through POST /api/settings. Any change needs
     // the owner; the .env line keeps working (ownerGated, unlike loosens, does not make the key overrides-only).
     ownerGated: true,
+    ownerGatedReason: 'This setting sets how much every agent thinks per turn (its effort level), a cost decision: any ' +
+      'change needs the dashboard login (an owner session), not the shared token.',
   },
   {
     key: 'NOTIFY_SLACK_TARGET',

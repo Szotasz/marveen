@@ -208,14 +208,26 @@ describe('a respawn that keeps the tmux session (main agent: respawn-pane -k)', 
 })
 
 describe('an agent that no longer exists', () => {
-  it('its entry (a keep one too) is dropped by the sweep, nothing typed', async () => {
+  it('its entry (a keep one too) is dropped by the sweep; nothing typed when no session runs', async () => {
+    const f = freshFile()
+    const w = world(f, ['gone'])
+    await ultracodeOn('gone', 'keep', w.deps)
+    w.existing.delete('gone')
+    w.sessions.gone.running = false
+    w.typed.length = 0
+    await sweepUltracode(w.clock.now, w.deps)
+    expect(readUltracodeState(f).state.gone).toBeUndefined()
+    expect(w.typed).toEqual([])
+  })
+
+  it('a session that still runs gets the off typed before the entry goes (review round 2)', async () => {
     const f = freshFile()
     const w = world(f, ['gone'])
     await ultracodeOn('gone', 'keep', w.deps)
     w.existing.delete('gone')
     w.typed.length = 0
     await sweepUltracode(w.clock.now, w.deps)
+    expect(w.typed).toEqual(['gone: /effort ultracode off'])
     expect(readUltracodeState(f).state.gone).toBeUndefined()
-    expect(w.typed).toEqual([])
   })
 })

@@ -30,9 +30,18 @@
 // most per agent), and every write re-reads the file right before it (mutate()), so an operation never writes back a
 // snapshot it read before an await. The owner notices of a sweep are sent after the lock is released.
 //
-// AN UNREADABLE FILE (corrupt.ts) is never overwritten: the owner's off is still typed (kept in memory and retried by
-// the sweep when the session is busy), an on is refused (it could never expire), the status says "unknown", and the
-// sweep tells the owner once per distinct breakage.
+// AN UNREADABLE FILE (corrupt.ts) is never overwritten, and AN UNWRITABLE ONE (read-only dir, full disk, permission
+// drift; review round 2) cannot be: either way an off (the owner's or the expiry's) is still typed, and kept IN MEMORY
+// (memOffs) until the file can be written again, so a restart in between does not bring the on back; an on is refused
+// (it could never expire); the status says "unknown" (unreadable) or follows the in-memory off; the expiry timer is never
+// re-armed in the past (that was a ~1/s sweep loop), it backs off (ULTRACODE_RETRY_MS); and the owner is told once per
+// distinct breakage.
+//
+// THE LOCK AND THE OWNER'S COMMANDS: a sweep holds the lock while it types (per agent: the session's send lane, up to
+// ~60 s when a delivery is in it, the tmux call, and the 3 s answer read). An owner command that arrives meanwhile waits
+// for it, so a chat command can outlast the command hook's 90 s deferred-dispatch limit (marveen-commands.py
+// DEFERRED_DISPATCH_TIMEOUT) and get the hook's "maybe ran" reply although it still runs a little later. Documented,
+// not changed: an owner on/off must not interleave its typing with a sweep's.
 
 import { existsSync, readFileSync, mkdirSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -105,9 +114,21 @@ export function ultracodeActive(e: UltracodeEntry | undefined, nowMs: number): b
   return !!e && e.on && (e.until === null || nowMs < e.until)
 }
 
+/**
+ * Two pane-process identities ("<pid>:<start>") name the same session. A start time that could not be read ("<pid>:?",
+ * e.g. a `ps` timeout) is compared by the pid alone, so an intermittent read failure does not look like a restart.
+ */
+export function sameSession(a: string, b: string): boolean {
+  if (a === b) return true
+  const split = (x: string): [string, string] => { const i = x.indexOf(':'); return i < 0 ? [x, '?'] : [x.slice(0, i), x.slice(i + 1)] }
+  const [pa, sa] = split(a)
+  const [pb, sb] = split(b)
+  return pa === pb && (sa === '?' || sb === '?')
+}
+
 /** Typed into the pane process that runs now (an unknown identity on either side counts as the same). */
 function appliedHere(e: UltracodeEntry, sessionId: string | null): boolean {
-  return e.applied_at !== null && (e.applied_session === null || sessionId === null || e.applied_session === sessionId)
+  return e.applied_at !== null && (e.applied_session === null || sessionId === null || sameSession(e.applied_session, sessionId))
 }
 
 /**
@@ -205,33 +226,70 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return run
 }
 
-function earliestExpiry(state: UltracodeState): number | null {
-  const ends = Object.values(state).filter((e) => e.on && e.until !== null).map((e) => e.until as number)
-  return ends.length ? Math.min(...ends) : null
+/** The back-off when an end is due but cannot be processed (an unwritable file, a send that keeps failing). */
+export const ULTRACODE_RETRY_MS = 60_000
+
+/**
+ * When the expiry timer should fire: the earliest open window's end; an end already past (its expiry could not be
+ * written down, or its entry keeps failing) and any in-memory off waiting to be typed or written back get a retry in
+ * ULTRACODE_RETRY_MS, never a time in the past (the timer would fire at once, again and again).
+ */
+function nextArm(state: UltracodeState, nowMs: number, file: string): number | null {
+  const mem = memOffs.get(file)
+  let next: number | null = null
+  const consider = (t: number) => { next = next === null ? t : Math.min(next, t) }
+  for (const [agent, e] of Object.entries(state)) {
+    if (!e.on || e.until === null || mem?.has(agent)) continue
+    consider(e.until > nowMs ? e.until : nowMs + ULTRACODE_RETRY_MS)
+  }
+  if (mem && mem.size > 0) consider(nowMs + ULTRACODE_RETRY_MS)
+  return next
 }
 
-/** Re-reads the file, applies fn, writes it back and re-arms the timer. False (nothing written): the file is unreadable. */
-function mutate(deps: UltracodeDeps, fn: (state: UltracodeState) => void): boolean {
+type MutateResult = 'ok' | 'unreadable' | 'unwritable'
+
+/** The last write failure per file (its fs code), for the owner notice; cleared by the next successful write. */
+const writeFailure = new Map<string, string>()
+
+/**
+ * Re-reads the file, applies fn, writes it back and re-arms the timer. 'unreadable': nothing written (the file is not
+ * overwritten); 'unwritable': the write failed (read-only dir, full disk), logged and remembered for the owner notice.
+ */
+function mutate(deps: UltracodeDeps, fn: (state: UltracodeState) => void): MutateResult {
   const { state, error } = readUltracodeState(deps.file)
   if (error) {
     logger.warn({ file: deps.file, error }, 'agent-ultracode: state file unreadable, not overwritten')
-    return false
+    return 'unreadable'
   }
   fn(state)
-  writeUltracodeState(state, deps.file)
-  deps.scheduleExpiry(earliestExpiry(state))
-  return true
+  try {
+    writeUltracodeState(state, deps.file)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))
+    writeFailure.set(deps.file, code)
+    logger.warn({ file: deps.file, code }, 'agent-ultracode: state file not writable, the change is kept in memory')
+    return 'unwritable'
+  }
+  writeFailure.delete(deps.file)
+  deps.scheduleExpiry(nextArm(state, deps.now(), deps.file))
+  return 'ok'
 }
 
-/** The owner's offs that could not be written down (unreadable file, busy session), per file: the sweep types them. */
-const pendingOffs = new Map<string, Set<string>>()
-const pendingOffsOf = (file: string): Set<string> => {
-  let s = pendingOffs.get(file)
-  if (!s) { s = new Set(); pendingOffs.set(file, s) }
-  return s
+/**
+ * An off that could not be written down (unreadable or unwritable file), per file: typed when the session is idle, then
+ * kept until the file takes it (its entry removed), and while it is here the file's entry for that agent is ignored (a
+ * restart must not bring the on back). `set_at`: the entry it overrides is the one with this or an older set_at.
+ */
+interface MemOff { set_at: number; typed: boolean; expired: boolean; blocked_since: number | null; block_alert_at: number | null }
+const memOffs = new Map<string, Map<string, MemOff>>()
+const memOffsOf = (file: string): Map<string, MemOff> => {
+  let m = memOffs.get(file)
+  if (!m) { m = new Map(); memOffs.set(file, m) }
+  return m
 }
-/** The last unreadable-file breakage the owner was told about, per file (told once per breakage). */
+/** The last unreadable-file breakage and the last write failure the owner was told about, per file. */
 const corruptNotified = new Map<string, string>()
+const writeFailureNotified = new Map<string, string>()
 
 // ---- owner-facing text --------------------------------------------------------------------------------------------
 
@@ -255,7 +313,7 @@ function scheduledWarning(agent: string, deps: UltracodeDeps): string | null {
 }
 
 /** What happened, for a caller that renders its own text (the dashboard); `text` is the owner-chat reply. */
-export type UltracodeKind = 'applied' | 'unconfirmed' | 'kept' | 'busy' | 'not-running' | 'refused' | 'remote' | 'unreadable'
+export type UltracodeKind = 'applied' | 'unconfirmed' | 'kept' | 'busy' | 'not-running' | 'refused' | 'remote' | 'unreadable' | 'unwritable'
 export interface UltracodeResult { ok: boolean; kind: UltracodeKind; text: string; why?: string }
 
 // ---- /model <agent> ultracode on|off, and the dashboard toggle ----------------------------------------------------
@@ -269,7 +327,6 @@ async function onLocked(agent: string, minutes: number | 'keep' | undefined, dep
   const { state, error } = readUltracodeState(deps.file)
   // No file to keep the end in: an on could never expire. Refused (an off still works, see offLocked).
   if (error) return { ok: false, kind: 'unreadable', text: `Nem kapcsoltam be: az agent-ultracode.json olvashatatlan (${error}); lejárat nélkül nem kapcsolok be. Javítsd vagy töröld a fájlt.` }
-  pendingOffsOf(deps.file).delete(agent) // the owner's newer word
   const until = minutes === 'keep' ? null : now + (minutes ?? ULTRACODE_DEFAULT_MINUTES) * 60_000
   const prev = state[agent]
   const sid = deps.sessionId(agent)
@@ -280,7 +337,11 @@ async function onLocked(agent: string, minutes: number | 'keep' | undefined, dep
     applied_at: keep ? prev!.applied_at : null, applied_session: keep ? prev!.applied_session : null,
     owner_off: false, expired: false, blocked_since: null, block_alert_at: null,
   }
-  mutate(deps, (s) => { s[agent] = entry })
+  // An on that cannot be written down could never expire: refused before anything is typed.
+  if (mutate(deps, (s) => { s[agent] = entry }) !== 'ok') {
+    return { ok: false, kind: 'unwritable', text: `Nem kapcsoltam be: az agent-ultracode.json nem írható (${writeFailure.get(deps.file) ?? '?'}); lejárat nélkül nem kapcsolok be. Javítsd a jogosultságot vagy a lemezhelyet.` }
+  }
+  memOffsOf(deps.file).delete(agent) // the owner's newer word, now in the file
   const lines: string[] = []
   let kind: UltracodeKind = 'kept'
   if (keep) {
@@ -326,22 +387,30 @@ export function ultracodeOff(agent: string, deps: UltracodeDeps): Promise<Ultrac
 async function offLocked(agent: string, deps: UltracodeDeps): Promise<UltracodeResult> {
   const now = deps.now()
   const { state, error } = readUltracodeState(deps.file)
-  const warnText = error ? ` Figyelem: az agent-ultracode.json olvashatatlan (${error}); javítsd vagy töröld a fájlt.` : ''
   const prev = state[agent]
   // Typed even without an entry: the owner may have turned it on by hand in the session.
   const entry: UltracodeEntry = {
     on: false, until: null, set_at: now, applied_at: prev?.applied_at ?? null, applied_session: prev?.applied_session ?? null,
     owner_off: true, expired: false, blocked_since: null, block_alert_at: null,
   }
-  // An unreadable file is not overwritten: the off waits in memory instead (the sweep types it).
-  if (!error) mutate(deps, (s) => { s[agent] = entry })
+  // Written down if the file takes it; otherwise (unreadable: never overwritten; unwritable) kept in memory. The off is
+  // typed either way.
+  const persisted = !error && mutate(deps, (s) => { s[agent] = entry }) === 'ok'
+  const warnText = error
+    ? ` Figyelem: az agent-ultracode.json olvashatatlan (${error}); javítsd vagy töröld a fájlt.`
+    : persisted ? '' : ` Figyelem: az agent-ultracode.json nem írható (${writeFailure.get(deps.file) ?? '?'}); a kikapcsolást a memóriában tartom, amíg írható nem lesz.`
+  if (!persisted) memOffsOf(deps.file).set(agent, { set_at: now, typed: false, expired: false, blocked_since: null, block_alert_at: null })
   const out = await applyLive(agent, false, deps)
   if (out.kind === 'busy') {
-    if (error) pendingOffsOf(deps.file).add(agent)
     return { ok: true, kind: 'busy', text: `Kikapcsolás elmentve: ${agent} ${deps.humanBusy(out.reason)}; amint szabad, kikapcsolom, és szólok.${warnText}` }
   }
-  pendingOffsOf(deps.file).delete(agent)
-  if (!error) mutate(deps, (s) => { if (s[agent]?.on === false && s[agent].set_at === entry.set_at) delete s[agent] })
+  if (persisted) {
+    mutate(deps, (s) => { if (s[agent]?.on === false && s[agent].set_at === entry.set_at) delete s[agent] })
+  } else {
+    // typed; kept until the file takes the removal of the agent's entry (the sweep retries the write)
+    const m = memOffsOf(deps.file).get(agent)
+    if (m) m.typed = true
+  }
   if (out.kind === 'applied') return { ok: true, kind: 'applied', text: `Ultracode kikapcsolva: ${agent}.${warnText}` }
   if (out.kind === 'unconfirmed') return { ok: true, kind: 'unconfirmed', text: `Ultracode kikapcsolás elküldve: ${agent} (a Claude Code még nem igazolta vissza).${warnText}` }
   if (out.kind === 'remote') return { ok: true, kind: 'remote', text: `${agent} távoli gépen fut: a munkamenetébe nem gépelek; a bejegyzést töröltem, újraindulás után nem kapcsolom vissza.${warnText}` }
@@ -366,10 +435,12 @@ export interface UltracodeView {
 
 export function ultracodeView(agent: string, nowMs: number, file: string = ULTRACODE_FILE): UltracodeView | null {
   const { state, error } = readUltracodeState(file)
-  const pendingOff = pendingOffs.get(file)?.has(agent) === true
-  if (error) return { on: false, until: null, applied: false, offPending: pendingOff, unknown: true }
+  const mem = memOffs.get(file)?.get(agent)
+  if (error) return { on: false, until: null, applied: false, offPending: mem ? !mem.typed : false, unknown: true }
+  // an off the file could not take overrides the file's entry
+  if (mem) return { on: false, until: null, applied: false, offPending: !mem.typed }
   const e = state[agent]
-  if (!e) return pendingOff ? { on: false, until: null, applied: false, offPending: true } : null
+  if (!e) return null
   const on = ultracodeActive(e, nowMs)
   return { on, until: on ? e.until : null, applied: e.applied_at !== null, offPending: !on }
 }
@@ -379,7 +450,9 @@ export function ultracodeStatusLine(agent: string, nowMs: number, file: string =
   const { state, error } = readUltracodeState(file)
   if (error) return `ismeretlen (az agent-ultracode.json olvashatatlan: ${error})`
   const e = state[agent]
-  if (!e) return pendingOffs.get(file)?.has(agent) ? 'kikapcsolás folyamatban (a munkamenet foglalt)' : null
+  const mem = memOffs.get(file)?.get(agent)
+  if (mem) return mem.typed ? 'ki (az állapotfájl még nem vette át, a memóriában tartom)' : 'kikapcsolás folyamatban (a munkamenet foglalt)'
+  if (!e) return null
   if (!e.on) return 'kikapcsolás folyamatban (a munkamenet foglalt)'
   if (!ultracodeActive(e, nowMs)) return 'lejárt, kikapcsolás folyamatban'
   return `be, ${untilText(e, nowMs)}${e.applied_at === null ? ' (még nincs begépelve: a munkamenet foglalt vagy nem fut)' : ''}`
@@ -399,7 +472,9 @@ export async function sweepUltracode(nowMs: number, deps: UltracodeDeps): Promis
       await sweepLocked(nowMs, deps, out)
     } finally {
       const { state, error } = readUltracodeState(deps.file)
-      deps.scheduleExpiry(error ? null : earliestExpiry(state))
+      const now = deps.now()
+      // unreadable: no end is known; the in-memory offs (if any) still get their retry
+      deps.scheduleExpiry(error ? (memOffs.get(deps.file)?.size ? now + ULTRACODE_RETRY_MS : null) : nextArm(state, now, deps.file))
     }
     return out
   })
@@ -409,15 +484,12 @@ export async function sweepUltracode(nowMs: number, deps: UltracodeDeps): Promis
 }
 
 async function sweepLocked(nowMs: number, deps: UltracodeDeps, notes: string[]): Promise<void> {
-  // The owner's offs kept in memory (an unreadable file and a busy session at the time).
-  for (const agent of [...pendingOffsOf(deps.file)]) {
+  // The offs kept in memory (an unreadable or unwritable file at the time): typed once idle, then written back.
+  for (const [agent, m] of [...memOffsOf(deps.file)]) {
     try {
-      const out = await applyLive(agent, false, deps)
-      if (out.kind === 'busy') continue
-      pendingOffsOf(deps.file).delete(agent)
-      notes.push(`Ultracode kikapcsolva: ${agent}${out.kind === 'applied' ? '' : out.kind === 'unconfirmed' ? ' (a Claude Code nem igazolta vissza)' : ' (nem fut)'}.`)
+      await processMemOff(agent, m, nowMs, deps, notes)
     } catch (err) {
-      logger.warn({ err, agent }, 'agent-ultracode: pending off failed, retried next sweep')
+      logger.warn({ err: err instanceof Error ? err.message : String(err), agent }, 'agent-ultracode: in-memory off failed, retried next sweep')
     }
   }
   const { state, error } = readUltracodeState(deps.file)
@@ -432,13 +504,43 @@ async function sweepLocked(nowMs: number, deps: UltracodeDeps, notes: string[]):
     return
   }
   corruptNotified.delete(deps.file)
+  const mem = memOffsOf(deps.file)
   for (const agent of Object.keys(state)) {
+    if (mem.has(agent)) continue // its off is in memory: the file's entry is ignored until the file takes it
     try {
       await sweepEntry(agent, nowMs, deps, notes)
     } catch (err) {
       logger.warn({ err: err instanceof Error ? err.message : String(err), agent }, 'agent-ultracode: entry failed in this sweep, retried next sweep')
     }
   }
+  const failure = writeFailure.get(deps.file)
+  if (failure && writeFailureNotified.get(deps.file) !== failure) {
+    writeFailureNotified.set(deps.file, failure)
+    notes.push(`Ultracode: a store/agent-ultracode.json nem írható (${failure}). Kikapcsolni tudok (a memóriában tartom, amíg írható nem lesz), bekapcsolni nem. Javítsd a jogosultságot vagy a lemezhelyet.`)
+  }
+  if (!failure) writeFailureNotified.delete(deps.file)
+}
+
+/** One in-memory off: typed once the session is idle (the owner told), then the agent's entry removed from the file. */
+async function processMemOff(agent: string, m: MemOff, nowMs: number, deps: UltracodeDeps, notes: string[]): Promise<void> {
+  if (!m.typed) {
+    const running = deps.runState(agent) === 'running'
+    const out = running ? await applyLive(agent, false, deps) : null
+    if (out?.kind === 'busy') {
+      const blocked = m.blocked_since ?? nowMs
+      m.blocked_since = blocked
+      if (nowMs - blocked >= ULTRACODE_BLOCK_ALERT_MS && m.block_alert_at === null) {
+        m.block_alert_at = nowMs
+        notes.push(`Ultracode: ${agent} kikapcsolása ${Math.round((nowMs - blocked) / 60_000)} perce vár, mert a munkamenet foglalt (${deps.humanBusy(out.reason)}). Amint szabad, kikapcsolom.`)
+      }
+      return
+    }
+    m.typed = true
+    const how = out === null ? ' (nem fut)' : out.kind === 'unconfirmed' ? ' (a Claude Code nem igazolta vissza)' : ''
+    notes.push(m.expired ? `Ultracode lejárt: ${agent}, kikapcsolva${how}.` : `Ultracode kikapcsolva: ${agent}${how}.`)
+  }
+  // Written back: the entry this off overrides goes (a newer one, an on after it, stays), and the memory is done.
+  if (mutate(deps, (s) => { if (s[agent] && s[agent].set_at <= m.set_at) delete s[agent] }) === 'ok') memOffsOf(deps.file).delete(agent)
 }
 
 async function sweepEntry(agent: string, nowMs: number, deps: UltracodeDeps, notes: string[]): Promise<void> {
@@ -446,6 +548,11 @@ async function sweepEntry(agent: string, nowMs: number, deps: UltracodeDeps, not
   if (!e) return
   const same = (s: UltracodeState) => s[agent] !== undefined && s[agent].set_at === e!.set_at && s[agent].on === e!.on
   if (!deps.exists(agent)) {
+    // Its session may still run (deleted from the dashboard, the tmux session left): the off first, then the entry.
+    if (deps.runState(agent) === 'running') {
+      const out = await applyLive(agent, false, deps)
+      if (out.kind === 'busy') return // the next sweep tries again
+    }
     mutate(deps, (s) => { if (same(s)) delete s[agent] })
     logger.info({ agent }, 'agent-ultracode: entry of an agent that no longer exists dropped')
     return
@@ -453,7 +560,13 @@ async function sweepEntry(agent: string, nowMs: number, deps: UltracodeDeps, not
   // Expiry: the window is over, turn it off.
   if (e.on && e.until !== null && nowMs >= e.until) {
     const off: UltracodeEntry = { ...e, on: false, owner_off: false, expired: true, blocked_since: null, block_alert_at: null }
-    if (!mutate(deps, (s) => { if (same(s)) s[agent] = off })) return
+    if (mutate(deps, (s) => { if (same(s)) s[agent] = off }) !== 'ok') {
+      // The file cannot take the expiry: the off goes into memory and is typed now (the timer must not spin on it).
+      const m: MemOff = { set_at: e.set_at, typed: false, expired: true, blocked_since: null, block_alert_at: null }
+      memOffsOf(deps.file).set(agent, m)
+      await processMemOff(agent, m, nowMs, deps, notes)
+      return
+    }
     e = off
   }
   const sid = deps.sessionId(agent)
@@ -495,6 +608,8 @@ async function sweepEntry(agent: string, nowMs: number, deps: UltracodeDeps, not
 
 export function _resetUltracodeForTest(): void {
   lockTail = Promise.resolve()
-  pendingOffs.clear()
+  memOffs.clear()
+  writeFailure.clear()
   corruptNotified.clear()
+  writeFailureNotified.clear()
 }

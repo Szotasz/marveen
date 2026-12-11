@@ -59,7 +59,12 @@ describe(`${KEY} on the Settings route`, () => {
       const r = await call('POST', '/api/settings', { key: KEY, value: 'vince=max' }, auth)
       expect(r.status).toBe(403)
       expect(r.body.code).toBe('owner_session_required')
-      expect((await call('DELETE', `/api/settings/${KEY}`, undefined, auth)).status).toBe(403)
+      // its own reason (review round 2): not the network-target text, which is not true for an effort level
+      expect(r.body.error).toMatch(/effort level\), a cost decision/)
+      expect(r.body.error).not.toMatch(/where the token, a prompt or memory text is sent/)
+      const del = await call('DELETE', `/api/settings/${KEY}`, undefined, auth)
+      expect(del.status).toBe(403)
+      expect(del.body.error).toMatch(/a cost decision/)
     }
     expect((await call('POST', '/api/settings', { key: KEY, value: 'vince=max' }, { kind: 'token', tokenAgent: 'samu' }, { cookie: ownerCookie() })).status).toBe(403)
     expect(settings.get(KEY)).toBe('vince=high')
