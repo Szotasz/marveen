@@ -21,9 +21,16 @@ Levels: ok, warn (< DISK_WARN_GB, default 50), crit (< DISK_CRIT_GB, default
   - the level goes back to ok only above warn + RECOVER_MARGIN_GB (10 GB),
     with one "rendben" message; between warn and that margin nothing changes.
 
+Mount watch (--mount PATH, empty by default, so another install does nothing): an
+external volume can drop off without a sound. The watcher reads the mount table
+(not the folder: after a drop an empty mount-point folder may stay) and tells
+the owner and the main agent once when PATH stops being mounted and once when it
+is back. The last seen state sits in the same state file under "mount"; it moves
+only after the message went out, so a failed send is tried again at the next run.
+
 Exit code: 0 whenever it measured (an alert is not a failure); 1 only when it
-could not measure or not save its state, so the runner's failure streak
-catches a broken watcher.
+could not measure (free space or the mount table), could not send an alert, or
+could not save its state, so the runner's failure streak catches a broken watcher.
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 
@@ -85,6 +92,59 @@ def message(kind, free_gb, total_gb, warn_gb, crit_gb, dirs):
     return "\n".join(lines)
 
 
+MOUNT_COMMANDS = ["/sbin/mount", "/bin/mount", "/usr/bin/mount"]
+
+
+def read_mount_table(table_file=None):
+    """The text of the mount table, or None when it cannot be read. table_file: tests."""
+    try:
+        if table_file:
+            with open(table_file) as f:
+                return f.read()
+        cmd = next((c for c in MOUNT_COMMANDS if os.access(c, os.X_OK)), None)
+        if not cmd:
+            return None
+        r = subprocess.run([cmd], capture_output=True, text=True, timeout=30)
+        return r.stdout if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def is_mounted(path, table):
+    """True when the mount table lists PATH as a mount point. A line reads "DEV on PATH (opts)" on
+    macOS and "DEV on PATH type FS (opts)" from Linux mount(8); the match is the whole path, so
+    "/mnt/x" is not "/mnt/x 2"."""
+    target = os.path.normpath(path)
+    return any((" on %s (" % target) in line or (" on %s type " % target) in line for line in table.splitlines())
+
+
+def decide_mount(prev, path, mounted):
+    """-> (new_mount_state, message_kind or None). Pure: prev is the saved "mount" entry, or None.
+    No entry, or one for another path, counts as mounted, so a first run with the volume missing
+    tells it. message_kind is "unmounted" or "remounted"."""
+    was = prev.get("mounted", True) if isinstance(prev, dict) and prev.get("path") == path else True
+    state = {"path": path, "mounted": mounted}
+    if mounted == was:
+        return state, None
+    return state, ("remounted" if mounted else "unmounted")
+
+
+def mount_message(kind, path):
+    if kind == "remounted":
+        return "Külső lemez: a %s kötet ismét csatolva." % path
+    return ("Külső lemez: a %s kötet nincs csatolva. Ami rajta van, addig nem érhető el (adat nem vész el). "
+            "Teendő: csatold újra a lemezt." % path)
+
+
+def load_state(path):
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
 def save_state(path, state):
     d = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".disk-free-watch-")
@@ -123,7 +183,41 @@ def main(argv=None):
     ap.add_argument("--free-gb", type=float, help="tests: use this instead of measuring")
     ap.add_argument("--dry-run", action="store_true", help="print the message instead of sending it")
     ap.add_argument("--root", default=ROOT, help="tests: the install root (notify.sh, store/.dashboard-token)")
+    ap.add_argument("--mount", default="", help="a volume that must stay mounted (e.g. /Volumes/External); empty: no mount watch")
+    ap.add_argument("--mount-table", help="tests: read the mount table from this file instead of mount(8)")
     args = ap.parse_args(argv)
+    # The mount watch first and on its own: a free-space failure below must not hide a dropped volume.
+    mount_failed = False
+    mount_state = None  # the "mount" entry to save; None keeps the saved one
+    # Without --mount the state is read where it always was, after the free-space measure.
+    prev_all = load_state(args.state) if args.mount else None
+    if args.mount:
+        table = read_mount_table(args.mount_table)
+        if table is None:
+            print("disk-free-watch: cannot read the mount table for %s" % args.mount, file=sys.stderr)
+            mount_failed = True
+        else:
+            new_mount, mount_kind = decide_mount(prev_all.get("mount"), args.mount, is_mounted(args.mount, table))
+            if mount_kind:
+                text = mount_message(mount_kind, args.mount)
+                if args.dry_run:
+                    print(text)
+                    mount_state = new_mount
+                elif send(text, args.root):
+                    mount_state = new_mount
+                else:
+                    print("disk-free-watch: %s %s, the alert could NOT be sent" % (args.mount, mount_kind), file=sys.stderr)
+                    mount_failed = True
+            else:
+                mount_state = new_mount
+    if mount_state is not None and mount_state != prev_all.get("mount"):
+        # Saved now, so a free-space failure below cannot make the next run say it again.
+        try:
+            save_state(args.state, dict(prev_all, mount=mount_state))
+        except OSError as e:
+            print("disk-free-watch: cannot save state: %s" % e, file=sys.stderr)
+            return 1
+        prev_all = dict(prev_all, mount=mount_state)
     warn_gb = float(os.environ.get("DISK_WARN_GB", "50"))
     crit_gb = float(os.environ.get("DISK_CRIT_GB", "20"))
     try:
@@ -132,12 +226,12 @@ def main(argv=None):
         print("disk-free-watch: cannot measure %s: %s" % (args.path, e), file=sys.stderr)
         return 1
     free_gb = args.free_gb if args.free_gb is not None else usage.free / GB
-    try:
-        prev = json.load(open(args.state))
-    except (OSError, ValueError):
-        prev = {}
-    prev = prev if isinstance(prev, dict) else {}
+    if prev_all is None:
+        prev_all = load_state(args.state)
+    prev = prev_all
     state, kind = decide(prev, free_gb, int(time.time()), warn_gb, crit_gb)
+    if "mount" in prev_all:
+        state["mount"] = prev_all["mount"]
     if kind:
         dirs = [] if kind == "recovered" else [(p, du_gb(p)) for p in KNOWN_DIRS]
         text = message(kind, free_gb, usage.total / GB, warn_gb, crit_gb, dirs)
@@ -154,6 +248,8 @@ def main(argv=None):
         print("disk-free-watch: cannot save state: %s" % e, file=sys.stderr)
         return 1
     print("disk-free-watch: %.1f GB free, level %s%s" % (free_gb, state["level"], (", sent " + kind) if kind else ""))
+    if mount_failed:
+        return 1
     return 0
 
 
