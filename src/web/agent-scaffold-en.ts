@@ -669,7 +669,19 @@ export function buildStrictApiBodyEn(name: string, f: ScaffoldFrags): string {
   ].join('\n')
 }
 
-export function buildApiHelperBodyEn(name: string, f: ScaffoldFrags): string {
+export function buildApiHelperBodyEn(name: string, f: ScaffoldFrags, reference: string): string {
+  return [
+    '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
+    `EVERY dashboard call goes through the helper: \`${f.apiHelper} <verb>\` (verbs: \`--help\`); do not run token curl. The helper reads the token; never put it on the command line.`,
+    'Pass text only from a file: first Write into your own file below, then pass its path; never put text on the command line.',
+    ONE_FILE_ONE_SEND_EN,
+    `Recipe placeholders: AGENT = \`${name}\`; MAIN_AGENT = \`${f.mainAgentId}\`; HELPER = \`${f.apiHelper}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+    `Recipes and error handling: read \`${reference}\` when needed; replace the uppercase placeholders with the values above.`,
+  ].join('\n')
+}
+
+// Migration baseline only; strict-api keeps the shared recipes above.
+export function buildLegacyApiHelperBodyEn(name: string, f: ScaffoldFrags): string {
   return [
     '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
     '',
@@ -1207,13 +1219,6 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
       `- Before saving a memory that changes a state, find the old one (\`memory-search ${name} KULCSSZO --strict\`) and fix it in the same round: your own fully stale row with \`--supersedes <old-id>\` or \`memory-retract <id> ${name}\`; a partly valid one with \`memory-update\`, sending the full old text with a dated OUTDATED note.`,
       '- Do not retract or rewrite someone else\'s row: tell its owner. Never retract a row that carries a Q/D/B id, and do not name it in `supersedes` either.',
       '- Retract only if every piece of the row exists elsewhere; when in doubt, the OUTDATED note. If the fact is also written in a skill or CLAUDE.md, fix that too; do not save a rule as a memory that is already written there word for word. Save a present-tense state with its date.',
-    ]
-    case 'api-helper': return [
-      '## Dashboard calls: the helper',
-      `- Every dashboard call goes through the helper: \`${F.apiHelper} <verb>\` (verbs: \`--help\`). This overrides the token curl recipes in this file: do not run a token curl.`,
-      '- Text goes only through a file (Write into your own folder\'s api-memoria.txt, api-naplo.txt, api-uzenet.txt); one file, one send: never prepare two in parallel.',
-      `- Common: \`memory-save ${name} <tier> "<keywords>" <file>\`, \`memory-search ${name} KULCSSZO [--strict]\`, \`memory-move <ID> <tier> ${name}\`, \`daily-log ${name} <file>\`, \`message ${name} <recipient> <file>\`. The first line of a search is the \`X-Memory-Search\` header: \`relaxed=true\` is an approximation, not evidence; \`MISSING\`: the search never ran.`,
-      '- Only the main agent writes schedules; there is no delete verb (owner\'s decision). Exit: 0 fine; 1 server error; 2 bad call or no token, nothing was sent; 3 unreachable (on a write, read back before retrying).',
     ]
     default: throw new Error(`compactLinesEn: unknown section ${id}`)
   }

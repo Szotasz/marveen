@@ -255,14 +255,23 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `updated` the same text with block `name` regenerated. Writes only when the
  * text changes; in every case records the generated body, and before a
  * write rescues the hand-written lines of the block (see the header comment).
+ * `legacyBody`, when supplied by a migrating section, recognizes its old template(s) with hand-line insertions
+ * even without a full body record. Other sections retain the existing preservation policy.
  * Returns true when the file was written.
  */
-export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR): boolean {
+export function writeGeneratedClaudeMd(path: string, existing: string, updated: string, name: string, storeDir: string = STORE_DIR, legacyBody?: string | string[]): boolean {
   if (updated === existing) {
     recordBody(storeDir, path, name, generatedBlockBody(updated, name))
     return false
   }
-  const recorded = readRecords(storeDir)[resolve(path)]?.[name]
+  // A section may supply its previous template for first regeneration without a body record.
+  // Use it only when the old block is that template with insertions; unrelated stale text keeps the existing guard.
+  const oldBody = generatedBlockBody(existing, name)
+  const baselines = legacyBody === undefined ? [] : typeof legacyBody === 'string' ? [legacyBody] : legacyBody
+  const baseline = oldBody === null ? undefined : baselines.find(body => isInsertionOf(oldBody, body))
+  const fallback = baseline === undefined ? undefined : { body: baseline }
+  const stored = readRecords(storeDir)[resolve(path)]?.[name]
+  const recorded = typeof stored === 'object' ? stored : fallback ?? stored
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
   atomicWriteFileSync(path, text)
   recordBody(storeDir, path, name, generatedBlockBody(text, name))

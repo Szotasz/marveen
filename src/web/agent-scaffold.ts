@@ -1,3 +1,4 @@
+import { agentCanReadApiHelperReference } from './api-helper-reference-access.js'
 import { scaffoldCodexHome } from './agent-engine.js'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync, rmSync, watchFile, unwatchFile, realpathSync } from 'node:fs'
 import { readRemovedDefaultTasks, markDefaultTaskRemoved } from './scheduled-tasks-io.js'
@@ -30,7 +31,7 @@ import { seedSourceFor } from './seed-lang.js'
 import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
-  buildMemorySearchLabelBodyEn, buildMemoryFactChangeBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn,
+  buildMemorySearchLabelBodyEn, buildMemoryFactChangeBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn, buildLegacyApiHelperBodyEn,
   type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
@@ -209,13 +210,6 @@ function compactLines(id: string, name: string): string[] {
       `- Állapotot változtató emlék mentése előtt keresd meg a régit (\`memory-search ${name} KULCSSZO --strict\`), és ugyanabban a körben javítsd: a saját, teljesen elavult sort \`--supersedes <régi-id>\` kapcsolóval vagy \`memory-retract <id> ${name}\`; a részben érvényeset \`memory-update\`-tel, a teljes régi szöveggel és dátumos ELAVULT-jelöléssel.`,
       '- Idegen sort ne vonj vissza és ne írj át: szólj a gazdájának. Q/D/B azonosítós sort soha ne vonj vissza, és `supersedes`-ben se add meg.',
       '- Csak akkor vonj vissza, ha a sor minden adata megvan máshol; kétség esetén ELAVULT-jelölés. Ha a tény skillben vagy CLAUDE.md-ben is áll, azt is javítsd; ott szó szerint álló szabályt ne ments emlékként. Jelen idejű állapotot dátummal ments.',
-    ]
-    case 'api-helper': return [
-      '## Dashboard-hívások: a segéd',
-      `- Minden dashboard-hívás a segéden megy: \`${apiHelper} <ige>\` (igék: \`--help\`). Ez felülírja a fájl tokenes curl-receptjeit: tokenes curl-t ne futtass.`,
-      '- A szöveget csak fájlból adod át (Write a saját mappád api-memoria.txt, api-naplo.txt, api-uzenet.txt fájljába); egy fájl, egy küldés: kettőt párhuzamosan ne készíts elő.',
-      `- Gyakori: \`memory-save ${name} <tier> "<kulcsszavak>" <fájl>\`, \`memory-search ${name} KULCSSZO [--strict]\`, \`memory-move <ID> <tier> ${name}\`, \`daily-log ${name} <fájl>\`, \`message ${name} <címzett> <fájl>\`. A keresés első sora az \`X-Memory-Search\` fejléc: \`relaxed=true\` közelítés, nem bizonyíték; \`MISSING\`: a keresés el sem indult.`,
-      '- Ütemezést csak a fő ágens ír; törlő ige nincs (gazda-döntés). Kilépés: 0 rendben; 1 szerverhiba; 2 rossz hívás vagy nincs token, semmi nem ment el; 3 nem érhető el (írásnál ismétlés előtt olvass vissza).',
     ]
     default: throw new Error(`compactLines: unknown section ${id}`)
   }
@@ -6179,7 +6173,7 @@ const STRICT_API_BLOCK_RE = new RegExp(
   `${STRICT_API_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${STRICT_API_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-// The recipe list both the strict-api block and the api-helper block carry: the calls of the creation-time body
+// The strict-api recipe list (also retained in the pre-#3486 api-helper migration baseline): creation-time calls
 // (memory save, search, hot list, move, daily log, message), each text from its fixed per-kind file.
 function helperBodyRecipeLines(name: string): string[] {
   return [
@@ -6245,8 +6239,31 @@ const API_HELPER_BLOCK_RE = new RegExp(
   `${API_HELPER_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${API_HELPER_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
+// Refs #3486: shorten only after proving access as the agent; otherwise keep every recipe inline.
 export function buildApiHelperBody(name: string): string {
-  if (agentTextLang() === 'en') return buildApiHelperBodyEn(name, scaffoldFrags(name))
+  const reference = join(PROJECT_ROOT, 'docs', 'rules', `api-helper.${agentTextLang()}.md`)
+  if (!agentCanReadApiHelperReference(reference, join(agentDir(name), 'agent-config.json'))) {
+    return buildLegacyApiHelperBody(name)
+  }
+  return buildApiHelperReferenceBody(name)
+}
+
+function buildApiHelperReferenceBody(name: string): string {
+  const reference = join(PROJECT_ROOT, 'docs', 'rules', `api-helper.${agentTextLang()}.md`)
+  if (agentTextLang() === 'en') return buildApiHelperBodyEn(name, scaffoldFrags(name), reference)
+  return [
+    '## Dashboard-hívások: a segéd (ez ÍRJA FELÜL a curl-recepteket)',
+    `MINDEN dashboard-hívás a segéden megy: \`${apiHelper} <verb>\` (igék: \`--help\`); tokenes curl-t ne futtass. A tokent a segéd olvassa, soha ne tedd parancssorba.`,
+    'Szöveget csak fájlból adj át: előbb Write a saját alábbi fájlodba, majd a fájl útját add át; szöveget soha ne tegyél parancssorba.',
+    ONE_FILE_ONE_SEND,
+    `Recept-helyettesítők: AGENT = \`${name}\`; MAIN_AGENT = \`${MAIN_AGENT_ID}\`; HELPER = \`${apiHelper}\`; MEMORY_FILE = \`${shellWord(apiPayloadPath(name, 'memoria'))}\`; LOG_FILE = \`${shellWord(apiPayloadPath(name, 'naplo'))}\`; MESSAGE_FILE = \`${shellWord(apiPayloadPath(name, 'uzenet'))}\`.`,
+    `Receptek és hibakezelés: olvasd el szükség esetén a \`${reference}\` fájlt; a nagybetűs helyettesítőket a fenti értékekre cseréld.`,
+  ].join('\n')
+}
+
+// Complete inline fallback; also recognizes old long blocks with inserted hand-written lines.
+export function buildLegacyApiHelperBody(name: string): string {
+  if (agentTextLang() === 'en') return buildLegacyApiHelperBodyEn(name, scaffoldFrags(name))
   return [
     '## Dashboard-hívások: a segéd (ez ÍRJA FELÜL a curl-recepteket)',
     '',
@@ -6286,7 +6303,7 @@ export function ensureApiHelperSection(name: string): void {
   const hasBlock = API_HELPER_BLOCK_RE.test(existing)
   let updated: string
   if (!agentRunsStrict(name) && agentUsesApiHelper(name)) {
-    const block = sectionBlock(claudeMdPath, API_HELPER_BEGIN, API_HELPER_END, API_HELPER_BLOCK_RE, buildApiHelperBody(name), 'api-helper', name)
+    const block = `${API_HELPER_BEGIN}\n${buildApiHelperBody(name)}\n${API_HELPER_END}`
     updated = hasBlock
       ? existing.replace(API_HELPER_BLOCK_RE, () => block)
       : existing.trimEnd() + '\n\n' + block + '\n'
@@ -6296,7 +6313,9 @@ export function ensureApiHelperSection(name: string): void {
     if (!updated.endsWith('\n')) updated += '\n'
   }
 
-  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper')
+  writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper', STORE_DIR, [
+    `\n${buildLegacyApiHelperBody(name)}\n`, `\n${buildApiHelperReferenceBody(name)}\n`,
+  ])
 }
 
 export function ensureStrictApiSection(name: string): void {
