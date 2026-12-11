@@ -1038,6 +1038,8 @@ describe('marveen-commands.py: Slack owner commands (SLACKCMD1211)', () => {
     ['two messages in one prompt', () => sl('!status') + '\n' + sl('szia', { ts: '1765450001.000100' })],
     ['plain text', () => sl('mi a helyzet?')],
     ['"! status" with a space', () => sl('! status')],
+    // review F5: over 64 KiB as the hook's ASCII JSON, it used to come back as "the dashboard is down", turn blocked
+    ['a body over 4096 characters', () => sl('!board ' + '\u{1F600}'.repeat(6000))],
   ])('passed through untouched, nothing dispatched or sent: %s', async (_label, prompt) => {
     dispatchReply = () => ({ status: 200, body: { handled: true, outcome: 'ran', replies: ['x'] } })
     const r = await run(prompt())

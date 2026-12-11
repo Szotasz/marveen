@@ -50,6 +50,11 @@ SLACK_MESSAGE_KEYS = frozenset({"source", "chat_id", "message_id", "user", "user
 SLACK_REQUIRED_KEYS = frozenset({"source", "chat_id", "message_id", "user_id", "ts"})
 SLACK_DM_RX = re.compile(r'D[A-Z0-9]{6,}')
 SLACK_TS_RX = re.compile(r'[0-9]{9,11}\.[0-9]{6}')
+# Telegram's message cap. Slack takes ~40k characters, and the command hook sends the body to the dashboard as ASCII
+# JSON (up to 12 bytes per character), so a longer one could pass the route's 64 KiB body cap, come back as an HTTP
+# 400, and be answered as "the dashboard is down" with the turn blocked (the review's F5). A longer "!word ..." is not
+# a command: the model gets it, as any message.
+SLACK_MAX_COMMAND_CHARS = 4096
 
 
 def slack_attrs(attrs):
@@ -70,7 +75,7 @@ def slack_attrs(attrs):
 
 def slack_command(attrs, body):
     """(attrs, "/word ...") for a single-line "!word" (or "/word") in a Slack DM block, else None."""
-    if "\n" in body or not SLACK_COMMAND_RX.match(body) or slack_attrs(attrs) is None:
+    if len(body) > SLACK_MAX_COMMAND_CHARS or "\n" in body or not SLACK_COMMAND_RX.match(body) or slack_attrs(attrs) is None:
         return None
     return attrs, "/" + body[1:]
 

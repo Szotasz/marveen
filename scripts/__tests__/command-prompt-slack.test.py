@@ -46,6 +46,8 @@ def main():
     check("in a thread of the DM", body_of(block("!queue", SLACK + ' thread_ts="1765440000.000100"')), "/queue")
     check("provider of a Slack block", cp.provider(cp.command_block(block("!status"))[0]), "slack")
     check("slack_attrs gives the ids", (cp.slack_attrs(SLACK) or {}).get("user_id"), "U0OWNER01")
+    at_cap = "!stop " + "\U0001F600" * (cp.SLACK_MAX_COMMAND_CHARS - 6)
+    check("a body of exactly the cap", body_of(block(at_cap)), "/" + at_cap[1:])
 
     # refused: not a command, not a DM, not a plain message
     for label, prompt in [
@@ -63,6 +65,7 @@ def main():
         ("a malformed ts", block("!status", SLACK.replace(f'ts="{TS}"', 'ts="17654"').replace(f'message_id="{TS}"', 'message_id="17654"'))),
         ("a malformed thread_ts", block("!status", SLACK + ' thread_ts="x"')),
         ("a quote smuggled into a value", block("!status", SLACK.replace('user="Péter"', 'user="P" user_id="U0OWNER01"'))),
+        ("over the cap (review F5)", block("!board " + "\U0001F600" * cp.SLACK_MAX_COMMAND_CHARS)),
         ("two blocks", block("!status") + "\n" + block("szia")),
         ("no block", "!status"),
     ]:
