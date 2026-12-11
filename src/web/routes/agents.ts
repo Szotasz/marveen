@@ -889,9 +889,6 @@ export async function startAgentAndKeepUp(name: string, opts: StartOpts = {}): P
   return result
 }
 
-/** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
- *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
- *  returned body; the caller decides who sees it. */
 // INVITELINKLIST1201: the bot @username an invite link needs. The config readers carry no username for a sub-agent
 // (readAgentTelegramConfig never sets it), so it is asked from Telegram with the channel token. The invite LIST used
 // only the config reader, so a sub-agent's invites came back without a link: the owner saw "no username" and no copy
@@ -904,10 +901,17 @@ const botNameCache = new Map<string, string>()
 // The agent summary is polled; on a miss it starts one background lookup, and after a failed one waits this long.
 const BOT_NAME_WARM_RETRY_MS = 5 * 60 * 1000
 const botNameWarm = new Map<string, number>()
+// One getMe per agent + token at a time: the list, the summary and a create share the lookup that is already running.
+const botNameInflight = new Map<string, Promise<string | undefined>>()
+// How long the invite LIST waits for an uncached name. The getMe fetch has no timeout of its own, so on a host where
+// api.telegram.org is slow or blocked an unbounded wait would hold every opening of the list until the fetch fails.
+// Past this the list answers without a link; the lookup runs on and fills the cache for the next opening.
+export const INVITE_LIST_BOT_NAME_WAIT_MS = 1500
 
 export function clearInviteBotNameCache(): void {
   botNameCache.clear()
   botNameWarm.clear()
+  botNameInflight.clear()
 }
 
 function telegramBotNameKey(name: string, token: string): string {
@@ -924,7 +928,31 @@ export function primeTelegramBotName(name: string, token: string, botName: strin
   if (botName) botNameCache.set(telegramBotNameKey(name, token), botName)
 }
 
-export async function resolveTelegramBotName(name: string): Promise<string | undefined> {
+// The getMe lookup itself, shared while it runs. A found name is cached; a failure is not (the next call asks again).
+// The log line carries no error text: a fetch error could carry the request URL, and the token is in that URL.
+function lookupTelegramBotName(name: string, key: string, token: string): Promise<string | undefined> {
+  const running = botNameInflight.get(key)
+  if (running) return running
+  const p = (async (): Promise<string | undefined> => {
+    try {
+      const r = await getProvider('telegram').validateToken(token)
+      if (r.ok && r.botName) {
+        botNameCache.set(key, r.botName)
+        return r.botName
+      }
+    } catch (err) {
+      logger.warn({ agent: name, errName: err instanceof Error ? err.name : typeof err }, 'invite: the bot username lookup failed')
+    }
+    return undefined
+  })()
+  botNameInflight.set(key, p)
+  void p.finally(() => { if (botNameInflight.get(key) === p) botNameInflight.delete(key) })
+  return p
+}
+
+/** The bot name for an invite link. With `waitMs`, an uncached lookup is awaited at most that long: past it the answer
+ *  is undefined, and the lookup goes on in the background (it fills the cache when Telegram answers). */
+export async function resolveTelegramBotName(name: string, opts: { waitMs?: number } = {}): Promise<string | undefined> {
   const configured = name === MAIN_AGENT_ID
     ? readMarveenTelegramConfig().botUsername
     : readAgentTelegramConfig(name).botUsername
@@ -934,16 +962,18 @@ export async function resolveTelegramBotName(name: string): Promise<string | und
   const key = telegramBotNameKey(name, token)
   const hit = botNameCache.get(key)
   if (hit) return hit
+  const pending = lookupTelegramBotName(name, key, token)
+  if (opts.waitMs === undefined) return pending
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), opts.waitMs)
+    timer.unref?.()
+  })
   try {
-    const r = await getProvider('telegram').validateToken(token)
-    if (r.ok && r.botName) {
-      botNameCache.set(key, r.botName)
-      return r.botName
-    }
-  } catch (err) {
-    logger.warn({ err, agent: name }, 'invite: the bot username lookup failed')
+    return await Promise.race([pending, late])
+  } finally {
+    clearTimeout(timer)
   }
-  return undefined
 }
 
 /** For the polled agent summary: the known name at once, no network; on a miss one background lookup. */
@@ -961,6 +991,9 @@ export function peekTelegramBotName(name: string): string | undefined {
   return undefined
 }
 
+/** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
+ *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
+ *  returned body; the caller decides who sees it. */
 export async function issueAgentChannelInvite(name: string, provider: ChannelProviderType): Promise<{ status: number; body: Record<string, unknown> }> {
   let botName: string | undefined
   if (provider === 'telegram') {
@@ -2270,7 +2303,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const accessPath = resolveAccessPath(name, provider)
     let botName: string | undefined
     if (provider === 'telegram') {
-      botName = await resolveTelegramBotName(name)
+      // INVITELINKLIST1201: bounded, so a slow or blocked api.telegram.org cannot hold the list (after the owner gate).
+      botName = await resolveTelegramBotName(name, { waitMs: INVITE_LIST_BOT_NAME_WAIT_MS })
     }
     const cleanBotName = botName?.replace(/^@/, '')
     const items = listInvites(accessPath).map((inv) => ({

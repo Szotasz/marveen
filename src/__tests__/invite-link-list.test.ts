@@ -3,10 +3,13 @@
 //    which is never set for a sub-agent, so the list came back without deepLink. Create (POST) asked Telegram with the
 //    channel token. Both now share resolveTelegramBotName (a found name cached per agent + token hash for the life of
 //    the process, a miss not cached). primeTelegramBotName (channel setup) fills the cache; peekTelegramBotName (the
-//    polled agent summary) reads it without network and on a miss starts one background lookup.
+//    polled agent summary) reads it without network and on a miss starts one background lookup. The list waits for an
+//    uncached name at most INVITE_LIST_BOT_NAME_WAIT_MS (getMe has no timeout of its own); one lookup runs per agent +
+//    token at a time. The call sites are pinned too: the setup's prime, the summary's "@name", the owner gate first.
 // 2. Client: the only copy of the link was a navigator.clipboard.writeText after creating it, which does not exist on a
 //    plain-http dashboard (no secure context), so it failed silently. Now copyTextToClipboard falls back to a textarea
-//    + execCommand('copy'), and the list falls back to the link the POST answered (inviteLinksByToken).
+//    + execCommand('copy'), and the list falls back to the link the POST answered (inviteLinksByToken). The list's own
+//    copy button goes through the same helper, and its link text is escaped.
 // Every channel directory is a temp folder; the token is made up; validateToken is a recorder (no network).
 // The client functions are sliced out of web/app.js and run in node:vm with a small hand-made DOM (no jsdom here).
 //
@@ -26,6 +29,9 @@ const h = vi.hoisted(() => ({
   calls: [] as string[],
   validation: { ok: true, botName: 'TesztMeghivoBot' } as { ok: boolean; botName?: string; error?: string },
   throws: false,
+  // When set, validateToken answers with this promise (a getMe that hangs until the test releases it).
+  pending: null as Promise<{ ok: boolean; botName?: string; error?: string }> | null,
+  agents: [] as string[],
 }))
 h.root = mkdtempSync(join(tmpdir(), 'invite-link-list-'))
 afterAll(() => { rmSync(h.root, { recursive: true, force: true }) })
@@ -37,13 +43,29 @@ vi.mock('../channel-provider.js', async (orig) => ({
     validateToken: async (t: string) => {
       h.calls.push(t)
       if (h.throws) throw new Error('network down (test)')
+      if (h.pending) return h.pending
       return h.validation
     },
   }),
+  // setupAgentChannel's busy probe of a new token: a recorder, no network.
+  checkTelegramTokenBusy: async () => ({ busy: false }),
 }))
 vi.mock('../web/agent-config.js', async (orig) => ({
   ...(await orig<typeof import('../web/agent-config.js')>()),
   agentDir: (n: string) => join(h.root, n),
+  listAgentNames: () => [...h.agents],
+  // setupAgentChannel's provider write (its own agentDir, inside the module): not under test here.
+  writeAgentChannelProvider: () => {},
+}))
+// setupAgentChannel greets the new bot; the agent summary probes tmux. Neither may leave the test.
+vi.mock('../web/telegram.js', async (orig) => ({
+  ...(await orig<typeof import('../web/telegram.js')>()),
+  sendWelcomeMessage: async () => {},
+}))
+vi.mock('../web/agent-process.js', async (orig) => ({
+  ...(await orig<typeof import('../web/agent-process.js')>()),
+  isAgentRunning: () => false,
+  capturePane: () => null,
 }))
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -55,6 +77,9 @@ const STYLE_CSS = process.env.INVITE_TEST_STYLE_CSS || join(ROOT, 'web', 'style.
 const agents = await import(/* @vite-ignore */ AGENTS_MODULE) as typeof import('../web/routes/agents.js')
 const { tryHandleAgents } = agents
 const { PROJECT_ROOT } = await import('../config.js')
+// The owner-gate refusal is audited in the database: an in-memory one, nothing on disk.
+const { initDatabase } = await import('../db.js')
+initDatabase(':memory:')
 
 // A made-up token in the Telegram shape (not a real bot).
 const FAKE_TOKEN = ['7000002', ':AAF', 'inviteListFakeTokenNotReal000'].join('')
@@ -89,6 +114,8 @@ beforeEach(() => {
   h.calls.length = 0
   h.validation = { ok: true, botName: 'TesztMeghivoBot' }
   h.throws = false
+  h.pending = null
+  h.agents = []
   ;(agents as any).clearInviteBotNameCache?.()
 })
 
@@ -234,6 +261,89 @@ describe('server: prime and peek of the bot name (INVITELINKLIST1201)', () => {
   })
 })
 
+describe('server: a slow getMe does not hold the invite list (INVITELINKLIST1201, review)', () => {
+  it('a lookup that never answers: the list answers at the bound, 200 without a link, and a second opening starts no second getMe', async () => {
+    const wait = (agents as any).INVITE_LIST_BOT_NAME_WAIT_MS as number
+    expect(typeof wait).toBe('number')
+    expect(wait).toBeGreaterThan(0)
+    expect(wait).toBeLessThanOrEqual(3000)
+    let release!: (v: { ok: boolean; botName?: string }) => void
+    h.pending = new Promise((r) => { release = r })
+    const a = agent()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let done = false
+      const first = hit('GET', a).then((r) => { done = true; return r })
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(done).toBe(false) // it does wait for the name a little ...
+      await vi.advanceTimersByTimeAsync(1)
+      const r = await first // ... but no longer than the bound
+      expect(r.status).toBe(200)
+      expect(r.body[0].token).toBe(LIVE)
+      expect(r.body[0].deepLink).toBeUndefined()
+      const second = hit('GET', a)
+      await vi.advanceTimersByTimeAsync(wait)
+      expect((await second).body[0].deepLink).toBeUndefined()
+      expect(h.calls).toEqual([FAKE_TOKEN]) // the hanging lookup is shared, not repeated
+    } finally {
+      vi.useRealTimers()
+    }
+    // Telegram answers at last: the lookup that ran on filled the cache, the next list has the link at once.
+    release({ ok: true, botName: 'TesztMeghivoBot' })
+    await flush()
+    expect((await hit('GET', a)).body[0].deepLink).toBe(link(LIVE))
+    expect(h.calls).toEqual([FAKE_TOKEN])
+  })
+
+  it('the list still asks nothing for a caller that is not the owner (the lookup stays behind the owner gate)', async () => {
+    const a = agent()
+    const req = Readable.from([]) as unknown as http.IncomingMessage
+    req.headers = {}
+    const out = { status: 200 }
+    const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
+    const path = `/api/agents/${a}/channels/telegram/invites`
+    await tryHandleAgents({ req, res, path, method: 'GET', url: new URL(`http://127.0.0.1:3420${path}`), auth: { kind: 'token' } } as any, join(PROJECT_ROOT, 'web'))
+    expect(out.status).toBe(403)
+    expect(h.calls).toEqual([])
+  })
+})
+
+describe('server: the call sites of the cached name (INVITELINKLIST1201, review)', () => {
+  const peek = (name: string): string | undefined => (agents as any).peekTelegramBotName(name)
+
+  it('setupAgentChannel keeps the name getMe gave: the tab and the list have it with no second getMe', async () => {
+    const a = agent({ env: false })
+    h.agents = [a]
+    const r = await agents.setupAgentChannel(a, 'telegram', { botToken: FAKE_TOKEN })
+    expect(r.status).toBe(200)
+    expect(h.calls).toEqual([FAKE_TOKEN]) // the setup's own token check
+    expect(peek(a)).toBe('TesztMeghivoBot')
+    expect((await hit('GET', a)).body[0].deepLink).toBe(link(LIVE))
+    await flush()
+    expect(h.calls).toEqual([FAKE_TOKEN])
+  })
+
+  it('the agent summary of a sub-agent carries "@<name>" from the cache (the "@bot" placeholder of the channel tab)', async () => {
+    const a = agent()
+    h.agents = [a]
+    ;(agents as any).primeTelegramBotName(a, FAKE_TOKEN, 'PrimeltBot')
+    const row = agents.listAgentSummaries().find((s) => s.name === a)
+    expect(row?.hasTelegram).toBe(true)
+    expect(row?.telegramBotUsername).toBe('@PrimeltBot')
+    expect(h.calls).toEqual([])
+  })
+
+  it('the agent summary on a cache miss: no name yet and no wait, one background getMe, then "@<name>"', async () => {
+    const a = agent()
+    h.agents = [a]
+    expect(agents.listAgentSummaries().find((s) => s.name === a)?.telegramBotUsername).toBeUndefined()
+    await flush()
+    expect(h.calls).toEqual([FAKE_TOKEN])
+    expect(agents.listAgentSummaries().find((s) => s.name === a)?.telegramBotUsername).toBe('@TesztMeghivoBot')
+    expect(h.calls).toHaveLength(1)
+  })
+})
+
 // ---------------------------------------------------------------------------------------------------------------
 // Client: the invite functions of web/app.js in node:vm with a hand-made DOM.
 const APP = readFileSync(APP_JS, 'utf-8')
@@ -276,6 +386,8 @@ type El = {
 }
 const unescape = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 function makeEl(tag: string, log: string[]): El {
+  // The button a selector found, kept until innerHTML changes, so a test can click the one the code wired up.
+  const found = new Map<string, El | null>()
   const el: El = {
     tag, className: '', innerHTML: '', textContent: '', value: '', disabled: false,
     style: { cssText: '' }, attrs: {}, children: [], listeners: {},
@@ -286,12 +398,13 @@ function makeEl(tag: string, log: string[]): El {
     addEventListener(ev, fn) { (el.listeners[ev] ||= []).push(fn) },
     // Only the two selectors the invite list uses: the first <button> carrying that attribute in innerHTML.
     querySelector(sel) {
+      if (found.has(sel)) return found.get(sel) ?? null
       const m = /^button\[(data-[a-z]+)\]$/.exec(sel)
       if (!m) return null
       const b = new RegExp(`<button[^>]*\\s${m[1]}="([^"]*)"[^>]*>`).exec(el.innerHTML)
-      if (!b) return null
-      const btn = makeEl('button', log)
-      btn.attrs[m[1]] = unescape(b[1])
+      const btn = b ? makeEl('button', log) : null
+      if (btn && b) btn.attrs[m[1]] = unescape(b[1])
+      found.set(sel, btn)
       return btn
     },
     focus() { log.push(`focus:${tag}`) },
@@ -302,7 +415,7 @@ function makeEl(tag: string, log: string[]): El {
   let html = ''
   Object.defineProperty(el, 'innerHTML', {
     get: () => html,
-    set: (v: string) => { html = v; el.children = [] },
+    set: (v: string) => { html = v; el.children = []; found.clear() },
     enumerable: true,
   })
   return el
@@ -415,6 +528,47 @@ describe('client: the list shows the link the create call answered (INVITELINKLI
     const hs = await createThenList()
     expect(hs.log).toContain('execCommand:copy')
     expect(hs.toasts).toContainEqual(['channel.toast.invite_copied', 'success'])
+  })
+})
+
+describe('client: the listed invite row (INVITELINKLIST1201, review)', () => {
+  const TOK = 'listedInviteTok00001xy'
+  async function listed(deepLink: string, o: { secure: boolean; clipboard: boolean } = { secure: false, clipboard: false }): Promise<Harness> {
+    const hs = harness({ ...o, execCommandResult: true })
+    hs.setFetch(async () => jsonRes([{ token: TOK, deepLink, createdAt: Date.now(), expiresAt: Date.now() + 3_600_000, used: false }]))
+    await (hs.ctx as any).refreshInvites()
+    expect(hs.listEl.children).toHaveLength(1)
+    return hs
+  }
+  async function clickCopy(hs: Harness): Promise<void> {
+    const btn = hs.listEl.children[0].querySelector('button[data-link]')
+    expect(btn).not.toBeNull()
+    expect(btn!.listeners.click ?? []).toHaveLength(1)
+    for (const fn of btn!.listeners.click) await fn({ currentTarget: btn })
+  }
+
+  it('the copy button of a listed invite copies through copyTextToClipboard: no secure context, still copied', async () => {
+    const LINK = `https://t.me/TesztMeghivoBot?start=invite-${TOK}`
+    const hs = await listed(LINK)
+    await clickCopy(hs)
+    expect(hs.log).toContain('execCommand:copy')
+    expect(hs.toasts).toEqual([['common.toast.copied', 'success']])
+  })
+
+  it('the copy button with a usable clipboard API: it writes the link there', async () => {
+    const LINK = `https://t.me/TesztMeghivoBot?start=invite-${TOK}`
+    const hs = await listed(LINK, { secure: true, clipboard: true })
+    await clickCopy(hs)
+    expect(hs.clipboardWrites).toEqual([LINK])
+    expect(hs.toasts).toEqual([['common.toast.copied', 'success']])
+  })
+
+  it('the link text is escaped: markup in a link stays text', async () => {
+    const LINK = `https://t.me/TesztMeghivoBot?start=invite-${TOK}&x=<img src=x onerror=alert(1)>`
+    const hs = await listed(LINK)
+    const html = hs.listEl.children[0].innerHTML
+    expect(html).not.toContain('<img')
+    expect(html).toContain('>https://t.me/TesztMeghivoBot?start=invite-listedInviteTok00001xy&amp;x=&lt;img src=x onerror=alert(1)&gt;</a>')
   })
 })
 
