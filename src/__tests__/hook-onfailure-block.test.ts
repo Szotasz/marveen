@@ -28,6 +28,9 @@ vi.mock('../web/tmp-root-prefixes.js', async (orig) => ({
   ...(await orig<typeof import('../web/tmp-root-prefixes.js')>()),
   TMP_ROOT_PREFIXES: [],
 }))
+// writeAgentSettingsFromProfile and ensureMainScopeExtraHookEntries run the extras digest check, which may announce a
+// change to the owner (MAINEXTRAHOOKS1123 (c)). No notice may leave the test.
+vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifySecurityEvent: vi.fn(async () => {}) }))
 
 // Every shipped script name exists in ROOT (empty files): the registration guard checks existence only.
 for (const dir of ['scripts', join('scripts', 'hooks')]) {
@@ -41,7 +44,9 @@ copyFileSync(join(REPO, 'templates', 'settings.json.template'), join(ROOT, 'temp
 mkdirSync(join(ROOT, 'store'), { recursive: true })
 
 const scaffold = await import('../web/agent-scaffold.js')
-const { gateHookHandler, hookCommand, pythonHookCommand, ensureAgentHooks, agentSettingsPath, ensureMainScopeBashEgressParser } = scaffold
+const { gateHookHandler, hookCommand, pythonHookCommand, ensureAgentHooks, agentSettingsPath, ensureMainScopeBashEgressParser,
+  writeAgentSettingsFromProfile, ensureMainScopeExtraHookEntries } = scaffold
+type ProfileTemplate = import('../web/profiles.js').ProfileTemplate
 const { markFailClosedHandlers } = await import('../web/hook-fail-closed.js')
 const { FAIL_CLOSED_MARK } = await import('../web/hook-registration-guard.js')
 const { withWorkerGates } = await import('../web/agent-worker.js')
@@ -202,6 +207,19 @@ describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-c
     expect(existing.PreToolUse[0].hooks[0]).toEqual(closedForm())
   })
 
+  it('the template form\'s "block" replaces a stale "continue" on an old command, and the timeout comes with it', () => {
+    // A bare old gate (another command, same script) that a hand edit or an older version left on "continue".
+    const stale = { type: 'command', command: `python3 ${script}`, timeout: 5, onFailure: 'continue' } as Handler
+    const existing = { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [stale] }] }
+    expect(upgradeLegacyHookCommands(existing, { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [closedForm()] }] })).toBe(true)
+    expect(existing.PreToolUse[0].hooks[0]).toEqual(closedForm())
+    // the same command again is not an upgrade: nothing is touched, not even a hand-set onFailure
+    const same = { ...closedForm(), onFailure: 'continue' } as Handler
+    const again = { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [same] }] }
+    expect(upgradeLegacyHookCommands(again, { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [closedForm()] }] })).toBe(false)
+    expect(again.PreToolUse[0].hooks[0].onFailure).toBe('continue')
+  })
+
   it('ensureAgentHooks: the downgraded hook loses "block", the marked gates keep it, and a second pass is a no-op', () => {
     rmSync(join(ROOT, 'agents'), { recursive: true, force: true })
     const NAME = 'onfailure-downgrade'
@@ -301,5 +319,58 @@ describe('(e) generated entries', () => {
       PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: fc, timeout: 10, onFailure: 'block' }] }],
       Stop: [{ hooks: [{ type: 'command', command: plain, timeout: 10 }] }],
     })
+  })
+})
+
+describe('(f) the mark passes in the settings writers', () => {
+  // The repo's own default profile, read only (ROOT has no templates/profiles/).
+  const profile = () => JSON.parse(readFileSync(join(REPO, 'templates', 'profiles', 'default.json'), 'utf-8')) as ProfileTemplate
+  const noExtras = join(ROOT, 'no-such-extra-hooks.json')
+
+  it('writeAgentSettingsFromProfile: the template\'s gates and an unknown old gate, written without onFailure, come out with "block"', () => {
+    rmSync(join(ROOT, 'agents'), { recursive: true, force: true })
+    const NAME = 'onfailure-profile'
+    // An agent written before the change: the template hooks without onFailure (no inject* rewrites those), plus a
+    // marked gate no injector knows (a stale "continue" on it), plus an owner's fail-open hook.
+    const old = resolvedTemplate()
+    for (const h of handlers(old)) delete h.onFailure
+    const tplMarked = handlers(old).filter(marked).map((h) => String(h.command))
+    expect(tplMarked.length).toBe(4) // positive control: the template carries marked gates the injectors do not write
+    const foreignGate = hookCommand(join(ROOT, 'scripts', 'hooks', 'npm-symlink-gate.mjs'))
+    expect(foreignGate).toContain(FAIL_CLOSED_MARK)
+    const pre = (old.hooks as Record<string, Group[]>).PreToolUse
+    pre.push({ matcher: 'Glob', hooks: [{ type: 'command', command: foreignGate, timeout: 10, onFailure: 'continue' }] })
+    pre.push({ matcher: 'Read', hooks: [{ ...FAIL_OPEN_EXIT0 }] })
+    mkdirSync(join(ROOT, 'agents', NAME, '.claude'), { recursive: true })
+    writeFileSync(agentSettingsPath(NAME), JSON.stringify(old, null, 2))
+
+    writeAgentSettingsFromProfile(NAME, profile(), noExtras)
+    const s = JSON.parse(readFileSync(agentSettingsPath(NAME), 'utf-8')) as Record<string, unknown>
+    expectOnlyMarkedBlock(s, 'profile')
+    for (const cmd of [...tplMarked, foreignGate]) {
+      const found = handlers(s).filter((h) => h.command === cmd)
+      expect(found.length, cmd.slice(0, 80)).toBe(1)
+      expect(found[0].onFailure, cmd.slice(0, 80)).toBe('block')
+    }
+    expect(handlers(s).filter((h) => h.command === FAIL_OPEN_EXIT0.command)).toEqual([FAIL_OPEN_EXIT0])
+  })
+
+  it('ensureMainScopeExtraHookEntries: with no extras to change, an old fail-closed entry in the file still catches up', () => {
+    const p = join(ROOT, 'main-scope-extras', 'settings.local.json')
+    rmSync(join(ROOT, 'main-scope-extras'), { recursive: true, force: true })
+    // The --main-scope parser entry as an earlier version wrote it (no onFailure), next to the owner's fail-open hook.
+    expect(ensureMainScopeBashEgressParser(true, p)).toBe(true)
+    const old = JSON.parse(readFileSync(p, 'utf-8')) as Record<string, unknown>
+    for (const h of handlers(old)) delete h.onFailure
+    ;(old.hooks as Record<string, Group[]>).PreToolUse.unshift({ matcher: 'Read', hooks: [{ ...FAIL_OPEN_EXIT0 }] })
+    writeFileSync(p, JSON.stringify(old, null, 2))
+    // positive control: the file has a marked handler without the field, and the extras pass alone would not write
+    expect(handlers(old).filter((h) => marked(h) && !('onFailure' in h)).length).toBe(1)
+    expect(applyExtraHookEntries(JSON.parse(JSON.stringify(old)), [])).toBe(false)
+
+    expect(ensureMainScopeExtraHookEntries(noExtras, p)).toBe(true)
+    const s = JSON.parse(readFileSync(p, 'utf-8')) as Record<string, unknown>
+    expect(expectOnlyMarkedBlock(s, 'main extras')).toEqual({ marked: 1, other: 1 })
+    expect(ensureMainScopeExtraHookEntries(noExtras, p)).toBe(false)
   })
 })
