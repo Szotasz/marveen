@@ -1492,6 +1492,28 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
   },
   {
+    // #3462: the faster-whisper device and compute type of the hangüzenet-átirat (scripts/voice/_vtools.py checks
+    // the same closed lists; an unknown value falls back to the default there too).
+    key: 'MARVEEN_WHISPER_DEVICE',
+    type: 'string',
+    default: 'cpu',
+    description: 'A hangüzenet-átirat (faster-whisper) eszköze: cpu, cuda vagy auto. A cuda egy NVIDIA GPU-t használ; ehhez a gépen a CUDA-könyvtáraknak elérhetőnek kell lenniük, különben az átirat elmarad. Ismeretlen értékre a cpu marad. Alapértelmezés: cpu, a korábbi viselkedés. A hangcsatorna-démon (Discord) ettől függetlenül CPU-n marad. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['cpu', 'cuda', 'auto'],
+  },
+  {
+    key: 'MARVEEN_WHISPER_COMPUTE_TYPE',
+    type: 'string',
+    default: 'int8',
+    description: 'A hangüzenet-átirat (faster-whisper) számítási típusa, a CTranslate2 nevei szerint. GPU-n tipikusan int8_float16 vagy float16. Ismeretlen értékre az int8 marad. Alapértelmezés: int8, a korábbi viselkedés. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['default', 'auto', 'int8', 'int8_float32', 'int8_float16', 'int8_bfloat16', 'int16', 'float16', 'float32', 'bfloat16'],
+  },
+  {
     key: 'TELEGRAM_TOPICS_ENABLED',
     type: 'boolean',
     default: '0',
