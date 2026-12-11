@@ -73,6 +73,7 @@ describe('Codex 0.174.0 captured footer', () => {
   })
 
   it('accepts the exact new footer in the last visible slot with blank tail rows', () => {
-    expect(isReadyForPrompt(`${footer}\n${'\n'.repeat(20)}`)).toBe(true)
+    // An empty composer above it: with none near the hint the pane is 'unknown' (#3490).
+    expect(isReadyForPrompt(`›\n${footer}\n${'\n'.repeat(20)}`)).toBe(true)
   })
 })

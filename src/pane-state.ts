@@ -154,6 +154,34 @@ const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 // sentence that carries the row's words, or a partial hint, is not a footer.
 const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts\s*$/
 
+// Issue #3490: Codex CLI 0.172 draws its composer WITHOUT the rules 0.174
+// frames it with: the `›` row, then the status row, then the idle hint
+// (shape from the bug report, not a capture of ours). Text after `›` is
+// either a draft or the placeholder, and a plain capture cannot tell them
+// apart; the placeholder is drawn DIM (read from the 0.172.0 source,
+// chat_composer.rs) while the status row and the hint are not, so any text
+// reads as a draft here and the readiness check's dim-stripped re-read
+// (idleConsideringDimGhost) is what turns a placeholder-only composer idle.
+// No placeholder sentence is matched. Walking up from the footer over at most
+// CODEX_UNFRAMED_MAX_ROWS non-blank rows: a rule before the `›` row means the
+// framed layout (left to the box logic below); no `›` row means the composer
+// was not found. More than one non-blank row between `›` and the footer is
+// read as a multi-line draft: the dangerous reading is a false empty one.
+const CODEX_UNFRAMED_MAX_ROWS = 4
+
+function codexUnframedComposerDraft(lines: string[], footerIdx: number): 'framed' | 'missing' | 'draft' | 'empty' {
+  let between = 0
+  for (let i = footerIdx - 1; i >= 0; i--) {
+    const row = stripAllAnsi(lines[i])
+    if (row.trim() === '') continue
+    if (BOX_SEP_RX.test(row)) return 'framed'
+    const prompt = /^[ \t]*›(.*)$/.exec(row)
+    if (prompt) return prompt[1].trim() !== '' || between > 1 ? 'draft' : 'empty'
+    if (++between >= CODEX_UNFRAMED_MAX_ROWS) return 'missing'
+  }
+  return 'missing'
+}
+
 function isLiveFooterLine(line: string): boolean {
   const stripped = stripAllAnsi(line)
   return IDLE_FOOTER_RX.test(line) && (FOOTER_START_RX.test(stripped) || CODEX_IDLE_FOOTER_RX.test(stripped))
@@ -1899,6 +1927,11 @@ export function detectPaneState(
   // don't pick up historical ❯ lines from scrollback.
   const lines = pane.split('\n')
   const footerIdx = idleFooterIndex(lines)
+  if (footerIdx >= 0 && CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) {
+    const draft = codexUnframedComposerDraft(lines, footerIdx)
+    if (draft === 'missing') return 'unknown'
+    if (draft === 'draft') return opts.mergeTypingAsBusy ? 'busy' : 'typing'
+  }
   if (footerIdx >= 0) {
     let bottomSep = -1
     for (let i = footerIdx - 1; i >= 0; i--) {
