@@ -835,10 +835,11 @@ export async function sendSlashCommand(session: string, command: string): Promis
   await withSessionSendLock(session, null, 'deliver', async () => {
     // AGENTEFFORT1211 (review 5): the same target resolution as the pane capture (tmuxInvocationFor): an agent running
     // under its own OS user is typed into as that user. For every other session this is the plain local tmux call.
+    // stderr piped into the thrown error (a missing session's "can't find session" no longer leaks into the log).
     const literal = tmuxInvocationFor(['send-keys', '-t', exactTmuxTarget(session), '-l', protectTrailingSemicolon(command)])
-    execFileSync(literal.file, literal.args, { timeout: 5000 })
+    execFileSync(literal.file, literal.args, { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
     const enter = tmuxInvocationFor(['send-keys', '-t', exactTmuxTarget(session), 'Enter'])
-    execFileSync(enter.file, enter.args, { timeout: 5000 })
+    execFileSync(enter.file, enter.args, { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
   })
 }
 
