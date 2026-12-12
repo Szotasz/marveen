@@ -1,6 +1,7 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
-import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
+import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
@@ -1240,6 +1241,19 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
 
 export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promise<boolean> {
   const { req, res, path, method, url } = ctx
+
+  // CODEXCONFHATAR1212: the owner's review of the engine boundary store: the agents whose boundary waits for
+  // confirmation, and the values the one-time move carried over from the agents' old files. Names and values only.
+  if (path === '/api/engine-boundary/review' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The engine boundary review needs the dashboard login (an owner session).')
+      return true
+    }
+    const store = readEngineBoundaryStore()
+    if (!store.ok) { json(res, { error: 'The engine boundary store is unreadable' }, 500); return true }
+    json(res, engineBoundaryReview(store))
+    return true
+  }
 
   // Lists every model the dashboard is willing to serve up to an agent.
   // Claude IDs are static. DeepSeek is gated behind a vault secret because
@@ -3050,7 +3064,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const body = await readBody(req)
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
-      engine?: AgentEngine; codexConfigDir?: string
+      engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3113,11 +3127,20 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
+    let currentBoundary
+    try { currentBoundary = readAgentEngineConfig(name) } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
+      data.codexSandbox !== undefined || data.codexIdentity !== undefined
     let nextEngineConfig
     try {
-      nextEngineConfig = validateAgentEngineConfig(name, { ...currentEngineConfig, ...data })
+      nextEngineConfig = validateAgentEngineConfig(name, {
+        ...withoutBoundaryKeys(currentEngineConfig),
+        ...boundaryConfigInput(recordFromEngineConfig(currentBoundary, 'api')),
+        ...data,
+      })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    if (data.engine !== undefined || data.codexConfigDir !== undefined) {
+    if (engineUpdate) {
       if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
       if (nextEngineConfig.engine === 'codex') {
         try {
@@ -3128,6 +3151,15 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
+      // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
+      // field (the owner's explicit confirmation); a PUT of another engine field leaves it pending.
+      const stillPending = (currentBoundary.pending ?? []).filter(field => data[field] === undefined)
+      // The record keeps its origin unless this PUT sets one of the values a move or an import carried (engine, home,
+      // identity): confirming only the sandbox leaves those values the move's, and the review list keeps showing them.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     }
@@ -3323,6 +3355,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (isAgentRunning(name)) await stopAgentProcess(name)
       rmSync(dir, { recursive: true, force: true })
     })
+    // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
+    try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true

@@ -35,7 +35,11 @@ export type CodexIdentity = 'seat' | 'overrides'
 //    MCP servers through.
 export type CodexSandboxProfile = 'full-access' | 'relay'
 
-export interface AgentEngineConfig { engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile }
+export interface AgentEngineConfig {
+  engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile
+  /** CODEXCONFHATAR1212: boundary values the owner has not confirmed yet (agent-engine-boundary.ts); no start while set. */
+  pending?: Array<'engine' | 'codexSandbox'>
+}
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
   if (value === undefined || value === '' || value === 'claude') return 'claude'
@@ -78,6 +82,7 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   const persisted: Record<string, unknown> = { ...config }
   if (persisted.codexIdentity === 'seat') delete persisted.codexIdentity
   if (persisted.engine !== 'codex' || persisted.codexSandbox === 'relay') delete persisted.codexSandbox
+  delete persisted.pending
   return persisted
 }
 

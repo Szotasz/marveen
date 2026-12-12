@@ -7,6 +7,7 @@
 // Source code, build artefacts, OAuth tokens, and machine-specific paths are
 // NOT included -- those come from a normal `npm ci && npm run build` install.
 
+import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
 } from 'node:fs'
@@ -640,7 +641,7 @@ function exportMainAgent(
     },
     claudeMd: safeReadText(join(PROJECT_ROOT, 'CLAUDE.md')),
     soulMd: safeReadText(join(PROJECT_ROOT, 'SOUL.md')),
-    config: safeReadJson(join(PROJECT_ROOT, 'agent-config.json')),
+    config: withoutBoundaryKeys(safeReadJson(join(PROJECT_ROOT, 'agent-config.json'))),
     mcp,
     settings,
     channelsAccess,
@@ -694,7 +695,8 @@ function exportAgent(
 
   return {
     name,
-    config: safeReadJson(join(dir, 'agent-config.json')),
+    // CODEXCONFHATAR1212 (C5): the boundary comes from the store record, never from the agent's own file.
+    config: exportBoundaryConfig(safeReadJson(join(dir, 'agent-config.json')), boundaryRecordFor(name)),
     claudeMd: safeReadText(join(dir, 'CLAUDE.md')),
     soulMd: safeReadText(join(dir, 'SOUL.md')),
     mcp,
@@ -1188,7 +1190,7 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
   if (ma.claudeMd) trackedWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, tracker)
   if (ma.soulMd) trackedWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, tracker)
   if (ma.config && Object.keys(ma.config).length)
-    trackedWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(ma.config, null, 2), tracker)
+    trackedWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(withoutBoundaryKeys(ma.config ?? {}), null, 2), tracker)
   trackedWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
   trackedWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), tracker)
 
@@ -1206,13 +1208,22 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
   }
 }
 
-function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): void {
+function boundaryRecordFor(name: string): BoundaryRecord | undefined {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting agent boundaries from the agents\' own files')
+  return Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+}
+
+function writeAgentFiles(agent: AgentExport, tracker: WriteTracker, boundary: Map<string, BoundaryRecord | null>): void {
   // B1: names already validated by validateNames() before this is called
   const dir = safeJoin(AGENTS_BASE_DIR, agent.name)
   const claudeDir = safeJoin(dir, '.claude')
   trackedMkdir(claudeDir, tracker)
 
-  trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(agent.config, null, 2), tracker)
+  // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
+  const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
+  boundary.set(agent.name, split.record)
+  trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(split.fileConfig, null, 2), tracker)
   if (agent.claudeMd) trackedWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, tracker)
   if (agent.soulMd) trackedWrite(join(dir, 'SOUL.md'), agent.soulMd, tracker)
 
@@ -1327,8 +1338,9 @@ export function importFleet(
     }
 
     // 1. Sub-agent files
+    const boundary = new Map<string, BoundaryRecord | null>()
     for (const agent of fleet.agents ?? []) {
-      writeAgentFiles(agent, tracker)
+      writeAgentFiles(agent, tracker, boundary)
     }
 
     // 2. Global skills
@@ -1587,6 +1599,18 @@ export function importFleet(
       } catch (err) {
         logger.warn({ err, task: task.dirName }, 'Fleet import: scheduled task not registered (runner will skip it)')
       }
+    }
+
+    // CODEXCONFHATAR1212: the imported agents' boundary records, once every file is written. A record that waits for
+    // the owner is named in the answer: such an agent does not start until the owner confirms it.
+    const boundaryPending: string[] = []
+    for (const [name, record] of boundary) {
+      writeEngineBoundaryRecord(name, record)
+      if (record?.pending?.length) boundaryPending.push(name)
+    }
+    if (boundaryPending.length) {
+      applyWarnings.push(`Engine boundary waits for the owner's confirmation: ${boundaryPending.join(', ')}`)
+      logger.warn({ agents: boundaryPending }, 'Fleet import: engine boundary waits for the owner')
     }
 
     logger.info({ agents: (fleet.agents ?? []).map(a => a.name) }, 'Fleet import completed')

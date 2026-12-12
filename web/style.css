@@ -7640,6 +7640,10 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 8px 0 0;
 }
 .agent-reauth-reason { font-size: 11px; color: #ef4444; font-weight: 600; flex: 1; }
+/* CODEXCONFHATAR1212: the engine boundary banner wraps inside its card instead of running over the next one. */
+.agent-boundary-banner { flex-wrap: wrap; }
+.agent-boundary-banner .agent-reauth-reason { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.agent-boundary-banner .agent-boundary-confirm-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .agent-sharedenv-banner {
   background: color-mix(in srgb, var(--warning, #d4a52c) 12%, transparent);
   border: 1px solid var(--warning, #d4a52c);

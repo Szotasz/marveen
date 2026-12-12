@@ -272,9 +272,19 @@ describe('Codex review regressions', () => {
       writeFileSync(path, content)
       expect(readAgentEngineConfig('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     }
+    // CODEXCONFHATAR1212: an engine only the agent's own file names (no store record) is no owner decision: the agent
+    // reads as claude and waits for the owner; the same unknown engine in the owner-written record stays a strict fault.
     writeFileSync(path, '{"engine":"gpt"}')
-    expect(() => readAgentEngineConfig('agent-a')).toThrow('engine must be claude or codex')
-    expect(readAgentEngineConfigSafe('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+    expect(readAgentEngineConfig('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    const { seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
+    const { writeEngineBoundaryRecord, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+    seedEngineBoundary(join(sandbox, 'store'), 'agent-a', { engine: 'gpt' })
+    try {
+      expect(() => readAgentEngineConfig('agent-a')).toThrow('agent agent-a: engine must be claude or codex')
+      expect(readAgentEngineConfigSafe('agent-a')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+    } finally {
+      writeEngineBoundaryRecord('agent-a', null, engineBoundaryPath(join(sandbox, 'store')))
+    }
   })
 
   it('T11 keeps context guard status available with an invalid agent engine', async () => {

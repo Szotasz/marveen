@@ -9,6 +9,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codexRelayDir, codexRelayFilesystemEntries, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
 import { readAgentEngineConfig, AGENTS_BASE_DIR } from '../web/agent-config.js'
+import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
+import { engineBoundaryPath, writeEngineBoundaryRecord } from '../web/agent-engine-boundary.js'
+import { STORE_DIR } from '../config.js'
 
 const RELAY_MJS = fileURLToPath(new URL('../../scripts/codex-relay/relay.mjs', import.meta.url))
 const MCP_SHIM_MJS = fileURLToPath(new URL('../../scripts/codex-relay/mcp-shim.mjs', import.meta.url))
@@ -802,10 +805,9 @@ describe('readAgentEngineConfig codexSandbox', () => {
   const dir = join(AGENTS_BASE_DIR, name)
   const homes: string[] = []
 
-  const writeConfig = (config: Record<string, unknown>) => {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
-  }
+  // CODEXCONFHATAR1212: the reader takes the boundary from the store record, so the fixture writes both.
+  const storeHadFile = existsSync(engineBoundaryPath())
+  const writeConfig = (config: Record<string, unknown>) => seedAgentConfig(dir, name, STORE_DIR, config)
   const newCodexHome = () => {
     const home = mkdtempSync(join(tmpdir(), 'marveen-codex-home-'))
     homes.push(home)
@@ -815,6 +817,8 @@ describe('readAgentEngineConfig codexSandbox', () => {
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })
     for (const home of homes) rmSync(home, { recursive: true, force: true })
+    if (storeHadFile) writeEngineBoundaryRecord(name, null)
+    else rmSync(engineBoundaryPath(), { force: true })
     // Drop the agents/ root too when this run created it (ENOTEMPTY = a real
     // install already had agents; leave those alone).
     try { rmdirSync(AGENTS_BASE_DIR) } catch { /* not empty or absent */ }
