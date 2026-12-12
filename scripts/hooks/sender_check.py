@@ -58,6 +58,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -103,8 +104,41 @@ def _copy_gate():
     return mod
 
 
-def _copy_check(text):
+REPLY_PREFIX = re.compile(r"(?:(?:re|aw)\s*:\s*)+", re.I)
+DASHES = re.compile("–|—|--")
+
+
+def inherited_subject_cut(subject, inherited):
+    """The part of the subject the copy check audits.
+
+    A reply keeps the customer's own subject verbatim (Gmail threads on it, the
+    customer sees their own words), and that subject may hold an en dash
+    ("Re: Request for quotation – ..."). When the subject is a "Re:"/"AW:"
+    prefix followed WORD FOR WORD by the subject of a message already in the
+    thread (`inherited`, read by the sender from the mail server, never typed by
+    an agent), ONLY the dash rules are lifted for the inherited part: its en/em
+    dashes and " -- " are audited as a plain hyphen. Every other rule (names,
+    accents) still runs on the whole subject. A new subject of ours, or any
+    change to the inherited text, is audited as before. The approval anchor is
+    not affected: it still covers the whole, unchanged text.
+    `inherited` must be None or a list of strings (anything else refuses).
+    Returns (audited_subject, exempted_or_None)."""
+    if inherited is None:
+        return subject, None
+    if not isinstance(inherited, list) or not all(isinstance(x, str) for x in inherited):
+        raise Refused("KIMENO-SZOVEG ELLENORZES: az inherited_subjects nem szoveg-lista; fail-closed")
+    for s in sorted({x.strip() for x in inherited if x.strip()}, key=len, reverse=True):
+        if not subject.endswith(s):
+            continue
+        head = subject[:-len(s)]
+        if (head and REPLY_PREFIX.fullmatch(head)) or (not head and REPLY_PREFIX.match(s)):
+            return head + DASHES.sub("-", s), s
+    return subject, None
+
+
+def _copy_check(text, inherited=None):
     """Return a warning line or None; raise Refused when the letter may not go."""
+    exempt = None
     try:
         gate = _copy_gate()
         if gate.RULES_STATE == gate.RULES_INVALID:
@@ -113,7 +147,15 @@ def _copy_check(text):
                           "Javitsd a fajlt, aztan kuldd ujra.")
         if not str(text or "").strip():
             raise Refused("KIMENO-SZOVEG ELLENORZES: ures level (targy + torzs), nincs mit kikuldeni.")
-        problems = gate.audit(text)
+        subject, _, body = str(text).partition("\n")
+        subject, exempt = inherited_subject_cut(subject, inherited)
+        problems = gate.audit(subject + "\n" + body)
+        if problems:
+            # say WHERE each problem is: the subject, the body, or only the two together
+            per_part = {name: [q[:24] for q in gate.audit(part)] if part.strip() else []
+                        for name, part in (("TARGY", subject), ("TORZS", body))}
+            problems = [f"[{'+'.join(n for n, qs in per_part.items() if p[:24] in qs) or 'TARGY+TORZS egyutt'}] {p}"
+                        for p in problems]
     except Refused:
         raise
     except BaseException as exc:  # noqa: BLE001 -- deliberate fail-closed net
@@ -122,6 +164,8 @@ def _copy_check(text):
     if problems:
         raise Refused("KIMENO-SZOVEG ELLENORZES: a level nem mehet ki igy.\n"
                       + "\n".join(f"  - {p}" for p in problems)
+                      + (f"\n  (a targyban az ugyfel szo szerint orokolt targyara a gondolatjel-szabaly nem vonatkozik: {exempt!r})"
+                         if exempt else "")
                       + "\nJavitsd a szoveget es kuldd ujra.")
     if gate.RULES_STATE in (gate.RULES_MISSING, gate.RULES_EMPTY):
         return ("KIMENO-SZOVEG ELLENORZES: FIGYELEM, a NEV-SZABALY fajl "
@@ -166,13 +210,17 @@ def check(letter, phase="full"):
              "explicit_to": [...], "explicit_cc": [...]   what the caller typed
                 (no configured default), for the standing list,
              "default_cc": [...]   the CC the sender added from its own config
-                (send.py's owner CC), if any}"""
+                (send.py's owner CC), if any,
+             "inherited_subjects": [...]   (optional) subjects of the messages
+                already in the thread, read by the sender from the mail server; a
+                verbatim inherited subject is not copy-audited (inherited_subject_cut),
+                the approval anchor still covers the full text}"""
     if phase not in ("full", "pre"):
         raise Refused(f"ismeretlen ellenorzesi fazis ({phase!r}); fail-closed")
     if not isinstance(letter, dict) or not isinstance(letter.get("to"), list) or not letter["to"]:
         raise Refused("a level cimzettje nem olvashato ki; fail-closed")
     notes = []
-    warning = _copy_check(letter.get("text"))
+    warning = _copy_check(letter.get("text"), letter.get("inherited_subjects"))
     if warning:
         notes.append(warning)
     gate = _gate()
