@@ -18,14 +18,16 @@
 //
 // Not covered: an agent that runs on a remote host or as another OS user (run-as). The reference is
 // expanded by the launching shell, and nothing here makes the 0600 file readable there (or keeps
-// it from being readable by the wrong user), so enable the flag only for local agents of the
-// dashboard's own OS user.
+// it from being readable by the wrong user). A run-as agent is refused in code below (no export,
+// a warning); a remote agent never reaches this launch path (startRemoteAgentProcess handles it
+// earlier), so enable the flag only for local agents of the dashboard's own OS user.
 
 export const CONNECTORS_HU_VAULT_ID = 'CONNECTORS_HU_TOKEN'
 
 /**
  * The `export ... && ` prefix for the launch command; '' when the flag is off, the agent is the
- * main agent, or the vault secret is missing/empty (a warning is logged, the launch goes on).
+ * main agent, the agent runs as another OS user (a warning is logged), or the vault secret is
+ * missing/empty (a warning is logged, the launch goes on).
  */
 export function connectorsHuTokenLaunchEnv(
   enabled: boolean,
@@ -33,8 +35,15 @@ export function connectorsHuTokenLaunchEnv(
   getSecretValue: (id: string) => string | null | undefined,
   makeRef: (value: string) => string,
   warn: (msg: string) => void,
+  runAs = false,
 ): string {
   if (!enabled || isMainAgent) return ''
+  if (runAs) {
+    // The 0600 secret file belongs to the dashboard's OS user: the run-as user could not read it, and
+    // widening the file's mode is not this module's call. Refuse before the vault is even read.
+    warn('connectorsHuToken is on but the agent runs as another OS user (run-as), which is not supported -- agent starts WITHOUT it')
+    return ''
+  }
   const value = (getSecretValue(CONNECTORS_HU_VAULT_ID) ?? '').trim()
   if (!value) {
     warn(`connectorsHuToken is on but the vault secret ${CONNECTORS_HU_VAULT_ID} is missing or empty -- agent starts WITHOUT it`)
