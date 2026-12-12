@@ -17,11 +17,12 @@ import { readBody, json } from '../http-helpers.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { getExternalProjectPaths, addExternalProjectPath, removeExternalProjectPath, getGitHubRepos, installGitHubRepo, removeGitHubRepo, updateGitHubRepo, detectRequiredEnvVars, parseRunScriptsFlag } from '../dashboard-settings.js'
 import { listSecrets, setSecret, getSecret, deleteSecret, updateSecretLabel, normalizeVaultLabel, VAULT_LABEL_MAX_LENGTH } from '../vault.js'
-import { logVaultRead, isSshPrivateKeyId, isWebLoginSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
+import { logVaultRead, isSshPrivateKeyId, isWebLoginSecretId, isMailSendSecretId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode } from '../vault-acl.js'
 import {
   getBindings, addBinding, removeBinding, removeBindingsForSecret,
   syncSecret, syncAllBindings, scanMcpConfigs, unsyncBinding,
 } from '../vault-bindings.js'
+import { issueMailSendToken, mayRequestMailSendToken, MailSendTokenError, postTokenForm } from '../mail-send-token.js'
 import type { RouteContext } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -211,6 +212,31 @@ export function writeConnectorIntoAgent(agentName: string, connectorName: string
 
 export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method } = ctx
+
+  // GMAILSENDDRAFT1201, review 6154447019 (required 2 (a)): the Gmail draft sender's access token, exchanged here in
+  // the dashboard process; the client secret and the refresh token (mail-send-* vault ids) never leave it.
+  if (path === '/api/mail/gmail-send-draft/token' && method === 'POST') {
+    const { principal, kind } = principalOf(ctx.auth)
+    if (!mayRequestMailSendToken(ctx.auth as { kind?: string; tokenAgent?: string | null } | null)) {
+      logger.warn({ event: 'mail-send-token-refused', kind, principal }, 'mail-send token: caller refused')
+      json(res, { error: 'Only the main agent (shared token) or the owner may ask for the mail sending token', code: 'forbidden' }, 403)
+      return true
+    }
+    try {
+      const out = await issueMailSendToken({ getSecret, post: postTokenForm })
+      logger.info({ event: 'mail-send-token-issued', kind, principal }, 'mail-send token: access token issued')
+      res.setHeader('Cache-Control', 'no-store')
+      json(res, { access_token: out.access_token, expires_in: out.expires_in })
+    } catch (err) {
+      if (err instanceof MailSendTokenError) {
+        logger.warn({ event: 'mail-send-token-failed', kind, principal, code: err.code }, 'mail-send token: not issued')
+        json(res, { error: err.message, code: err.code }, err.status)
+        return true
+      }
+      throw err
+    }
+    return true
+  }
 
   // GET /api/connectors -- list every MCP server visible to Claude Code,
   // pulled from the local config files plus the cached `claude mcp list`
@@ -901,7 +927,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const acl = readVaultAcl()
     const values: Record<string, string> = Object.create(null)
     const missing: string[] = []
-    const refused: Array<{ id: string; reason: 'ssh-key' | 'web-login' | 'acl' }> = []
+    const refused: Array<{ id: string; reason: 'ssh-key' | 'web-login' | 'mail-send' | 'acl' }> = []
     for (const raw of ids as string[]) {
       const id = raw.trim()
       if (isSshPrivateKeyId(id)) {
@@ -912,6 +938,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       if (isWebLoginSecretId(id)) {
         logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), acl, { channel: 'resolve', refused: true })
         refused.push({ id, reason: 'web-login' })
+        continue
+      }
+      // GMAILSENDDRAFT1201: a sending credential is used in-process by the token route only.
+      if (isMailSendSecretId(id)) {
+        logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), acl, { channel: 'resolve', refused: true })
+        refused.push({ id, reason: 'mail-send' })
         continue
       }
       if (vaultReadRefused(id, ctx.auth, acl)) {
@@ -954,6 +986,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     if (isWebLoginSecretId(id)) {
       logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), readVaultAcl(), { channel: 'value', refused: true })
       json(res, { error: 'Web login passwords are not served by this route' }, 403)
+      return true
+    }
+    // GMAILSENDDRAFT1201, review 6154447019: a credential that can send as the owner is never served; the dashboard
+    // exchanges it in-process (POST /api/mail/gmail-send-draft/token).
+    if (isMailSendSecretId(id)) {
+      logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), readVaultAcl(), { channel: 'value', refused: true })
+      json(res, { error: 'Mail sending credentials are not served by this route' }, 403)
       return true
     }
     const acl = readVaultAcl()
@@ -1050,6 +1089,13 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       return true
     }
     // VAULTLOGIN1112: nor a web login password (the filler types it; it never goes into a process env or a header).
+    if (isMailSendSecretId(data.vaultSecretId)) {
+      const { kind, principal } = principalOf(ctx.auth)
+      logger.warn({ event: 'vault-binding-refused', vaultSecretId: data.vaultSecretId, kind, principal,
+        via: data.headerName?.trim() ? 'header' : 'env' }, 'vault: mail sending credential binding refused')
+      json(res, { error: 'Mail sending credentials cannot be bound to an env var or a header' }, 400)
+      return true
+    }
     if (isWebLoginSecretId(data.vaultSecretId)) {
       const { kind, principal } = principalOf(ctx.auth)
       logger.warn({ event: 'vault-binding-refused', vaultSecretId: data.vaultSecretId, kind, principal,
