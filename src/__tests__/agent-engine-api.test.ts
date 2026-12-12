@@ -5,6 +5,10 @@ import { join, resolve } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
 const sandbox = mkdtempSync(join(resolve('.'), '.engine-api-'))
+const runtime = vi.hoisted(() => ({ running: false }))
+vi.mock('node:os', async original => ({
+  ...await original<typeof import('node:os')>(), homedir: () => join(sandbox, 'test-home'),
+}))
 mkdirSync(join(sandbox, 'store'))
 // Keep the relay's project walk inside this fixture, away from the host's .codex.
 mkdirSync(join(sandbox, '.git'))
@@ -21,7 +25,7 @@ vi.mock('../db.js', async original => ({
 }))
 vi.mock('../web/agent-process.js', async original => ({
   ...await original<typeof import('../web/agent-process.js')>(),
-  isAgentRunning: () => false, agentHasChannel: () => false,
+  isAgentRunning: () => runtime.running, agentHasChannel: () => false,
 }))
 vi.mock('../web/agent-scaffold.js', async original => ({
   ...await original<typeof import('../web/agent-scaffold.js')>(),
@@ -36,6 +40,7 @@ vi.mock('../web/claude-cli-version.js', async original => ({
 const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agents.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
+const engine = await import('../web/agent-engine.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 async function request(path: string, method: string, body: unknown, auth: RouteContext['auth'] = { kind: 'session' } as RouteContext['auth']): Promise<{ status: number; body: any }> {
@@ -309,4 +314,115 @@ it('T20 preserves the display name alongside the engine config when creating a C
     rmSync(dir, { recursive: true, force: true })
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+describe('owner-only persistent Codex launch overrides', () => {
+  const options = { codexBinary: '/opt/codex-canary/bin/codex', codexHideStatusLine: true }
+  const token = { kind: 'token' } as RouteContext['auth']
+  function existing(name: string, extra: Record<string, unknown> = {}) {
+    const dir = agentDir(name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.mcp.json'), '{"mcpServers":{}}')
+    writeFileSync(join(dir, 'CLAUDE.md'), '# Keep instructions\n')
+    const path = join(dir, 'agent-config.json')
+    writeFileSync(path, JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, `${name}-home`), ...extra }))
+    return path
+  }
+
+  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null, codexHideStatusLine: false }])('refuses first-run token POST overrides before creating anything: %j', async launch => {
+    const name = 'canary-first-run'
+    const home = join(sandbox, 'canary-first-run-home')
+    const preflight = vi.spyOn(engine, 'preflightCodexHome')
+    try {
+      const response = await request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexConfigDir: home, model: 'claude-opus-5', ...launch }, token)
+      expect(response.status).toBe(403)
+      expect(response.body.code).toBe('owner_session_required')
+      expect(preflight).not.toHaveBeenCalled()
+      expect(existsSync(agentDir(name))).toBe(false)
+      expect(existsSync(home)).toBe(false)
+    } finally { preflight.mockRestore() }
+  })
+
+  it('creates an owner canary, persists options and exposes them through GET', async () => {
+    const name = 'canary-owner'
+    const home = join(sandbox, 'canary-owner-home')
+    const response = await request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexConfigDir: home, ...options })
+    expect(response.status).toBe(200)
+    expect(readAgentEngineConfig(name)).toMatchObject(options)
+    expect(JSON.parse(readFileSync(join(agentDir(name), 'agent-config.json'), 'utf-8'))).toMatchObject(options)
+    const detail = await request(`/api/agents/${name}`, 'GET', {})
+    expect(detail.status).toBe(200)
+    expect(detail.body).toMatchObject(options)
+  })
+
+  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null }, { codexHideStatusLine: null }])('refuses token PUT including mixed fields before any write/preflight: %j', async launch => {
+    const path = existing('canary-token', options)
+    const before = readFileSync(path)
+    const preflight = vi.spyOn(engine, 'preflightCodexHome')
+    try {
+      const response = await request('/api/agents/canary-token', 'PUT', { model: 'claude-opus-5', claudeMd: 'overwrite', ...launch }, token)
+      expect(response.status).toBe(403)
+      expect(preflight).not.toHaveBeenCalled()
+      expect(readFileSync(path)).toEqual(before)
+      expect(readFileSync(join(agentDir('canary-token'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
+    } finally { preflight.mockRestore() }
+  })
+
+  it('persists override-only changes and resets even with unchanged engine and home', async () => {
+    const path = existing('canary-update')
+    const url = '/api/agents/canary-update'
+    for (const body of [options, { codexBinary: '/opt/another codex', codexHideStatusLine: false }, { codexBinary: null, codexHideStatusLine: null }]) {
+      expect((await request(url, 'PUT', body)).status).toBe(200)
+      const persisted = JSON.parse(readFileSync(path, 'utf-8'))
+      const resolved = readAgentEngineConfig('canary-update')
+      expect(persisted.codexBinary).toBe(body.codexBinary ?? undefined)
+      expect(resolved.codexBinary).toBe(body.codexBinary ?? undefined)
+      expect(persisted.codexHideStatusLine).toBe(body.codexHideStatusLine === true ? true : undefined)
+      expect(resolved.codexHideStatusLine).toBe(body.codexHideStatusLine === true ? true : undefined)
+    }
+    // Both fields also survive the engine/config-dir write trigger being present but unchanged.
+    const config = readAgentEngineConfig('canary-update')
+    expect((await request(url, 'PUT', { ...options, engine: config.engine, codexConfigDir: config.codexConfigDir })).status).toBe(200)
+    expect(readAgentEngineConfig('canary-update')).toMatchObject(options)
+    expect((await request(url, 'PUT', { engine: config.engine, codexConfigDir: config.codexConfigDir, codexBinary: null, codexHideStatusLine: null })).status).toBe(200)
+    expect(readAgentEngineConfig('canary-update')).not.toHaveProperty('codexBinary')
+    expect(readAgentEngineConfig('canary-update')).not.toHaveProperty('codexHideStatusLine')
+  })
+
+  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null, codexHideStatusLine: null }])('refuses running-agent override-only updates before preflight or writes: %j', async launch => {
+    const path = existing('canary-running', options)
+    const before = readFileSync(path)
+    const preflight = vi.spyOn(engine, 'preflightCodexHome')
+    runtime.running = true
+    try {
+      const response = await request('/api/agents/canary-running', 'PUT', { ...launch, model: 'claude-opus-5', claudeMd: 'overwrite' })
+      expect(response.status).toBe(409)
+      expect(preflight).not.toHaveBeenCalled()
+      expect(readFileSync(path)).toEqual(before)
+      expect(readFileSync(join(agentDir('canary-running'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
+    } finally { runtime.running = false; preflight.mockRestore() }
+  })
+
+  it.each([{ codexHideStatusLine: 'true' }, { codexHideStatusLine: 1 }, { codexBinary: 'relative' }, { codexBinary: '/opt/../cli' }])('refuses invalid updates without mutation: %j', async launch => {
+    const path = existing('canary-invalid')
+    const before = readFileSync(path)
+    const response = await request('/api/agents/canary-invalid', 'PUT', { ...launch, claudeMd: 'overwrite' })
+    expect(response.status).toBe(400)
+    expect(readFileSync(path)).toEqual(before)
+    expect(readFileSync(join(agentDir('canary-invalid'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
+  })
+
+  it('allows ordinary default transitions and requires clearing active Codex options on a Claude transition', async () => {
+    const path = existing('canary-transition', { codexIdentity: 'seat', codexSandbox: 'relay', codexBinary: null, codexHideStatusLine: false })
+    const url = '/api/agents/canary-transition'
+    expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
+    expect((await request(url, 'PUT', { engine: 'codex', ...options })).status).toBe(200)
+    const before = readFileSync(path)
+    expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(400)
+    expect(readFileSync(path)).toEqual(before)
+    expect((await request(url, 'PUT', { engine: 'claude', codexBinary: null, codexHideStatusLine: null })).status).toBe(200)
+    expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).not.toHaveProperty('codexBinary')
+  })
 })

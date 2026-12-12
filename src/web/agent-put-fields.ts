@@ -13,7 +13,7 @@
 // unusable for hours while the API kept reporting success.
 
 export const AGENT_PUT_WRITABLE_FIELDS = [
-  'engine', 'codexConfigDir',
+  'engine', 'codexConfigDir', 'codexBinary', 'codexHideStatusLine',
   'claudeMd', 'soulMd', 'mcpJson', 'model',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
   'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName',
@@ -30,7 +30,7 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
 // dashboard, the federation roster a peer pulls, Gromzo, a generated Slack manifest), so a sub-agent holding the
 // token must not rename itself or another agent.
 export const AGENT_PUT_OWNER_FIELDS = [
-  'engine', 'codexConfigDir',
+  'engine', 'codexConfigDir', 'codexBinary', 'codexHideStatusLine',
   'claudeMd', 'soulMd', 'mcpJson',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
   'customProvider', 'codeMode', 'skillOverrides', 'displayName',

@@ -547,6 +547,8 @@ export interface AgentSummary {
    *  agent uses the raw claudeConfigDir / default resolution. */
   engine: AgentEngine
   codexConfigDir: string | null
+  codexBinary?: string
+  codexHideStatusLine?: boolean
   claudePlan: string | null
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
@@ -1651,6 +1653,11 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
+    const launchFields = ['codexBinary', 'codexHideStatusLine'].filter(field => data?.[field] !== undefined)
+    if (launchFields.length && !mayActAsOwner(ctx.auth, req)) {
+      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Codex launch overrides need the dashboard login (an owner session).', fields: launchFields }, 403)
+      return true
+    }
     let engineConfig
     try { engineConfig = validateAgentEngine(data) }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
@@ -3051,6 +3058,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string
+      codexBinary?: unknown; codexHideStatusLine?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3113,12 +3121,23 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
+      data.codexBinary !== undefined || data.codexHideStatusLine !== undefined
+    if (engineUpdate && isAgentRunning(name)) {
+      json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true
+    }
     let nextEngineConfig
     try {
-      nextEngineConfig = validateAgentEngineConfig(name, { ...currentEngineConfig, ...data })
+      nextEngineConfig = validateAgentEngineConfig(name, {
+        ...currentEngineConfig,
+        // Prune stored defaults on engine transitions; retain explicit options
+        // so switching to Claude requires clearing active Codex launch options.
+        codexIdentity: currentEngineConfig.codexIdentity === 'seat' ? undefined : currentEngineConfig.codexIdentity,
+        codexSandbox: currentEngineConfig.codexSandbox === 'relay' ? undefined : currentEngineConfig.codexSandbox,
+        ...data,
+      })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    if (data.engine !== undefined || data.codexConfigDir !== undefined) {
-      if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
+    if (engineUpdate) {
       if (nextEngineConfig.engine === 'codex') {
         try {
           const mcpJson = join(agentDir(name), '.mcp.json')
@@ -3128,7 +3147,11 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
-      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
+      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({
+        ...currentEngineConfig, ...nextEngineConfig,
+        codexBinary: nextEngineConfig.codexBinary,
+        codexHideStatusLine: nextEngineConfig.codexHideStatusLine,
+      }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     }
 

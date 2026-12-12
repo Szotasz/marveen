@@ -50,6 +50,40 @@ Starting handles the automatic dismissal of the Claude Code "resume summary" mod
 
 The full lifecycle (start/stop/status/list) and inter-agent messaging **also work for a remote agent**, over ssh (see below). Local agents behave unchanged.
 
+### One Codex canary: launch overrides
+
+For exactly one stopped, local Codex agent, add these fields to its existing
+`agents/<name>/agent-config.json` (keep its existing identity and sandbox settings):
+
+```json
+{
+  "engine": "codex",
+  "codexConfigDir": "/var/lib/marveen/codex-canary",
+  "codexBinary": "/opt/codex-canary/bin/codex",
+  "codexHideStatusLine": true
+}
+```
+
+`codexBinary` selects an absolute executable path for that agent alone. Missing,
+nonexecutable or unsupported binaries fail launch; there is no fallback for an
+explicit selection. Without this field (or with `null`), selection remains
+`MARVEEN_CODEX_BIN`, then `codex` on PATH. `codexHideStatusLine` accepts only a
+JSON boolean; absent, `null` or `false` keeps default rendering. `true` appends
+exactly `-c tui.status_line=[]` after identity overrides, hiding the model/path
+footer display. These options require `engine: "codex"`; clear active options
+before switching to Claude.
+
+The agent must be stopped before API updates. POST and PUT launch overrides
+require the actual owner session, including during first-run setup. A restart
+is required to apply launch changes. Roll back by removing **both** fields from
+that agent's config (or PUT both as `null`), then restart it. Leave other agents'
+configs alone.
+
+Actual activation and one-hour delivery observation are separate decisions.
+Refs #3490: this provides opt-in launch configuration; it does not certify every
+CLI/sandbox combination or fix the separate arg0 issue. The conservative pane
+detector and shared seat settings are unchanged.
+
 ### Plugins in an isolated config folder
 
 Every sub-agent (and, in isolated mode, the main agent too) runs from its own config folder (`agents/<név>/.claude-config`, for the main agent `.channels-config`). The plugin code is not duplicated: `plugins/cache`, `plugins/marketplaces` and `plugins/data` are symlinks into the shared `~/.claude/plugins`. The agent does have its own files, though: `plugins/installed_plugins.json` (which plugin is installed) and `settings.json` (`enabledPlugins`: which one is enabled).

@@ -4,11 +4,15 @@
 // replace it wholesale (import with overwrite). Those need the owner: the browser login, the token with the owner's
 // session cookie beside it, or the Bridge's full key with that cookie (mayActAsOwner, strict since OWNERGATE2-1104 / OWNERGATE4-1104: no first-run branch). model and
 // modelProfile stay token-writable (Samu 69185). A refused call writes NOTHING, measured on the bytes.
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+
+vi.mock('node:os', async original => ({
+  ...await original<typeof import('node:os')>(), homedir: () => join(process.cwd(), 'test-tmp', 'isolated-home'),
+}))
 
 const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { createSession, _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
@@ -91,6 +95,7 @@ describe('PUT /api/agents/:name with the bare shared token', () => {
     claudeMd: '# injected\n', soulMd: 'injected', mcpJson: '{"mcpServers":{"x":{"command":"true"}}}',
     authMode: 'shared', apiKey: 'k', claudePlan: '', memoryIsolation: true, customProvider: null, codeMode: true,
     engine: 'codex', codexConfigDir: '/tmp/codex-home-x', skillOverrides: { 'guard-skill': 'name-only' }, displayName: 'Renamed',
+    codexBinary: '/opt/codex-canary/bin/codex', codexHideStatusLine: true,
   }
   for (const field of AGENT_PUT_OWNER_FIELDS) {
     it(`${field}: 403 owner_session_required, and no file changed`, async () => {
