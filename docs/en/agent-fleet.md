@@ -52,32 +52,42 @@ The full lifecycle (start/stop/status/list) and inter-agent messaging **also wor
 
 ### One Codex canary: launch overrides
 
-For exactly one stopped, local Codex agent, add these fields to its existing
-`agents/<name>/agent-config.json` (keep its existing identity and sandbox settings):
+For a stopped, local Codex agent, set `codexBinary` through the owner-session
+POST `/api/agents` or PUT `/api/agents/<name>` API, keeping its existing identity
+and sandbox settings. The dashboard stores the selection as installation data in
+`store/agent-codex-launch-overrides.json`:
 
 ```json
 {
-  "engine": "codex",
-  "codexConfigDir": "/var/lib/marveen/codex-canary",
-  "codexBinary": "/opt/codex-canary/bin/codex",
-  "codexHideStatusLine": true
+  "pilot": { "codexBinary": "/opt/codex-canary/bin/codex" }
 }
 ```
 
-`codexBinary` selects an absolute executable path for that agent alone. Missing,
-nonexecutable or unsupported binaries fail launch; there is no fallback for an
-explicit selection. Without this field (or with `null`), selection remains
-`MARVEEN_CODEX_BIN`, then `codex` on PATH. `codexHideStatusLine` accepts only a
-JSON boolean; absent, `null` or `false` keeps default rendering. `true` appends
-exactly `-c tui.status_line=[]` after identity overrides, hiding the model/path
-footer display. These options require `engine: "codex"`; clear active options
-before switching to Claude.
+Only the owner API writes this protected file. Values in the agent-writable
+`agents/<name>/agent-config.json` are ignored, including on first use; old values
+are never imported. Existing users must select their binary again through the
+owner API. Missing protected settings retain `MARVEEN_CODEX_BIN`, then `codex` on
+PATH. Malformed or unreadable protected data explicitly refuses launch.
 
-The agent must be stopped before API updates. POST and PUT launch overrides
-require the actual owner session, including during first-run setup. A restart
-is required to apply launch changes. Roll back by removing **both** fields from
-that agent's config (or PUT both as `null`), then restart it. Leave other agents'
-configs alone.
+An explicit binary must be an absolute path to a regular executable file, checked
+both while composing the launch and inside the pane. Missing, nonexecutable or
+unsupported binaries fail launch without falling back; errors for missing
+binaries name the configured path. Paths are literal data, including spaces and
+shell punctuation. This setting requires `engine: "codex"`; clear it with
+`codexBinary: null` before (or when) switching to Claude. Reset and deletion
+preserve other agents' selections. A reset resumes the default selection above.
+
+POST and PUT binary overrides require an owner session, including during
+first-run setup. Stop the agent before updates and restart to apply changes.
+
+**Behavior change for identity overrides users:** `.codex-overrides` now requires
+nonempty `key=value` lines with a nonempty value and keys containing only letters,
+digits, `_`, `.`, `/` or `-`. Blank lines are skipped; control characters and
+malformed lines refuse launch. Empty files also refuse launch. Prior overrides
+containing comments, table headers, CRLF or multiline values must be regenerated
+or rewritten in this format. Each accepted line is passed as one literal `-c`
+argument. Ordinary identity settings such as `tui.status_line=["model"]` remain
+supported.
 
 Actual activation and one-hour delivery observation are separate decisions.
 Refs #3490: this provides opt-in launch configuration; it does not certify every

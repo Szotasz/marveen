@@ -88,6 +88,7 @@ beforeEach(() => {
   harness.launcherError = null
   harness.tmuxError = null
   vi.mocked(spawn).mockClear()
+  rmSync(join(sandbox, 'store', 'agent-codex-launch-overrides.json'), { force: true })
   rmSync(join(sandbox, 'store', 'codex-relay'), { recursive: true, force: true })
   rmSync(join(sandbox, 'spool-victim'), { recursive: true, force: true })
   rmSync(join(sandbox, 'agents'), { recursive: true, force: true })
@@ -102,15 +103,39 @@ beforeEach(() => {
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 describe('Codex agent start behaviour', () => {
+  it.each(['{', '[]', '{"codex-pilot":{"codexBinary":"relative"}}'])('refuses malformed protected launch data before composing or creating a pane: %s', async data => {
+    mkdirSync(join(sandbox, 'store'), { recursive: true })
+    writeFileSync(join(sandbox, 'store', 'agent-codex-launch-overrides.json'), data)
+    await expect(startAgentProcess(name)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Invalid Codex launch overrides') })
+    expect(launcherCalls()).toHaveLength(0)
+    expect(sessionCalls()).toHaveLength(0)
+  })
+
+  it('ignores malformed agent-writable binary data on the real start path', async () => {
+    const path = join(dir, 'agent-config.json')
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), codexBinary: { command: 'poison' } }))
+    expect(await startAgentProcess(name)).toMatchObject({ ok: true })
+    expect(launcherCalls()).toHaveLength(1)
+    expect(launcherCalls()[0].env?.MARVEEN_CODEX_BIN).toBe(process.env.MARVEEN_CODEX_BIN)
+  })
+
+  it('refuses an unreadable protected file before composing or creating a pane', async () => {
+    mkdirSync(join(sandbox, 'store'), { recursive: true })
+    symlinkSync(join(sandbox, 'missing-target'), join(sandbox, 'store', 'agent-codex-launch-overrides.json'))
+    await expect(startAgentProcess(name)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Cannot read Codex launch overrides') })
+    expect(launcherCalls()).toHaveLength(0)
+    expect(sessionCalls()).toHaveLength(0)
+  })
+
   it.each([undefined, '/opt/default-codex'])('router launches and restarts two agents without leaking options (global binary=%s)', async globalBinary => {
     vi.stubEnv('MARVEEN_CODEX_BIN', globalBinary)
-    vi.stubEnv('MARVEEN_CODEX_HIDE_STATUS_LINE', 'true')
     const before = { ...process.env }
     const other = 'ordinary-codex'
     const otherDir = agentConfig.agentDir(other)
     mkdirSync(join(sandbox, 'store'), { recursive: true })
     mkdirSync(otherDir, { recursive: true })
-    const options = { codexBinary: "/opt/canary space ' ; literal", codexHideStatusLine: true }
+    const options = { codexBinary: "/opt/canary space ' ; literal" }
+    writeFileSync(join(sandbox, 'store', 'agent-codex-launch-overrides.json'), JSON.stringify({ [name]: options }))
     writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access', ...options }))
     writeFileSync(join(otherDir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'ordinary-home'), codexSandbox: 'full-access' }))
     try {
@@ -119,7 +144,6 @@ describe('Codex agent start behaviour', () => {
           expect(await lifecycle(agent, action)).toEqual({ status: 200, body: { ok: true } })
           const call = launcherCalls().at(-1)!
           expect(call.env?.MARVEEN_CODEX_BIN).toBe(agent === name ? options.codexBinary : globalBinary)
-          expect(call.env?.MARVEEN_CODEX_HIDE_STATUS_LINE).toBe(agent === name ? 'true' : 'false')
           expect(call.args).toEqual([join(sandbox, 'scripts/codex-agent.sh'), agent === name ? codexConfigDir : join(sandbox, 'ordinary-home'), agentConfig.agentDir(agent)])
           expect(process.env).toEqual(before)
         }

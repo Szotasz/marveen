@@ -13,7 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSyn
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const STORE_FILES = ['custom-providers.json', 'context-guard.json']
+const STORE_FILES = ['custom-providers.json', 'context-guard.json', 'agent-codex-launch-overrides.json']
 
 let base: string
 let root: string
@@ -44,7 +44,7 @@ const bash = (command: string, cwd: string, subAgent: boolean) =>
 const file = (tool: string, file_path: string, cwd: string, subAgent: boolean) =>
   gateDecision(tool, { file_path, content: '{"customProvider":"x"}' }, { cwd, root, subAgent })
 
-it('the lists: the two store files on the COMMON list, agent-config.json as a one-segment pattern on the SUB-AGENT list', () => {
+it('the lists: the protected store files on the COMMON list, agent-config.json as a one-segment pattern on the SUB-AGENT list', () => {
   const common = PROTECTED_INSTALL_PATHS.map((t: { rel?: string }) => t.rel)
   const subOnly = SUBAGENT_PROTECTED_INSTALL_PATHS.filter((t: { pattern?: boolean }) => t.pattern).map((t: { rel: string }) => t.rel)
   for (const f of STORE_FILES) {
@@ -57,7 +57,7 @@ it('the lists: the two store files on the COMMON list, agent-config.json as a on
 })
 
 for (const who of [{ label: 'a sub-agent', subAgent: true, cwd: () => agent }, { label: 'the main agent', subAgent: false, cwd: () => root }]) {
-  describe(`${who.label}: the two store files, every write denied`, () => {
+  describe(`${who.label}: the protected store files, every write denied`, () => {
     for (const f of STORE_FILES) {
       it.each(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])(`%s on store/${f}`, (tool) => {
         expect(file(tool, join(root, 'store', f), who.cwd(), who.subAgent)).toEqual(DENY)

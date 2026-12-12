@@ -2978,7 +2978,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   try {
     const engineConfig = readAgentEngineConfig(name)
     if (engineConfig.engine === 'codex') {
-      validateAgentEngineConfig(name, readJsonObjectForWrite(join(dir, 'agent-config.json')))
+      validateAgentEngineConfig(name, { ...readJsonObjectForWrite(join(dir, 'agent-config.json')), codexBinary: engineConfig.codexBinary })
       if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
@@ -3000,7 +3000,6 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         env: {
           ...process.env,
           ...(engineConfig.codexBinary ? { MARVEEN_CODEX_BIN: engineConfig.codexBinary } : {}),
-          MARVEEN_CODEX_HIDE_STATUS_LINE: engineConfig.codexHideStatusLine === true ? 'true' : 'false',
           MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
         },
       }).trim()}`

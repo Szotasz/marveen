@@ -43,8 +43,8 @@ for arg in "$@"; do printf '%s\\0' "$arg"; done
   writeFileSync(overrides, 'approval_policy="never"\n\nprojects./example/workspace.trust_level="trusted"\nmcp_servers.identity.command="harmless-fixture"\ntui.status_line=["model"]\n')
   const home = join(root, 'seat')
   const env = { ...process.env, PATH: `${tools}:/usr/bin:/bin`, TMPDIR: root, KEEP_ME: 'kept', CLAUDE_TEST: 'dummy', ANTHROPIC_TEST: 'dummy' }
-  function compose(binaryPath: string | undefined, hide: string | undefined, identity: string, profile = 'full-access') {
-    return run([launcher, home, workspace, identity], { ...env, MARVEEN_CODEX_BIN: binaryPath, MARVEEN_CODEX_HIDE_STATUS_LINE: hide, MARVEEN_CODEX_SANDBOX: profile }, workspace)
+  function compose(binaryPath: string | undefined, identity: string, profile = 'full-access') {
+    return run([launcher, home, workspace, identity], { ...env, MARVEEN_CODEX_BIN: binaryPath, MARVEEN_CODEX_SANDBOX: profile }, workspace)
   }
   return { root, workspace, binary, defaultBin, canary, overrides, home, env, compose }
 }
@@ -55,28 +55,25 @@ function record(stdout: string) {
 }
 
 describe('canary compose → pane execution', () => {
-  it.each(['seat', 'overrides'])('%s identity preserves selection and explicit footer choice through both launch phases', async identity => {
+  it.each(['seat', 'overrides'])('%s identity preserves literal binary selection through both launch phases', async identity => {
     const f = fixture()
     for (const profile of ['full-access', 'relay']) {
       for (const selected of [undefined, f.defaultBin, f.canary]) {
-        for (const hide of [undefined, 'false', 'true']) {
-          const composed = await f.compose(selected, hide, identity === 'overrides' ? f.overrides : '', profile)
-          expect(composed.status, composed.stderr).toBe(0)
-          expect(composed.stdout).not.toBe('')
-          // tmux supplies an unrelated binary/footer environment; the printed command must win.
-          const pane = await run(['-c', composed.stdout], { ...f.env, MARVEEN_CODEX_BIN: '/missing-pane-default', MARVEEN_CODEX_HIDE_STATUS_LINE: hide === 'true' ? 'false' : 'true' }, f.root)
-          expect(pane.status, pane.stderr).toBe(0)
-          expect(pane.stdout, JSON.stringify({ command: composed.stdout, stderr: pane.stderr })).not.toBe('')
-          expect(record(pane.stdout)).toEqual({
-            binary: selected === f.canary ? 'canary' : 'default', cwd: f.workspace, home: f.home, keep: 'kept',
-            claude: '', anthropic: '',
-            argv: [
-              ...(identity === 'overrides' ? ['-c', 'approval_policy="never"', '-c', 'projects./example/workspace.trust_level="trusted"', '-c', 'mcp_servers.identity.command="harmless-fixture"', '-c', 'tui.status_line=["model"]'] : []),
-              ...(hide === 'true' ? ['-c', 'tui.status_line=[]'] : []),
-            ],
-          })
-          for (const marker of ['SIDE_EFFECT', 'OTHER', 'THIRD']) expect(existsSync(join(f.workspace, marker))).toBe(false)
-        }
+        const composed = await f.compose(selected, identity === 'overrides' ? f.overrides : '', profile)
+        expect(composed.status, composed.stderr).toBe(0)
+        expect(composed.stdout).not.toBe('')
+        // tmux supplies an unrelated binary environment; the printed command must win.
+        const pane = await run(['-c', composed.stdout], { ...f.env, MARVEEN_CODEX_BIN: '/missing-pane-default' }, f.root)
+        expect(pane.status, pane.stderr).toBe(0)
+        expect(pane.stdout, JSON.stringify({ command: composed.stdout, stderr: pane.stderr })).not.toBe('')
+        expect(record(pane.stdout)).toEqual({
+          binary: selected === f.canary ? 'canary' : 'default', cwd: f.workspace, home: f.home, keep: 'kept',
+          claude: '', anthropic: '',
+          argv: [
+            ...(identity === 'overrides' ? ['-c', 'approval_policy="never"', '-c', 'projects./example/workspace.trust_level="trusted"', '-c', 'mcp_servers.identity.command="harmless-fixture"', '-c', 'tui.status_line=["model"]'] : []),
+          ],
+        })
+        for (const marker of ['SIDE_EFFECT', 'OTHER', 'THIRD']) expect(existsSync(join(f.workspace, marker))).toBe(false)
       }
     }
   })
@@ -91,15 +88,16 @@ describe('canary compose → pane execution', () => {
       f.binary(join(f.root, 'bad-version'), 'wrong', 'invalid'),
       f.binary(join(f.root, 'failed-version'), 'wrong', 'codex-cli 0.177.3', 1),
     ]) {
-      const composed = await f.compose(selected, 'true', '')
+      const composed = await f.compose(selected, '')
       expect(composed.status).toBe(1)
       expect(composed.stdout).toBe('')
       expect(composed.stderr).toContain('Codex launch error:')
+      if (selected.includes('missing')) expect(composed.stderr).toContain(selected)
     }
-    expect((await f.compose(f.binary(join(f.root, 'pre-relay'), 'wrong', 'codex-cli 0.162.9'), 'true', '', 'relay')).status).toBe(1)
+    expect((await f.compose(f.binary(join(f.root, 'pre-relay'), 'wrong', 'codex-cli 0.162.9'), '', 'relay')).status).toBe(1)
     expect(existsSync(join(f.root, 'default-calls'))).toBe(false)
     // Positive control: the PATH default really is available and launchable.
-    const control = await f.compose(undefined, undefined, '')
+    const control = await f.compose(undefined, '')
     expect(control.status).toBe(0)
     const pane = await run(['-c', control.stdout], f.env)
     expect(pane.status, pane.stderr).toBe(0)
@@ -107,11 +105,11 @@ describe('canary compose → pane execution', () => {
     expect(existsSync(join(f.workspace, 'SIDE_EFFECT'))).toBe(false)
   })
 
-  it('footer opt-in cannot make an empty or malformed identity file launchable', async () => {
+  it('refuses empty or malformed identity files', async () => {
     const f = fixture()
     for (const contents of ['', '\n\n', 'not-an-override', '=value', 'key=value\r\n']) {
       writeFileSync(f.overrides, contents)
-      const composed = await f.compose(f.canary, 'true', f.overrides)
+      const composed = await f.compose(f.canary, f.overrides)
       expect(composed.status).toBe(0)
       const pane = await run(['-c', composed.stdout], f.env)
       expect(pane.status).toBe(1)
@@ -120,14 +118,26 @@ describe('canary compose → pane execution', () => {
     }
   })
 
-  it('refuses malformed footer choices and extra internal arguments', async () => {
+  it('refuses extra internal arguments', async () => {
     const f = fixture()
-    for (const hide of ['1', 'yes', 'true; touch SIDE_EFFECT']) {
-      expect((await f.compose(f.canary, hide, '')).status).toBe(1)
-      const pane = await run([launcher, '--run', f.canary, '', hide], f.env)
-      expect(pane.status).toBe(1)
-      expect(pane.stdout).toBe('')
+    const pane = await run([launcher, '--run', f.canary, '', '--extra'], f.env)
+    expect(pane.status).toBe(1)
+    expect(pane.stdout).toBe('')
+  })
+
+  it.each(['missing', 'nonexecutable', 'directory'])('rechecks the selected binary in the pane: %s', async mode => {
+    const f = fixture()
+    const composed = await f.compose(f.canary, '')
+    expect(composed.status, composed.stderr).toBe(0)
+    if (mode === 'nonexecutable') chmodSync(f.canary, 0o600)
+    else {
+      rmSync(f.canary)
+      if (mode === 'directory') mkdirSync(f.canary)
     }
-    expect((await run([launcher, '--run', f.canary, '', 'true', '--extra'], f.env)).status).toBe(1)
+    const pane = await run(['-c', composed.stdout], f.env)
+    expect(pane.status).toBe(1)
+    expect(pane.stderr).toContain(f.canary)
+    expect(pane.stdout).toBe('')
+    expect(existsSync(join(f.root, 'default-calls'))).toBe(false)
   })
 })

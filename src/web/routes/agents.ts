@@ -1,3 +1,4 @@
+import { readAgentCodexLaunchOverride, readCodexLaunchOverrides, writeAgentCodexLaunchOverride } from '../agent-codex-launch-store.js'
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
 import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
@@ -548,7 +549,6 @@ export interface AgentSummary {
   engine: AgentEngine
   codexConfigDir: string | null
   codexBinary?: string
-  codexHideStatusLine?: boolean
   claudePlan: string | null
   /** SUBPLANTOKEN1110: the last launch outcome of a token-mode plan (store/plan-token-launch/<name>.json:
    *  plan-token | failed | refused | pending | fleet-fallback, with the vault reference id and a reason --
@@ -1653,13 +1653,16 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
-    const launchFields = ['codexBinary', 'codexHideStatusLine'].filter(field => data?.[field] !== undefined)
+    const launchFields = ['codexBinary'].filter(field => data?.[field] !== undefined)
     if (launchFields.length && !mayActAsOwner(ctx.auth, req)) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: 'Codex launch overrides need the dashboard login (an owner session).', fields: launchFields }, 403)
       return true
     }
     let engineConfig
-    try { engineConfig = validateAgentEngine(data) }
+    try {
+      engineConfig = validateAgentEngine(data)
+      if (launchFields.length) readCodexLaunchOverrides()
+    }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
     // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
@@ -1670,6 +1673,14 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // The engine travels as its own argument, so only this owner route can create a codex agent: the approved
     // agent_create path (agent-create-approval.ts) passes none and always creates a claude agent.
     const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })
+    if (result.status === 200 && launchFields.length) {
+      const name = String(result.body.name)
+      if (isAgentRunning(name)) {
+        json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true
+      }
+      try { writeAgentCodexLaunchOverride(name, engineConfig.codexBinary ?? null) }
+      catch (err) { json(res, { error: (err as Error).message }, 500); return true }
+    }
     json(res, result.body, result.status)
     return true
   }
@@ -3058,7 +3069,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string
-      codexBinary?: unknown; codexHideStatusLine?: unknown
+      codexBinary?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3122,7 +3133,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
     const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
-      data.codexBinary !== undefined || data.codexHideStatusLine !== undefined
+      data.codexBinary !== undefined
     if (engineUpdate && isAgentRunning(name)) {
       json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true
     }
@@ -3130,8 +3141,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     try {
       nextEngineConfig = validateAgentEngineConfig(name, {
         ...currentEngineConfig,
-        // Prune stored defaults on engine transitions; retain explicit options
-        // so switching to Claude requires clearing active Codex launch options.
+        // Only installation data can supply the current binary; ignore raw agent fields.
+        codexBinary: engineUpdate ? readAgentCodexLaunchOverride(name).codexBinary : undefined,
         codexIdentity: currentEngineConfig.codexIdentity === 'seat' ? undefined : currentEngineConfig.codexIdentity,
         codexSandbox: currentEngineConfig.codexSandbox === 'relay' ? undefined : currentEngineConfig.codexSandbox,
         ...data,
@@ -3147,10 +3158,11 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
+      try { writeAgentCodexLaunchOverride(name, nextEngineConfig.codexBinary ?? null) }
+      catch (err) { json(res, { error: (err as Error).message }, 500); return true }
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({
         ...currentEngineConfig, ...nextEngineConfig,
         codexBinary: nextEngineConfig.codexBinary,
-        codexHideStatusLine: nextEngineConfig.codexHideStatusLine,
       }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     }
@@ -3312,6 +3324,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       refuseOwner(res, 'Deleting an agent needs the dashboard login (an owner session).')
       return true
     }
+    // Refuse malformed installation data before touching desired state or the agent.
+    try { readCodexLaunchOverrides() }
+    catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     // Clear the desired run-state FIRST, before anything yields. Deleting an
     // agent is at least as strong a statement of intent as stopping one, so it
     // must clear the state the same way /stop does: without this the name
@@ -3344,6 +3359,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       // Started again while the removal waited (by hand: the reconciler no longer wants it): stop it first,
       // for the same reason as above.
       if (isAgentRunning(name)) await stopAgentProcess(name)
+      writeAgentCodexLaunchOverride(name, null)
       rmSync(dir, { recursive: true, force: true })
     })
     cleanupTeamReferences(name)

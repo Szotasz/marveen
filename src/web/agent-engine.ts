@@ -38,13 +38,12 @@ export type CodexSandboxProfile = 'full-access' | 'relay'
 export interface AgentEngineConfig {
   engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile
   codexBinary?: string
-  codexHideStatusLine?: boolean
 }
 
 /** Launch-only options; omit defaults to preserve historic config shapes. */
-export function resolveCodexLaunchOptions(config: Record<string, unknown>, engine: AgentEngine): Pick<AgentEngineConfig, 'codexBinary' | 'codexHideStatusLine'> {
-  const { codexBinary, codexHideStatusLine } = config
-  const options: Pick<AgentEngineConfig, 'codexBinary' | 'codexHideStatusLine'> = {}
+export function resolveCodexLaunchOptions(config: Record<string, unknown>, engine: AgentEngine): Pick<AgentEngineConfig, 'codexBinary'> {
+  const { codexBinary } = config
+  const options: Pick<AgentEngineConfig, 'codexBinary'> = {}
   if (codexBinary !== undefined && codexBinary !== null) {
     if (typeof codexBinary !== 'string' || !isAbsolute(codexBinary) ||
         codexBinary.split('/').includes('..') || /[\x00-\x1f\x7f-\x9f]/.test(codexBinary)) {
@@ -52,13 +51,6 @@ export function resolveCodexLaunchOptions(config: Record<string, unknown>, engin
     }
     if (engine !== 'codex') throw new Error('codexBinary is only valid for engine=codex')
     options.codexBinary = codexBinary
-  }
-  if (codexHideStatusLine !== undefined && codexHideStatusLine !== null) {
-    if (typeof codexHideStatusLine !== 'boolean') throw new Error('codexHideStatusLine must be a boolean')
-    if (codexHideStatusLine) {
-      if (engine !== 'codex') throw new Error('codexHideStatusLine is only valid for engine=codex')
-      options.codexHideStatusLine = true
-    }
   }
   return options
 }
@@ -104,8 +96,8 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   const persisted: Record<string, unknown> = { ...config }
   if (persisted.codexIdentity === 'seat') delete persisted.codexIdentity
   if (persisted.engine !== 'codex' || persisted.codexSandbox === 'relay') delete persisted.codexSandbox
-  if (persisted.codexBinary == null) delete persisted.codexBinary
-  if (persisted.codexHideStatusLine !== true) delete persisted.codexHideStatusLine
+  // Launch overrides are installation data, never agent-writable configuration.
+  delete persisted.codexBinary
   return persisted
 }
 

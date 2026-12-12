@@ -70,24 +70,17 @@ relay_hold() {
   done
 }
 
-# Internal fourth argument carries the footer choice across tmux's environment
-# boundary. Run mode deliberately ignores the helper's environment setting.
-validate_footer_choice() {
-  case "$1" in
-    ''|false|true) ;;
-    *) echo 'Codex launch error: hide status line must be true or false' >&2; exit 1 ;;
-  esac
-}
-
 # Sanitize inside the pane as well: tmux may have retained a different env.
 if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
-  [ "$#" -le 4 ] || { echo 'Codex launch error: unexpected internal arguments' >&2; exit 1; }
-  hide_status_line=${4:-false}
-  validate_footer_choice "$hide_status_line"
+  [ "$#" -le 3 ] || { echo 'Codex launch error: unexpected internal arguments' >&2; exit 1; }
   while IFS= read -r key; do
     case "$key" in CLAUDE*|ANTHROPIC*) unset "$key" ;; esac
   done < <(compgen -e)
   codex_bin=${2:?Codex binary is required}
+  if [[ "$codex_bin" != /* ]] || [ ! -f "$codex_bin" ] || [ ! -x "$codex_bin" ]; then
+    echo "Codex launch error: binary must be an absolute path to a regular executable file: $codex_bin" >&2
+    exit 1
+  fi
   if [ "$1" = --run-relay ]; then
     verdict=$(relay_bwrap_verdict)
     case "$verdict" in
@@ -112,7 +105,7 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
   fi
   # Optional third argument: the .codex-overrides file (codexIdentity=overrides).
   # One `key=value` per line becomes one `-c key=value` argv element, in file
-  # order; empty lines are skipped. The optional footer setting follows these.
+  # order; empty lines are skipped.
   overrides_file=${3:-}
   override_args=()
   if [ -n "$overrides_file" ]; then
@@ -135,8 +128,6 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
       exit 1
     fi
   fi
-  # Keep the identity check above independent of this launch-only setting.
-  [ "$hide_status_line" != true ] || override_args+=(-c 'tui.status_line=[]')
   if [ "${#override_args[@]}" -gt 0 ]; then
     exec "$codex_bin" "${override_args[@]}"
   fi
@@ -145,12 +136,14 @@ fi
 codex_home=${1:?CODEX_HOME directory is required}
 workspace=${2:?Agent workspace is required}
 overrides_file=${3:-}
-hide_status_line=${MARVEEN_CODEX_HIDE_STATUS_LINE:-false}
-validate_footer_choice "$hide_status_line"
 codex_bin=$(command -v "${MARVEEN_CODEX_BIN:-codex}" || true)
 if [ -z "$codex_bin" ] || [ ! -f "$codex_bin" ] || [ ! -x "$codex_bin" ]; then
-  echo 'Codex launch error: codex is missing; install >= 0.150 or set MARVEEN_CODEX_BIN' >&2
+  echo "Codex launch error: binary is missing or not a regular executable file: ${MARVEEN_CODEX_BIN:-codex}; install >= 0.150 or set MARVEEN_CODEX_BIN" >&2
   exit 1
+fi
+# command -v can return a relative PATH entry; carry an absolute path into the pane.
+if [[ "$codex_bin" != /* ]]; then
+  codex_bin="$(cd "$(dirname "$codex_bin")" && pwd -P)/$(basename "$codex_bin")"
 fi
 # Do not inherit Claude authentication even during the version probe.
 unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
@@ -191,9 +184,7 @@ fi
 # Relay runs the bwrap check in the pane itself (#3490): that is the PATH Codex gets.
 run_mode=--run
 [ "${MARVEEN_CODEX_SANDBOX:-}" = relay ] && run_mode=--run-relay
-if [ "$hide_status_line" = true ]; then
-  printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q %q true\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin" "$overrides_file"
-elif [ -n "$overrides_file" ]; then
+if [ -n "$overrides_file" ]; then
   printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin" "$overrides_file"
 else
   printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin"

@@ -41,6 +41,7 @@ const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agen
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const engine = await import('../web/agent-engine.js')
+const { readCodexLaunchOverrides, codexLaunchOverridesPath } = await import('../web/agent-codex-launch-store.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 async function request(path: string, method: string, body: unknown, auth: RouteContext['auth'] = { kind: 'session' } as RouteContext['auth']): Promise<{ status: number; body: any }> {
@@ -317,7 +318,7 @@ it('T20 preserves the display name alongside the engine config when creating a C
 })
 
 describe('owner-only persistent Codex launch overrides', () => {
-  const options = { codexBinary: '/opt/codex-canary/bin/codex', codexHideStatusLine: true }
+  const options = { codexBinary: '/opt/codex-canary/bin/codex' }
   const token = { kind: 'token' } as RouteContext['auth']
   function existing(name: string, extra: Record<string, unknown> = {}) {
     const dir = agentDir(name)
@@ -329,7 +330,7 @@ describe('owner-only persistent Codex launch overrides', () => {
     return path
   }
 
-  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null, codexHideStatusLine: false }])('refuses first-run token POST overrides before creating anything: %j', async launch => {
+  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses first-run token POST overrides before creating anything: %j', async launch => {
     const name = 'canary-first-run'
     const home = join(sandbox, 'canary-first-run-home')
     const preflight = vi.spyOn(engine, 'preflightCodexHome')
@@ -349,13 +350,14 @@ describe('owner-only persistent Codex launch overrides', () => {
     const response = await request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexConfigDir: home, ...options })
     expect(response.status).toBe(200)
     expect(readAgentEngineConfig(name)).toMatchObject(options)
-    expect(JSON.parse(readFileSync(join(agentDir(name), 'agent-config.json'), 'utf-8'))).toMatchObject(options)
+    expect(JSON.parse(readFileSync(join(agentDir(name), 'agent-config.json'), 'utf-8'))).not.toHaveProperty('codexBinary')
+    expect(readCodexLaunchOverrides()[name]).toEqual(options)
     const detail = await request(`/api/agents/${name}`, 'GET', {})
     expect(detail.status).toBe(200)
     expect(detail.body).toMatchObject(options)
   })
 
-  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null }, { codexHideStatusLine: null }])('refuses token PUT including mixed fields before any write/preflight: %j', async launch => {
+  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses token PUT including mixed fields before any write/preflight: %j', async launch => {
     const path = existing('canary-token', options)
     const before = readFileSync(path)
     const preflight = vi.spyOn(engine, 'preflightCodexHome')
@@ -369,27 +371,28 @@ describe('owner-only persistent Codex launch overrides', () => {
   })
 
   it('persists override-only changes and resets even with unchanged engine and home', async () => {
-    const path = existing('canary-update')
+    const path = existing('canary-update', { memoryIsolation: false, displayName: 'Keep', unrelated: { x: 1 }, codexBinary: '/tmp/poison' })
     const url = '/api/agents/canary-update'
-    for (const body of [options, { codexBinary: '/opt/another codex', codexHideStatusLine: false }, { codexBinary: null, codexHideStatusLine: null }]) {
+    const otherBefore = readCodexLaunchOverrides()['canary-owner']
+    for (const body of [options, { codexBinary: '/opt/another codex' }, { codexBinary: null }]) {
       expect((await request(url, 'PUT', body)).status).toBe(200)
       const persisted = JSON.parse(readFileSync(path, 'utf-8'))
       const resolved = readAgentEngineConfig('canary-update')
-      expect(persisted.codexBinary).toBe(body.codexBinary ?? undefined)
+      expect(persisted).not.toHaveProperty('codexBinary')
+      expect(persisted).toMatchObject({ memoryIsolation: false, displayName: 'Keep', unrelated: { x: 1 } })
+      expect(readCodexLaunchOverrides()['canary-owner']).toEqual(otherBefore)
+      expect(readCodexLaunchOverrides()['canary-update']?.codexBinary).toBe(body.codexBinary ?? undefined)
       expect(resolved.codexBinary).toBe(body.codexBinary ?? undefined)
-      expect(persisted.codexHideStatusLine).toBe(body.codexHideStatusLine === true ? true : undefined)
-      expect(resolved.codexHideStatusLine).toBe(body.codexHideStatusLine === true ? true : undefined)
     }
-    // Both fields also survive the engine/config-dir write trigger being present but unchanged.
+    // The selection also survives the engine/config-dir write trigger being present but unchanged.
     const config = readAgentEngineConfig('canary-update')
     expect((await request(url, 'PUT', { ...options, engine: config.engine, codexConfigDir: config.codexConfigDir })).status).toBe(200)
     expect(readAgentEngineConfig('canary-update')).toMatchObject(options)
-    expect((await request(url, 'PUT', { engine: config.engine, codexConfigDir: config.codexConfigDir, codexBinary: null, codexHideStatusLine: null })).status).toBe(200)
+    expect((await request(url, 'PUT', { engine: config.engine, codexConfigDir: config.codexConfigDir, codexBinary: null })).status).toBe(200)
     expect(readAgentEngineConfig('canary-update')).not.toHaveProperty('codexBinary')
-    expect(readAgentEngineConfig('canary-update')).not.toHaveProperty('codexHideStatusLine')
   })
 
-  it.each([{ codexBinary: options.codexBinary }, { codexHideStatusLine: true }, { codexBinary: null, codexHideStatusLine: null }])('refuses running-agent override-only updates before preflight or writes: %j', async launch => {
+  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses running-agent override-only updates before preflight or writes: %j', async launch => {
     const path = existing('canary-running', options)
     const before = readFileSync(path)
     const preflight = vi.spyOn(engine, 'preflightCodexHome')
@@ -403,7 +406,7 @@ describe('owner-only persistent Codex launch overrides', () => {
     } finally { runtime.running = false; preflight.mockRestore() }
   })
 
-  it.each([{ codexHideStatusLine: 'true' }, { codexHideStatusLine: 1 }, { codexBinary: 'relative' }, { codexBinary: '/opt/../cli' }])('refuses invalid updates without mutation: %j', async launch => {
+  it.each([{ codexBinary: 'relative' }, { codexBinary: '/opt/../cli' }])('refuses invalid updates without mutation: %j', async launch => {
     const path = existing('canary-invalid')
     const before = readFileSync(path)
     const response = await request('/api/agents/canary-invalid', 'PUT', { ...launch, claudeMd: 'overwrite' })
@@ -413,7 +416,7 @@ describe('owner-only persistent Codex launch overrides', () => {
   })
 
   it('allows ordinary default transitions and requires clearing active Codex options on a Claude transition', async () => {
-    const path = existing('canary-transition', { codexIdentity: 'seat', codexSandbox: 'relay', codexBinary: null, codexHideStatusLine: false })
+    const path = existing('canary-transition', { codexIdentity: 'seat', codexSandbox: 'relay', codexBinary: null })
     const url = '/api/agents/canary-transition'
     expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(200)
     expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
@@ -421,8 +424,57 @@ describe('owner-only persistent Codex launch overrides', () => {
     const before = readFileSync(path)
     expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(400)
     expect(readFileSync(path)).toEqual(before)
-    expect((await request(url, 'PUT', { engine: 'claude', codexBinary: null, codexHideStatusLine: null })).status).toBe(200)
+    expect((await request(url, 'PUT', { engine: 'claude', codexBinary: null })).status).toBe(200)
     expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
     expect(JSON.parse(readFileSync(path, 'utf-8'))).not.toHaveProperty('codexBinary')
+    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-transition')
+  })
+
+  it('ignores poisoned agent data during an engine update and API readback', async () => {
+    const path = existing('canary-poison', { codexBinary: { command: '/tmp/poison' }, unrelated: 'keep' })
+    expect((await request('/api/agents/canary-poison', 'GET', {})).body).not.toHaveProperty('codexBinary')
+    expect((await request('/api/agents/canary-poison', 'PUT', { engine: 'codex' })).status).toBe(200)
+    expect(readAgentEngineConfig('canary-poison')).not.toHaveProperty('codexBinary')
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ unrelated: 'keep' })
+    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-poison')
+  })
+
+  it('deletes only the stopped agent selection, through the owner route', async () => {
+    const path = existing('canary-delete')
+    const url = '/api/agents/canary-delete'
+    expect((await request(url, 'PUT', options)).status).toBe(200)
+    const before = readFileSync(codexLaunchOverridesPath())
+    expect((await request(url, 'DELETE', {}, token)).status).toBe(403)
+    expect(readFileSync(codexLaunchOverridesPath())).toEqual(before)
+    expect(existsSync(path)).toBe(true)
+    const otherBefore = readCodexLaunchOverrides()['canary-owner']
+    expect((await request(url, 'DELETE', {})).status).toBe(200)
+    expect(existsSync(path)).toBe(false)
+    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-delete')
+    expect(readCodexLaunchOverrides()['canary-owner']).toEqual(otherBefore)
+  })
+
+  it('refuses malformed protected data before create, reset or delete changes any files', async () => {
+    const store = codexLaunchOverridesPath()
+    const before = readFileSync(store)
+    const path = existing('canary-malformed', { codexBinary: '/tmp/poison' })
+    const agentBefore = readFileSync(path)
+    try {
+      writeFileSync(store, '{')
+      for (const [url, method, data] of [
+        ['/api/agents', 'POST', { name: 'canary-bad-create', description: 'x', engine: 'codex', codexConfigDir: join(sandbox, 'bad-create-home'), ...options }],
+        ['/api/agents/canary-malformed', 'PUT', { codexBinary: null, claudeMd: 'overwrite' }],
+        ['/api/agents/canary-malformed', 'DELETE', {}],
+      ] as const) {
+        const response = await request(url, method, data)
+        expect(response.status).toBe(400)
+        expect(response.body.error).toContain('Invalid Codex launch overrides')
+        expect(readFileSync(store, 'utf8')).toBe('{')
+        expect(readFileSync(path)).toEqual(agentBefore)
+        expect(readFileSync(join(agentDir('canary-malformed'), 'CLAUDE.md'), 'utf8')).toBe('# Keep instructions\n')
+      }
+      expect(existsSync(agentDir('canary-bad-create'))).toBe(false)
+      expect(existsSync(join(sandbox, 'bad-create-home'))).toBe(false)
+    } finally { writeFileSync(store, before) }
   })
 })
