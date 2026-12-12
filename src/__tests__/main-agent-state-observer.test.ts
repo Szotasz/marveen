@@ -117,10 +117,14 @@ describe('scripts/channels.sh binding', () => {
     expect(call).toBeGreaterThan(gate)
   })
 
-  it('puts the prefix into BOTH main launch commands (primary and the /tmp fallback), right after the state dir', () => {
+  it('folds the prefix into STATE_DIR_ENV, so BOTH main launch commands carry it and stay byte-identical to what the source pins expect', () => {
+    expect(SRC).toContain('STATE_DIR_ENV="${STATE_DIR_ENV}${STATE_OBSERVER_ENV}"')
     const lines = SRC.split('\n').filter((l) => l.includes('$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG}'))
     expect(lines).toHaveLength(2)
-    for (const l of lines) expect(l).toContain('${STATE_DIR_ENV}${STATE_OBSERVER_ENV}${MCP_BATCH_ENV}')
+    for (const l of lines) expect(l).toContain('${STATE_DIR_ENV}${MCP_BATCH_ENV}')
+    // the fold comes after the helper call and before the first launch command
+    expect(SRC.indexOf('STATE_DIR_ENV="${STATE_DIR_ENV}${STATE_OBSERVER_ENV}"')).toBeGreaterThan(SRC.indexOf('main-agent-state-observer.mjs" "$MAIN_AGENT_STATE_OBSERVER"'))
+    expect(SRC.indexOf('STATE_DIR_ENV="${STATE_DIR_ENV}${STATE_OBSERVER_ENV}"')).toBeLessThan(SRC.indexOf('$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG}'))
   })
 
   it('accepts only a single line of the exact export shape, otherwise the prefix stays empty', () => {
