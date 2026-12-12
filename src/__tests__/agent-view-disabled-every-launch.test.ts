@@ -1,3 +1,4 @@
+import { launchCodeLines, missingLaunchGuard } from './helpers/launch-contract.js'
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, dirname, relative } from 'node:path'
@@ -85,6 +86,15 @@ function* walk(dir: string): Generator<string> {
 }
 
 describe('no launch path is missing the flag (enumeration)', () => {
+  it('distinguishes argument comparisons from actual unguarded launches', () => {
+    const parser = "if (arg === '--dangerously-skip-permissions') bypass = true"
+    const launcher = "const cmd = 'claude --dangerously-skip-permissions'"
+    expect(missingLaunchGuard(parser, /CLAUDE_CODE_DISABLE_AGENT_VIEW/)).toBe(false)
+    expect(missingLaunchGuard(launcher, /CLAUDE_CODE_DISABLE_AGENT_VIEW/)).toBe(true)
+    expect(missingLaunchGuard(parser + '; ' + launcher, /CLAUDE_CODE_DISABLE_AGENT_VIEW/)).toBe(true)
+    expect(missingLaunchGuard(launcher + '\nexport CLAUDE_CODE_DISABLE_AGENT_VIEW=1 IS_SANDBOX=1', /CLAUDE_CODE_DISABLE_AGENT_VIEW/)).toBe(false)
+  })
+
   it('each file with a --dangerously-skip-permissions launch line also carries CLAUDE_CODE_DISABLE_AGENT_VIEW=1', () => {
     const files = [
       ...readdirSync(join(ROOT, 'scripts')).filter((f) => f.endsWith('.sh')).map((f) => join(ROOT, 'scripts', f)),
@@ -93,11 +103,11 @@ describe('no launch path is missing the flag (enumeration)', () => {
     const launchers: string[] = []
     const missing: string[] = []
     for (const f of files) {
-      const code = readFileSync(f, 'utf-8').split('\n')
-        .filter((l) => { const t = l.trim(); return !t.startsWith('#') && !t.startsWith('//') && !t.startsWith('*') })
+      const source = readFileSync(f, 'utf-8')
+      const code = launchCodeLines(source)
       if (!code.some((l) => l.includes('--dangerously-skip-permissions'))) continue
       launchers.push(relative(ROOT, f))
-      if (!code.some((l) => l.includes('CLAUDE_CODE_DISABLE_AGENT_VIEW'))) missing.push(relative(ROOT, f))
+      if (missingLaunchGuard(source, /CLAUDE_CODE_DISABLE_AGENT_VIEW/)) missing.push(relative(ROOT, f))
     }
     expect(launchers.length).toBeGreaterThanOrEqual(8)
     expect(missing).toEqual([])

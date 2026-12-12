@@ -41,6 +41,25 @@ function primaryLaunch(): string {
   return SH.slice(start, end + '_tmux_set_auth_globals'.length)
 }
 
+// This fixture has no runtime dist. Accept only the exact preflight argv the
+// sliced launch is expected to send; never delegate to the host Node runtime.
+function preflightShim(root: string, cli: string) {
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+  const args = [join(root, 'dist/web/api-helper-launch.js'), 'marveen', cli, '--dangerously-skip-permissions']
+  const trace = join(root, 'preflight-trace')
+  writeFileSync(join(bin, 'node'), `#!/bin/sh
+if [ "$#" -eq 4 ] && ${args.map((arg, i) => `[ "$${i + 1}" = ${q(arg)} ]`).join(' && ')}; then
+  printf 'preflight\\n' >> ${q(trace)}
+  exit 0
+fi
+printf 'unexpected preflight argv\\n' >&2
+exit 97
+`, { mode: 0o755 })
+  return { bin, args, trace, paneEnvAssignment: 'MCP_BATCH_ENV=' + q(`export PATH=${q(bin + ':/usr/bin:/bin')} && `) }
+}
+
 let dir = ''
 let sock = ''
 afterEach(() => {
@@ -72,6 +91,28 @@ function waitServerGone(s: string): string {
   return `for _ in $(seq 1 50); do ${gone} && break; sleep 0.1; done; ${gone} || { echo 'server did not exit after start-server' >&2; exit 1; }`
 }
 
+describe('the fixture preflight shim', () => {
+  it('accepts precisely the expected argv and rejects changed or additional invocations', () => {
+    dir = mkdtempSync(join(tmpdir(), 'tmuxpreflight-'))
+    const shim = preflightShim(dir, join(dir, 'fake-claude'))
+    const run = (args: string[]) => spawnSync(join(shim.bin, 'node'), args, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } })
+    const accepted = run(shim.args)
+    expect(accepted.error).toBeUndefined()
+    expect(accepted.status).toBe(0)
+    expect(readFileSync(shim.trace, 'utf8')).toBe('preflight\n')
+    for (const args of [
+      [], ['--version'], shim.args.slice(0, -1), [...shim.args, '--continue'],
+      ...shim.args.map((_arg, i) => shim.args.map((arg, j) => i === j ? 'unexpected' : arg)),
+    ]) {
+      const rejected = run(args)
+      expect(rejected.error).toBeUndefined()
+      expect(rejected.status).toBe(97)
+      expect(rejected.stderr).toBe('unexpected preflight argv\n')
+    }
+    expect(readFileSync(shim.trace, 'utf8')).toBe('preflight\n')
+  })
+})
+
 describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)', () => {
   it('root cause: start-server alone keeps no server, so set-environment -g is lost', () => {
     dir = mkdtempSync(join(tmpdir(), 'tmuxrace-'))
@@ -87,12 +128,14 @@ describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)',
     const out = join(dir, 'pane-env')
     // stand-in for the claude binary: report the token the pane got, then idle
     const fake = join(dir, 'fake-claude')
-    writeFileSync(fake, `#!/bin/sh\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${out}.tmp; mv ${out}.tmp ${out}; sleep 30\n`)
+    const shim = preflightShim(dir, fake)
+    writeFileSync(fake, `#!/bin/sh\necho cli >> ${shim.trace}\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${out}.tmp; mv ${out}.tmp ${out}; sleep 30\n`)
     chmodSync(fake, 0o755)
     const log = bash(`
       TMUX="tmux -S ${sock}"
       SESSION=channels INSTALL_DIR=${dir} CLAUDE=${fake}
       STATE_DIR_ENV= MCP_BATCH_ENV= CFG_ENV= MODEL_FLAG= PLUGIN_ID=x EXTRA_CHANNELS=
+      ${shim.paneEnvAssignment}
       ${authBlock()}
       echo "tmux=$(tmux -V) auth=\${AUTH_PANE_ENV:+set}"
       # the dashboard worker creates the server first, WITHOUT the token
@@ -104,6 +147,7 @@ describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)',
     expect(statSync(join(dir, 'store', '.channels-pane-auth')).mode & 0o777).toBe(0o600)
     for (let i = 0; i < 100 && !existsSync(out); i++) execFileSync('sleep', ['0.1'])
     expect(readFileSync(out, 'utf-8').trim()).toBe('sk-ant-oat01-test')
+    expect(readFileSync(shim.trace, 'utf8')).toBe('preflight\ncli\n')
     const globalEnv = execFileSync('tmux', ['-S', sock, 'show-environment', '-g', 'CLAUDE_CODE_OAUTH_TOKEN'], { encoding: 'utf-8' })
     expect(globalEnv.trim()).toBe('CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-test')
   })
@@ -255,18 +299,21 @@ describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)',
     sock = join(dir, 's')
     const out = join(dir, 'pane-env')
     const fake = join(dir, 'fake-claude')
-    writeFileSync(fake, `#!/bin/sh\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${out}.tmp; mv ${out}.tmp ${out}; sleep 30\n`)
+    const shim = preflightShim(dir, fake)
+    writeFileSync(fake, `#!/bin/sh\necho cli >> ${shim.trace}\nprintenv CLAUDE_CODE_OAUTH_TOKEN > ${out}.tmp; mv ${out}.tmp ${out}; sleep 30\n`)
     chmodSync(fake, 0o755)
     bash(`
       TMUX="tmux -S ${sock}"
       SESSION=channels INSTALL_DIR=${dir} CLAUDE=${fake} STATE_ENV_VAR=TELEGRAM_STATE_DIR
       STATE_DIR_ENV= MCP_BATCH_ENV= CFG_ENV= MODEL_FLAG= PLUGIN_ID=x EXTRA_CHANNELS=
+      ${shim.paneEnvAssignment}
       ${authBlock()}
       ${primaryLaunch()}
     `, { CLAUDE_CODE_OAUTH_TOKEN: TOKEN })
     for (let i = 0; i < 100 && !existsSync(out); i++) execFileSync('sleep', ['0.1'])
     // the pane still got the token ...
     expect(readFileSync(out, 'utf-8').trim()).toBe(TOKEN)
+    expect(readFileSync(shim.trace, 'utf8')).toBe('preflight\ncli\n')
     // ... and no command line carries it, the tmux server's included
     expect(countInPs()).toBe(0)
   })

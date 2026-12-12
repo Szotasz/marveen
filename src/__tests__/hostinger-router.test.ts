@@ -1,3 +1,4 @@
+import { originalShellLaunches } from './helpers/launch-contract.js'
 // HOSTINGERROUTER1122 (Samu 83036): the Hostinger AI Router as an optional main-agent provider. Offered only on a
 // Hostinger install (store/.platform), never the default, one write path (applyMainRouter), and the onboarding's
 // claudeAuthPresent knows a router install. The vault and the install root are real, in a temp directory.
@@ -124,7 +125,7 @@ describe('channels.sh: no --model next to a custom provider', () => {
     const sh = readFileSync(join(__dirname, '..', '..', 'scripts', 'channels.sh'), 'utf-8')
     const inject = sh.indexOf('      CUSTOM_PROVIDER_ENV="$_cp_env"\n')
     const cleared = sh.indexOf('      MODEL_FLAG=""\n', inject)
-    const launch = sh.indexOf('${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}')
+    const launch = originalShellLaunches(sh, 2).indexOf('${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}')
     expect(inject).toBeGreaterThan(-1)
     expect(cleared).toBeGreaterThan(inject)
     expect(cleared - inject).toBeLessThan(600)

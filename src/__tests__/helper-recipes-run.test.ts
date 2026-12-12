@@ -1,4 +1,5 @@
 import { apiHelperReference } from './helpers/api-helper-reference.js'
+import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // VOICETOKENLEAK1101 PR-A1 (Dani 64941/4): the helper recipe lines the generated CLAUDE.md sections hand EVERY agent
 // are run for real, through bash as the agent runs them, against a local capture server: what is checked is what
 // reaches the wire (method, path, JSON body, the token header), not the text of the line. The payload files a line
@@ -105,14 +106,29 @@ describe('the generated helper recipes run for real', () => {
 
 // VOICETOKENLEAK1101 PR-A2: the api-helper block an existing agent gets in place of its creation-time curl recipes.
 describe('the api-helper block recipes run for real', () => {
+  // Every recipe below comes from the full body an unproven launch receives.
   const body = () => {
     const inline = S.buildApiHelperBody(AGENT)
-    const reference = join(rulesDir, 'api-helper.hu.md')
-    expect(inline).toContain(reference)
-    expect(readFileSync(reference, 'utf-8')).toBe(readFileSync(join(REPO, 'docs', 'rules', 'api-helper.hu.md'), 'utf-8'))
+    expect(inline).toBe(S.buildLegacyApiHelperBody(AGENT))
+    expect(inline).not.toContain('docs/rules/api-helper.')
     expect(inline).toContain(S.ONE_FILE_ONE_SEND)
-    return apiHelperReference(inline)
+    return inline
   }
+
+  it('a proven pointer binds the shipped recipes, but contains no invented inline recipes', () => {
+    const pointer = S.buildApiHelperBody(AGENT, apiHelperLaunchContext(tmpRoot))
+    const reference = join(rulesDir, 'api-helper.hu.md')
+    expect(pointer).toContain(reference)
+    expect(readFileSync(reference, 'utf-8')).toBe(readFileSync(join(REPO, 'docs', 'rules', 'api-helper.hu.md'), 'utf-8'))
+    expect(pointer).toContain(S.ONE_FILE_ONE_SEND)
+    expect(pointer).toContain('AGENT = `' + AGENT + '`')
+    expect(pointer).not.toBe(body())
+    const shipped = apiHelperReference(pointer)
+    for (const [verb, args] of [['daily-log', [AGENT]], ['memory-list', [AGENT]], ['memory-move', []], ['message', [AGENT]]] as const) {
+      expect(() => recipeLine(pointer, verb, ...args)).toThrow('no recipe line')
+      expect(recipeLine(shipped, verb, ...args)).toBe(recipeLine(body(), verb, ...args))
+    }
+  })
 
   it('daily-log: POST /api/daily-log with the content from api-naplo.txt', async () => {
     const got = await runRecipeLine(recipeLine(body(), 'daily-log', AGENT), { 'api-naplo.txt': '## 18:40 -- Tema\nMi tortent' })

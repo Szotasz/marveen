@@ -1,3 +1,5 @@
+import { AGENT_HELPER_FLAGS, originalAgentLaunchLine } from './helpers/launch-contract.js'
+import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -66,7 +68,7 @@ describe('per-agent engine pilot', () => {
     expect(validateAgentEngine({})).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     const source = readFileSync(join(root, 'src/web/agent-process.ts'), 'utf-8')
     // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it.
-    const expression = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1].replace('${disallowedToolsFlag()}', '')
+    const expression = originalAgentLaunchLine(source).split('=> ')[1].replace('${disallowedToolsFlag()}', '')
     const golden = JSON.parse(readFileSync(join(root, 'src/__tests__/fixtures/agent-engine/claude-command.json'), 'utf-8')).expression
     // The captured pre-change expression includes every env component and flag.
     const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
@@ -74,6 +76,28 @@ describe('per-agent engine pilot', () => {
     const composeExpression = (expr: string) => new Function(...names, `return ${expr}`)(...values)
     expect(composeExpression(expression)).toBe(composeExpression(golden))
     expect(expression).toBe(golden)
+    // Independently evaluate the current expression and the actual prefix. The
+    // only extra bytes are preflight after cd, with the SAME final CLI flags.
+    const current = source.split('\n').find(line => line.trim().startsWith('const buildLaunchCmd ='))!.split('=> ')[1]
+    for (const skip of ['', '--dangerously-skip-permissions ']) {
+      const inputs: Record<string, string> = {
+        continueFlag: '--continue ', skipFlag: skip, model: 'synthetic-model',
+        channelFlag: '--channels plugin:telegram@claude-plugins-official ',
+        worksourceFlags: "--settings '/synthetic/settings file.json' ", bashSandboxFlag: '',
+      }
+      const actualValues = names.map((name, i) => inputs[name] ?? values[i])
+      const tools = () => " --disallowedTools 'Write,Edit'"
+      const flags = new Function(...names, 'disallowedToolsFlag', 'return `' + AGENT_HELPER_FLAGS + '`.trimEnd()')(...actualValues, tools)
+      expect(flags).toBe(`--continue ${skip}--model 'synthetic-model' --disallowedTools 'Write,Edit' --channels plugin:telegram@claude-plugins-official --settings '/synthetic/settings file.json'`)
+      const target = { host: null, runAsUser: null }
+      const prefix = apiHelperLaunchPrefix('/synthetic/project', 'worker', flags, '/bin/claude', target)
+      const actual = new Function(...names, 'apiHelperLaunchPrefix', 'PROJECT_ROOT', 'name', 'apiHelperFlags', 'startTarget', `return ${current}`)(...actualValues, apiHelperLaunchPrefix, '/synthetic/project', 'worker', flags, target)
+      const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools())
+      expect(prefix).toContain("'worker' '/bin/claude' " + flags + ' && ')
+      expect(actual).toBe(original.replace(' && /bin/claude ', ' && ' + prefix + '/bin/claude '))
+      expect(actual.split(prefix)).toHaveLength(2)
+    }
+
     // The shell entry point is for the channel owner; it must stay untouched.
     expect(source.indexOf("engineConfig.engine === 'codex'")).toBeLessThan(source.indexOf('const ownOauth = decideOwnOauthToken'))
   })

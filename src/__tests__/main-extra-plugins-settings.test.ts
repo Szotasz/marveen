@@ -1,3 +1,4 @@
+import { originalShellLaunches } from './helpers/launch-contract.js'
 // SLACKDMVESZT1006: the main agent's co-listen plugins are enabled through a
 // launch-time --settings file, never through a settings layer the sub-agents
 // also read. The tracked project .claude/settings.json keeps slack-channel
@@ -229,7 +230,7 @@ describe('every main-session launcher carries the flag', () => {
     const sh = readFileSync(join(ROOT, 'scripts', 'channels.sh'), 'utf-8')
     expect(sh).toContain('. "$INSTALL_DIR/scripts/main-extra-plugins-settings.sh"')
     expect(sh).toContain('EXTRA_SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" "$PLUGIN_ID" $CHANNEL_PLUGINS_EXTRA)"')
-    expect(sh.split('--dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ').length - 1).toBe(2)
+    expect(originalShellLaunches(sh, 2).split('--dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ').length - 1).toBe(2)
   })
 
   it('channel-watchdog.sh: the respawn line carries the flag too', () => {
