@@ -18,6 +18,10 @@
 #     closes one of the agent's own promises with the reason from the file.
 #   promise-list <agent> [--status open|done|withdrawn]
 #     the agent's promises (the open ones without --status) as the server's raw JSON answer.
+#   memory-search <agent> <query> [--strict | --hybrid] [...]
+#     keyword search by default; --hybrid adds the vector (meaning) branch (mode=hybrid on the memories route). The first
+#     output line is the X-Memory-Search label either way; with --hybrid it is the hybrid one (fts=, vector=,
+#     vector-only=), and --strict together with --hybrid is refused (exit 2). The full list: --help.
 # Env: the same as agent-msg.sh -- MARVEEN_API_BASE, MARVEEN_WEB_PORT, WEB_PORT, MARVEEN_TOKEN_FILE.
 set -euo pipefail
 
