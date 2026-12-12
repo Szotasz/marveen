@@ -145,6 +145,11 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
   it('an unknown escape: zsh drops the backslash (denied), bash keeps it', () => {
     expect(denied(`rm ${name}$'${B}.'json`)).toBe(true)
   })
+  it('an unknown escape named only by the zsh reading: the redirect target, the copy destination and a cd', () => {
+    expect(denied(`echo x > autonomy$'${B}-'config.json`)).toBe(true)
+    expect(denied(`cp notes.txt @ROOT@/store/autonomy$'${B}-'config.json`, 'work')).toBe(true)
+    expect(denied(`cd @ROOT@/st$'${B}o're && rm ${name}.json`, 'work')).toBe(true)
+  })
   it('a NUL ends the word: what is before it is the file', () => {
     expect(denied(`rm ${name}.json$'${B}0'x`)).toBe(true)
   })
