@@ -9580,7 +9580,10 @@ export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 // category in a generic call. schedule_change: its consumer applies the
 // proposal (schedule-change-approval.ts); the filing agent must not burn it.
 // voice_action: its consumer delivers the approved text (voice-action-approval.ts), the same way.
-export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action']
+// calendar_invite: scripts/hooks/calendar-invite-gate.py consumes it at the tool call.
+// permission_change is NOT listed on purpose: the Slack app-scopes route consumes it through consumeCategoryApproval
+// (routes/slack-app-scopes.ts), so listing it would refuse that consumer; its rows are anchor-bound (content_hash).
+export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'data_delete', 'schedule_change', 'voice_action', 'calendar_invite']
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
