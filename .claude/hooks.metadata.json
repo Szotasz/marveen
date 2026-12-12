@@ -339,6 +339,14 @@
       },
       {
         "index": 18,
+        "id": "pre-tool-use/calendar-invite-gate",
+        "hook": "calendar-invite-gate",
+        "gate": true,
+        "purpose": "Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).",
+        "fingerprint": "3728f554868409c2cab14bf73e92ba2041d23e69337680df5e8bbe48ef600518"
+      },
+      {
+        "index": 19,
         "id": "pre-tool-use/channel-image-resize",
         "hook": "channel-image-resize",
         "gate": false,
@@ -346,7 +354,7 @@
         "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
       },
       {
-        "index": 19,
+        "index": 20,
         "id": "pre-tool-use/egress-gate",
         "hook": "egress-gate",
         "gate": true,
@@ -354,7 +362,7 @@
         "fingerprint": "b3ac4d69ce38b3b984e910d8d64abce453716f74eb4d713844d8f4c094c448f8"
       },
       {
-        "index": 20,
+        "index": 21,
         "id": "pre-tool-use/memory-frontmatter-gate",
         "hook": "memory-frontmatter-gate",
         "gate": true,
@@ -362,7 +370,7 @@
         "fingerprint": "8fb3c47be81f397747a88bbf892cea7df2cd92b0cfd1fadf90a0a9a8e9f5379b"
       },
       {
-        "index": 21,
+        "index": 22,
         "id": "pre-tool-use/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,
@@ -370,7 +378,7 @@
         "fingerprint": "4c2cc281846835bbf1614c13aeabd202f7e9f8f51b0d054b0611c5e791c088c6"
       },
       {
-        "index": 22,
+        "index": 23,
         "id": "pre-tool-use/db-write-gate",
         "hook": "db-write-gate",
         "gate": true,
@@ -378,7 +386,7 @@
         "fingerprint": "7cc7cbda3a758d7d94abffffb55f8534e27d700ced76ba2fdde34da7ab5bd3a0"
       },
       {
-        "index": 23,
+        "index": 24,
         "id": "pre-tool-use/shell-rescan-guard",
         "hook": "shell-rescan-guard",
         "gate": true,
@@ -386,7 +394,7 @@
         "fingerprint": "6987fa859ea6187a1518c16d72f8331a276c182006994e68df5f2777b77b32be"
       },
       {
-        "index": 24,
+        "index": 25,
         "id": "pre-tool-use/googlechat-thread-guard",
         "hook": "googlechat-thread-guard",
         "gate": true,
@@ -394,7 +402,7 @@
         "fingerprint": "d226afbb836e3ae6011082173f34c2f2746906a8aabed55bfce8305373379e8b"
       },
       {
-        "index": 25,
+        "index": 26,
         "id": "pre-tool-use/woo-webhook-egress-gate",
         "hook": "woo-webhook-egress-gate",
         "gate": true,

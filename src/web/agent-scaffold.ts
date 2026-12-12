@@ -157,7 +157,7 @@ function compactLines(id: string, name: string): string[] {
       '## Autonómia és jóváhagyás',
       'Önálló lépés előtt nézd meg a kategória szintjét a store/autonomy-config.json-ban: a Read eszközzel vagy grep-pel (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a fájl útját pythonnak vagy más értelmezőnek átadó parancsot a db-write-gate (APPROVALDBGATE1030) tiltja.',
       '- 1: csak jelzel a fő ágensnek inter-agent üzenetben, a műveletet nem végzed el, és megállsz.',
-      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
       '- 3: elvégzed, majd jelented a fő ágensnek.',
     ]
     case 'skills-path-trap': return name === MAIN_AGENT_ID ? [
@@ -4469,7 +4469,7 @@ function autonomyLevel2Strict(name: string): string[] {
     'Csak 0-s kilépési kód (HTTP 200) után végezd el a műveletet. 409 (already_consumed, expired, not_approved, hash_mismatch) = NE csináld: kérj új jóváhagyást.',
     // AGENT_TOKENS: the helper sends the agent's OWN token (PR-A0), so the same 403 as the curl recipe's applies.
     ...(ownToken ? [ownTokenConsume403(name)] : []),
-    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
   ]
 }
 
@@ -4531,7 +4531,7 @@ export function buildAutonomyBody(name: string, helper = true, strict = false): 
       // one), so the way out is a new row the main agent files, not a grant of
       // this id. Only said where the recipe really uses the agent's own token.
       ...(tokenPath === mainTokenPath() ? [] : [ownTokenConsume403(name)]),
-      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite és a permission_change sorra se hívd: azt a naptár- és megosztás-kapu használja fel a hívásnál, előre felhasználva a kapu tilt. A résztvevő nélküli esemény az elsődleges naptárba jóváhagyás nélkül megy, de ha a gazda megosztotta a naptárát, az olvasói látják.',
     ]),
     '',
     '**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.',

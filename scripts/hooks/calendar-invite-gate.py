@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Calendar-invite and Drive-sharing approval gate (PreToolUse, fail-closed).
+
+An event with attendees, a change to an existing event, an RSVP, a share or
+permission change and a Drive access request all reach other people (an
+invitation, a notification email, a new reader). Owner decision (Marveen
+20966/20971): every such call needs a live, one-shot owner approval, whatever
+the autonomy level says. The one exemption: creating an event with NO
+attendees on the primary calendar (calendarId absent or exactly "primary"),
+carrying only the plain event keys of EXEMPT_KEYS (no account alias, visibility,
+guest flags or eventType: an outOfOffice/focusTime event auto-declines other
+people's invites), which only writes the owner's own calendar; a shared
+calendar's readers would see it. With several cocal accounts "primary" is the
+FIRST account's primary calendar (cocal 2.8.1 build/index.js:2163-2168).
+
+Scope is the tool name's suffix after the last `__`, so any server prefix is in
+scope (mcp__google-drive__shareFile, mcp__calendar-google__create_event).
+A name in neither table below is denied: a new write tool must be classified
+here before it can run, never pass by default.
+
+The approval binds the exact call: anchor = sha256 of the canonical JSON
+{"op": <op>, "input": tool_input}. The owner's channel shows the approval's
+DESCRIPTION, not its payload (src/web/routes/approvals.ts buildOwnerApprovalText),
+so the gate generates an owner summary from the call and accepts only an
+approval whose description holds that summary verbatim, and whose payload (if
+the column exists) is the same canonical call. Consumption is atomic
+(UPDATE ... WHERE consumed_at IS NULL, rowcount), like email-approval-gate.py.
+Any input or DB problem is a deny (exit 2), never a pass.
+"""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(_HERE))
+# The install's own store, never one named by the environment (ENVRELAXGATE1104).
+STORE_DIR = os.path.join(_ROOT, "store")
+DB_PATH = os.path.join(STORE_DIR, "claudeclaw.db")
+HELPER = os.path.join(_ROOT, "scripts", "marveen-api.sh")
+# Same fixed window as the email gate and the dashboard (APPROVAL_WINDOW_S).
+WINDOW_S = 1800
+# strftime, not unixepoch(): the host python's SQLite can predate 3.38.
+NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
+
+CAL = "calendar_invite"
+PERM = "permission_change"
+# suffix -> (op, category). camelCase = the old google-drive MCP; snake_case =
+# the Google calendar / Drive MCPs.
+WRITE_TOOLS = {
+    "createCalendarEvent": ("gdrive.createCalendarEvent", CAL),
+    "updateCalendarEvent": ("gdrive.updateCalendarEvent", CAL),
+    "deleteCalendarEvent": ("gdrive.deleteCalendarEvent", CAL),
+    "shareFile": ("gdrive.shareFile", PERM),
+    "addPermission": ("gdrive.addPermission", PERM),
+    "updatePermission": ("gdrive.updatePermission", PERM),
+    "removePermission": ("gdrive.removePermission", PERM),
+    "create_event": ("calendar.create_event", CAL),
+    "update_event": ("calendar.update_event", CAL),
+    "delete_event": ("calendar.delete_event", CAL),
+    "respond_to_event": ("calendar.respond_to_event", CAL),
+    "request_access": ("drive.request_access", PERM),
+    # kebab-case = the catalog's @cocal/google-calendar-mcp (2.8.1); create-events is DENIED_TOOLS.
+    "create-event": ("cocal.create-event", CAL),
+    "update-event": ("cocal.update-event", CAL),
+    "delete-event": ("cocal.delete-event", CAL),
+    "respond-to-event": ("cocal.respond-to-event", CAL),
+    "manage-accounts": ("cocal.manage-accounts", PERM),
+}
+# Denied even with an approval: every events[] item of cocal create-events may override
+# calendarId, account, attendees, visibility and sendUpdates (build/index.js:5677-5720), so a
+# one-level owner summary would state them falsely. One create-event per event instead.
+DENIED_TOOLS = frozenset({"create-events"})
+CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
+# readOnlyHint tools of the measured schemas, plus the old MCP's calendar/permission reads.
+READ_ONLY = frozenset({
+    "list_events", "get_event", "list_calendars", "suggest_time", "search_events",
+    "download_file_content", "get_file_metadata", "get_file_permissions",
+    "get_shared_drive_metadata", "list_file_revisions", "list_recent_files",
+    "list_shared_drives", "read_file_content", "search_files",
+    "getCalendarEvent", "getCalendarEvents", "listCalendars", "listPermissions",
+    "list-events", "get-event", "search-events", "get-freebusy", "list-calendars", "list-colors",
+    "get-current-time",
+})
+# A top-level key is printed raw as a summary label: anything else could forge a line.
+KEY_RE = re.compile(r"[A-Za-z0-9_]+")  # used with fullmatch: `$` also matches before a final \n
+ATTENDEE_KEYS = ("attendees", "attendeeEmails")
+# The only keys an approval-free create may carry: anything else (eventType outOfOffice/focusTime
+# auto-declines other people's invites, conferenceData, guest flags...) can reach a third party.
+EXEMPT_KEYS = frozenset(ATTENDEE_KEYS) | {"summary", "description", "location", "start", "end", "startTime",
+                                           "endTime", "timeZone", "colorId", "reminders", "transparency",
+                                           "calendarId"}
+# Notification default of EVERY write op, from the schema the server really parses, shown when
+# the call omits the field; None = no default there (or no notification field). The test requires
+# one entry per WRITE_TOOLS op. Sources: google-drive MCP tool schemas (sendUpdates "default:
+# none"); the Google calendar MCP schema (notificationLevel "Default: ALL" / "EXTERNAL_ONLY");
+# @cocal/google-calendar-mcp 2.8.1 build/index.js (update-event :5759 and delete-event :5839
+# .default("all"), respond-to-event :5884 "Default is 'none'", create-event optional, no default);
+# google-drive 2.13.0 dist/index.js zod schemas, which the advertised inputSchema does not show:
+# ShareFileSchema :3228 sendNotificationEmail .default(true), AddPermissionSchema :3191 .default(false).
+NOTIFY_DEFAULT = {
+    "gdrive.createCalendarEvent": "none", "gdrive.updateCalendarEvent": "none",
+    "gdrive.deleteCalendarEvent": "none", "gdrive.shareFile": "true", "gdrive.addPermission": "false",
+    "gdrive.updatePermission": None, "gdrive.removePermission": None,
+    "calendar.create_event": "ALL", "calendar.update_event": "ALL", "calendar.delete_event": "ALL",
+    "calendar.respond_to_event": "EXTERNAL_ONLY", "drive.request_access": None,
+    "cocal.create-event": None, "cocal.update-event": "all",
+    "cocal.delete-event": "all", "cocal.respond-to-event": "none", "cocal.manage-accounts": None,
+}
+
+# Keys summary_block prints under their own label (start/startTime aside).
+SHOWN_KEYS = ("calendarId", "eventId", "fileId", "permissionId", "summary", "attendees",
+              "attendeeEmails", "addedAttendees", "addedAttendeeEmails", "removedAttendeeEmails",
+              "emailAddress", "domain", "sendUpdates", "notificationLevel", "sendNotificationEmail",
+              "role", "type", "responseStatus", "emailMessage")
+
+BLOCK_START = "[NAPTAR-KAPU OSSZEFOGLALO]"
+BLOCK_END = "[/NAPTAR-KAPU OSSZEFOGLALO]"
+
+
+def deny(msg):
+    sys.stderr.write(f"NAPTAR/MEGOSZTAS JOVAHAGYASI KAPU: TILTVA.\n{msg}\n")
+    sys.exit(2)
+
+
+def _empty(v):
+    return v is None or (isinstance(v, (list, str, dict)) and len(v) == 0)
+
+
+def canonical(op, tool_input):
+    return json.dumps({"op": op, "input": tool_input}, ensure_ascii=False,
+                      sort_keys=True, separators=(",", ":"))
+
+
+def _show(v):
+    # JSON-quoted and ASCII-escaped, so no newline or U+2028/U+2029/U+0085 in a
+    # value can forge a summary line; the anchor (canonical) is not affected.
+    return json.dumps(v, ensure_ascii=True)
+
+
+def _addresses(v):
+    # The whole attendee object: displayName, comment, additionalGuests reach the invitee too.
+    if not isinstance(v, list) or not v:
+        return _show(v)  # an empty list stays visible as []
+    return ", ".join(_show(a) for a in v)
+
+
+def summary_block(op, ti, anchor):
+    lines = [BLOCK_START, f"muvelet: {op}"]
+    for key, label in (("calendarId", "naptar"), ("eventId", "esemeny"), ("fileId", "fajl"),
+                       ("permissionId", "jogosultsag"), ("summary", "cim")):
+        if key in ti:
+            lines.append(f"{label}: {_show(ti[key])}")
+    start = ti.get("startTime", ti.get("start"))
+    if start is not None:
+        lines.append(f"kezdes: {_show(start)}")
+    for key, label in (("attendees", "resztvevok"), ("attendeeEmails", "resztvevok"),
+                       ("addedAttendees", "uj resztvevok"), ("addedAttendeeEmails", "uj resztvevok"),
+                       ("removedAttendeeEmails", "eltavolitott resztvevok"),
+                       ("emailAddress", "cimzett"), ("domain", "domain")):
+        if key in ti:  # an empty list on an update removes every guest and notifies them
+            lines.append(f"{label}: {_addresses(ti[key])}")
+    notify = [k for k in ("sendUpdates", "notificationLevel", "sendNotificationEmail") if k in ti]
+    if notify:
+        lines.append("ertesites: " + ", ".join(f"{k}={_show(ti[k])}" for k in notify))
+    elif NOTIFY_DEFAULT.get(op) is not None:
+        lines.append(f"ertesites: (nincs megadva, alapertek: {NOTIFY_DEFAULT[op]})")
+    else:
+        lines.append("ertesites: (nincs megadva, nincs a semaban)")
+    for key, label in (("role", "szerep"), ("type", "tipus"), ("responseStatus", "valasz"),
+                       ("emailMessage", "uzenet")):
+        if key in ti:
+            lines.append(f"{label}: {_show(ti[key])}")
+    if str(ti.get("type", "")).lower() in ("anyone", "domain") or str(ti.get("visibility", "")).lower() == "public":
+        lines.append("NYILVANOS")
+    # Every other field (description, responseComment, location, endTime...) is
+    # outgoing content the anchor binds, so the owner must see it too.
+    shown = set(SHOWN_KEYS) | {"startTime" if "startTime" in ti else "start"}
+    for key in sorted(k for k in ti if k not in shown):
+        lines.append(f"mezo.{key}: {_show(ti[key])}")  # prefixed: a key named like a label is not a gate line
+    lines += [f"horgony: {anchor}", BLOCK_END]
+    return "\n".join(lines)
+
+
+def _payload_matches(raw, expected):
+    try:
+        p = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(p, dict) and json.dumps(p, ensure_ascii=False, sort_keys=True,
+                                              separators=(",", ":")) == expected
+
+
+def find_and_consume(category, anchor, block, canon):
+    """(verdict, detail): allowed | mismatch | race | pending | consumed |
+    expired | none. Raises on any DB problem (the caller denies)."""
+    if not os.path.exists(DB_PATH):
+        raise OSError(f"approvals DB hianyzik ({DB_PATH})")
+    con = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        con.execute("PRAGMA busy_timeout=5000")
+        cols = {r[1] for r in con.execute("PRAGMA table_info(approvals)")}
+        payload_col = "action_payload" if "action_payload" in cols else "NULL"
+        rows = con.execute(
+            f"SELECT id, action_description, {payload_col} FROM approvals"
+            " WHERE category=? AND status='approved' AND content_hash=? AND consumed_at IS NULL"
+            f" AND resolved_at >= {NOW_S}-? ORDER BY resolved_at DESC",
+            (category, anchor, WINDOW_S)).fetchall()
+        for rid, desc, payload in rows:
+            if block not in (desc or ""):
+                continue
+            if payload_col != "NULL" and not _payload_matches(payload, canon):
+                continue
+            # status again: an owner who revokes between the SELECT and here must win
+            cur = con.execute(f"UPDATE approvals SET consumed_at={NOW_S}"
+                              " WHERE id=? AND status='approved' AND consumed_at IS NULL", (rid,))
+            con.commit()
+            return ("allowed", rid) if cur.rowcount > 0 else ("race", rid)
+        if rows:
+            return ("mismatch", rows[0][0])
+        for verdict, cond in (
+            ("pending", "status='pending'"),
+            ("consumed", "status='approved' AND consumed_at IS NOT NULL"),
+            ("expired", f"status='approved' AND consumed_at IS NULL AND resolved_at < {NOW_S}-{int(WINDOW_S)}"),
+        ):
+            hit = con.execute(f"SELECT id FROM approvals WHERE category=? AND content_hash=? AND {cond} LIMIT 1",
+                              (category, anchor)).fetchone()
+            if hit:
+                return (verdict, hit[0])
+        return ("none", None)
+    finally:
+        con.close()
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        deny("A hook-payload nem ertelmezheto (nem-JSON stdin) -- fail-closed, mert ez a kapu ENGEDELYEZ.")
+    if not isinstance(payload, dict):
+        deny("A hook-payload nem objektum -- fail-closed.")
+    tool = payload.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        deny("Hianyzik a tool_name -- fail-closed.")
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        deny(f"{tool}: a tool_input nem objektum -- fail-closed.")
+    suffix = tool.rsplit("__", 1)[-1]
+    if suffix in READ_ONLY:
+        sys.exit(0)
+    if suffix in DENIED_TOOLS:
+        deny(f"{tool}: a kotegelt letrehozas jovahagyassal sem mehet: az events[] elemei felulirhatjak a "
+             "naptarat, a fiokot, a resztvevoket, a lathatosagot es az ertesitest, amit a gazda-osszefoglalo "
+             "nem mutatna. Esemenyenkent a create-event eszkozt hasznald.")
+    if suffix not in WRITE_TOOLS:
+        deny(f"{tool}: ismeretlen eszkoz a naptar/megosztas kapu hatokoreben. Fail-closed: "
+             "uj iro eszkozt elobb a kapuba (scripts/hooks/calendar-invite-gate.py) kell besorolni.")
+    bad_keys = [k for k in tool_input if not KEY_RE.fullmatch(k)]
+    if bad_keys:
+        deny(f"{tool}: a tool_input kulcsa nem [A-Za-z0-9_] ({_show(bad_keys[:3])}) -- "
+             "egy ilyen kulcs hamis sort irhatna a gazda-osszefoglaloba, fail-closed.")
+    if (suffix in CREATE_TOOLS and set(tool_input) <= EXEMPT_KEYS  # no account, visibility, eventType...
+            and all(_empty(tool_input.get(k)) for k in ATTENDEE_KEYS)
+            and tool_input.get("calendarId", "primary") == "primary"):
+        sys.exit(0)  # plain event, no attendee, primary calendar of the default account: only the owner's calendar
+
+    op, category = WRITE_TOOLS[suffix]
+    canon = canonical(op, tool_input)
+    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    block = summary_block(op, tool_input, anchor)
+    try:
+        verdict, detail = find_and_consume(category, anchor, block, canon)
+    except Exception as exc:  # noqa: BLE001 -- DB unreachable is fail-closed
+        deny(f"A jovahagyasok nem elerheto(k) ({exc!r}) -- nem-eldontheto, ezert fail-closed TILTVA.")
+    if verdict == "allowed":
+        msg = f"calendar-invite-gate: jovahagyas {detail} felhasznalva (egyszer-hasznalatos), a hivas mehet."
+        print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "additionalContext": msg}}))
+        sys.exit(0)
+    reasons = {
+        "pending": f"A(z) {detail} jovahagyas meg FUGGOBEN van -- varj a gazda donteseig, aztan kuldd ujra.",
+        "consumed": f"A(z) {detail} jovahagyas MAR FEL LETT HASZNALVA (egyszer-hasznalatos) -- uj jovahagyas kell.",
+        "expired": f"A(z) {detail} jovahagyas IDOABLAKA lejart ({WINDOW_S // 60} perc) -- uj jovahagyas kell.",
+        "race": "A jovahagyast kozben egy parhuzamos hivas felhasznalta, vagy a gazda visszavonta -- uj jovahagyas kell.",
+        "mismatch": (f"A(z) {detail} jovahagyas leirasa nem tartalmazza szo szerint az alabbi osszefoglalot, "
+                     "vagy a payloadja nem ez a hivas -- a gazda nem azt latta, amit a horgony kot. Uj jovahagyas kell."),
+        "none": "Ehhez a hivashoz NINCS jovahagyas.",
+    }
+    deny(f"{tool} ({category}): {reasons[verdict]}\n"
+         f"Horgony (sha256 a kanonikus {{op, input}} JSON-ra): {anchor}\n"
+         f"Gazda-osszefoglalo (a leirasba SZO SZERINT, valtoztatas nelkul):\n{block}\n"
+         f"Kanonikus JSON (a payload-fajlba pontosan ez):\n{canon}\n"
+         "Jovahagyas kerese:\n"
+         f"  bash {HELPER} approval-request <agent> {category} 1800 <leiras-fajl> "
+         f"--content-hash {anchor} --payload-file <payload-fajl>\n"
+         "Jovahagyas UTAN PONTOSAN ugyanezt a hivast kuldd ujra: a horgony csak azonos bemenetre egyezik, "
+         f"a jovahagyas egyszer hasznalhato, {WINDOW_S // 60} percig ervenyes.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- exit 1 would be non-blocking
+        sys.stderr.write(f"NAPTAR/MEGOSZTAS JOVAHAGYASI KAPU: TILTVA, belso hiba ({exc!r}). Fail-closed.\n")
+        sys.exit(2)

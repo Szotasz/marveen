@@ -121,6 +121,14 @@ describe('consumeCategoryApproval', () => {
     expect(getApproval(id)!.status).toBe('approved')
   })
 
+  it('a calendar_invite row is NEVER consumed here: the calendar gate is its only consumer; permission_change stays consumable (Slack app-scopes route)', () => {
+    approval('c5c', { category: 'calendar_invite' })
+    expect(consumeCategoryApproval({ id: 'c5c', category: 'calendar_invite', contentHash: HASH, consumer: 't', windowSeconds: W })).toMatchObject({ ok: false, reason: 'wrong_category' })
+    expect(getApproval('c5c')!.consumed_at).toBeNull()
+    approval('c5p', { category: 'permission_change' })
+    expect(consumeCategoryApproval({ id: 'c5p', category: 'permission_change', contentHash: HASH, consumer: 'slack-app-scopes', windowSeconds: W }).ok).toBe(true)
+  })
+
   it('a data_delete row is NEVER consumed here: the memory DELETE route is its only consumer', () => {
     approval('c5d', { category: 'data_delete' })
     expect(consumeCategoryApproval({ id: 'c5d', category: 'data_delete', contentHash: HASH, consumer: 't', windowSeconds: W })).toMatchObject({ ok: false, reason: 'wrong_category' })
