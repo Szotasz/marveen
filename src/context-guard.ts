@@ -409,6 +409,56 @@ export function calibrateLimit(observedTokens: number, baseLimit: number): numbe
   return limit
 }
 
+/**
+ * CGCOMPACT1212: Claude Code auto-compacts a session well before a 1M window fills (measured on this host 2026-12-12:
+ * 73 of 84 automatic compactions at 340k-400k, none above 400k, on "[1m]" sessions), so measured against 1M the act
+ * (90%) and hard (97%) tiers were never reached and the guard had not stepped in for nine days. The window the guard
+ * measures against is therefore the smaller of the model's window and the compaction point. Windows of 200k and less
+ * are left as they were.
+ */
+export function capAtCompaction(window: number, compactAt: number | null): number {
+  if (compactAt === null || window <= CONTEXT_LIMIT_TIERS[0]) return window
+  return Math.min(window, compactAt)
+}
+
+/**
+ * Where Claude Code compacts a native-1M Anthropic model on its default "auto" window, used until the session has
+ * compacted once and nothing is set. Source, the official docs (code.claude.com/docs/en/model-config, read
+ * 2026-12-12): "On `auto` at 400K, compaction runs at about 367K tokens", for "Current models with a native 1M window
+ * ... the Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later". Measured on this host the same day:
+ * fleet median 367k. Some sessions run past it (resumed conversations above 400k, scheduled tasks); there the handoff
+ * comes early, which is the loud and self-correcting direction.
+ */
+export const DEFAULT_1M_COMPACT_POINT = 367_000
+
+/** DEFAULT_1M_COMPACT_POINT for an Anthropic model id the guard sizes at 1M; null for any other id, so a custom
+ *  provider's or another vendor's 1M window is capped only by what is set or measured. */
+export function defaultCompactPoint(model: string | null | undefined): number | null {
+  if (typeof model !== 'string') return null
+  const m = model.toLowerCase()
+  if (!/(claude|fable|mythos|opus|sonnet|haiku)/.test(m) || /^(minimax-|deepseek)/.test(m)) return null
+  return contextWindowForModel(model).limit >= 1_000_000 ? DEFAULT_1M_COMPACT_POINT : null
+}
+
+/** The smallest auto-compact window Claude Code accepts (its own setting text: "in tokens (at least 100000)"). */
+export const AUTO_COMPACT_WINDOW_MIN = 100_000
+
+/**
+ * An `autoCompactWindow` setting or CLAUDE_CODE_AUTO_COMPACT_WINDOW value as tokens: a number, or a string such as
+ * "400000", "400k" or "1M" (the forms the docs give for the variable). Null for "auto", a missing or malformed value, or one under the CLI's minimum (which the CLI
+ * itself ignores).
+ */
+export function parseAutoCompactWindow(raw: unknown): number | null {
+  let v: number
+  if (typeof raw === 'number') v = raw
+  else if (typeof raw === 'string') {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(raw)
+    if (!m) return null
+    v = Number(m[1]) * (m[2] ? (m[2].toLowerCase() === 'k' ? 1_000 : 1_000_000) : 1)
+  } else return null
+  return Number.isFinite(v) && v >= AUTO_COMPACT_WINDOW_MIN ? Math.floor(v) : null
+}
+
 export type GuardPhase = 'idle' | 'await-handoff' | 'await-ready' | 'cooldown'
 
 export interface GuardState {
