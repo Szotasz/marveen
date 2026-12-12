@@ -6,15 +6,17 @@ import { tmpdir } from 'node:os'
 // The main agent's model is read from its transcript, and a transcript carries the API id without the "[1m]" marker of
 // the launch id. A main session launched as claude-fable-5-2[1m] was therefore sized as the bare id (200k) and handed
 // off at a fifth of its window. The marker now comes back from the configured launch model, when it names the same model.
+// The runner tests use claude-sonnet-4-5, a model whose bare id is still 200k: since Claude Code 2.1.341 the bare
+// claude-fable-5-2 is 1M itself (CGCOMPACT1212), so it no longer shows the marker's effect.
 // Harness: the same mocks as context-guard-unknown-model.test.ts.
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'guard-main-launch-'))
 afterAll(() => { rmSync(SANDBOX, { recursive: true, force: true }) })
 mkdirSync(join(SANDBOX, 'store'), { recursive: true })
 
-let transcriptModel: string | null = 'claude-fable-5-2'
-let launched: string | (() => string) = 'claude-fable-5-2[1m]'
-let subModel = 'claude-fable-5-2'
+let transcriptModel: string | null = 'claude-sonnet-4-5'
+let launched: string | (() => string) = 'claude-sonnet-4-5[1m]'
+let subModel = 'claude-sonnet-4-5'
 const TOKENS = 150_000
 
 vi.mock('../config.js', async (orig) => {
@@ -66,9 +68,9 @@ const { withLaunchWindowMarker, contextLimitForModel, DEFAULT_1M_COMPACT_POINT }
 const pct = (name: string, limit: number | null = null) => measurePct(name, limit, { learn: false })
 
 beforeEach(() => {
-  transcriptModel = 'claude-fable-5-2'
-  launched = 'claude-fable-5-2[1m]'
-  subModel = 'claude-fable-5-2'
+  transcriptModel = 'claude-sonnet-4-5'
+  launched = 'claude-sonnet-4-5[1m]'
+  subModel = 'claude-sonnet-4-5'
 })
 
 describe('withLaunchWindowMarker', () => {
@@ -93,8 +95,8 @@ describe('withLaunchWindowMarker', () => {
 
 describe('the runner sizes the main agent by its launch id', () => {
   it('the base windows this test rests on: 200k for the bare id, 1M with the marker', () => {
-    expect(contextLimitForModel('claude-fable-5-2')).toBe(200_000)
-    expect(contextLimitForModel('claude-fable-5-2[1m]')).toBe(1_000_000)
+    expect(contextLimitForModel('claude-sonnet-4-5')).toBe(200_000)
+    expect(contextLimitForModel('claude-sonnet-4-5[1m]')).toBe(1_000_000)
   })
 
   // CGCOMPACT1212: a 1M window is measured against where the CLI compacts it (the documented default when nothing is
@@ -104,7 +106,7 @@ describe('the runner sizes the main agent by its launch id', () => {
   })
 
   it('launched without the marker: 200k, as before', () => {
-    launched = 'claude-fable-5-2'
+    launched = 'claude-sonnet-4-5'
     expect(pct('marveen')).toBeCloseTo(TOKENS / 200_000)
   })
 
@@ -120,7 +122,7 @@ describe('the runner sizes the main agent by its launch id', () => {
 
   it('a sub-agent is sized by its own configured model, never by the main launch id', () => {
     expect(pct('sub')).toBeCloseTo(TOKENS / 200_000)
-    subModel = 'claude-fable-5-2[1m]'
+    subModel = 'claude-sonnet-4-5[1m]'
     expect(pct('sub')).toBeCloseTo(TOKENS / DEFAULT_1M_COMPACT_POINT)
   })
 

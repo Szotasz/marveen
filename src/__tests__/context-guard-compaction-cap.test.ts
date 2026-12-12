@@ -62,7 +62,7 @@ vi.mock('../web/active-model.js', async (orig) => ({
 }))
 
 const { measurePct, compactionPoint } = await import('../web/context-guard-runner.js')
-const { capAtCompaction, parseAutoCompactWindow, defaultCompactPoint, DEFAULT_1M_COMPACT_POINT, DEFAULT_CONTEXT_GUARD } = await import('../context-guard.js')
+const { capAtCompaction, parseAutoCompactWindow, defaultCompactPoint, compactPointForWindow, DEFAULT_1M_COMPACT_POINT, DEFAULT_CONTEXT_GUARD } = await import('../context-guard.js')
 const { readAutoCompactPointFromProjectDir, projectsDirFor } = await vi.importActual<typeof import('../web/active-model.js')>('../web/active-model.js')
 
 const settings = (dir: string, body: unknown): void => {
@@ -107,11 +107,24 @@ describe('parseAutoCompactWindow', () => {
 })
 
 describe('defaultCompactPoint', () => {
-  it.each(['claude-opus-5[1m]', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-opus-4-7'])('%s -> the documented point', (id) => {
+  it.each(['claude-opus-5[1m]', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-opus-4-7'])('%s -> the documented point', (id) => {
     expect(defaultCompactPoint(id)).toBe(DEFAULT_1M_COMPACT_POINT)
   })
-  it.each(['claude-haiku-4-5', 'claude-fable-5-2', 'minimax-m3', 'deepseek/deepseek-v4.1-flash', 'qwen3:14b', null])('%s -> null', (id) => {
+  it.each(['claude-haiku-4-5', 'minimax-m3', 'deepseek/deepseek-v4.1-flash', 'qwen3:14b', null])('%s -> null', (id) => {
     expect(defaultCompactPoint(id)).toBeNull()
+  })
+})
+
+describe('compactPointForWindow', () => {
+  it('the one measured pair: the default 400k window compacts at 367k', () => {
+    expect(compactPointForWindow(400_000)).toBe(367_000)
+  })
+  // The other values are an estimate from that one pair, in the loud direction (the smaller of margin and ratio).
+  it.each([100_000, 150_000, 199_999, 200_000, 250_000, 399_999, 500_000, 1_000_000])('%i: below the window and above zero', (w) => {
+    const p = compactPointForWindow(w)
+    expect(p).toBeLessThan(w)
+    expect(p).toBeGreaterThan(0)
+    expect(p).toBe(Math.min(w - 33_000, Math.floor((w * 367) / 400)))
   })
 })
 
@@ -198,16 +211,28 @@ describe('measurePct against the compaction point', () => {
     measuredPoint = 360_000
     expect(measurePct('a', 1_000_000, { learn: false })).toBeCloseTo(0.33)
   })
-  it('the smallest source wins: env, settings files, measured', () => {
+  it('the smallest source wins: env, settings files, measured (a configured window counts at its point)', () => {
     measuredPoint = 360_000
     process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '340k'
-    expect(compactionPoint('a')).toBe(340_000)
+    expect(compactionPoint('a')).toBe(compactPointForWindow(340_000))
     settings(join(SANDBOX, '.claude'), { autoCompactWindow: 330_000 })
-    expect(compactionPoint('a')).toBe(330_000)
+    expect(compactionPoint('a')).toBe(compactPointForWindow(330_000))
     settings(join(SANDBOX, 'agents', 'a', '.claude'), { autoCompactWindow: '320k' })
-    expect(compactionPoint('a')).toBe(320_000)
+    expect(compactionPoint('a')).toBe(compactPointForWindow(320_000))
     settings(CONFIG_ROOT, { autoCompactWindow: 310_000 })
-    expect(compactionPoint('a')).toBe(310_000)
+    expect(compactionPoint('a')).toBe(compactPointForWindow(310_000))
+  })
+  it('a configured 400k window is the measured 367k point, not 400k', () => {
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '400k'
+    expect(compactionPoint('a')).toBe(367_000)
+    delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    settings(CONFIG_ROOT, { autoCompactWindow: 400_000 })
+    expect(compactionPoint('a')).toBe(367_000)
+  })
+  it('a configured window still loses to a smaller measured point', () => {
+    measuredPoint = 300_000
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '400k'
+    expect(compactionPoint('a')).toBe(300_000)
   })
   it('"auto" and values under the CLI minimum are not a window', () => {
     process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = 'auto'
