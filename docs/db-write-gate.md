@@ -129,6 +129,17 @@ like the same write at the top level, and a `cd` to an unknown directory counts 
 not as code (`bash x.sh <<'E' ... E`), unless `-s` is given. The inner code is judged in the cwd the command started
 in, not the one an earlier `cd` of the same command moved to.
 
+**A reader or a pipe that runs a program on what it reads** (READERRUNGAP1212). The segment rules judge `rg`, `less` and
+`cat` as readers, and the database file rule of the security surface does not follow a pipe, so a command that names the
+database or an install target is also denied, read over its whole text, when it: runs `rg --pre PROG` / `--pre=PROG` (rg
+runs PROG on every file it searches); sets `LESSOPEN` or `LESSCLOSE` (inline, exported or through `env`) and runs
+`less` or `more`; binds a name to another program with `hash -p PROG NAME` (an entry that keeps the name's own program,
+`hash -p /usr/bin/git git`, stays free, and one the gate cannot read counts as another program); pipes into
+`xargs` running a writer, a shell or an interpreter while the database is named upstream (`grep -l x
+store/claudeclaw.db | xargs rm`); or runs a script operand given as an unquoted glob (`sh w/*.sh`, `. w-*.sh`) in a
+command that also writes a file. It is a class rule, not a parser: a form split over two Bash calls, or a name built at
+run time, is not seen here.
+
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
 written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. What the caller's
