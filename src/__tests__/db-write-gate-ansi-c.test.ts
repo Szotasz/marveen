@@ -88,8 +88,9 @@ describe('decodeAnsiC: every escape, both shells', () => {
 
 describe('ansiCSpans: where the shell expands the quoting', () => {
   const kinds = (c: string) => ansiCSpans(c)?.map((s: { kind: string; body: string }) => `${s.kind}:${s.body}`)
-  it('at the top level, both kinds', () => {
+  it('at the top level, both kinds; in the middle of a word and side by side', () => {
     expect(kinds(`rm a$'b' c$"d"`)).toEqual(['ansi:b', 'locale:d'])
+    expect(kinds(`rm a$'b'$'c'd$"e"$'f'`)).toEqual(['ansi:b', 'ansi:c', 'locale:e', 'ansi:f'])
   })
   it('inside single quotes, double quotes, a quoted heredoc body and a comment it is literal text', () => {
     expect(kinds(`echo '$'"'"'x'`)).toEqual([])
@@ -140,6 +141,15 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
         const words = shellWords(readings[k]).map((w: { value: string }) => w.value)
         expect(words).toEqual(['rm', decodeAnsiC(body, sh).text])
       })
+    }
+  })
+  it('a reading holds no span of its own: one level of reading is enough, and the gate reads a reading only once', () => {
+    const cmds = [`rm a$'${B}x2e'b$'c'`, `rm a$"b"$'${B}x27'`, `rm a$'${B}0'b$'c' d$'e${B}0'f`, `echo "$(rm a$'b')" \`rm c$'d'\``,
+      `bash -c $'rm a${B}x27b'`, `rm $'${B}x24${B}x27x${B}x27'`, `rm $'${B}x24${B}x22x${B}x22'`]
+    for (const c of cmds) {
+      const readings = ansiCReadings(c)
+      expect(Array.isArray(readings)).toBe(true)
+      for (const r of readings) expect(ansiCReadings(r)).toBeNull()
     }
   })
   it('a span that does not resolve: undecidable', () => {
@@ -208,6 +218,11 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied(`zsh -c "rm ${name}${B}$'${B}${B}x2e'json"`)).toBe(true)
     expect(denied(`eval "rm ${name}${B}$'.json'"`)).toBe(true)
     expect(denied(`echo "$(rm ${name}$'.json')"`)).toBe(true)
+    expect(denied('echo `rm ' + name + "$'.json'`")).toBe(true)
+  })
+  it('side by side spans spell the name', () => {
+    expect(denied(`rm auto$'nomy'$'-config'.json`)).toBe(true)
+    expect(denied(`rm auto$'nomy'$"-config".json`)).toBe(true)
   })
   it('code handed to a shell inside code handed to a shell: the inner text is read from its own top level again', () => {
     expect(denied(`bash -c "sh -c ${B}"rm ${name}${B}${B}${B}$'.json'${B}""`)).toBe(true)

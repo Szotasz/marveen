@@ -4887,7 +4887,7 @@ export function ansiCReadings(command) {
   return readings
 }
 
-function decide(toolName, toolInput, opts = {}, depth = 0) {
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -4899,11 +4899,12 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
   }
   if (name === 'Bash') {
     const command = String(toolInput?.command ?? '')
-    // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too
-    const readings = ansiCReadings(command)
+    // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too. A reading
+    // is not read again (one level: its spans are already decoded); the shell code inside it is, from its own top level.
+    const readings = reading ? null : ansiCReadings(command)
     if (readings === 'undecidable') return { deny: true, reason: 'install-file' }
-    for (const reading of readings ?? []) {
-      const r = decide('Bash', { ...toolInput, command: reading }, opts, depth)
+    for (const text of readings ?? []) {
+      const r = decide('Bash', { ...toolInput, command: text }, opts, depth, true)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
