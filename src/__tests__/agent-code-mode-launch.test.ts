@@ -1,3 +1,4 @@
+import { originalAgentLaunchLine } from './helpers/launch-contract.js'
 // CODEMODEFLAG1119: the per-agent Code Mode switch at launch. codeMode true in agent-config.json AND the agent on its
 // own isolated config dir -> the launch exports CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 and the caveat keys are ensured
 // in that dir's .claude.json; anything else exports =0 (n1: 0 wins over an inherited value and a settings.json env
@@ -141,7 +142,7 @@ describe('the launch command (startAgentProcess)', () => {
   })
 
   it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude', () => {
-    const line = lineAt('const buildLaunchCmd = ').trim()
+    const line = originalAgentLaunchLine(FN)
     // ${disallowedToolsFlag()} after --model has its own pin (agent-disallowed-tools.test.ts).
     // ${connectorsHuEnv} has its own pin (connectors-hu-token-env.test.ts); it is '' for an agent without the flag.
     expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)

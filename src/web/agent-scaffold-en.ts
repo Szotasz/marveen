@@ -669,7 +669,38 @@ export function buildStrictApiBodyEn(name: string, f: ScaffoldFrags): string {
   ].join('\n')
 }
 
-export function buildApiHelperBodyEn(name: string, f: ScaffoldFrags): string {
+export function buildApiHelperBodyEn(name: string, f: ScaffoldFrags, reference: string): string {
+  return [
+    '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
+    `EVERY dashboard call goes through the helper: \`${f.apiHelper} <verb>\` (verbs: \`--help\`); do not run token curl. The helper reads the token; never put it on the command line.`,
+    'Pass text only from a file: first Write into your own file below, then pass its path; never put text on the command line.',
+    ONE_FILE_ONE_SEND_EN,
+    `Recipe placeholders: AGENT = \`${name}\`; MAIN_AGENT = \`${f.mainAgentId}\`; HELPER = \`${f.apiHelper}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+    `Recipes and error handling: read \`${reference}\` when needed; replace the uppercase placeholders with the values above.`,
+  ].join('\n')
+}
+
+export function buildApiHelperRootBodyEn(name: string, f: ScaffoldFrags, reference: string): string {
+  return [
+    '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
+    `EVERY dashboard call goes through the helper: \`${f.apiHelper} <verb>\` (verbs: \`--help\`); do not run token curl. The helper reads the token; never put it on the command line.`,
+    'Pass text only from a file: first Write into your own file, then pass its path; never put text on the command line.',
+    ONE_FILE_ONE_SEND_EN,
+    `Shared placeholders: MAIN_AGENT = \`${f.mainAgentId}\`; HELPER = \`${f.apiHelper}\`.`,
+    `Main agent only (${f.mainAgentId}; sub-agents use the values in their own \`CLAUDE.md\`): AGENT = \`${name}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+    `Recipes and error handling: read \`${reference}\` when needed; replace the uppercase placeholders with your own values.`,
+  ].join('\n')
+}
+
+export function buildApiHelperInheritedBodyEn(name: string, f: ScaffoldFrags): string {
+  return [
+    '## Dashboard calls: own placeholders',
+    `The shared helper rules, \`MAIN_AGENT\`, \`HELPER\`, and the recipe reference are inherited from the root \`CLAUDE.md\` "Dashboard calls" section; your own values: AGENT = \`${name}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+  ].join('\n')
+}
+
+// Migration baseline only; strict-api keeps the shared recipes above.
+export function buildLegacyApiHelperBodyEn(name: string, f: ScaffoldFrags): string {
   return [
     '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
     '',
@@ -1208,6 +1239,7 @@ export function compactLinesEn(id: string, name: string, isMain: boolean, F: Sca
       '- Do not retract or rewrite someone else\'s row: tell its owner. Never retract a row that carries a Q/D/B id, and do not name it in `supersedes` either.',
       '- Retract only if every piece of the row exists elsewhere; when in doubt, the OUTDATED note. If the fact is also written in a skill or CLAUDE.md, fix that too; do not save a rule as a memory that is already written there word for word. Save a present-tense state with its date.',
     ]
+    // Historical api-helper compact template: migration recognition only.
     case 'api-helper': return [
       '## Dashboard calls: the helper',
       `- Every dashboard call goes through the helper: \`${F.apiHelper} <verb>\` (verbs: \`--help\`). This overrides the token curl recipes in this file: do not run a token curl.`,

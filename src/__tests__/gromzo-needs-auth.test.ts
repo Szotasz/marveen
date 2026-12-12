@@ -1,3 +1,4 @@
+import { originalMainLaunch, originalShellLaunches } from './helpers/launch-contract.js'
 // GROMZONEEDSAUTH1109 (Samu 74033): the Gromzo server's cached needs-auth entry goes out before a launch that carries
 // the Gromzo channel; nothing else in Claude Code's cache file changes. Measured on the QA VPS 11-09 (V30, V31): the
 // entry a gromzo-pending session left there kept the next session deaf until a /mcp reconnect.
@@ -278,7 +279,7 @@ describe('the dashboard respawn: the step sits in the built command, after the e
       { pluginId: 'gromzo-channel@gromzo-local', gromzoPrimaryReady: true },
       { pluginId: 'slack-channel@x', extraPluginIds: ['gromzo-channel@gromzo-local'] },
     ]) {
-      const cmd = buildMainSessionRespawnCmd({ ...base, ...o, config: { isolatedConfigDir: '/iso', fleetToken: true } } as never)
+      const cmd = originalMainLaunch(buildMainSessionRespawnCmd({ ...base, ...o, config: { isolatedConfigDir: '/iso', fleetToken: true } } as never), REPO, 'marveen', base.claudePath)
       expect(cmd.split(gromzoNeedsAuthPaneStep()).length - 1).toBe(1)
       expect(cmd).toContain(STEP)
       expect(cmd.indexOf("export CLAUDE_CONFIG_DIR='/iso'")).toBeLessThan(cmd.indexOf(STEP))
@@ -325,7 +326,7 @@ describe('channel-watchdog.sh and stuck-modal-guard.sh: the step in their respaw
       expect(src).toMatch(new RegExp(`GROMZO_NA_STEP="\\$\\(gromzo_needs_auth_pane_step "\\$INSTALL_DIR" "\\$${chanVar}"\\)"`))
       const cmd = src.split('\n').filter((l) => /RESPAWN_CMD="export PATH=/.test(l))
       expect(cmd.length).toBe(1)
-      expect(cmd[0]).toContain(`\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claudeVar}`)
+      expect(originalShellLaunches(cmd[0], 1)).toContain(`\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claudeVar}`)
       // the step is computed after the channels arg is final and before the respawn command is built
       const at = src.indexOf('GROMZO_NA_STEP="$(')
       expect(at).toBeGreaterThan(src.lastIndexOf(`${chanVar}=`))

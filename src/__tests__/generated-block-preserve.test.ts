@@ -258,7 +258,7 @@ describe('agent-scaffold: every generated-block writer goes through the guard', 
     for (const m of (src + read('agent-package/marker.ts')).matchAll(/const (\w+)_BEGIN = ['`]<!-- BEGIN GENERATED: ([\w-]+)/g)) names.set(m[1], m[2])
     const fns = src.split(/\n(?=(?:export )?function \w+)/)
     const calls = fns.flatMap((f) => {
-      const passed = [...f.matchAll(/writeGeneratedClaudeMd\(claudeMdPath, existing, \w+, '([\w-]+)'\)/g)].map((m) => m[1])
+      const passed = [...f.matchAll(/writeGeneratedClaudeMd\(claudeMdPath, existing, \w+, '([\w-]+)'(?:,|\))/g)].map((m) => m[1])
       if (!passed.length) return []
       const written = [...f.matchAll(/(\w+)_BLOCK_RE\.test\(existing\)/g)].map((m) => names.get(m[1]))
       return passed.map((name) => ({ fn: /function (\w+)/.exec(f)?.[1], name, ok: written.includes(name) }))

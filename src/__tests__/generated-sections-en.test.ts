@@ -1,3 +1,5 @@
+import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
+import { apiHelperReference } from './helpers/api-helper-reference.js'
 // PERSONAESC1107 PR 2+3 (plan v2, section 5): the English twins of the generated CLAUDE.md sections
 // (src/web/agent-scaffold-en.ts), chosen by AGENT_TEXT_LANG=en in the install's .env.
 //
@@ -10,11 +12,12 @@
 //    until its English twin is brought along and the hash below is updated.
 import { describe, it, expect, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, readdirSync, copyFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, readdirSync, copyFileSync, cpSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-sections-en-test-'))
+cpSync(join(__dirname, '../../docs/rules'), join(tmpRoot, 'docs/rules'), { recursive: true })
 // readEnvFile (src/env.ts) takes its folder from this at import time.
 process.env.CLAUDECLAW_ENV_DIR = tmpRoot
 
@@ -81,7 +84,12 @@ for (const f of readdirSync(join(__dirname, '..', '..', 'templates', 'profiles')
   copyFileSync(join(__dirname, '..', '..', 'templates', 'profiles', f), join(tmpRoot, 'templates', 'profiles', f))
 }
 
-const sc = await import('../web/agent-scaffold.js')
+const realScaffold = await import('../web/agent-scaffold.js')
+const launchFor = (name: string) => apiHelperLaunchContext(tmpRoot, name === 'agent-a' ? tmpRoot : (join(tmpRoot, 'agents', name)))
+const sc = { ...realScaffold,
+  buildApiHelperBody: (name: string) => realScaffold.buildApiHelperBody(name, launchFor(name)),
+  ensureApiHelperSection: (name: string) => realScaffold.ensureApiHelperSection(name, launchFor(name)),
+}
 const en = await import('../web/agent-scaffold-en.js')
 
 const MAIN = 'agent-a'
@@ -117,6 +125,7 @@ const CASES: Array<{ id: string; build: () => string }> = [
   ...NAMES.flatMap((n) => B.map((h) => ({ id: `memory-search-label:${n}:helper=${h}`, build: () => sc.buildMemorySearchLabelBody(n, h) }))),
   ...NAMES.map((n) => ({ id: `strict-api:${n}`, build: () => sc.buildStrictApiBody(n) })),
   ...NAMES.map((n) => ({ id: `api-helper:${n}`, build: () => sc.buildApiHelperBody(n) })),
+  { id: `api-helper:inherited:${OWN}`, build: () => sc.buildApiHelperInheritedBody(OWN) },
   { id: 'skill-section:curl', build: () => sc.buildSkillSection(undefined, join(tmpRoot, 'store', '.dashboard-token')) },
   { id: 'skill-section:helper', build: () => sc.buildSkillSection(OWN, join(tmpRoot, 'agents', OWN, '.dashboard-token')) },
 ]
@@ -134,6 +143,7 @@ const TRANSLATED_SPANS: Array<[hu: string, en: string]> = [
   ['ÓÓ:PP', 'HH:MM'],
   ['date=<tól>..<ig>', 'date=<from>..<to>'],
   ['<projekt-gyökér>', '<project-root>'],
+  ['api-helper.hu.md', 'api-helper.en.md'],
   ['<sajat-neved>', '<your-own-name>'],
   ['<a-te-neved>', '<your-name>'],
   ['<név>', '<name>'],
@@ -237,26 +247,30 @@ describe('generated sections: the English twin of every Hungarian body', () => {
       sc.ensureAgentIdHeaderSection, sc.ensureMemorySearchLabelSection, sc.ensureFleetAuthSection, sc.ensureEvidenceSection,
       sc.ensureMcpListChannelSection, sc.ensureMessageCloseSection, sc.ensureApiHelperSection, sc.ensureBackgroundCheckpointSection,
       sc.ensurePaneAtEscapeSection]
-    setLang(null)
-    for (const e of ensures) e(MAIN)
-    const huText = readFileSync(file, 'utf-8')
-    setLang('en')
-    for (const e of ensures) e(MAIN)
-    const enText = readFileSync(file, 'utf-8')
-    const begins = (t: string) => (t.match(/<!-- BEGIN GENERATED: /g) ?? []).length
-    expect(begins(huText)).toBe(12)
-    expect(begins(enText)).toBe(12)
-    expect(enText.startsWith('# Main\n\nOwner text.\n')).toBe(true)
-    expect(enText).toContain('## Facts and guesses')
-    expect(enText).toContain('If blocks with their own envelope follow the directive text (a `[KOTEG: ...]` head, or an `[Uzenet @...]` envelope\nwith the notice line before it), they are SEPARATE messages, NOT part of the directive: the content ends before the first such block; handle each block by its own envelope.')
-    expect(enText).not.toContain('## Tények és találgatás')
-    // Running it again changes nothing.
-    for (const e of ensures) e(MAIN)
-    expect(readFileSync(file, 'utf-8')).toBe(enText)
-    // And back (a hand edit of the key): the Hungarian file again, byte for byte.
-    setLang(null)
-    for (const e of ensures) e(MAIN)
-    expect(readFileSync(file, 'utf-8')).toBe(huText)
+    try {
+      setLang(null)
+      for (const e of ensures) e(MAIN)
+      const huText = readFileSync(file, 'utf-8')
+      setLang('en')
+      for (const e of ensures) e(MAIN)
+      const enText = readFileSync(file, 'utf-8')
+      const begins = (t: string) => (t.match(/<!-- BEGIN GENERATED: /g) ?? []).length
+      expect(begins(huText)).toBe(12)
+      expect(begins(enText)).toBe(12)
+      expect(enText.startsWith('# Main\n\nOwner text.\n')).toBe(true)
+      expect(enText).toContain('## Facts and guesses')
+      expect(enText).toContain('If blocks with their own envelope follow the directive text (a `[KOTEG: ...]` head, or an `[Uzenet @...]` envelope\nwith the notice line before it), they are SEPARATE messages, NOT part of the directive: the content ends before the first such block; handle each block by its own envelope.')
+      expect(enText).not.toContain('## Tények és találgatás')
+      // Running it again changes nothing.
+      for (const e of ensures) e(MAIN)
+      expect(readFileSync(file, 'utf-8')).toBe(enText)
+      // And back (a hand edit of the key): the Hungarian file again, byte for byte.
+      setLang(null)
+      for (const e of ensures) e(MAIN)
+      expect(readFileSync(file, 'utf-8')).toBe(huText)
+    } finally {
+      rmSync(file, { force: true })
+    }
   })
 })
 
@@ -515,7 +529,7 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
-  'api-helper': '8a10c6a3c36cd469',
+  'api-helper': '7421075a4e80eb0f',
   'autonomy': 'ee061d943cb5e6bf',
   'background-checkpoint': '04505f8789507f70',
   'evidence': '7c2b382610a519b6',
@@ -560,15 +574,19 @@ describe('the vault-login recipe: delegation for the main agent, the recipe for 
       setLang(lang)
       const delegate = lang === 'en' ? 'delegate a task that needs a web login to an allowed sub-agent' : 'a webes belépést igénylő feladatot delegáld egy engedélyezett al-ügynöknek'
       for (const build of [sc.buildApiHelperBody, sc.buildStrictApiBody]) {
-        const main = build(MAIN)
-        expect(main).not.toContain(' vault-login ')
-        expect(main).toContain(`vault-logins ${MAIN}\``)
+        const mainInline = build(MAIN)
+        const main = build === sc.buildApiHelperBody ? apiHelperReference(mainInline) : mainInline
+        if (build === sc.buildStrictApiBody) expect(main).not.toContain(' vault-login ')
+        else expect(main).toContain(lang === 'en' ? 'equals' : 'azonos')
+        expect(main).toContain(`vault-logins ${MAIN}`)
         expect(main).toContain(delegate)
         for (const sub of [OWN, SHARED]) {
-          const body = build(sub)
+          const inline = build(sub)
+          const body = build === sc.buildApiHelperBody ? apiHelperReference(inline) : inline
           expect(body).toContain(` vault-login ${sub} <id>\``)
-          expect(body).toContain(`vault-logins ${sub}\``)
-          expect(body).not.toContain(delegate)
+          expect(body).toContain(`vault-logins ${sub}`)
+          if (build === sc.buildStrictApiBody) expect(body).not.toContain(delegate)
+          else expect(body).toContain(lang === 'en' ? 'For a sub-agent' : 'Al-ügynökként')
         }
       }
     })

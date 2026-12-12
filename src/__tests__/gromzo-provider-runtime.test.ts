@@ -1,3 +1,4 @@
+import { originalMainLaunch } from './helpers/launch-contract.js'
 // GROMZONOPROVIDER1108: the main agent on CHANNEL_PROVIDER=gromzo. The REAL channels.sh blocks are sliced and run:
 // the start block (the Gromzo plugin is the primary when the main agent is enrolled, else a gromzo-pending session
 // with no Gromzo channel) and the watchdog's pending branch (no never-started budget is spent while pending; a 60 s
@@ -117,7 +118,7 @@ describe('the TS respawn builder (channel-monitor)', () => {
     gromzoTokenFile: '/run/marveen-mxd/tokens/marveen.token',
   }
   it('gromzo ready: --channels plugin:gromzo-channel@gromzo-local, MXD_AGENT exported, not doubled from the extras', () => {
-    const cmd = buildMainSessionRespawnCmd({ ...base, pluginId: 'gromzo-channel@gromzo-local', extraPluginIds: ['gromzo-channel@gromzo-local'], gromzoPrimaryReady: true })
+    const cmd = originalMainLaunch(buildMainSessionRespawnCmd({ ...base, pluginId: 'gromzo-channel@gromzo-local', extraPluginIds: ['gromzo-channel@gromzo-local'], gromzoPrimaryReady: true }), ROOT, 'marveen', base.claudePath)
     expect(cmd).toContain('--channels plugin:gromzo-channel@gromzo-local')
     expect(cmd.match(/plugin:gromzo-channel@gromzo-local/g)?.length).toBe(1)
     expect(cmd).toContain('export MXD_AGENT="marveen" MXD_SCOPE="both"')

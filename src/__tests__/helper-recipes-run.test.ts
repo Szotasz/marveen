@@ -1,9 +1,11 @@
+import { apiHelperReference } from './helpers/api-helper-reference.js'
+import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // VOICETOKENLEAK1101 PR-A1 (Dani 64941/4): the helper recipe lines the generated CLAUDE.md sections hand EVERY agent
 // are run for real, through bash as the agent runs them, against a local capture server: what is checked is what
 // reaches the wire (method, path, JSON body, the token header), not the text of the line. The payload files a line
 // names are swapped for temp files (runRecipeLine).
-import { describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync } from 'node:fs'
+import { afterAll, describe, it, expect, vi } from 'vitest'
+import { mkdtempSync, mkdirSync, copyFileSync, cpSync, renameSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +13,11 @@ import { recipeLine, runRecipeLine, RECIPE_TOKEN } from './helpers/kanban-recipe
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-helper-recipes-'))
+afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
+// Refs #3486: the positive fixture must ship the references as well as the scripts,
+// so the scaffold can prove access before emitting the pointer and bindings.
+const rulesDir = join(tmpRoot, 'docs', 'rules')
+cpSync(join(REPO, 'docs', 'rules'), rulesDir, { recursive: true })
 // The generated lines name <PROJECT_ROOT>/scripts/marveen-api.sh: the real scripts, copied under the mocked root.
 mkdirSync(join(tmpRoot, 'scripts', 'lib'), { recursive: true })
 for (const f of ['marveen-api.sh', 'agent-msg.sh', join('lib', 'marveen_api.py'), join('lib', 'homoglyph.py'), join('lib', 'mixed_script.py')]) {
@@ -99,7 +106,29 @@ describe('the generated helper recipes run for real', () => {
 
 // VOICETOKENLEAK1101 PR-A2: the api-helper block an existing agent gets in place of its creation-time curl recipes.
 describe('the api-helper block recipes run for real', () => {
-  const body = () => S.buildApiHelperBody(AGENT)
+  // Every recipe below comes from the full body an unproven launch receives.
+  const body = () => {
+    const inline = S.buildApiHelperBody(AGENT)
+    expect(inline).toBe(S.buildLegacyApiHelperBody(AGENT))
+    expect(inline).not.toContain('docs/rules/api-helper.')
+    expect(inline).toContain(S.ONE_FILE_ONE_SEND)
+    return inline
+  }
+
+  it('a proven pointer binds the shipped recipes, but contains no invented inline recipes', () => {
+    const pointer = S.buildApiHelperBody(AGENT, apiHelperLaunchContext(tmpRoot))
+    const reference = join(rulesDir, 'api-helper.hu.md')
+    expect(pointer).toContain(reference)
+    expect(readFileSync(reference, 'utf-8')).toBe(readFileSync(join(REPO, 'docs', 'rules', 'api-helper.hu.md'), 'utf-8'))
+    expect(pointer).toContain(S.ONE_FILE_ONE_SEND)
+    expect(pointer).toContain('AGENT = `' + AGENT + '`')
+    expect(pointer).not.toBe(body())
+    const shipped = apiHelperReference(pointer)
+    for (const [verb, args] of [['daily-log', [AGENT]], ['memory-list', [AGENT]], ['memory-move', []], ['message', [AGENT]]] as const) {
+      expect(() => recipeLine(pointer, verb, ...args)).toThrow('no recipe line')
+      expect(recipeLine(shipped, verb, ...args)).toBe(recipeLine(body(), verb, ...args))
+    }
+  })
 
   it('daily-log: POST /api/daily-log with the content from api-naplo.txt', async () => {
     const got = await runRecipeLine(recipeLine(body(), 'daily-log', AGENT), { 'api-naplo.txt': '## 18:40 -- Tema\nMi tortent' })
@@ -121,5 +150,29 @@ describe('the api-helper block recipes run for real', () => {
     const got = await runRecipeLine(recipeLine(body(), 'message', AGENT), { 'api-uzenet.txt': 'Ismeretlen sender `x` $(nem fut)' }, '{"id":1}')
     expect([got.method, got.url]).toEqual(['POST', '/api/messages'])
     expect(got.body).toMatchObject({ from: AGENT, to: 'agent-a', content: 'Ismeretlen sender `x` $(nem fut)' })
+  })
+})
+
+describe('the api-helper fallback recipe runs for real', () => {
+  it('keeps a working inline daily-log recipe when no reference is accessible', async () => {
+    const hiddenRules = join(tmpRoot, 'hidden-rules')
+    renameSync(rulesDir, hiddenRules)
+    try {
+      expect(existsSync(join(rulesDir, 'api-helper.hu.md'))).toBe(false)
+      expect(existsSync(join(rulesDir, 'api-helper.en.md'))).toBe(false)
+      const body = S.buildApiHelperBody(AGENT)
+      expect(body).toBe(S.buildLegacyApiHelperBody(AGENT))
+      expect(body).not.toContain('docs/rules/api-helper.')
+      expect(body).toContain(S.ONE_FILE_ONE_SEND)
+      const content = 'Fallback napló `literal` $(nem fut)'
+      const got = await runRecipeLine(recipeLine(body, 'daily-log', AGENT), { 'api-naplo.txt': content })
+      expect(got.method).toBe('POST')
+      expect(got.url).toBe('/api/daily-log')
+      expect(got.body).toEqual({ agent_id: AGENT, content })
+      expect(got.headers.authorization).toBe(`Bearer ${RECIPE_TOKEN}`)
+      expect(got.argv.join(' ')).not.toContain(RECIPE_TOKEN)
+    } finally {
+      renameSync(hiddenRules, rulesDir)
+    }
   })
 })

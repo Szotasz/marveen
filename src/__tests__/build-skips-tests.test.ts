@@ -41,7 +41,7 @@ function tscFiles(project: string): string[] {
 describe('the production build leaves the tests out, the typecheck keeps them', () => {
   it('package.json: build uses tsconfig.build.json, typecheck the full tsconfig', () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
-    expect(pkg.scripts.build).toBe('tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs')
+    expect(pkg.scripts.build).toBe('node scripts/package-api-helper-rules.cjs && tsc -p tsconfig.build.json && node scripts/write-built-commit.cjs')
     expect(pkg.scripts.typecheck).toBe('tsc --noEmit')
     // The excludes themselves: the whole tests directory (fixtures and setup files included) and any *.test.ts
     // elsewhere under src/, which the tree has none of today, so the file list below cannot show that half.

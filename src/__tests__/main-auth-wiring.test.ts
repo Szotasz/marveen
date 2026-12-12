@@ -1,3 +1,4 @@
+import { originalShellLaunches } from './helpers/launch-contract.js'
 // MAINAUTH1107 (APIKULCSINDITAS1004 A): every main launch path applies main-auth before the pane starts and sources
 // the post-file right after its config branch (CFG_ENV), so neither the config branch nor the tmux global env can
 // add the other credential back.
@@ -69,7 +70,7 @@ describe('every main launch path applies main-auth and sources the post-file rig
     expect(call).toBeGreaterThan(-1)
     expect(call).toBeLessThan(sh.indexOf('respawn-pane -k -t'))
     // GROMZONEEDSAUTHGUARDS1109: the Gromzo needs-auth step sits between the Gromzo exports and claude
-    expect(sh).toContain(`\${PANE_AUTH_SRC}\${CFG_ENV}\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
+    expect(originalShellLaunches(sh, 1)).toContain(`\${PANE_AUTH_SRC}\${CFG_ENV}\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
   })
 
   it('stuck-modal-guard.sh reads the config helper on fd 3 now, as the other two callers do', () => {

@@ -1,5 +1,6 @@
 // CLAUDEMD_COMPACT (opt-in, default off): ten generated sections carry a short rule in CLAUDE.md, and the
 // unchanged full body is kept, code-owned, in CLAUDE-details.md beside it (not auto-loaded by Claude Code).
+// Refs #3486: api-helper points to readable shipped docs and otherwise keeps full recipes inline instead of CLAUDE-details.md.
 //
 // Pins: switch off = today's full block and no details file, in both scaffold languages; a details file that cannot
 // be written = the full block stays in CLAUDE.md; switch on = compact block with a pointer, the full
@@ -144,6 +145,12 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
     for (const s of SECTIONS) {
       const full = s.full(n)
       const block = blockOf(md, s.id)!
+      if (s.id === 'api-helper') {
+        expect(block).toBe(full)
+        expect(block).toContain('memory-save') // no shipped docs in this fixture: full inline fallback
+        expect(blockOf(readFileSync(detailsPath(n), 'utf-8'), s.id)).toBeNull()
+        continue
+      }
       const heading = full.split('\n')[0].replace(/^#+\s*/, '')
       expect([s.id, block.split('\n').at(-1)]).toEqual([s.id, `Teljes szöveg: ${detailsPath(n)}, "${heading}" szakasz.`])
       expect([s.id, block.length < full.length]).toEqual([s.id, true])
@@ -195,6 +202,12 @@ describe('CLAUDEMD_COMPACT on, English', () => {
     for (const s of SECTIONS) {
       const full = s.full(n)
       const block = blockOf(md, s.id)!
+      if (s.id === 'api-helper') {
+        expect(block).toBe(full)
+        expect(block).toContain('memory-save') // no shipped docs in this fixture: full inline fallback
+        expect(blockOf(readFileSync(detailsPath(n), 'utf-8'), s.id)).toBeNull()
+        continue
+      }
       const heading = full.split('\n')[0].replace(/^#+\s*/, '')
       expect([s.id, block.split('\n').at(-1)]).toEqual([s.id, `Full text: ${detailsPath(n)}, section "${heading}".`])
       expect([s.id, /[áéíóöőúüű]/i.test(block)]).toEqual([s.id, false])

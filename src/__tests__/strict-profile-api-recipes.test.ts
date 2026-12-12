@@ -1,3 +1,5 @@
+import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
+import { apiHelperReference } from './helpers/api-helper-reference.js'
 // #2232: a strict-profile agent runs under `defaultMode: dontAsk`, where a command
 // substitution never matches the allow-list. Every `curl ... -H "Authorization: Bearer
 // $(cat <token>)"` recipe in its CLAUDE.md was therefore auto-denied, and the five generated
@@ -16,7 +18,7 @@
 //   5. the allow-list entry and the start-path wiring exist;
 //   6. the skill section's proposal recipe follows the same choice (ensureSkillSectionCurrent).
 import { describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, cpSync, readdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, cpSync, readdirSync, openSync, closeSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +26,7 @@ import { execFileSync } from 'node:child_process'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-strictapi-test-'))
+cpSync(join(__dirname, '../../docs/rules'), join(tmpRoot, 'docs/rules'), { recursive: true })
 // The real profile files, so "strict" is what templates/profiles/developer-junior.json says.
 cpSync(join(REPO, 'templates', 'profiles'), join(tmpRoot, 'templates', 'profiles'), { recursive: true })
 const captured: string[] = []
@@ -49,6 +52,7 @@ vi.mock('../web/agent-config.js', () => {
   return {
     agentDir: dir,
     agentConfigRoot: () => join(tmpRoot, 'agents'),
+    agentExcludesRootClaudeMd: () => false,
     listAgentNames: () => ['strict-a', 'plain-b'],
     readAgentCapabilities: () => [],
     readAgentToolDeny: () => [],
@@ -74,7 +78,12 @@ vi.mock('../agent.js', () => ({
   },
 }))
 
-const S = await import('../web/agent-scaffold.js')
+const realScaffold = await import('../web/agent-scaffold.js')
+const launchFor = (name: string) => apiHelperLaunchContext(tmpRoot, name === 'agent-a' ? tmpRoot : (join(tmpRoot, 'agents', name)))
+const S = { ...realScaffold,
+  buildApiHelperBody: (name: string) => realScaffold.buildApiHelperBody(name, launchFor(name)),
+  ensureApiHelperSection: (name: string) => realScaffold.ensureApiHelperSection(name, launchFor(name)),
+}
 const { resolveProfilePlaceholders } = await import('../web/profiles.js')
 
 const HELPER_CMD = `bash ${join(tmpRoot, 'scripts', 'marveen-api.sh')}`
@@ -210,7 +219,8 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     for (const s of ['$(cat', '.dashboard-token', 'Authorization']) expect(file, s).not.toContain(s)
     expect(file.split('\n').filter((l) => /^\s*curl\s/.test(l))).toEqual([])
     for (const part of file.split('<!-- BEGIN GENERATED: ').slice(1)) {
-      expect(helperLines(part).length, part.slice(0, 60)).toBeGreaterThan(0)
+      const recipes = part.startsWith('api-helper ') ? apiHelperReference(part) : part
+      expect(helperLines(recipes).length, part.slice(0, 60)).toBeGreaterThan(0)
     }
     for (const line of helperLines(file)) {
       expect(line.startsWith(HELPER_CMD + ' '), line).toBe(true)
@@ -223,7 +233,7 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     stageAgent('plain-b', null)
     const file = startBlocks('plain-b')
     const own = join(tmpRoot, 'agents', 'plain-b')
-    const files = [...new Set([...file.matchAll(/\S+\.txt\b/g)].map((m) => m[0]))].sort()
+    const files = [...new Set([...file.matchAll(/[^\s`]+\.txt\b/g)].map((m) => m[0]))].sort()
     expect(files).toEqual(['api-eredmeny', 'api-jovahagyas', 'api-memoria', 'api-naplo', 'api-uzenet'].map((k) => join(own, `${k}.txt`)))
   })
 
@@ -387,7 +397,9 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
     expect(b).toContain('ÍRJA FELÜL')
     for (const s of ['$(cat', '.dashboard-token', 'Authorization']) expect(b, s).not.toContain(s)
     const own = join(tmpRoot, 'agents', 'plain-h')
-    expect(helperLines(b)).toEqual([
+    expect(b).toContain('docs/rules/api-helper.hu.md')
+    expect(b).toContain('soha ne tedd parancssorba')
+    expect(helperLines(apiHelperReference(b))).toEqual([
       `${HELPER_CMD} memory-save plain-h warm "kulcsszo1, kulcsszo2" ${join(own, 'api-memoria.txt')}`,
       `${HELPER_CMD} memory-search plain-h KULCSSZO --category warm`,
       `${HELPER_CMD} memory-list plain-h hot`,
@@ -406,8 +418,10 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
   it('the override sentence names every kind of body recipe, the inter-agent message to any recipient too', async () => {
     stageAgent('plain-n', null)
     const prompt = (await creation('plain-n')).prompt
-    const block = S.buildApiHelperBody('plain-n').replace(/\s+/g, ' ')
-    const sentence = block.slice(block.indexOf('Ha ennek a fájlnak egy MÁSIK része'), block.indexOf('Helyette ezeket használd'))
+    const inline = S.buildApiHelperBody('plain-n')
+    expect(inline).toContain('MINDEN dashboard-hívás')
+    const block = apiHelperReference(inline).replace(/\s+/g, ' ')
+    const sentence = block
     const NAMED: Record<string, string> = {
       'memory-save': 'memória mentés', 'memory-search': 'keresés', 'memory-list': 'hot-lista', 'memory-move': 'átsorolás',
       'daily-log': 'napi napló', message: 'inter-agent üzenet BÁRMELY címzettnek', 'schedules-list': 'ütemezések listája',
@@ -439,15 +453,18 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
     expect(once.slice(0, once.indexOf('<!-- BEGIN GENERATED: api-helper')).trimEnd()).toBe(body.trimEnd())
     const b = block(root)
     expect(b).toContain('ÍRJA FELÜL')
-    expect(b).toContain(`${HELPER_CMD} memory-save agent-a warm "kulcsszo1, kulcsszo2" ${join(tmpRoot, 'api-memoria.txt')}`)
-    expect(b).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
+    expect(apiHelperReference(b)).toContain(`${HELPER_CMD} memory-save agent-a warm "kulcsszo1, kulcsszo2" ${join(tmpRoot, 'api-memoria.txt')}`)
+    expect(apiHelperReference(b)).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
     S.ensureApiHelperSection('agent-a')
     expect(readFileSync(root, 'utf-8')).toBe(once)
   })
 
   it('the main agent payload files are ignored by git in the project root (git check-ignore on this repo)', () => {
     for (const k of ['memoria', 'naplo', 'uzenet', 'jovahagyas', 'eredmeny']) {
-      const out = execFileSync('git', ['-C', REPO, 'check-ignore', '-v', `api-${k}.txt`], { encoding: 'utf-8' })
+      const output = join(tmpRoot, 'check-ignore-output')
+      const fd = openSync(output, 'w')
+      try { execFileSync('git', ['-C', REPO, 'check-ignore', '-v', `api-${k}.txt`], { stdio: ['ignore', fd, 'inherit'] }) } finally { closeSync(fd) }
+      const out = readFileSync(output, 'utf-8')
       expect(out, k).toMatch(/\.gitignore:\d+:\/api-\*\.txt\s/)
     }
   })
@@ -476,6 +493,32 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
     writeFileSync(join(tmpRoot, 'agents', 'plain-r', 'agent-config.json'), JSON.stringify({ securityProfile: 'developer-junior' }))
     S.ensureApiHelperSection('plain-r')
     expect(readFileSync(path, 'utf-8')).toBe(original)
+  })
+
+  it('strict profile behavior stays intact even when root CLAUDE.md provides inheritable api-helper rules', () => {
+    const strictPath = stageAgent('strict-inherit', 'developer-junior', '# strict-inherit\n')
+    const strictFile = startBlocks('strict-inherit')
+    expect(strictFile).toContain('<!-- BEGIN GENERATED: strict-api')
+    expect(strictFile).not.toContain('<!-- BEGIN GENERATED: api-helper')
+    expect(strictFile).toContain('## Dashboard-hívások a strict profilodban')
+    expect(helperLines(strictFile).length).toBeGreaterThanOrEqual(15)
+
+    const plainPath = stageAgent('plain-inherit', null, '# plain-inherit\n')
+    S.ensureStrictApiSection('plain-inherit')
+    S.ensureApiHelperSection('plain-inherit')
+    const plainFile = readFileSync(plainPath, 'utf-8')
+    expect(plainFile).not.toContain('<!-- BEGIN GENERATED: strict-api')
+    expect(plainFile).toContain('## Dashboard-hívások: saját helyettesítők')
+    expect(plainFile).not.toContain(S.ONE_FILE_ONE_SEND)
+
+    // Switching to strict replaces inherited api-helper with strict-api cleanly.
+    writeFileSync(join(tmpRoot, 'agents', 'plain-inherit', 'agent-config.json'), JSON.stringify({ securityProfile: 'developer-junior' }))
+    S.ensureStrictApiSection('plain-inherit')
+    S.ensureApiHelperSection('plain-inherit')
+    const switched = readFileSync(plainPath, 'utf-8')
+    expect(switched).toContain('<!-- BEGIN GENERATED: strict-api')
+    expect(switched).not.toContain('<!-- BEGIN GENERATED: api-helper')
+    expect(strictPath).toContain('strict-inherit')
   })
 
   it('the strict-api block carries the same per-kind payload files, no shared api-payload.txt', () => {
