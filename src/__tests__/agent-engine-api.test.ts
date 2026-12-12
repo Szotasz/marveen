@@ -398,6 +398,17 @@ describe('engine boundary store through the owner routes', () => {
     expect(listAgentSummaries().find(a => a.name === 'no-record-relay')).toMatchObject({ engine: 'claude', pending: ['engine'] })
   })
 
+  it('with no record, a claude file beside a Codex trace waits for the engine; without the trace it is plain claude (Dani B5)', async () => {
+    const plain = { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+    const traced = codexAgent('no-record-traced')
+    writeFileSync(join(traced, 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+    writeFileSync(join(traced, '.codex-overrides'), '')
+    expect(readAgentEngineConfig('no-record-traced')).toEqual({ ...plain, pending: ['engine'] })
+    const clean = codexAgent('no-record-clean')
+    writeFileSync(join(clean, 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+    expect(readAgentEngineConfig('no-record-clean')).toEqual(plain)
+  })
+
   it('with no record, a bare codex PUT builds on the defaults, never on the file\'s values (Dani B2)', async () => {
     const dir = codexAgent('no-record-bare')
     writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'no-record-bare-file-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' }))
