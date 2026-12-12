@@ -13177,6 +13177,14 @@ function _webLoginResultText(result) {
   return text === key ? result : text
 }
 
+// VAULTFALSESUCCESS1211: why a locked entry was locked, in words; '' for an unknown or missing code.
+function _webLoginReasonText(reason) {
+  if (!reason) return ''
+  const key = 'vault.weblogin.reason.' + reason
+  const text = t(key)
+  return text === key ? '' : text
+}
+
 function renderWebLogins() {
   const cards = document.getElementById('webLoginCards')
   const empty = document.getElementById('webLoginEmpty')
@@ -13211,6 +13219,7 @@ function renderWebLogins() {
         </div>
         ${e.hasExtra ? `<div class="ssh-card-row web-login-extra"><span>${escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))}</span></div>` : ''}
         <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
+        ${e.locked && _webLoginReasonText(e.lastReason) ? `<div class="ssh-card-row web-login-locked-reason" role="note"><span>${escapeHtml(t('vault.weblogin.card.locked_reason', { reason: _webLoginReasonText(e.lastReason) }))}</span></div>` : ''}
       </div>
       <div class="ssh-card-footer">
         <div class="ssh-card-actions web-login-actions">

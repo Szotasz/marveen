@@ -1917,6 +1917,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // VAULTSTARTURL1209: an optional start URL that may be on another origin (an OIDC login reached through the app's own
   // redirect). Only the filler's first navigation uses it; the password is still typed only on the entry's origin.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN start_url TEXT') } catch { /* already exists */ }
+  // VAULTFALSESUCCESS1211: why the last submitted attempt was not a success (a short code the owner reads on a locked
+  // entry). Never page text, a URL or a value.
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN last_reason TEXT') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`
