@@ -194,8 +194,9 @@ function settingsAllowRead(settings: Record<string, unknown>, target: string, la
       for (const entry of entries) {
         if (!entry || typeof entry !== 'object') return false
         const matcher = (entry as Record<string, unknown>).matcher
-        // Only a literal list of OTHER tools proves that this hook cannot run.
-        if (typeof matcher !== 'string' || !/^[A-Za-z_]+(?:\|[A-Za-z_]+)*$/.test(matcher) || matcher.split('|').includes('Read')) return false
+        // Literal regex alternatives match substrings, so Rea/Re/ad can match
+        // Read too. Only this simple subset can prove a hook is unrelated.
+        if (typeof matcher !== 'string' || !/^[A-Za-z_]+(?:\|[A-Za-z_]+)*$/.test(matcher) || matcher.split('|').some(part => 'Read'.includes(part))) return false
       }
     }
   }
@@ -237,7 +238,9 @@ function launchAllowsRead(target: string, launch: ApiHelperLaunchContext): boole
   if (!launch.bypassPermissions || !isAbsolute(launch.cwd) || !isAbsolute(launch.configDir)) return false
   if (!launch.cliVersion || launch.cliVersion !== launch.policyEngineVersion) return false
   if (realpathSync(launch.cwd) !== realpathSync(launch.projectRoot) && !isStrictDescendant(realpathSync(launch.projectRoot), realpathSync(launch.cwd))) return false
-  if (Object.keys(launch.env).some(k => (DISQUALIFYING_SETTINGS_ENV_KEYS.has(k) && k !== 'CLAUDE_CONFIG_DIR') || k.startsWith('CLAUDE_MD_'))) return false
+  // Captured config-dir and code-mode values have their own checks below;
+  // settings-provided values remain conservatively disqualifying by presence.
+  if (Object.keys(launch.env).some(k => (DISQUALIFYING_SETTINGS_ENV_KEYS.has(k) && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE') || k.startsWith('CLAUDE_MD_'))) return false
   if (launch.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE === '1') return false
   if (launch.env.CLAUDE_CONFIG_DIR && resolve(launch.env.CLAUDE_CONFIG_DIR) !== resolve(launch.configDir)) return false
   if (launch.disallowedTools.some(r => readRuleMayMatch(r, target, launch))) return false
@@ -381,6 +384,7 @@ function excludePatternMayMatchRoot(rawPattern: string, settingsPath: string, ct
 
 const DISQUALIFYING_SETTINGS_ENV_KEYS = new Set([
   'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE',
   'CLAUDE_CODE_DISABLE_CLAUDE_MD',
   'CLAUDE_CODE_SIMPLE',
   'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD',
