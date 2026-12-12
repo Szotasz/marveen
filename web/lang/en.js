@@ -1737,15 +1737,14 @@ window._i18n.en = {
   'agents.model.no_data':			'No data for this agent.',
   'agents.model.ok_agents':			'OK: {list}',
   'agents.reauth.reason':			'Re-authentication required',
-  // CODEXCONFHATAR1212: the full-access texts passed Marveen's copy round (msg 95934); the engine variant keeps
-  // code words until its own round.
+  // CODEXCONFHATAR1212: both banner variants passed Marveen's copy round (msgs 95934, 95941).
   'agents.engineBoundary.label': 'Full access: waiting for your approval',
   'agents.engineBoundary.tip': 'Since the update, this agent starts with full access only after you approve it. Until then it does not start.',
   'agents.engineBoundary.confirm': 'Approve',
-  'agents.engineBoundary.label_engine': 'ENGINEBOUNDARY_ENGINE_LABEL',
-  'agents.engineBoundary.tip_engine': 'ENGINEBOUNDARY_ENGINE_TIP',
+  'agents.engineBoundary.label_engine': 'Start: waiting for your approval',
+  'agents.engineBoundary.tip_engine': 'After the update we could not tell for sure how this agent should start. It stays stopped until you approve the settings shown on its card.',
   'agents.engineBoundary.dialog_full_access': 'Start this agent with full access? It then runs without a safety boundary: it can write anywhere on the machine the dashboard can, reach the internet, and never asks for permission.',
-  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_ENGINE_DIALOG',
+  'agents.engineBoundary.dialog_engine': 'May this agent start with the settings its card shows?',
   'agents.sharedEnvAuth.label':			'Shared env auth key',
   'agents.sharedEnvAuth.tip':			'The env block of the shared ~/.claude/settings.json copies this key into this agent, so it may run on that key or endpoint instead of its own token.',
   'agents.soul_md_generating':			'Generating SOUL.md...',

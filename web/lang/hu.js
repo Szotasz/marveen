@@ -531,15 +531,14 @@ window._i18n.hu = {
   'agents.status.running':         'Fut',
   'agents.status.stopped':         'Leállva',
   'agents.reauth.reason':          'Újrabejelentkezés szükséges',
-  // CODEXCONFHATAR1212: the full-access texts passed Marveen's copy round (msg 95934); the engine variant keeps
-  // code words until its own round.
+  // CODEXCONFHATAR1212: both banner variants passed Marveen's copy round (msgs 95934, 95941).
   'agents.engineBoundary.label': 'Teljes hozzáférés: a jóváhagyásodra vár',
   'agents.engineBoundary.tip': 'A frissítés után ez az ügynök csak akkor indul teljes hozzáféréssel, ha te jóváhagyod. Addig nem indul el.',
   'agents.engineBoundary.confirm': 'Jóváhagyom',
-  'agents.engineBoundary.label_engine': 'ENGINEBOUNDARY_ENGINE_LABEL',
-  'agents.engineBoundary.tip_engine': 'ENGINEBOUNDARY_ENGINE_TIP',
+  'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
+  'agents.engineBoundary.tip_engine': 'A frissítés után nem tudtuk egyértelműen megállapítani, hogyan induljon ez az ügynök. Addig nem indul el, amíg jóvá nem hagyod a kártyáján látható beállítást.',
   'agents.engineBoundary.dialog_full_access': 'Teljes hozzáféréssel indítod ezt az ügynököt? Ilyenkor nincs körülötte védőkorlát: bárhová írhat a gépen, ahová a dashboard, eléri az internetet, és semmihez nem kér engedélyt.',
-  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_ENGINE_DIALOG',
+  'agents.engineBoundary.dialog_engine': 'Elindulhat ez az ügynök a kártyáján látható beállítással?',
   'agents.sharedEnvAuth.label':    'Közös env auth-kulcs',
   'agents.sharedEnvAuth.tip':      'A közös ~/.claude/settings.json env blokkja ezt a kulcsot átmásolja ebbe az ügynökbe, így az a saját tokenje helyett ezzel a kulccsal vagy végponttal futhat.',
   'agents.btn.conversation':       'Beszélgetés',
