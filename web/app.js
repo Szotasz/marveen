@@ -5286,6 +5286,12 @@ function attachTmuxCopyButtons(card, agent) {
   card.appendChild(row)
 }
 
+// CODEXCONFHATAR1212: which text the waiting engine boundary shows: the full-access one when confirming means a Codex
+// start with full access, the engine one otherwise (a claude agent, or a Codex agent under the default sandbox).
+function engineBoundaryFullAccess(agent) {
+  return agent.engine === 'codex' && agent.codexSandbox === 'full-access'
+}
+
 async function confirmEngineBoundary(agent) {
   const pending = Array.isArray(agent.pending) ? agent.pending : []
   const body = {}
@@ -5300,7 +5306,7 @@ async function confirmEngineBoundary(agent) {
   if (pending.includes('codexSandbox')) body.codexSandbox = agent.codexSandbox
   const fullAccess = body.codexSandbox === 'full-access'
   const confirmed = await confirmDialog({
-    title: t('agents.engineBoundary.dialog_title'),
+    title: t(fullAccess ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'),
     message: t(fullAccess ? 'agents.engineBoundary.dialog_full_access' : 'agents.engineBoundary.dialog_engine', { name: agent.name, engine: agent.engine }),
     okLabel: t('agents.engineBoundary.confirm'),
     danger: fullAccess,
@@ -5424,8 +5430,8 @@ function renderAgents() {
           <button class="btn-danger btn-compact agent-login-btn" data-phase="start">${t('agents.btn.login')}</button>
         </div>` : ''}
       ${Array.isArray(agent.pending) && agent.pending.length ? `
-        <div class="agent-reauth-banner agent-boundary-banner" title="${escapeHtml(t('agents.engineBoundary.tip'))}">
-          <span class="agent-reauth-reason">${escapeHtml(t('agents.engineBoundary.label'))}</span>
+        <div class="agent-reauth-banner agent-boundary-banner" title="${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.tip' : 'agents.engineBoundary.tip_engine'))}">
+          <span class="agent-reauth-reason">${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'))}</span>
           <button class="btn-danger btn-compact agent-boundary-confirm-btn">${t('agents.engineBoundary.confirm')}</button>
         </div>` : ''}
       ${Array.isArray(agent.sharedEnvAuthKeys) && agent.sharedEnvAuthKeys.length ? `

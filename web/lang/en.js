@@ -1737,13 +1737,15 @@ window._i18n.en = {
   'agents.model.no_data':			'No data for this agent.',
   'agents.model.ok_agents':			'OK: {list}',
   'agents.reauth.reason':			'Re-authentication required',
-  // CODEXCONFHATAR1212: code words until the owner-facing text is approved (Marveen copy round).
-  'agents.engineBoundary.label': 'ENGINEBOUNDARY_PENDING_LABEL',
-  'agents.engineBoundary.tip': 'ENGINEBOUNDARY_PENDING_TIP',
-  'agents.engineBoundary.confirm': 'ENGINEBOUNDARY_CONFIRM_BTN',
-  'agents.engineBoundary.dialog_title': 'ENGINEBOUNDARY_CONFIRM_DIALOG_TITLE',
-  'agents.engineBoundary.dialog_full_access': 'ENGINEBOUNDARY_CONFIRM_DIALOG',
-  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_CONFIRM_DIALOG_ENGINE',
+  // CODEXCONFHATAR1212: the full-access texts passed Marveen's copy round (msg 95934); the engine variant keeps
+  // code words until its own round.
+  'agents.engineBoundary.label': 'Full access: waiting for your approval',
+  'agents.engineBoundary.tip': 'Since the update, this agent starts with full access only after you approve it. Until then it does not start.',
+  'agents.engineBoundary.confirm': 'Approve',
+  'agents.engineBoundary.label_engine': 'ENGINEBOUNDARY_ENGINE_LABEL',
+  'agents.engineBoundary.tip_engine': 'ENGINEBOUNDARY_ENGINE_TIP',
+  'agents.engineBoundary.dialog_full_access': 'Start this agent with full access? It then runs without a safety boundary: it can write anywhere on the machine the dashboard can, reach the internet, and never asks for permission.',
+  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_ENGINE_DIALOG',
   'agents.sharedEnvAuth.label':			'Shared env auth key',
   'agents.sharedEnvAuth.tip':			'The env block of the shared ~/.claude/settings.json copies this key into this agent, so it may run on that key or endpoint instead of its own token.',
   'agents.soul_md_generating':			'Generating SOUL.md...',

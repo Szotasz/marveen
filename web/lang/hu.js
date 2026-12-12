@@ -531,13 +531,15 @@ window._i18n.hu = {
   'agents.status.running':         'Fut',
   'agents.status.stopped':         'Leállva',
   'agents.reauth.reason':          'Újrabejelentkezés szükséges',
-  // CODEXCONFHATAR1212: code words until the owner-facing text is approved (Marveen copy round).
-  'agents.engineBoundary.label': 'ENGINEBOUNDARY_PENDING_LABEL',
-  'agents.engineBoundary.tip': 'ENGINEBOUNDARY_PENDING_TIP',
-  'agents.engineBoundary.confirm': 'ENGINEBOUNDARY_CONFIRM_BTN',
-  'agents.engineBoundary.dialog_title': 'ENGINEBOUNDARY_CONFIRM_DIALOG_TITLE',
-  'agents.engineBoundary.dialog_full_access': 'ENGINEBOUNDARY_CONFIRM_DIALOG',
-  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_CONFIRM_DIALOG_ENGINE',
+  // CODEXCONFHATAR1212: the full-access texts passed Marveen's copy round (msg 95934); the engine variant keeps
+  // code words until its own round.
+  'agents.engineBoundary.label': 'Teljes hozzáférés: a jóváhagyásodra vár',
+  'agents.engineBoundary.tip': 'A frissítés után ez az ügynök csak akkor indul teljes hozzáféréssel, ha te jóváhagyod. Addig nem indul el.',
+  'agents.engineBoundary.confirm': 'Jóváhagyom',
+  'agents.engineBoundary.label_engine': 'ENGINEBOUNDARY_ENGINE_LABEL',
+  'agents.engineBoundary.tip_engine': 'ENGINEBOUNDARY_ENGINE_TIP',
+  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáféréssel indítod ezt az ügynököt? Ilyenkor nincs körülötte védőkorlát: bárhová írhat a gépen, ahová a dashboard, eléri az internetet, és semmihez nem kér engedélyt.',
+  'agents.engineBoundary.dialog_engine': 'ENGINEBOUNDARY_ENGINE_DIALOG',
   'agents.sharedEnvAuth.label':    'Közös env auth-kulcs',
   'agents.sharedEnvAuth.tip':      'A közös ~/.claude/settings.json env blokkja ezt a kulcsot átmásolja ebbe az ügynökbe, így az a saját tokenje helyett ezzel a kulccsal vagy végponttal futhat.',
   'agents.btn.conversation':       'Beszélgetés',
