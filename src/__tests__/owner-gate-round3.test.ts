@@ -162,6 +162,8 @@ const state = () => ({
   terminalInput: read(TERMINAL_INPUT_FILE),
   terminalInputEnabled: readTerminalInputEnabled(),
   autoRestart: read(AUTO_RESTART_FILE),
+  configOverrides: read(join(STORE_ROOT, 'config-overrides.json')),
+  ultracode: read(join(STORE_ROOT, 'agent-ultracode.json')),
   contextGuard: read(CONTEXT_GUARD_FILE),
   openrouterManual: read(OPENROUTER_MANUAL_FILE),
   agentConfig: read(join(DIR, 'agent-config.json')),
@@ -323,6 +325,20 @@ const CASES: Case[] = [
     ownerCheck: (r) => { expect(r.status).toBe(400); expect(r.body.rejected).toEqual(['og3Unknown']) },
   },
   {
+    // AGENTEFFORT1211: the per-agent effort is a cost decision. A body that is not a level stops the owner lanes at the
+    // validation (400) right after the gate, so config-overrides.json is never written by this table.
+    label: 'PUT /api/agents/:name/effort', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/effort`,
+    body: { level: 'ultracode' },
+    ownerCheck: (r) => { expect(r.status).toBe(400); expect(r.body.error).toMatch(/level must be one of low\|medium\|high\|xhigh\|max/) },
+  },
+  {
+    // AGENTEFFORT1211: the dashboard's ultracode toggle, gated like the effort PUT. An invalid duration stops the owner
+    // lanes at the validation (400), so no session is typed into and store/agent-ultracode.json is never written here.
+    label: 'PUT /api/agents/:name/ultracode', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/ultracode`,
+    body: { on: true, duration: 'soon' },
+    ownerCheck: (r) => { expect(r.status).toBe(400); expect(r.body.error).toMatch(/Invalid duration/) },
+  },
+  {
     label: 'PUT /api/agents/:name/voice-config', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/voice-config`,
     body: { responseMode: 'voice' },
     ownerCheck: (r) => { expect(r.status).toBe(200); expect(r.body.responseMode).toBe('voice'); expect(read(join(DIR, 'agent-config.json'))).toContain('voice') },
@@ -438,6 +454,9 @@ describe('controls: what stays open to the bare token', () => {
   it('GET voice-config, context-guard, auto-restart neighbours and the OpenRouter list', async () => {
     expect((await hit(tryHandleAgents, 'GET', `/api/agents/${AGENT}/voice-config`, TOKEN)).status).toBe(200)
     expect((await hit(tryHandleAgents, 'GET', `/api/agents/${AGENT}/context-guard`, TOKEN)).status).toBe(200)
+    const effort = await hit(tryHandleAgents, 'GET', `/api/agents/${AGENT}/effort`, TOKEN)
+    expect(effort.status).toBe(200)
+    expect(effort.body).toMatchObject({ agent: AGENT, levels: ['low', 'medium', 'high', 'xhigh', 'max'], mainSharedConfig: false })
     expect((await hit(tryHandleAgents, 'GET', '/api/openrouter/manual', TOKEN)).status).toBe(200)
   })
   it('PUT context-guard: an unknown key is 400 before the direction gate, nothing written (strengthening stays on the token, see below)', async () => {

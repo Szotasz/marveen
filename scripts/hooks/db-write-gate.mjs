@@ -278,6 +278,11 @@ export const PROTECTED_INSTALL_PATHS = [
   // dashboard writes them, through those routes; no skill, script or hook writes them with a tool call.
   { rel: 'store/custom-providers.json' },
   { rel: 'store/context-guard.json' },
+  // AGENTEFFORT1211 (review 7): the per-agent ultracode windows. The sweep types `/effort ultracode on` into every agent
+  // that has an open entry there, so a written entry would turn ultracode (multi-agent workflows on every task) on for
+  // any agent, with no end. Only the dashboard writes it: the owner's /model <agent> ultracode, the owner-gated
+  // PUT /api/agents/:name/ultracode, and its own sweep.
+  { rel: 'store/agent-ultracode.json' },
   // The dashboard login's TOTP second factor (DOCKERHTTPS1119, Dani 81107 B2): the secrets, the last accepted step and
   // the backup-code hashes. Only the dashboard writes it (its owner-gated enable/disable and the login), and the
   // break-glass CLI on the machine; deleting it no longer turns the factor off (dashboard_users.totp_enabled, a
@@ -759,7 +764,7 @@ export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir
 // protected directory every relative word is a candidate.
 const PATH_LIKE_RX = /\/|\.\w|^~/
 export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
-  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.extra-hooks-digest.json', 'custom-providers.json', 'context-guard.json', '.claude', 'scripts', 'store', '.', '..', '~',
+  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.extra-hooks-digest.json', 'custom-providers.json', 'context-guard.json', 'agent-ultracode.json', '.claude', 'scripts', 'store', '.', '..', '~',
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // GATEFILES1110: an agent's agent-config.json, from its parent (`cd agents/samu && sed -i ... agent-config.json`)
   'agent-config.json',

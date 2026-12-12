@@ -5061,6 +5061,7 @@ async function openMarveenDetail() {
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(agentApiName())
   setupIdleFlushUI(currentAgent)
+  setupEffortUI()
 
   const displayName = m.name || 'Marveen'
   document.getElementById('agentDetailTitle').textContent = displayName
@@ -5679,6 +5680,7 @@ async function openAgentDetail(agentName) {
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(currentAgent.autoRestartId || currentAgent.name)
   setupIdleFlushUI(currentAgent)
+  setupEffortUI()
 
   // Telegram tab
   updateChannelTab(currentAgent)
@@ -7640,6 +7642,92 @@ if (importAgentBtn && importAgentFile) {
     }
   })
 }
+
+// AGENTEFFORT1211: the agent's own AGENT_EFFORT_LEVEL entry (persistent, next start). The GET also names the
+// inherited ('*') level and the ultracode window, which only the owner's chat command switches.
+async function setupEffortUI() {
+  const sel = document.getElementById('agentEffortLevel')
+  const hint = document.getElementById('agentEffortHint')
+  if (!sel || !hint) return
+  const id = agentApiName()
+  sel.value = ''
+  hint.textContent = ''
+  renderUltracodeState(null)
+  if (!id) return
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(id)}/effort`)
+    if (!res.ok) return
+    const e = await res.json()
+    if (agentApiName() !== id) return // another agent was opened meanwhile
+    sel.value = e.effortLevel || ''
+    const parts = []
+    if (!e.effortLevel) parts.push(e.effortLevelEffective ? t('agents.settings.effort_inherited', { level: e.effortLevelEffective }) : t('agents.settings.effort_none'))
+    if (e.mainSharedConfig) parts.push(t('agents.settings.effort_main_shared'))
+    hint.textContent = parts.join(' ')
+    renderUltracodeState(e.ultracodeState)
+  } catch { /* the select stays on "no own setting" */ }
+}
+
+// AGENTEFFORT1211: the ultracode window from GET /effort's ultracodeState (agent-ultracode.ts ultracodeView), in the
+// viewer's language. null = off.
+function renderUltracodeState(st) {
+  const el = document.getElementById('agentUltracodeState')
+  if (!el) return
+  if (!st) { el.textContent = t('agents.settings.ultracode_state_off'); return }
+  // The state file is unreadable (agent-ultracode.ts): on or off is not known, an off still works.
+  if (st.unknown) { el.textContent = t('agents.settings.ultracode_state_unknown'); return }
+  if (st.offPending) { el.textContent = t('agents.settings.ultracode_state_off_pending'); return }
+  const when = st.until === null
+    ? t('agents.settings.ultracode_state_on_keep')
+    : t('agents.settings.ultracode_state_on_until', { time: new Date(st.until).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })
+  el.textContent = st.applied ? when : `${when} ${t('agents.settings.ultracode_state_not_applied')}`
+}
+
+// The toast for PUT /ultracode by the outcome kind (agentUltracodePut); the server's own text is the owner-chat reply.
+const ULTRACODE_TOAST = {
+  on: { applied: 'ultracode_on_applied', unconfirmed: 'ultracode_on_unconfirmed', kept: 'ultracode_on_kept', busy: 'ultracode_on_busy', 'not-running': 'ultracode_on_not_running' },
+  off: { applied: 'ultracode_off_done', unconfirmed: 'ultracode_off_unconfirmed', busy: 'ultracode_off_busy', 'not-running': 'ultracode_off_done', remote: 'ultracode_off_done' },
+}
+
+async function setUltracode(on) {
+  if (!currentAgent) return
+  const id = agentApiName()
+  const body = on ? { on: true, duration: document.getElementById('agentUltracodeDuration').value } : { on: false }
+  for (const b of ['ultracodeOnBtn', 'ultracodeOffBtn']) document.getElementById(b).disabled = true
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(id)}/ultracode`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+    const key = ULTRACODE_TOAST[on ? 'on' : 'off'][reply.body.kind]
+    showToast(key ? t(`agents.toast.${key}`) : (reply.body.text || t('common.saved')), 'success')
+    if (agentApiName() === id) renderUltracodeState(reply.body.ultracode)
+  } catch { showToast(t('common.error_save'), 'error') } finally {
+    for (const b of ['ultracodeOnBtn', 'ultracodeOffBtn']) document.getElementById(b).disabled = false
+  }
+}
+document.getElementById('ultracodeOnBtn').addEventListener('click', () => setUltracode(true))
+document.getElementById('ultracodeOffBtn').addEventListener('click', () => setUltracode(false))
+
+document.getElementById('saveEffortBtn').addEventListener('click', async () => {
+  if (!currentAgent) return
+  const id = agentApiName()
+  const level = document.getElementById('agentEffortLevel').value || null
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(id)}/effort`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level }),
+    })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }), 'error'); return }
+    showToast(t('agents.toast.effort_saved'), 'success')
+    setupEffortUI()
+  } catch { showToast(t('common.error_save'), 'error') }
+})
 
 document.getElementById('saveAutoRestartBtn').addEventListener('click', async () => {
   if (!currentAgent) return

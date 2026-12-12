@@ -5037,6 +5037,16 @@ function paneProcessOf(session: string, host: string | null): string | null {
   }
 }
 
+// AGENTEFFORT1211 (review 6): the pid of the process in a session's pane, through the pane capture's target resolution
+// (an agent on its own OS user is asked as that user). `respawn-pane -k` (how the main agent restarts) keeps the tmux
+// session and its creation time but starts a new pane process, so this is what tells a restart apart. Null when the
+// pane cannot be read. pane_pid is not a time-key format (the tmux 3.2a NULL-session crash, see getAgentRunningSince).
+export function panePidOf(session: string): number | null {
+  const out = paneProcessOf(session, null)
+  const pid = out ? Number(out.split(/\s+/)[0]) : NaN
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null
+}
+
 // The last lines of a capture for a failure log line: the input box and what sat above it,
 // capped so one log entry stays small.
 const PANE_TAIL_LOG_LINES = 14

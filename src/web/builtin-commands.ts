@@ -49,6 +49,8 @@ import { computeNextRun } from './cron.js'
 import { getTokenSummary, getModelDistribution } from './token-usage.js'
 import { registerModelWriteCommands, readModelChoices as readChoiceList, readHold, readLastSent, readEffortSent, readConfiguredEffort, withRetry, MODEL_CHOICES_FILE, MODEL_HOLD_FILE, MODEL_LAST_SENT_FILE, EFFORT_SENT_FILE, EFFORT_LEVELS, type LastSent, type HoldState, modelSupportsEffort } from './main-model.js'
 import { contextClear } from './session-control.js'
+import { registerAgentModelCommands, agentModelHelpLines } from './agent-model-commands.js'
+import { ultracodeStatusLine } from './agent-ultracode.js'
 import { pullFleetBrake } from './routes/fleet-freeze.js'
 import { readFleetFreeze, REASON_MAX as FLEET_REASON_MAX } from './fleet-freeze.js'
 import { discordOptionsText } from './discord-options.js'
@@ -147,6 +149,8 @@ export interface ModelSummaryInput {
   effortSent: string | null
   choices: Array<{ name: string; id: string; purpose?: string }> | null
   now: number
+  /** The main agent's ultracode line (agent-ultracode.ts), null/absent when it is off. */
+  ultracode?: string | null
 }
 
 // A choice's short name for a model id (opus, sonnet, ...), else the id itself.
@@ -197,6 +201,7 @@ export function modelSummary(i: ModelSummaryInput): string {
     out.push(`Effort: ${effort}${tag}`)
   }
   if (!i.hold) out.push('Tartás: nincs')
+  if (i.ultracode) out.push(`Ultracode: ${i.ultracode}`)
   out.push('')
   if (i.choices === null) out.push('Választható: csak a beállított modell')
   else out.push(`Választható: ${i.choices.map(c => purposeShort(c.purpose) ? `${c.name} (${purposeShort(c.purpose)})` : c.name).join(' · ')}`)
@@ -232,6 +237,8 @@ export function modelHelpText(i: ModelSummaryInput = modelSummaryInput()): strin
     `  /model ${e} high 2h`.padEnd(24) + 'magas efforttal, 2 órára',
     '  /model high 1h'.padEnd(24) + 'csak az effort, 1 órára',
     `  /model ${a} keep`.padEnd(24) + 'tartósan, újraindulás után is',
+    '',
+    ...agentModelHelpLines(),
   ].join('\n')
 }
 
@@ -253,6 +260,7 @@ export function modelSummaryInput(now = Date.now()): ModelSummaryInput {
     effortSent: readEffortSent(EFFORT_SENT_FILE, since === null ? null : since * 1000)?.level ?? null,
     choices,
     now,
+    ultracode: ultracodeStatusLine(MAIN_AGENT_ID, now),
   }
 }
 
@@ -821,6 +829,8 @@ export function registerBuiltinCommands(): void {
 
   // ÍR, megerősítés nélkül (CMD920 3.3, 3.4). /new and /clear are shipped
   // as default CUSTOM commands (custom-commands.ts DEFAULT_COMMANDS).
+  // Before the plain /model write: its matcher takes any first word (agent-model-commands.ts).
+  registerAgentModelCommands()
   registerModelWriteCommands()
   registerCommand({
     name: 'context', kind: 'write', usage: '/context clear', description: 'azonnali /clear (foglalt sessionnél nem)',
