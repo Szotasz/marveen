@@ -319,7 +319,9 @@ export function contextWindowForModel(model: string | null | undefined): { limit
   if (m.includes('[1m]')) return known(1_000_000)
   // Fable 5.2 has no line of its own: Claude Code 2.1.341 reports contextWindow 1000000 for the bare id
   // claude-fable-5-2 (claude -p, modelUsage, measured 2026-12-12), so the 1M family rule below applies. The 200k
-  // line it replaces (FABLE52SELECTOR1109) was measured on 2.1.319, which did not know the id yet.
+  // line it replaces (FABLE52SELECTOR1109) was measured on 2.1.319, which did not know the id yet. On an older CLI that
+  // still reports 200k for the bare id, the session's own measured compaction point (compactionPoint) corrects the
+  // reading, but only after that session's first automatic compaction: until then its proactive tiers come late.
   if (ONE_MILLION_FAMILIES.some(rx => rx.test(m))) return known(1_000_000)
   // minimax-m3 is a special case, NOT a general "trust the vendor" precedent
   // (see deepseek-v4-pro below, which stays 200_000 on live measurement).
