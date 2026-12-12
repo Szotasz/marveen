@@ -356,6 +356,31 @@ with tempfile.TemporaryDirectory() as td:
     check("s2-k2: revoked between the SELECT and the UPDATE -> race, the row is not consumed",
           verdict == "race" and consumed is None, f"verdict={verdict} consumed_at={consumed}")
 
+    # #3260 review (12-02, 12-12): one-shot. Another consumer who takes the row between the SELECT and the UPDATE must win:
+    # without "AND consumed_at IS NULL" in the UPDATE this call would report "allowed" and overwrite the earlier consumption.
+    ti = dict(INVITE, summary="masik fogyaszto")
+    canon = cig.canonical("calendar.create_event", ti)
+    anchor = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    block = cig.summary_block("calendar.create_event", ti, anchor)
+    approve(root, anchor, block, canon)
+
+    def consume_then_match(raw, expected):
+        c = sqlite3.connect(db)
+        c.execute("UPDATE approvals SET consumed_at=1 WHERE content_hash=?", (anchor,))
+        c.commit()
+        c.close()
+        return real_match(raw, expected)
+    cig._payload_matches = consume_then_match
+    try:
+        verdict, _ = cig.find_and_consume("calendar_invite", anchor, block, canon)
+    finally:
+        cig._payload_matches = real_match
+    c = sqlite3.connect(db)
+    consumed = c.execute("SELECT consumed_at FROM approvals WHERE content_hash=?", (anchor,)).fetchone()[0]
+    c.close()
+    check("s2-k2: consumed by another caller between the SELECT and the UPDATE -> race, the first consumption stays",
+          verdict == "race" and consumed == 1, f"verdict={verdict} consumed_at={consumed}")
+
     # #3260 review: the settings matcher routes every tool name the gate classifies, whatever the server prefix.
     with open(os.path.join(os.path.dirname(SCRIPTS), ".claude", "settings.json")) as f:
         pre = json.load(f)["hooks"]["PreToolUse"]
