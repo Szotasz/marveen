@@ -4739,6 +4739,53 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
   return { deny: true, reason: 'mcp-install-file' }
 }
 
+// READERRUNGAP1212: a reader, a rebound name or a pipe that RUNS a program on the names it reads. The segment engines
+// judge `rg`, `less` and `cat` as readers, and the security surface's database file rule does not follow a pipe, so these
+// forms ran a writer on a protected file and passed:
+//   - `rg --pre PROG ...` / `--pre=PROG`: rg runs PROG on every file it searches;
+//   - `less`/`more` under a LESSOPEN or LESSCLOSE the command sets (inline, export, env): less runs it on the file;
+//   - `hash -p PROG NAME` with PROG another program than NAME: NAME then runs PROG (as a function, an alias or a PATH
+//     entry rebinds a name); a hash entry that keeps the name's own program (`hash -p /usr/bin/git git`) stays free;
+//   - a pipe into `xargs <writer or shell>` with the database named upstream (`grep -l x store/claudeclaw.db | xargs rm`);
+//   - a shell run of an unquoted glob script operand in a command that also writes a file
+//     (`printf 'rm ...' > w/s.sh; sh w/*.sh`): the written text is not matched to the glob.
+// A class rule over the whole command text, judged after the segment engines passed: it denies only when the command also
+// names the database or an install target (with the gate's own reading). Stated limit: it is no parser; a form split over
+// two commands, or a name built at run time, is not seen here (as elsewhere in the text gates).
+const DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
+const RG_PRE_RX = /(?:^|[\s;&|(`])(?:\S*\/)?rg(?=\s)[^;&|]*?\s--pre(?:=|\s)/
+const LESS_PRE_RX = /(?:^|[\s;&|(`'"])LESS(?:OPEN|CLOSE)=/
+const PAGER_RX = /(?:^|[\s;&|(`])(?:\S*\/)?(?:less|more)(?=\s|$)/
+const HASH_P_RX = /(?:^|[\s;&|(`])hash\s+-[A-Za-z]*p/
+const HASH_P_PAIR_RX = /(?:^|[\s;&|(`])hash\s+-[A-Za-z]*p[A-Za-z]*\s+([^\s;&|)]+)\s+([^\s;&|)]+)/g
+// true when a hash -p entry may bind a name to another program (an entry the gate cannot read counts as one)
+function hashRebinds(cmd) {
+  if (!HASH_P_RX.test(cmd)) return false
+  const pairs = [...cmd.matchAll(HASH_P_PAIR_RX)].map((m) => [m[1], m[2]].map((v) => v.replace(/^['"]|['"]$/g, '')))
+  if (!pairs.length) return true
+  return pairs.some(([prog, name]) => /[$`*?[\\]/.test(prog + name) || prog.split('/').pop() !== name)
+}
+const XARGS_RUNNER_RX = new RegExp(String.raw`\|&?\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?g?xargs(?=\s)[^;&|]*?\s(?:\S*\/)?`
+  + String.raw`(?:rm|mv|cp|tee|dd|ln|truncate|install|rsync|shred|unlink|touch|scp|tar|sqlite3|(?:ba|z|da|k)?sh|python[\d.]*|node|perl|ruby)(?=\s|$)`)
+const GLOB_RUN_RX = /(?:^|[\s;&|(`])(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.)\s+(?:-\S+\s+)*[^\s'";&|-][^\s'";&|]*[*?[]/
+const WRITES_FILE_RX = /(?<![<&0-9])>>?|(?:^|[\s;&|(`])tee(?=\s)/
+export function readerRunGap(command, opts = {}) {
+  const cmd = String(command ?? '')
+  const db = DB_REF_RX.test(cmd)
+  let inst = false
+  if (!db) {
+    try { inst = hitsIn(cmd, strictCtx(cmd, opts)).length > 0 } catch { inst = true }
+  }
+  if (!db && !inst) return null
+  const reason = db ? 'db' : 'install-file'
+  if (RG_PRE_RX.test(cmd)) return reason
+  if (LESS_PRE_RX.test(cmd) && PAGER_RX.test(cmd)) return reason
+  if (hashRebinds(cmd)) return reason
+  if (db && XARGS_RUNNER_RX.test(cmd)) return reason
+  if (GLOB_RUN_RX.test(cmd) && WRITES_FILE_RX.test(cmd)) return reason
+  return null
+}
+
 // Refs #2974, #2975: how deep a shell code inside a shell code is still read (bash -c "sh -c '...'"); deeper denies.
 const SHELL_CODE_DEPTH = 8
 
@@ -4765,6 +4812,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
     if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     if (file) return { deny: true, reason: file === 'git' ? 'git' : 'install-file' }
+    const gap = readerRunGap(paths, opts) // READERRUNGAP1212
+    if (gap) return { deny: true, reason: gap }
     // Refs #2974, #2975: the code this command hands to a shell (sh/bash -c, eval, trap, a shell reading a heredoc or a
     // here-string, source) runs as a command of its own, so it is judged as one, with every rule above: the file-level
     // database rule (#2974) and a `cd` to an unknown directory read as the install (#2975) reach it too. It is judged in
