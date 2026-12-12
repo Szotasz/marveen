@@ -68,6 +68,7 @@ import {
   capAtCompaction,
   defaultCompactPoint,
   parseAutoCompactWindow,
+  compactPointForWindow,
   handoffStaleMinutes,
   applyDailyHandoffSkipSweep,
   applyPeriodicHandoffSkipSweep,
@@ -850,7 +851,9 @@ export function customProviderWindow(name: string): number | null {
 export function compactionPoint(name: string): number | null {
   const found: number[] = []
   const add = (v: number | null): void => { if (v !== null) found.push(v) }
-  add(parseAutoCompactWindow(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
+  // A configured value is a WINDOW, not the point: the CLI compacts below it (compactPointForWindow).
+  const addWindow = (w: number | null): void => add(w === null ? null : compactPointForWindow(w))
+  addWindow(parseAutoCompactWindow(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
   const configRoot = configDirFor(name) ?? join(homedir(), '.claude')
   const files = new Set([
     join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json'),
@@ -858,7 +861,7 @@ export function compactionPoint(name: string): number | null {
     join(configRoot, 'settings.json'),
   ])
   for (const f of files) {
-    try { add(parseAutoCompactWindow(JSON.parse(readFileSync(f, 'utf-8'))?.autoCompactWindow)) } catch { /* absent or unreadable */ }
+    try { addWindow(parseAutoCompactWindow(JSON.parse(readFileSync(f, 'utf-8'))?.autoCompactWindow)) } catch { /* absent or unreadable */ }
   }
   add(readAutoCompactPointFromProjectDir(workingDirFor(name), configDirFor(name)))
   return found.length > 0 ? Math.min(...found) : null
