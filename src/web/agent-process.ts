@@ -2997,7 +2997,12 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
-        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox },
+        env: {
+          ...process.env,
+          ...(engineConfig.codexBinary ? { MARVEEN_CODEX_BIN: engineConfig.codexBinary } : {}),
+          MARVEEN_CODEX_HIDE_STATUS_LINE: engineConfig.codexHideStatusLine === true ? 'true' : 'false',
+          MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+        },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure

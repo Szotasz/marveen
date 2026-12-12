@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, resolveCodexLaunchOptions, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -1238,6 +1238,7 @@ export function readAgentEngineConfig(name: string): AgentEngineConfig {
     // silently launching an overrides agent as a seat agent.
     codexIdentity: resolveCodexIdentity(config.codexIdentity, engine),
     codexSandbox,
+    ...resolveCodexLaunchOptions(config, engine),
   }
 }
 

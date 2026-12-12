@@ -35,7 +35,33 @@ export type CodexIdentity = 'seat' | 'overrides'
 //    MCP servers through.
 export type CodexSandboxProfile = 'full-access' | 'relay'
 
-export interface AgentEngineConfig { engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile }
+export interface AgentEngineConfig {
+  engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile
+  codexBinary?: string
+  codexHideStatusLine?: boolean
+}
+
+/** Launch-only options; omit defaults to preserve historic config shapes. */
+export function resolveCodexLaunchOptions(config: Record<string, unknown>, engine: AgentEngine): Pick<AgentEngineConfig, 'codexBinary' | 'codexHideStatusLine'> {
+  const { codexBinary, codexHideStatusLine } = config
+  const options: Pick<AgentEngineConfig, 'codexBinary' | 'codexHideStatusLine'> = {}
+  if (codexBinary !== undefined && codexBinary !== null) {
+    if (typeof codexBinary !== 'string' || !isAbsolute(codexBinary) ||
+        codexBinary.split('/').includes('..') || /[\x00-\x1f\x7f-\x9f]/.test(codexBinary)) {
+      throw new Error('codexBinary must be an absolute executable path without parent traversal or control characters')
+    }
+    if (engine !== 'codex') throw new Error('codexBinary is only valid for engine=codex')
+    options.codexBinary = codexBinary
+  }
+  if (codexHideStatusLine !== undefined && codexHideStatusLine !== null) {
+    if (typeof codexHideStatusLine !== 'boolean') throw new Error('codexHideStatusLine must be a boolean')
+    if (codexHideStatusLine) {
+      if (engine !== 'codex') throw new Error('codexHideStatusLine is only valid for engine=codex')
+      options.codexHideStatusLine = true
+    }
+  }
+  return options
+}
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
   if (value === undefined || value === '' || value === 'claude') return 'claude'
@@ -78,6 +104,8 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   const persisted: Record<string, unknown> = { ...config }
   if (persisted.codexIdentity === 'seat') delete persisted.codexIdentity
   if (persisted.engine !== 'codex' || persisted.codexSandbox === 'relay') delete persisted.codexSandbox
+  if (persisted.codexBinary == null) delete persisted.codexBinary
+  if (persisted.codexHideStatusLine !== true) delete persisted.codexHideStatusLine
   return persisted
 }
 
@@ -104,7 +132,7 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine) }
+  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...resolveCodexLaunchOptions(config, engine) }
 }
 
 export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR'] as const
