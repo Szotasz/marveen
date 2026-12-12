@@ -94,7 +94,9 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
     record.codexIdentity = config.codexIdentity
     record.codexSandbox = config.codexSandbox
   }
-  if (pending.length) record.pending = pending
+  // A waiting sandbox belongs to a Codex start only: on any other engine there is nothing left to confirm (Samu 96096).
+  const waiting = config.engine === 'codex' ? pending : pending.filter(field => field !== 'codexSandbox')
+  if (waiting.length) record.pending = waiting
   return record
 }
 

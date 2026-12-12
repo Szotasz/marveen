@@ -377,6 +377,16 @@ describe('engine boundary store through the owner routes', () => {
     expect((await record('origin-kept'))?.origin).toBe('api')
   })
 
+  it('a record waiting on both engine and sandbox: one claude confirmation leaves nothing waiting (Samu 96096)', async () => {
+    const dir = codexAgent('both-pending')
+    writeFileSync(join(dir, 'agent-config.json'), '{}')
+    seedEngineBoundary(storeDir, 'both-pending', { engine: 'claude' }, { origin: 'import', pending: ['engine', 'codexSandbox'] })
+    expect(readAgentEngineConfig('both-pending').pending).toEqual(['engine', 'codexSandbox'])
+    expect((await request('/api/agents/both-pending', 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(await record('both-pending')).toEqual({ engine: 'claude', origin: 'api' })
+    expect(readAgentEngineConfig('both-pending')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+  })
+
   it('a pending engine is cleared by a PUT that sets the engine, not by another engine field', async () => {
     const dir = codexAgent('c4-engine')
     writeFileSync(join(dir, 'agent-config.json'), '{}')
