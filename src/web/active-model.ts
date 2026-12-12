@@ -311,6 +311,30 @@ export function readContextTokensFromProjectDir(workingDir: string, configDir?: 
 }
 
 /**
+ * CGCOMPACT1212: the context size (tokens) at which Claude Code last AUTO-compacted the live session, read from the
+ * newest transcript's last `compact_boundary` line with `compactMetadata.trigger === "auto"` (its `preTokens`). Null
+ * when the session has not auto-compacted yet. This is where the CLI actually compacts, measured, so it needs no
+ * knowledge of the CLI's default window (measured on this host 2026-12-12: 340k-400k on "[1m]" sessions).
+ */
+export function readAutoCompactPointFromProjectDir(workingDir: string, configDir?: string): number | null {
+  try {
+    const dir = projectsDirFor(workingDir, configDir)
+    if (!existsSync(dir)) return null
+    const newest = readdirSync(dir)
+      .filter(f => f.endsWith('.jsonl'))
+      .map(f => ({ f, mtime: statSync(join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)[0]
+    if (!newest) return null
+    return lastAnswerInTranscript<number>('auto-compact-point', join(dir, newest.f), (entry) => {
+      if (entry?.type !== 'system' || entry?.subtype !== 'compact_boundary') return undefined
+      if (entry?.compactMetadata?.trigger !== 'auto') return undefined
+      const pre = Number(entry.compactMetadata.preTokens)
+      return Number.isFinite(pre) && pre > 0 ? pre : undefined
+    })
+  } catch { return null }
+}
+
+/**
  * Wall-clock mtime (ms) of the newest transcript for a working dir, or null
  * when there is none (fresh session, unreadable dir, agent on a remote host).
  *

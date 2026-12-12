@@ -2,6 +2,7 @@ import { contextGuardSupportsEngine } from '../context-guard.js'
 import { readAgentEngineConfigSafe } from './agent-config.js'
 import { statSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
+import { homedir } from 'node:os'
 import { logger } from '../logger.js'
 import { BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { hardRestartMarveenChannels, lastMainRespawnAt, MARVEEN_POST_RESPAWN_GRACE_MS, markAgentRestartPending, readConfiguredMainModel } from './channel-monitor.js'
@@ -24,7 +25,7 @@ import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
 import { notifyChannel } from '../notify.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
-import { readContextTokensFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
+import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
 import { agentHeavyJobs, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
 import {
@@ -64,6 +65,9 @@ import {
   withLaunchWindowMarker,
   isKnownContextModel,
   calibrateLimit,
+  capAtCompaction,
+  defaultCompactPoint,
+  parseAutoCompactWindow,
   handoffStaleMinutes,
   applyDailyHandoffSkipSweep,
   applyPeriodicHandoffSkipSweep,
@@ -833,6 +837,31 @@ export function customProviderWindow(name: string): number | null {
   return readAgentCustomProvider(name) !== null ? readAgentCustomProviderContextTokens(name) : null
 }
 
+/**
+ * CGCOMPACT1212: where Claude Code auto-compacts this agent's session, in tokens, or null when nothing says. The
+ * smallest of: CLAUDE_CODE_AUTO_COMPACT_WINDOW, an `autoCompactWindow` in the settings files the session reads (the
+ * project root's, the agent's working dir's, and its config root's), and the measured point, the session's own last
+ * automatic compaction. The smallest, because a too-small window makes a handoff early and loud, while a too-large one
+ * leaves the guard blind (the calibrateLimit rule). Per-model `modelSettings` windows are not read; the measured
+ * point covers them once the session has compacted once.
+ */
+export function compactionPoint(name: string): number | null {
+  const found: number[] = []
+  const add = (v: number | null): void => { if (v !== null) found.push(v) }
+  add(parseAutoCompactWindow(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
+  const configRoot = configDirFor(name) ?? join(homedir(), '.claude')
+  const files = new Set([
+    join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json'),
+    join(workingDirFor(name), '.claude', 'settings.json'), join(workingDirFor(name), '.claude', 'settings.local.json'),
+    join(configRoot, 'settings.json'),
+  ])
+  for (const f of files) {
+    try { add(parseAutoCompactWindow(JSON.parse(readFileSync(f, 'utf-8'))?.autoCompactWindow)) } catch { /* absent or unreadable */ }
+  }
+  add(readAutoCompactPointFromProjectDir(workingDirFor(name), configDirFor(name)))
+  return found.length > 0 ? Math.min(...found) : null
+}
+
 /** Agent -> model already warned about, so the unknown-model WARN is logged once per agent and model. */
 const unknownModelWarned = new Map<string, string>()
 
@@ -863,6 +892,9 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
     // window the previous session already proved (see HighwaterMap above).
     limit = calibrateLimit(observedHighwater(name, model, tokens, opts.learn !== false), contextLimitForModel(model))
   }
+  // CGCOMPACT1212: a declared or inferred window is capped where the CLI compacts; a pinned limitTokens is not. With
+  // nothing set or measured, an Anthropic 1M model takes the documented default point (an inferred window only).
+  if (!cfgLimit) limit = capAtCompaction(limit, compactionPoint(name) ?? (declared === null ? defaultCompactPoint(guardModelFor(name)) : null))
   return tokens / limit
 }
 
