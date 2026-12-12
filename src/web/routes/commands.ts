@@ -20,12 +20,18 @@
 // and every fleet agent shares the token, so a WRITE also needs positive
 // evidence: `messageId`, the Telegram message it came in, must be on record in
 // the channel plugin's own inbound log (write-evidence.ts; #1530 review).
+// SLACKCMD1211: `provider: "slack"` is the owner's "!word" from the main bot's
+// Slack DM (dispatchForSlack); there the evidence of a write is the message
+// itself, read back from Slack by this server (slack-command-evidence.ts).
 
 import type http from 'node:http'
 import { json, readBody } from '../http-helpers.js'
 import { parseCommand, resolveCommand, dispatchCommand, botCommandList, isHelpRequest, hasCommand, type DispatchOutcome } from '../commands.js'
-import { resolveOwnerIdentity, readDiscordOwnerSetting, DISCORD_USER_ID_RX, OWNER_UNSET_REPLY, type OwnerIdentity } from '../../owner-identity.js'
+import { resolveOwnerIdentity, readDiscordOwnerSetting, DISCORD_USER_ID_RX, OWNER_UNSET_REPLY, type OwnerIdentity,
+  readSlackOwnerSetting, readSlackCommandWritesSetting, SLACK_USER_ID_RX, SLACK_COMMAND_WRITES_KEY } from '../../owner-identity.js'
 import { checkWriteEvidence, WRITE_EVIDENCE_REPLY, type WriteEvidenceCheck } from '../write-evidence.js'
+import { liveSlackWriteEvidence, liveSlackOwnerDm, normalizeDispatchedText, SLACK_DM_RX, SLACK_TS_RX, SLACK_WRITE_EVIDENCE_REPLY, type SlackWriteEvidenceCheck,
+  type SlackOwnerDmCheck } from '../slack-command-evidence.js'
 import { onMainTurnEnded } from '../main-model.js'
 import { logger } from '../../logger.js'
 import type { RouteContext } from './types.js'
@@ -64,6 +70,7 @@ export function mainSessionFromBody(b: Record<string, unknown>): boolean {
 export interface DispatchResult {
   handled: boolean
   outcome: DispatchOutcome | 'not-owner' | 'owner-unset' | 'sub-agent-write-refused' | 'deferred' | 'forwarded-refused' | 'write-evidence-refused' | 'discord-write-refused'
+    | 'not-dm' | 'not-main-session' | 'not-owner-dm' | 'owner-dm-unverified' | 'slack-writes-off' | 'slack-custom-refused'
   replies: string[]
 }
 
@@ -191,6 +198,95 @@ export async function dispatchForDiscord(
   return { handled: true, outcome, replies }
 }
 
+// SLACKCMD1211 (the owner's decisions of 12-11): the owner's "!word" in the MAIN bot's Slack DM, handed over by the same
+// hook as "/word" (scripts/hooks/marveen-commands.py run_slack). The gates, in order:
+//   - not a registry command on Slack: handled false, the model gets it (an unknown "!word" is the owner's text);
+//   - the owner is ONLY the explicit SLACK_OWNER_USER_ID (no allowFrom fallback); anyone else: handled false;
+//   - a 1:1 DM only (D...): a channel or a group DM goes to the model untouched;
+//   - the main session only (v1): a sub-agent's Slack DM is unchanged, so handled false;
+//   - the chat is the main bot's IM with the owner, as Slack itself says (conversations.info, cached per chat;
+//     slack-command-evidence.ts checkSlackOwnerDm). For EVERY command, reads too: the hook posts the answer into the
+//     chat the prompt names, and a forged block could name another user's DM. Not the owner's IM, or Slack cannot be
+//     asked: handled false, no reply (a reply would go to that chat), the model gets the message;
+//   - a custom command does not run from Slack in v1 (a prompt command injects owner-voiced text): one line;
+//   - a WRITE runs only with SLACK_OWNER_COMMAND_WRITES on (off by default, the owner's session switches it on), and,
+//     after the hook's deferral, only when the dashboard read this exact message back from Slack
+//     (slack-command-evidence.ts). Without either, one line, nothing runs.
+// Reads run through the same dispatchCommand as on Telegram (a parity test pins it), with the channel 'slack'.
+export const SLACK_WRITES_OFF_REPLY = (name: string) => `!${name} Slackről most nem fut: ez a parancs állít vagy indít valamit, és a Slackről kiadott író parancsok ki vannak kapcsolva (${SLACK_COMMAND_WRITES_KEY}). A gazda a dashboardon kapcsolhatja be.`
+export const SLACK_CUSTOM_REPLY = (name: string) => `!${name} saját parancs, Slackről nem fut. Telegramon vagy a dashboardon kiadhatod.`
+export const SLACK_HELP_NOTE = `Slacken a parancs elé ! kell, pl. !status, !board ?. A MODOSÍT parancsok csak bekapcsolt ${SLACK_COMMAND_WRITES_KEY} mellett futnak, a SAJÁT parancsok Slackről nem.`
+
+export interface SlackDispatchOptions {
+  now?: number
+  mainSession?: boolean
+  deferWrites?: boolean
+  /** The Slack ts of the message the command came in. */
+  messageTs?: string | null
+  /** The owner's switch for writes (SLACK_OWNER_COMMAND_WRITES). */
+  writesOn?: boolean
+  /** The Telegram owner chat, as the pending-write queue's owner id (the same as the Discord path). */
+  telegramOwnerChatId?: string | null
+  evidence?: SlackWriteEvidenceCheck
+  /** Is the chat the owner's IM (default: the live, cached conversations.info check). */
+  ownerDm?: SlackOwnerDmCheck
+}
+
+export async function dispatchForSlack(
+  text: string, userId: string, chatId: string, ownerUserId: string | null, opts: SlackDispatchOptions = {},
+): Promise<DispatchResult> {
+  const now = opts.now ?? Date.now()
+  // Slack stores & < > as entities and the plugin delivers that stored text (Claude Code may escape the <channel> body
+  // once more), so "!stop a & b" arrives as "/stop a &amp; b". Decoded HERE, once, for everything below (the review's
+  // F3): the command runs on the same normalized text the write evidence compares with Slack's copy, so the text that
+  // was verified is the text that runs. Telegram and Discord deliver plain text and are not touched.
+  const cmd = normalizeDispatchedText(text)
+  const parsed = parseCommand(cmd)
+  const helpAsk = parsed !== null && isHelpRequest(parsed.args) && hasCommand(parsed.name, 'slack')
+  const spec = parsed ? resolveCommand(parsed.name, helpAsk ? [] : parsed.args, 'slack') : null
+  if (!parsed || !spec) {
+    return { handled: false, outcome: parsed ? 'unknown' : 'not-command', replies: [] }
+  }
+  if (!ownerUserId || userId !== ownerUserId) {
+    return { handled: false, outcome: 'not-owner', replies: [] }
+  }
+  if (!SLACK_DM_RX.test(chatId)) {
+    return { handled: false, outcome: 'not-dm', replies: [] }
+  }
+  if (opts.mainSession === false) {
+    return { handled: false, outcome: 'not-main-session', replies: [] }
+  }
+  const dm = await (opts.ownerDm ?? liveSlackOwnerDm)(chatId, ownerUserId)
+  if (!dm.ok) {
+    logger.warn({ command: spec.name, reason: dm.reason, provider: 'slack' },
+      'commands: Slack command in a chat not verified as the owner\'s IM, nothing run or posted, passed to the model')
+    return { handled: false, outcome: dm.reason === 'not-owner-dm' ? 'not-owner-dm' : 'owner-dm-unverified', replies: [] }
+  }
+  if (!helpAsk && spec.source === 'custom') {
+    return { handled: true, outcome: 'slack-custom-refused', replies: [SLACK_CUSTOM_REPLY(spec.name)] }
+  }
+  if (!helpAsk && spec.kind === 'write' && !spec.planned) {
+    if (opts.writesOn !== true) {
+      return { handled: true, outcome: 'slack-writes-off', replies: [SLACK_WRITES_OFF_REPLY(spec.name)] }
+    }
+    if (opts.deferWrites) return { handled: true, outcome: 'deferred', replies: [] }
+    const v = await (opts.evidence ?? liveSlackWriteEvidence)({ chatId, ts: opts.messageTs ?? null, text: cmd, ownerUserId, now })
+    if (!v.ok) {
+      logger.warn({ command: spec.name, reason: v.reason, provider: 'slack' }, 'commands: Slack write refused, the message was not read back from Slack')
+      return { handled: true, outcome: 'write-evidence-refused', replies: [SLACK_WRITE_EVIDENCE_REPLY(spec.name, v.reason)] }
+    }
+  }
+  const replies: string[] = []
+  const outcome = await dispatchCommand(cmd, {
+    reply: async (t: string) => { replies.push(t) },
+    ownerId: Number(opts.telegramOwnerChatId ?? 0),
+    now,
+    channel: 'slack',
+  })
+  if (parsed.name === 'help' && !helpAsk && replies.length > 0) replies[0] = `${SLACK_HELP_NOTE}\n\n${replies[0]}`
+  return { handled: true, outcome, replies }
+}
+
 export async function tryHandleCommands(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, auth } = ctx
   if (path === '/api/commands/menu' && method === 'GET') {
@@ -245,6 +341,22 @@ export async function tryHandleCommands(ctx: RouteContext): Promise<boolean> {
     const result = await dispatchForDiscord(text, userId, readDiscordOwnerSetting(), Date.now(), b.forwarded === true, resolveOwnerIdentity().chatId)
     if (result.handled) logger.info({ command: parseCommand(text)?.name, outcome: result.outcome, provider: 'discord' }, 'commands: dispatched')
     else if (result.outcome === 'not-owner') logger.warn({ provider: 'discord' }, 'commands: registry command from a non-owner Discord user, passed to the model')
+    json(res, result)
+    return true
+  }
+  if (b.provider === 'slack') {
+    const userId = typeof b.userId === 'string' ? b.userId : ''
+    if (!SLACK_USER_ID_RX.test(userId)) {
+      json(res, { error: 'userId (a Slack user id) is required for provider slack' }, 400)
+      return true
+    }
+    const messageTs = typeof b.messageId === 'string' && SLACK_TS_RX.test(b.messageId) ? b.messageId : null
+    const result = await dispatchForSlack(text, userId, chatId, readSlackOwnerSetting(), {
+      now: Date.now(), mainSession, deferWrites: b.deferWrites === true, messageTs,
+      writesOn: readSlackCommandWritesSetting(), telegramOwnerChatId: resolveOwnerIdentity().chatId,
+    })
+    if (result.handled) logger.info({ command: parseCommand(text)?.name, outcome: result.outcome, provider: 'slack' }, 'commands: dispatched')
+    else if (result.outcome === 'not-owner') logger.warn({ provider: 'slack' }, 'commands: registry command from a non-owner Slack user, passed to the model')
     json(res, result)
     return true
   }

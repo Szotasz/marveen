@@ -25,6 +25,10 @@ globally across agents with different bots.
 """
 import sys, os, json, re, urllib.request
 
+# Slack error codes that mean "try again later" (the set slack_progress_watchdog.py uses).
+RETRYABLE_SLACK_ERRORS = {"ratelimited", "internal_error", "service_unavailable",
+                          "fatal_error", "request_timeout"}
+
 # Same wording as the Telegram placeholder, per install language.
 TEXTS = {
     "hu": {"placeholder": "✍️ Dolgozom rajta…"},
@@ -198,6 +202,52 @@ def main():
             log(sd, f"[submit] stored {len(pending)} placeholder(s)")
         except Exception as e:
             log(sd, f"[submit] store failed: {e}")
+        drop_handled(sd, tok, sid, path)
+
+
+def drop_handled(sd, tok, sid, path):
+    """SLACKCMD1211: the other half of a handshake with marveen-commands.py, the
+    same one telegram_progress.py has. Both run as parallel UserPromptSubmit
+    hooks on the same prompt; when the command hook answers an owner "!command"
+    itself it writes progress/cmd-<sid>-<src_ts>.handled BEFORE clearing our
+    stored placeholder. If it cleared before we stored, its marker is already
+    there now, because we look only AFTER storing: either it saw our entry, or
+    we see its marker. A delete that failed retryably stays, marked "replied"
+    (the answer went out): the Stop hook and the watchdog only retry the delete."""
+    try:
+        pend = json.load(open(path))
+    except Exception:
+        return
+    keep = []
+    for p in pend if isinstance(pend, list) else []:
+        src = p.get("src_ts") if isinstance(p, dict) else None
+        marker = os.path.join(sd, "progress", f"cmd-{sid}-{src}.handled")
+        if not (src and os.path.exists(marker)):
+            keep.append(p)
+            continue
+        err = None
+        try:
+            resp = api(tok, "chat.delete", {"channel": p.get("chat_id"), "ts": p.get("ts")})
+            if not resp.get("ok") and resp.get("error") in RETRYABLE_SLACK_ERRORS:
+                err = str(resp.get("error"))
+        except Exception as e:
+            err = type(e).__name__
+        if err is None:
+            log(sd, f"[submit] command-handled, placeholder removed src={src}")
+        else:
+            log(sd, f"[submit] command-handled delete failed: {err}")
+            keep.append({**p, "replied": True})
+        try:
+            os.remove(marker)
+        except Exception:
+            pass
+    try:
+        if keep:
+            json.dump(keep, open(path, "w"))
+        else:
+            os.remove(path)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

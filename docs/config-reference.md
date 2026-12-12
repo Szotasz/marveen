@@ -209,6 +209,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_VOICE_BARGE_IN` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_BARGE_DUCK_PCT` | int (min 0, max 100) | `25` | mind | igen (csatorna-indítás) |
 | `DISCORD_VOICE_JOIN_NOTICE` | egy sor, max 300 karakter, `{name}` | üres (beépített szöveg) | mind | igen (csatorna-indítás) |
+| `SLACK_OWNER_COMMAND_WRITES` | `on` / `off` (bekapcsolás csak a gazda sessionjével) | `off` (ki) | mind | nem |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
 

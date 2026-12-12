@@ -445,6 +445,56 @@ describe('script parity with the store', () => {
   })
 
 
+  // SLACKCMD1211: SLACK_OWNER_USER_ID is read by two more mirrors of the store for the Slack owner commands
+  // (owner-identity.ts readSlackOwnerSetting and the marveen-commands.py hook): each must see exactly the owner id the
+  // store answers (an override, never the .env line), and only a Slack user id counts.
+  it('the two SLACK_OWNER_USER_ID command mirrors (owner-identity.ts / marveen-commands.py)', async () => {
+    const { readSlackOwnerSetting, SLACK_USER_ID_RX } = await import('../owner-identity.js')
+    const K = 'SLACK_OWNER_USER_ID'
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'U0OWNER01' }, { K: '' }, { K: ' U0OWNER01 ' }, { K: 'péter' }, { K: 'u0owner01' }, { K: 'W0ENTERPRISE' }]
+    const envs: Array<Record<string, string>> = [{}, { K: 'U0ENVOWNER' }]
+    const hook = join(ROOT, 'scripts', 'hooks', 'marveen-commands.py')
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("mc", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(m.slack_owner_id() or "")',
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const stored = String(storeView(K, o, e)).trim()
+        const want = SLACK_USER_ID_RX.test(stored) ? stored : ''
+        const root = install(o, e)
+        const ts = readSlackOwnerSetting(join(root, 'store', 'config-overrides.json')) ?? ''
+        const got = execFileSync('python3', ['-c', py, hook], { encoding: 'utf-8', env: { ...process.env, MARVEEN_INSTALL_DIR: root } }).trim()
+        const tag = JSON.stringify([o, e])
+        expect(ts, `ts ${tag}`).toBe(want)
+        expect(got, `py ${tag}`).toBe(want)
+      }
+    }
+  })
+
+  // SLACKCMD1211: SLACK_OWNER_COMMAND_WRITES (overrides-only, off by default) is read from the overrides file by the
+  // dispatch route: on exactly when the store answers "on"; a loosening .env line never switches it on.
+  it('the SLACK_OWNER_COMMAND_WRITES mirror (owner-identity.ts readSlackCommandWritesSetting)', async () => {
+    const { readSlackCommandWritesSetting } = await import('../owner-identity.js')
+    const K = 'SLACK_OWNER_COMMAND_WRITES'
+    expect(registry.isOverridesOnly(registry.getSettingDefinition(K)!)).toBe(true)
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'on' }, { K: 'off' }, { K: ' ON ' }, { K: '' }]
+    const envs: Array<Record<string, string>> = [{}, { K: 'on' }, { K: 'off' }]
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const want = String(storeView(K, o, e)).trim().toLowerCase() === 'on'
+        const got = readSlackCommandWritesSetting(join(install(o, e), 'store', 'config-overrides.json'))
+        expect(got, JSON.stringify([o, e])).toBe(want)
+      }
+    }
+  })
+
   // DCEXT1111: patch-discord-plugin.py reads DISCORD_PLUGIN_EXT and DISCORD_OWNER_USER_ID (both overrides-only) and
   // the plain DISCORD_BACKFILL flag: each must be what the store answers, never a loosening .env line.
   it('the patch-discord-plugin.py mirror (DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID / DISCORD_BACKFILL)', () => {
@@ -556,7 +606,7 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/morning-briefing.sh', // reads through dist/settings-store.js
     'scripts/lib/owner-chat.sh', // OWNER_ALERT_CHAT_ID mirror, parity-tested above
     'scripts/lib/owner_chat.py', // OWNER_ALERT_CHAT_ID mirror, parity-tested above
-    'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID mirror, parity-tested above
+    'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID and SLACK_OWNER_USER_ID mirrors, parity-tested above
     'scripts/patch-discord-plugin.py', // DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID mirror, parity-tested above
     'scripts/bash-sandbox-sync.mjs', // BASH_SANDBOX_AGENTS through dist/web/bash-sandbox.js (WDSANDBOXMARKER1119)
   ])

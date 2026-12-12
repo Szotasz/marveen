@@ -36,9 +36,10 @@ against live Claude Code, 2026-07-29, see the claude-usage.py history).
 
 Only fires when the prompt carries EXACTLY ONE <channel> block whose source
 is Telegram, whose chat is the owner's (ALLOWED_CHAT_ID), and whose body is
-a single slash command. A batched prompt (several queued messages in one
-turn) goes to the model as normal, so a command sent alongside other content
-is never silently swallowed. Known limit (spec D-4): while the session is
+a single slash command (Discord: a slash command from the overlay; Slack:
+"!word" in the main bot's DM, main session only, see run_slack). A batched
+prompt (several queued messages in one turn) goes to the model as normal, so
+a command sent alongside other content is never silently swallowed. Known limit (spec D-4): while the session is
 busy, the command waits for the running turn to end.
 
 When the dashboard cannot be reached, a BUILTIN command still gets a one-line
@@ -91,8 +92,14 @@ SEND_RETRY_SECONDS = float(os.environ.get("MARVEEN_CMD_SEND_RETRY_SECONDS", "1.5
 DISCORD_API_BASE = os.environ.get("DISCORD_API_BASE", "https://discord.com/api/v10")
 DISCORD_MAX_TEXT = 2000
 DISCORD_ID_RX = re.compile(r"[1-9][0-9]{16,19}")
+SLACK_API_BASE = os.environ.get("SLACK_API_BASE", "https://slack.com/api").rstrip("/")
+# Slack accepts ~40k chars, but the client cuts long posts; the dashboard's own sender stays at 3500 (SLACK_CHUNK).
+SLACK_MAX_TEXT = 3500
+SLACK_USER_ID_RX = re.compile(r"[UW][A-Z0-9]{6,}")
+# Slack error codes that mean "try again later" (the set slack_progress_watchdog.py uses).
+SLACK_RETRYABLE = frozenset({"ratelimited", "internal_error", "service_unavailable", "fatal_error", "request_timeout"})
 
-from command_prompt import COMMAND_RX, command_block, provider  # noqa: E402
+from command_prompt import COMMAND_RX, command_block, provider, slack_attrs  # noqa: E402
 
 # Overall deadline, see the docstring. MARVEEN_HOOK_DEADLINE_SEC is the test
 # override (the real value stays 40).
@@ -139,9 +146,17 @@ WINDOW_LABELS = [
     ("seven_day_sonnet", "Sonnet heti"),
 ]
 
-DASHBOARD_DOWN_REPLY = "Nem futott: /{name}, mert a dashboard nem érhető el ({why}). A parancs nem ment tovább a modellhez. Napló: progress/commands-hook.log"
-USAGE_ERROR_REPLY = "Nem sikerült lekérdezni a keret-állapotot (a lekérdező script hibára futott). Nézd meg a naplót: progress/commands-hook.log"
+# {p}{name} is the command as the owner typed it, {log} where this hook's log is: see TELEGRAM_STYLE / SLACK_STYLE.
+DASHBOARD_DOWN_REPLY = "Nem futott: {p}{name}, mert a dashboard nem érhető el ({why}). A parancs nem ment tovább a modellhez. Napló: {log}"
+USAGE_ERROR_REPLY = "Nem sikerült lekérdezni a keret-állapotot (a lekérdező script hibára futott). Nézd meg a naplót: {log}"
 USAGE_MISSING_REPLY = "Nem sikerült lekérdezni a keret-állapotot: a lekérdező script nincs meg ezen a telepítésen (scripts/usage-collect.py)."
+
+# How the hook's own lines name the command and the log. Telegram (and Discord, whose slash commands are typed with
+# "/") as always: "/status", the log under that channel's state dir. Slack (SLACKCMD1211, the review's F4): as the
+# owner typed it there, "!status", and the log named as the Slack state dir's (a path is not put into Slack: the
+# dashboard-down line goes to a chat nothing has confirmed as the owner's).
+TELEGRAM_STYLE = {"p": "/", "log": "progress/commands-hook.log"}
+SLACK_STYLE = {"p": "!", "log": "progress/commands-hook.log (a Slack-csatorna állapotmappájában)"}
 
 
 def state_dir():
@@ -279,7 +294,8 @@ def mark_answered(sd, payload, chat_id, text):
         log(sd, f"ledger log_outbound failed: {type(e).__name__}")
 
 
-def dispatch(text, chat_id, main_session, defer_writes=False, forwarded=False, timeout=None, message_id=None, discord_user=None):
+def dispatch(text, chat_id, main_session, defer_writes=False, forwarded=False, timeout=None, message_id=None, discord_user=None,
+             slack_user=None, thread_ts=None):
     """POST the command to the dashboard. Returns (result dict, None) or (None, why).
 
     `main_session` rides along so the server can refuse a WRITE resolved for
@@ -305,6 +321,9 @@ def dispatch(text, chat_id, main_session, defer_writes=False, forwarded=False, t
             "deferWrites": defer_writes, "forwarded": forwarded, "messageId": message_id}
     if discord_user is not None:
         body.update({"provider": "discord", "userId": discord_user})
+    if slack_user is not None:
+        # SLACKCMD1211: messageId is the Slack message ts; the server reads that message back from Slack for a write
+        body.update({"provider": "slack", "userId": slack_user, "threadTs": thread_ts})
     req = urllib.request.Request(
         api_base() + "/api/commands/dispatch",
         data=json.dumps(body).encode(),
@@ -448,7 +467,7 @@ def format_codex_usage(snapshot, now=None):
     return "\n".join(lines)
 
 
-def quota_text(sd):
+def quota_text(sd, style=TELEGRAM_STYLE):
     if not os.path.isfile(USAGE_SCRIPT):
         log(sd, f"usage-collect.py not found at {USAGE_SCRIPT}")
         return USAGE_MISSING_REPLY
@@ -459,7 +478,7 @@ def quota_text(sd):
         return format_usage(json.loads(out))
     except Exception as e:
         log(sd, f"usage-collect failed: {type(e).__name__}")
-        return USAGE_ERROR_REPLY
+        return USAGE_ERROR_REPLY.format(log=style["log"])
 
 
 HANDLED_MARKER_MAX_AGE = 600
@@ -534,8 +553,8 @@ DEFERRED_ENV = "MARVEEN_CMD_DEFERRED"
 DEFERRED_WAIT_SECONDS = 30
 SETTLE_SECONDS = 0.5
 DEFERRED_DISPATCH_TIMEOUT = float(os.environ.get("MARVEEN_CMD_DEFERRED_TIMEOUT", "90"))
-DEFERRED_TIMEOUT_REPLY = "/{name}: elküldtem, de a dashboard {secs} mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg /status-szal, mielőtt újra kiadod."
-DEFERRED_SPAWN_FAILED_REPLY = "Nem futott: /{name} -- a késleltetett végrehajtás nem indult el. Napló: progress/commands-hook.log"
+DEFERRED_TIMEOUT_REPLY = "{p}{name}: elküldtem, de a dashboard {secs} mp alatt sem válaszolt, lehet, hogy lefutott. Nézd meg {p}status-szal, mielőtt újra kiadod."
+DEFERRED_SPAWN_FAILED_REPLY = "Nem futott: {p}{name} -- a késleltetett végrehajtás nem indult el. Napló: {log}"
 
 
 def wait_for_exit(pid, timeout):
@@ -566,7 +585,7 @@ def wait_for_exit(pid, timeout):
     return False
 
 
-def spawn_deferred(sd, payload, body, chat_id, main_session, message_id=None, thread=None):
+def spawn_deferred(sd, payload, body, chat_id, main_session, message_id=None, thread=None, slack_user=None):
     job = {
         "pid": os.getpid(),
         "text": body,
@@ -576,6 +595,8 @@ def spawn_deferred(sd, payload, body, chat_id, main_session, message_id=None, th
         "message_id": message_id,
         "payload": {k: payload.get(k) for k in ("transcript_path", "cwd", "session_id")},
     }
+    if slack_user is not None:
+        job["slack_user"] = slack_user  # SLACKCMD1211: re-sent as a Slack command, answered on Slack
     env = dict(os.environ)
     env[DEFERRED_ENV] = json.dumps(job)
     try:
@@ -602,8 +623,13 @@ def run_deferred():
         job = json.loads(os.environ.get(DEFERRED_ENV) or "")
     except Exception:
         sys.exit(0)
-    sd = state_dir()
-    tok = env_value(os.path.join(sd, ".env"), "TELEGRAM_BOT_TOKEN")
+    slack_user = job.get("slack_user") or None
+    if slack_user:
+        sd = slack_state_dir()
+        tok = env_value(os.path.join(sd, ".env"), "SLACK_BOT_TOKEN")
+    else:
+        sd = state_dir()
+        tok = env_value(os.path.join(sd, ".env"), "TELEGRAM_BOT_TOKEN")
     if not tok:
         sys.exit(0)
     text, chat_id = job.get("text") or "", job.get("chat_id") or ""
@@ -617,18 +643,20 @@ def run_deferred():
     # test bot (2026-09-23), past the old 20 s, and a clear that WORKED was
     # reported as "a dashboard nem érhető el".
     result, why = dispatch(text, chat_id, bool(job.get("main_session")), timeout=DEFERRED_DISPATCH_TIMEOUT,
-                           message_id=job.get("message_id"))
+                           message_id=job.get("message_id"), slack_user=slack_user,
+                           thread_ts=job.get("thread") if slack_user else None)
     if result is None:
+        style = SLACK_STYLE if slack_user else TELEGRAM_STYLE
         if why == "TimeoutError":
-            reply = DEFERRED_TIMEOUT_REPLY.format(name=name, secs=int(DEFERRED_DISPATCH_TIMEOUT))
+            reply = DEFERRED_TIMEOUT_REPLY.format(name=name, secs=int(DEFERRED_DISPATCH_TIMEOUT), **style)
         else:
-            reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why)
+            reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why, **style)
         replies = [reply]
     else:
         replies = [r for r in (result.get("replies") or []) if isinstance(r, str) and r]
     sent_any = False
     for r in replies:
-        if send(sd, tok, chat_id, r, job.get("thread")):
+        if (slack_send if slack_user else send)(sd, tok, chat_id, r, job.get("thread")):
             sent_any = True
     if sent_any:
         mark_answered(sd, job.get("payload") or {}, chat_id, replies[-1])
@@ -794,7 +822,7 @@ def run_discord(payload, attrs, body, sid):
         if name not in BUILTIN_NAMES | DISCORD_ONLY_NAMES:
             log(sd, f"discord /{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
             sys.exit(0)
-        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why)]
+        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why, **TELEGRAM_STYLE)]
         if name == "usage":
             replies = [quota_text(sd) + "\n\n" + replies[0]]
     elif not result.get("handled"):
@@ -814,6 +842,178 @@ def run_discord(payload, attrs, body, sid):
     sys.exit(2)  # block: the model never sees this turn
 
 
+# ---- Slack owner commands (SLACKCMD1211) ---------------------------------------
+#
+# The owner types "!status" (or "!model opus 2h") into the MAIN bot's Slack DM;
+# command_prompt.slack_command hands it over as "/status". Gates, in this order,
+# each one a pass-through (exit 0, the model gets the message as before):
+#   - the main session only (v1): a sub-agent's Slack DM is unchanged;
+#   - SLACK_OWNER_USER_ID is set (the overrides-only key, no allowFrom fallback,
+#     as for approvals) and the block's user_id is that id;
+#   - the main bot's token is there.
+# The dispatch is the Telegram call with provider "slack"; the server decides the
+# rest: nothing runs unless Slack confirms the chat is the owner's IM (a forged
+# block could name another user's DM, and the answer goes to that chat; the
+# server answers handled false then, so nothing is posted), reads run, a write
+# runs only with the owner's switch on AND after the
+# dashboard itself read this exact message back from Slack (routes/commands.ts
+# dispatchForSlack, src/web/slack-command-evidence.ts). The answer goes back to
+# the same DM (and thread) with the main bot token, and the turn is blocked.
+# Never log the token or a raw exception (exception TYPE / Slack error code only).
+
+
+def slack_state_dir():
+    # as slack_progress.py resolves it (the placeholder handshake needs the same dir): SLACK_STATE_DIR, then the
+    # install-scoped dir once it holds the .env (#915), then the legacy shared path
+    d = os.environ.get("SLACK_STATE_DIR")
+    if d:
+        return d
+    inst = os.path.join(REPO_ROOT, ".claude", "channels", "slack")
+    if os.path.isfile(os.path.join(inst, ".env")):
+        return inst
+    return os.path.expanduser("~/.claude/channels/slack")
+
+
+def slack_owner_id():
+    """SLACK_OWNER_USER_ID, the overrides-only key, or None. No fallback: the server decides on the same key."""
+    try:
+        with open(os.path.join(REPO_ROOT, "store", "config-overrides.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        v = data.get("SLACK_OWNER_USER_ID") if isinstance(data, dict) else None
+        if isinstance(v, str) and SLACK_USER_ID_RX.fullmatch(v.strip()):
+            return v.strip()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def slack_escape(text):
+    # Slack's own escape (approval-slack.ts slackEscape): no mention or link can come out of a reply's text
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_api(tok, method, payload):
+    req = urllib.request.Request(
+        f"{SLACK_API_BASE}/{method}", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json; charset=utf-8", "Authorization": "Bearer " + tok},
+    )
+    with urllib.request.urlopen(req, timeout=budget(15)) as r:
+        return json.loads(r.read().decode())
+
+
+def slack_send(sd, tok, chat_id, text, thread_ts=None):
+    """True iff at least one part went out (the same contract as send()). Plain text: no mrkdwn, no unfurl."""
+    sent_any = False
+    for part in chunks(text, SLACK_MAX_TEXT):
+        payload = {"channel": chat_id, "text": slack_escape(part), "mrkdwn": False, "unfurl_links": False, "unfurl_media": False}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            try:
+                resp = slack_api(tok, "chat.postMessage", payload)
+                if resp.get("ok"):
+                    sent_any = True
+                    break
+                err = str(resp.get("error") or "unknown")[:60]
+                log(sd, f"slack send rejected (attempt {attempt}/{SEND_ATTEMPTS}): {err}")
+                if err not in SLACK_RETRYABLE:
+                    break
+            except DeadlineExceeded:
+                log(sd, "slack send skipped: the hook deadline is reached")
+                return sent_any
+            except Exception as e:
+                log(sd, f"slack send failed (attempt {attempt}/{SEND_ATTEMPTS}): {type(e).__name__}")
+            if attempt < SEND_ATTEMPTS:
+                time.sleep(max(0.0, min(SEND_RETRY_SECONDS * attempt, remaining() - MIN_STEP_SEC)))
+    return sent_any
+
+
+def clear_slack_placeholder(sd, tok, sid, src_ts):
+    """slack_progress.py posted a "Dolgozom rajta..." placeholder for this message; a blocked turn never runs its Stop
+    clear. The same handshake as on Telegram: the marker first (slack_progress.py drop_handled looks for it after it
+    stores), then the stored entry for THIS message is deleted. A delete that failed retryably stays in the file marked
+    "replied" (the answer did go out): the Stop hook and the watchdog only retry its delete, never ask for a reply."""
+    mark_handled(sd, sid, src_ts)
+    path = os.path.join(sd, "progress", f"{sid}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            pending = json.load(fh)
+    except Exception:
+        return
+    keep = []
+    for p in pending if isinstance(pending, list) else []:
+        if not (isinstance(p, dict) and p.get("src_ts") == src_ts and p.get("chat_id") and p.get("ts")):
+            keep.append(p)
+            continue
+        try:
+            resp = slack_api(tok, "chat.delete", {"channel": p["chat_id"], "ts": p["ts"]})
+            err = None if resp.get("ok") else str(resp.get("error") or "unknown")[:60]
+        except Exception as e:
+            err = type(e).__name__
+            resp = None
+        if err is not None:
+            log(sd, f"slack placeholder cleanup failed: {err}")
+        if err is not None and (resp is None or err in SLACK_RETRYABLE):
+            keep.append({**p, "replied": True})
+    try:
+        if keep:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(keep, fh)
+        else:
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def run_slack(payload, attrs, body, sid):
+    name = COMMAND_RX.match(body).group(1).lower()
+    a = slack_attrs(attrs)
+    if a is None or not is_main_session(payload):
+        sys.exit(0)  # v1: the main session only; a sub-agent's Slack DM goes to its model as before
+    chat_id, user_id, ts = a["chat_id"], a["user_id"], a["ts"]
+    thread_ts = a.get("thread_ts") or None
+    owner = slack_owner_id()
+    if owner is None or user_id != owner:
+        sys.exit(0)
+    sd = slack_state_dir()
+    tok = env_value(os.path.join(sd, ".env"), "SLACK_BOT_TOKEN")
+    if not tok:
+        log(sd, "slack: no bot token found, letting the prompt through")
+        sys.exit(0)
+    result, why = dispatch(body, chat_id, True, defer_writes=True, message_id=ts, slack_user=user_id, thread_ts=thread_ts)
+    if result is not None and result.get("outcome") == "deferred":
+        if not spawn_deferred(sd, payload, body, chat_id, True, ts, thread_ts, slack_user=user_id):
+            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name, **SLACK_STYLE)
+            if slack_send(sd, tok, chat_id, reply, thread_ts):
+                mark_answered(sd, payload, chat_id, reply)
+        clear_slack_placeholder(sd, tok, sid, ts)
+        log(sd, f"slack /{name} deferred until the hook exits chat={chat_id} sid={sid}")
+        sys.exit(2)
+    if result is None:
+        if name not in BUILTIN_NAMES:
+            log(sd, f"slack /{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
+            sys.exit(0)
+        # No local quota text here (unlike Telegram and Discord): without the dashboard nothing confirmed that this
+        # chat is the owner's IM (dispatchForSlack's IM check, the review's F1), so only the content-free line goes there.
+        replies = [DASHBOARD_DOWN_REPLY.format(name=name, why=why, **SLACK_STYLE)]
+    elif not result.get("handled"):
+        log(sd, f"slack /{name}: not a registry command ({result.get('outcome')}), passed to the model chat={chat_id} sid={sid}")
+        sys.exit(0)
+    else:
+        replies = [r for r in (result.get("replies") or []) if isinstance(r, str) and r]
+        if name == "usage" and "?" not in body.split()[1:]:
+            replies = [quota_text(sd, SLACK_STYLE) + ("\n\n" + replies[0] if replies else "")] + replies[1:]
+    sent_any = False
+    for r in replies:
+        if slack_send(sd, tok, chat_id, r, thread_ts):
+            sent_any = True
+    if sent_any:
+        mark_answered(sd, payload, chat_id, replies[-1])
+    clear_slack_placeholder(sd, tok, sid, ts)
+    log(sd, f"slack /{name} answered ({(result or {}).get('outcome', why)}) chat={chat_id} sid={sid} reply={json.dumps(chr(10).join(replies)[:2000], ensure_ascii=False)}")
+    sys.exit(2)  # block: the model never sees this turn
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -828,6 +1028,8 @@ def main():
     attrs, body = found
     if provider(attrs) == "discord":
         run_discord(payload, attrs, body, sid)
+    if provider(attrs) == "slack":
+        run_slack(payload, attrs, body, sid)
     cm = COMMAND_RX.match(body)
     chat_id = attr(attrs, "chat_id")
     owner = owner_chat_id()
@@ -852,7 +1054,7 @@ def main():
                            message_id=message_id)
     if result is not None and result.get("outcome") == "deferred":
         if not spawn_deferred(sd, payload, body, chat_id, main_session, message_id, thread):
-            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name)
+            reply = DEFERRED_SPAWN_FAILED_REPLY.format(name=name, **TELEGRAM_STYLE)
             if send(sd, tok, chat_id, reply, thread):
                 mark_answered(sd, payload, chat_id, reply)
         clear_stray_placeholder(sd, tok, sid, attr(attrs, "message_id"))
@@ -862,7 +1064,7 @@ def main():
         if name not in BUILTIN_NAMES:
             log(sd, f"/{name}: dashboard unreachable ({why}), not a builtin, passed to the model")
             sys.exit(0)
-        reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why)
+        reply = DASHBOARD_DOWN_REPLY.format(name=name, why=why, **TELEGRAM_STYLE)
         if name == "usage":
             reply = quota_text(sd) + "\n\n" + reply
         if send(sd, tok, chat_id, reply, thread):
