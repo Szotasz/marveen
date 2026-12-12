@@ -8,6 +8,7 @@ import { homedir, platform, tmpdir } from 'node:os'
 import type { ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createHash } from 'node:crypto'
 import { logger } from '../../logger.js'
 import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
@@ -725,7 +726,10 @@ function getAgentSummary(name: string): AgentSummary {
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
     hasTelegram: tg.hasTelegram,
-    telegramBotUsername: tg.botUsername,
+    // INVITELINKLIST1201: a sub-agent's config carries no username; the looked-up one, shown as "@name" like the main's.
+    telegramBotUsername: tg.botUsername ?? (tg.hasTelegram && name !== MAIN_AGENT_ID
+      ? (() => { const b = peekTelegramBotName(name); return b ? `@${b.replace(/^@+/, '')}` : undefined })()
+      : undefined),
     hasDiscord: dc.hasDiscord,
     hasSlack: sc.hasSlack,
     hasGooglechat: gc.hasGooglechat,
@@ -890,23 +894,115 @@ export async function startAgentAndKeepUp(name: string, opts: StartOpts = {}): P
   return result
 }
 
+// INVITELINKLIST1201: the bot @username an invite link needs. The config readers carry no username for a sub-agent
+// (readAgentTelegramConfig never sets it), so it is asked from Telegram with the channel token. The invite LIST used
+// only the config reader, so a sub-agent's invites came back without a link: the owner saw "no username" and no copy
+// button, and on a plain-http dashboard (a Tailscale address is no secure context, the clipboard API is missing) the
+// one copy of the link, the clipboard write after creating it, silently failed. Create and list now share this.
+// The same name fills the "@bot" placeholder of the agent's channel tab (telegramBotUsername in the agent summary),
+// which for a sub-agent was always empty for the same reason. A found name is kept per agent and token for the life
+// of the process (only a hash of the token is kept, a new token is a new key); a failed lookup is not kept.
+const botNameCache = new Map<string, string>()
+// The agent summary is polled; on a miss it starts one background lookup, and after a failed one waits this long.
+const BOT_NAME_WARM_RETRY_MS = 5 * 60 * 1000
+const botNameWarm = new Map<string, number>()
+// One getMe per agent + token at a time: the list, the summary and a create share the lookup that is already running.
+const botNameInflight = new Map<string, Promise<string | undefined>>()
+// How long the invite LIST waits for an uncached name. The getMe fetch has no timeout of its own, so on a host where
+// api.telegram.org is slow or blocked an unbounded wait would hold every opening of the list until the fetch fails.
+// Past this the list answers without a link; the lookup runs on and fills the cache for the next opening.
+export const INVITE_LIST_BOT_NAME_WAIT_MS = 1500
+
+export function clearInviteBotNameCache(): void {
+  botNameCache.clear()
+  botNameWarm.clear()
+  botNameInflight.clear()
+}
+
+function telegramBotNameKey(name: string, token: string): string {
+  return `${name}:${createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 16)}`
+}
+
+function readTelegramChannelToken(name: string): string | null {
+  const stateDir = name === MAIN_AGENT_ID ? channelStateDir('telegram') : channelStateDir('telegram', agentDir(name))
+  return readChannelToken('telegram', join(stateDir, '.env'))
+}
+
+/** Remembers the name getMe gave for a token just saved (setupAgentChannel), so the tab shows it at once. */
+export function primeTelegramBotName(name: string, token: string, botName: string | undefined): void {
+  if (botName) botNameCache.set(telegramBotNameKey(name, token), botName)
+}
+
+// The getMe lookup itself, shared while it runs. A found name is cached; a failure is not (the next call asks again).
+// The log line carries no error text: a fetch error could carry the request URL, and the token is in that URL.
+function lookupTelegramBotName(name: string, key: string, token: string): Promise<string | undefined> {
+  const running = botNameInflight.get(key)
+  if (running) return running
+  const p = (async (): Promise<string | undefined> => {
+    try {
+      const r = await getProvider('telegram').validateToken(token)
+      if (r.ok && r.botName) {
+        botNameCache.set(key, r.botName)
+        return r.botName
+      }
+    } catch (err) {
+      logger.warn({ agent: name, errName: err instanceof Error ? err.name : typeof err }, 'invite: the bot username lookup failed')
+    }
+    return undefined
+  })()
+  botNameInflight.set(key, p)
+  void p.finally(() => { if (botNameInflight.get(key) === p) botNameInflight.delete(key) })
+  return p
+}
+
+/** The bot name for an invite link. With `waitMs`, an uncached lookup is awaited at most that long: past it the answer
+ *  is undefined, and the lookup goes on in the background (it fills the cache when Telegram answers). */
+export async function resolveTelegramBotName(name: string, opts: { waitMs?: number } = {}): Promise<string | undefined> {
+  const configured = name === MAIN_AGENT_ID
+    ? readMarveenTelegramConfig().botUsername
+    : readAgentTelegramConfig(name).botUsername
+  if (configured) return configured
+  const token = readTelegramChannelToken(name)
+  if (!token) return undefined
+  const key = telegramBotNameKey(name, token)
+  const hit = botNameCache.get(key)
+  if (hit) return hit
+  const pending = lookupTelegramBotName(name, key, token)
+  if (opts.waitMs === undefined) return pending
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), opts.waitMs)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([pending, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** For the polled agent summary: the known name at once, no network; on a miss one background lookup. */
+export function peekTelegramBotName(name: string): string | undefined {
+  const token = readTelegramChannelToken(name)
+  if (!token) return undefined
+  const key = telegramBotNameKey(name, token)
+  const hit = botNameCache.get(key)
+  if (hit) return hit
+  const last = botNameWarm.get(key)
+  if (last === undefined || Date.now() - last >= BOT_NAME_WARM_RETRY_MS) {
+    botNameWarm.set(key, Date.now())
+    void resolveTelegramBotName(name).catch(() => undefined)
+  }
+  return undefined
+}
+
 /** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
  *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
  *  returned body; the caller decides who sees it. */
 export async function issueAgentChannelInvite(name: string, provider: ChannelProviderType): Promise<{ status: number; body: Record<string, unknown> }> {
   let botName: string | undefined
   if (provider === 'telegram') {
-    botName = name === MAIN_AGENT_ID
-      ? readMarveenTelegramConfig().botUsername
-      : readAgentTelegramConfig(name).botUsername
-    if (!botName) {
-      const stateDir = name === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
-      const token = readChannelToken(provider, join(stateDir, '.env'))
-      if (token) {
-        const r = await getProvider(provider).validateToken(token)
-        if (r.ok) botName = r.botName
-      }
-    }
+    botName = await resolveTelegramBotName(name)
   }
   const accessPath = resolveAccessPath(name, provider)
   try {
@@ -1041,6 +1137,8 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
   if (dupeOwner) {
     return { status: 409, body: { error: `This bot token is already used by agent "${dupeOwner}". Each agent needs its own bot token to avoid getUpdates conflicts.` } }
   }
+  // INVITELINKLIST1201: the name getMe just gave is kept for the invite link and the channel tab.
+  if (provider === 'telegram') primeTelegramBotName(name, botToken.trim(), validation.botName)
 
   // MCPTOKEN807: a token reused from a PREVIOUS install (webhook bound, or a
   // poller still running elsewhere) passes getMe and the local dupe check,
@@ -2210,9 +2308,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const accessPath = resolveAccessPath(name, provider)
     let botName: string | undefined
     if (provider === 'telegram') {
-      botName = name === MAIN_AGENT_ID
-        ? readMarveenTelegramConfig().botUsername
-        : readAgentTelegramConfig(name).botUsername
+      // INVITELINKLIST1201: bounded, so a slow or blocked api.telegram.org cannot hold the list (after the owner gate).
+      botName = await resolveTelegramBotName(name, { waitMs: INVITE_LIST_BOT_NAME_WAIT_MS })
     }
     const cleanBotName = botName?.replace(/^@/, '')
     const items = listInvites(accessPath).map((inv) => ({
