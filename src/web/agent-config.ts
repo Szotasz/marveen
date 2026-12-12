@@ -1259,10 +1259,11 @@ export function readAgentEngineConfig(name: string): AgentEngineConfig {
     // No owner-written record: only a plain claude agent starts. Anything else the file says (another engine, a
     // claude engine beside a Codex trace) is the agent folder's own word, so it waits for the owner.
     const derived = recordFromUnconfirmedConfig(file, { codexTrace: hasCodexTrace(name, agentConfigRoot(name)), origin: 'migration' })
-    if (derived.engine === 'claude' && !derived.pending) return { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
-    // The engine waits, and so does anything the file loosens (full-access): confirming the engine alone must not
-    // bring the file's sandbox over.
-    return { ...resolveBoundaryRecord(name, { ...derived, pending: undefined }), pending: [...new Set<PendingField>(['engine', ...(derived.pending ?? [])])] }
+    const plain: AgentEngineConfig = { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+    if (derived.engine === 'claude' && !derived.pending) return plain
+    // The engine waits as claude, and no Codex value of the file comes over (Dani B1): the owner's one-click
+    // confirmation starts a plain claude agent, and an owner PUT that sets codex builds on the defaults, never the file's.
+    return { ...plain, pending: ['engine'] }
   }
   const resolved = resolveBoundaryRecord(name, record)
   const stored = boundaryConfigInput(record)

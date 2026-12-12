@@ -450,7 +450,7 @@ describe('engine boundary from the store at start', () => {
     writeFileConfig({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
     const result = await startAgentProcess(name)
     expect(result.ok).toBe(false)
-    expect(result.error).toContain("engine and codexSandbox wait for the owner's confirmation")
+    expect(result.error).toContain("The agent's engine waits for the owner's confirmation")
     expect(launcherCalls()).toHaveLength(0)
     expect(sessionCalls()).toHaveLength(0)
   })

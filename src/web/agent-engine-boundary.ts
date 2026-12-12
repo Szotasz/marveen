@@ -196,8 +196,8 @@ export function importBoundary(config: Record<string, unknown>): { fileConfig: R
 
 /** The start refusal for a pending record: what waits, and the one owner step that clears it. */
 export function engineBoundaryPendingError(pending: readonly PendingField[]): string {
-  return `The agent's ${pending.join(' and ')} ${pending.length > 1 ? 'wait' : 'waits'} for the owner's confirmation (engine boundary, set before this update ` +
-    'or by an import). It does not start until the owner sets that field through the dashboard login (PUT /api/agents/:name).'
+  return `The agent's ${pending.join(' and ')} ${pending.length > 1 ? 'wait' : 'waits'} for the owner's confirmation (engine boundary not set by the owner). ` +
+    'It does not start until the owner sets that field through the dashboard login (PUT /api/agents/:name).'
 }
 
 /** The owner's review list: what waits for confirmation, and what the one-time move carried over from the old files. */

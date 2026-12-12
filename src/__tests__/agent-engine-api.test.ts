@@ -387,13 +387,34 @@ describe('engine boundary store through the owner routes', () => {
     expect(await record('c4-engine')).toEqual({ engine: 'claude', origin: 'api' })
   })
 
-  it('with no record, confirming the engine alone does not bring the file\'s full-access over', async () => {
+  it('with no record, no Codex value of the file comes over: the engine waits as claude (Dani B1)', async () => {
     const dir = codexAgent('no-record-full')
     const home = join(sandbox, 'no-record-full-home')
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }))
-    expect(readAgentEngineConfig('no-record-full').pending).toEqual(['engine', 'codexSandbox'])
-    expect((await request('/api/agents/no-record-full', 'PUT', { engine: 'codex' })).status).toBe(200)
-    expect(await record('no-record-full')).toMatchObject({ engine: 'codex', codexSandbox: 'full-access', pending: ['codexSandbox'] })
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: home, codexIdentity: 'overrides', codexSandbox: 'full-access' }))
+    expect(readAgentEngineConfig('no-record-full')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    const dirRelay = codexAgent('no-record-relay')
+    writeFileSync(join(dirRelay, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'nr-relay-home'), codexSandbox: 'relay' }))
+    expect(readAgentEngineConfig('no-record-relay')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    expect(listAgentSummaries().find(a => a.name === 'no-record-relay')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+  })
+
+  it('with no record, a bare codex PUT builds on the defaults, never on the file\'s values (Dani B2)', async () => {
+    const dir = codexAgent('no-record-bare')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'no-record-bare-file-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' }))
+    // No home in the PUT and none taken from the file: refused, nothing written.
+    expect((await request('/api/agents/no-record-bare', 'PUT', { engine: 'codex' })).status).toBe(400)
+    expect(await record('no-record-bare')).toBeUndefined()
+    // The owner names the home only: the identity and the sandbox are the defaults, not the file's overrides and full-access.
+    const ownerHome = join(sandbox, 'no-record-bare-owner-home')
+    expect((await request('/api/agents/no-record-bare', 'PUT', { engine: 'codex', codexConfigDir: ownerHome })).status).toBe(200)
+    expect(await record('no-record-bare')).toEqual({ engine: 'codex', codexConfigDir: ownerHome, codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api' })
+  })
+
+  it('with no record, the owner\'s confirmation sets claude and the agent is a plain claude agent', async () => {
+    const dir = codexAgent('no-record-confirm')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'nrc-home'), codexSandbox: 'relay' }))
+    expect((await request('/api/agents/no-record-confirm', 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(readAgentEngineConfig('no-record-confirm')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
   })
 
   it('PUT takes the current boundary from the store: the file cannot smuggle full-access into another field change', async () => {
