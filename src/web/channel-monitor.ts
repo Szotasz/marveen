@@ -1,3 +1,4 @@
+import { apiHelperLaunchPrefix } from './api-helper-launch-command.js'
 import { tmuxStderr } from './tmux-stderr.js'
 import { writeMainExtraPluginsSettings } from './main-extra-plugins-settings.js'
 import { decideSkipTrace, decideMenuPassTrace, type SkipTraceState } from './monitor-trace.js'
@@ -1237,6 +1238,7 @@ export function buildMainSessionRespawnCmd(opts: {
     : null
   const channelsList = [...(primary ? [`plugin:${primary}`] : []), ...extras.map((p) => `plugin:${p}`)]
   const gromzoToken = gromzoSlug ? gromzoTokenExport(opts.gromzoTokenFile !== undefined ? opts.gromzoTokenFile : gromzoTokenFile(gromzoSlug)) : ''
+  const helperFlags = ['--dangerously-skip-permissions', opts.extraSettingsPath ? `--settings ${shSingleQuote(opts.extraSettingsPath)}` : '', (opts.disallowedTools ?? disallowedToolsFlag()).trim(), channelsList.length ? `--channels ${channelsList.join(' ')}` : ''].filter(Boolean).join(' ')
   return [
     // FLEETVENV923: same venv-first PATH as startAgentProcess and channels.sh.
     `export PATH="${fleetVenvPathPrefix()}/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`,
@@ -1303,7 +1305,7 @@ export function buildMainSessionRespawnCmd(opts: {
     ...(gromzoToken ? [`&& ${gromzoToken.replace(/ && $/, '')}`] : []),
     // GROMZONEEDSAUTH1109: in the pane, after the kill and the exports, right before claude (gromzoNeedsAuthPaneStep).
     ...(channelsList.includes(`plugin:${MAIN_GROMZO_PLUGIN_ID}`) ? [`&& ${gromzoNeedsAuthPaneStep()}`] : []),
-    '&&', opts.claudePath,
+    '&&', apiHelperLaunchPrefix(PROJECT_ROOT, opts.mainAgentId ?? MAIN_AGENT_ID, helperFlags, opts.claudePath), opts.claudePath,
     ...(opts.continueSession ? ['--continue'] : []),
     '--dangerously-skip-permissions',
     ...(opts.extraSettingsPath ? ['--settings', shSingleQuote(opts.extraSettingsPath)] : []),

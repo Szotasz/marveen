@@ -1,3 +1,4 @@
+import { apiHelperLaunchContext } from './helpers/api-helper-launch-context.js'
 // Refs #3486: no sockets, external services, or real credentials.
 import { afterAll, describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, chmodSync, statSync, openSync, closeSync, rmSync, readdirSync, symlinkSync } from 'node:fs'
@@ -8,9 +9,18 @@ import { createHash } from 'node:crypto'
 import { apiHelperReference } from './helpers/api-helper-reference.js'
 
 const root = mkdtempSync(join(tmpdir(), 'api-helper-pilot-'))
+const outsideRoot = mkdtempSync(join(tmpdir(), 'api-helper-outside-'))
 const repo = join(__dirname, '..', '..')
-afterAll(() => rmSync(root, { recursive: true, force: true }))
-const state = { lang: 'hu' as 'hu' | 'en', compact: '0' }
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true })
+  rmSync(outsideRoot, { recursive: true, force: true })
+})
+const state = {
+  lang: 'hu' as 'hu' | 'en',
+  compact: '0',
+  excluded: new Set<string>(),
+  customDirs: new Map<string, string>(),
+}
 mkdirSync(join(root, 'store'))
 cpSync(join(repo, 'docs/rules'), join(root, 'docs/rules'), { recursive: true })
 vi.mock('../config.js', () => ({
@@ -21,11 +31,18 @@ vi.mock('../config.js', () => ({
 vi.mock('../web/agent-text-lang.js', () => ({ agentTextLang: () => state.lang }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: (key: string) => key === 'CLAUDEMD_COMPACT' ? state.compact : '' }))
 vi.mock('../web/agent-config.js', () => ({
-  agentDir: (name: string) => join(root, 'workers with spaces', name),
-  agentConfigRoot: () => join(root, 'workers with spaces'), listAgentNames: () => [], readAgentCapabilities: () => [],
+  agentDir: (name: string) => state.customDirs.get(name) ?? join(root, 'workers with spaces', name),
+  agentConfigRoot: () => join(root, 'workers with spaces'),
+  agentExcludesRootClaudeMd: (name: string) => state.excluded.has(name),
+  listAgentNames: () => [], readAgentCapabilities: () => [],
 }))
 vi.mock('../web/agent-team.js', () => ({ resolveAgentSecurityProfile: () => 'default' }))
-const S = await import('../web/agent-scaffold.js')
+const realScaffold = await import('../web/agent-scaffold.js')
+const launchFor = (name: string) => apiHelperLaunchContext(root, name === 'chief' ? root : (state.customDirs.get(name) ?? join(root, 'workers with spaces', name)))
+const S = { ...realScaffold,
+  buildApiHelperBody: (name: string) => realScaffold.buildApiHelperBody(name, launchFor(name)),
+  ensureApiHelperSection: (name: string) => realScaffold.ensureApiHelperSection(name, launchFor(name)),
+}
 const { generatedBlockBody } = await import('../web/generated-block-preserve.js')
 const commands = (body: string) => body.split('\n').filter(l => l.startsWith('bash '))
 const begin = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by hand) -->'
@@ -230,3 +247,249 @@ for (const lang of ['hu', 'en'] as const) {
     expect(readFileSync(file, 'utf8')).toBe(once)
   })
 }
+
+function parsePlaceholders(text: string): Record<string, string> {
+  return Object.fromEntries([...text.matchAll(/\b(AGENT|MAIN_AGENT|HELPER|MEMORY_FILE|LOG_FILE|MESSAGE_FILE) = `([^`]+)`/g)].map(m => [m[1], m[2]]))
+}
+
+function resolveInheritedRecipes(rootBlock: string, childBlock: string): string {
+  const refMatch = /`([^`]+docs\/rules\/api-helper\.(?:hu|en)\.md)`/.exec(rootBlock)
+  expect(refMatch).not.toBeNull()
+  const values = { ...parsePlaceholders(rootBlock), ...parsePlaceholders(childBlock) }
+  return readFileSync(refMatch![1], 'utf8').replace(/\b(MAIN_AGENT|AGENT|HELPER|MEMORY_FILE|LOG_FILE|MESSAGE_FILE)\b/g, m => values[m] ?? m)
+}
+
+for (const lang of ['hu', 'en'] as const) describe(`${lang} root/child api-helper inheritance`, () => {
+  const rootFile = join(root, 'CLAUDE.md')
+
+  it('deduplicates shared rules for a guaranteed child while keeping unambiguous main-agent-only root identity', () => {
+    state.lang = lang
+    const childName = `inherit-child-${lang}`
+    const childDir = join(root, 'workers with spaces', childName)
+    const childFile = join(childDir, 'CLAUDE.md')
+    mkdirSync(childDir, { recursive: true })
+    writeFileSync(rootFile, '# Root owner text\n\n<!-- BEGIN GENERATED: soul -->\nMain soul\n<!-- END GENERATED: soul -->\n')
+    writeFileSync(childFile, '# Child owner text\n\n<!-- BEGIN GENERATED: soul -->\nChild soul\n<!-- END GENERATED: soul -->\n')
+    try {
+      // Before root CLAUDE.md carries the root api-helper block, child stays self-contained.
+      const beforeRoot = S.buildApiHelperBody(childName)
+      expect(beforeRoot).toContain(`docs/rules/api-helper.${lang}.md`)
+      expect(beforeRoot).toContain(lang === 'en' ? 'One file, one send' : 'Egy fájl, egy küldés')
+
+      S.ensureApiHelperSection('chief')
+      const rootText = readFileSync(rootFile, 'utf8')
+      const rootBody = generatedBlockBody(rootText, 'api-helper')?.trim() ?? ''
+      expect(rootText).toContain('<!-- BEGIN GENERATED: soul -->\nMain soul\n<!-- END GENERATED: soul -->')
+      expect(rootBody).toContain(lang === 'en' ? 'Main agent only (chief; sub-agents use the values in their own `CLAUDE.md`)' : 'Csak a fő ügynök (chief) saját értékei (al-ügynök a saját `CLAUDE.md`-jében kapott értékeket használja)')
+      expect(rootBody).toContain('AGENT = `chief`')
+      expect(rootBody).toContain('MAIN_AGENT = `chief`')
+      expect(rootBody).toContain(lang === 'en' ? 'One file, one send' : 'Egy fájl, egy küldés')
+      expect(commands(apiHelperReference(rootBody))).toEqual(commands(S.buildLegacyApiHelperBody('chief')))
+
+      S.ensureApiHelperSection(childName)
+      const childText = readFileSync(childFile, 'utf8')
+      const childBody = generatedBlockBody(childText, 'api-helper')?.trim() ?? ''
+      expect(childText).toContain('<!-- BEGIN GENERATED: soul -->\nChild soul\n<!-- END GENERATED: soul -->')
+      expect(childBody).toBe(S.buildApiHelperInheritedBody(childName))
+      expect(childBody).not.toContain('@')
+      expect(childBody).not.toContain('```')
+      expect(childBody).not.toContain('.dashboard-token')
+      expect(childBody).not.toContain(lang === 'en' ? 'One file, one send' : 'Egy fájl, egy küldés')
+      expect(childBody).not.toContain(lang === 'en' ? 'never put it on the command line' : 'soha ne tedd parancssorba')
+      expect(childBody).not.toContain(`docs/rules/api-helper.${lang}.md`)
+      expect(childBody).not.toContain('MAIN_AGENT =')
+      expect(childBody).not.toContain('HELPER =')
+      expect(childBody).toContain(`AGENT = \`${childName}\``)
+      for (const kind of ['memoria', 'naplo', 'uzenet'] as const) expect(childBody).toContain(S.apiPayloadPath(childName, kind))
+      expect(childBody.length).toBeLessThan(beforeRoot.length * 0.5)
+
+      // Combined root shared rules + child own placeholders yield every exact recipe command with space-safe paths.
+      const combined = resolveInheritedRecipes(rootBody, childBody)
+      expect(commands(combined)).toEqual(commands(S.buildLegacyApiHelperBody(childName)))
+
+      // Second start is idempotent for both root and child.
+      S.ensureApiHelperSection('chief')
+      S.ensureApiHelperSection(childName)
+      expect(readFileSync(rootFile, 'utf8')).toBe(rootText)
+      expect(readFileSync(childFile, 'utf8')).toBe(childText)
+    } finally {
+      rmSync(rootFile, { force: true })
+    }
+  })
+
+  it('preserves self-contained fallback on explicit root exclusion (config and settings.local) and uncertain inheritance', () => {
+    state.lang = lang
+    const name = `uncertain-${lang}`
+    const dir = join(root, 'workers with spaces', name)
+    mkdirSync(join(dir, '.claude'), { recursive: true })
+    writeFileSync(rootFile, '# Root\n')
+    try {
+      S.ensureApiHelperSection('chief')
+      const selfContained = (() => {
+        state.excluded.add(name)
+        try { return S.buildApiHelperBody(name) } finally { state.excluded.delete(name) }
+      })()
+      expect(selfContained).toContain(`docs/rules/api-helper.${lang}.md`)
+      expect(selfContained).toContain(lang === 'en' ? 'One file, one send' : 'Egy fájl, egy küldés')
+      expect(S.buildApiHelperBody(name)).toBe(S.buildApiHelperInheritedBody(name))
+
+      // Explicit exclusion via ROOT_CLAUDEMD_EXCLUDE_AGENTS.
+      state.excluded.add(name)
+      expect(S.buildApiHelperBody(name)).toBe(selfContained)
+      state.excluded.delete(name)
+
+      // Explicit exclusion via .claude/settings.local.json and .claude/settings.json.
+      const localSettings = join(dir, '.claude', 'settings.local.json')
+      for (const payload of [
+        JSON.stringify({ claudeMdExcludes: [rootFile] }),
+        JSON.stringify({ claudeMdExcludes: ['**/CLAUDE.md'] }),
+        JSON.stringify({ claudeMdExcludes: ['../../CLAUDE.md'] }),
+        JSON.stringify({ settingSources: ['user'] }),
+        JSON.stringify({ env: { CLAUDE_CONFIG_DIR: '/tmp/other' } }),
+        '{',
+      ]) {
+        writeFileSync(localSettings, payload)
+        expect(S.buildApiHelperBody(name), payload).toBe(payload.includes('claudeMdExcludes') ? selfContained : S.buildLegacyApiHelperBody(name))
+      }
+      rmSync(localSettings, { force: true })
+      expect(S.buildApiHelperBody(name)).toBe(S.buildApiHelperInheritedBody(name))
+
+      writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ claudeMdExcludes: [rootFile] }))
+      expect(S.buildApiHelperBody(name)).toBe(selfContained)
+      rmSync(join(dir, '.claude', 'settings.json'), { force: true })
+
+      // Alternate working directory, unknown settings source, or non-claude engine in agent-config.json.
+      const cfg = join(dir, 'agent-config.json')
+      for (const obj of [
+        { workingDir: outsideRoot },
+        { claudeConfigDir: join(outsideRoot, 'custom-claude-config') },
+        { claudePlan: 'external-plan' },
+        { settingSources: [] },
+        { settingsPath: join(outsideRoot, 'settings.json') },
+        { engine: 'codex' },
+      ]) {
+        writeFileSync(cfg, JSON.stringify(obj))
+        expect(S.buildApiHelperBody(name), JSON.stringify(obj)).toBe(S.buildLegacyApiHelperBody(name))
+      }
+      rmSync(cfg, { force: true })
+
+      // Agent directory outside PROJECT_ROOT or symlinked outside PROJECT_ROOT.
+      const outsideAgent = join(outsideRoot, `outside-${lang}`)
+      mkdirSync(outsideAgent, { recursive: true })
+      state.customDirs.set(name, outsideAgent)
+      expect(S.buildApiHelperBody(name)).toBe(S.buildLegacyApiHelperBody(name))
+      const linkedAgent = join(root, 'workers with spaces', `linked-${lang}`)
+      rmSync(linkedAgent, { recursive: true, force: true })
+      symlinkSync(outsideAgent, linkedAgent, 'dir')
+      state.customDirs.set(name, linkedAgent)
+      expect(S.buildApiHelperBody(name)).toBe(S.buildLegacyApiHelperBody(name))
+      state.customDirs.delete(name)
+
+      // Remote host and inaccessible reference keep full inline legacy fallback even when root block exists.
+      writeFileSync(cfg, JSON.stringify({ remoteHost: 'remote-host' }))
+      expect(S.buildApiHelperBody(name)).toBe(S.buildLegacyApiHelperBody(name))
+      rmSync(cfg, { force: true })
+
+      const target = join(root, `docs/rules/api-helper.${lang}.md`)
+      const savedDoc = readFileSync(target)
+      try {
+        rmSync(target)
+        expect(S.buildApiHelperBody(name)).toBe(S.buildLegacyApiHelperBody(name))
+      } finally {
+        writeFileSync(target, savedDoc)
+      }
+    } finally {
+      state.excluded.delete(name)
+      state.customDirs.delete(name)
+      rmSync(rootFile, { force: true })
+    }
+  })
+
+  it.each(['none', 'body', 'hash'])(`migrates old full and short blocks with preserved hand lines and idempotence (%s record)`, record => {
+    state.lang = lang
+    const recordPath = join(root, 'store/generated-blocks.json')
+    const writeRecord = (file: string, body: string) => {
+      const value = record === 'body' ? { body } : createHash('sha256').update(body).digest('hex').slice(0, 32)
+      writeFileSync(recordPath, JSON.stringify(record === 'none' ? {} : { [file]: { 'api-helper': value } }))
+    }
+    try {
+      // 1. Main agent migrates from old full body AND old short pilot body to new root body, rescuing hand lines.
+      const f = S.scaffoldFrags('chief')
+      const oldMainShort = `\n${(lang === 'en' ? [
+        '## Dashboard calls: the helper (this OVERRIDES the curl recipes)',
+        `EVERY dashboard call goes through the helper: \`${f.apiHelper} <verb>\` (verbs: \`--help\`); do not run token curl. The helper reads the token; never put it on the command line.`,
+        'Pass text only from a file: first Write into your own file below, then pass its path; never put text on the command line.',
+        'One file, one send: write it, send it, and only then the next one; never prepare two in parallel (it is the same file, the second would overwrite the first). After a successful send the helper empties the file, and it stops with an error on an empty file: it never sends an old text.',
+        `Recipe placeholders: AGENT = \`chief\`; MAIN_AGENT = \`chief\`; HELPER = \`${f.apiHelper}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+        `Recipes and error handling: read \`${join(root, 'docs', 'rules', 'api-helper.en.md')}\` when needed; replace the uppercase placeholders with the values above.`,
+      ] : [
+        '## Dashboard-hívások: a segéd (ez ÍRJA FELÜL a curl-recepteket)',
+        `MINDEN dashboard-hívás a segéden megy: \`${f.apiHelper} <verb>\` (igék: \`--help\`); tokenes curl-t ne futtass. A tokent a segéd olvassa, soha ne tedd parancssorba.`,
+        'Szöveget csak fájlból adj át: előbb Write a saját alábbi fájlodba, majd a fájl útját add át; szöveget soha ne tegyél parancssorba.',
+        S.ONE_FILE_ONE_SEND,
+        `Recept-helyettesítők: AGENT = \`chief\`; MAIN_AGENT = \`chief\`; HELPER = \`${f.apiHelper}\`; MEMORY_FILE = \`${f.payload('memoria')}\`; LOG_FILE = \`${f.payload('naplo')}\`; MESSAGE_FILE = \`${f.payload('uzenet')}\`.`,
+        `Receptek és hibakezelés: olvasd el szükség esetén a \`${join(root, 'docs', 'rules', 'api-helper.hu.md')}\` fájlt; a nagybetűs helyettesítőket a fenti értékekre cseréld.`,
+      ]).join('\n')}\n`
+      const mainLegacy = `\n${S.buildLegacyApiHelperBody('chief')}\n`
+      const mainPrefix = '# Main\n\n<!-- BEGIN GENERATED: soul -->\nUnchanged main soul\n<!-- END GENERATED: soul -->\n'
+      for (const oldMain of [mainLegacy, oldMainShort]) {
+        const mainHand = '\nMain agent handwritten rule.\n'
+        writeFileSync(rootFile, `${mainPrefix}${begin}${oldMain}${mainHand}${end}\n`)
+        writeRecord(rootFile, oldMain)
+        S.ensureApiHelperSection('chief')
+        const rootOnce = readFileSync(rootFile, 'utf8')
+        expect(rootOnce.startsWith(mainPrefix)).toBe(true)
+        expect(generatedBlockBody(rootOnce, 'api-helper')).toBe(`\n${S.buildApiHelperBody('chief')}\n`)
+        const afterMainEnd = rootOnce.slice(rootOnce.indexOf(end) + end.length)
+        expect(afterMainEnd).toContain(mainHand.trim())
+        expect(afterMainEnd).not.toContain('Recept-helyettesítők:')
+        expect(afterMainEnd).not.toContain('Recipe placeholders:')
+        expect(rootOnce).not.toContain('memory-list')
+        S.ensureApiHelperSection('chief')
+        expect(readFileSync(rootFile, 'utf8')).toBe(rootOnce)
+      }
+
+      // 2. Child migrates from old full body AND from old short self-contained body to inherited body, rescuing hand lines.
+      for (const variant of ['legacy', 'short'] as const) {
+        const name = `child-mig-${lang}-${record}-${variant}`
+        const dir = join(root, 'workers with spaces', name)
+        mkdirSync(dir, { recursive: true })
+        const file = join(dir, 'CLAUDE.md')
+        state.excluded.add(name)
+        const oldShort = `\n${S.buildApiHelperBody(name)}\n`
+        state.excluded.delete(name)
+        const oldBody = variant === 'legacy' ? `\n${S.buildLegacyApiHelperBody(name)}\n` : oldShort
+        const hand = '\nChild handwritten rule.\n```text\nKeep child snippet.\n```\n'
+        const prefix = '# Child\n\n<!-- BEGIN GENERATED: soul -->\nUnchanged child soul\n<!-- END GENERATED: soul -->\n'
+        writeFileSync(file, `${prefix}${begin}${oldBody}${hand}${end}\n`)
+        writeRecord(file, oldBody)
+        S.ensureApiHelperSection(name)
+        const once = readFileSync(file, 'utf8')
+        expect(once.startsWith(prefix)).toBe(true)
+        expect(generatedBlockBody(once, 'api-helper')).toBe(`\n${S.buildApiHelperInheritedBody(name)}\n`)
+        expect(once.slice(once.indexOf(end) + end.length)).toContain(hand.trim())
+        expect(once).not.toContain('memory-list')
+        expect(once).not.toContain(`docs/rules/api-helper.${lang}.md`)
+        S.ensureApiHelperSection(name)
+        expect(readFileSync(file, 'utf8')).toBe(once)
+
+        // Reverse migration: adding settings.local exclusion restores self-contained short block and preserves hand lines.
+        const hand2 = '\nAdded while inherited.\n'
+        writeFileSync(file, once.replace(end, `${hand2}${end}`))
+        writeRecord(file, `\n${S.buildApiHelperInheritedBody(name)}\n`)
+        mkdirSync(join(dir, '.claude'), { recursive: true })
+        writeFileSync(join(dir, '.claude', 'settings.local.json'), JSON.stringify({ claudeMdExcludes: [rootFile] }))
+        S.ensureApiHelperSection(name)
+        const reversed = readFileSync(file, 'utf8')
+        expect(generatedBlockBody(reversed, 'api-helper')).toBe(oldShort)
+        expect(reversed.slice(reversed.indexOf(end) + end.length)).toContain(hand2.trim())
+        expect(reversed.slice(reversed.indexOf(end) + end.length)).not.toContain('Dashboard-hívások: saját helyettesítők')
+        expect(reversed.slice(reversed.indexOf(end) + end.length)).not.toContain('Dashboard calls: own placeholders')
+        S.ensureApiHelperSection(name)
+        expect(readFileSync(file, 'utf8')).toBe(reversed)
+      }
+    } finally {
+      rmSync(rootFile, { force: true })
+    }
+  })
+})
