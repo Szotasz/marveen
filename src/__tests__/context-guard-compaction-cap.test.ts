@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -126,8 +126,34 @@ describe('readAutoCompactPointFromProjectDir', () => {
 
   it('reads the last AUTOMATIC compaction, not a manual one', () => {
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 's1.jsonl'), usage + boundary('auto', 371_089) + usage + boundary('manual', 120_000) + usage)
+    writeFileSync(join(dir, 's1.jsonl'), usage + boundary('auto', 371_089) + usage + boundary('manual', 420_000) + usage)
     expect(readAutoCompactPointFromProjectDir(work, root)).toBe(371_089)
+  })
+  it('one early compaction does not set the point: the largest of the last three wins (Samu 95851)', () => {
+    const w = join(SANDBOX, 'reader-work-3')
+    const d = projectsDirFor(w, root)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 's3.jsonl'), usage + boundary('auto', 368_000) + usage + boundary('auto', 366_000) + usage + boundary('auto', 201_000) + usage)
+    expect(readAutoCompactPointFromProjectDir(w, root)).toBe(368_000)
+  })
+  it('only the last three count: an older, larger one is not read', () => {
+    const w = join(SANDBOX, 'reader-work-4')
+    const d = projectsDirFor(w, root)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 's4.jsonl'), boundary('auto', 500_000) + usage + boundary('auto', 360_000) + boundary('auto', 350_000) + usage + boundary('auto', 201_000))
+    expect(readAutoCompactPointFromProjectDir(w, root)).toBe(360_000)
+  })
+  it('a grown transcript is read again: the newest three after the append', () => {
+    const w = join(SANDBOX, 'reader-work-5')
+    const d = projectsDirFor(w, root)
+    mkdirSync(d, { recursive: true })
+    const f = join(d, 's5.jsonl')
+    writeFileSync(f, boundary('auto', 370_000) + usage + boundary('auto', 365_000) + usage)
+    expect(readAutoCompactPointFromProjectDir(w, root)).toBe(370_000)
+    appendFileSync(f, boundary('auto', 250_000) + usage + boundary('auto', 240_000) + usage)
+    expect(readAutoCompactPointFromProjectDir(w, root)).toBe(365_000)
+    appendFileSync(f, boundary('auto', 230_000) + usage)
+    expect(readAutoCompactPointFromProjectDir(w, root)).toBe(250_000)
   })
   it('is null for a session that has not auto-compacted', () => {
     const w2 = join(SANDBOX, 'reader-work-2')

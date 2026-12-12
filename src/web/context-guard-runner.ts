@@ -841,9 +841,11 @@ export function customProviderWindow(name: string): number | null {
  * CGCOMPACT1212: where Claude Code auto-compacts this agent's session, in tokens, or null when nothing says. The
  * smallest of: CLAUDE_CODE_AUTO_COMPACT_WINDOW, an `autoCompactWindow` in the settings files the session reads (the
  * project root's, the agent's working dir's, and its config root's), and the measured point, the session's own last
- * automatic compaction. The smallest, because a too-small window makes a handoff early and loud, while a too-large one
- * leaves the guard blind (the calibrateLimit rule). Per-model `modelSettings` windows are not read; the measured
- * point covers them once the session has compacted once.
+ * automatic compaction (the largest of its last three, see readAutoCompactPointFromProjectDir). The smallest, because a
+ * too-small window makes a handoff early and loud, while a too-large one leaves the guard blind (the calibrateLimit
+ * rule). Per-model `modelSettings` windows are not read; the measured point covers them once the session has
+ * compacted once. The env is the DASHBOARD process's, not the session's launch environment: a value set only where an
+ * agent is launched is seen through its settings files or its measured point, not here.
  */
 export function compactionPoint(name: string): number | null {
   const found: number[] = []
