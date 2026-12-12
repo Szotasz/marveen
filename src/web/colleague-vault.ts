@@ -22,7 +22,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { VAULT_ACL_PATH, isAgentReadableDecodedVaultId, isWebLoginSecretId } from './vault-acl.js'
+import { VAULT_ACL_PATH, isAgentReadableDecodedVaultId, isDesktopSecretId, isWebLoginSecretId } from './vault-acl.js'
 
 export const COLLEAGUE_VAULT_PATH = join(STORE_DIR, 'colleague-vault-keys.json')
 
@@ -159,7 +159,7 @@ export function saveColleagueKey(input: SaveInput, deps: SaveDeps): { key: Colle
 
   const id = colleagueSecretId(input.agent, name)
   // The same floor the agent read path uses: an id an agent could never read is never created here.
-  if (!isAgentReadableDecodedVaultId(id) || isWebLoginSecretId(id)) {
+  if (!isAgentReadableDecodedVaultId(id) || isWebLoginSecretId(id) || isDesktopSecretId(id)) {
     throw new ColleagueVaultError(400, 'bad-name', 'this name cannot be used for an agent key')
   }
 

@@ -118,6 +118,12 @@ for (const line of input.trim().split('\n')) {
     refused++
     continue
   }
+  // DESKTOPLEASE1206: a desktop endpoint is read by the dashboard only, never resolved into an env var.
+  if (secretId.toLowerCase().startsWith('desktop-endpoint-')) {
+    process.stderr.write(`vault-resolve: refused, desktop endpoints are not resolvable here: ${secretId}\n`)
+    refused++
+    continue
+  }
   // VAULTSZELES826: SSH private keys are consumed only in-process by the SSH feature;
   // this resolver never hands one out (same rule as isSshPrivateKeyId in vault-acl.ts).
   if (secretId.startsWith('ssh-key-')) {

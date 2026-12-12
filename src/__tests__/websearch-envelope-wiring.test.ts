@@ -216,7 +216,9 @@ describe('WebSearch envelope: where it lands', () => {
       // CLAUDEAICONN1205: the hosted claude.ai connectors, names as measured in live transcripts
       'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events',
       'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text',
-      'mcp__claude-in-chrome__get_page_text']) {
+      'mcp__claude-in-chrome__get_page_text',
+      // G1 (fa92ef22): the marveen-desktop proxy brings a leased desktop's screen and window text in
+      'mcp__marveen-desktop__desktop_call', 'mcp__marveen-desktop__desktop_tools']) {
       expect(hit(tool), tool).toBe(true)
     }
     for (const tool of ['Bash', 'NotebookRead', 'mcp__x__ReadFile', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply',
@@ -250,6 +252,24 @@ describe('WebSearch envelope: where it lands', () => {
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })
 
+  it('G1 (fa92ef22): the managed group from before marveen-desktop joined is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+    // the defect: the previous matcher misses every marveen-desktop tool
+    for (const tool of ['mcp__marveen-desktop__desktop_call', 'mcp__marveen-desktop__desktop_tools', 'mcp__marveen-desktop__desktop_list']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
   it('GWSENVELOPE1207: the google-workspace tools are enveloped, and the group from before is migrated in place', () => {
     const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
     const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
@@ -267,6 +287,25 @@ describe('WebSearch envelope: where it lands', () => {
     expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
     expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
     expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('review #3357 (5): develop\'s matcher from before marveen-desktop joined is migrated in place, not kept as an operator group', () => {
+    // A fleet on develop already holds the google-workspace matcher. If it is not on the managed list, the injector
+    // keeps it as an operator group, and since it already covers every ENVELOPE_TOOLS name no managed group is added
+    // beside it: marveen-desktop would get no envelope, and nothing would say so.
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    for (const prev of ['WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*', 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|marveen-desktop)__.*']) {
+      const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+      const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+      expect(injectWebSearchEnvelope(s), prev).toBe(true)
+      const groups = envelopeGroups(s as any)
+      expect(groups, prev).toHaveLength(1)
+      expect(groups[0].matcher, prev).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+      for (const tool of ['mcp__marveen-desktop__desktop_call', 'mcp__google-workspace__manage_email']) {
+        expect(new RegExp(groups[0].matcher as string).test(tool), tool).toBe(true)
+      }
+      expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    }
   })
 
   it('CLAUDEAICONN1205 (Revizor 7514 L1): the operator doc quotes the managed matcher word for word', () => {

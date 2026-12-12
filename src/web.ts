@@ -153,6 +153,9 @@ import { tryHandleVaultSsh } from './web/routes/vault-ssh.js'
 import { tryHandleFleet } from './web/routes/fleet.js'
 import { tryHandleVaultSshKeys } from './web/routes/vault-ssh-keys.js'
 import { tryHandleVaultWebLogins } from './web/routes/vault-web-logins.js'
+// DESKTOPLEASE1206: remote desktops an agent leases (/api/desktops).
+import { tryHandleDesktops } from './web/routes/desktops.js'
+import { sweepExpiredDesktopLeases } from './web/desktops.js'
 import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
@@ -384,6 +387,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleVoice(routeCtx)) return
       if (await tryHandleVaultSshKeys(routeCtx)) return
       if (await tryHandleVaultWebLogins(routeCtx)) return
+      if (await tryHandleDesktops(routeCtx)) return
       if (await tryHandleVaultSsh(routeCtx)) return
       if (await tryHandleCustomProviders(routeCtx)) return
       if (await tryHandleAuditLog(routeCtx)) return
@@ -774,6 +778,7 @@ export function startWebServer(port = 3420): http.Server {
 // abandoned lock must expire (and be reported) even on a day when no
 // desktop-driving round happens to be due.
 setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the loop */ } }, 60_000).unref?.()
+setInterval(() => { try { sweepExpiredDesktopLeases() } catch { /* never kill the loop */ } }, 60_000).unref?.()
 
   // Hourly sweep of expired browser-login sessions (7d idle / 30d absolute).
   // Runs regardless of WEB_ONLY -- it is a cheap indexed delete on the shared DB
