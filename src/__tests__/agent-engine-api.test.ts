@@ -404,9 +404,9 @@ describe('engine boundary store through the owner routes', () => {
   it('the review lists pending and carried-over records, for the owner only', async () => {
     seedEngineBoundary(storeDir, 'review-carried', { engine: 'codex', codexConfigDir: join(sandbox, 'rc-home'), codexSandbox: 'relay' }, { origin: 'migration' })
     seedEngineBoundary(storeDir, 'review-pending', { engine: 'codex', codexConfigDir: join(sandbox, 'rp-home'), codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
-    const refused = await request('/api/agents/engine-boundary/review', 'GET', {}, { kind: 'token' } as RouteContext['auth'])
+    const refused = await request('/api/engine-boundary/review', 'GET', {}, { kind: 'token' } as RouteContext['auth'])
     expect(refused.status).toBe(403)
-    const review = await request('/api/agents/engine-boundary/review', 'GET', {})
+    const review = await request('/api/engine-boundary/review', 'GET', {})
     expect(review.status).toBe(200)
     expect(review.body.pending).toContainEqual({ name: 'review-pending', fields: ['codexSandbox'], engine: 'codex', codexSandbox: 'full-access' })
     expect(review.body.carried.map((r: { name: string }) => r.name)).toEqual(expect.arrayContaining(['review-carried', 'review-pending']))

@@ -1244,7 +1244,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   // CODEXCONFHATAR1212: the owner's review of the engine boundary store: the agents whose boundary waits for
   // confirmation, and the values the one-time move carried over from the agents' old files. Names and values only.
-  if (path === '/api/agents/engine-boundary/review' && method === 'GET') {
+  if (path === '/api/engine-boundary/review' && method === 'GET') {
     if (!mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, 'The engine boundary review needs the dashboard login (an owner session).')
       return true

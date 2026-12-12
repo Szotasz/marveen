@@ -5318,11 +5318,11 @@ async function confirmEngineBoundary(agent) {
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      showToast(err.error || t('common.unknown'), 6000)
+      showToast(err.error || t('common.unknown'), { kind: 'error', duration: 6000 })
       return
     }
   } catch (err) {
-    showToast(String(err && err.message || err), 6000)
+    showToast(String(err && err.message || err), { kind: 'error', duration: 6000 })
     return
   }
   await loadAgents()
