@@ -58,6 +58,13 @@ A `text` módú ügynököknél ez **alapból ki van kapcsolva** (az ügynök a 
 
 Minden átirat egy helyi faster-whisper futás, tehát sok ügynökre bekapcsolva hangüzenetenként CPU-időbe kerül.
 
+Az átirat alapból CPU-n fut, `int8` számítási típussal. NVIDIA GPU-s gépen ez a `.env`-ben átállítható (a dashboard indulásakor olvasódik be):
+
+- `MARVEEN_WHISPER_DEVICE`: `cpu` (alapértelmezés), `cuda` vagy `auto`;
+- `MARVEEN_WHISPER_COMPUTE_TYPE`: `int8` (alapértelmezés), vagy a CTranslate2 egy másik neve (`default`, `auto`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`). GPU-n tipikusan `int8_float16` vagy `float16`.
+
+Ismeretlen értékre az alapértelmezés marad (az átíró ezt a hibakimenetére írja, amit a dashboard csak sikertelen átiratnál naplóz). A `cuda`-hoz a CUDA-könyvtáraknak (cuBLAS, cuDNN) elérhetőnek kell lenniük az átirat folyamatában; ha nincsenek, az átirat elmarad. A Discord hangcsatorna-démon ettől függetlenül CPU-n marad.
+
 ### Hangmodellek
 
 A TTS Piper ONNX modelleket használ. A modellek helye: `~/.local/share/marveen-voice/voices/`.
