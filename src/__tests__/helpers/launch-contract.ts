@@ -7,7 +7,7 @@ export const AGENT_HELPER_PREFIX = '${apiHelperLaunchPrefix(PROJECT_ROOT, name, 
 
 /** Pin the factored arguments and remove ONLY the intentional preflight addition. */
 export function originalAgentLaunchLine(source: string): string {
-  expect(source).toContain('const apiHelperFlags = `' + AGENT_HELPER_FLAGS + '`.trimEnd()')
+  expect(source.split('\n').find(l => l.trim().startsWith('const apiHelperFlags = '))?.trim()).toBe('const apiHelperFlags = `' + AGENT_HELPER_FLAGS + '`.trimEnd()')
   const line = source.split('\n').find(l => l.trim().startsWith('const buildLaunchCmd = '))!.trim()
   expect(line.split(AGENT_HELPER_PREFIX)).toHaveLength(2)
   expect(line).toContain('cd "${launchCwd}" && ' + AGENT_HELPER_PREFIX + '${claudeBin()} ${apiHelperFlags}')
