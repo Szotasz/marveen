@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { apiHelperReference } from './helpers/api-helper-reference.js'
+import { apiHelperLaunchPrefix } from '../web/api-helper-launch-command.js'
 
 const root = mkdtempSync(join(tmpdir(), 'api-helper-pilot-'))
 const outsideRoot = mkdtempSync(join(tmpdir(), 'api-helper-outside-'))
@@ -47,6 +48,58 @@ const { generatedBlockBody } = await import('../web/generated-block-preserve.js'
 const commands = (body: string) => body.split('\n').filter(l => l.startsWith('bash '))
 const begin = '<!-- BEGIN GENERATED: api-helper (auto-generated, do not edit by hand) -->'
 const end = '<!-- END GENERATED: api-helper -->'
+
+for (const lang of ['hu', 'en'] as const) describe(`${lang} launch fallback restoration`, () => {
+  it.each([
+    { host: null, runAsUser: 'synthetic-user' },
+    { host: 'synthetic.invalid' },
+  ])('restores complete instructions before skipped proof and CLI for %j', target => {
+    state.lang = lang
+    state.compact = '0'
+    const name = `launch-${lang}-${target.host ? 'remote' : 'user'}`
+    const dir = join(root, 'workers with spaces', name)
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'CLAUDE.md')
+    writeFileSync(file, '# Synthetic worker\n')
+    // Begin with a genuinely shortened block from an earlier proven launch.
+    realScaffold.ensureApiHelperSection(name, launchFor(name))
+    expect(generatedBlockBody(readFileSync(file, 'utf8'), 'api-helper')).toBe(`\n${S.buildApiHelperBody(name)}\n`)
+    expect(readFileSync(file, 'utf8')).not.toContain('memory-list')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ runAsUser: target.runAsUser, remoteHost: target.host }))
+
+    // This is the existing unconditional start-time scaffold call: no evidence.
+    realScaffold.ensureApiHelperSection(name)
+    const restored = readFileSync(file, 'utf8')
+    expect(generatedBlockBody(restored, 'api-helper')).toBe(`\n${S.buildLegacyApiHelperBody(name)}\n`)
+    const expected = join(dir, 'expected-full.md')
+    const marker = join(dir, 'cli-marker')
+    writeFileSync(expected, restored)
+    const prefix = apiHelperLaunchPrefix(root, name, '', '/synthetic/claude', target)
+    expect(prefix).toBe('')
+    // The synthetic CLI checks the full instructions before recording success.
+    execFileSync('/bin/sh', ['-c', `${prefix}cmp "$1" "$2" && printf launched > "$3"`, 'synthetic-cli', file, expected, marker], { env: { PATH: '/usr/bin:/bin' } })
+    expect(readFileSync(marker, 'utf8')).toBe('launched')
+    expect(readFileSync(file, 'utf8')).toBe(restored)
+    realScaffold.ensureApiHelperSection(name)
+    expect(readFileSync(file, 'utf8')).toBe(restored)
+  })
+
+  it('unavailable launch or policy evidence cannot retain shortened instructions', () => {
+    state.lang = lang
+    state.compact = '0'
+    const name = `unproven-${lang}`
+    const dir = join(root, 'workers with spaces', name)
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'CLAUDE.md')
+    writeFileSync(file, '# Synthetic worker\n')
+    for (const launch of [undefined, { ...launchFor(name), policySettings: undefined }]) {
+      realScaffold.ensureApiHelperSection(name, launchFor(name))
+      expect(readFileSync(file, 'utf8')).not.toContain('memory-list')
+      realScaffold.ensureApiHelperSection(name, launch)
+      expect(generatedBlockBody(readFileSync(file, 'utf8'), 'api-helper')).toBe(`\n${S.buildLegacyApiHelperBody(name)}\n`)
+    }
+  })
+})
 
 for (const lang of ['hu', 'en'] as const) describe(`${lang} shipped recipe pilot`, () => {
   it.each(['chief', 'worker-a', 'worker-b'])('binds %s and preserves every previous recipe command', name => {
