@@ -121,9 +121,10 @@
 // Fail-open on unparseable input or an internal error (logged): a crashed gate must not silence the
 // fleet. EXCEPT a command naming curl or wget, which denies on either (with the switch on this hook is
 // their only gate), and a nesting too deep to read, which denies. Every DENY is appended to the block log.
-import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from 'node:fs'
+import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync, openSync, readSync, closeSync, fstatSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { isAbsolute, dirname, join, resolve } from 'node:path'
+import { isAbsolute, dirname, join, resolve, basename, relative } from 'node:path'
+import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { maskInertLiterals } from '../self-pace-gate.mjs'
 
@@ -277,7 +278,303 @@ export function measureOnly(command, measureHosts) {
   const q = url.indexOf('?')
   return { host: u.hostname, path: u.pathname, query: u.search !== '', queryLength: q === -1 ? 0 : url.length - q - 1 }
 }
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+// EGRESSDOWNLOAD1201: a DOWNLOAD-ONLY class for the agents the owner named (Sanyi TG 3311 + 3315,
+// 2026-12-01: "minden számlát le kell tudjon tölteni", linked videos and pictures are part of the
+// work; reading is free, writing needs his word, TG 2158). Unlike the measure class it is not a
+// host list: ANY public https host passes, and what is bound instead is the SHAPE of the command
+// and WHERE the file lands. The grant is a key in the agent's own list file, which the owner or the
+// main agent writes and the sub-agent may not (self-pace-gate PROTECTED_STORE_FILES, AGENTEGRESS1111):
+//   store/egress-vendor-hosts-<agent>.json = { "download_only": true, ... }
+// The file must sit in <root>/store, be a regular file and carry the agent's name in its own name;
+// no grant (no file, another key, false, a malformed file) = today's behaviour, byte for byte.
+// The owner named expert, ops-finance, iris and zara (TG 3319); the main agent writes their files.
+// Two shapes pass, as ONE command with no shell syntax outside single quotes:
+//   curl -q [ -s -S -f -L (or a cluster of them, -fsSL) | --silent --show-error --fail --location
+//           (-L only together with --proto-redir =https) | --create-dirs | -m N | --max-time N | --connect-timeout N | --max-redirs N
+//           | --max-filesize N | --retry N | -X GET | --request GET ]... -o <file> '<https URL>'
+//   yt-dlp --ignore-config --no-plugin-dirs [ the listed read-only flags ] -o '<template>' '<https URL>'
+// - `-q` first for curl (no ~/.curlrc), `--ignore-config` and `--no-plugin-dirs` for yt-dlp (no
+//   config file, no plugin code from the home directory); both are required.
+// - NO body (-d/--data*/-F/-T/--json), header (-H/-A/-e), cookie (-b/-c/--cookies*), credential
+//   (-u/--netrc/--username/--password/--oauth2*), config (-K/--config/--config-locations/--alias),
+//   route (-x/--proxy/--resolve/--connect-to), command (--exec*), extra input (-a/--batch-file,
+//   --load-info-json), external program (--downloader*), or server-chosen name (-O/-J). An option
+//   not on the list is enough to fall through.
+// - exactly one URL: https, a public host (not local, not private), no userinfo, no port, no curl
+//   glob characters.
+// - -o is required, once, and the file lands under <root>/agents/<agent>/letoltesek/ or under
+//   /tmp/claude-<uid>/ (the agent's scratchpad), with no `..`, no dot-named path element below the
+//   root and no symlink on the way, so a download can never overwrite a setting, a persona, .env or
+//   store/. A yt-dlp template may hold %(field)s only in its last element.
+// Anything else returns null and classify() judges the command exactly as before: a curl to an
+// unlisted host is then denied. yt-dlp itself is not judged by classify() (it is free today, or
+// denied by name in settings when YT_DLP_INGEST_ONLY=1, and a settings deny wins over this hook);
+// for yt-dlp this class only puts the call on record. Every passing command is appended to
+// DOWNLOAD_LOG (the query's LENGTH, never its text); a log failure lets classify() decide. When one
+// agent reaches DOWNLOAD_ALERT_PER_HOUR downloads within an hour, one Telegram warning goes out (at
+// most one an hour), and past it a curl download needs a known-project mark or the owner's approval
+// (see THE THRESHOLD below; owner decision TG 3319, on top of D-1130-M01's counter and warning).
+export const DOWNLOAD_LOG = process.env.BASH_EGRESS_DOWNLOAD_LOG || join(ROOT, 'store', 'bash-egress-download.jsonl')
+export const DOWNLOAD_ALERT_PER_HOUR = 30
+const AGENT_FILE_NAME = /^egress-vendor-hosts-([A-Za-z0-9][A-Za-z0-9_-]*)\.json$/
+const realOr = (p) => { try { return realpathSync(p) } catch { return resolve(p) } }
+// The agent name the download grant belongs to, or null. storeDir is a test seam.
+export function loadDownloadGrant(path = AGENT_VENDOR_HOSTS_PATH, storeDir = join(ROOT, 'store')) {
+  try {
+    if (!path || !isAbsolute(path) || !lstatSync(path).isFile()) return null
+    const m = AGENT_FILE_NAME.exec(basename(path))
+    if (!m || realOr(dirname(path)) !== realOr(storeDir)) return null
+    const raw = JSON.parse(readFileSync(path, 'utf-8'))
+    return raw && typeof raw === 'object' && raw.download_only === true ? m[1] : null
+  } catch { return null }
+}
+// Where an agent's downloads may land: its download folder and ITS OWN scratchpad tree. Claude Code
+// keys a session's scratchpad by the project path with every non-alphanumeric character turned into
+// '-' (/tmp/claude-<uid>/-home-x-marveen-agents-expert/<session>/scratchpad), so the root is that
+// project folder, not /tmp/claude-<uid> itself, which other agents' sessions and Claude Code's own
+// bundled skill scripts share. uid is a test seam.
+export function downloadRoots(agent, root = ROOT, uid = process.getuid?.() ?? 0) {
+  const slug = join(root, 'agents', agent).replace(/[^A-Za-z0-9]/g, '-')
+  return [join(root, 'agents', agent, 'letoltesek'), `/tmp/claude-${uid}/${slug}`]
+}
+// Shell words of a command that holds no shell syntax outside single quotes; null otherwise.
+// Inside '...' everything is literal (bash does no expansion there), so a URL with & or ? goes in
+// quotes. Double quotes, backslashes, globs, comments, substitutions and redirections all refuse.
+const DL_UNQUOTED_FORBIDDEN = /[$`()<>|;&\\{}[\]*?~!#"]/
+export function plainWords(text) {
+  if (typeof text !== 'string' || /[\n\r\0]/.test(text)) return null
+  const out = []
+  let cur = null, i = 0
+  while (i < text.length) {
+    const c = text[i]
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1)
+      if (end === -1) return null
+      cur = (cur ?? '') + text.slice(i + 1, end)
+      i = end + 1
+      continue
+    }
+    if (c === ' ' || c === '\t') { if (cur !== null) { out.push(cur); cur = null } i++; continue }
+    if (DL_UNQUOTED_FORBIDDEN.test(c)) return null
+    cur = (cur ?? '') + c
+    i++
+  }
+  if (cur !== null) out.push(cur)
+  return out
+}
+// The resolved file when `p` lands inside one of `roots`, null otherwise. No `..`, no `~`, no dot
+// element below the root, no symlink from the root down (the root itself included), and no existing
+// target with a second hard link (it could be a persona or a script linked in under a harmless name).
+// What this checks is the state when the hook runs: an agent runs as the same OS user and could
+// change the tree between this check and curl's open from a parallel call; a direct write to the
+// same file is open to it anyway. The aim is that a download never lands outside the folder by
+// accident or by a crafted path, not an OS boundary.
+export function downloadTarget(p, cwd, roots) {
+  if (typeof p !== 'string' || p === '' || p === '-' || p.startsWith('~')) return null
+  if (p.split('/').includes('..')) return null
+  const abs = resolve(cwd || '/', p)
+  for (const r of roots) {
+    const rel = relative(r, abs)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue
+    const parts = rel.split('/')
+    if (parts.some((s) => s === '' || s.startsWith('.'))) return null
+    let at = r
+    for (const s of [null, ...parts]) {
+      if (s !== null) at = join(at, s)
+      let st
+      try { st = lstatSync(at) } catch { break } // not there yet: nothing below it either
+      if (st.isSymbolicLink()) return null
+      if (at === abs && st.isFile() && st.nlink > 1) return null
+    }
+    return abs
+  }
+  return null
+}
+function downloadUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://') || /[\s\\[\]{}'"`<>^|]/.test(url)) return null
+  let u
+  try { u = new URL(url) } catch { return null }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !u.hostname) return null
+  // A DNS name only: no IP literal of any kind (private, loopback, link-local, CGNAT and metadata
+  // addresses included), no localhost, no *.local.
+  const host = u.hostname.toLowerCase()
+  if (!VENDOR_HOST.test(host) || isLocalHost(host)) return null
+  const q = url.indexOf('?')
+  return { host, path: u.pathname, queryLength: q === -1 ? 0 : url.length - q - 1 }
+}
+const NUM = (max) => (v) => /^\d{1,6}$/.test(v) && Number(v) <= max
+// No --compressed: --max-filesize bounds the bytes on the wire, not the decoded size.
+const DL_CURL_FLAGS = new Set(['--silent', '--show-error', '--fail', '--location', '--create-dirs'])
+const DL_CURL_CLUSTER = /^-[sSfL]+$/
+const DL_CURL_VALUES = new Map([
+  ['-m', NUM(3600)], ['--max-time', NUM(3600)], ['--connect-timeout', NUM(600)],
+  ['--max-redirs', NUM(50)], ['--retry', NUM(10)],
+  ['--max-filesize', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)],
+  ['-X', (v) => v === 'GET'], ['--request', (v) => v === 'GET'],
+  ['--proto-redir', (v) => v === '=https'],
+])
+// -L follows a redirect to plain http too, so a public redirector could turn the download into a GET
+// on a loopback port this gate keeps closed (an agent browser's DevTools port, CDPSUTI1126). A
+// redirect is therefore allowed only with --proto-redir =https (those ports do not speak TLS).
+const followsRedirect = (a) => a === '--location' || (DL_CURL_CLUSTER.test(a) && a.includes('L'))
+const DL_YTDLP_FLAGS = new Set(['--no-playlist', '--write-subs', '--write-auto-subs', '--skip-download',
+  '--write-thumbnail', '--write-info-json', '-q', '--quiet', '--no-progress', '--no-warnings', '--no-cache-dir',
+  '--restrict-filenames', '--no-mtime', '-x', '--extract-audio', '-w', '--no-overwrites'])
+const DL_YTDLP_REQUIRED = ['--ignore-config', '--no-plugin-dirs']
+const DL_YTDLP_VALUES = new Map([
+  ['-f', (v) => /^[A-Za-z0-9+/[\]<>=*.:,_-]{1,100}$/.test(v)], ['--format', (v) => /^[A-Za-z0-9+/[\]<>=*.:,_-]{1,100}$/.test(v)],
+  ['-S', (v) => /^[A-Za-z0-9+:,.~_-]{1,100}$/.test(v)], ['--format-sort', (v) => /^[A-Za-z0-9+:,.~_-]{1,100}$/.test(v)],
+  ['--sub-langs', (v) => /^[A-Za-z0-9,.*_-]{1,100}$/.test(v)], ['--sub-lang', (v) => /^[A-Za-z0-9,.*_-]{1,100}$/.test(v)],
+  ['--sub-format', (v) => /^[A-Za-z0-9/._-]{1,40}$/.test(v)],
+  ['--audio-format', (v) => /^[a-z0-9]{1,10}$/.test(v)], ['--merge-output-format', (v) => /^[a-z0-9/]{1,20}$/.test(v)],
+  ['--max-filesize', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)], ['-r', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)],
+  ['--limit-rate', (v) => /^\d{1,6}[kKmMgG]?$/.test(v)], ['--retries', NUM(20)], ['--socket-timeout', NUM(600)],
+])
+// A yt-dlp output template: no TYPES: prefix, fields only in the last path element, and that element
+// neither empty nor starting with a dot. Returns { probe, name }: probe is checked as a path (the
+// fields cannot hold a /), name is the last element as written.
+function ytdlpTemplateFile(t) {
+  if (typeof t !== 'string' || /^[a-z_]+:/i.test(t)) return null
+  const slash = t.lastIndexOf('/')
+  const dir = slash === -1 ? '' : t.slice(0, slash + 1)
+  const name = t.slice(slash + 1)
+  if (dir.includes('%') || name === '' || name.startsWith('.')) return null
+  return { probe: dir + (name.includes('%') ? 'f' : name), name }
+}
+// The download-only verdict: { tool, host, path, queryLength, out } or null (null never allows
+// anything: classify() then judges the command as before).
+export function downloadOnly(command, agent, cwd, roots = agent ? downloadRoots(agent) : []) {
+  if (!agent || typeof command !== 'string') return null
+  const w = plainWords(command.trim())
+  if (!w || w.length < 2) return null
+  let flags, values, i
+  if (w[0] === 'curl' && w[1] === '-q') { flags = DL_CURL_FLAGS; values = DL_CURL_VALUES; i = 2 }
+  else if (w[0] === 'yt-dlp') { flags = DL_YTDLP_FLAGS; values = DL_YTDLP_VALUES; i = 1 }
+  else return null
+  const yt = w[0] === 'yt-dlp'
+  const seen = new Set()
+  let url = null, out = null
+  for (; i < w.length; i++) {
+    const a = w[i]
+    if (yt && DL_YTDLP_REQUIRED.includes(a)) { seen.add(a); continue }
+    if (flags.has(a) || (!yt && DL_CURL_CLUSTER.test(a))) continue
+    if (a === '-o' || a === '--output') {
+      if (out !== null || i + 1 >= w.length) return null
+      if (yt) {
+        const t = ytdlpTemplateFile(w[i + 1])
+        const probe = t === null ? null : downloadTarget(t.probe, cwd, roots)
+        out = probe === null ? null : join(dirname(probe), t.name)
+      } else out = downloadTarget(w[i + 1], cwd, roots)
+      if (out === null) return null
+      i++
+      continue
+    }
+    const check = values.get(a)
+    if (check) { if (i + 1 >= w.length || !check(w[i + 1])) return null; i++; continue }
+    if (a.startsWith('-') || url !== null) return null
+    url = a
+  }
+  if (out === null || url === null || (yt && !DL_YTDLP_REQUIRED.every((r) => seen.has(r)))) return null
+  if (!yt && w.some(followsRedirect) && !w.some((a, k) => a === '--proto-redir' && w[k + 1] === '=https')) return null
+  const u = downloadUrl(url)
+  return u ? { tool: w[0], ...u, out } : null
+}
+// THE THRESHOLD (Sanyi TG 3319, 2026-12-01): up to DOWNLOAD_ALERT_PER_HOUR downloads an hour per
+// agent pass on record. Past it a curl download needs one of two things, else it falls through to
+// classify() (which denies an unlisted host):
+//   - a KNOWN BULK PROJECT marked ahead by the main agent or the owner: "download_bulk_until":
+//     "<ISO time>" in the same protected agent file, at most DOWNLOAD_BULK_MAX_DAYS ahead (a later
+//     or malformed value counts as none, so a mark cannot become permanent);
+//   - the OWNER's approval for this hour: the agent asks with approval-request <agent> download_bulk,
+//     the owner approves, the agent consumes it with approval-consume <id> download_bulk <agent>; a
+//     download_bulk approval of this agent consumed within the last hour lifts the threshold. Read
+//     straight from the approvals table, read-only; any read error counts as no approval.
+// yt-dlp is not held back past the threshold: it is free today outside this class too (the owner
+// left it so), so it passes on record, marked over_threshold.
+export const DOWNLOAD_BULK_MAX_DAYS = 7
+export const DOWNLOAD_BULK_CATEGORY = 'download_bulk'
+export const APPROVALS_DB = process.env.BASH_EGRESS_APPROVALS_DB || join(ROOT, 'store', 'claudeclaw.db')
+// The agent's downloads within the last hour and whether a warning already went out in it. Only the
+// last DOWNLOAD_TAIL_BYTES are read (the record is never rotated, and the hook has 8 s). No record
+// yet (ENOENT) is zero; any other read error is Infinity, so the threshold holds (fail closed).
+const DOWNLOAD_TAIL_BYTES = 1 << 20
+export function downloadHour(agent, now = Date.now(), log = DOWNLOAD_LOG) {
+  let text = ''
+  try {
+    const fd = openSync(log, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const len = Math.min(size, DOWNLOAD_TAIL_BYTES)
+      const buf = Buffer.alloc(len)
+      readSync(fd, buf, 0, len, size - len)
+      text = buf.toString('utf-8')
+    } finally { closeSync(fd) }
+  } catch (e) { return e?.code === 'ENOENT' ? { count: 0, alerted: false } : { count: Infinity, alerted: false } }
+  let count = 0, alerted = false
+  for (const line of text.split('\n')) {
+    let j
+    try { j = JSON.parse(line) } catch { continue }
+    if (j?.agent !== agent || !(now - Date.parse(j.ts) < 3600_000)) continue
+    if (j.alert) alerted = true
+    else count++
+  }
+  return { count, alerted }
+}
+// The known-bulk-project mark of the agent file, as epoch ms, or 0.
+export function bulkUntil(path = AGENT_VENDOR_HOSTS_PATH, now = Date.now()) {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf-8'))
+    const v = raw && typeof raw === 'object' ? raw.download_bulk_until : undefined
+    const t = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? Date.parse(v) : NaN
+    return Number.isFinite(t) && t > now && t - now <= DOWNLOAD_BULK_MAX_DAYS * 86400_000 ? t : 0
+  } catch { return 0 }
+}
+// Whether the owner approved, and the agent consumed, a download_bulk request within the last hour.
+export async function bulkApproved(agent, nowS = Math.floor(Date.now() / 1000), db = APPROVALS_DB) {
+  try {
+    if (!lstatSync(db).isFile()) return false
+    const { DatabaseSync } = await import('node:sqlite')
+    const conn = new DatabaseSync(db, { readOnly: true })
+    try {
+      const row = conn.prepare("SELECT id FROM approvals WHERE agent_id = ? AND category = ? AND status = 'approved'" +
+        ' AND consumed_at IS NOT NULL AND consumed_at >= ? LIMIT 1').get(agent, DOWNLOAD_BULK_CATEGORY, nowS - 3600)
+      return !!row
+    } finally { conn.close() }
+  } catch { return false }
+}
+// One record per passing download; one alert line + one Telegram warning when the agent's hour
+// reaches the threshold, at most one an hour. Throws when the record cannot be written (the caller
+// then lets classify() decide). notify is a test seam: (text) => void. extra marks the record
+// (excused: 'project' | 'approval', over_threshold: true).
+export function recordDownload(d, agent, session, notify, now = Date.now(), log = DOWNLOAD_LOG, limit = DOWNLOAD_ALERT_PER_HOUR, extra = {}) {
+  mkdirSync(dirname(log), { recursive: true })
+  appendFileSync(log, JSON.stringify({ ts: new Date(now).toISOString(), agent, session: session ?? null, tool: d.tool, host: d.host, path: d.path, query_len: d.queryLength, out: d.out, ...extra }) + '\n')
+  try {
+    const { count, alerted } = downloadHour(agent, now, log)
+    if (count < limit || alerted || !Number.isFinite(count)) return
+    appendFileSync(log, JSON.stringify({ ts: new Date(now).toISOString(), agent, alert: true, count }) + '\n')
+    const tail = extra.excused === 'project' ? 'Előre jelölt nagy letöltős projekt (download_bulk_until) alatt fut tovább.'
+      : extra.excused === 'approval' ? 'A jóváhagyott download_bulk kérés alapján fut tovább (1 óra).'
+      : `A küszöb felett curl-letöltés csak jóváhagyással megy: Sanyi jóváhagyása (download_bulk kérés) vagy marveen időkorlátos kivétele (download_bulk_until).`
+    notify(`Letöltés-figyelmeztetés: a(z) ${agent} ügynök az elmúlt órában ${count} fájlt töltött le Bash-ből (curl / yt-dlp), a küszöb ${limit}/óra. ${tail} Napló: store/bash-egress-download.jsonl.`)
+  } catch { /* the record is written; a failed count or warning must not stop the download */ }
+}
+export function downloadThresholdMessage(agent, limit = DOWNLOAD_ALERT_PER_HOUR) {
+  return `Letoltesi kuszob elerve (EGRESSDOWNLOAD1201): a(z) ${agent} ugynok az elmult oraban ${limit} fajlt mar letoltott. ` +
+    'Tovabbi curl-letoltes csak jovahagyassal: (1) kerj jovahagyast Sanyitol: irj a sajat mappadba egy leirast (mit, hany fajlt, honnan, miert), ' +
+    `majd bash ${join(ROOT, 'scripts', 'marveen-api.sh')} approval-request ${agent} ${DOWNLOAD_BULK_CATEGORY} 3600 <leiras-fajl>; ` +
+    `jovahagyas utan: approval-consume <id> ${DOWNLOAD_BULK_CATEGORY} ${agent}; onnan 1 oraig nincs kuszob. ` +
+    '(2) Ha ez egy ismert nagy letoltos projekt, kerd marveent, hogy allitson idokorlatos kivetelt (download_bulk_until az ugynok-listadon). ' +
+    'Addig ne probald mas alakban letolteni.'
+}
+function notifyOwner(text) {
+  const cmd = process.env.BASH_EGRESS_DOWNLOAD_NOTIFY || join(ROOT, 'scripts', 'notify.sh')
+  // Detached: the hook has an 8 s budget and notify.sh may take longer; the warning is best effort.
+  const child = spawn('bash', [cmd, text], { detached: true, stdio: 'ignore' })
+  child.on('error', () => {})
+  child.unref()
+}
+const LOCAL_HOSTS =new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // One-liner URL schemes: every network scheme libcurl speaks (minus file:, and ipfs:/ipns:, which
 // resolve through a gateway, not the literal host). A one-liner reaches all of them through a curl
 // binding (PHP curl_exec, pycurl) or a stream wrapper (PHP ftps://, Perl LWP gopher://), so an
@@ -2429,6 +2726,34 @@ if (isInvokedDirectly()) {
       appendFileSync(MEASURE_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: payload?.cwd ?? process.cwd(), session: payload?.session_id ?? null, host: measured.host, path: measured.path, query: measured.query, query_len: measured.queryLength }) + '\n')
       process.exit(0)
     } catch { /* not on record: fall through to classify(), which denies the measure host */ }
+  }
+  // EGRESSDOWNLOAD1201: the download-only shape, for an agent whose own list grants it, passes on
+  // record; a record that cannot be written leaves the command to classify().
+  const grant = loadDownloadGrant()
+  if (grant) {
+    const cwd = typeof payload?.cwd === 'string' && payload.cwd.startsWith('/') ? payload.cwd : process.cwd()
+    let d = null
+    try { d = downloadOnly(payload?.tool_input?.command, grant, cwd) } catch { d = null } // classify() judges
+    if (d) {
+      const now = Date.now()
+      let extra = {}
+      let hour
+      try { hour = downloadHour(grant, now).count } catch { hour = Infinity }
+      if (hour >= DOWNLOAD_ALERT_PER_HOUR) {
+        if (bulkUntil(AGENT_VENDOR_HOSTS_PATH, now)) extra = { excused: 'project' }
+        else if (await bulkApproved(grant, Math.floor(now / 1000))) extra = { excused: 'approval' }
+        else if (d.tool === 'yt-dlp') extra = { over_threshold: true }
+        else {
+          try {
+            mkdirSync(dirname(BLOCK_LOG), { recursive: true })
+            appendFileSync(BLOCK_LOG, JSON.stringify({ ts: new Date(now).toISOString(), cwd: process.cwd(), reason: 'download-threshold', hosts: [d.host], agent: grant }) + '\n')
+          } catch { /* the deny still stands */ }
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: downloadThresholdMessage(grant) } }))
+          process.exit(0)
+        }
+      }
+      try { recordDownload(d, grant, payload?.session_id, notifyOwner, now, DOWNLOAD_LOG, DOWNLOAD_ALERT_PER_HOUR, extra); process.exit(0) } catch { /* not on record */ }
+    }
   }
   // The script-file switch is read from the OWNER's file only: an agent's own list cannot set it.
   setScriptFileMode(loadScriptFileMode())
