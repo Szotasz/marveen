@@ -52,6 +52,13 @@ export function isSubmitRequest(resourceType: string, method: string): boolean {
 
 /** How long the filler waits after the submit for the submit's request before it empties the field. */
 export const SUBMIT_GRACE_MS = 300
+/** How long the login form may take to RENDER after the first load before it is treated as absent (VAULTFIELDWAIT1211):
+ *  an Okta/OIDC widget on a page such as Ingram shows its fields several seconds after domcontentloaded. */
+export const FIELD_WAIT_MS = 12_000
+/** How long the post-submit redirect chain (e.g. an Okta SSO round-trip) may take to return to the entry's origin and
+ *  settle before the result is classified (VAULTPOSTSUBMIT1211): classifying mid-redirect on the IdP's origin would
+ *  read the IdP's own page and report a false unknown or a false success. */
+export const POST_SUBMIT_WAIT_MS = 12_000
 const PASSWORD_SELECTOR = 'input[type="password"]'
 const USERNAME_SELECTOR = [
   'input[autocomplete="username"]',
@@ -120,6 +127,41 @@ async function settle(page: Page, ms: number): Promise<void> {
   await page.waitForTimeout(Math.min(ms, 1500)).catch(() => undefined)
 }
 
+/**
+ * Wait, within the budget, for the login form to appear: a usable (same-origin) password field (a one-step form), a
+ * refused ('foreign') password field, or a username field in the top frame (a two-step form). Returns the first of
+ * these seen; {} if the budget runs out with none. The origin gates downstream decide as before -- this only waits.
+ */
+async function waitForFormField(
+  page: Page, origin: string, passSelector: string, userSelector: string, budgetMs: number,
+): Promise<{ pw?: { field: Locator; frame: Frame } | 'foreign'; user?: Locator }> {
+  const end = Date.now() + budgetMs
+  for (;;) {
+    const pw = await findPasswordField(page, origin, passSelector)
+    if (pw) return { pw }
+    const user = await firstVisible(page.mainFrame(), userSelector)
+    if (user) return { user }
+    if (page.isClosed() || Date.now() >= end) return {}
+    await page.waitForTimeout(400).catch(() => undefined)
+  }
+}
+
+/** Wait, within the budget, for a USABLE (same-origin) password field. Returns it, or 'foreign' if only a foreign one
+ *  was ever seen, or null if none appeared. Used for the second view of a two-step login (the password may render late). */
+async function waitForUsablePassword(
+  page: Page, origin: string, passSelector: string, budgetMs: number,
+): Promise<{ field: Locator; frame: Frame } | 'foreign' | null> {
+  const end = Date.now() + budgetMs
+  let last: 'foreign' | null = null
+  for (;;) {
+    const pw = await findPasswordField(page, origin, passSelector)
+    if (pw && pw !== 'foreign') return pw
+    if (pw === 'foreign') last = 'foreign'
+    if (page.isClosed() || Date.now() >= end) return last
+    await page.waitForTimeout(400).catch(() => undefined)
+  }
+}
+
 async function secondFactorShown(page: Page): Promise<boolean> {
   for (const frame of page.frames()) {
     if (await firstVisible(frame, OTP_SELECTOR)) return true
@@ -175,18 +217,22 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     // ORIGIN GATE: the top page, after every redirect, must be the entry's exact origin.
     if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
 
-    let pw = await findPasswordField(page, req.origin, passSelector)
+    // The form may render several seconds after the first load (an Okta/OIDC widget, as on Ingram): wait for a password
+    // field (one-step) or a username field (two-step) to appear, within the attempt's deadline (VAULTFIELDWAIT1211).
+    const seen = await waitForFormField(page, req.origin, passSelector, userSelector, Math.min(left(), FIELD_WAIT_MS))
+    let pw = seen.pw ?? null
     if (pw === 'foreign') return result('origin-mismatch')
     if (pw === null) {
       // A two-step login: the username first, then the password on the next view.
-      const user = await firstVisible(page.mainFrame(), userSelector)
+      const user = seen.user ?? null
       if (!user) return result('no-form')
       await user.fill(req.username, { timeout: left() })
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
       if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
       if (await secondFactorShown(page)) { keepOpen = true; return result('2fa') }
-      pw = await findPasswordField(page, req.origin, passSelector)
+      // The password step may also render slowly after the username is submitted.
+      pw = await waitForUsablePassword(page, req.origin, passSelector, Math.min(left(), FIELD_WAIT_MS))
       if (pw === 'foreign') return result('origin-mismatch')
       if (pw === null) return result('no-form')
     } else {
@@ -216,6 +262,16 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     await firstRequest
     if (!page.isClosed()) await clearPasswordFields(page)
     await settle(page, Math.min(left(), 8000))
+    // If the submit bounced through an identity provider that rendered its own page (an Okta SSO round-trip), settle may
+    // have landed on the IdP's origin; wait for the chain to return to the entry's origin before classifying, so the
+    // result is not read off the IdP's page as a false unknown or success (VAULTPOSTSUBMIT1211). A login that did not
+    // leave the origin (a wrong password, a script-driven form) is already here and skips the wait.
+    const backBy = Date.now() + Math.min(left(), POST_SUBMIT_WAIT_MS)
+    while (!page.isClosed() && originOf(page.url()) !== req.origin && Date.now() < backBy) {
+      await page.waitForLoadState('domcontentloaded', { timeout: Math.min(3000, Math.max(500, backBy - Date.now())) }).catch(() => undefined)
+      if (originOf(page.url()) === req.origin) break
+      await page.waitForTimeout(400).catch(() => undefined)
+    }
     const outcome = await classifyAfterSubmit(page, req.origin, passSelector)
     if (outcome === '2fa') keepOpen = true
     return result(outcome)
