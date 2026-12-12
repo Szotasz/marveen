@@ -1917,6 +1917,11 @@ export function initDatabase(dbPathOverride?: string): void {
   // VAULTSTARTURL1209: an optional start URL that may be on another origin (an OIDC login reached through the app's own
   // redirect). Only the filler's first navigation uses it; the password is still typed only on the entry's origin.
   try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN start_url TEXT') } catch { /* already exists */ }
+  // VAULTKEEPOPEN1210: two owner switches. keep_open_on_success leaves the tab open after a successful login (a portal
+  // that shows the content on the login page itself and keeps no session); allow_agent_url lets the agent name, per
+  // call, a page on the entry's own origin to open instead of the stored login page (a per-message link).
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN keep_open_on_success INTEGER NOT NULL DEFAULT 0') } catch { /* already exists */ }
+  try { db.exec('ALTER TABLE vault_web_logins ADD COLUMN allow_agent_url INTEGER NOT NULL DEFAULT 0') } catch { /* already exists */ }
 
   // --- Approvals (HITL) ---
   db.exec(`

@@ -1,7 +1,8 @@
 // The filler of a vault web login (VAULTLOGIN1112). It runs in the DASHBOARD process: it attaches to the calling
 // agent's own browser over CDP (127.0.0.1), opens a new tab, checks the origin, types the username, the optional extra
 // field (a company id) and the password, submits, classifies the result, clears any password field (and the extra
-// field) still on the page, and closes the tab unless a second factor is waiting for the owner. The password reaches the page only here: never an argv, a log line, a response or
+// field) still on the page, and closes the tab unless a second factor is waiting for the owner, or the login succeeded on
+// an entry whose owner asked for the tab to stay open (keepOpenOnSuccess, VAULTKEEPOPEN1210). The password reaches the page only here: never an argv, a log line, a response or
 // the agent's process.
 //
 // The limit, stated (owner decision A, Samu 83561): the agent's own browser tool can read the page while the password
@@ -26,6 +27,9 @@ export interface FillRequest {
   /** An optional third field of the same form (a company id): typed into the frame of the username, before the
    *  password. A selector that matches nothing visible there is 'no-form'. */
   extra?: { selector: string; value: string } | null
+  /** VAULTKEEPOPEN1210: leave the tab open after a success (the password fields are emptied all the same), for a
+   *  page that shows its content right after the password and keeps no session to open it again. */
+  keepOpenOnSuccess?: boolean
   /** Upper bound for the whole attempt. */
   timeoutMs?: number
 }
@@ -270,7 +274,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     if (!page.isClosed()) { await clearPasswordFields(page); await clearField(extraField) }
     await settle(page, Math.min(left(), 8000))
     const outcome = await classifyAfterSubmit(page, req.origin, passSelector)
-    if (outcome === '2fa') keepOpen = true
+    if (outcome === '2fa' || (outcome === 'success' && req.keepOpenOnSuccess === true)) keepOpen = true
     return result(outcome)
   } catch {
     // An error after the fill or the submit reports submitted (typed or submitted stays true): the caller locks on it.

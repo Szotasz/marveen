@@ -91,3 +91,9 @@ Erre való az opcionális **kezdő oldal** (`startUrl`, oszlop: `start_url`):
 - Csak a gazda állíthatja (dashboard), ugyanúgy, mint a `loginUrl`-t. Az ügynöki lista nem mutatja.
 
 A KRÉTA-példa beállítása: origó `https://idp.e-kreta.hu`, kezdő oldal `https://<intézmény>.e-kreta.hu`.
+
+### Nyitva maradó fül és hívásonkénti oldal (`keepOpenOnSuccess`, `allowAgentUrl`)
+
+Két, alapból kikapcsolt kapcsoló bejegyzésenként, csak a gazda állíthatja (dashboard, vagy `POST`/`PUT /api/vault/web-logins` a gazda munkamenetével):
+- **`keepOpenOnSuccess`** (oszlop: `keep_open_on_success`): sikeres belépés után a kitöltő NEM zárja be a fület, így az ügynök a saját böngészőjében elolvashatja az oldalt. Arra az oldalra való, amely a jelszó után ugyanazon az oldalon mutatja a tartalmat, és nem tart munkamenetet (például egy titkosított értesítő levél linkje). A jelszómezőket ilyenkor is kiüríti.
+- **`allowAgentUrl`** (oszlop: `allow_agent_url`): az ügynök a hívásban megadhatja, melyik oldalt nyissa meg (`marveen-api.sh vault-login <ügynök> <id> --url <link>`, a kérés törzsében `{"url": ...}`). Az URL ugyanazt az ellenőrzést kapja, mint a tárolt `loginUrl`: a bejegyzés pontos origóján kell lennie, felhasználónév és jelszó nélkül. Más origó `400`, kikapcsolt kapcsolónál `403`; egyik sem számít próbának (nincs megnyitás, nincs rögzítés). Az URL csak arra a hívásra szól, nem tárolódik, és a naplóba nem kerül (csak az, hogy volt-e: `urlOverride`), mert a lekérdezése egyszer használható értékeket hordoz.

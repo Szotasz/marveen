@@ -50,6 +50,9 @@ PRIORITIES = ('low', 'normal', 'high', 'urgent')
 # tts (COMTEXHELPER1205): a chat id as POST /api/voice/tts takes it (digits only: a private Telegram chat), and a
 # voice model name (hu_HU-imre-medium). The wait is above the route's own 90 s synthesis limit (routes/voice.ts).
 CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
+# vault-login --url (VAULTKEEPOPEN1210): a plain http(s) URL, no whitespace or control characters; the server decides
+# whether it is on the entry's origin.
+LOGIN_URL_RE = re.compile(r'^https?://[^\s\x00-\x1f\x7f]{1,2040}$')
 VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 TTS_TIMEOUT_S = 100
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
@@ -126,7 +129,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-comments <card-id> [--since <comment-id>] [--limit <n>] [--json]
                 (read only: the card's comments, oldest first, one per row '#id author time' then the whole text; --since keeps the ids after it, --limit the first <n> of those)
   kanban-archive <card-id> [--actor <name>]
-  vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
+  vault-login <agent> <web-login-id> [--url <url>]
+                (logs in, in the agent's own browser; prints the outcome only. --url: the page to open for this call
+                 only, on the entry's own origin, where the owner allowed it on the entry)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
                  delegate; never a username or a password)
@@ -815,10 +820,16 @@ def build_request(verb, args):
     if verb == 'vault-login':
         # VAULTLOGIN1112: the dashboard types the vault password into the agent's own browser; only the entry id goes
         # out and only the outcome comes back (success, 2fa, wrong, unknown, origin-mismatch, no-form, ...).
+        # VAULTKEEPOPEN1210: --url names the page for this call only (a per-message link); the server checks it against
+        # the entry's origin and the owner's allowAgentUrl switch. It goes in the JSON body, never in the request path.
+        url = take_opt(args, '--url')
         agent, entry = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
-        return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+        body = {}
+        if url is not None:
+            body['url'] = check(url, LOGIN_URL_RE, 'url (http(s), no spaces, at most 2048 characters)')
+        return 'POST', f'/api/vault/web-logins/{entry}/login', body, {'X-Agent-Id': agent}, {}
     if verb == 'tts':
         # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
         # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in

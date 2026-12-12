@@ -166,6 +166,15 @@ ok(all(r[0] == 2 and not r[3] for r in res), 'R12 vault-login: a bad id, a bad a
    str([(r[0], len(r[3])) for r in res]))
 rc, out, err, seen = run('vault-login', 'dani', 'shop-example-com', status=423, body='{"outcome":"locked"}')
 ok(rc == 1 and 'locked' in err, 'R13 vault-login: a locked entry exits 1 with the outcome on stderr', 'rc=%d err=%s' % (rc, err[:160]))
+# VAULTKEEPOPEN1210: --url goes in the JSON body (the server checks the origin); a non-http(s) or spaced url sends nothing.
+U = 'https://kp.example.com/portal/decode?messageUuid=abc&nonce=n1&recipientAddress=a%40b.hu'
+rc, out, err, seen = run('vault-login', 'dani', 'kp-example-com', '--url', U, body='{"outcome":"success"}')
+g, d = one(seen, 'POST', '/api/vault/web-logins/kp-example-com/login', {'url': U})
+ok(rc == 0 and g and seen[0]['headers'].get('X-Agent-Id') == 'dani', 'R13b vault-login --url: the url in the body, the path unchanged',
+   'rc=%d %s %s' % (rc, d, err[:160]))
+res = [run(*a) for a in (('vault-login', 'dani', 'x', '--url', 'javascript:alert(1)'), ('vault-login', 'dani', 'x', '--url', 'https://a b'),
+                         ('vault-login', 'dani', 'x', '--url'))]
+ok(all(r[0] == 2 and not r[3] for r in res), 'R13c vault-login --url: a bad or missing url sends nothing', str([(r[0], len(r[3])) for r in res]))
 # COMTEXHELPER1205: the list names the caller, or the server has no agent to filter for and answers [].
 rc, out, err, seen = run('vault-logins', 'dani', body='{"logins":[]}')
 g, d = one(seen, 'GET', '/api/vault/web-logins', None)

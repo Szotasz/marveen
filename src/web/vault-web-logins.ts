@@ -9,6 +9,11 @@
 // redirect, VAULTSTARTURL1209): the browser opens it first, and everything after that is gated on the entry's origin
 // exactly as without it. The password is never typed on the start URL's origin.
 //
+// Two owner switches per entry (VAULTKEEPOPEN1210), both off by default: keepOpenOnSuccess leaves the tab open after a
+// successful login, so the agent can read a page that shows its content right after the password (a portal that keeps
+// no session); allowAgentUrl lets the agent name, per call, the page to open, on the entry's own origin only (a
+// per-message link such as an encrypted mail notice). The per-call URL is never stored.
+//
 // allowed_agents: an empty list (the default) means NO agent may use the entry; the owner turns it on per entry.
 // A wrong password, and an unknown outcome after the password was submitted (VAULTUNKNOWNLOCK1129), lock the entry until
 // the owner unlocks it (no second guess that could lock the account on the site); any other non-success (2FA, an
@@ -36,6 +41,8 @@ export interface WebLoginRow {
   pass_selector: string | null
   extra_selector: string | null
   extra_label: string | null
+  keep_open_on_success?: number | null
+  allow_agent_url?: number | null
   allowed_agents: string
   locked_at: number | null
   last_result: string | null
@@ -58,6 +65,10 @@ export interface WebLogin {
   /** The optional third field (a company id): where it goes and its label. Set exactly when its secret is stored. */
   extraSelector: string | null
   extraLabel: string | null
+  /** VAULTKEEPOPEN1210: after a success the filler leaves the tab open (the password fields are still emptied). */
+  keepOpenOnSuccess: boolean
+  /** VAULTKEEPOPEN1210: the agent may pass a per-call url on the entry's own origin (normalizeLoginUrl). */
+  allowAgentUrl: boolean
   allowedAgents: string[]
   lockedAt: number | null
   lastResult: string | null
@@ -97,6 +108,8 @@ function toWebLogin(r: WebLoginRow): WebLogin {
     passSelector: r.pass_selector,
     extraSelector: r.extra_selector ?? null,
     extraLabel: r.extra_label ?? null,
+    keepOpenOnSuccess: r.keep_open_on_success === 1,
+    allowAgentUrl: r.allow_agent_url === 1,
     allowedAgents: parseAgents(r.allowed_agents),
     lockedAt: r.locked_at,
     lastResult: r.last_result,
@@ -202,7 +215,24 @@ export interface WebLoginInput {
   /** Required while the entry has an extra value. */
   extraSelector?: unknown
   extraLabel?: unknown
+  /** Booleans only; omitted keeps the stored value (false on create). */
+  keepOpenOnSuccess?: unknown
+  allowAgentUrl?: unknown
   allowedAgents?: unknown
+}
+
+const FLAGS = [['keepOpenOnSuccess', 'keep_open_on_success'], ['allowAgentUrl', 'allow_agent_url']] as const
+
+/** The owner switches the input sets: a boolean each, or an error for anything else. Omitted ones are left out. */
+function planFlags(input: WebLoginInput): Array<[string, number]> | WebLoginWriteError {
+  const out: Array<[string, number]> = []
+  for (const [key, col] of FLAGS) {
+    const v = input[key]
+    if (v === undefined) continue
+    if (typeof v !== 'boolean') return { error: `${key} must be true or false`, status: 400 }
+    out.push([col, v ? 1 : 0])
+  }
+  return out
 }
 
 type ExtraPlan =
@@ -285,6 +315,9 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (!allowed) return { error: 'allowedAgents must list known sub-agents only', status: 400 }
   const extra = planExtra(input, { value: false, selector: null, label: null })
   if ('error' in extra) return extra
+  const flags = planFlags(input)
+  if ('error' in flags) return flags
+  const flag = (col: string): number => flags.find(([c]) => c === col)?.[1] ?? 0
 
   const base = slugFromOrigin(origin)
   let id = base
@@ -296,10 +329,12 @@ export function createWebLogin(input: WebLoginInput, knownAgents: readonly strin
   if (withExtra) setSecret(webLoginExtraSecretId(id), `Web login extra: ${origin} (${username})`, extra.value!)
   const now = Math.floor(Date.now() / 1000)
   getDb().prepare(
-    `INSERT INTO vault_web_logins (id, origin, username, login_url, start_url, user_selector, pass_selector, extra_selector, extra_label, allowed_agents, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO vault_web_logins (id, origin, username, login_url, start_url, user_selector, pass_selector, extra_selector, extra_label,
+       keep_open_on_success, allow_agent_url, allowed_agents, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, origin, username, loginUrl, startUrl, userSelector ?? null, passSelector ?? null,
-    withExtra ? extra.selector : null, withExtra ? extra.label : null, JSON.stringify(allowed), now, now)
+    withExtra ? extra.selector : null, withExtra ? extra.label : null,
+    flag('keep_open_on_success'), flag('allow_agent_url'), JSON.stringify(allowed), now, now)
   return getWebLogin(id)!
 }
 
@@ -338,6 +373,9 @@ export function updateWebLogin(id: string, input: WebLoginInput, knownAgents: re
     if (!allowed) return { error: 'allowedAgents must list known sub-agents only', status: 400 }
     sets.push('allowed_agents = ?'); vals.push(JSON.stringify(allowed))
   }
+  const flags = planFlags(input)
+  if ('error' in flags) return flags
+  for (const [col, v] of flags) { sets.push(`${col} = ?`); vals.push(v) }
   const extra = planExtra(input, { value: existing.extraSelector !== null, selector: existing.extraSelector, label: existing.extraLabel })
   if ('error' in extra) return extra
   if (input.password !== undefined) {
