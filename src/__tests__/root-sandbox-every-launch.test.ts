@@ -1,5 +1,5 @@
 import { launchCodeLines, missingLaunchGuard } from './helpers/launch-contract.js'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,6 +9,11 @@ import { ROOT_SANDBOX_ENV } from '../web/root-sandbox-env.js'
 import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 import { buildRemoteLaunchCommand } from '../web/ssh-tmux.js'
+
+// These shell fixtures exercise the root guard with a fake CLI before any build.
+// The separate api-helper suites cover the preflight; keep its neutral prefix
+// here so the real respawn command still runs without requiring dist/.
+vi.mock('../web/api-helper-launch-command.js', () => ({ apiHelperLaunchPrefix: () => '' }))
 
 // ROOTRESPAWN1001 (customer report 2026-10-01, measured in a root container on
 // claude 2.1.287): as uid 0, `claude --dangerously-skip-permissions` exits 1 with
