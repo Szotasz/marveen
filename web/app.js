@@ -8682,6 +8682,40 @@ async function removeAllowed(kind, id) {
 
 document.getElementById('chRefreshAllowedBtn').addEventListener('click', refreshAllowedList)
 
+// INVITELINKLIST1201: the links of the invites made in this page, by token. The list shows the server's link and
+// falls back to this one, so a freshly made invite always shows its link and its copy button.
+const inviteLinksByToken = new Map()
+
+// INVITELINKLIST1201: copy that also works on a plain-http dashboard (a Tailscale address is no secure context, so
+// navigator.clipboard is missing there): the clipboard API when it is usable, else a selected textarea and
+// execCommand('copy'). The textarea stays inside the viewport (iOS Safari does not copy an off-screen selection).
+async function copyTextToClipboard(text) {
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // fall back to the textarea below
+    }
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px'
+  document.body.appendChild(ta)
+  let ok = false
+  try {
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  document.body.removeChild(ta)
+  return ok
+}
+
 async function refreshInvites() {
   if (!currentAgent) return
   const listEl = document.getElementById('chInviteList')
@@ -8701,16 +8735,17 @@ async function refreshInvites() {
       const status = inv.used
         ? `<span class="tg-allowed-kind" style="background:rgba(180,180,180,0.15); color:var(--text-muted);">${t('channel.invite.used_badge')}</span>`
         : `<span class="tg-allowed-kind tg-allowed-kind-group">${t('channel.invite.active_badge', { min: expiresIn })}</span>`
-      const linkHtml = safeHref(inv.deepLink)
-        ? `<a href="${escapeHtml(safeHref(inv.deepLink))}" target="_blank" class="tg-allowed-id" style="text-decoration:underline;">${escapeHtml(inv.deepLink)}</a>`
+      const deepLink = inv.deepLink || inviteLinksByToken.get(inv.token)
+      const linkHtml = safeHref(deepLink)
+        ? `<a href="${escapeHtml(safeHref(deepLink))}" target="_blank" class="tg-allowed-id tg-invite-link" style="text-decoration:underline;">${escapeHtml(deepLink)}</a>`
         : `<span class="tg-allowed-id">${t('channel.invite.no_username')}</span>`
       item.innerHTML = `
-        <div class="tg-allowed-meta" style="flex-wrap:wrap; gap:6px;">
+        <div class="tg-allowed-meta tg-invite-meta" style="flex-wrap:wrap; gap:6px;">
           ${status}
           ${linkHtml}
         </div>
-        <div style="display:flex; gap:6px;">
-          ${inv.deepLink && !inv.used ? `<button class="btn-secondary btn-compact" data-link="${escapeHtml(inv.deepLink)}" style="padding:4px 10px; font-size:11px; margin:0;">${t('common.btn.copy_btn')}</button>` : ''}
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          ${deepLink && !inv.used ? `<button class="btn-secondary btn-compact" data-link="${escapeHtml(deepLink)}" style="padding:4px 10px; font-size:11px; margin:0;">${t('common.btn.copy_btn')}</button>` : ''}
           <button class="btn-icon-danger" title="${t('channel.btn.revoke')}" data-token="${escapeHtml(inv.token)}">&times;</button>
         </div>
       `
@@ -8718,8 +8753,8 @@ async function refreshInvites() {
       if (copyBtn) {
         copyBtn.addEventListener('click', async (e) => {
           const link = e.currentTarget.getAttribute('data-link')
-          try { await navigator.clipboard.writeText(link); showToast(t('common.toast.copied'), 'success') }
-          catch { showToast(t('common.toast.copy_failed'), 'error') }
+          if (await copyTextToClipboard(link)) showToast(t('common.toast.copied'), 'success')
+          else showToast(t('common.toast.copy_failed'), 'error')
         })
       }
       const revokeBtn = item.querySelector('button[data-token]')
@@ -8744,8 +8779,9 @@ async function generateInvite() {
     }
     const data = await res.json()
     if (data.deepLink) {
-      try { await navigator.clipboard.writeText(data.deepLink); showToast(t('channel.toast.invite_copied'), 'success') }
-      catch { showToast(t('channel.toast.invite_created')) }
+      if (data.token) inviteLinksByToken.set(data.token, data.deepLink)
+      if (await copyTextToClipboard(data.deepLink)) showToast(t('channel.toast.invite_copied'), 'success')
+      else showToast(t('channel.toast.invite_created'))
     } else {
       showToast(t('channel.toast.invite_pending'))
     }
@@ -13141,6 +13177,14 @@ function _webLoginResultText(result) {
   return text === key ? result : text
 }
 
+// VAULTFALSESUCCESS1211: why a locked entry was locked, in words; '' for an unknown or missing code.
+function _webLoginReasonText(reason) {
+  if (!reason) return ''
+  const key = 'vault.weblogin.reason.' + reason
+  const text = t(key)
+  return text === key ? '' : text
+}
+
 function renderWebLogins() {
   const cards = document.getElementById('webLoginCards')
   const empty = document.getElementById('webLoginEmpty')
@@ -13175,6 +13219,7 @@ function renderWebLogins() {
         </div>
         ${e.hasExtra ? `<div class="ssh-card-row web-login-extra"><span>${escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))}</span></div>` : ''}
         <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
+        ${e.locked && _webLoginReasonText(e.lastReason) ? `<div class="ssh-card-row web-login-locked-reason" role="note"><span>${escapeHtml(t('vault.weblogin.card.locked_reason', { reason: _webLoginReasonText(e.lastReason) }))}</span></div>` : ''}
       </div>
       <div class="ssh-card-footer">
         <div class="ssh-card-actions web-login-actions">

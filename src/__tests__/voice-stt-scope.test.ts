@@ -203,7 +203,7 @@ const unitKills = () => fake.recs.filter((r) => r.cmd === 'systemctl')
 const FILE_A = 'FILEAAAAAAAA01'
 const FILE_B = 'FILEBBBBBBBB02'
 
-const ENV_NAMES = ['MARVEEN_WHISPER_MODEL', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']
+const ENV_NAMES = ['MARVEEN_WHISPER_MODEL', 'MARVEEN_WHISPER_DEVICE', 'MARVEEN_WHISPER_COMPUTE_TYPE', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']
 const savedEnv: Record<string, string | undefined> = {}
 
 function pinLinux(): () => void {
@@ -529,6 +529,39 @@ describe('STT spawn scope: cgroup isolation + single-flight', () => {
       expect(a).not.toContain('--setenv=no_proxy')
       expect(a).not.toContain('--setenv=https_proxy')
       expect(a.slice(unitIdx + 1)).toEqual([VENV(), VTOOLS(), 'transcribe', FILE_A, paths.stateDir])
+    } finally {
+      restore()
+    }
+  })
+
+  it('T1c: the whisper device and compute type reach the unit by NAME, and only when they are set (#3462)', async () => {
+    // Regresses if: the transient unit does not get MARVEEN_WHISPER_DEVICE / MARVEEN_WHISPER_COMPUTE_TYPE
+    // (it does not inherit the dashboard's environ, so the setting would silently do nothing), or a value
+    // reaches argv, or an unset name is forwarded anyway.
+    const restore = pinLinux()
+    try {
+      process.env.MARVEEN_STT_MODE = 'systemd'
+      const voice = await loadVoice()
+      await voice.transcribeVoiceFile(FILE_A, paths.stateDir)
+      const unset = isolatedSpawns()[0].args
+      expect(unset).not.toContain('--setenv=MARVEEN_WHISPER_DEVICE')
+      expect(unset).not.toContain('--setenv=MARVEEN_WHISPER_COMPUTE_TYPE')
+
+      process.env.MARVEEN_WHISPER_DEVICE = 'cuda'
+      process.env.MARVEEN_WHISPER_COMPUTE_TYPE = 'int8_float16'
+      await voice.transcribeVoiceFile(FILE_B, paths.stateDir)
+      const a = isolatedSpawns()[1].args
+      const unitIdx = a.findIndex((x) => x.startsWith('--unit='))
+      const d = a.indexOf('--setenv=MARVEEN_WHISPER_DEVICE')
+      const c = a.indexOf('--setenv=MARVEEN_WHISPER_COMPUTE_TYPE')
+      expect(d).toBeGreaterThan(-1)
+      expect(c).toBeGreaterThan(-1)
+      expect(d).toBeLessThan(unitIdx)
+      expect(c).toBeLessThan(unitIdx)
+      for (const x of a) {
+        expect(x).not.toContain('cuda')
+        expect(x).not.toContain('int8_float16')
+      }
     } finally {
       restore()
     }

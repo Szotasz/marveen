@@ -67,11 +67,11 @@ describe('per-agent engine pilot', () => {
     expect(resolveAgentEngine('')).toBe('claude')
     expect(validateAgentEngine({})).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
     const source = readFileSync(join(root, 'src/web/agent-process.ts'), 'utf-8')
-    // Upstream develop adds ${disallowedToolsFlag()} after --model (#2987); it has its own pin (agent-disallowed-tools.test.ts), so the golden compares the line without it.
-    const expression = originalAgentLaunchLine(source).split('=> ')[1].replace('${disallowedToolsFlag()}', '')
+    // Upstream's disallowed-tools and connectors exports retain their dedicated pins.
+    const expression = originalAgentLaunchLine(source).split('=> ')[1].replace('${disallowedToolsFlag()}', '').replace('${connectorsHuEnv}', '')
     const golden = JSON.parse(readFileSync(join(root, 'src/__tests__/fixtures/agent-engine/claude-command.json'), 'utf-8')).expression
     // The captured pre-change expression includes every env component and flag.
-    const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
+    const names = ['umaskPrefix', 'venvPathPrefix', 'unsetTokens', 'stateFence', 'autoUpdaterEnv', 'byoUnsetEnv', 'promptSuggestionEnv', 'mcpEnv', 'channelSetup', 'apiKeyEnv', 'claudeConfigEnv', 'helperTokenEnvPiece', 'agentEgressEnv', 'oauthTokenEnv', 'providerEnv', 'stateObserverEnv', 'connectorsHuEnv', 'codeModeEnv', 'launchCwd', 'claudeBin', 'continueFlag', 'skipFlag', 'model', 'shSingleQuote', 'channelFlag', 'worksourceFlags', 'bashSandboxFlag']
     const values = names.map(name => name === 'claudeBin' ? () => '/bin/claude' : name === 'shSingleQuote' ? (s: string) => `'${s}'` : `<${name}>`)
     const composeExpression = (expr: string) => new Function(...names, `return ${expr}`)(...values)
     expect(composeExpression(expression)).toBe(composeExpression(golden))
@@ -92,7 +92,7 @@ describe('per-agent engine pilot', () => {
       const target = { host: null, runAsUser: null }
       const prefix = apiHelperLaunchPrefix('/synthetic/project', 'worker', flags, '/bin/claude', target)
       const actual = new Function(...names, 'apiHelperLaunchPrefix', 'PROJECT_ROOT', 'name', 'apiHelperFlags', 'startTarget', `return ${current}`)(...actualValues, apiHelperLaunchPrefix, '/synthetic/project', 'worker', flags, target)
-      const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools())
+      const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools()).replace('<codeModeEnv>', '<connectorsHuEnv><codeModeEnv>')
       expect(prefix).toContain("'worker' '/bin/claude' " + flags + ' && ')
       expect(actual).toBe(original.replace(' && /bin/claude ', ' && ' + prefix + '/bin/claude '))
       expect(actual.split(prefix)).toHaveLength(2)
