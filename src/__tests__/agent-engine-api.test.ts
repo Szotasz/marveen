@@ -392,6 +392,15 @@ describe('engine boundary store through the owner routes', () => {
     expect(readAgentEngineConfig('put-smuggle').codexSandbox).toBe('relay')
   })
 
+  it('a switch to Codex takes the sandbox from the PUT and the default, never from the agent file', async () => {
+    const dir = codexAgent('switch-smuggle')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'claude', codexSandbox: 'full-access' }))
+    seedEngineBoundary(storeDir, 'switch-smuggle', { engine: 'claude' })
+    const home = join(sandbox, 'switch-smuggle-home')
+    expect((await request('/api/agents/switch-smuggle', 'PUT', { engine: 'codex', codexConfigDir: home })).status).toBe(200)
+    expect(await record('switch-smuggle')).toEqual({ engine: 'codex', codexConfigDir: home, codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api' })
+  })
+
   it('the review lists pending and carried-over records, for the owner only', async () => {
     seedEngineBoundary(storeDir, 'review-carried', { engine: 'codex', codexConfigDir: join(sandbox, 'rc-home'), codexSandbox: 'relay' }, { origin: 'migration' })
     seedEngineBoundary(storeDir, 'review-pending', { engine: 'codex', codexConfigDir: join(sandbox, 'rp-home'), codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
