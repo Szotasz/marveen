@@ -632,6 +632,18 @@ export function readAgentStateObserver(name: string): boolean {
   return false
 }
 
+// Opt-in per-agent export of the connectors.hu vault token (default OFF).
+// When true the launcher exports CONNECTORS_HU_TOKEN into this agent's session
+// (see connectors-hu-token-env.ts). Anything but a literal `true` is off.
+export function readAgentConnectorsHuToken(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    return config.connectorsHuToken === true
+  } catch { /* fall through */ }
+  return false
+}
+
 // ---- per-agent sender-role gate (hook wiring) --------------------------------
 //
 // The gate itself is scripts/hooks/sender-role-gate.py, a PreToolUse hook that
