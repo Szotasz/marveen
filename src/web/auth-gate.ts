@@ -438,6 +438,9 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
   { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
+  // DESKTOPLEASE1206: the route checks the desktop's allowed agents and the holder; the endpoint is never in an answer.
+  { methods: ['GET'], pattern: /^\/api\/desktops$/, why: 'desktop list: only the desktops that allow the caller, never the endpoint (DESKTOPLEASE1206)' },
+  { methods: ['POST'], pattern: /^\/api\/desktops\/[a-z0-9-]{1,64}\/(?:lease|release|tools|call)$/, why: 'lease, release or use a leased desktop; the route checks the allowed agents, the holder and the lease key (DESKTOPLEASE1206)' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },
@@ -938,6 +941,20 @@ export function requestAddress(req: http.IncomingMessage): string {
   return String(req.socket?.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '')
 }
 
+// ---- Desktop device key (DESKTOPPAIR1207) ------------------------------------------
+// A 'desktop' scoped key is held by a paired desktop machine. It may withdraw its own pairing and nothing else, on
+// ANY path (public and static ones included): the uninstaller calls it so the server forgets the machine.
+export const DESKTOP_KEY_ALLOWED = { method: 'POST', path: '/api/desktops/self/unpair' } as const
+
+/** Whether a desktop key's request may proceed; false once the 403 is written. */
+export function desktopKeyGate(res: http.ServerResponse, path: string, method: string, device: string): boolean {
+  if (method === DESKTOP_KEY_ALLOWED.method && path === DESKTOP_KEY_ALLOWED.path) return true
+  logger.warn({ device, rule: 'device-key-scope', method, path }, 'desktop device key: request refused (403)')
+  res.writeHead(403, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify({ error: `a desktop device key may only withdraw its own pairing (${method} ${path} refused)`, rule: 'device-key-scope', device }))
+  return false
+}
+
 function writeCompanionRefusal(res: http.ServerResponse, status: number, device: string, rule: string, reason: string, method: string, path: string): void {
   logger.warn({ device, rule, method, path, reason, status }, 'companion device key: request refused')
   res.writeHead(status, { 'Content-Type': 'application/json', ...(status === 429 ? { 'Retry-After': '3600' } : {}) })
@@ -1058,6 +1075,10 @@ export async function gateRequest(
   // MVDKSCOPE917: a messenger key, on EVERY path (public and static ones included).
   if (auth.kind === 'device' && auth.scope === 'messenger') {
     return (await messengerGate(req, res, url, path, method, auth.device, opts.mainAgentId, opts.identityLookups ?? dbIdentityLookups)) ? auth : null
+  }
+  // DESKTOPPAIR1207: a desktop key, on EVERY path (public and static ones included).
+  if (auth.kind === 'device' && auth.scope === 'desktop') {
+    return desktopKeyGate(res, path, method, auth.device) ? auth : null
   }
   // FIGURAKULCS1125: a companion key, on EVERY path (public and static ones included).
   if (auth.kind === 'device' && auth.scope === 'companion') {

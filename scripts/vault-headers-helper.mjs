@@ -45,6 +45,11 @@ for (const arg of process.argv.slice(2)) {
     process.stderr.write(`vault-headers-helper: refused, web login passwords are not sent as headers: "${vaultId}"\n`)
     continue
   }
+  // DESKTOPLEASE1206: a desktop endpoint never leaves as a header either.
+  if (vaultId.toLowerCase().startsWith('desktop-endpoint-')) {
+    process.stderr.write(`vault-headers-helper: refused, desktop endpoints are not sent as headers: "${vaultId}"\n`)
+    continue
+  }
   // VAULTSZELES826: an SSH private key never leaves as an HTTP header to a remote server
   // (same rule as isSshPrivateKeyId in vault-acl.ts).
   if (vaultId.startsWith('ssh-key-')) {

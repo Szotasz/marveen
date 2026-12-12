@@ -177,5 +177,8 @@
  "tuFormatTokens::return::String(n)": "SAFE-NUM [n=8]: isNaN(n) returns '0' first, so only a value that converts to a number reaches String(n)",
  "tuGetColor::style::TU_COLORS[agent] || tuAssignedColors[agent] || '#64748b'": "SAFE-CONST [n=4]: color = tuGetColor(a): TU_COLORS / tuAssignedColors palette (hex or generated hsl()) or \"#64748b\"; agent name is only a lookup key. A key like \"constructor\" would yield native-fun",
  "tuGetModelColor::style::TU_MODEL_COLORS[idx % TU_MODEL_COLORS.length]": "SAFE-CONST [n=1]: fixed TU_MODEL_COLORS palette indexed by a number",
- "runOutcomeCell::attr:class::RUN_OUTCOME_CLASS[run.outcome] || 'badge-paused'": "SAFE-CONST [n=1]: RUN_OUTCOME_CLASS map or literal 'badge-paused'; outcome values are server-written TaskRunOutcome strings"
+ "runOutcomeCell::attr:class::RUN_OUTCOME_CLASS[run.outcome] || 'badge-paused'": "SAFE-CONST [n=1]: RUN_OUTCOME_CLASS map or literal 'badge-paused'; outcome values are server-written TaskRunOutcome strings",
+ "_desktopTime::text::date.toLocaleString(locale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(/\\s/g, '\\u00a0')": "SAFE-NUM [n=1]: a Date formatted by toLocaleString, its spaces made no-break (DESKTOPPAIRUI1208)",
+ "renderDesktops>cb:cards.innerHTML = _desktops.map(d => {::attr:class::({ online: 'ok', offline: 'missing', orphaned: 'expired' })[d.pairing.status] || ''": "SAFE-CONST [n=1]: class from a fixed literal map keyed by the pairing status, literal fallback (DESKTOPPAIR1207)",
+ "wireDesktopPairing>cb:document.getElementById('desktopPairSubmit')?.addEventListener('click', async ()::innerHTML=::qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })": "SAFE-CONST [n=1]: SVG built by the SRI-pinned qrcode library from the bundle the owner pair route returned; the library emits only rect paths, no text of the input (DESKTOPPAIR1207)"
 }

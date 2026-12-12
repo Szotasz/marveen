@@ -373,6 +373,35 @@ export function restrictOptionsWithServices(webPort: number, servicePorts: numbe
   return `restrict,port-forwarding,${permits}${listenLimitOption(listenLimit)},command="/bin/false"`
 }
 
+// ---------------------------------------------------------------------------
+// Desktop pairing (DESKTOPPAIR1207): the machine dials OUT and exposes its local
+// MCP endpoint on this server's loopback with a remote forward (-R). The line
+// keeps the Bridge's restrict + forced /bin/false and adds ONE permitlisten.
+//
+// Measured on OpenSSH 8.2, 8.9, 9.2, 9.6 and 10.0 (Debian/Ubuntu builds, 2026-12-07, 550 cases): permitlisten narrows a
+// TCP -R to exactly the named address:port; permitopen narrows -L only, so
+// without it -L is wide open -- the dashboard permitopen stays in the line for
+// that reason as well as for the uninstaller's self-unpair call. A unix-socket
+// -R is NOT caught by any key option: only `AllowStreamLocalForwarding no` in
+// sshd_config closes it (docs/desktop-bridge.md). The client must request the
+// forward as 127.0.0.1:<port>; "localhost" or no address is refused.
+// ---------------------------------------------------------------------------
+
+export function desktopRestrictOptions(webPort: number, listenPort: number): string {
+  return `restrict,port-forwarding,permitopen="127.0.0.1:${webPort}",permitlisten="127.0.0.1:${listenPort}",command="/bin/false"`
+}
+
+export function buildDesktopRestrictedLine(parsed: ParsedKey, webPort: number, listenPort: number): string {
+  return `${desktopRestrictOptions(webPort, listenPort)} ${parsed.keyType} ${parsed.base64} ${parsed.comment}`
+}
+
+/** True when an authorized_keys options field is a desktop pairing: it carries a permitlisten other than the Bridge's
+ *  own listen limit (`127.0.0.1:PERMITLISTEN_PORT`, BRIDGEPERMITLISTENFIX1207), which every Bridge line now has. */
+export function isDesktopOptions(optionsField: string): boolean {
+  const bridgeLimit = `127.0.0.1:${PERMITLISTEN_PORT}`
+  return [...optionsField.matchAll(/(?:^|,)permitlisten=("[^"]*"|[^,]*)/g)].some((m) => m[1]!.replace(/^"|"$/g, '') !== bridgeLimit)
+}
+
 const PERMITOPEN_RE = /permitopen="127\.0\.0\.1:(\d{1,5})"/g
 
 /** The service ports (webPort excluded) currently granted by an options
@@ -421,6 +450,8 @@ export function rewriteServicePorts(
     // (no spaces inside the options we author). Anything else with our comment
     // is not ours to rewrite.
     if (fields.length !== 4 || fields[1] !== ACCEPTED_KEY_TYPE) return line
+    // A desktop line's permitlisten is not a service port: rebuilding the options here would drop it.
+    if (isDesktopOptions(fields[0])) return line
     found = true
     before = extractServicePorts(fields[0], webPort)
     return `${restrictOptionsWithServices(webPort, ports, listenLimit)} ${fields[1]} ${fields[2]} ${fields[3]}`
@@ -471,6 +502,8 @@ export function upgradeListenLimit(existing: string): ListenLimitUpgrade {
     if (fields.length !== 4 || fields[1] !== ACCEPTED_KEY_TYPE) return line
     if (!fields[3].startsWith(COMMENT_PREFIX) || !isInstallId(fields[3].slice(COMMENT_PREFIX.length))) return line
     const installId = fields[3].slice(COMMENT_PREFIX.length)
+    // A desktop pairing's line has its own permitlisten from the start: not a Bridge line to upgrade, nor hand-edited.
+    if (isDesktopOptions(fields[0])) return line
     const ports = [...fields[0].matchAll(PERMITOPEN_RE)].map((m) => Number(m[1]))
     const shape = (limit: boolean) => restrictOptionsWithServices(ports[0], ports.slice(1), limit)
     if (ports.length === 0 || (fields[0] !== shape(false) && fields[0] !== shape(true))) {
@@ -707,8 +740,47 @@ export function buildBundle(input: ConnectionBundleInput): ConnectionBundle {
   }
 }
 
+export interface DesktopBundleInput extends ConnectionBundleInput {
+  hostKey: string
+  webPort: number
+  desktopId: string
+  listenPort: number
+  /** This server's request-signing public key (raw ed25519, base64): the app accepts only requests it signed. */
+  serverSignKey: string
+  dashboardToken: string
+}
+
+/** A desktop bundle: the connection fields plus where the machine must listen and whose requests its MCP takes. A
+ *  SECRET (dashboardToken), handed to the machine once. */
+export interface DesktopBundle extends Omit<ConnectionBundle, 'kind'> {
+  kind: 'desktop'
+  hostKey: string
+  desktopId: string
+  listenPort: number
+  serverSignKey: string
+  dashboardToken: string
+}
+
+export function buildDesktopBundle(input: DesktopBundleInput): DesktopBundle {
+  return {
+    format: BUNDLE_FORMAT,
+    kind: 'desktop',
+    displayName: input.displayName,
+    host: input.host,
+    sshPort: input.sshPort,
+    sshUser: input.sshUser,
+    remotePort: input.webPort,
+    hostKey: input.hostKey,
+    installId: input.installId,
+    desktopId: input.desktopId,
+    listenPort: input.listenPort,
+    serverSignKey: input.serverSignKey,
+    dashboardToken: input.dashboardToken,
+  }
+}
+
 /** Encode a bundle as a single-line base64 string. */
-export function encodeBundle(bundle: ConnectionBundle): string {
+export function encodeBundle(bundle: ConnectionBundle | DesktopBundle): string {
   return Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64')
 }
 

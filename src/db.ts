@@ -1895,6 +1895,51 @@ export function initDatabase(dbPathOverride?: string): void {
       updated_at INTEGER NOT NULL
     )
   `)
+  // DESKTOPLEASE1206: remote desktops an agent leases for a limited time. The endpoint URL (a secret) lives in the
+  // vault as desktop-endpoint-<id> only: there is NO endpoint column. An empty allowed_agents ('[]', the default)
+  // means no agent may lease the desktop. At most one lease row per desktop has ended_at IS NULL (the partial unique
+  // index); a lease is live while expires_at > now and is ended by the holder, the owner, the next lease call
+  // (lazily) or the 60 s sweep. All times are unix seconds.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS desktops (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL DEFAULT '',
+      allowed_agents TEXT NOT NULL DEFAULT '[]',
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS desktop_leases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      desktop_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      end_reason TEXT,
+      key_hash TEXT
+    )
+  `)
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_desktop_leases_live ON desktop_leases(desktop_id) WHERE ended_at IS NULL')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_desktop_leases_open_expiry ON desktop_leases(expires_at) WHERE ended_at IS NULL')
+  // DESKTOPPAIR1207: a desktop paired from the dashboard (the machine dials out over SSH and exposes its MCP on
+  // 127.0.0.1:listen_port here). The machine is identified by its key's install id, never by a source address.
+  // last_seen_at: the last sweep that found the forward listening (null: never). All times are unix seconds.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS desktop_pairings (
+      desktop_id TEXT PRIMARY KEY,
+      install_id TEXT NOT NULL UNIQUE,
+      listen_port INTEGER NOT NULL UNIQUE,
+      device_key_id INTEGER,
+      created_at INTEGER NOT NULL,
+      last_seen_at INTEGER,
+      key_sha256 TEXT
+    )
+  `)
+  // Review 3 (Troy): the sha256 of the paired SSH key; installs that created the table before it get the column.
+  try { db.exec('ALTER TABLE desktop_pairings ADD COLUMN key_sha256 TEXT') } catch { /* already exists */ }
   // Migrations for installs that ran earlier schema versions. MUST run before
   // the ssh_key_id index below: on an install where vault_ssh_servers already
   // existed (pre-dating this column), CREATE TABLE IF NOT EXISTS above is a
