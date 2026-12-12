@@ -15,8 +15,8 @@
 //   - the lock record (<store>/.heavy-job.lock, "token=.. pid=<gate pid>
 //     unit=.. since=.. label=<label> ..."): the RUNNING job. The record
 //     outlives the job, so the pid must be alive and still a heavy-job-gate
-//     process (pid reuse). The side-lane lock (<lock>.side, same record
-//     format) holds the job running beside it, read the same way;
+//     process (pid reuse). The side-lane locks (<lock>.side, .side2, .side3, same record
+//     format) hold the jobs running beside it, read the same way;
 //   - the FIFO queue (<store>/.heavy-job-queue/*.ticket, JSON {pid, start,
 //     label, ...}): the QUEUED jobs, judged exactly like the gate judges a
 //     ticket (alive, not a zombie, same start time).
@@ -169,8 +169,8 @@ function cleanLabel(v: unknown): string {
 export function liveGatedJobs(deps: HeavyJobDeps, paths: HeavyJobPaths): GatedJob[] {
   const jobs: GatedJob[] = []
   const seen = new Set<number>()
-  // the gate's side_lock_path(): lock_path() + ".side"
-  for (const lock of [paths.lock, `${paths.lock}.side`]) {
+  // the gate's side_lock_paths(): lock_path() + ".side", ".side2", ".side3" (SIDE_SLOTS)
+  for (const lock of [paths.lock, `${paths.lock}.side`, `${paths.lock}.side2`, `${paths.lock}.side3`]) {
     const lockText = deps.readFile(lock)
     if (!lockText) continue
     const rec = parseLockRecord(lockText)
