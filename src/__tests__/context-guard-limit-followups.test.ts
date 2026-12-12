@@ -103,6 +103,7 @@ vi.mock('../web/active-model.js', async () => {
   h.readTail = vi.fn(() => h.tail)
   return {
     readContextTokensFromProjectDir: () => h.contextTokens,
+    readAutoCompactPointFromProjectDir: () => null,
     readActiveModelFromProjectDir: () => null,
     readTranscriptMtimeFromProjectDir: () => h.transcriptMtime,
     readTranscriptTailFromProjectDir: (...a: unknown[]) => h.readTail(...a),

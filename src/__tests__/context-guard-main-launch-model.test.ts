@@ -61,7 +61,7 @@ vi.mock('../web/context-guard-store.js', async () => {
 })
 
 const { measurePct } = await import('../web/context-guard-runner.js')
-const { withLaunchWindowMarker, contextLimitForModel } = await import('../context-guard.js')
+const { withLaunchWindowMarker, contextLimitForModel, DEFAULT_1M_COMPACT_POINT } = await import('../context-guard.js')
 
 const pct = (name: string, limit: number | null = null) => measurePct(name, limit, { learn: false })
 
@@ -97,8 +97,10 @@ describe('the runner sizes the main agent by its launch id', () => {
     expect(contextLimitForModel('claude-fable-5-2[1m]')).toBe(1_000_000)
   })
 
-  it('launched with [1m]: the same tokens are 15 percent, not 75', () => {
-    expect(pct('marveen')).toBeCloseTo(TOKENS / 1_000_000)
+  // CGCOMPACT1212: a 1M window is measured against where the CLI compacts it (the documented default when nothing is
+  // set or measured), still far from the 75 percent of the bare id.
+  it('launched with [1m]: the same tokens are 41 percent, not 75', () => {
+    expect(pct('marveen')).toBeCloseTo(TOKENS / DEFAULT_1M_COMPACT_POINT)
   })
 
   it('launched without the marker: 200k, as before', () => {
@@ -119,7 +121,7 @@ describe('the runner sizes the main agent by its launch id', () => {
   it('a sub-agent is sized by its own configured model, never by the main launch id', () => {
     expect(pct('sub')).toBeCloseTo(TOKENS / 200_000)
     subModel = 'claude-fable-5-2[1m]'
-    expect(pct('sub')).toBeCloseTo(TOKENS / 1_000_000)
+    expect(pct('sub')).toBeCloseTo(TOKENS / DEFAULT_1M_COMPACT_POINT)
   })
 
   it('a pinned limitTokens still wins', () => {
