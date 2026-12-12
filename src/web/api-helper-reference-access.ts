@@ -140,6 +140,10 @@ function readRuleMayMatch(rule: string, target: string, launch: ApiHelperLaunchC
   if (!rule.endsWith(')')) return true
   const pattern = rule.slice(5, -1)
   if (!pattern || pattern === '*' || /[{}\[\]!?\\]/.test(pattern)) return true
+  // Relative gitignore rules can match at any depth; a single slash also
+  // depends on settings-source provenance, absent from the merged policy.
+  // Keep the complete inline fallback rather than prove access incorrectly.
+  if (!pattern.startsWith('//') && !pattern.startsWith('~/')) return true
   if (pattern.startsWith('~/') && (!launch.env.HOME || !isAbsolute(launch.env.HOME))) return true
   const absolute = pattern.startsWith('//') ? pattern.slice(1)
     : pattern.startsWith('~/') ? join(launch.env.HOME ?? '', pattern.slice(2))
