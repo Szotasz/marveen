@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { CHANNEL_TOKEN_UNSET } from '../web/agent-engine.js'
+import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
 
 const harness = vi.hoisted(() => ({
   calls: [] as { file: string; args: string[]; env?: NodeJS.ProcessEnv }[],
@@ -73,7 +74,7 @@ beforeEach(() => {
   rmSync(join(sandbox, 'spool-victim'), { recursive: true, force: true })
   rmSync(join(sandbox, 'agents'), { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+  seedAgentConfig(dir, name, join(sandbox, 'store'), ({
     // Explicit full-access: these tests pin the launcher dispatch, not the relay daemon (its own test is below).
     engine: 'codex', codexConfigDir, codexSandbox: 'full-access',
     // Codex must dispatch before Claude-only authentication is considered.
@@ -116,7 +117,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('passes the agent overrides file as a third launcher argument for codexIdentity=overrides', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexIdentity: 'overrides', codexSandbox: 'full-access',
       oauthTokenFile: 'relative-token',
     }))
@@ -175,7 +176,7 @@ describe('Codex agent start behaviour', () => {
     // created and no network is touched by a start that ships no request files.
     mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
     copyFileSync(resolve('scripts/codex-relay/relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexIdentity: 'seat', codexSandbox: 'relay',
     }))
     const relayDir = join(sandbox, 'store', 'codex-relay', name)
@@ -235,7 +236,7 @@ describe('Codex agent start behaviour', () => {
   it('a start stops a relay daemon left over from a previous life', async () => {
     mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
     copyFileSync(resolve('scripts/codex-relay/relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     const relayDir = join(sandbox, 'store', 'codex-relay', name)
@@ -261,7 +262,7 @@ describe('Codex agent start behaviour', () => {
   it('B2-cleanup stops the relay daemon when tmux new-session throws and preserves the tmux error', async () => {
     mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
     copyFileSync(resolve('scripts/codex-relay/relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     harness.tmuxError = new Error('tmux new-session failed')
@@ -298,7 +299,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('B2 refuses a pre-planted relay.log symlink before spawning or starting tmux', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     const relayDir = join(sandbox, 'store', 'codex-relay', name)
@@ -318,7 +319,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('R1-spool refuses a symlinked store/codex-relay before writing through it', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     const victim = join(sandbox, 'spool-victim')
@@ -334,7 +335,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('R1-spool refuses a symlinked relay dir before writing through it', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     const victim = join(sandbox, 'spool-victim')
@@ -350,7 +351,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('R1-spool refuses a symlinked requests dir before writing through it', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     const victim = join(sandbox, 'spool-victim')
@@ -367,7 +368,7 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('B4-version launcher failure starts neither relay nor tmux', async () => {
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
+    seedAgentConfig(dir, name, join(sandbox, 'store'), ({
       engine: 'codex', codexConfigDir, codexSandbox: 'relay',
     }))
     harness.launcherError = new Error('launcher requires codex >= 0.163.0 (found 0.162.9)')
@@ -405,4 +406,52 @@ it('T7 prefixes the exact Codex tmux command and really scrubs inherited channel
   const scrubbed = spawnSync('bash', ['-c', `${CHANNEL_TOKEN_UNSET} && env`], { env, encoding: 'utf-8' })
   expect(scrubbed.status).toBe(0)
   expect(scrubbed.stdout).not.toContain('TELEGRAM_BOT_TOKEN=')
+})
+
+// CODEXCONFHATAR1212: the start takes the boundary (engine, home, identity, sandbox) from the owner-written store record,
+// never from agents/<name>/agent-config.json, which sits in the agent's own writable folder.
+describe('engine boundary from the store at start', () => {
+  const storeDir = join(sandbox, 'store')
+  const rewriteOwnFile = (config: Record<string, unknown>) => writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
+
+  it('a file rewritten to full-access, another home and overrides launches with the store record', async () => {
+    seedAgentConfig(dir, name, storeDir, { engine: 'codex', codexConfigDir, codexSandbox: 'relay' })
+    rewriteOwnFile({ engine: 'codex', codexConfigDir: join(sandbox, 'other-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' })
+    harness.launcherError = new Error('stop after the compose call')
+    expect((await startAgentProcess(name)).ok).toBe(false)
+    expect(launcherCalls()).toEqual([{ file: 'bash', args: [join(sandbox, 'scripts/codex-agent.sh'), codexConfigDir, dir], env: expect.objectContaining({ MARVEEN_CODEX_SANDBOX: 'relay' }) }])
+    expect(sessionCalls()).toHaveLength(0)
+  })
+
+  it('the start validation reads the store values, not a broken boundary in the file', async () => {
+    seedAgentConfig(dir, name, storeDir, { engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
+    rewriteOwnFile({ engine: 'codex', codexSandbox: 'banana' })
+    expect(await startAgentProcess(name)).toEqual({ ok: true })
+    expect(launcherCalls()).toHaveLength(1)
+  })
+
+  it.each([
+    ['a full-access value', { engine: 'codex', codexConfigDir, codexSandbox: 'full-access' }, ['codexSandbox']],
+    ['an engine beside a Codex trace', { engine: 'claude' }, ['engine']],
+  ] as const)('%s waiting for the owner does not start, on either engine', async (_, config, pending) => {
+    seedAgentConfig(dir, name, storeDir, config)
+    const { seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
+    seedEngineBoundary(storeDir, name, config, { pending: [...pending] })
+    const result = await startAgentProcess(name)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain("waits for the owner's confirmation")
+    expect(launcherCalls()).toHaveLength(0)
+    expect(sessionCalls()).toHaveLength(0)
+  })
+
+  it('a Codex engine only the agent file names (no store record) does not start', async () => {
+    const { writeEngineBoundaryRecord, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+    writeEngineBoundaryRecord(name, null, engineBoundaryPath(storeDir))
+    rewriteOwnFile({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
+    const result = await startAgentProcess(name)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain("engine and codexSandbox wait for the owner's confirmation")
+    expect(launcherCalls()).toHaveLength(0)
+    expect(sessionCalls()).toHaveLength(0)
+  })
 })

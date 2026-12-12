@@ -5286,6 +5286,42 @@ function attachTmuxCopyButtons(card, agent) {
   card.appendChild(row)
 }
 
+async function confirmEngineBoundary(agent) {
+  const pending = Array.isArray(agent.pending) ? agent.pending : []
+  const body = {}
+  if (pending.includes('engine')) {
+    body.engine = agent.engine
+    if (agent.engine === 'codex') {
+      body.codexConfigDir = agent.codexConfigDir
+      body.codexIdentity = agent.codexIdentity
+      body.codexSandbox = agent.codexSandbox
+    }
+  }
+  if (pending.includes('codexSandbox')) body.codexSandbox = agent.codexSandbox
+  const fullAccess = body.codexSandbox === 'full-access'
+  const confirmed = await confirmDialog({
+    title: t('agents.engineBoundary.dialog_title'),
+    message: t(fullAccess ? 'agents.engineBoundary.dialog_full_access' : 'agents.engineBoundary.dialog_engine', { name: agent.name, engine: agent.engine }),
+    okLabel: t('agents.engineBoundary.confirm'),
+    danger: fullAccess,
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(agent.name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.unknown'), 6000)
+      return
+    }
+  } catch (err) {
+    showToast(String(err && err.message || err), 6000)
+    return
+  }
+  await loadAgents()
+}
+
 function renderAgents() {
   agentsGrid.querySelectorAll('.agent-card:not(.add-card)').forEach((el) => el.remove())
 
@@ -5387,6 +5423,11 @@ function renderAgents() {
           <span class="agent-reauth-reason">${escapeHtml(agent.reauthReason || t('agents.reauth.reason'))}</span>
           <button class="btn-danger btn-compact agent-login-btn" data-phase="start">${t('agents.btn.login')}</button>
         </div>` : ''}
+      ${Array.isArray(agent.pending) && agent.pending.length ? `
+        <div class="agent-reauth-banner agent-boundary-banner" title="${escapeHtml(t('agents.engineBoundary.tip'))}">
+          <span class="agent-reauth-reason">${escapeHtml(t('agents.engineBoundary.label'))}</span>
+          <button class="btn-danger btn-compact agent-boundary-confirm-btn">${t('agents.engineBoundary.confirm')}</button>
+        </div>` : ''}
       ${Array.isArray(agent.sharedEnvAuthKeys) && agent.sharedEnvAuthKeys.length ? `
         <div class="agent-sharedenv-banner" title="${escapeHtml(t('agents.sharedEnvAuth.tip'))}">
           <span class="agent-sharedenv-text">${escapeHtml(t('agents.sharedEnvAuth.label'))}: ${escapeHtml(agent.sharedEnvAuthKeys.join(', '))}</span>
@@ -5403,6 +5444,11 @@ function renderAgents() {
       </div>
       <div class="agent-card-activity"></div>
     `
+    // CODEXCONFHATAR1212: the owner confirms a pending engine boundary value with one PUT that sets exactly the
+    // pending field(s) to the value shown; the server clears the mark only for a field the PUT sets.
+    card.querySelector('.agent-boundary-confirm-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation(); confirmEngineBoundary(agent)
+    })
     // Login button handler (start → confirm flow)
     card.querySelectorAll('.agent-login-btn').forEach(btn => {
       btn.addEventListener('click', (e) => { e.stopPropagation(); handleAgentLogin(agent.name, btn) })

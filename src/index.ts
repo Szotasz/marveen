@@ -46,6 +46,7 @@ import { startSettingsHealth } from './settings-health.js'
 import { noticeNetTargetDrift } from './net-target-notice.js'
 import { AGENTS_BASE_DIR, agentDir, listAgentNames, readFileOr } from './web/agent-config.js'
 import { migrateSenderRoleGates } from './web/sender-role-gate-store.js'
+import { hasCodexTrace, migrateEngineBoundary } from './web/agent-engine-boundary.js'
 import { mergeAutonomyConfigAtBoot } from './web/autonomy-config-boot.js'
 import {
   acquirePortLock,
@@ -563,6 +564,21 @@ async function main(): Promise<void> {
     if (moved) logger.info({ agents: moved }, 'sender-role gates moved to store/agent-sender-role-gates.json (once)')
   } catch (err) {
     logger.error({ err }, 'sender-role gate migration failed')
+  }
+
+  // CODEXCONFHATAR1212: the agents' engine boundary (engine, codexSandbox, codexIdentity, codexConfigDir) moves from
+  // their own agent-config.json into the store. Once: an existing store file means it is done. A full-access value, or
+  // an engine the file gives beside a Codex trace, comes over as pending: that agent waits for the owner.
+  try {
+    const moved = migrateEngineBoundary(listAgentNames(), (n) => JSON.parse(readFileOr(join(agentDir(n), 'agent-config.json'), '{}')),
+      (n) => hasCodexTrace(n, agentDir(n)))
+    if (moved) {
+      const pending = Object.entries(moved).filter(([, r]) => r.pending?.length).map(([n, r]) => ({ name: n, pending: r.pending }))
+      logger.info({ agents: Object.keys(moved), pending }, 'engine boundary moved to store/agent-engine-boundary.json (once)')
+      if (pending.length) logger.warn({ pending }, 'engine boundary: these agents wait for the owner before they start again')
+    }
+  } catch (err) {
+    logger.error({ err }, 'engine boundary migration failed')
   }
 
   // EMAILMAX3-1115: the autonomy-config seed merge (new categories; email_send ceiling 2 -> 3 only from the
