@@ -3212,7 +3212,12 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
             // Enter confirms whatever is highlighted, which in 2.1.252 is the
             // exit). A human picks; we only say so, loudly.
             logger.warn({ session: t.session, agent: label, gate: firstRunGate }, 'first-run dialog in an unrecognised shape -- parked, NO keystrokes sent')
-            if (firstRunGate === 'dev-channels') {
+            if (firstRunGate === 'external-imports') {
+              // EXTIMPORT1211: the agent's CLAUDE.md imports a file outside
+              // its folder and the owner has not approved it (or not all of
+              // it). Escape and Enter would both disable the import.
+              sendAlert(`🛑 A(z) ${label} session a "Allow external CLAUDE.md file imports?" kérdésen parkol, és ehhez az importhoz nincs jóváhagyás (agent-config.json: approvedExternalImports), ezért NEM nyomtam meg semmit. Az Escape és a kijelölt alapérték is kikapcsolja az importot. Válassz kézzel: tmux attach -t ${t.session}`)
+            } else if (firstRunGate === 'dev-channels') {
               // Same rule, different panel. The highlighted
               // row was not "I am using this for local development", so Enter
               // would confirm something else -- and Escape quits the TUI.

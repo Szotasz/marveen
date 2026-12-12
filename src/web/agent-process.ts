@@ -36,6 +36,9 @@ import {
   stuckInputSignature,
   mcpTrustAcceptKeys,
   devChannelsAcceptKeys,
+  externalImportsAcceptKeys,
+  externalImportPathsInPane,
+  externalImportsApproved,
   detectsBlockingMenu,
   typedTailEchoed,
   detectsHeldPeerMessage,
@@ -45,7 +48,7 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile, readAgentApprovedExternalImports } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -4575,6 +4578,20 @@ export async function dismissModelConsentDialogIfPresent(session: string, host: 
 // least one dialog was answered and none remains, 'login' when the login
 // picker is (or becomes) the blocker, 'unchanged' when no gate was present.
 const FIRST_RUN_ANSWER_MAX_STEPS = 6
+
+// EXTIMPORT1211: the external imports an agent's own CLAUDE.md declares, as
+// whole-line `@/absolute/path` references (the form a wrapped project rulebook
+// uses). Read from disk at answer time, so an import added after the owner's
+// approval is caught by externalImportsApproved instead of riding along.
+export function declaredExternalImports(claudeMd: string): string[] {
+  const out = new Set<string>()
+  for (const m of claudeMd.matchAll(/^\s*@(\/\S+)\s*$/gm)) out.add(m[1])
+  return [...out]
+}
+
+function agentNameForSession(session: string): string | null {
+  return session.startsWith('agent-') && session.length > 'agent-'.length ? session.slice('agent-'.length) : null
+}
 const FIRST_RUN_ANSWER_SETTLE_MS = 1500
 
 export async function answerFirstRunGates(
@@ -4633,6 +4650,34 @@ export async function answerFirstRunGates(
           // server", i.e. a silently channel-less agent), so park instead.
           logger.warn({ session, gate },
             'MCP approval dialog: no unambiguous "use this server" option found -- parking, NO keystrokes sent')
+          return 'blocked'
+        }
+        for (const k of keys) {
+          runTmux(host, ['send-keys', '-t', exactTmuxTarget(session), k], { timeout: 5000 })
+          await delay(150)
+        }
+      } else if (gate === 'external-imports') {
+        // EXTIMPORT1211: accept ONLY for an agent whose owner approved exactly
+        // these imports. Anything else parks with no keystroke: Escape and the
+        // highlighted default both mean "No, disable external imports", which
+        // leaves the agent running without its rulebook -- the silent failure
+        // this branch exists to stop.
+        const name = agentNameForSession(session)
+        let declared: string[] = []
+        if (name) {
+          try { declared = declaredExternalImports(readFileOr(join(agentDir(name), 'CLAUDE.md'), '')) } catch { /* park below */ }
+        }
+        const approved = name ? readAgentApprovedExternalImports(name) : []
+        const panePaths = pane != null ? externalImportPathsInPane(pane) : []
+        if (!name || !externalImportsApproved(declared, approved, panePaths)) {
+          logger.warn({ session, gate, declared, approved, panePaths },
+            'external CLAUDE.md import dialog: imports not approved for this agent (agent-config.json approvedExternalImports) -- parking, NO keystrokes sent')
+          return 'blocked'
+        }
+        const keys = pane != null ? externalImportsAcceptKeys(pane) : null
+        if (keys == null) {
+          logger.warn({ session, gate },
+            'external CLAUDE.md import dialog: no unambiguous "Yes, allow external imports" option found -- parking, NO keystrokes sent')
           return 'blocked'
         }
         for (const k of keys) {
