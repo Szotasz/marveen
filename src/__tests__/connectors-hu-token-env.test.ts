@@ -40,6 +40,29 @@ describe('connectorsHuTokenLaunchEnv', () => {
     expect(connectorsHuTokenLaunchEnv(true, true, () => FAKE, ref, () => {})).toBe('')
   })
 
+  it('a run-as agent is refused: no export, one warning, the vault and the file writer are never touched', () => {
+    const get = vi.fn(() => FAKE)
+    const makeRef = vi.fn(ref)
+    const warn = vi.fn()
+    expect(connectorsHuTokenLaunchEnv(true, false, get, makeRef, warn, true)).toBe('')
+    expect(get).not.toHaveBeenCalled()
+    expect(makeRef).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0][0]).toContain('run-as')
+    expect(warn.mock.calls[0][0]).not.toContain(FAKE)
+  })
+
+  it('a run-as flag of false (the default) leaves the normal export in place', () => {
+    expect(connectorsHuTokenLaunchEnv(true, false, () => FAKE, ref, () => {}, false)).toContain('export CONNECTORS_HU_TOKEN=')
+    expect(connectorsHuTokenLaunchEnv(true, false, () => FAKE, ref, () => {})).toContain('export CONNECTORS_HU_TOKEN=')
+  })
+
+  it('flag off with run-as: silent (no warning for an agent that never asked)', () => {
+    const warn = vi.fn()
+    expect(connectorsHuTokenLaunchEnv(false, false, () => FAKE, ref, warn, true)).toBe('')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
   it('the launcher wires it through launchSecretRef, never a literal value', () => {
     const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
     expect(src).toContain('${stateObserverEnv}${connectorsHuEnv}')
@@ -75,6 +98,11 @@ describe('the launcher binding', () => {
     expect(call).toMatch(/readAgentConnectorsHuToken\(name\),/)
     expect(call).toMatch(/name === MAIN_AGENT_ID,/)
     expect(call).toMatch(/\bgetSecret,/)
+  })
+
+  it('passes the run-as state of the agent as the last argument, and a remote agent never reaches this path', () => {
+    expect(call).toMatch(/!!agentTmuxTarget\(name\)\.runAsUser,[^\n]*\n?$/)
+    expect(SRC.slice(0, at)).toMatch(/startRemoteAgentProcess/)
   })
 
   it('the piece sits between the observer export and cd, before the final command', () => {

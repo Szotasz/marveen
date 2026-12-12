@@ -3446,6 +3446,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       getSecret,
       (value) => launchSecretRef(`${name}.CONNECTORS_HU_TOKEN`, value),
       (msg) => logger.warn({ name }, msg),
+      !!agentTmuxTarget(name).runAsUser, // a remote agent took startRemoteAgentProcess above
     )
 
     let worksourceFlags = ''
