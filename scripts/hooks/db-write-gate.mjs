@@ -4748,10 +4748,11 @@ const SHELL_CODE_DEPTH = 8
 // DBGATEANSIC1212: the shell rewrites $'...' (ANSI-C quoting) and $"..." (bash's locale quoting) before the program
 // sees its words, but every reading below takes the quotes off and keeps the `$`, and the word splitter keeps the escapes
 // as written. So the command is judged a second and a third time, as bash and as zsh would hand it on: each span
-// replaced by its decoded text in plain single quotes. A deny in any reading denies. The two shells differ: zsh drops
-// the backslash of an escape it does not know and reads $"..." as a `$` followed by "...", bash keeps the backslash and
-// reads $"..." as "..." (bash 3.2 has no \U either; no protected path holds a backslash, so its literal reading names
-// none). A NUL ends the word, as an argument ends at it.
+// replaced by its decoded text in plain single quotes. A deny in any reading denies. The two shells differ (measured,
+// bash 3.2 and zsh 5.9): zsh drops the backslash of an escape it does not know (\c among them), reads a \x with no hex
+// digit as a NUL and $"..." as a `$` followed by "..."; bash keeps the backslash and reads $"..." as "..." (bash 3.2
+// has no \u or \U either: decoding them anyway only adds a deny). A NUL ends the span's text in bash, and the word goes
+// on after the span; in zsh it ends the whole argument, and the rest of the word is not passed on.
 const ANSI_C_SIMPLE = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' }
 export function decodeAnsiC(body, shell) {
   const s = String(body ?? '')
@@ -4768,7 +4769,8 @@ export function decodeAnsiC(body, shell) {
       const cp = parseInt(m[0], 16)
       out += cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
       i += m[0].length
-    } else if (n === 'c' && i + 1 < s.length) out += String.fromCharCode(s.charCodeAt(++i) & 0x1f)
+    } else if (n === 'c' && shell !== 'zsh') out += i + 1 < s.length ? String.fromCharCode(s.charCodeAt(++i) & 0x1f) : '\\'
+    else if (n === 'x' && shell === 'zsh') out += '\0' // zsh reads a \x with no hex digit as a NUL
     else out += shell === 'zsh' ? n : '\\' + n
   }
   const nul = out.indexOf('\0')
@@ -4853,21 +4855,36 @@ export function ansiCReadings(command) {
   if (spans == null) return 'undecidable'
   if (!spans.length) return null
   const quote = (t) => "'" + t.replaceAll("'", "'\\''") + "'"
-  return ['bash', 'zsh'].map((sh) => {
+  // where the word that goes on at `i` ends; -1 when this scan cannot tell (a substitution or a double quote in it)
+  const wordEnd = (i) => {
+    while (i < src.length) {
+      const c = src[i]
+      if (/[\s;&|<>()]/.test(c)) return i
+      if (c === '\\') { i += 2; continue }
+      if (c === "'") { const e = src.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && (src[i + 1] === "'" || src[i + 1] === '"')) { const s = spans.find((x) => x.start === i); if (!s) return -1; i = s.end; continue }
+      if (c === '"' || c === '`' || (c === '$' && src[i + 1] === '(')) return -1
+      i++
+    }
+    return i
+  }
+  const readings = []
+  for (const sh of ['bash', 'zsh']) {
     let out = ''
     let at = 0
     for (const s of spans) {
+      if (s.start < at) continue // in the rest of a word a NUL already ended
       out += src.slice(at, s.start)
-      if (s.kind === 'locale') out += sh === 'zsh' ? `'$'"${s.body}"` : `"${s.body}"`
-      else {
-        const d = decodeAnsiC(s.body, sh)
-        // a NUL ends the argument: what follows in the same word is read as a word of its own (it can only add a deny)
-        out += quote(d.text) + (d.cut ? ' ' : '')
-      }
       at = s.end
+      if (s.kind === 'locale') { out += sh === 'zsh' ? `'$'"${s.body}"` : `"${s.body}"`; continue }
+      const d = decodeAnsiC(s.body, sh)
+      out += quote(d.text)
+      // zsh: the NUL ends the argument, the rest of the word is dropped (bash: only the span's text ends there)
+      if (d.cut && sh === 'zsh') { at = wordEnd(s.end); if (at < 0) return 'undecidable' }
     }
-    return out + src.slice(at)
-  })
+    readings.push(out + src.slice(at))
+  }
+  return readings
 }
 
 function decide(toolName, toolInput, opts = {}, depth = 0) {

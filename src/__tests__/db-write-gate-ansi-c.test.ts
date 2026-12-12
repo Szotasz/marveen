@@ -5,6 +5,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, decodeAnsiC, ansiCSpans, ansiCReadings } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { shellWords } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
@@ -50,12 +52,12 @@ describe('decodeAnsiC: every escape, both shells', () => {
     expect(t(`x${B}56y`)).toBe('x.y')
     expect(t(`${B}1018`)).toBe('A8') // three digits at most
   })
-  it('hex, one or two digits; \\x with no digit stays', () => {
+  it('hex, one or two digits; \\x with no digit: bash keeps it, zsh reads a NUL', () => {
     expect(t(`x${B}x2ey`)).toBe('x.y')
     expect(t(`${B}x41`)).toBe('A')
     expect(t(`${B}x2`)).toBe('\x02')
     expect(t(`${B}xg`)).toBe(`${B}xg`)
-    expect(t(`${B}xg`, 'zsh')).toBe('xg')
+    expect(decodeAnsiC(`a${B}xgb`, 'zsh')).toEqual({ text: 'a', cut: true })
   })
   it('\\u up to four digits, \\U up to eight', () => {
     expect(t(`x${B}u002ey`)).toBe('x.y')
@@ -64,17 +66,18 @@ describe('decodeAnsiC: every escape, both shells', () => {
     expect(t(`x${B}U0000002ey`, 'zsh')).toBe('x.y')
     expect(t(`${B}UFFFFFFFF`)).toBe('') // beyond Unicode: no character
   })
-  it('\\c is the control character', () => {
+  it('\\c is the control character in bash; zsh does not know it and drops the backslash', () => {
     expect(t(`${B}cA`)).toBe('\x01')
     expect(t(`${B}c?`)).toBe('\x1f')
+    expect(t(`${B}cA`, 'zsh')).toBe('cA')
   })
   it('an escape the shell does not know: bash keeps the backslash, zsh drops it', () => {
     expect(t(`a${B}zb`)).toBe(`a${B}zb`)
     expect(t(`a${B}zb`, 'zsh')).toBe('azb')
   })
-  it('a backslash at the very end stays', () => {
+  it('a backslash at the very end stays; bash reads a \\c with nothing after it as a backslash', () => {
     expect(t(`ab${B}`)).toBe(`ab${B}`)
-    expect(t(`ab${B}c`)).toBe(`ab${B}c`) // \c with nothing after it
+    expect(t(`ab${B}c`)).toBe(`ab${B}`)
   })
   it('a NUL ends the text, and says so', () => {
     expect(decodeAnsiC(`ab${B}0cd`, 'bash')).toEqual({ text: 'ab', cut: true })
@@ -118,9 +121,26 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
   it('one reading per shell; $"..." differs between them', () => {
     expect(ansiCReadings(`rm a$'${B}x2e'json b$".x"`)).toEqual([`rm a'.'json b".x"`, `rm a'.'json b'$'".x"`])
   })
-  it('a quote in the decoded text stays one word; a NUL ends the word', () => {
+  it('a quote in the decoded text stays one word', () => {
     expect(ansiCReadings(`rm $'it${B}'s'`)).toEqual([`rm 'it'${B}''s'`, `rm 'it'${B}''s'`])
-    expect(ansiCReadings(`rm a$'${B}0'b`)).toEqual([`rm a'' b`, `rm a'' b`])
+  })
+  it('a NUL: bash ends the span and the word goes on; zsh ends the argument and drops the rest of the word', () => {
+    expect(ansiCReadings(`rm a$'b${B}0c'd e`)).toEqual([`rm a'b'd e`, `rm a'b' e`])
+    expect(ansiCReadings(`rm a$'${B}0'b$'c'd'q' e`)).toEqual([`rm a''b'c'd'q' e`, `rm a'' e`])
+    expect(ansiCReadings(`IFS= read -r -d $'${B}0' x`)).toEqual([`IFS= read -r -d '' x`, `IFS= read -r -d '' x`])
+    // the rest of the word holds a substitution or a double quote: not followed, the gate denies
+    expect(ansiCReadings(`rm a$'${B}0'"b" e`)).toBe('undecidable')
+  })
+  it('each reading hands the decoded text on as ONE word: quote, newline, NUL, and shell syntax stay inside it', () => {
+    const bodies = [`it${B}'s`, `a${B}nb`, `${B}x27; rm x; ${B}x27`, `${B}'${B}'`, `a"b`, `a${B}${B}b`, '$(id)', '`id`', '$HOME',
+      `a${B}x0ab${B}x27c`, `x${B}x27${B}x0a${B}x27y`, `a${B}x27${B}0b`]
+    for (const body of bodies) {
+      const readings = ansiCReadings(`rm $'${body}'`)
+      ;['bash', 'zsh'].forEach((sh, k) => {
+        const words = shellWords(readings[k]).map((w: { value: string }) => w.value)
+        expect(words).toEqual(['rm', decodeAnsiC(body, sh).text])
+      })
+    }
   })
   it('a span that does not resolve: undecidable', () => {
     expect(ansiCReadings(`rm a$'b`)).toBe('undecidable')
@@ -150,8 +170,14 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied(`cp notes.txt @ROOT@/store/autonomy$'${B}-'config.json`, 'work')).toBe(true)
     expect(denied(`cd @ROOT@/st$'${B}o're && rm ${name}.json`, 'work')).toBe(true)
   })
-  it('a NUL ends the word: what is before it is the file', () => {
+  it('a NUL: before it is the file (zsh), and in bash the word goes on after the span', () => {
     expect(denied(`rm ${name}.json$'${B}0'x`)).toBe(true)
+    expect(denied(`rm ${name}$'${B}0'.json`)).toBe(true)
+    expect(denied(`cp @ROOT@/work/notes.txt ${name}.json$'${B}0'x`)).toBe(true)
+    expect(denied(`rm ${name}.json$'${B}xg'`)).toBe(true)
+  })
+  it('zsh drops the backslash of \\c', () => {
+    expect(denied(`rm autonomy-$'${B}c'onfig.json`)).toBe(true)
   })
   it('$"...": bash reads "..." (denied); zsh keeps the $', () => {
     expect(denied(`rm ${name}$".json"`)).toBe(true)
@@ -183,6 +209,14 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied(`eval "rm ${name}${B}$'.json'"`)).toBe(true)
     expect(denied(`echo "$(rm ${name}$'.json')"`)).toBe(true)
   })
+  it('code handed to a shell inside code handed to a shell: the inner text is read from its own top level again', () => {
+    expect(denied(`bash -c "sh -c ${B}"rm ${name}${B}${B}${B}$'.json'${B}""`)).toBe(true)
+  })
+  it('a form denied before this change stays denied: the original command is still judged', () => {
+    expect(denied(`rm $'${name}.json'`)).toBe(true)
+    expect(denied(`echo $'a${B}tb' && rm ${name}.json`)).toBe(true)
+    expect(denied(`bash -c $'rm ${name}${B}x2ejson'`)).toBe(true)
+  })
   it('a span that does not resolve is denied', () => {
     expect(denied(`rm ${name}$'.json`)).toBe(true)
     expect(denied(`rm ${name}$".json`)).toBe(true)
@@ -198,6 +232,8 @@ describe('the gate: an ordinary use of the quoting stays free', () => {
     expect(allowed(`grep -n $'${B}t' @ROOT@/store/autonomy-config.json`, 'work')).toBe(true)
     expect(allowed(`IFS=$'${B}n' read -r a b < notes.txt`, 'work')).toBe(true)
     expect(allowed(`echo $"hello"`, 'work')).toBe(true)
+    expect(allowed(`IFS= read -r -d $'${B}0' x < notes.txt`, 'work')).toBe(true)
+    expect(allowed(`find . -print0 | while IFS= read -r -d $'${B}0' f; do echo "$f"; done`, 'work')).toBe(true)
   })
   it('the quoting as literal text inside a quoted heredoc stays free', () => {
     expect(allowed(`cat > x.txt <<'EOF'\nrm autonomy-config$'.json'\nEOF`, 'work')).toBe(true)
