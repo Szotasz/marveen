@@ -122,7 +122,7 @@ import { getSecret } from './vault.js'
 import { resolveOpenRouterModel } from './openrouter-models.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, reapGromzoOrphans } from './channel-poller-reap.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
-import { notifyChannel, alertIsRedirected } from '../notify.js'
+import { notifyChannel, alertIsRedirected, type AlertMeta } from '../notify.js'
 
 // Lazy so a transient PATH gap at import time (e.g. the 04:00 auto-update
 // restart, where the finalizer omits the bin dir from PATH) cannot hard-crash
@@ -4456,6 +4456,9 @@ function noteFeedbackHold(session: string, host: string | null, reason: string, 
     `KÉZI FELOLDÁS: tmux attach -t ${session}; ha a promptban csak egy 0 áll, előbb Ctrl-U; ` +
     `ha a prompt üres, 0 (bezárja a kártyát), ` +
     `a "Turn off Claude-drafted feedback?" kérdésre Esc; kilépés: Ctrl-B d.`,
+    // ALERTINBOX1128: on the main session the card keeps message delivery out of the pane, so an inbox alert would
+    // wait behind the very thing it reports: the owner hears it directly. The card of a sub-agent follows ALERT_ROUTE.
+    session === MAIN_CHANNELS_SESSION ? { kind: 'main-feedback-hold', ownerDirect: true } : undefined,
   ).catch(() => { /* notify is best-effort */ })
 }
 
@@ -6217,8 +6220,11 @@ async function clearStaleParkedInputInLane(
     let escalated = !!(prev && prev.sig === parked && prev.escalated)
     const stage = decideMainParkedEscalation(fails, escalated)
     if (stage === 'owner') {
+      // ownerDirect: this page never takes the ALERT_ROUTE=main-agent route, so only ALERT_CHAT_ID redirects it.
+      const meta: AlertMeta = { kind: 'main-parked-escalation', ownerDirect: true }
       notifyChannel(
-        mainParkedOwnerAlert(session, Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000), parked, alertIsRedirected(), detectsFeedbackDraftModal(b)),
+        mainParkedOwnerAlert(session, Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000), parked, await alertIsRedirected(meta), detectsFeedbackDraftModal(b)),
+        meta,
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: main-agent parked input -- owner notified with manual fix (box untouched)')
@@ -6246,6 +6252,8 @@ async function clearStaleParkedInputInLane(
         `🧹 A fő ágens (${session}) input-mezőjében ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce állt egy parkolt sor, ` +
         `és emiatt minden ütemezett feladat várakozott. A sort KIMENTETTÜK, és a mezőt kitisztítottuk, ` +
         `hogy a csatorna újra dolgozzon. A szöveg itt van: ${rescuedPath}`,
+        // ALERTINBOX1128: the rescued line may be the owner's own message: the owner hears it directly.
+        { kind: 'main-parked-rescued', ownerDirect: true },
       ).catch(() => { /* notify is best-effort */ })
       logger.warn(
         { session, parked: parked.slice(0, 60), fails, rescuedPath },
@@ -6289,10 +6297,17 @@ async function clearStaleParkedInputInLane(
     // incident did behind a lone WARN.
     if (!escalated && fails >= SUBAGENT_PARKED_ESCALATE_AFTER) {
       const preview = parked.slice(0, 80).replace(/[<>&]/g, ' ')
+      // ALERTINBOX1128: the preview is a line from a sub-agent's input box, which can come from the owner or a
+      // partner. It is left out when the alert goes to ALERT_CHAT_ID or (ALERT_ROUTE=main-agent) to the main agent's
+      // inbox. When it is kept, the send is pinned to the owner's chat (ownerDirect), so a route switched on between
+      // the two reads cannot take the preview into the inbox.
+      const meta: AlertMeta = { kind: 'subagent-parked-escalation' }
+      const redirected = await alertIsRedirected(meta)
       notifyChannel(
         `⚠️ Egy sub-agent (${session}) input-mezőjébe beragadt egy parkolt sor, ` +
         `az auto-tisztítás ${fails}x sikertelen, lehet, hogy kézi beavatkozás kell.` +
-        (alertIsRedirected() ? '' : ` Részlet: "${preview}"`),
+        (redirected ? '' : ` Részlet: "${preview}"`),
+        redirected ? meta : { ...meta, ownerDirect: true },
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: sub-agent parked input resisted clearing -- escalated to operator')

@@ -15,6 +15,7 @@ import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '.
 import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
+import type { AlertMeta } from '../notify.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
 import { readAgentEngineConfig, validateAgentEngineConfig, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
@@ -1740,13 +1741,37 @@ function logExtraHookProblems(path: string, errors: string[], applied: number): 
 // notifySecurityEvent on a difference: a restart with unchanged files stays silent, the first sync with a non-blank
 // file announces it once, a deleted file is announced too. Whatever the switch says: an operator's hand edit is
 // announced as well. The in-process key below keeps it to one notice per content even with many spawns.
+//
+// EXTRAHOOKSROUTE1202 (owner request 2026-12-02): with ALERT_ROUTE=main-agent and the
+// switch OFF, the notice goes to the main agent's inbox (relayAlertToMainAgent), not to the owner's chat: only the
+// owner can write the pair then, so the main agent is not reporting on itself. With the switch ON the main agent may
+// write the pair itself, so the notice stays with the owner (no self-supervision). Any other case (ALERT_ROUTE unset,
+// no inbox sink, a relay that fails or throws) falls back to the owner. The other notifySecurityEvent callers
+// (password reset, 2FA, device keys, vault) are not touched.
 let _lastExtraHooksDigest = ''
-export type ExtraHooksNotifier = (text: string) => void
-const defaultExtraHooksNotifier: ExtraHooksNotifier = (text) => {
-  logger.warn({ notice: text }, 'extra-hooks.json: change announced to the owner (notifySecurityEvent)')
-  void import('../notify.js').then((m) => m.notifySecurityEvent(text)).catch((err) => {
-    logger.warn({ err }, 'extra-hooks.json: the owner notice could not be sent')
-  })
+export type ExtraHooksNotifier = (text: string, switchOn?: boolean) => void
+export type ExtraHooksNoticeRoute = 'main-agent' | 'owner'
+export async function routeExtraHooksNotice(
+  text: string,
+  switchOn: boolean,
+  deps: { relay: (text: string, meta?: AlertMeta) => Promise<boolean>; owner: (text: string) => Promise<void> },
+): Promise<ExtraHooksNoticeRoute> {
+  if (!switchOn) {
+    let relayed = false
+    try { relayed = await deps.relay(text, { kind: 'extra-hooks-change' }) } catch { relayed = false }
+    if (relayed) return 'main-agent'
+  }
+  await deps.owner(text)
+  return 'owner'
+}
+const defaultExtraHooksNotifier: ExtraHooksNotifier = (text, switchOn = true) => {
+  logger.warn({ notice: text, switchOn }, 'extra-hooks.json: change announced (main agent inbox when ALERT_ROUTE=main-agent and the switch is off, else the owner)')
+  void import('../notify.js')
+    .then((m) => routeExtraHooksNotice(text, switchOn, { relay: m.relayAlertToMainAgent, owner: m.notifySecurityEvent }))
+    .then((to) => logger.info({ to }, 'extra-hooks.json: change notice delivered'))
+    .catch((err) => {
+      logger.warn({ err }, 'extra-hooks.json: the change notice could not be sent')
+    })
 }
 export function logExtraHooksDigest(path = extraHooksConfigPath(), notify: ExtraHooksNotifier = defaultExtraHooksNotifier): void {
   const digest = extraHooksDigest(path, PROJECT_ROOT)
@@ -1757,9 +1782,10 @@ export function logExtraHooksDigest(path = extraHooksConfigPath(), notify: Extra
     logger.info({ path, sha256: digest.sha256, scripts: digest.scripts, files: digest.files, ...(digest.filesTruncated ? { filesTruncated: true } : {}) },
       'extra-hooks.json: sha256 of the file, of each script it names and of every other local-hooks/ file (a change nobody made on purpose is a write to check)')
   }
+  const switchOn = extraHooksMainAgentWriteOn()
   checkExtraHooksDigestState(path, digest, {
-    switchOn: extraHooksMainAgentWriteOn(),
-    notify,
+    switchOn,
+    notify: (text) => notify(text, switchOn),
     write: (p, data) => atomicWriteFileSync(p, data, { mode: 0o600 }),
     onError: (err) => logger.warn({ err, path }, 'extra-hooks.json: the announced-digest record could not be read or written'),
   })

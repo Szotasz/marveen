@@ -1808,7 +1808,7 @@ export function createMainChannelsSession(opts: { fromFreshRespawn?: boolean } =
     // Owner-action, not self-heal: this branch deliberately starts nothing
     // (a second supervisor would double-own the session) -- a manual check is
     // the only recovery, so NOTIFY_ROUTINE_ALERTS must not silence it.
-    sendOwnerActionAlert('main-session-supervisor-stuck', `⚠️ A ${MAIN_CHANNELS_SESSION} session ${Math.round((now - wait.state!.since) / 60_000)} perce hiányzik, pedig fut channels.sh supervisor (pid ${live.map((s) => s.pid).join(', ')}): valószínűleg beragadt. Másodikat nem indítok mellé; kézi ellenőrzés kell.`)
+    sendOwnerActionAlert('main-session-supervisor-stuck', `⚠️ A ${MAIN_CHANNELS_SESSION} session ${Math.round((now - wait.state!.since) / 60_000)} perce hiányzik, pedig fut channels.sh supervisor (pid ${live.map((s) => s.pid).join(', ')}): valószínűleg beragadt. Másodikat nem indítok mellé; kézi ellenőrzés kell.`, { ownerDirect: true })
     return 'grace'
   }
   if (wait.verdict === 'wait') {
@@ -1831,7 +1831,7 @@ export function createMainChannelsSession(opts: { fromFreshRespawn?: boolean } =
     // boot instead of stacking a respawn on a session that is still coming up.
     writeRespawnStamp()
     logger.warn({ session: MAIN_CHANNELS_SESSION }, 'Main channels session absent -- recreating via channels.sh')
-    sendRoutineAlert('main-session-recreate', `♻️ A ${MAIN_CHANNELS_SESSION} session eltűnt -- újraindítom (channels.sh). Enélkül minden ütemezett feladat csendben kimaradna.`)
+    sendRoutineAlert('main-session-recreate', `♻️ A ${MAIN_CHANNELS_SESSION} session eltűnt -- újraindítom (channels.sh). Enélkül minden ütemezett feladat csendben kimaradna.`, { ownerDirect: true })
     return 'started'
   } catch (err) {
     logger.error({ err }, 'Failed to recreate main channels session via channels.sh')
@@ -1969,7 +1969,7 @@ function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
         return
       }
       logger.warn({ provider }, 'Post-resume guard: --continue resume came up WITHOUT the channels plugin (CC 2.1.193) -- escalating to fresh respawn (context dropped, memory persists)')
-      sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
+      sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`, { ownerDirect: true })
       await respawnMarveenSessionFresh()
     } catch (err) {
       logger.warn({ err }, 'Post-resume guard probe failed (leaving recovery to the down-cascade)')
@@ -2048,7 +2048,7 @@ function verifyHardRestartLater(): void {
       logger.error({ session: MAIN_CHANNELS_SESSION }, 'Hard restart reported success, but claude is not running in the main pane some minutes later')
       // Owner-action, not self-heal: the restart already ran and this is the
       // verification that it did NOT take -- nothing further is attempted here.
-      sendOwnerActionAlert('main-hard-restart-no-claude', `⚠️ A ${MAIN_CHANNELS_SESSION} újraindítása után néhány perccel sem fut claude a fő pane-ben. A csatorna valószínűleg nem jött vissza; kézi ellenőrzés kell.`)
+      sendOwnerActionAlert('main-hard-restart-no-claude', `⚠️ A ${MAIN_CHANNELS_SESSION} újraindítása után néhány perccel sem fut claude a fő pane-ben. A csatorna valószínűleg nem jött vissza; kézi ellenőrzés kell.`, { ownerDirect: true })
     },
   )
 }
@@ -2262,7 +2262,7 @@ async function maybeRestartWedgedMainChannel(state: StuckInputState): Promise<vo
   }
   if (step.sendResolved) {
     logger.info({ session: MAIN_CHANNELS_SESSION }, 'Stuck main channel input cleared -- closing the cap alert')
-    sendAlert(`✅ A ${MAIN_CHANNELS_SESSION} bemenete felszabadult: a panel tétlen és a beviteli mező üres. A beragadt-bemenet riasztás lezárva.`)
+    sendAlert(`✅ A ${MAIN_CHANNELS_SESSION} bemenete felszabadult: a panel tétlen és a beviteli mező üres. A beragadt-bemenet riasztás lezárva.`, { kind: 'main-stuck-input-resolved', ownerDirect: true })
   }
   if (!parked) return
   // Busy-guard: never hard-restart while the main pane is actively generating --
@@ -2306,7 +2306,7 @@ async function maybeRestartWedgedMainChannel(state: StuckInputState): Promise<vo
   if (action === 'skip') return
   if (action === 'alert') {
     logger.error({ session: MAIN_CHANNELS_SESSION }, 'Stuck main channel input survived max restart escalations -- manual intervention needed')
-    sendAlert(`⛔ A ${MAIN_CHANNELS_SESSION} bemenete beragadt, és ${STUCK_RESTART_MAX_CONSECUTIVE} automatikus respawn-pane sem szabadította ki. Kézi beavatkozás kell: indítsd újra a ${SERVICE_ID}-channels szolgáltatást.`)
+    sendAlert(`⛔ A ${MAIN_CHANNELS_SESSION} bemenete beragadt, és ${STUCK_RESTART_MAX_CONSECUTIVE} automatikus respawn-pane sem szabadította ki. Kézi beavatkozás kell: indítsd újra a ${SERVICE_ID}-channels szolgáltatást.`, { kind: 'main-stuck-input-cap', ownerDirect: true })
     stuckLadder.noteCapAlert()
     return
   }
@@ -2671,7 +2671,7 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
   keepaliveLoop = rel.state
   if (rel.released) {
     logger.info('Keepalive producer produced again -- loop breaker released')
-    sendAlert(`✅ A keep-alive jelző (szonda) újra termel, a fő channel figyelője visszaállt a normál működésre.`)
+    sendAlert(`✅ A keep-alive jelző (szonda) újra termel, a fő channel figyelője visszaállt a normál működésre.`, { kind: 'keepalive-producer-back', ownerDirect: true })
   }
 
   // GROUND-TRUTH SHORTCUT (2026-06-01 21:18 incident): if the channel
@@ -2749,7 +2749,7 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
       const head = `⚠️ A fő channel keep-alive ${ageMin} perce nem frissül, de a Telegram-poller él, és ${loop.state.uselessRespawns} újraindítás óta a jelző (szonda) nem frissítette. További újraindítást NEM csinálok (csak a beszélgetést vinné el). A jelző: ${fix.job}.`
       sendAlert(holdReason === 'not-running'
         ? `${head} A job nem fut. Indítsd el: ${fix.command} (macOS-en a GUI-bejelentkezés egy terminaljából). Ha a jelző újra termel, a figyelő magától visszaáll, és szólok.`
-        : `${head} A job fut, de nem termel (elakad vagy nem találja a pollert). Nézd meg a naplóját: store/channel-keepalive-probe.log. Ha a jelző újra termel, a figyelő magától visszaáll, és szólok.`)
+        : `${head} A job fut, de nem termel (elakad vagy nem találja a pollert). Nézd meg a naplóját: store/channel-keepalive-probe.log. Ha a jelző újra termel, a figyelő magától visszaáll, és szólok.`, { kind: 'keepalive-loop-breaker', ownerDirect: true })
     }
     return
   }
@@ -2766,7 +2766,7 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
   const staleDueToSleep = ageMs != null && systemSleptBetween(now - ageMs, now)
   logger.warn({ ageMs, paneState, staleDueToSleep }, 'Channel keep-alive stale -- main session likely wedged/deaf, respawning via respawn-pane')
   if (!staleDueToSleep) {
-    sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
+    sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`, { ownerDirect: true })
   }
   if ((await respawnMarveenSessionFresh()).ok) {
     marveenLastKeepaliveRespawn = now
@@ -2775,6 +2775,12 @@ async function checkMainKeepaliveStaleness(): Promise<void> {
     // existing hard-restart grace) so the two recovery paths don't collide.
     marveenLastHardRestart = now
   }
+}
+
+// ALERTINBOX1128: the meta of an alert about agent session `isMain`: ownerDirect when it is the main agent's
+// own session (the main agent could not read an inbox alert about itself), none otherwise.
+export function mainHealthMeta(isMain: boolean, kind: string): AlertMeta | undefined {
+  return isMain ? { kind, ownerDirect: true } : undefined
 }
 
 export function sendAlert(text: string, meta?: AlertMeta): void {
@@ -2898,7 +2904,7 @@ async function handleMarveenDown(): Promise<void> {
     const r = await hardRestartMarveenChannels()
     monitorMainRespawnAt = Date.now()
     if (!r.ok) logger.error({ provider: providerLabel, err: r.error }, 'Stage-4 hard restart failed')
-    sendAlert(hardRestartStageAlertText(svcName, MAIN_CHANNELS_SESSION, r))
+    sendAlert(hardRestartStageAlertText(svcName, MAIN_CHANNELS_SESSION, r), { kind: 'main-hard-restart', ownerDirect: true })
     return
   }
   if (marveenDownState.stage === 'hard') {
@@ -2939,7 +2945,7 @@ async function handleMarveenDown(): Promise<void> {
     // Issue #189: a plain `tmux attach -t ...` may itself fail with "Permission
     // denied" when the operator is running it from another tmux session. Prefix
     // with `unset TMUX` so the hint works in both nested and non-nested cases.
-    sendAlert(`🚨 Hard restart SEM segített. Kézzel kell megnézni: \`unset TMUX && tmux attach -t ${MAIN_CHANNELS_SESSION}\` és ${serviceCmd}.`)
+    sendAlert(`🚨 Hard restart SEM segített. Kézzel kell megnézni: \`unset TMUX && tmux attach -t ${MAIN_CHANNELS_SESSION}\` és ${serviceCmd}.`, { kind: 'main-hard-restart-failed', ownerDirect: true })
     // Hand the channel to the independent backstops instead of holding them off
     // with the stamp of a hard restart that did not work -- our own stamp only,
     // and only after its settle time (retried on later gave_up ticks).
@@ -2949,7 +2955,7 @@ async function handleMarveenDown(): Promise<void> {
   if (marveenDownState.stage === 'gave_up') tryReleaseOwnRespawnStamp(now)
   if (now - marveenDownState.lastAlertAt > PLUGIN_ALERT_DEDUP_MS) {
     marveenDownState.lastAlertAt = now
-    sendAlert(`🚨 ${BOT_NAME} ${providerLabel} plugin még mindig halott. Nézd meg kézzel.`)
+    sendAlert(`🚨 ${BOT_NAME} ${providerLabel} plugin még mindig halott. Nézd meg kézzel.`, { kind: 'main-plugin-dead', ownerDirect: true })
   }
 }
 
@@ -3002,6 +3008,7 @@ function handleMarveenUp(): void {
       sendAlert(
         `✅ ${BOT_NAME} ${providerLabel} kapcsolat helyreállt (${downedFor}s kiesés, ${stage} szint). ` +
         `Ha a kiesés alatt írtál és nem jött válasz, mindjárt pótolom.`,
+        { kind: 'main-channel-recovered', ownerDirect: true },
       )
     }
     marveenDownState = null
@@ -3130,7 +3137,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       if (decision.alert) {
         const label = t.isMarveen ? BOT_NAME : (t.agentName ?? t.session)
         logger.error({ session: t.session, agent: label }, 'Agent wedged on thinking-block API error -- manual reset needed')
-        sendAlert(`🚨 A(z) ${label} ágens elakadt egy thinking-block API hibában (a session-history korrupt, minden új prompt ugyanazt a 400-at adja). Kézi reset kell: állítsd le és indítsd újra, friss session indul. Részletek: tmux attach -t ${t.session}`)
+        sendAlert(`🚨 A(z) ${label} ágens elakadt egy thinking-block API hibában (a session-history korrupt, minden új prompt ugyanazt a 400-at adja). Kézi reset kell: állítsd le és indítsd újra, friss session indul. Részletek: tmux attach -t ${t.session}`, mainHealthMeta(t.isMarveen, 'thinking-block-wedge'))
       }
     }
 
@@ -3199,12 +3206,12 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         const label = t.isMarveen ? BOT_NAME : (t.agentName ?? t.session)
         if (firstRunGate === 'login') {
           logger.warn({ session: t.session, agent: label }, 'Session parked on the Claude Code login picker -- operator login needed, alerting (no keystrokes sent)')
-          sendAlert(`🔑 A(z) ${label} agentnek Claude-belépés kell (első indítás, "Select login method" képernyő). Lépj be: tmux attach -t ${t.session}, majd válaszd ki a belépési módot. Addig az ütemezett feladatai és üzenetei várakoznak, belépés után maguktól kézbesítődnek.`)
+          sendAlert(`🔑 A(z) ${label} agentnek Claude-belépés kell (első indítás, "Select login method" képernyő). Lépj be: tmux attach -t ${t.session}, majd válaszd ki a belépési módot. Addig az ütemezett feladatai és üzenetei várakoznak, belépés után maguktól kézbesítődnek.`, mainHealthMeta(t.isMarveen, 'login-needed'))
         } else if (firstRunGate) {
           logger.warn({ session: t.session, agent: label, gate: firstRunGate }, 'Session parked on a Claude Code first-run dialog -- answering the dialog chain')
           const res = await answerFirstRunGates(t.session)
           if (res === 'login') {
-            sendAlert(`🔑 A(z) ${label} agent első-indítási dialogjait továbbléptettem, de Claude-belépés kell ("Select login method"). Lépj be: tmux attach -t ${t.session}. Utána minden várakozó feladat magától kézbesítődik.`)
+            sendAlert(`🔑 A(z) ${label} agent első-indítási dialogjait továbbléptettem, de Claude-belépés kell ("Select login method"). Lépj be: tmux attach -t ${t.session}. Utána minden várakozó feladat magától kézbesítődik.`, mainHealthMeta(t.isMarveen, 'login-needed'))
           } else if (res === 'blocked') {
             // TRUSTGATE901: the trust dialog rendered in a shape we do not
             // model, so NO keystroke was sent -- deliberately. Neither Enter
@@ -3216,9 +3223,9 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
               // Same rule, different panel. The highlighted
               // row was not "I am using this for local development", so Enter
               // would confirm something else -- and Escape quits the TUI.
-              sendAlert(`🛑 A(z) ${label} session a "Loading development channels" figyelmeztetésen parkol, de a kijelölt sor nem az "I am using this for local development", ezért NEM nyomtam meg semmit (az Escape és az Exit is kilépteti). Válassz kézzel: tmux attach -t ${t.session}`)
+              sendAlert(`🛑 A(z) ${label} session a "Loading development channels" figyelmeztetésen parkol, de a kijelölt sor nem az "I am using this for local development", ezért NEM nyomtam meg semmit (az Escape és az Exit is kilépteti). Válassz kézzel: tmux attach -t ${t.session}`, mainHealthMeta(t.isMarveen, 'dev-channels-gate'))
             } else {
-              sendAlert(`🛑 A(z) ${label} session a mappa-megbízhatósági dialóguson parkol, de a panel alakját nem ismerem fel, ezért NEM nyomtam meg semmit. Se az Enter, se az Escape nem semleges rajta (az Escape a "No, exit"). Válassz kézzel: tmux attach -t ${t.session}, majd a "Yes, I trust this folder" sort jelöld ki és Enter.`)
+              sendAlert(`🛑 A(z) ${label} session a mappa-megbízhatósági dialóguson parkol, de a panel alakját nem ismerem fel, ezért NEM nyomtam meg semmit. Se az Enter, se az Escape nem semleges rajta (az Escape a "No, exit"). Válassz kézzel: tmux attach -t ${t.session}, majd a "Yes, I trust this folder" sort jelöld ki és Enter.`, mainHealthMeta(t.isMarveen, 'trust-gate'))
             }
           } else {
             sendRoutineAlert(`firstrun-gate:${label}`, `🧭 A(z) ${label} session a Claude Code első-indítási képernyőjén parkolt (${firstRunGate}); automatikusan továbbléptettem. A várakozó ütemezett feladatok a következő körben kézbesítődnek.`)

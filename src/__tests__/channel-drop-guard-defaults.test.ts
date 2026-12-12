@@ -24,7 +24,7 @@ const sandbox = vi.hoisted(() => {
   const home = path.join(root, 'home')
   fs.mkdirSync(path.join(install, 'store'), { recursive: true })
   fs.mkdirSync(home)
-  return { root, install, home, sent: [] as Array<{ key: string; text: string; cooldownMs: number | undefined }> }
+  return { root, install, home, sent: [] as Array<{ key: string; text: string; cooldownMs: number | undefined; ownerDirect: boolean | undefined }> }
 })
 vi.mock('../config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../config.js')>()
@@ -39,8 +39,8 @@ vi.mock('../web/routine-alert.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../web/routine-alert.js')>()
   return {
     ...actual,
-    sendOwnerActionAlert: (key: string, text: string, opts: { cooldownMs?: number } = {}) => {
-      sandbox.sent.push({ key, text, cooldownMs: opts.cooldownMs })
+    sendOwnerActionAlert: (key: string, text: string, opts: { cooldownMs?: number; ownerDirect?: boolean } = {}) => {
+      sandbox.sent.push({ key, text, cooldownMs: opts.cooldownMs, ownerDirect: opts.ownerDirect })
       return true
     },
   }
@@ -138,6 +138,9 @@ describe.skipIf(process.platform === 'win32')('one tick on the default dependenc
       expect(s.text).not.toContain('the owner wrote this')
       expect(s.text).not.toContain(CHAT)
     }
+    // ALERTINBOX1128: the main session is deaf to the owner, so both alerts are ownerDirect: ALERT_ROUTE=main-agent
+    // must not take them to the inbox of the session they are about.
+    expect(sandbox.sent.map(s => s.ownerDirect)).toEqual([true, true])
   })
 
   it('no token in the install: there is no primary channel to guard, the same tree raises nothing', async () => {

@@ -373,7 +373,9 @@ export const liveModelDeps: ModelDeps = {
   // the Bot API, without a main-session turn (no second bot any more).
   // notifyChannel resolves the delivery outcome (false = skipped or lost), so
   // the dependency's boolean is the real one, not an unconditional true.
-  notify: (text) => notifyChannel(text),
+  // ALERTINBOX1128: ownerDirect, so ALERT_ROUTE=main-agent never puts them into the main agent's inbox: that inbox
+  // is delivered into the very pane the runner is sending its slash commands to.
+  notify: (text) => notifyChannel(text, { kind: 'main-model', ownerDirect: true }),
   autoCompactWindow: readAutoCompactWindow,
   lastSentFile: MODEL_LAST_SENT_FILE,
   configuredEffort: () => readConfiguredEffort()?.value ?? null,
