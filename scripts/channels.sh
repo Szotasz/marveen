@@ -66,6 +66,8 @@ _guard_sender() {
 # token and fight over the same getUpdates slot, 409 Conflict in a loop.
 if [ -f "$INSTALL_DIR/.env" ]; then
   MAIN_AGENT_ID="$(grep -E '^MAIN_AGENT_ID=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
+  # MAINSTATEOBS1212: opt-in (default OFF) to load the agent-state-observer mod into this session; only the literal 1.
+  MAIN_AGENT_STATE_OBSERVER="$(grep -E '^MAIN_AGENT_STATE_OBSERVER=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
   # Read for _guard_sender() below: it decides whether this script's guard
   # alerts may be sent under the guard's own name or must use the main agent's
   # id. Same read shape as the keys around it, and NOT exported, for the reason
@@ -1685,6 +1687,34 @@ if [ "$CHANNEL_PROVIDER" = "teams" ]; then
 fi
 # TEAMSAPPROVECARD1118 end
 
+# MAINSTATEOBS1212: the agent-state-observer mod for the main session, so the dashboard's quota reading has a
+# mod-state file from the agent that spends the quota. Opt-in: MAIN_AGENT_STATE_OBSERVER=1 in .env (default OFF).
+# The prefix is the very text sub-agents get (stateObserverLaunchEnv, via scripts/main-agent-state-observer.mjs):
+# CLAUDE_CODE_PLUGIN_DIRS + MARVEEN_AGENT_ID + MARVEEN_STATE_OBSERVER_DIR. No other mod uses CLAUDE_CODE_PLUGIN_DIRS
+# in this command (measured by grep 2026-12-12), so there is nothing to append to. Flag off, CLI below 2.1.287 or
+# unmeasurable, no node/dist, or any helper failure: the prefix stays empty and the session starts as before. The
+# contract rides fd 3 (see main-agent-isolated-config.mjs); only a line of the exact expected shape is accepted.
+STATE_OBSERVER_ENV=""
+if [ "$MAIN_AGENT_STATE_OBSERVER" = "1" ]; then
+  if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/state-observer.js" ] && [ -f "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" ]; then
+    _so_raw="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" "$MAIN_AGENT_STATE_OBSERVER" "${MAIN_AGENT_ID:-marveen}" "$CLAUDE" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
+    case "$_so_raw" in
+      "export CLAUDE_CODE_PLUGIN_DIRS="*" && ")
+        if [ "$(printf '%s\n' "$_so_raw" | wc -l | tr -d ' ')" = "1" ]; then
+          STATE_OBSERVER_ENV="$_so_raw"
+        else
+          echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed a multi-line value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
+        fi
+        ;;
+      "") ;;
+      *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed an unexpected value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log" ;;
+    esac
+    unset _so_raw
+  else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER=1 but node or the dist build is missing -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
+  fi
+fi
+
 # P1 FIX: put the Claude auth token into the tmux SERVER global env BEFORE
 # new-session. A new session inherits the tmux SERVER's global environment, not
 # this shell's. The tmux server is SHARED across every agent, so if a sub-agent
@@ -1978,7 +2008,7 @@ esac
 # MAIN session's channel state dir. The -g -u after the launch cleans a server
 # polluted earlier.
 env -u "$STATE_ENV_VAR" $_AKM_ENV_UNSET $TMUX new-session -d -s "$SESSION" -c "$INSTALL_DIR" \
-  "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
+  "${AUTH_PANE_ENV}${STATE_DIR_ENV}${STATE_OBSERVER_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
 # The server certainly exists now: see CHANNELSAUTHRACE923 above.
 _tmux_set_auth_globals
 # remain-on-exit: without this, if the pane's claude process dies for ANY
@@ -2080,7 +2110,7 @@ while [ "$i" -lt "$_boot_guard_s" ]; do
         # entry); see the PR description / card 7EB18437.
         [ -e "$INSTALL_DIR/CLAUDE.md" ] && ln -sf "$INSTALL_DIR/CLAUDE.md" "$_CHANNELS_STARTDIR/CLAUDE.md" 2>/dev/null || true
         env -u "$STATE_ENV_VAR" $_AKM_ENV_UNSET $TMUX new-session -d -s "$SESSION" -c "$_CHANNELS_STARTDIR" \
-          "${AUTH_PANE_ENV}${STATE_DIR_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
+          "${AUTH_PANE_ENV}${STATE_DIR_ENV}${STATE_OBSERVER_ENV}${MCP_BATCH_ENV}${CFG_ENV}${AUTH_POST_ENV}${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}${CHANNELS_ARG}"
         # See the primary new-session above: remain-on-exit keeps the pane
         # (and session) alive if claude dies early, so the scheduled relaunch
         # can always find it. This is the /tmp-fallback launch path, same fix.
