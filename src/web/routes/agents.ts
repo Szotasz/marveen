@@ -3154,7 +3154,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
       // field (the owner's explicit confirmation); a PUT of another engine field leaves it pending.
       const stillPending = (currentBoundary.pending ?? []).filter(field => data[field] === undefined)
-      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, 'api', stillPending))
+      // The record keeps its origin unless this PUT sets one of the values a move or an import carried (engine, home,
+      // identity): confirming only the sandbox leaves those values the move's, and the review list keeps showing them.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
     }

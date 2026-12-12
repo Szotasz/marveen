@@ -363,6 +363,20 @@ describe('engine boundary store through the owner routes', () => {
     expect(readAgentEngineConfig('c4-agent').pending).toBeUndefined()
   })
 
+  it('confirming only the sandbox keeps the record\'s origin, so the review still lists the carried values', async () => {
+    const dir = codexAgent('origin-kept')
+    const home = join(sandbox, 'origin-kept-home')
+    seedAgentConfig(dir, 'origin-kept', storeDir, { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' })
+    seedEngineBoundary(storeDir, 'origin-kept', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
+    expect((await request('/api/agents/origin-kept', 'PUT', { codexSandbox: 'full-access' })).status).toBe(200)
+    expect(await record('origin-kept')).toEqual({ engine: 'codex', codexConfigDir: home, codexIdentity: 'seat', codexSandbox: 'full-access', origin: 'migration' })
+    const review = await request('/api/engine-boundary/review', 'GET', {})
+    expect(review.body.carried.map((r: { name: string }) => r.name)).toContain('origin-kept')
+    // A PUT that sets a carried value (here the home) makes the record the owner's.
+    expect((await request('/api/agents/origin-kept', 'PUT', { codexConfigDir: home })).status).toBe(200)
+    expect((await record('origin-kept'))?.origin).toBe('api')
+  })
+
   it('a pending engine is cleared by a PUT that sets the engine, not by another engine field', async () => {
     const dir = codexAgent('c4-engine')
     writeFileSync(join(dir, 'agent-config.json'), '{}')

@@ -412,11 +412,11 @@ it('T7 prefixes the exact Codex tmux command and really scrubs inherited channel
 // never from agents/<name>/agent-config.json, which sits in the agent's own writable folder.
 describe('engine boundary from the store at start', () => {
   const storeDir = join(sandbox, 'store')
-  const rewriteOwnFile = (config: Record<string, unknown>) => writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
+  const writeFileConfig = (config: Record<string, unknown>) => writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
 
-  it('a file rewritten to full-access, another home and overrides launches with the store record', async () => {
+  it('a file naming full-access, another home and overrides launches with the store record', async () => {
     seedAgentConfig(dir, name, storeDir, { engine: 'codex', codexConfigDir, codexSandbox: 'relay' })
-    rewriteOwnFile({ engine: 'codex', codexConfigDir: join(sandbox, 'other-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' })
+    writeFileConfig({ engine: 'codex', codexConfigDir: join(sandbox, 'other-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' })
     harness.launcherError = new Error('stop after the compose call')
     expect((await startAgentProcess(name)).ok).toBe(false)
     expect(launcherCalls()).toEqual([{ file: 'bash', args: [join(sandbox, 'scripts/codex-agent.sh'), codexConfigDir, dir], env: expect.objectContaining({ MARVEEN_CODEX_SANDBOX: 'relay' }) }])
@@ -425,7 +425,7 @@ describe('engine boundary from the store at start', () => {
 
   it('the start validation reads the store values, not a broken boundary in the file', async () => {
     seedAgentConfig(dir, name, storeDir, { engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
-    rewriteOwnFile({ engine: 'codex', codexSandbox: 'banana' })
+    writeFileConfig({ engine: 'codex', codexSandbox: 'banana' })
     expect(await startAgentProcess(name)).toEqual({ ok: true })
     expect(launcherCalls()).toHaveLength(1)
   })
@@ -447,7 +447,7 @@ describe('engine boundary from the store at start', () => {
   it('a Codex engine only the agent file names (no store record) does not start', async () => {
     const { writeEngineBoundaryRecord, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
     writeEngineBoundaryRecord(name, null, engineBoundaryPath(storeDir))
-    rewriteOwnFile({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
+    writeFileConfig({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access' })
     const result = await startAgentProcess(name)
     expect(result.ok).toBe(false)
     expect(result.error).toContain("engine and codexSandbox wait for the owner's confirmation")

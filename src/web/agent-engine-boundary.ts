@@ -1,9 +1,9 @@
 // CODEXCONFHATAR1212: the fields that decide a Codex agent's boundary at start (engine, codexSandbox, codexIdentity,
 // codexConfigDir) come from ONE file under store/, which only the dashboard writes, and never from the agent's own
-// agents/<name>/agent-config.json. That file sits in the agent's own folder, which a relay agent's sandbox may write,
-// so a value there is no owner decision. Same pattern as the sender-role gates (sender-role-gate-store.ts): the store
-// file is on the install-file gate's protected list (scripts/hooks/db-write-gate.mjs), and its one writer is the
-// owner API (create, PUT), plus the import paths and the one-time move below.
+// agents/<name>/agent-config.json; a value there is no owner decision. Same pattern as the sender-role gates
+// (sender-role-gate-store.ts): the store file is on the install-file gate's protected list
+// (scripts/hooks/db-write-gate.mjs), and its one writer is the owner API (create, PUT), plus the import paths and the
+// one-time move below.
 //
 // A record may carry `pending`: a value the owner has not confirmed yet (full-access, or an engine the old file
 // gave). An agent with a pending field does not start; only an owner PUT that sets that field clears it.
@@ -110,8 +110,8 @@ export function hasCodexTrace(name: string, agentFolder: string): boolean {
  * A record from a config file the owner did not write through the API: the old agent-config.json at the one-time
  * move, or an imported package. Nothing that loosens comes over silently:
  *  - codexSandbox full-access stays pending until the owner confirms it;
- *  - an engine the file gives but that does not validate, or a claude engine beside a Codex trace (the file may have
- *    been rewritten from inside), is pending as well, and the agent does not start until the owner sets the engine.
+ *  - an engine the file gives but that does not validate, or a claude engine beside a Codex trace, is pending as
+ *    well, and the agent does not start until the owner sets the engine.
  */
 export function recordFromUnconfirmedConfig(config: Record<string, unknown>, opts: { codexTrace: boolean; origin: BoundaryOrigin }): BoundaryRecord {
   let engine: AgentEngine
@@ -142,7 +142,7 @@ export function recordFromUnconfirmedConfig(config: Record<string, unknown>, opt
 /**
  * One-time move of the boundary fields from every agent's own agent-config.json into the store (the dashboard's
  * start). It runs only while the store file does not exist and then writes it: the file's existence marks the move as
- * done, so a value an agent writes into its own file afterwards never reaches the store. Returns the moved records, or
+ * done, so a later change of the file never reaches the store. Returns the moved records, or
  * null when the store was already there.
  */
 export function migrateEngineBoundary(names: readonly string[], readAgentConfig: (name: string) => unknown,
