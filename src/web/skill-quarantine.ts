@@ -67,7 +67,7 @@ import {
   appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
@@ -254,6 +254,18 @@ export const SKILL_REPLACED_DIRNAME = 'skills-replaced'
 export function replacedRoot(): string { return join(STORE_DIR, SKILL_REPLACED_DIRNAME) }
 export const MAX_PROPOSED_SKILL_BYTES = 256 * 1024
 
+// SKILLBAKEXCL1209: a backup left next to a live skill file (SKILL.md.bak, SKILL.md.bak-<stamp>, x.bak.1, x.backup,
+// notes.md~) is not part of the skill. A replacement proposal copies the live skill in, so every such backup rode along:
+// shown to the approver, bound by the hash, counted against the scan's bounds (enough of them make the proposal
+// unapprovable), and reported as live drift whenever the live backup moved. They are left out of that copy only. The
+// live skill keeps them until an approval, which moves the whole old directory, backups included, to the replaced area
+// (none deleted). The live hash a replacement is bound to (replaces.hash) still covers the whole live directory: a live
+// backup created or changed after the proposal makes the approval refuse (409) with nothing changed, like any other
+// live change; propose again.
+export function isSkillBackupName(name: string): boolean {
+  return /\.(?:bak|backup)(?:$|[-._~0-9])/i.test(name) || name.endsWith('~')
+}
+
 // SKILLAPPROVALOFF1101 follow-up (Samu 65825): a pending proposal another proposal of the same name supersedes is
 // moved here, never deleted: <store>/skills-superseded/<id>/{meta.json, skill/}.
 export const SKILL_SUPERSEDED_DIRNAME = 'skills-superseded'
@@ -269,7 +281,8 @@ export type ProposeResult =
 // no "..", no absolute path, no backslash, no hidden name, markdown only, text only. They land in the pending
 // directory like the SKILL.md, so the scan shows them in full and the approval hash binds them; on approval they
 // overwrite or add to the live skill's references/, and every other live file stays (the pending dir is a copy).
-// A proposal never deletes a file: it only adds or overwrites.
+// A proposal never deletes a file: it only adds or overwrites. (Backup files are not carried over, see isSkillBackupName:
+// on approval they leave the live skill with the old version, into the replaced area.)
 export const MAX_PROPOSED_FILES = 20
 export const MAX_PROPOSED_FILE_BYTES = MAX_PROPOSED_SKILL_BYTES
 export const MAX_PROPOSED_TOTAL_BYTES = 1024 * 1024
@@ -367,8 +380,14 @@ export function queueProposedSkill(
   const dir = entryDir(id)
   mkdirSync(join(dir, 'skill'), { recursive: true })
   // A replacement keeps the live skill's other files (scripts/, references/, ...): they are copied
-  // in, so the approver sees, and the hash binds, exactly the directory that goes live.
-  if (replaces) cpSync(live, join(dir, 'skill'), { recursive: true, verbatimSymlinks: true })
+  // in, so the approver sees, and the hash binds, exactly the directory that goes live. Backup files are not
+  // (isSkillBackupName): they are not part of the skill.
+  if (replaces) {
+    cpSync(live, join(dir, 'skill'), {
+      recursive: true, verbatimSymlinks: true,
+      filter: (src) => src === live || !isSkillBackupName(basename(src)),
+    })
+  }
   atomicWriteFileSync(join(dir, 'skill', 'SKILL.md'), skillMd)
   const proposedFiles: Array<{ path: string; replaced: boolean }> = []
   if (files.length) {
