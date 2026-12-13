@@ -7570,7 +7570,7 @@ function renderCodexLogin(st) {
   const link = document.getElementById('codexLoginUrl')
   const url = pending ? String(st.device.url || '') : ''
   link.textContent = url
-  link.href = /^https:\/\//.test(url) ? url : '#'
+  link.href = safeHref(/^https:\/\//.test(url) ? url : '') || '#'
   document.getElementById('codexLoginCode').textContent = pending ? String(st.device.code || '') : ''
 }
 async function refreshCodexLogin(name, { announce = false } = {}) {

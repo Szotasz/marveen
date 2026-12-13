@@ -17,10 +17,13 @@ const IDS = ['codexLoginState', 'codexLoginDevice', 'codexLoginCancelBtn', 'code
 function render(): { run: (st: unknown) => void, els: Record<string, El> } {
   const fn = APP.match(/function renderCodexLogin\(st\) \{[\s\S]*?\n\}/)
   if (!fn) throw new Error('renderCodexLogin not found in web/app.js')
+  // the link target goes through the shipped safeHref, taken from web/app.js as well
+  const href = APP.match(/function safeHref\(raw, \{ relative = false \} = \{\}\) \{[\s\S]*?\n\}/)
+  if (!href) throw new Error('safeHref not found in web/app.js')
   const els: Record<string, El> = Object.fromEntries(IDS.map((id) => [id, { hidden: false, textContent: 'stale', href: 'stale' }]))
   const document = { getElementById: (id: string) => els[id] }
   const t = (k: string) => `[${k}]`
-  const run = new Function('document', 't', `${fn[0]}; return renderCodexLogin`)(document, t)
+  const run = new Function('document', 't', `${href[0]}; ${fn[0]}; return renderCodexLogin`)(document, t)
   return { run, els }
 }
 
@@ -55,6 +58,10 @@ describe('the Codex login block', () => {
     const { run, els } = render()
     run({ loggedIn: false, device: { status: 'pending', url: 'javascript:alert(1)', code: 'ABCD-12345' } })
     expect(els.codexLoginUrl.href).toBe('#')
+    // plain http passes safeHref, so the https check in front of it is what keeps it out
+    run({ loggedIn: false, device: { status: 'pending', url: 'http://auth.example.test/device', code: 'ABCD-12345' } })
+    expect(els.codexLoginUrl.href).toBe('#')
+    expect(els.codexLoginUrl.textContent).toBe('http://auth.example.test/device')
   })
 
   it('a server error: in English as it is, on a Hungarian page after its own sentence (Samu 96804)', () => {
