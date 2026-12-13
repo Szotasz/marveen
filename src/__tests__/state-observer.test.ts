@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { decideStateObserver, stateObserverLaunchEnv, STATE_OBSERVER_MIN_CLI } from '../web/state-observer.js'
+import { decideStateObserver, decideMainAgentStateObserver, stateObserverLaunchEnv, STATE_OBSERVER_MIN_CLI } from '../web/state-observer.js'
 import { shSingleQuote } from '../web/agent-process.js'
 
 // MODSTERMEK1005: the agent-state-observer mod is opt-in per agent, version
@@ -33,6 +33,34 @@ describe('decideStateObserver', () => {
     expect(decideStateObserver({ ...base, installedCli: '2.1.287' }).load).toBe(true)
     expect(decideStateObserver({ ...base, installedCli: '2.1.280' }).reason).toMatch(/below 2\.1\.287/)
     expect(decideStateObserver({ ...base, installedCli: null }).load).toBe(false)
+  })
+})
+
+describe('decideMainAgentStateObserver (MAINSTATEOBS1212)', () => {
+  const on = { flag: '1', installedCli: '2.1.289' }
+
+  it('loads only for the literal 1 on a CLI at or above the floor', () => {
+    expect(decideMainAgentStateObserver(on)).toEqual({ load: true, reason: 'on' })
+    expect(decideMainAgentStateObserver({ ...on, installedCli: '2.1.287' }).load).toBe(true)
+  })
+
+  it('is off by default and for anything but the literal 1', () => {
+    for (const flag of [undefined, '', '0', 'true', 'yes', 'on', ' 1', '1 ', '01']) {
+      expect(decideMainAgentStateObserver({ ...on, flag }).load, String(flag)).toBe(false)
+    }
+    expect(decideMainAgentStateObserver({ ...on, flag: undefined }).reason).toMatch(/^off/)
+  })
+
+  it('the version gate: below the floor or unmeasured -> not loaded', () => {
+    expect(decideMainAgentStateObserver({ ...on, installedCli: '2.1.286' }).load).toBe(false)
+    expect(decideMainAgentStateObserver({ ...on, installedCli: '2.1.286' }).reason).toMatch(/below 2\.1\.287/)
+    expect(decideMainAgentStateObserver({ ...on, installedCli: null }).load).toBe(false)
+  })
+
+  it('the sub-agent decision still refuses the main agent and points at this function', () => {
+    const r = decideStateObserver({ ...base, isMainAgent: true })
+    expect(r.load).toBe(false)
+    expect(r.reason).toMatch(/decideMainAgentStateObserver/)
   })
 })
 
