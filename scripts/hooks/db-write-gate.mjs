@@ -4800,15 +4800,16 @@ export function ansiCSpans(command) {
     }
     return i
   }
-  // shell context from i until `stop` (')' of a $(...), '`' of a backtick, or the end); returns the index of the stop
-  const shell = (i, stop) => {
+  // shell context from i until `stop` (')' of a $(...) or a (...), '}' of a ${...}, ']' of a $[...], or the end); returns
+  // the index of the stop. `noHere`: arithmetic and ${...}, where << is not a heredoc.
+  const shell = (i, stop, noHere = false) => {
     while (i < src.length) {
       const c = src[i]
       if (stop && c === stop) return i
       if (c === '\n' && pending.length) { i = bodies(i + 1); if (i < 0) return -1; continue }
       if (c === '\\') { i += 2; continue }
       if (src.startsWith('<<<', i)) { i += 3; continue }
-      if (src.startsWith('<<', i)) {
+      if (!noHere && src.startsWith('<<', i)) {
         const here = HEREDOC_START_RX.exec(src.slice(i))
         if (!here) return -1
         pending.push({ tag: here[2] ?? here[3] ?? here[4], quoted: here[2] != null || here[3] != null, tabs: here[1] === '-' })
@@ -4826,7 +4827,13 @@ export function ansiCSpans(command) {
         continue
       }
       if (c === '"') { const e = dquoted(i + 1, src.length, true); if (e < 0) return -1; i = e + 1; continue }
-      if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')'); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')', src[i + 2] === '('); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '{') { const e = shell(i + 2, '}', true); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '[') { const e = shell(i + 2, ']', true); if (e < 0) return -1; i = e + 1; continue }
+      // a (...) nests: its ) is not the one of an enclosing $(...); (( )) is arithmetic
+      if (c === '(') { const e = shell(i + 1, ')', noHere || src[i + 1] === '('); if (e < 0) return -1; i = e + 1; continue }
+      // a case inside (...): its patterns end in an unpaired ), which this scan does not pair (zsh does; bash 3.2 does not)
+      if (stop === ')' && /^case\s/.test(src.slice(i, i + 5)) && (i === 0 || /[\s;&|()]/.test(src[i - 1]))) return -1
       if (c === '`') { const e = backtick(i); if (e < 0) return -1; i = e + 1; continue }
       // a # that begins a word starts a comment: after a blank or any operator character, ( and ) among them
       if (c === '#' && (i === 0 || /[\s;&|()<>]/.test(src[i - 1]))) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue }
@@ -4906,7 +4913,12 @@ const ANSI_C_MAX_LOOSE = 256
 // the caller: the shell may still read it (a quoting this scan does not follow), and its name is unknown.
 export function ansiCReadings(command) {
   const src = String(command ?? '')
+  // a backslash-newline between $ and the quote is removed before the quote is read
+  if (/\$(?:\\\r?\n)+['"]/.test(src)) return 'undecidable'
   if (!src.includes("$'") && !src.includes('$"')) return null
+  // On the text alone, whatever the scan reads: inside a backtick the shell first removes a backslash before $, so a
+  // \$' there may be a span.
+  if (src.includes('`') && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
   const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')

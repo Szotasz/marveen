@@ -128,6 +128,17 @@ describe('ansiCSpans: where the shell expands the quoting', () => {
     expect(kinds(`echo "$(#'\nrm a$'b' # '\n)"`)).toEqual(['ansi:b'])
     expect(kinds(`(true)#'\nrm a$'b' # '`)).toEqual(['ansi:b'])
   })
+  it('a (...) nests inside $(...); << in $(( )), (( )), $[ ] and ${...} is no heredoc; a case inside (...) is not followed', () => {
+    expect(kinds(`echo \${x:-<<'T' }\nrm a$'b'\nT`)).toEqual(['ansi:b'])
+    expect(kinds(`echo $((1<<"2"))\nrm a$'b'\n2`)).toEqual(['ansi:b'])
+    expect(kinds(`((1<<"2"))\nrm a$'b'\n2`)).toEqual(['ansi:b'])
+    expect(kinds(`echo $[1<<"2"]\nrm a$'b'\n2`)).toEqual(['ansi:b'])
+    expect(kinds(`echo "$( (echo a) ; echo "x'" )" $'b' #'`)).toEqual(['ansi:b'])
+    expect(kinds(`(cat <<'T'\n'\nT\n) $'b'`)).toEqual(['ansi:b'])
+    expect(ansiCSpans(`echo "$(case a in (a) echo "x'";; esac)" $'b' #'`)).toBeNull()
+    expect(ansiCSpans(`echo "$(case a in a) rm a$'b';; esac)"`)).toBeNull()
+    expect(kinds(`case a in a) rm a$'b';; esac`)).toEqual(['ansi:b'])
+  })
   it('a backtick body ends at the next backtick and is read as a command of its own: a # at its start is a comment', () => {
     expect(kinds("echo `#$'`; rm a$'b' # '`")).toEqual(['ansi:b'])
     expect(kinds("echo `#'`; rm a$'b' # '`")).toEqual(['ansi:b'])
@@ -174,6 +185,16 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     }
     expect(ansiCReadings(String.raw`printf %s a\\$'b'`)).toEqual([String.raw`printf %s a\\'b'`, String.raw`printf %s a\\'b'`])
   })
+  it('on the text alone, whatever the scan reads: a backtick with a \\$ before a quote, and a backslash-newline after $', () => {
+    // a backslash-newline before # joins the line (the # is no comment); the scan does not follow that (GATEBSNEWLINE1212)
+    const c = `echo a${B}\n#' ' \`echo x${B}$'${B}x41'y\``
+    expect(ansiCSpans(c)).toEqual([])
+    expect(ansiCReadings(c)).toBe('undecidable')
+    expect(ansiCReadings(`echo x$${B}\n'${B}x41'y`)).toBe('undecidable')
+    expect(ansiCReadings(`echo x$${B}\n${B}\n"a"y`)).toBe('undecidable')
+    // without a backtick an escaped $ stays a letter
+    expect(ansiCReadings(`echo x${B}$'a' $'b'`)).toHaveLength(2)
+  })
   it('more sets of spans than the limit, or more context-free spans: undecidable, not read in part', () => {
     // each $'x$' overlaps the next one: one set per span
     const chain = (n: number) => 'echo ' + "$'x".repeat(n) + "'"
@@ -185,9 +206,8 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     expect(ansiCReadings('echo ' + "$'x' ".repeat(256))).toHaveLength(2)
   })
   it('the context-free reading finds a span the scan reads as literal text but a shell expands', () => {
-    // zsh runs a case inside $(...) in "..." (the scan ends the substitution at the pattern's ")"); bash 3.2 expands
-    // $'...' in a "${X:-...}" default
-    for (const c of [`echo "$(case a in a) rm autonomy-config$'.json';; esac)"`, `rm "\${X:-autonomy-config$'.json'}"`]) {
+    // bash 3.2 expands $'...' in a "${X:-...}" default
+    for (const c of [`rm "\${X:-autonomy-config$'.json'}"`]) {
       expect(ansiCSpans(c)).toEqual([])
       const readings = ansiCReadings(c)
       expect(readings).toHaveLength(2)
@@ -321,6 +341,17 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied("echo `#$'`; rm " + name + "$'.json' # '`")).toBe(true)
     expect(denied("echo `#$'`; rm " + name + "$'\\x2ejson' # '`")).toBe(true)
     expect(denied("echo `rm " + name + "\\$'.json'`")).toBe(true)
+  })
+  it('Samu\'s five forms of the head 5ea28b6 (41766): denied', () => {
+    const bt = `\`rm ${name}${B}$'.json'\``
+    expect(denied(`echo \${x:-<<'T' }\necho ${bt}\nT`)).toBe(true)
+    expect(denied(`echo $((1<<"2"))\necho ${bt}\n2`)).toBe(true)
+    expect(denied(`echo "$( (echo a) ; echo "x'" )" ${bt} #'`)).toBe(true)
+    expect(denied(`echo "$(case a in (a) echo "x'";; esac)" ${bt} #'`)).toBe(true)
+    expect(denied(`rm ${name}$${B}\n'.json'`)).toBe(true)
+  })
+  it('a form only the text-alone rule catches: a backslash-newline before # hides a backtick from the scan', () => {
+    expect(denied(`echo a${B}\n#' ' \`rm ${name}${B}$'.json'\``)).toBe(true)
   })
   it('more sets of spans than the limit: denied', () => {
     expect(denied('echo ' + "$'x".repeat(17) + "'", 'work')).toBe(true)
