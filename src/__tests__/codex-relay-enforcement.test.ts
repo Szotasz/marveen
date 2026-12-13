@@ -166,6 +166,24 @@ describe('relay enforcement', () => {
     })
   }, T)
 
+  it('N4 a message to the agent itself is refused, in every spelling the server would accept', async () => {
+    await withRelay(async ({ send, seen }) => {
+      for (const to of [AGENT, AGENT.toUpperCase(), 'Relay-Agent', ` ${AGENT} `, `${AGENT}.`]) {
+        for (const body of [{ from: AGENT, to, content: 'wake me' }, { to, content: 'wake me' }]) {
+          const r = await send('POST', '/api/messages', body)
+          expect([to, r.status, r.error]).toEqual([to, 403, 'message to self'])
+        }
+      }
+      expect(seen).toEqual([])
+      // Names that only contain the agent's name are other recipients and still go out.
+      for (const to of [`${AGENT}2`, `peer/${AGENT}`]) {
+        const r = await send('POST', '/api/messages', { from: AGENT, to, content: 'hi' })
+        expect([to, r.status]).toEqual([to, 200])
+      }
+      expect(seen.length).toBe(2)
+    })
+  }, T)
+
   it('P1 each allowed row reaches the dashboard as built by the relay', async () => {
     await withRelay(async ({ send, seen, cards, token }) => {
       cards.set('c1', 'Relay-Agent')

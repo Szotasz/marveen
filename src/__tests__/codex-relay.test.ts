@@ -47,7 +47,7 @@ describe('renderCodexConfig relay profile', () => {
     const out = renderCodexConfig(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
     expect(out.startsWith([
       'sandbox_mode = "workspace-write"',
-      'approval_policy = "on-request"',
+      'approval_policy = "never"',
       'project_doc_max_bytes = 262144',
       'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
@@ -58,6 +58,9 @@ describe('renderCodexConfig relay profile', () => {
       'network_access = false',
       'exclude_slash_tmp = true',
       'exclude_tmpdir_env_var = true',
+      '',
+      '[shell_environment_policy]',
+      'inherit = "core"',
       '',
       '[permissions.marveen-relay.filesystem]',
       ...codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`),
@@ -111,15 +114,16 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 12)).toEqual([
+    expect(overrides.slice(0, 13)).toEqual([
       'sandbox_mode="workspace-write"',
-      'approval_policy="on-request"',
+      'approval_policy="never"',
       'default_permissions="marveen-relay"',
       'web_search="disabled"',
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      'shell_environment_policy.inherit="core"',
       `permissions.marveen-relay.filesystem={${codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
       'features.daemon_auto_start=false',

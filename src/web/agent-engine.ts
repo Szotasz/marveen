@@ -27,7 +27,7 @@ export type CodexIdentity = 'seat' | 'overrides'
 //    secret. Codex starts this MCP server outside the command sandbox (measured
 //    on Codex 0.163.0, Linux); the token stays with the relay daemon. The spool
 //    lives under store/, hidden with the Codex home, mxd run dir, install .env,
-//    agents/, ~/.claude/channels and ~/.gmail-mcp.
+//    agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp.
 //    web_search = "disabled" and features.apps = false; other MCP servers are dropped.
 //  - 'full-access': explicit, owner-only opt-in that REMOVES the sandbox
 //    (danger-full-access: the agent can write anywhere the dashboard user can
@@ -193,7 +193,7 @@ export interface CodexRenderOptions {
 // other server entry is dropped under 'relay'; under 'full-access' (or with
 // opts omitted) NOTHING is replaced.
 // Relay hides store/, the Codex home, mxd run dir, install .env, agents/,
-// ~/.claude/channels and ~/.gmail-mcp, and sets
+// the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp, and sets
 // web_search = "disabled" and features.apps = false.
 const DASHBOARD_MCP_SERVER = 'marveen-dashboard'
 export const CODEX_RELAY_PERMISSION_PROFILE = 'marveen-relay'
@@ -214,11 +214,20 @@ export function codexRelayDeniedReadRoots(): string[] {
   return roots
 }
 
+// CODEXRELAYHARD1213: besides the install's own secrets, the host user's credential homes (the default Codex home
+// with its auth.json, the gh login, SSH keys, the whole ~/.claude and ~/.claude.json) and the main agent's channel
+// state (its isolated config dir and the install-scoped .claude/channels), which the shim could otherwise carry out.
 export function codexRelaySecretReadRoots(): string[] {
   return [
     join(PROJECT_ROOT, '.env'),
     join(PROJECT_ROOT, 'agents'),
-    join(homedir(), '.claude', 'channels'),
+    join(PROJECT_ROOT, '.channels-config'),
+    join(PROJECT_ROOT, '.claude', 'channels'),
+    join(homedir(), '.claude'),
+    join(homedir(), '.claude.json'),
+    join(homedir(), '.codex'),
+    join(homedir(), '.config', 'gh'),
+    join(homedir(), '.ssh'),
     join(homedir(), '.gmail-mcp'),
   ]
 }
@@ -241,7 +250,7 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const workspacePaths = [resolve(workspace), codexPhysicalPath(workspace)]
   const hidden = denied.find(path => workspacePaths.includes(path))
   if (hidden !== undefined) {
-    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is ${hidden}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, agents/, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would replace that denial`)
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is ${hidden}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh or ~/.gmail-mcp); the workspace grant would replace that denial`)
   }
   // Agent workspaces live under agents/<name> by design, so the containment
   // check skips the two entries the agents/ root contributes (lexical and
@@ -252,7 +261,7 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const root = containmentRoots.find(parent =>
     workspacePaths.some(child => child !== parent && child.startsWith(parent.endsWith(sep) ? parent : parent + sep)))
   if (root !== undefined) {
-    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
   }
   const entries: Array<[string, 'read' | 'write' | 'none']> = [
     ['/', 'read'], [workspace, 'write'],
@@ -309,10 +318,10 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
   // workspace-write has no full-access warning to hide, so under 'relay' the
   // [notice] block is omitted entirely (and the sandbox is nailed to the
   // workspace with the network off). Hide store/, the Codex home, mxd run dir,
-  // install .env, agents/, ~/.claude/channels and ~/.gmail-mcp;
+  // install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp;
   // set web_search = "disabled", features.apps = false and features.daemon_auto_start = false; disable startup update checks.
   const lines = opts.profile === 'relay'
-    ? ['sandbox_mode = "workspace-write"', 'approval_policy = "on-request"',
+    ? ['sandbox_mode = "workspace-write"', 'approval_policy = "never"',
       `project_doc_max_bytes = ${CODEX_PROJECT_DOC_MAX_BYTES}`,
       `project_doc_fallback_filenames = ${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
       `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
@@ -320,6 +329,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       'check_for_update_on_startup = false',
       '', '[sandbox_workspace_write]', 'network_access = false',
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
+      '[shell_environment_policy]', 'inherit = "core"', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
       ...codexRelayFilesystemEntries(workspace, opts.codexHome!).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
       '[features]', 'apps = false', 'daemon_auto_start = false', '',
@@ -387,7 +397,7 @@ function withheldFromCodex(key: string): boolean {
  * codexIdentity='overrides': the SAME settings renderCodexConfig writes into the
  * seat's config.toml, expressed as `codex -c key=value` overrides (value side is
  * valid TOML, strings via JSON.stringify). Relay hides store/, the Codex home,
- * mxd run dir, install .env, agents/, ~/.claude/channels and ~/.gmail-mcp;
+ * mxd run dir, install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp;
  * sets web_search = "disabled" and features.apps = false; disables startup update checks.
  * Neither renderer expands `${VAR}`; here the result also lands on argv
  * (visible in `ps`), so only env_vars forwarding is allowed for secrets.
@@ -406,13 +416,14 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
   const overrides = opts.profile === 'relay'
     ? [
       'sandbox_mode="workspace-write"',
-      'approval_policy="on-request"',
+      'approval_policy="never"',
       `default_permissions=${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
       'web_search="disabled"',
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      'shell_environment_policy.inherit="core"',
       `permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem={${entries.map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
       'features.daemon_auto_start=false',
@@ -515,7 +526,7 @@ function relayWebAppsKey(line: string): boolean {
 /**
  * Relay refuses stale sandbox or MCP settings in the config.toml both renderers
  * preserve. It hides store/, the Codex home, mxd run dir, install .env, agents/,
- * ~/.claude/channels and ~/.gmail-mcp, and requires
+ * the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp, and requires
  * web_search = "disabled" and features.apps = false. No-op for full-access.
  */
 export function assertCodexSeatConfigCompatible(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
@@ -549,6 +560,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
       refuseSeatConfig(`it contains a backslash (a TOML escape), which this check cannot decode; ${mergeReason}`)
     }
     let tableSeen = false
+    let envTable = false
     for (const rawLine of content.split('\n')) {
       const line = stripTomlComment(rawLine).trim()
       if (!line) continue
@@ -558,6 +570,13 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
       }
       if (relayWebAppsKey(line)) {
         refuseSeatConfig(`it sets Codex web search, ChatGPT apps, tools or a config profile (${line}), which could re-enable them over the relay overrides`)
+      }
+      // Only the relay's own [shell_environment_policy] inherit = "core" may stand here: any other key in that table
+      // (exclude, set, include_only, ...) would be merged with the -c override.
+      if (line.startsWith('[')) envTable = line === '[shell_environment_policy]'
+      if ((envTable && !line.startsWith('[') && line !== 'inherit = "core"')
+        || (line.includes('shell_environment_policy') && line !== '[shell_environment_policy]')) {
+        refuseSeatConfig(`it sets the command environment policy (${line}), which would be merged with the relay's inherit = "core"`)
       }
     }
   }
@@ -628,6 +647,9 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let featuresHeaders = 0
   let appsSeen = false
   let daemonAutoStartSeen = false
+  let approvalSeen = false
+  let envHeaders = 0
+  let envInheritSeen = false
   let tableSeen = false
   for (const rawLine of content.split('\n')) {
     const line = stripTomlComment(rawLine).trim()
@@ -655,6 +677,21 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
         refuseWebApps()
       }
       if (line.includes('writable_roots')) refuseSeatConfig(`writable_roots is not allowed (${line})`)
+      // CODEXRELAYHARD1213: no approval prompt (a keystroke in the pane could approve a command outside the
+      // sandbox), and model-run commands get only the core environment variables.
+      if (line.includes('approval_policy')) {
+        if (line !== 'approval_policy = "never"' || tableSeen || approvalSeen) refuseSeatConfig(`unexpected or duplicate approval_policy setting (${line})`)
+        approvalSeen = true
+      }
+      if (line === '[shell_environment_policy]') {
+        envHeaders += 1
+        if (envHeaders > 1) refuseSeatConfig('the shell_environment_policy table must appear exactly once')
+      } else if (!line.startsWith('[') && currentKey === '[shell_environment_policy]') {
+        if (line !== 'inherit = "core"' || envInheritSeen) refuseSeatConfig(`unexpected or duplicate shell_environment_policy setting (${line})`)
+        envInheritSeen = true
+      } else if (line.includes('shell_environment_policy')) {
+        refuseSeatConfig(`shell_environment_policy settings outside its table (${line})`)
+      }
       if (line.includes('default_permissions')) {
         if (line !== `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}` || tableSeen || defaultPermissionsSeen) {
           refuseSeatConfig(`unexpected or duplicate default_permissions setting (${line})`)
@@ -724,6 +761,8 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     refuseSeatConfig('the sandbox_workspace_write table must contain exactly the three relay sandbox settings')
   }
   if (identity === 'seat' && !defaultPermissionsSeen) refuseSeatConfig('default_permissions must name the relay profile exactly once before any table')
+  if (identity === 'seat' && !approvalSeen) refuseSeatConfig('approval_policy = "never" must appear exactly once before any table')
+  if (identity === 'seat' && (envHeaders !== 1 || !envInheritSeen)) refuseSeatConfig('the shell_environment_policy table must contain exactly inherit = "core"')
   if (identity === 'seat' && (filesystemHeaders !== 1 || filesystemSeen.size !== filesystemLines.size)) {
     refuseSeatConfig('the relay filesystem table must contain exactly the rendered filesystem entries for this workspace')
   }
