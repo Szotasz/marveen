@@ -99,3 +99,45 @@ describe('PASS: the agent\'s own folder, the rest of store/, the source', () => 
     expect(tool('Grep', { pattern: 'x', path: CWD() })).toEqual({ deny: false })
   })
 })
+
+// CODEXHOMESGATE2-1213: an owner-set Codex home (codexConfigDir in the engine boundary store), outside store/codex-homes.
+describe('an owner-set Codex home from the engine boundary store', () => {
+  const B = () => join(R, 'store', 'agent-engine-boundary.json')
+  const C = () => join(R, '..', 'own-codex')
+  const write = (body: unknown) => writeFileSync(B(), typeof body === 'string' ? body : JSON.stringify(body))
+  const homes = () => codexHomesPaths(B())
+
+  it('lists every valid codexConfigDir after the default folder; anything else adds nothing', () => {
+    const base = codexHomesPaths(join(R, 'store', 'missing.json'))
+    expect(base).toHaveLength(1)
+    for (const bad of ['{not json', '[]', '{"agents":[]}', '{"agents":null}', '{}']) {
+      write(bad)
+      expect(homes()).toEqual(base)
+    }
+    write({ version: 1, agents: {
+      a: { engine: 'codex', codexConfigDir: C() },
+      b: { engine: 'codex', codexConfigDir: 'relative/x' },
+      c: { engine: 'codex', codexConfigDir: '~/x' },
+      d: { engine: 'codex', codexConfigDir: '/opt/a/../b' },
+      e: { engine: 'codex', codexConfigDir: '/opt/has space' },
+      f: { engine: 'codex', codexConfigDir: '/opt/x~y' },
+      g: { engine: 'codex', codexConfigDir: 7 },
+      h: null,
+      i: { engine: 'codex', codexConfigDir: C() },
+      j: { engine: 'claude', pending: ['engine'], codexConfigDir: '/opt/pending-home' },
+      k: { engine: 'claude' },
+    } })
+    expect(homes()).toEqual([...base, C(), '/opt/pending-home'])
+  })
+
+  it('denies it like the default folder: by path, by a recursive read of its parent, by the file tools', () => {
+    mkdirSync(C())
+    writeFileSync(join(C(), 'auth.json'), '{}')
+    write({ agents: { a: { engine: 'codex', codexConfigDir: C() } } })
+    const o = { cwd: CWD(), codexHomesPaths: homes() }
+    expect(gateDecision('Bash', { command: `cat ${C()}/auth.json` }, o)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(gateDecision('Bash', { command: `grep -r token ${resolve(C(), '..')}` }, o)).toEqual({ deny: true, reason: 'codex-ancestor' })
+    expect(gateDecision('Read', { file_path: join(C(), 'auth.json') }, o)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(gateDecision('Bash', { command: `cat ${resolve(C(), '..')}/other.txt` }, o)).toEqual({ deny: false })
+  })
+})

@@ -63,8 +63,25 @@ export function supportTokenPaths() {
 // to name them: the dashboard writes the login, the Codex agent's own process reads it, and a relay-mode Codex box
 // hides the folder already. The same rules as for a run dir, read and write alike, with the folder as the protected
 // path. The install root is this file's own (scripts/hooks/ -> two up).
-export function codexHomesPaths() {
-  return [resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'codex-homes')]
+// CODEXHOMESGATE2-1213 (Abel's second word on #3518): also every Codex home the owner set for an agent (codexConfigDir),
+// wherever it is. Read on every call from the engine boundary store (agent-engine-boundary.ts, the one file the
+// launcher takes it from; the agent's own agent-config.json is no owner word and the launcher ignores it there). A
+// missing or unreadable file, bad JSON or a value the launcher would refuse (resolveCodexConfigDir: absolute, the
+// config-dir whitelist, no `..` segment, no `~`) adds nothing. boundaryFile: tests only.
+export function codexHomesPaths(boundaryFile) {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const out = [join(root, 'store', 'codex-homes')]
+  let agents = null
+  try { agents = JSON.parse(readFileSync(boundaryFile ?? join(root, 'store', 'agent-engine-boundary.json'), 'utf-8'))?.agents } catch { /* adds nothing */ }
+  if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return out
+  for (const record of Object.values(agents)) {
+    const raw = record && typeof record === 'object' ? record.codexConfigDir : undefined
+    if (typeof raw !== 'string' || !isAbsolute(raw)) continue
+    const dir = raw.trim()
+    if (!/^[A-Za-z0-9_./~-]+$/.test(dir) || dir.split('/').includes('..') || dir.includes('~')) continue
+    if (!out.includes(dir)) out.push(dir)
+  }
+  return out
 }
 
 // CODEXGROMZOCH1213 (Dani, #3523 review 6322853427): the Gromzo bridge's spool (store/codex-gromzo/<agent>/spool),
@@ -849,7 +866,8 @@ export const DENY_MSG = {
     'fajlnev helyett az allando nevere keress (SUPPORT_TOKEN_FILE).' + LIMIT,
   'support-ancestor': 'support-kapu: rekurziv olvasas (grep -r, rg, find, tar, cp -r, Grep eszkoz) a support-token ' +
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
-  'codex-home': 'codex-kapu (CODEXHOMESGATE1213): a hivas egy Codex-ugynok home-mappajat (store/codex-homes) olvasna, ' +
+  'codex-home': 'codex-kapu (CODEXHOMESGATE1213): a hivas egy Codex-ugynok home-mappajat (store/codex-homes, vagy egy ' +
+    'ugynok egyedi Codex-mappajat) olvasna, ' +
     'irna vagy mintaval erne el. Ott all a Codex-ugynok belepese (auth.json); sub-agensnek ide nincs ut: a belepest a ' +
     'dashboard irja, a Codex-ugynok sajat folyamata olvassa. Ha egy Codex-ugynok allapota kell, kerd a fo agenst.' + LIMIT,
   'codex-ancestor': 'codex-kapu (CODEXHOMESGATE1213): a keresett mappat perjellel add meg (grep -rn MINTA src/ vagy ' +
