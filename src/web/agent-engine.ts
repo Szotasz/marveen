@@ -280,13 +280,31 @@ function claudeLoginDirRoots(): string[] {
   const agentsRoot = join(PROJECT_ROOT, 'agents')
   let names: string[] = []
   try { names = readdirSync(agentsRoot) } catch { names = [] }
+  // CODEXRELAYROOTBOUND1214: an agent's folder is writable from its relay box, so its claudeConfigDir field and its
+  // .claude-config link are the agent's own words. A dir that is or holds an agent's folder (the install root and
+  // agents/ hold them all) or the home dir would hide relay workspaces (each such launch refused), and one that cannot
+  // be resolved would make the caller fail closed: such an entry is not listed, and a warning names it.
+  const places = [...names.map(name => join(agentsRoot, name)), home]
+    .flatMap(p => { try { return [resolve(p), codexPhysicalPath(p)] } catch { return [resolve(p)] } })
+  const listable = (dir: string, name: string): boolean => {
+    let physical: string
+    try { physical = codexPhysicalPath(dir) } catch {
+      logger.warn({ agent: name, dir }, 'codex relay: a Claude config dir that cannot be resolved is not hidden (nothing readable behind it)')
+      return false
+    }
+    // The places are listed both ways, so the dir's real path is enough to judge.
+    const under = physical.endsWith(sep) ? physical : physical + sep
+    const wide = places.some(p => p === physical || p.startsWith(under))
+    if (wide) logger.warn({ agent: name, dir, physical }, 'codex relay: a Claude config dir that is or holds the install, agents/, an agent folder or the home dir is not hidden (it would hide relay workspaces)')
+    return !wide
+  }
   for (const name of names.sort()) {
     const raw = (readJson(join(agentsRoot, name, 'agent-config.json')) as { claudeConfigDir?: unknown } | null)?.claudeConfigDir
     const dir = typeof raw === 'string' ? expandAndValidateConfigDir(raw, home) : null
-    if (dir) dirs.push(dir)
+    if (dir && listable(dir, name)) dirs.push(dir)
     const own = join(agentsRoot, name, '.claude-config')
     try {
-      if (!codexPhysicalPath(own).startsWith(codexPhysicalPath(agentsRoot) + sep)) dirs.push(own)
+      if (!codexPhysicalPath(own).startsWith(codexPhysicalPath(agentsRoot) + sep) && listable(own, name)) dirs.push(own)
     } catch { /* unresolvable: nothing readable behind it */ }
   }
   return dirs
