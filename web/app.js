@@ -5710,6 +5710,10 @@ async function openAgentDetail(agentName) {
   if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
   document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
   document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
+  // CODEXLOGIN1213: the agent's own Codex login state (signed in or not, a device sign-in in progress).
+  stopCodexLoginPoll()
+  renderCodexLogin(null)
+  if (currentAgent.engine === 'codex') { refreshCodexLogin(currentAgent.name); loadCodexLoginVaultIds() }
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
   loadAvailableModels()
@@ -7545,6 +7549,112 @@ document.getElementById('saveCodexLaunchBtn').addEventListener('click', async ()
     showToast(t('agents.engine.codex_saved'), 'success')
     loadAgents()
   } catch { showToast(t('common.error_save'), 'error') }
+})
+
+// CODEXLOGIN1213: a Codex agent's login, in its own Codex home. The sign-in address and the one-time code are shown
+// here only; the page never stores them. An API key is never typed here: it is picked from the vault by its id.
+let codexLoginPoll = null
+function codexLoginPath(name, sub = '') {
+  return `/api/agents/${encodeURIComponent(name)}/codex-login${sub ? `/${sub}` : ''}`
+}
+function stopCodexLoginPoll() {
+  if (codexLoginPoll) { clearTimeout(codexLoginPoll); codexLoginPoll = null }
+}
+function renderCodexLogin(st) {
+  const pending = !!(st && st.device && st.device.status === 'pending')
+  document.getElementById('codexLoginState').textContent = st == null ? ''
+    : pending ? t('agents.codexLogin.waiting')
+    : st.loggedIn ? t('agents.codexLogin.logged_in') : t('agents.codexLogin.logged_out')
+  document.getElementById('codexLoginDevice').hidden = !pending
+  document.getElementById('codexLoginCancelBtn').hidden = !pending
+  const link = document.getElementById('codexLoginUrl')
+  const url = pending ? String(st.device.url || '') : ''
+  link.textContent = url
+  link.href = /^https:\/\//.test(url) ? url : '#'
+  document.getElementById('codexLoginCode').textContent = pending ? String(st.device.code || '') : ''
+}
+async function refreshCodexLogin(name, { announce = false } = {}) {
+  stopCodexLoginPoll()
+  if (!currentAgent || currentAgent.name !== name || currentAgent.engine !== 'codex') return
+  let st = null
+  try {
+    const res = await fetch(codexLoginPath(name))
+    if (res.ok) st = await res.json()
+  } catch { /* the state line stays empty */ }
+  if (!currentAgent || currentAgent.name !== name) return
+  renderCodexLogin(st)
+  const d = st && st.device
+  if (d && d.status === 'pending') {
+    codexLoginPoll = setTimeout(() => refreshCodexLogin(name, { announce: true }), 3000)
+    return
+  }
+  if (!announce || !d) return
+  if (d.status === 'done') showToast(t('agents.codexLogin.done'), 'success')
+  else if (d.status === 'expired') showToast(t('agents.codexLogin.expired'), 'warn')
+  else if (d.status === 'failed') showToast(d.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+}
+async function loadCodexLoginVaultIds() {
+  const sel = document.getElementById('codexLoginVaultId')
+  sel.innerHTML = ''
+  let secrets = []
+  try {
+    const res = await fetch('/api/vault')
+    if (res.ok) secrets = ((await res.json()).secrets || []).filter(s => !/^(ssh-key-|web-login-)/i.test(String(s.id)))
+  } catch { /* the empty-vault option below */ }
+  if (!secrets.length) {
+    const o = document.createElement('option')
+    o.value = ''
+    o.textContent = t('agents.codexLogin.key_none')
+    sel.appendChild(o)
+    return
+  }
+  for (const s of secrets) {
+    const o = document.createElement('option')
+    o.value = s.id
+    o.textContent = `${s.label} (${s.id})`
+    sel.appendChild(o)
+  }
+}
+document.getElementById('codexLoginDeviceBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  const btn = e.currentTarget
+  btn.disabled = true
+  try {
+    const res = await fetch(codexLoginPath(name, 'device'), { method: 'POST' })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      showToast((body.device && body.device.error) || body.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+    }
+  } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
+  refreshCodexLogin(name, { announce: true })
+})
+document.getElementById('codexLoginCancelBtn').addEventListener('click', async () => {
+  if (!currentAgent) return
+  const name = currentAgent.name
+  stopCodexLoginPoll()
+  try { await fetch(codexLoginPath(name, 'device'), { method: 'DELETE' }) } catch { /* the refresh shows the state */ }
+  showToast(t('agents.codexLogin.cancelled'))
+  refreshCodexLogin(name)
+})
+document.getElementById('codexLoginKeyBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  const id = document.getElementById('codexLoginVaultId').value
+  if (!id) { showToast(t('agents.codexLogin.key_pick'), 'warn'); return }
+  const btn = e.currentTarget
+  btn.disabled = true
+  try {
+    const res = await fetch(codexLoginPath(name, 'api-key'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vaultSecretId: id }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (res.ok && body.ok) showToast(t('agents.codexLogin.done'), 'success')
+    else showToast(body.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+  } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
+  refreshCodexLogin(name)
 })
 
 document.getElementById('modelSuggestBtn').addEventListener('click', async () => {
