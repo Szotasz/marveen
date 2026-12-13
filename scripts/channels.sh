@@ -1693,23 +1693,30 @@ fi
 # CLAUDE_CODE_PLUGIN_DIRS + MARVEEN_AGENT_ID + MARVEEN_STATE_OBSERVER_DIR. No other mod uses CLAUDE_CODE_PLUGIN_DIRS
 # in this command (measured by grep 2026-12-12), so there is nothing to append to. Flag off, CLI below 2.1.287 or
 # unmeasurable, no node/dist, or any helper failure: the prefix stays empty and the session starts as before. The
-# contract rides fd 3 (see main-agent-isolated-config.mjs); only a line of the exact expected shape is accepted.
+# contract rides fd 3 (see main-agent-isolated-config.mjs). Accepted: ONE line that starts `export CLAUDE_CODE_PLUGIN_DIRS=`,
+# ends ` && ` and carries no `;`, `&`, `|` or backtick between the two (the helper quotes its own output, so a
+# legitimate value never has them). A flag that is set but is not the literal 1 (e.g. a CRLF-saved `1`) logs one line.
 STATE_OBSERVER_ENV=""
+if [ -n "$MAIN_AGENT_STATE_OBSERVER" ] && [ "$MAIN_AGENT_STATE_OBSERVER" != "1" ]; then
+  echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER is set but is not the literal 1 (a CRLF-saved .env line?) -- observer off." >> "$INSTALL_DIR/store/channels-failures.log"
+fi
 if [ "$MAIN_AGENT_STATE_OBSERVER" = "1" ]; then
   if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/state-observer.js" ] && [ -f "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" ]; then
     _so_raw="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" "$MAIN_AGENT_STATE_OBSERVER" "${MAIN_AGENT_ID:-marveen}" "$CLAUDE" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
     case "$_so_raw" in
       "export CLAUDE_CODE_PLUGIN_DIRS="*" && ")
-        if [ "$(printf '%s\n' "$_so_raw" | wc -l | tr -d ' ')" = "1" ]; then
+        _so_core="${_so_raw#export CLAUDE_CODE_PLUGIN_DIRS=}"
+        _so_core="${_so_core% && }"
+        if [ "$(printf '%s\n' "$_so_raw" | wc -l | tr -d ' ')" = "1" ] && ! printf '%s' "$_so_core" | grep -q '[;&|`]'; then
           STATE_OBSERVER_ENV="$_so_raw"
         else
-          echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed a multi-line value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
+          echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed a multi-line or command-separator value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
         fi
         ;;
       "") ;;
       *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed an unexpected value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log" ;;
     esac
-    unset _so_raw
+    unset _so_raw _so_core
     # Fold the prefix into STATE_DIR_ENV (the main session's env-export prefix, which the Teams block above already
     # extends the same way): both launch commands and every source pin on them stay byte-identical.
     STATE_DIR_ENV="${STATE_DIR_ENV}${STATE_OBSERVER_ENV}"

@@ -131,3 +131,72 @@ describe('scripts/channels.sh binding', () => {
     expect(SRC).toContain('"export CLAUDE_CODE_PLUGIN_DIRS="*" && ")')
   })
 })
+
+// The channels.sh block, EXECUTED: it is cut out of the real script and run with bash against a stub `node` that
+// writes a chosen value to fd 3, so the gate, the shape check and the fold into STATE_DIR_ENV are behaviour, not text.
+describe('scripts/channels.sh block, executed with a stub node', () => {
+  const SRC = readFileSync(join(ROOT, 'scripts', 'channels.sh'), 'utf-8')
+  const START = SRC.indexOf('# MAINSTATEOBS1212: the agent-state-observer mod for the main session')
+  const END = SRC.indexOf('# P1 FIX: put the Claude auth token')
+  const BLOCK = SRC.slice(START, END)
+  const GOOD = "export CLAUDE_CODE_PLUGIN_DIRS='/x/plugins/agent-state-observer' MARVEEN_AGENT_ID='marveen' MARVEEN_STATE_OBSERVER_DIR='/x/store/mod-state' && "
+  let inst: string
+
+  beforeAll(() => {
+    expect(START).toBeGreaterThan(0)
+    expect(END).toBeGreaterThan(START)
+    inst = mkdtempSync(join(tmpdir(), 'mainobs-sh-'))
+    mkdirSync(join(inst, 'store'), { recursive: true })
+    mkdirSync(join(inst, 'scripts'), { recursive: true })
+    mkdirSync(join(inst, 'dist', 'web'), { recursive: true })
+    writeFileSync(join(inst, 'dist', 'web', 'state-observer.js'), '')
+    writeFileSync(join(inst, 'scripts', 'main-agent-state-observer.mjs'), '')
+    writeFileSync(join(inst, 'node-stub'), '#!/bin/sh\nprintf "%s" "$STUB_OUT" >&3\n', { mode: 0o755 })
+  })
+  afterAll(() => { rmSync(inst, { recursive: true, force: true }) })
+
+  function runBlock(flag: string, stubOut: string, opts: { node?: string } = {}) {
+    const script = `INSTALL_DIR='${inst}'; MAIN_AGENT_ID=marveen; CLAUDE=claude; STATE_DIR_ENV='BASE '
+_node_bin='${opts.node ?? join(inst, 'node-stub')}'
+MAIN_AGENT_STATE_OBSERVER=${JSON.stringify(flag)}
+${BLOCK}
+printf '%s' "$STATE_DIR_ENV"`
+    writeFileSync(join(inst, 'store', 'channels-failures.log'), '')
+    const r = spawnSync('bash', ['-c', script], { env: { ...process.env, STUB_OUT: stubOut }, encoding: 'utf-8' })
+    return { out: r.stdout, status: r.status, log: readFileSync(join(inst, 'store', 'channels-failures.log'), 'utf-8') }
+  }
+
+  it('flag 1 and a valid prefix: the prefix is appended to STATE_DIR_ENV', () => {
+    const r = runBlock('1', GOOD)
+    expect(r.status).toBe(0)
+    expect(r.out).toBe('BASE ' + GOOD)
+  })
+
+  it('flag off (empty, true, 0): STATE_DIR_ENV is untouched, and a set-but-not-1 value logs one line', () => {
+    expect(runBlock('', GOOD).out).toBe('BASE ')
+    expect(runBlock('', GOOD).log).toBe('')
+    for (const v of ['true', '0', '1\r']) {
+      const r = runBlock(v, GOOD)
+      expect(r.out).toBe('BASE ')
+      expect(r.log).toMatch(/is set but is not the literal 1/)
+    }
+  })
+
+  it('the helper prints nothing: unchanged', () => {
+    expect(runBlock('1', '').out).toBe('BASE ')
+  })
+
+  it('two lines, unrelated text, or a command separator between the prefix and suffix: unchanged plus a WARN line', () => {
+    for (const bad of [GOOD + '\n' + GOOD, 'rm -rf /', "export CLAUDE_CODE_PLUGIN_DIRS=x; echo INJ && ", 'export CLAUDE_CODE_PLUGIN_DIRS=x | cat && ']) {
+      const r = runBlock('1', bad)
+      expect(r.out, bad).toBe('BASE ')
+      expect(r.log, bad).toMatch(/WARN main-agent-state-observer\.mjs printed/)
+    }
+  })
+
+  it('no node binary: unchanged plus a log line', () => {
+    const r = runBlock('1', GOOD, { node: '' })
+    expect(r.out).toBe('BASE ')
+    expect(r.log).toMatch(/node or the dist build is missing/)
+  })
+})
