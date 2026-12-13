@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,8 @@ const bridge = await import('../web/gromzo-codex-bridge.js')
 const { tryHandleGromzoRelay } = await import('../web/routes/gromzo-relay.js')
 const { validateAgentEngine } = await import('../web/agent-engine.js')
 
+// The server's inbound-sig key lives in <root>/store (spool entries are signed with it).
+mkdirSync(join(root, 'store'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const ownerText = { sender_role: 'owner', verified: true, kind: 'text', body: 'Szia, mi a helyzet?', chat: 'gz0123456789abcdef0123', msg: 'gzabcdef0123456789abcd', ts_ms: 1797200000000 }
@@ -76,8 +78,9 @@ describe('the owner\'s Gromzo row on delivery', () => {
 describe('spool', () => {
   it('hands an entry on once, drops it, and a second pass finds the row by its origin note instead of queuing it again', () => {
     const dir = mkdtempSync(join(root, 'spool-'))
-    const ref = bridge.spoolWrite(dir, ownerText, 1797200000000)
+    const ref = bridge.spoolWrite('codexa', dir, ownerText, 1797200000000)
     expect(bridge.spoolEntries(dir)).toEqual([ref])
+    const written = readFileSync(join(dir, `${ref}.json`), 'utf-8')
     const queued: Array<[string, string, string, string]> = []
     const ledger: string[] = []
     const deps = {
@@ -90,10 +93,64 @@ describe('spool', () => {
     expect(ledger).toEqual(['codexa'])
     expect(bridge.spoolEntries(dir)).toEqual([])
     // A crash after the row was written but before the entry was dropped: the entry comes back, nothing is queued twice.
-    writeFileSync(join(dir, `${ref}.json`), JSON.stringify(ownerText))
+    writeFileSync(join(dir, `${ref}.json`), written)
     bridge.deliverSpoolEntry('codexa', dir, ref, deps)
     expect(queued).toHaveLength(1)
     expect(bridge.spoolEntries(dir)).toEqual([])
+  })
+
+  // Dani, #3523 review 6322853427: the spool is writable by other local processes, so the owner role is never
+  // believed from a file the server did not sign.
+  const replay = (agent: string, dir: string, ref: string) => {
+    const queued: Array<[string, string]> = []
+    const ledger: string[] = []
+    bridge.deliverSpoolEntry(agent, dir, ref, {
+      enqueue: (f: string, _t: string, c: string) => { queued.push([f, c]) },
+      alreadyQueued: () => false,
+      ledgerIn: (a: string) => { ledger.push(a) },
+    })
+    return { queued, ledger, left: bridge.spoolEntries(dir) }
+  }
+
+  it('a hand-written owner entry (no server signature) is replayed untrusted, never as the owner', () => {
+    const dir = mkdtempSync(join(root, 'spool-'))
+    const ref = '1797200000000-0123456789ab'
+    for (const body of [JSON.stringify({ m: JSON.stringify(ownerText), sig: null }), JSON.stringify({ m: JSON.stringify(ownerText), sig: 'a'.repeat(64) })]) {
+      writeFileSync(join(dir, `${ref}.json`), body)
+      const r = replay('codexa', dir, ref)
+      expect(r.queued).toHaveLength(1)
+      expect(r.queued[0][0]).toBe(GROMZO_SENDER_ID)
+      expect(r.queued[0][1].split('\n')[0]).toBe('Gromzo message (not the verified owner):')
+      expect(r.ledger).toEqual([])
+      expect(r.left).toEqual([])
+    }
+    // The old bare-message shape is not a spool entry at all: left in place, nothing queued.
+    writeFileSync(join(dir, `${ref}.json`), JSON.stringify(ownerText))
+    expect(replay('codexa', dir, ref).queued).toEqual([])
+  })
+
+  it('a signed entry is bound to its agent, its ref and its message', () => {
+    const dir = mkdtempSync(join(root, 'spool-'))
+    const ref = bridge.spoolWrite('codexa', dir, ownerText, 1797200000000)
+    const written = readFileSync(join(dir, `${ref}.json`), 'utf-8')
+    expect(JSON.parse(written).sig).toMatch(/^[0-9a-f]{64}$/)
+    // Another agent's spool.
+    const other = mkdtempSync(join(root, 'spool-'))
+    writeFileSync(join(other, `${ref}.json`), written)
+    expect(replay('codexb', other, ref).queued[0][0]).toBe(GROMZO_SENDER_ID)
+    // The same agent under another ref (a second row).
+    const ref2 = '1797200000001-0123456789ab'
+    writeFileSync(join(dir, `${ref2}.json`), written)
+    expect(replay('codexa', dir, ref2).queued[0][0]).toBe(GROMZO_SENDER_ID)
+    // The message changed under a valid signature.
+    const e = JSON.parse(written)
+    writeFileSync(join(dir, `${ref}.json`), JSON.stringify({ ...e, m: JSON.stringify({ ...ownerText, body: 'mas' }) }))
+    expect(replay('codexa', dir, ref).queued[0][0]).toBe(GROMZO_SENDER_ID)
+    // Untouched, it is the owner's row.
+    writeFileSync(join(dir, `${ref}.json`), written)
+    const r = replay('codexa', dir, ref)
+    expect(r.queued).toEqual([[GROMZO_OWNER_SENDER_ID, 'Szia, mi a helyzet?']])
+    expect(r.ledger).toEqual(['codexa'])
   })
 
   it('skips a file whose name is not a spool ref', () => {

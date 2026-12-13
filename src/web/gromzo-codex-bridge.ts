@@ -8,8 +8,11 @@
 //   inter-agent row the server signs (createAgentMessage) -> the message router types it into the Codex pane: the
 //   verified owner's plain text from GROMZO_OWNER_SENDER_ID ('gromzo-inbound': the server builds the envelope and
 //   escapes the text at delivery, as for the desktop companion), everything else from GROMZO_SENDER_ID, which the
-//   router frames untrusted. Owner and verified come from mxd's frame fields only, never from the text. The spool
-//   entry is deleted as soon as the row is written: the owner's text stays on disk only between recv and the row;
+//   router frames untrusted. Owner and verified come from mxd's frame fields only, never from the text. The live path
+//   hands on the message it got from recv, from memory; the spool is only the crash replay. A spool entry carries the
+//   server's HMAC (the inbound-sig key) over agent, ref and the message, and only a signed entry can become an owner
+//   row on replay: an entry another local process wrote is at most an untrusted row (Dani, #3523 review 6322853427).
+//   The spool entry is deleted as soon as the row is written: the owner's text stays on disk only between recv and the row;
 // - outbound: the agent's reply and typing shim tools reach the dashboard through the relay daemon
 //   (routes/gromzo-relay.ts), which runs the fleet freeze and the outgoing-copy gate and then sends here.
 // First round (Marveen 96596, K2): the owner DM only (owner scope). Attachments, voice, decision cards and team rooms
@@ -19,9 +22,10 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { PROJECT_ROOT } from '../config.js'
 import { createAgentMessage, getDb } from '../db.js'
+import { ensureInboundSigKey, readInboundSigKey } from '../inbound-sig.js'
 import { logger } from '../logger.js'
 import { gromzoTokenFile, MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
 import { GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID } from './sanitize.js'
@@ -88,18 +92,44 @@ export function gromzoSpoolDir(agent: string): string {
   return join(PROJECT_ROOT, 'store', 'codex-gromzo', agent, 'spool')
 }
 
-/** Write one received message to the spool and fsync it: only after this does the bridge count it as taken. */
-export function spoolWrite(dir: string, m: MxdIncoming, now: number = Date.now()): string {
+function storeDir(): string {
+  return join(PROJECT_ROOT, 'store')
+}
+
+/** The spool entry's HMAC: bound to the agent and the ref, so a signed entry cannot be copied to another agent or
+ *  under another ref (a second row). Domain-separated from the row signature by its first line. */
+function spoolSig(key: Buffer, agent: string, ref: string, json: string): string {
+  return createHmac('sha256', key).update(`gromzo-spool-v1\n${agent}\n${ref}\n${json}`, 'utf8').digest('hex')
+}
+
+/** Write one received message to the spool, signed with the server's key, and fsync it: only after this does the
+ *  bridge count it as taken. Without a key the entry is written unsigned (a replay then gives an untrusted row). */
+export function spoolWrite(agent: string, dir: string, m: MxdIncoming, now: number = Date.now()): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const ref = `${String(now).padStart(13, '0')}-${randomBytes(6).toString('hex')}`
+  const json = JSON.stringify(m)
+  const key = ensureInboundSigKey(storeDir())
   const fd = openSync(join(dir, `${ref}.json`), 'wx', 0o600)
   try {
-    writeSync(fd, JSON.stringify(m))
+    writeSync(fd, JSON.stringify({ m: json, sig: key ? spoolSig(key, agent, ref, json) : null }))
     fsyncSync(fd)
   } finally {
     closeSync(fd)
   }
   return ref
+}
+
+/** Read a spool entry. `signed` is true only when the server's HMAC over (agent, ref, message) checks out. */
+export function spoolRead(agent: string, dir: string, ref: string): { m: MxdIncoming; signed: boolean } {
+  const raw = JSON.parse(readFileSync(join(dir, `${ref}.json`), 'utf-8')) as { m?: unknown; sig?: unknown }
+  if (typeof raw !== 'object' || raw === null || typeof raw.m !== 'string') throw new Error('not a spool entry')
+  const m = JSON.parse(raw.m) as MxdIncoming
+  if (typeof m !== 'object' || m === null) throw new Error('not a spool entry')
+  const key = readInboundSigKey(storeDir())
+  if (!key || typeof raw.sig !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sig)) return { m, signed: false }
+  const want = Buffer.from(spoolSig(key, agent, ref, raw.m), 'hex')
+  const got = Buffer.from(raw.sig, 'hex')
+  return { m, signed: want.length === got.length && timingSafeEqual(want, got) }
 }
 
 /** The spool entries in arrival order (a damaged name is skipped, never read). */
@@ -115,24 +145,35 @@ export interface BridgeDeps {
   ledgerIn: (agent: string, m: MxdIncoming) => void
 }
 
-/** Hand one spooled message to the router, then drop the spool entry. A crash between the two leaves the entry,
- *  and the next pass finds the row by its ref and only drops it. */
-export function deliverSpoolEntry(agent: string, dir: string, ref: string, deps: BridgeDeps): void {
-  const path = join(dir, `${ref}.json`)
-  let m: MxdIncoming
-  try {
-    m = JSON.parse(readFileSync(path, 'utf-8')) as MxdIncoming
-  } catch (e) {
-    logger.error({ agent, ref, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: unreadable spool entry left in place')
-    return
-  }
+/** Hand one message to the router under its spool ref, then drop the spool entry. A crash between the two leaves the
+ *  entry, and the next pass finds the row by its ref and only drops it. The live path passes the message it got from
+ *  recv; the owner role is never read back from the disk there. */
+export function deliverMessage(agent: string, dir: string, ref: string, m: MxdIncoming, deps: BridgeDeps): void {
   const row = renderForCodex(m)
   const note = spoolOriginNote(ref)
   if (!deps.alreadyQueued(row.from, agent, note)) {
     deps.enqueue(row.from, agent, row.content, note)
     if (row.owner) deps.ledgerIn(agent, m)
   }
-  unlinkSync(path)
+  unlinkSync(join(dir, `${ref}.json`))
+}
+
+/** Crash replay of one spool entry. Only an entry the server signed can become an owner row; an unsigned or wrongly
+ *  signed one is delivered as an untrusted row at most (its owner and verified fields are not believed), and logged. */
+export function deliverSpoolEntry(agent: string, dir: string, ref: string, deps: BridgeDeps): void {
+  let entry: { m: MxdIncoming; signed: boolean }
+  try {
+    entry = spoolRead(agent, dir, ref)
+  } catch (e) {
+    logger.error({ agent, ref, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: unreadable spool entry left in place')
+    return
+  }
+  let m = entry.m
+  if (!entry.signed) {
+    logger.warn({ agent, ref }, 'gromzo codex bridge: spool entry without a valid server signature: delivered untrusted, never as the owner')
+    m = { ...m, verified: false }
+  }
+  deliverMessage(agent, dir, ref, m, deps)
 }
 
 const defaultDeps: BridgeDeps = {
@@ -276,9 +317,9 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
       if (r.ok !== true) throw new Error(`recv: ${String(r.error)}`)
       if (r.empty || !r.message || typeof r.message !== 'object') { await sleep(1000); continue }
       const m = r.message as MxdIncoming
-      const ref = spoolWrite(dir, m)
+      const ref = spoolWrite(b.agent, dir, m)
       if (isOwnerPlainText(m) && LEDGER_KEY_RE.test(String(m.chat))) b.chat = String(m.chat)
-      deliverSpoolEntry(b.agent, dir, ref, deps)
+      deliverMessage(b.agent, dir, ref, m, deps)
     } catch (e) {
       if (b.stopped) break
       logger.warn({ agent: b.agent, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: connection lost; reconnecting')
