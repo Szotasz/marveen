@@ -271,7 +271,20 @@ export function writeGeneratedClaudeMd(path: string, existing: string, updated: 
   const baseline = oldBody === null ? undefined : baselines.find(body => isInsertionOf(oldBody, body))
   const fallback = baseline === undefined ? undefined : { body: baseline }
   const stored = readRecords(storeDir)[resolve(path)]?.[name]
-  const recorded = typeof stored === 'object' ? stored : fallback ?? stored
+  // An existing block that is byte for byte one of the section's generated templates carries no
+  // hand-written line, whatever an older record says (the launch fallback of PR 3497 restores the
+  // complete template outside this writer, so the record keeps naming the shortened body). Recognise it first.
+  const exact = oldBody === null ? undefined : baselines.find(body => body === oldBody)
+  // The same block with lines added since: those lines are the hand-written ones. Only when the
+  // record's body is no longer in the block (lines of it are missing). A record whose body the block
+  // still holds in full comes first: a line written again by hand that equals a template line is
+  // kept, not dropped.
+  const storedBody = typeof stored === 'object' && stored !== null && typeof stored.body === 'string' ? stored.body : undefined
+  const recordHeld = oldBody !== null && storedBody !== undefined && isInsertionOf(oldBody, storedBody)
+  const original = typeof stored === 'object' ? stored : fallback ?? stored
+  const recorded = exact !== undefined ? { body: exact }
+    : storedBody !== undefined && !recordHeld && baseline !== undefined ? { body: baseline }
+    : original
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
   atomicWriteFileSync(path, text)
   recordBody(storeDir, path, name, generatedBlockBody(text, name))

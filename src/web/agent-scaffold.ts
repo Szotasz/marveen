@@ -14,6 +14,7 @@ import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '../config-registry.js'
 import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
+import { recordApiHelperRestoreReceipt, removeApiHelperRestoreReceipt } from './api-helper-restore-receipt.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
@@ -6356,8 +6357,9 @@ export function ensureApiHelperSection(name: string, launch?: ApiHelperLaunchCon
   }
 
   const hasBlock = API_HELPER_BLOCK_RE.test(existing)
+  const keepsBlock = !agentRunsStrict(name) && agentUsesApiHelper(name)
   let updated: string
-  if (!agentRunsStrict(name) && agentUsesApiHelper(name)) {
+  if (keepsBlock) {
     const block = `${API_HELPER_BEGIN}\n${buildApiHelperBody(name, launch)}\n${API_HELPER_END}`
     updated = hasBlock
       ? existing.replace(API_HELPER_BLOCK_RE, () => block)
@@ -6385,6 +6387,11 @@ export function ensureApiHelperSection(name: string, launch?: ApiHelperLaunchCon
       : [`\n${buildApiHelperInheritedBody(name)}\n`]),
   ]
   writeGeneratedClaudeMd(claudeMdPath, existing, updated, 'api-helper', STORE_DIR, legacyBodies)
+  // PR 3497: a launch whose preflight cannot run puts the complete body back from this receipt
+  // (scripts/api-helper-restore.cjs). After every pass it maps the generated body that stands in
+  // the file to the complete one; the complete body removes it, and so does a removed block.
+  if (keepsBlock) recordApiHelperRestoreReceipt(claudeMdPath, `\n${buildLegacyApiHelperBody(name)}\n`)
+  else removeApiHelperRestoreReceipt(claudeMdPath)
 }
 
 export function ensureStrictApiSection(name: string): void {

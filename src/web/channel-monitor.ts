@@ -1305,7 +1305,7 @@ export function buildMainSessionRespawnCmd(opts: {
     ...(gromzoToken ? [`&& ${gromzoToken.replace(/ && $/, '')}`] : []),
     // GROMZONEEDSAUTH1109: in the pane, after the kill and the exports, right before claude (gromzoNeedsAuthPaneStep).
     ...(channelsList.includes(`plugin:${MAIN_GROMZO_PLUGIN_ID}`) ? [`&& ${gromzoNeedsAuthPaneStep()}`] : []),
-    '&&', apiHelperLaunchPrefix(PROJECT_ROOT, opts.mainAgentId ?? MAIN_AGENT_ID, helperFlags, opts.claudePath), opts.claudePath,
+    '&&', apiHelperLaunchPrefix(PROJECT_ROOT, opts.mainAgentId ?? MAIN_AGENT_ID, helperFlags, opts.claudePath, undefined, join(PROJECT_ROOT, 'CLAUDE.md')), opts.claudePath,
     ...(opts.continueSession ? ['--continue'] : []),
     '--dangerously-skip-permissions',
     ...(opts.extraSettingsPath ? ['--settings', shSingleQuote(opts.extraSettingsPath)] : []),
