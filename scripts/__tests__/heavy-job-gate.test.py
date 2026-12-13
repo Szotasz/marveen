@@ -2381,14 +2381,15 @@ def sl_fifo(td, W):
     return ok, (q.runs(), t, [k1.returncode, k2.returncode])
 
 
-def sl_slots(td, W, avail_mb, names):
-    """Small jobs (1G) arrive one by one beside the holder (headroom 1600), each runs 1.5 s.
+def sl_slots(td, W, avail_mb, names, sec=1.5):
+    """Small jobs (1G) arrive one by one beside the holder (headroom 1600), each runs `sec` seconds
+    (the cases that need several at once pass a longer one: a start takes up to ~0.9 s on a loaded host).
     Returns (q, run table {name: (start, end)}) after the holder is released and all ended."""
     q = SL(td, W, avail_mb=avail_mb)
     q.hold()
     ps = []
     for n in names:
-        ps.append(q.go(n, SMALL, sec=1.5))
+        ps.append(q.go(n, SMALL, sec=sec))
         q.until(lambda n=n: q.line(n, "start") or q.line(n, "wait"))
     q.until(lambda: all(q.line(n, "finish") for n in names), bound=15)
     q.release_at(0.1)
@@ -2399,7 +2400,7 @@ def sl_slots(td, W, avail_mb, names):
 def sl_three_beside(td, W):
     """SIDE_SLOTS = 3: K1..K3 run at the same time beside the holder (K3 needs 1024 + 1600 + 2 x 1024 +
     1000 = 5672 <= 8000); K4 has no free slot and starts only after one of them ended."""
-    q, r, rc = sl_slots(td, W, 8000, ["K1", "K2", "K3", "K4"])
+    q, r, rc = sl_slots(td, W, 8000, ["K1", "K2", "K3", "K4"], sec=4)
     first_end = min(r["K1"][1], r["K2"][1], r["K3"][1]) if len(r) == 4 else 0
     slots = sorted(q.line(n, "start").get("side_slot", 0) for n in ("K1", "K2", "K3"))
     ok = (len(r) == 4 and rc == [0, 0, 0, 0] and max(r["K1"][0], r["K2"][0], r["K3"][0]) < first_end
@@ -2417,7 +2418,7 @@ def sl_memory_bounds_slots(td, W):
 
 def sl_two_beside(td, W):
     """The same two jobs with 4700 MB available (>= 4648): both run at once, in slots 1 and 2."""
-    q, r, rc = sl_slots(td, W, 4700, ["K1", "K2"])
+    q, r, rc = sl_slots(td, W, 4700, ["K1", "K2"], sec=4)
     ok = (len(r) == 2 and rc == [0, 0] and r["K2"][0] < r["K1"][1]
           and [q.line(n, "start").get("side_slot") for n in ("K1", "K2")] == [1, 2])
     return ok, (r, rc)
