@@ -347,6 +347,31 @@ const TOOLS = [
         }
       }
     }
+  },
+  {
+    // CODEXGROMZOCH1213: the agent's Gromzo channel, owner DM only (routes/gromzo-relay.ts).
+    "name": "marveen_gromzo_reply",
+    "title": "Gromzo: reply to the owner",
+    "description": "Send a message to your owner in your Gromzo direct chat. Use it to answer a Gromzo message (a <channel source=\"gromzo\"> block) and to report back on work the owner gave you there. The dashboard checks the text before it goes out (fleet freeze, outgoing-copy gate); a refusal names what to fix, so fix the text and send again. Team rooms, attachments and decision cards are not available here.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 16000, "description": "The message text." }
+      },
+      "required": ["text"]
+    }
+  },
+  {
+    "name": "marveen_gromzo_typing",
+    "title": "Gromzo: typing notice",
+    "description": "Show (on: true) or clear (on: false) the typing notice in your owner's Gromzo direct chat while you work on an answer.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "on": { "type": "boolean", "description": "true to show, false to clear." } },
+      "required": ["on"]
+    }
   }
 ]
 
@@ -527,6 +552,16 @@ const TOOL_HANDLERS = {
   marveen_inter_agent_message(a) {
     if (!nonEmptyString(a.to) || !nonEmptyString(a.content)) throw invalid('to and content required')
     return { method: 'POST', path: '/api/messages', body: { from: AGENT, to: String(a.to), content: String(a.content) } }
+  },
+
+  marveen_gromzo_reply(a) {
+    if (!nonEmptyString(a.text)) throw invalid('text required')
+    return { method: 'POST', path: '/api/gromzo-relay/reply', body: { agent: AGENT, text: String(a.text) } }
+  },
+
+  marveen_gromzo_typing(a) {
+    if (typeof a.on !== 'boolean') throw invalid('on must be true or false')
+    return { method: 'POST', path: '/api/gromzo-relay/typing', body: { agent: AGENT, on: a.on } }
   },
 
   marveen_promise_add(a) {
