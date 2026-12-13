@@ -613,7 +613,7 @@ describe('mcp-shim.mjs integration', () => {
     })
   }, 30_000)
 
-  it('lists the 11 tools and bridges a call through the relay files', async () => {
+  it('lists the 13 tools and bridges a call through the relay files', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-test-'))
     const relayDir = join(work, 'relay')
     const requestsDir = join(relayDir, 'requests')
@@ -663,6 +663,8 @@ describe('mcp-shim.mjs integration', () => {
       const tools = (listed as { result: { tools: Array<{ name: string }> } }).result.tools
       expect(tools.map(tool => tool.name).sort()).toEqual([
         'marveen_daily_log_append',
+        'marveen_gromzo_reply',
+        'marveen_gromzo_typing',
         'marveen_inter_agent_message',
         'marveen_kanban_comment_post',
         'marveen_kanban_move',
