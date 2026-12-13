@@ -68,21 +68,31 @@ describe('the Codex login block', () => {
     expect(APP).not.toMatch(/showToast\([^)]*error \|\| t\('agents\.codexLogin\.failed'\)/)
   })
 
-  it('the markup has every element, and the key is picked from the vault, never typed', () => {
-    for (const id of [...IDS, 'codexLoginDeviceBtn', 'codexLoginVaultId', 'codexLoginKeyBtn']) expect(HTML).toContain(`id="${id}"`)
+  it('the markup has every element, and the key is typed into a password field, as for a Claude Code agent (Marveen 96823)', () => {
+    for (const id of [...IDS, 'codexLoginDeviceBtn', 'codexLoginApiKey', 'codexLoginKeyBtn']) expect(HTML).toContain(`id="${id}"`)
     const box = HTML.slice(HTML.indexOf('<div id="codexLoginBox"'), HTML.indexOf('id="autoRestartGroup"'))
-    expect(box).toContain('id="codexLoginKeyBtn"')
-    expect(box).not.toMatch(/<input[^>]*(password|api)/i)
+    expect(box).toMatch(/<input type="password" id="codexLoginApiKey" autocomplete="off"[^>]*maxlength="1024"/)
+    expect(box).not.toContain('<select')
+  })
+
+  it('the key button sends the typed key, empties the field, and never reads the vault', () => {
+    const h = APP.match(/document\.getElementById\('codexLoginKeyBtn'\)\.addEventListener\('click', async \(e\) => \{[\s\S]*?\n\}\)/)
+    if (!h) throw new Error('the codexLoginKeyBtn handler not found in web/app.js')
+    expect(h[0]).toContain("const key = input.value.trim()")
+    expect(h[0]).toContain('body: JSON.stringify({ apiKey: key }),')
+    expect(h[0]).toContain("finally { input.value = ''; btn.disabled = false }")
+    expect(h[0]).not.toMatch(/vault/i)
+    expect(APP).not.toContain('loadCodexLoginVaultIds')
   })
 
   it('every text key is in both languages', () => {
-    const keys = new Set([...APP.matchAll(/t\('(agents\.codexLogin\.[a-z_]+)'\)/g), ...HTML.matchAll(/data-i18n="(agents\.codexLogin\.[a-z_]+)"/g)].map((m) => m[1]))
+    const keys = new Set([...APP.matchAll(/t\('(agents\.codexLogin\.[a-z_]+)'\)/g), ...HTML.matchAll(/data-i18n(?:-placeholder)?="(agents\.codexLogin\.[a-z_]+)"/g)].map((m) => m[1]))
     expect(keys.size).toBeGreaterThan(8)
     for (const k of keys) for (const lang of [HU, EN]) expect(lang).toContain(`'${k}':`)
   })
 
   it('the editor loads the login state for a Codex agent only', () => {
     const open = APP.match(/async function openAgentDetail\(agentName\) \{[\s\S]*?\n\}/)![0]
-    expect(open).toContain("  if (currentAgent.engine === 'codex') { refreshCodexLogin(currentAgent.name); loadCodexLoginVaultIds() }\n")
+    expect(open).toContain("  if (currentAgent.engine === 'codex') { refreshCodexLogin(currentAgent.name); document.getElementById('codexLoginApiKey').value = '' }\n")
   })
 })

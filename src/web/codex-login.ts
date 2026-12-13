@@ -3,8 +3,9 @@
 // Two forms, both `codex login` with CODEX_HOME set to the agent's home (codexHomeFor; the user never names a path):
 //   - device auth (`codex login --device-auth`): the server starts it and hands the sign-in address and the one-time code
 //     to the owner's dashboard, who signs in in their own browser. Works on a headless or remote machine too.
-//   - API key (`codex login --with-api-key`): the key lives in the vault (owner decision, Marveen 96582); the server reads
-//     it and writes it to the child's STDIN. It never goes to argv, the environment, a log line or agent-config.json.
+//   - API key (`codex login --with-api-key`): the owner types it, as for a Claude Code agent's API key (owner decision,
+//     Marveen 96823). The server writes it to the child's STDIN and keeps no copy: not the vault, argv, the environment,
+//     a log line, an answer or agent-config.json. Codex keeps its own sign-in in the home.
 //
 // The one-time code is a sign-in secret: it goes to the owner's page and nowhere else (no log line, no error text). The
 // "signed in" sign is only that auth.json is in the home (codexHomeLoggedIn); its content is never read.
@@ -204,7 +205,7 @@ export function cancelCodexDeviceLogin(home: string): boolean {
  * The child's output is not read into any result or log line (it could echo the key).
  */
 export async function codexApiKeyLogin(home: string, apiKey: string, deps: CodexLoginDeps = defaultCodexLoginDeps()): Promise<{ ok: true } | { ok: false, error: string }> {
-  if (!apiKey || /[\r\n\0]/.test(apiKey.trim()) || !apiKey.trim()) return { ok: false, error: 'The vault entry is empty or holds more than one line.' }
+  if (!apiKey || /[\r\n\0]/.test(apiKey.trim()) || !apiKey.trim()) return { ok: false, error: 'The API key is empty or holds more than one line.' }
   // one login at a time in a home: a browser sign-in still waiting there is stopped first
   const waiting = sessions.get(home)
   if (waiting?.status === 'pending') finish(home, waiting, 'cancelled')

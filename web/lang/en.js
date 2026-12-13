@@ -1758,18 +1758,18 @@ window._i18n.en = {
   'agents.engine.codex_value_hint': "Leave empty for Codex's default. Letters, digits, dot, dash and underscore only, at most 64 characters.",
   'agents.engine.codex_value_invalid': 'Letters, digits, dot, dash and underscore only, at most 64 characters.',
   'agents.engine.codex_saved': 'Saved: it applies at the next start.',
-  // CODEXLOGIN1213: the Codex login on the agent editor (passed Marveen's copy round, msg 96803).
+  // CODEXLOGIN1213: the Codex login on the agent editor (passed Marveen's copy round, msgs 96803 and 96834; the API
+  // key is typed, as for a Claude Code agent, owner decision msg 96823).
   'agents.codexLogin.label': 'Codex login',
   'agents.codexLogin.logged_in': 'Signed in.',
   'agents.codexLogin.logged_out': 'Not signed in yet: the agent does not start until it is.',
   'agents.codexLogin.waiting': 'Waiting for the browser sign-in...',
   'agents.codexLogin.device_steps': 'Open the address in your browser and enter this code. The code is valid for a few minutes only.',
   'agents.codexLogin.device_btn': 'Sign in in the browser',
-  'agents.codexLogin.key_label': 'API key from the Vault',
+  'agents.codexLogin.key_label': 'API key',
   'agents.codexLogin.key_btn': 'Sign in with the API key',
-  'agents.codexLogin.key_none': 'No entries in the Vault',
-  'agents.codexLogin.key_pick': 'Pick a Vault entry.',
-  'agents.codexLogin.key_hint': 'Put the key in the Vault first. The dashboard hands it to Codex from there, and Codex also keeps it in its own folder.',
+  'agents.codexLogin.key_placeholder': 'sk-...',
+  'agents.codexLogin.key_hint': 'The dashboard hands the key to Codex, and Codex stores it in its own folder. The dashboard does not keep it.',
   'agents.codexLogin.done': 'The Codex login is done.',
   'agents.codexLogin.failed': 'The Codex login did not succeed.',
   'agents.codexLogin.expired': 'The sign-in timed out. Start it again.',

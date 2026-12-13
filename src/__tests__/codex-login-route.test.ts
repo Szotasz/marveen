@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { join, resolve } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
-// CODEXLOGIN1213: the codex-login routes, with a fake `codex` and a stubbed vault.
+// CODEXLOGIN1213: the codex-login routes, with a fake `codex`. The API key is typed by the owner, never read from the vault.
 const sandbox = mkdtempSync(join(resolve('.'), '.codex-login-route-'))
 mkdirSync(join(sandbox, 'store'))
 mkdirSync(join(sandbox, '.git'))
@@ -19,10 +19,6 @@ vi.mock('../web/agent-process.js', async original => ({
   isAgentRunning: vi.fn(() => false), agentHasChannel: () => false,
 }))
 const KEY = 'sk-route-' + 'y'.repeat(24)
-vi.mock('../web/vault.js', async original => ({
-  ...await original<typeof import('../web/vault.js')>(),
-  getSecret: (id: string) => (id === 'codex-key' || id === 'ssh-key-x' ? KEY : null),
-}))
 const logLines: string[] = []
 vi.mock('../logger.js', async (orig) => {
   const real = (await orig<typeof import('../logger.js')>()).logger
@@ -84,10 +80,12 @@ describe('codex-login routes', () => {
     seedCodex('cx-token')
     const token = { kind: 'token' } as RouteContext['auth']
     for (const [p, m] of [['/api/agents/cx-token/codex-login', 'GET'], ['/api/agents/cx-token/codex-login/device', 'POST'], ['/api/agents/cx-token/codex-login/api-key', 'POST']]) {
-      const r = await request(p, m, {}, token)
+      const r = await request(p, m, { apiKey: KEY }, token)
       expect(r.status).toBe(403)
+      expect(JSON.stringify(r.body)).not.toContain(KEY)
     }
     expect(existsSync(join(sandbox, 'argv.json'))).toBe(false)
+    expect(existsSync(join(sandbox, 'stdin.txt'))).toBe(false)
   })
 
   it('refuse a Claude agent, a shared seat, and an unknown agent', async () => {
@@ -124,29 +122,40 @@ describe('codex-login routes', () => {
     expect(logLines.join('\n')).not.toMatch(/ABCD-12345|auth\.example\.test/)
   })
 
-  it('api-key: the vault value reaches codex on stdin only, and the answer carries no value', async () => {
+  it('api-key: the typed key reaches codex on stdin only, and no answer, log line or file of ours keeps it', async () => {
     seedCodex('cx-key')
     logLines.length = 0
-    const r = await request('/api/agents/cx-key/codex-login/api-key', 'POST', { vaultSecretId: 'codex-key' })
+    const r = await request('/api/agents/cx-key/codex-login/api-key', 'POST', { apiKey: `  ${KEY}  ` })
     expect(r.status).toBe(200)
     expect(r.body).toEqual({ ok: true, loggedIn: true })
     expect(readFileSync(join(sandbox, 'stdin.txt'), 'utf-8')).toBe(`${KEY}\n`)
     expect(JSON.parse(readFileSync(join(sandbox, 'argv.json'), 'utf-8'))).toEqual(['login', '--with-api-key'])
     const logs = logLines.join('\n')
     expect(logs).not.toContain(KEY)
-    expect(logs).toContain('vault: secret value read')
-    const cfg = readFileSync(join(agentDir('cx-key'), 'agent-config.json'), 'utf-8')
-    expect(cfg).not.toContain(KEY)
-    expect(cfg).not.toContain('codex-key')
+    expect(logs).not.toContain('vault')
+    expect(readFileSync(join(agentDir('cx-key'), 'agent-config.json'), 'utf-8')).not.toContain(KEY)
   })
 
-  it('api-key: refuses a missing id, an unknown field, an SSH key entry and an absent entry', async () => {
+  it('api-key: refuses an empty, a blank, a too long and a non-text key, and an unknown field, naming no key', async () => {
     seedCodex('cx-key2')
-    expect((await request('/api/agents/cx-key2/codex-login/api-key', 'POST', {})).status).toBe(400)
-    expect((await request('/api/agents/cx-key2/codex-login/api-key', 'POST', { vaultSecretId: 'codex-key', apiKey: 'raw' })).status).toBe(400)
-    const ssh = await request('/api/agents/cx-key2/codex-login/api-key', 'POST', { vaultSecretId: 'ssh-key-x' })
-    expect(ssh.status).toBe(400)
-    expect(JSON.stringify(ssh.body)).not.toContain(KEY)
-    expect((await request('/api/agents/cx-key2/codex-login/api-key', 'POST', { vaultSecretId: 'nothing-here' })).status).toBe(404)
+    for (const f of ['argv.json', 'stdin.txt']) rmSync(join(sandbox, f), { force: true })
+    logLines.length = 0
+    const long = 'sk-' + 'z'.repeat(1030)
+    for (const body of [{}, { apiKey: '' }, { apiKey: '   ' }, { apiKey: long }, { apiKey: 42 }, { apiKey: KEY, vaultSecretId: 'x' }]) {
+      const r = await request('/api/agents/cx-key2/codex-login/api-key', 'POST', body)
+      expect(r.status).toBe(400)
+      expect(JSON.stringify(r.body)).not.toContain(KEY)
+      expect(JSON.stringify(r.body)).not.toContain(long)
+    }
+    expect(logLines.join('\n')).not.toContain(KEY)
+    expect(existsSync(join(sandbox, 'argv.json'))).toBe(false)
+  })
+
+  it('api-key: a key of exactly the limit is taken', async () => {
+    seedCodex('cx-key3')
+    const edge = 'sk-' + 'q'.repeat(1021)
+    const r = await request('/api/agents/cx-key3/codex-login/api-key', 'POST', { apiKey: edge })
+    expect(r.status).toBe(200)
+    expect(readFileSync(join(sandbox, 'stdin.txt'), 'utf-8')).toBe(`${edge}\n`)
   })
 })
