@@ -535,6 +535,29 @@ function stripTomlComment(line: string): string {
   return line
 }
 
+// CODEXSEATINLINE1213: does every brace and bracket opened outside a string close on the same line?
+// A value spread over several lines would put its inner lines in front of this line-based check as top-level ones.
+function tomlLineCloses(line: string): boolean {
+  let quote = ''
+  let depth = 0
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote === '"') {
+      if (ch === '\\') i++
+      else if (ch === '"') quote = ''
+    } else if (quote === "'") {
+      if (ch === "'") quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '{' || ch === '[') {
+      depth++
+    } else if (ch === '}' || ch === ']') {
+      if (--depth < 0) return false
+    }
+  }
+  return depth === 0
+}
+
 function relayKeySegments(line: string): string[] {
   const prefix = line.match(/^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"'=])*/)![0]
   const key = line.startsWith('[') ? line.slice(1, line.lastIndexOf(']')) : (line[prefix.length] === '=' ? prefix : line)
@@ -796,6 +819,10 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   // Last, so the specific shim-entry and permissions refusals above keep priority.
   if (identity === 'seat' && (content.includes("'''") || content.includes('"""'))) {
     refuseSeatConfig('it contains a TOML multi-line string (\'\'\' or \"\"\"), which this line-based check cannot parse, so it could hide or fake a setting')
+  }
+  if (identity === 'seat') {
+    const open = content.split('\n').map(raw => stripTomlComment(raw).trim()).find(line => !tomlLineCloses(line))
+    if (open !== undefined) refuseSeatConfig(`it has a value that does not close on its own line (${open}), which this line-based check cannot parse, so it could hide or fake a setting`)
   }
   if (identity === 'seat' && content.includes('\\')) {
     throw new Error(
