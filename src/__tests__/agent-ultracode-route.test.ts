@@ -194,6 +194,26 @@ describe('PUT /api/agents/:name/ultracode: what it does (the chat command path)'
     expect(entry()).toBeUndefined()
   })
 
+  // The #3480 review blocker: the route only checks that the agent's directory exists, and readUltracodeState drops a
+  // name outside AGENT_NAME_RE, so an on for such a name was typed but could never be read back: the sweep never saw its
+  // end and the session stayed in ultracode. Now refused (on and off alike) before anything is written or typed.
+  it('a name outside the agent-name rule (its directory exists): on and off are refused, nothing written, nothing typed', async () => {
+    for (const bad of ['_uc-bad', 'u'.repeat(51)]) {
+      mkdirSync(join(sandbox.root, 'agents', bad), { recursive: true })
+      const on = await put({ on: true, duration: '30m' }, SESSION, {}, bad)
+      expect(on, bad).toMatchObject({ status: 409, body: { kind: 'invalid-name', ultracode: null } })
+      expect(on.body.error).toMatch(/^Nem kapcsoltam be: .*ügynöknév-szabálynak/)
+      const off = await put({ on: false }, SESSION, {}, bad)
+      expect(off, bad).toMatchObject({ status: 409, body: { kind: 'invalid-name' } })
+      expect(off.body.error).toMatch(/^Nem kapcsoltam ki: /)
+      // nothing for a later sweep to pick up either
+      await sweepUltracode(box.now + 24 * 3600_000, liveUltracodeDeps)
+    }
+    expect(box.sent).toEqual([])
+    expect(box.notes).toEqual([])
+    expect(existsSync(FILE)).toBe(false)
+  })
+
   it('400 for a bad body or duration; nothing written, nothing typed', async () => {
     for (const body of [
       { on: true, duration: 'soon' }, { on: true, duration: '0' }, { on: true, duration: '9999h' }, { on: true, duration: 30 },

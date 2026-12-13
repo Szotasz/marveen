@@ -313,12 +313,30 @@ function scheduledWarning(agent: string, deps: UltracodeDeps): string | null {
 }
 
 /** What happened, for a caller that renders its own text (the dashboard); `text` is the owner-chat reply. */
-export type UltracodeKind = 'applied' | 'unconfirmed' | 'kept' | 'busy' | 'not-running' | 'refused' | 'remote' | 'unreadable' | 'unwritable'
+export type UltracodeKind = 'applied' | 'unconfirmed' | 'kept' | 'busy' | 'not-running' | 'refused' | 'remote' | 'unreadable' | 'unwritable' | 'invalid-name'
 export interface UltracodeResult { ok: boolean; kind: UltracodeKind; text: string; why?: string }
 
 // ---- /model <agent> ultracode on|off, and the dashboard toggle ----------------------------------------------------
 
+/**
+ * A name outside AGENT_NAME_RE, refused before anything is written or typed. readUltracodeState drops such a name (it
+ * ends up in a tmux target), so an on written for it could never be read back: the sweep would never see its end and
+ * the session would stay in ultracode. The chat command never gets such a name (agentTarget refuses it); the dashboard
+ * route only checks that the agent's directory exists, so this is where both paths meet.
+ */
+function invalidName(agent: string, on: boolean): UltracodeResult | null {
+  if (AGENT_NAME_RE.test(agent)) return null
+  const shown = JSON.stringify(agent.slice(0, 60))
+  return {
+    ok: false,
+    kind: 'invalid-name',
+    text: `Nem kapcsoltam ${on ? 'be' : 'ki'}: a(z) ${shown} név nem felel meg az ügynöknév-szabálynak (betű vagy szám az elején, utána betű, szám, pont, kötőjel, aláhúzás, legfeljebb 50 karakter); ilyen névnél a lejáratot nem tudom nyilvántartani. Nevezd át az ügynököt.`,
+  }
+}
+
 export function ultracodeOn(agent: string, minutes: number | 'keep' | undefined, deps: UltracodeDeps): Promise<UltracodeResult> {
+  const bad = invalidName(agent, true)
+  if (bad) return Promise.resolve(bad)
   return withLock(() => onLocked(agent, minutes, deps))
 }
 
@@ -381,6 +399,8 @@ async function onLocked(agent: string, minutes: number | 'keep' | undefined, dep
 }
 
 export function ultracodeOff(agent: string, deps: UltracodeDeps): Promise<UltracodeResult> {
+  const bad = invalidName(agent, false)
+  if (bad) return Promise.resolve(bad)
   return withLock(() => offLocked(agent, deps))
 }
 
