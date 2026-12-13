@@ -5352,7 +5352,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too. A reading
     // is not read again (one level: its spans are already decoded); the shell code inside it is, from its own top level.
     const readings = reading ? null : ansiCReadings(command)
-    if (readings === 'undecidable') return { deny: true, reason: 'install-file' }
+    // GATEUNDECMSG1213: the same deny, with its own reason and text: the agent learns what to rewrite, not install-file.
+    if (readings === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
     for (const text of readings ?? []) {
       const r = decide('Bash', { ...toolInput, command: text }, opts, depth, true)
       if (r.deny) return r
@@ -5477,6 +5478,15 @@ export const DASHBOARD_USER_GATE_MSG =
   'hivas es a --help. Minden alakra all: npm/pnpm/yarn/bun run dashboard-user, tsx/npx/node scripts/dashboard-user.ts, ' +
   'node dist/dashboard-user-cli.js, docker (compose) exec-ben is. A visszaut a gazda SAJAT terminalja ' +
   '(docs/dashboard-auth-recovery.md): ha kell, ird meg a gazdanak a pontos parancsot, es o futtatja.' + LIMIT_MSG
+
+// GATEUNDECMSG1213: a command whose $'...' / $"..." quoting the gate cannot read one way (DBGATEANSIC1212 denies it,
+// whatever the file name, since the name it would hand on is unknown). The text says what to rewrite.
+export const QUOTE_UNDECIDABLE_GATE_MSG =
+  'Eldonthetetlen idezes: TILTVA (GATEUNDECMSG1213, minden ugynokre): a parancsban egy \\$ all idezojel elott, vagy egy ' +
+  '$\'...\' / $"..." idezes, amit a kapu nem tud egyertelmuen felbontani, igy nem tudja, milyen nevet kap a shell. Ezert ' +
+  'akkor is tilt, ha a parancs nem vedett fajlt nevez meg (pl. egy grep-minta vagy egy Python-sztring). ' +
+  'Helyes ut: a mintaban a \\$ helyett [$] (grep -n \'[$]x\'), a $\'...\' helyett sima idezes, vagy a minta, illetve a ' +
+  'szkript fajlbol (grep -f minta.txt, python3 szkript.py). Reszletek: docs/db-write-gate.md ("Eldonthetetlen idezes").' + LIMIT_SHORT
 
 // MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
 export const MCP_PREFIX_MSG =
@@ -5638,6 +5648,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
         : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
         : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
         : verdict.reason === 'dashboard-user' ? DASHBOARD_USER_GATE_MSG
+        : verdict.reason === 'quote-undecidable' ? QUOTE_UNDECIDABLE_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
         : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)
