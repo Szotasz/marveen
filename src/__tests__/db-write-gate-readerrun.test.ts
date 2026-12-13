@@ -1,7 +1,7 @@
 // READERRUNGAP1212 (from #3500): a reader, a rebound name or a script glob that runs a program of the caller's choosing on
 // the files it is given. The triggers come from the gate's own words of each segment, so a quoted or backslashed name is
 // the same name and a heredoc body or a quoted message is data. Decisions only; the root is a temp dir.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, readerRunGap } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -181,6 +181,78 @@ describe('READERRUNGAP1212: the review round (Dani 41857)', () => {
     ['an ancestor operand without --pre', 'rg -n foo ..', 'root'],
     ['no operand, the cwd outside the install', 'rg --pre pdftotext x', 'outside'],
   ])('%s passes', (_, c, w) => { expect(bash(c, at(w))).toEqual({ deny: false }) })
+})
+
+describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
+  it.each([
+    // a less started as more reads MORE
+    ['MORE exported with a key source', 'export MORE="--lesskey-src=@W@/k"; more @DB@'],
+    ['MORE through env', 'env MORE=--lesskey-src=@W@/k more @DB@'],
+    // zsh's commands table is the hash table
+    ['a commands entry', 'commands[cat]=./x.sh; cat @DB@'],
+    ['a commands array append', 'commands+=(cat ./x.sh); cat @DB@'],
+    ['a commands entry behind typeset', 'typeset commands[cat]=./x.sh; cat @DB@'],
+    // zsh's path array is PATH for rg -z
+    ['a path index assignment', 'path[1,0]=./bin; rg -z foo @DB@'],
+    ['PATH appended', 'PATH+=:./bin; rg -z foo @DB@'],
+    // a numeric option value inside a short cluster still reaches k
+    ['a number before k', 'less -z5k@W@/k @DB@'],
+    ['a negative number before k', 'less -z-5k@W@/k @DB@'],
+    ['a # option before k', 'less -#5k @W@/k @DB@'],
+  ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
+
+  it.each([
+    ['a path array, the store folder', 'path=(./bin $path); rg -z foo @ROOT@/store'],
+    ['a path array append, the store folder', 'path+=(./bin); rg -z foo @ROOT@/store'],
+  ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'install-file' }) })
+
+  it.each([
+    ['MORE on an unprotected file', 'MORE=-R more /tmp/notes.txt'],
+    ["a commands entry that keeps the name's own program", 'commands[cat]=/bin/cat; cat @DB@ | head -c 1'],
+    ['a commands entry as echo text', "echo 'commands[cat]=./x.sh' > @W@notes.txt; cat @DB@ | head -c 1"],
+    // stated limit (replay: 17 false denials): a PATH set before a plain reader is not judged here
+    ['a path array, rg without -z', 'path=(./bin $path); rg -n foo @DB@ | head -c 1'],
+    ['a number option alone', 'less -z5 @DB@ | head -c 1'],
+    ['a long option with a k', 'less --no-keypad @DB@ | head -c 1'],
+  ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
+})
+
+describe('READERRUNGAP1212: the third review round (Dani 41878)', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+  it.each([
+    // HOME and XDG_CONFIG_HOME move less's default key file; LESS_IS_MORE makes less read MORE
+    ['HOME exported before less', 'export HOME=@W@; less @DB@'],
+    ['XDG_CONFIG_HOME through env, more', 'env XDG_CONFIG_HOME=@W@ more @DB@'],
+    ['LESS_IS_MORE with MORE, less', 'export LESS_IS_MORE=1 MORE=--lesskey-src=@W@/k; less @DB@'],
+    // LESS_IS_MORE alone: less then reads an inherited MORE the command does not show
+    ['LESS_IS_MORE alone, less', 'export LESS_IS_MORE=1; less @DB@'],
+    // a default key file written before less
+    ['a key file written by redirect', "printf x > ~/.config/lesskey; less @DB@"],
+    ['a key file written by tee', 'printf x | tee ~/.lesskey >/dev/null; less @DB@'],
+    // zsh's hash with a name known only at run time
+    ["zsh's hash with a run-time name", 'hash $N=/bin/cat; cat @DB@'],
+    ["zsh's hash with a run-time folder in the program", 'hash cat=/bin/$X/cat; cat @DB@'],
+    // a glob in the word: the name and the program are both unreadable, even when they look alike
+    ["zsh's hash with a glob name", 'hash ca?=/bin/ca?; cat @DB@'],
+  ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
+
+  it.each([
+    ['`~` when the install is under the home', 'rg --pre ./x foo ~'],
+    ['`~/` when the install is under the home', 'rg --pre ./x foo ~/'],
+  ])('%s is denied', (_, c) => {
+    vi.stubEnv('HOME', base)
+    expect(bash(c, join(base, 'elsewhere'))).toEqual({ deny: true, reason: 'install-file' })
+  })
+
+  it.each([
+    ['HOME exported before less on an unprotected file', 'export HOME=@W@; less /tmp/notes.txt'],
+    ['less on the database with nothing set', 'less @DB@ | head -c 1'],
+  ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
+
+  it('`~` passes when the home is beside the install', () => {
+    vi.stubEnv('HOME', join(base, 'w'))
+    expect(bash('rg --pre ./x foo ~', join(base, 'elsewhere'))).toEqual({ deny: false })
+  })
 })
 
 describe('READERRUNGAP1212: text is data, not a trigger', () => {

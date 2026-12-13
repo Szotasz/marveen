@@ -4829,11 +4829,13 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
 // READERRUNGAP1212 (from #3500): a reader, a rebound name or a script glob that RUNS a program of the caller's choosing on
 // the files it is given. The segment engines judge rg, less and cat as readers, so a run hidden behind one of them passed:
 //   - rg with a program option (`--pre`, `--hostname-bin`, or a RIPGREP_CONFIG_PATH the command sets), or with `-z` under a
-//     PATH the command sets: rg runs it, and with no path operand (or one that is the install or an ancestor) it searches
+//     PATH (or zsh path) the command sets: rg runs it, and with no path operand (or one that is the install or an ancestor) it searches
 //     the install;
-//   - less/more under a preprocessor, key file or option string the command sets (LESS, LESSOPEN, LESSCLOSE, LESSKEY*, `-k`,
+//   - less/more under a preprocessor, key file or option string the command sets (LESS, MORE, LESS_IS_MORE, LESSOPEN,
+//     LESSCLOSE, LESSKEY*, a HOME or XDG_CONFIG_HOME that moves the default key file, a default key file it names, `-k`,
 //     `--lesskey*` and its abbreviations);
-//   - `hash -p PROG NAME...` or zsh's `hash NAME=PROG` binding a name to anything but that name's own system program;
+//   - `hash -p PROG NAME...`, zsh's `hash NAME=PROG` or zsh's `commands[NAME]=PROG` binding a name to anything but that
+//     name's own system program;
 //   - a written script run through a glob, a brace group or a run-time name (`sh dir/*.sh`, `sh dir/{a,b}.sh`, `. dir/*.sh`,
 //     `dir/*.sh`, `sh $(...)`).
 // The triggers are read from the gate's own words of each segment (shellSegments + shellWords): a quoted or backslashed
@@ -4842,16 +4844,24 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
 // install target (the gate's own reading, a glob included), or, for rg, search the install from its cwd or an operand.
 // Fail closed: a segment the word parser cannot read is read loosely, an unreadable hash -p entry is a rebinding, and an
 // install reading that throws counts as a hit. Stated limit: it is no shell; a form split over two tool calls, or a
-// name built at run time outside these shapes, is not seen here (as elsewhere in the text gates).
+// name built at run time outside these shapes, is not seen here (as elsewhere in the text gates). A PATH set before a plain
+// reader is not judged (PATHREADER1213: judging it gave 17 false denials on the fleet replay).
 const DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
 const DB_NAMES = ['claudeclaw.db', 'claudeclaw.db-wal', 'claudeclaw.db-shm', 'claudeclaw.db-journal']
 const PAGERS = new Set(['less', 'more'])
-const LESS_RUN_VAR_RX = /^(?:LESS|LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|LESSKEY_SRC|LESSKEY_CONTENT)(?:=|$)/
-const LESS_RUN_OPT_RX = /^(?:-[A-Za-z]*k|--lessk)/
+const LESS_RUN_VAR_RX = /^(?:LESS|MORE|LESS_IS_MORE|LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|LESSKEY_SRC|LESSKEY_CONTENT|HOME|XDG_CONFIG_HOME)(?:=|$)/
+// less's default key files (less 668: ~/.lesskey, $XDG_CONFIG_HOME/lesskey, ~/.config/lesskey, the system sysless): a command
+// that names one beside a pager may have written it first
+const LESS_KEY_FILE_RX = /(?:^|\/)(?:\.lesskey|lesskey|\.less|sysless|syslesskey)$/
+const LESS_RUN_OPT_RX = /^(?:-(?!-)[A-Za-z0-9#.,-]*k|--lessk)/
 const RG_RUN_VAR_RX = /^RIPGREP_CONFIG_PATH(?:=|$)/
 // rg's options that name a program it runs (ripgrep 15: the preprocessor, and the hostname program it runs at start)
 const RG_RUN_OPT_RX = /^--(?:pre|hostname-bin)(?:=|$)/
-const PATH_SET_RX = /^PATH(?:=|$)/
+const PATH_SET_RX = /^(?:PATH(?:\+?=|$)|path(?:\[[^\]]*\])?\+?=)/
+// 2. zsh's `commands` table is the hash table: `commands[NAME]=PROG`, `commands=(...)`, `commands+=(...)`
+const ZSH_COMMANDS_RX = /^commands(?:\[[^\]]*\])?\+?=/
+const ZSH_ASSIGN_WORD_RX = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/
+const DECLARE_NAMES = new Set(['export', 'typeset', 'declare', 'local', 'readonly', 'integer', 'float'])
 const WRITE_PROGRAMS = new Set(['tee', 'dd', ...COPY_PROGRAMS])
 // rg's options that take a value (ripgrep 15 --help), so its path operands can be told from the pattern
 const RG_SHORT_ARG = new Set([...'efEmjgdtTABCMr'])
@@ -4917,6 +4927,17 @@ function hashRebinds(rest) {
   if (!prog || !names.length || runtimeName(prog)) return true
   return names.some((n) => runtimeName(n) || commandName([prog]) !== n.value)
 }
+// words[i] assigns zsh's `commands` table (an assignment before the command word, or a declare operand) and binds a name to
+// anything but that name's own system program; an array form or an entry the gate cannot read is a rebinding
+function zshCommandsRebinds(words, i) {
+  const before = words.slice(0, i)
+  const assigning = before.every((w) => ZSH_ASSIGN_WORD_RX.test(String(w.value))) || (before.length > 0 && DECLARE_NAMES.has(wordName(before[0])))
+  if (!assigning) return false
+  const m = /^commands\[([^\]]*)\]=(.*)$/s.exec(String(words[i].value))
+  if (!m) return true
+  const target = { ...words[i], star: false, value: m[2] }
+  return !m[1] || !m[2] || runtimeName(target) || commandName([target]) !== m[1]
+}
 // the script a shell or source/. runs is a glob or a run-time name (a `-c` code word is judged as shell code elsewhere)
 function globScriptRun(rest) {
   const name = wordName(rest[0])
@@ -4972,11 +4993,13 @@ function readerRunTriggers(cmd, opts) {
     const words = wordsOf(own)
     if (!words.length && !(words.redirects?.length)) continue
     if (words.redirects?.length) t.writes = true
+    for (const r of words.redirects ?? []) if (LESS_KEY_FILE_RX.test(String(r.value))) lessSet.push(String(r.value))
     for (let i = 0; i < words.length; i++) {
       const v = String(words[i].value)
-      if (LESS_RUN_VAR_RX.test(v)) lessSet.push(v)
+      if (LESS_RUN_VAR_RX.test(v) || LESS_KEY_FILE_RX.test(v)) lessSet.push(v)
       if (RG_RUN_VAR_RX.test(v)) rgVar = true
       if (PATH_SET_RX.test(v)) pathSet = true
+      if (ZSH_COMMANDS_RX.test(v) && zshCommandsRebinds(words, i)) t.hash = true
       const n = wordName(words[i])
       // rg anywhere in the segment (behind env, xargs, find -exec, sudo ...), its option after it
       if (n === 'rg') {
