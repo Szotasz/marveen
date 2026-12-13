@@ -28,6 +28,9 @@ vi.mock('../config.js', async original => ({
   ...await original<typeof import('../config.js')>(),
   get PROJECT_ROOT() { return sandbox }, get STORE_DIR() { return join(sandbox, 'store') },
 }))
+// agent-engine.ts imports settings-store.ts (MAIN_AGENT_CONFIG_DIR, CODEXRELAYMAINCFG1213), which reads STORE_DIR
+// at import time, before `sandbox` above exists: keep the real store out, with the setting unset.
+vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: () => '' }))
 
 
 function binary(version: string): string {

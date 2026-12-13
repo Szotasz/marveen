@@ -28,11 +28,24 @@ vi.mock('../config.js', async original => {
   const config = await original<typeof import('../config.js')>()
   return { ...config, get PROJECT_ROOT() { return projectRoot ?? config.PROJECT_ROOT } }
 })
+// CODEXRELAYMAINCFG1213: MAIN_AGENT_CONFIG_DIR as the settings store would return it; undefined means unset.
+let mainAgentConfigDir: string | undefined
+vi.mock('../settings-store.js', async original => {
+  const store = await original<typeof import('../settings-store.js')>()
+  return {
+    ...store,
+    getEffectiveSettingValue: (key: string) => key === 'MAIN_AGENT_CONFIG_DIR' ? (mainAgentConfigDir ?? '') : store.getEffectiveSettingValue(key),
+  }
+})
 
 const dirs: string[] = []
 const USER_HOME = '/marveen-cxdef-fixed/user-home'
+// CODEXRELAYMAINCFG1213: the credential homes added after ~/.gmail-mcp, relative to HOME, in rendered order.
+const CREDENTIAL_HOMES = ['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
+  '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice']
 beforeEach(() => {
   vi.stubEnv('HOME', USER_HOME)
+  mainAgentConfigDir = undefined
 })
 
 function tmp(): string {
@@ -400,6 +413,15 @@ describe('B4 named relay permissions', () => {
       '"/marveen-cxdef-fixed/user-home/.config/gh" = "none"',
       '"/marveen-cxdef-fixed/user-home/.ssh" = "none"',
       '"/marveen-cxdef-fixed/user-home/.gmail-mcp" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.git-credentials" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.docker/config.json" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.supabase" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.config/rclone" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.config/stripe" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.marveen-bridge-signing" = "none"',
+      '"/marveen-cxdef-fixed/user-home/Library/Keychains" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.marveen" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.local/share/marveen-voice" = "none"',
       '', '[features]', 'apps = false', 'daemon_auto_start = false',
       '', '[projects."/tmp/cxdef-ws"]',
       'trust_level = "trusted"', '', '[mcp_servers]', '',
@@ -414,7 +436,7 @@ describe('B4 named relay permissions', () => {
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
       'shell_environment_policy.inherit="core"',
-      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-b4-fixed-root/.channels-config"="none","/marveen-b4-fixed-root/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.claude"="none","/marveen-cxdef-fixed/user-home/.claude.json"="none","/marveen-cxdef-fixed/user-home/.codex"="none","/marveen-cxdef-fixed/user-home/.config/gh"="none","/marveen-cxdef-fixed/user-home/.ssh"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none"}`,
+      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-b4-fixed-root/.channels-config"="none","/marveen-b4-fixed-root/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.claude"="none","/marveen-cxdef-fixed/user-home/.claude.json"="none","/marveen-cxdef-fixed/user-home/.codex"="none","/marveen-cxdef-fixed/user-home/.config/gh"="none","/marveen-cxdef-fixed/user-home/.ssh"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none","/marveen-cxdef-fixed/user-home/.git-credentials"="none","/marveen-cxdef-fixed/user-home/.docker/config.json"="none","/marveen-cxdef-fixed/user-home/.supabase"="none","/marveen-cxdef-fixed/user-home/.config/rclone"="none","/marveen-cxdef-fixed/user-home/.config/stripe"="none","/marveen-cxdef-fixed/user-home/.marveen-bridge-signing"="none","/marveen-cxdef-fixed/user-home/Library/Keychains"="none","/marveen-cxdef-fixed/user-home/.marveen"="none","/marveen-cxdef-fixed/user-home/.local/share/marveen-voice"="none"}`,
       'features.apps=false',
       'features.daemon_auto_start=false',
       'projects./tmp/cxdef-ws.trust_level="trusted"',
@@ -440,6 +462,7 @@ describe('B4 named relay permissions', () => {
       [join(projectRoot, '.channels-config'), 'none'], [join(projectRoot, '.claude', 'channels'), 'none'],
       [join(USER_HOME, '.claude'), 'none'], [join(USER_HOME, '.claude.json'), 'none'], [join(USER_HOME, '.codex'), 'none'],
       [join(USER_HOME, '.config', 'gh'), 'none'], [join(USER_HOME, '.ssh'), 'none'], [join(USER_HOME, '.gmail-mcp'), 'none'],
+      ...CREDENTIAL_HOMES.map((p): [string, string] => [join(USER_HOME, p), 'none']),
     ])
     const out = fresh()
     expect(out).toContain(`${JSON.stringify(target)} = "none"`)
@@ -517,10 +540,11 @@ describe('B4 named relay permissions', () => {
 })
 
 describe('relay secret read roots', () => {
-  it('T1 returns the ten lexical paths, reading PROJECT_ROOT and HOME at call time', () => {
+  it('T1 returns the nineteen lexical paths, reading PROJECT_ROOT and HOME at call time', () => {
     const roots = (project: string, home: string) => [
       `${project}/.env`, `${project}/agents`, `${project}/.channels-config`, `${project}/.claude/channels`,
       `${home}/.claude`, `${home}/.claude.json`, `${home}/.codex`, `${home}/.config/gh`, `${home}/.ssh`, `${home}/.gmail-mcp`,
+      ...CREDENTIAL_HOMES.map(p => `${home}/${p}`),
     ]
     projectRoot = '/marveen-secret-project'
     expect(codexRelaySecretReadRoots()).toEqual(roots('/marveen-secret-project', '/marveen-cxdef-fixed/user-home'))
@@ -548,6 +572,31 @@ describe('relay secret read roots', () => {
     mkdirSync(join(linkedHome, '.ssh'))
     mkdirSync(join(linkedHome, '.gmail-mcp'))
     expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toEqual(entries)
+  })
+
+  it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {
+    projectRoot = tmp()
+    const base = codexRelaySecretReadRoots()
+    expect(base).toHaveLength(19)
+    for (const unusable of ['', '   ', 'has space', '~other/cfg', '/x/../etc']) {
+      mainAgentConfigDir = unusable
+      expect(codexRelaySecretReadRoots()).toEqual(base)
+    }
+    mainAgentConfigDir = '~/bot-login'
+    expect(codexRelaySecretReadRoots()).toEqual([...base, join(USER_HOME, 'bot-login')])
+    const physical = tmp()
+    const linked = join(tmp(), 'bot-login-link')
+    symlinkSync(physical, linked)
+    mainAgentConfigDir = ` ${linked} `
+    expect(codexRelaySecretReadRoots()).toEqual([...base, linked])
+    const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+    expect(entries).toContainEqual([linked, 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(() => codexRelayFilesystemEntries(join(physical, 'ws'), RELAY.codexHome))
+      .toThrow(`relay sandbox profile refuses workspace ${join(physical, 'ws')}: it is inside ${physical}`)
+    const missing = join(tmp(), 'not-yet')
+    mainAgentConfigDir = missing
+    expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toContainEqual([missing, 'none'])
   })
 
   it('T3 refuses the agents root but keeps a nested agent workspace writable', () => {
