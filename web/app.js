@@ -4488,6 +4488,15 @@ function updateWizardEngineFields() {
 }
 document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
 
+// CODEXUI1213 (Samu 96654): the limits text an existing Codex agent's editor shows comes from its own sandbox:
+// the sandboxed-mode text only under relay, the full-access text (the confirmation's key) under full access.
+function codexLimitsKey(agent) {
+  if (!agent || agent.engine !== 'codex') return null
+  if (agent.codexSandbox === 'relay') return 'agents.engine.codex_limits_relay'
+  if (agent.codexSandbox === 'full-access') return 'agents.engineBoundary.dialog_full_access'
+  return null
+}
+
 // The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
 function readCodexLaunchInputs(modelEl, effortEl) {
   const out = { codexModel: modelEl.value.trim(), codexEffort: effortEl.value.trim() }
@@ -5695,6 +5704,10 @@ async function openAgentDetail(agentName) {
   // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
   const codexGroup = document.getElementById('editAgentCodexGroup')
   codexGroup.hidden = currentAgent.engine !== 'codex'
+  const limitsKey = codexLimitsKey(currentAgent)
+  const limitsBox = document.getElementById('editAgentCodexLimits')
+  limitsBox.hidden = !limitsKey
+  if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
   document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
   document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
 
