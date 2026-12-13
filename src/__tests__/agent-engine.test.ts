@@ -562,11 +562,15 @@ describe('Codex home, login sign and launch values', () => {
     expect(resolveCodexLaunchValue('codexModel', 'a'.repeat(64), 'codex')).toBe('a'.repeat(64))
     expect(resolveCodexLaunchValue('codexModel', undefined, 'codex')).toBeUndefined()
     expect(resolveCodexLaunchValue('codexModel', null, 'claude')).toBeUndefined()
-    for (const bad of ['', ' ', 'a b', 'a"b', "a'b", 'a=b', 'a;b', '$(x)', 'a\nb', 'a'.repeat(65), 5, true, ['x']]) {
+    for (const bad of ['', ' ', 'a b', 'a"b', "a'b", 'a=b', 'a;b', '$(x)', 'a\nb', 'a'.repeat(65), 5, true, ['x'],
+      // CODEXLAUNCHDASH1213: the first character is a letter or digit.
+      '-', '-m', '--version', '--dangerously-bypass-approvals-and-sandbox', '.hidden', '_x']) {
       expect(() => resolveCodexLaunchValue('codexModel', bad, 'codex')).toThrow(/codexModel must be 1 to 64/)
     }
     expect(() => resolveCodexLaunchValue('codexEffort', 'high', 'claude')).toThrow(/codexEffort is only valid for engine=codex/)
     expect(CODEX_LAUNCH_VALUE_RE.test('a-b.c_D9')).toBe(true)
+    expect(resolveCodexLaunchValue('codexModel', '9-x', 'codex')).toBe('9-x')
+    expect(resolveCodexLaunchValue('codexEffort', 'a-', 'codex')).toBe('a-')
   })
 
   it('validateAgentEngine carries them only when set, so an old config keeps its shape', () => {

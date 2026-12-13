@@ -526,6 +526,9 @@ describe('Codex create from the form, model and effort', () => {
   it.each([
     ['an argv-unsafe model', { engine: 'codex', codexModel: 'gpt 5' }, 'codexModel must be'],
     ['an argv-unsafe effort', { engine: 'codex', codexEffort: 'hi"gh' }, 'codexEffort must be'],
+    // CODEXLAUNCHDASH1213: a value that starts with a dash could read as an option on the launch argv.
+    ['a model that starts with a dash', { engine: 'codex', codexModel: '--version' }, 'codexModel must be'],
+    ['an effort that starts with a dash', { engine: 'codex', codexEffort: '-high' }, 'codexEffort must be'],
     ['a model on a Claude agent', { codexModel: 'gpt-5' }, 'only valid for engine=codex'],
   ])('refuses %s before anything is created', async (_, extra, message) => {
     const response = await request('/api/agents', 'POST', { name: 'codex-refused', description: 'Disposable pilot', ...extra })

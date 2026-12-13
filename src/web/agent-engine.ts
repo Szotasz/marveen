@@ -46,9 +46,10 @@ export interface AgentEngineConfig {
 }
 
 // CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
-// digits, dot, dash, underscore, at most 64. No fixed list: Codex 0.172.0's app-server schema says the effort is "a
+// digits, dot, dash, underscore, at most 64, and (CODEXLAUNCHDASH1213) a letter or digit first, so no value can read as
+// an option. The same literal is in scripts/codex-agent.sh and web/app.js; codex-launch-value-pattern.test.ts pins them. No fixed list: Codex 0.172.0's app-server schema says the effort is "a
 // non-empty reasoning effort value advertised by the model", and the model list needs a login to read (Samu 96600).
-export const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9._-]{1,64}$/
+export const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export type CodexLaunchField = 'codexModel' | 'codexEffort'
 
 /** Absent or null = not set (Codex's default); a value is only valid on engine codex and must match CODEX_LAUNCH_VALUE_RE. */
@@ -56,7 +57,7 @@ export function resolveCodexLaunchValue(field: CodexLaunchField, value: unknown,
   if (value === undefined || value === null) return undefined
   if (engine !== 'codex') throw new Error(`${field} is only valid for engine=codex`)
   if (typeof value !== 'string' || !CODEX_LAUNCH_VALUE_RE.test(value)) {
-    throw new Error(`${field} must be 1 to 64 letters, digits, '.', '-' or '_'`)
+    throw new Error(`${field} must be 1 to 64 letters, digits, '.', '-' or '_', starting with a letter or digit`)
   }
   return value
 }
