@@ -162,6 +162,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   tts <agent> <chat-id> <text-file> [--voice-model <model>]
                 (a voice reply: the file's text, spoken, to the chat through the agent's own channel; exit 0 only when
                  the server confirms the send, and a failed send keeps the file)
+  broadcast <from> <content-file> [--priority high|normal] [--include-stopped] [--dry-run]
+                (the same text to every running agent of the dashboard's list, the sender excluded; the stopped ones are
+                 listed, not sent to, unless --include-stopped. Exit 0 only if every send was accepted; the failed ones
+                 are named: retry them one by one with message, never rerun broadcast)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
 The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 

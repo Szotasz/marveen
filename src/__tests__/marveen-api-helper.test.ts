@@ -759,7 +759,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
-    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',
+    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
     '    print(json.dumps({"verbs": verbs, "samples": sorted(s), "built": built}))',
     'elif mode == "guard-base":',
     '    m.api_base = lambda: sys.argv[3]',
@@ -793,7 +793,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(r.code, r.stderr).toBe(0)
     const { verbs, samples, built } = JSON.parse(r.stdout) as { verbs: string[]; samples: string[]; built: [string, string, string][] }
     // every verb of the usage has a sample here (a new verb fails until it gets one), and none is left over
-    expect([...verbs.filter((v) => v !== 'message')].sort()).toEqual(samples)
+    // message and broadcast run in marveen-api.sh (agent-msg.sh POSTs /api/messages; broadcast's list is agents-list's GET)
+    expect([...verbs.filter((v) => v !== 'message' && v !== 'broadcast')].sort()).toEqual(samples)
     const writes = built.filter(([, method, path]) => path.split('?')[0]!.startsWith(SCHED) && method !== 'GET')
     expect(writes).toEqual([])
     expect(built.filter(([, , path]) => path.startsWith(SCHED))).toEqual([['schedules-list', 'GET', SCHED]])
