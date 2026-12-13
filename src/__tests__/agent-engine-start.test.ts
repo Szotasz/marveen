@@ -14,7 +14,12 @@ const harness = vi.hoisted(() => ({
   command: 'unset TELEGRAM_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR SLACK_STATE_DIR DISCORD_STATE_DIR GOOGLECHAT_STATE_DIR TEAMS_STATE_DIR && export CODEX_HOME=/x && exec codex',
   launcherOutput: 'export CODEX_HOME=/x && exec codex',
 }))
-const sandbox = mkdtempSync(join(tmpdir(), 'agent-engine-start-'))
+// Hoisted: agent-engine.ts imports settings-store.ts (CODEXRELAYMAINCFG1213), which reads STORE_DIR at import time,
+// so the sandbox must exist before the static imports run.
+const { sandbox } = await vi.hoisted(async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path')
+  return { sandbox: fs.mkdtempSync(path.join(os.tmpdir(), 'agent-engine-start-')) }
+})
 const launcher = resolve('scripts/codex-agent.sh')
 // Getters, not values: agent-engine.ts now imports config.js statically, so
 // this factory can run before the module body initializes `sandbox` above --
