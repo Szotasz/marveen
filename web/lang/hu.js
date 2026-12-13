@@ -537,8 +537,21 @@ window._i18n.hu = {
   'agents.engineBoundary.confirm': 'Jóváhagyom',
   'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
   'agents.engineBoundary.tip_engine': 'Ennél az ügynöknél nem egyértelmű, hogyan induljon, ezért nem indul el, amíg jóvá nem hagyod. Jóváhagyás után Claude-dal indul.',
-  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáféréssel indítod ezt az ügynököt? Ilyenkor nincs körülötte védőkorlát: bárhová írhat a gépen, ahová a dashboard, eléri az internetet, és semmihez nem kér engedélyt.',
+  // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
+  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáférés: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Csak akkor válaszd, ha a feladat ezt valóban igényli.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
+  // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96602, via Samu 96604);
+  // the labels, the placeholder and the hints are drafts for Marveen's copy round.
+  'agents.engine.label': 'Motor',
+  'agents.engine.claude': 'Claude Code',
+  'agents.engine.codex': 'Codex',
+  'agents.engine.codex_limits_relay': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a titkokat, a beállításokat és a többi ügynök mappáját. A munkamappán belül futtatott parancsait viszont nem ellenőrzi kapu.',
+  'agents.engine.codex_model_label': 'Codex-modell',
+  'agents.engine.codex_effort_label': 'Gondolkodási szint (effort)',
+  'agents.engine.codex_default_ph': 'A Codex alapértelmezése',
+  'agents.engine.codex_value_hint': 'Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter.',
+  'agents.engine.codex_value_invalid': 'Csak betű, szám, pont, kötőjel és aláhúzás lehet benne, legfeljebb 64 karakter.',
+  'agents.engine.codex_saved': 'Elmentve: a következő indításkor érvényes.',
   'agents.sharedEnvAuth.label':    'Közös env auth-kulcs',
   'agents.sharedEnvAuth.tip':      'A közös ~/.claude/settings.json env blokkja ezt a kulcsot átmásolja ebbe az ügynökbe, így az a saját tokenje helyett ezzel a kulccsal vagy végponttal futhat.',
   'agents.btn.conversation':       'Beszélgetés',

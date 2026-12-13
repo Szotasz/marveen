@@ -1,5 +1,5 @@
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
+import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
 import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
 import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
@@ -191,7 +191,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { safeJoin } from '../sanitize.js'
+import { safeJoin, sanitizeAgentName } from '../sanitize.js'
 import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
@@ -1665,6 +1665,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
+    // CODEXUI1213: the form never sends a Codex home path; without one, the server gives the agent its own
+    // (codexHomeFor, by the sanitized id createAgentFromSpec uses). An API caller's codexConfigDir still applies.
+    if (data && data.engine === 'codex' && data.codexConfigDir === undefined) {
+      const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+      if (id) data.codexConfigDir = codexHomeFor(id)
+    }
     let engineConfig
     try { engineConfig = validateAgentEngine(data) }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
@@ -3065,6 +3071,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
       engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
+      codexModel?: unknown; codexEffort?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3162,6 +3169,12 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
+    } else if (data.codexModel !== undefined || data.codexEffort !== undefined) {
+      // CODEXUI1213: the model and the effort are launch-only. They change no home, sandbox or identity, so no stop and
+      // no preflight: the store record takes them and the next start uses them. Pending and origin stay as they were.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, previous ?? 'api', currentBoundary.pending ?? []))
     }
 
     if (data.memoryIsolation !== undefined) {
