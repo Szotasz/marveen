@@ -4916,9 +4916,9 @@ export function ansiCReadings(command) {
   // a backslash-newline between $ and the quote is removed before the quote is read
   if (/\$(?:\\\r?\n)+['"]/.test(src)) return 'undecidable'
   if (!src.includes("$'") && !src.includes('$"')) return null
-  // On the text alone, whatever the scan reads: inside a backtick the shell first removes a backslash before $, so a
-  // \$' there may be a span.
-  if (src.includes('`') && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
+  // On the text alone, whatever the scan reads: inside a backtick, and in the body of a heredoc with an unquoted word,
+  // the shell first removes a backslash before $, so a \$' there may be a span (a heredoc handed to a shell reads it so).
+  if ((src.includes('`') || /(?<!<)<<-?[ \t]*\w/.test(src)) && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
   const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')
