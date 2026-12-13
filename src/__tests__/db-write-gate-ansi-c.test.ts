@@ -4,7 +4,7 @@
 // judged also as bash and as zsh would pass it (each span decoded), and a deny in any reading denies.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, decodeAnsiC, ansiCSpans, ansiCLooseSpans, ansiCReadings } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, decodeAnsiC, ansiCSpans, ansiCLooseSpans, ansiCReadings, heredocBodiesExpanded } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { shellWords } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -195,10 +195,24 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     // the body of a heredoc with an unquoted word: the shell removes the backslash first (a quoted word keeps it)
     expect(ansiCReadings(`bash <<EOF\nrm a${B}$'b'\nEOF`)).toBe('undecidable')
     expect(ansiCReadings(`bash <<-EOF\n\trm a${B}$'b'\n\tEOF`)).toBe('undecidable')
-    expect(ansiCReadings(`bash <<'EOF'\nrm a${B}$'b'\nEOF\necho $'c'`)).toHaveLength(2)
-    expect(ansiCReadings(`bash <<<"rm a${B}$'b'" $'c'`)).toHaveLength(2)
-    // without a backtick or such a heredoc an escaped $ stays a letter
-    expect(ansiCReadings(`echo x${B}$'a' $'b'`)).toHaveLength(2)
+    // in "..." the shell removes the backslash too, and a later shell reads a span; the rule does not tell "..." from the
+    // top level or from a quoted heredoc word, and denies those as well (the accepted cost)
+    for (const c of [`watch "rm a${B}$'b'"`, `bash <<<"rm a${B}$'b'"`, `rm a${B}$${B}'b${B}'`, `watch "rm a${B}$${B}"b${B}""`,
+      `bash <<'EOF'\nrm a${B}$'b'\nEOF`, `echo x${B}$'a'`]) expect(ansiCReadings(c)).toBe('undecidable')
+    // a \$" ends "...": no span for a later shell outside a backtick or a heredoc
+    expect(ansiCReadings(`grep -q "^x $h${B}$" && echo $'b'`)).toHaveLength(2)
+  })
+  it('heredocBodiesExpanded: the body of a heredoc with an unquoted word as the shell hands it on', () => {
+    expect(heredocBodiesExpanded(`bash <<EOF\nrm a${B}$'b'\nEOF`)).toBe(`bash <<EOF\nrm a$'b'\nEOF`)
+    expect(heredocBodiesExpanded(`bash <<-EOF\n\trm a${B}$'b'\n\tEOF`)).toBe(`bash <<-EOF\n\trm a$'b'\n\tEOF`)
+    expect(heredocBodiesExpanded(`bash <<'EOF'\nrm a${B}$'b'\nEOF`)).toBe(`bash <<'EOF'\nrm a${B}$'b'\nEOF`)
+    // only before $ ` \ and a newline
+    expect(heredocBodiesExpanded(`cat <<EOF\nx ${B}${B} ${B}\` ${B}" ${B}q\nEOF`)).toBe(`cat <<EOF\nx ${B} \` ${B}" ${B}q\nEOF`)
+    expect(heredocBodiesExpanded(`bash <<EOF\nrm a${B}\nb\nEOF`)).toBe(`bash <<EOF\nrm ab\nEOF`)
+    // a backslash-newline that ends the body is kept: removed, it would join the body with its end line
+    expect(heredocBodiesExpanded(`bash <<EOF\necho a${B}\nEOF`)).toBe(`bash <<EOF\necho a${B}\nEOF`)
+    expect(heredocBodiesExpanded(`echo $(cat <<EOF\nx${B}$'y'\nEOF\n)`)).toBe(`echo $(cat <<EOF\nx$'y'\nEOF\n)`)
+    expect(heredocBodiesExpanded('git status')).toBe('git status')
   })
   it('more sets of spans than the limit, or more context-free spans: undecidable, not read in part', () => {
     // each $'x$' overlaps the next one: one set per span
@@ -360,6 +374,22 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied(`bash <<-EOF\n\trm ${name}${B}$'${B}x2ejson'\n\tEOF`)).toBe(true)
     expect(denied(`bash <<EOF\nrm autonomy-con${B}$'${B}x66'ig.json\nEOF`)).toBe(true)
   })
+  it('their controls: a quoted word with $\'...\' in the body, and cat <<EOF | bash: denied', () => {
+    expect(denied(`bash <<'EOF'\nrm ${name}$'.json'\nEOF`)).toBe(true)
+    expect(denied(`cat <<EOF | bash\nrm ${name}${B}$'.json'\nEOF`)).toBe(true)
+  })
+  it('a form only the body as the shell hands it on catches: a backslash-newline inside the name', () => {
+    expect(denied(`bash <<EOF\nrm autonomy-con${B}\nfig.json\nEOF`)).toBe(true)
+  })
+  it('a form only the text-alone rule catches: a backslash-newline before # hides a heredoc from the scan', () => {
+    expect(denied(`echo a${B}\n#' '; bash <<EOF\nrm ${name}${B}$'.json'\nEOF`)).toBe(true)
+  })
+  it('a program that hands its words to a shell later, the name written with \\$\'...\' in "..." or with \\$\\\'...\\\': denied', () => {
+    expect(denied(`watch -n1 "rm ${name}${B}$'.json'"`)).toBe(true)
+    expect(denied(`tmux new-session -d "rm ${name}${B}$'.json'"`)).toBe(true)
+    expect(denied(`source <(echo "rm ${name}${B}$'.json'")`)).toBe(true)
+    expect(denied(`watch -n1 rm ${name}${B}$${B}'.json${B}'`)).toBe(true)
+  })
   it('a form only the text-alone rule catches: a backslash-newline before # hides a backtick from the scan', () => {
     expect(denied(`echo a${B}\n#' ' \`rm ${name}${B}$'.json'\``)).toBe(true)
   })
@@ -392,7 +422,6 @@ describe('the gate: an ordinary use of the quoting stays free', () => {
     expect(allowed(`git log -1 | grep -q "^x $h${B}$" && echo "posted $n"`, 'work')).toBe(true)
   })
   it('the quoting as literal text inside a quoted heredoc stays free', () => {
-    expect(allowed(`cat > x.txt <<'EOF'\necho ${B}$'a'\nEOF`, 'work')).toBe(true)
     expect(allowed(`cat > x.txt <<'EOF'\nrm autonomy-config$'.json'\nEOF`, 'work')).toBe(true)
   })
 })

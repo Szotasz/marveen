@@ -4782,7 +4782,7 @@ export function decodeAnsiC(body, shell) {
 // heredoc body or a comment, where they are literal text. null: the quoting does not resolve here, or the scan meets a
 // form it does not follow (a heredoc word other than 'TAG', "TAG" or a plain name): it does not read on past it.
 const HEREDOC_START_RX = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"\\$`]*)"|([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/
-export function ansiCSpans(command) {
+export function ansiCSpans(command, hereBodies = null) {
   const src = String(command ?? '')
   const spans = []
   // heredocs announced on the current line: their bodies start after its newline, in order
@@ -4795,6 +4795,7 @@ export function ansiCSpans(command) {
       const rel = endRx.exec(src.slice(i))
       if (!rel) return -1
       if (!quoted && dquoted(i, i + rel.index) < 0) return -1
+      if (!quoted && hereBodies) hereBodies.push([i, i + rel.index])
       i += rel.index + rel[0].length
       if (src[i] === '\n') i++
     }
@@ -4915,10 +4916,14 @@ export function ansiCReadings(command) {
   const src = String(command ?? '')
   // a backslash-newline between $ and the quote is removed before the quote is read
   if (/\$(?:\\\r?\n)+['"]/.test(src)) return 'undecidable'
+  // On the text alone, whatever the scan or the heredoc reader reads: where the shell removes a backslash before $ (in
+  // "...", a backtick, the body of a heredoc with an unquoted word), a later shell that reads the result as code (a -c,
+  // watch, tmux, a shell fed the heredoc) sees a span where the command shows \$'...', \$\'...\' or \$\"...\". A \$"
+  // is such a span only inside a backtick or a heredoc body (in "..." its quote ends the string). Any << counts: the
+  // word is not read here.
+  if (/(?:^|[^\\])(?:\\\\)*\\\$(?:'|\\['"])/.test(src)) return 'undecidable'
+  if ((src.includes('`') || /(?<!<)<<(?!<)/.test(src)) && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
   if (!src.includes("$'") && !src.includes('$"')) return null
-  // On the text alone, whatever the scan reads: inside a backtick, and in the body of a heredoc with an unquoted word,
-  // the shell first removes a backslash before $, so a \$' there may be a span (a heredoc handed to a shell reads it so).
-  if ((src.includes('`') || /(?<!<)<<-?[ \t]*\w/.test(src)) && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
   const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')
@@ -4938,6 +4943,26 @@ export function ansiCReadings(command) {
 
 // The bash and the zsh reading of `src` with the given spans decoded. A context-free $"..." stays as written in the zsh
 // reading (zsh keeps the $ as a letter): rewritten, its quote would land in a quoting the search did not see.
+// DBGATEANSIC1212: the command with the body of every heredoc with an unquoted word as the shell hands it to the program
+// it feeds: a backslash before $ ` \ and a backslash-newline removed (a shell that reads the body as code sees a
+// $'...' where the command shows \$'...'). A backslash-newline that ends a body is kept: removed, it would join the body
+// with its end line. The command itself when nothing changes, or when the scan does not follow it (the text-alone rule in
+// ansiCReadings then decides).
+export function heredocBodiesExpanded(command) {
+  const src = String(command ?? '')
+  if (!src.includes('<<') || !/\\[$`\\\n]/.test(src)) return src
+  const here = []
+  if (ansiCSpans(src, here) == null) return src
+  let out = src
+  for (const [a, b] of here.sort((x, y) => y[0] - x[0])) {
+    const body = src.slice(a, b)
+    const keep = /(?:^|[^\\])(?:\\\\)*\\\r?\n$/.test(body) ? body.match(/\\\r?\n$/)[0].length : 0
+    const head = body.slice(0, body.length - keep).replace(/\\(?:([$`\\])|\r?\n)/g, '$1')
+    out = out.slice(0, a) + head + body.slice(body.length - keep) + out.slice(b)
+  }
+  return out
+}
+
 function readingsOf(src, spans, loose = false) {
   const quote = (t) => "'" + t.replaceAll("'", "'\\''") + "'"
   // where the word that goes on at `i` ends; -1 when this scan cannot tell (a substitution or a double quote in it)
@@ -4991,6 +5016,13 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     if (readings === 'undecidable') return { deny: true, reason: 'install-file' }
     for (const text of readings ?? []) {
       const r = decide('Bash', { ...toolInput, command: text }, opts, depth, true)
+      if (r.deny) return r
+    }
+    // ...and as the programs its unquoted-word heredocs feed get them (the code a shell reads from such a body is then
+    // judged with its own readings, below)
+    const expanded = reading ? command : heredocBodiesExpanded(command)
+    if (expanded !== command) {
+      const r = decide('Bash', { ...toolInput, command: expanded }, opts, depth, true)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
