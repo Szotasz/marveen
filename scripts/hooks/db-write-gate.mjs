@@ -4852,8 +4852,9 @@ export function ansiCSpans(command) {
 
 // Every $'...' and $"..." in the text, with no quoting state: a plain left-to-right search. Where the shell would have
 // read one as literal text, a reading made from it can only add a deny; where the scan above lost the shell's quoting
-// state, it still finds the span (Samu's review of #3507).
-const ANSI_C_LOOSE_RX = /\$'((?:\\[\s\S]|[^'\\])*)'|\$"((?:\\[\s\S]|[^"\\])*)"/g
+// state, it still finds the span (Samu's review of #3507). A $ after an odd number of backslashes is never a span's
+// start, in any quoting, so it is left out.
+const ANSI_C_LOOSE_RX = /(?<=(?:^|[^\\])(?:\\\\)*)\$'((?:\\[\s\S]|[^'\\])*)'|(?<=(?:^|[^\\])(?:\\\\)*)\$"((?:\\[\s\S]|[^"\\])*)"/g
 export function ansiCLooseSpans(command) {
   const src = String(command ?? '')
   return [...src.matchAll(ANSI_C_LOOSE_RX)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind: m[1] != null ? 'ansi' : 'locale', body: m[1] ?? m[2] }))
@@ -4872,15 +4873,16 @@ export function ansiCReadings(command) {
   const out = []
   for (const set of same ? [spans] : [spans, loose]) {
     if (!set.length) continue
-    const r = readingsOf(src, set)
+    const r = readingsOf(src, set, set === loose)
     if (r === 'undecidable') return r
     out.push(...r)
   }
   return out.length ? out : null
 }
 
-// The bash and the zsh reading of `src` with the given spans decoded
-function readingsOf(src, spans) {
+// The bash and the zsh reading of `src` with the given spans decoded. A context-free $"..." stays as written in the zsh
+// reading (zsh keeps the $ as a letter): rewritten, its quote would land in a quoting the search did not see.
+function readingsOf(src, spans, loose = false) {
   const quote = (t) => "'" + t.replaceAll("'", "'\\''") + "'"
   // where the word that goes on at `i` ends; -1 when this scan cannot tell (a substitution or a double quote in it)
   const wordEnd = (i) => {
@@ -4903,6 +4905,7 @@ function readingsOf(src, spans) {
       if (s.start < at) continue // in the rest of a word a NUL already ended
       out += src.slice(at, s.start)
       at = s.end
+      if (s.kind === 'locale' && loose && sh === 'zsh') { out += src.slice(s.start, s.end); continue }
       if (s.kind === 'locale') { out += sh === 'zsh' ? `'$'"${s.body}"` : `"${s.body}"`; continue }
       const d = decodeAnsiC(s.body, sh)
       out += quote(d.text)

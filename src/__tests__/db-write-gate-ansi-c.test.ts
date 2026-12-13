@@ -140,6 +140,14 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     expect(ansiCReadings(`rm a$'b'`)).toHaveLength(2)
     expect(ansiCReadings(`echo "a$'b'"`)).toEqual([`echo "a'b'"`, `echo "a'b'"`])
   })
+  it('the context-free reading: a $ after an odd number of backslashes starts no span; a $"..." stays as written in its zsh reading', () => {
+    expect(ansiCLooseSpans(String.raw`echo "a\$" b "c" \$'d'`)).toEqual([])
+    expect(ansiCLooseSpans(String.raw`echo \\$'d'`).map((s: { body: string }) => s.body)).toEqual(['d'])
+    // the end of a regex in "..." inside '...': the search pairs its $" with the next quote
+    const c = `bash -c 'ls | grep -E "x$" | tr "a" "b"'`
+    expect(ansiCSpans(c)).toEqual([])
+    expect(ansiCReadings(c)).toEqual([`bash -c 'ls | grep -E "x" | tr "a" "b"'`, c])
+  })
   it('the context-free reading finds a span the scan reads as literal text but a shell expands', () => {
     // zsh runs a case inside $(...) in "..." (the scan ends the substitution at the pattern's ")"); bash 3.2 expands
     // $'...' in a "${X:-...}" default
@@ -293,6 +301,9 @@ describe('the gate: an ordinary use of the quoting stays free', () => {
     expect(allowed(`echo "cost: $'5'" > out.txt`, 'work')).toBe(true)
     expect(allowed(`grep -n 'autonomy-config$' notes.txt`, 'work')).toBe(true)
     expect(allowed(`cat <<-EOF > x.txt\n\tx $'a'\n\tEOF`, 'work')).toBe(true)
+    // the end of a regex before a quote, and an escaped $ before one: the context-free search must not shift the quoting
+    expect(allowed(`bash -c 'L=$(ls | grep -E "${B}.ts$" | tr "${B}n" " "); npx vitest run $L 2>&1 | grep -E "Tests |FAIL" | head -5'`, 'work')).toBe(true)
+    expect(allowed(`git log -1 | grep -q "^x $h${B}$" && echo "posted $n"`, 'work')).toBe(true)
   })
   it('the quoting as literal text inside a quoted heredoc stays free', () => {
     expect(allowed(`cat > x.txt <<'EOF'\nrm autonomy-config$'.json'\nEOF`, 'work')).toBe(true)
