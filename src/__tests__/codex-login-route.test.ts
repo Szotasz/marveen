@@ -32,7 +32,10 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const dir = ${JSON.stringify(sandbox)}
 writeFileSync(join(dir, 'argv.json'), JSON.stringify(process.argv.slice(2)))
-if (process.argv.includes('--with-api-key')) {
+if (process.argv[2] === 'logout') {
+  // CODEXLOGOUT1213: as measured on codex-cli 0.172.0
+  import('node:fs').then(({ rmSync }) => { rmSync(join(process.env.CODEX_HOME, 'auth.json'), { force: true }); process.exit(0) })
+} else if (process.argv.includes('--with-api-key')) {
   let input = ''
   process.stdin.on('data', (c) => { input += c })
   process.stdin.on('end', () => { writeFileSync(join(dir, 'stdin.txt'), input); writeFileSync(join(process.env.CODEX_HOME, 'auth.json'), '{}'); process.exit(0) })
@@ -49,6 +52,7 @@ const { agentDir } = await import('../web/agent-config.js')
 const { codexHomeFor } = await import('../web/agent-engine.js')
 const { resetCodexLoginSessionsForTest } = await import('../web/codex-login.js')
 const { seedAgentConfig } = await import('./helpers/engine-boundary-seed.js')
+const agentProcess = await import('../web/agent-process.js')
 afterEach(() => resetCodexLoginSessionsForTest())
 afterAll(() => { delete process.env.MARVEEN_CODEX_BIN; rmSync(sandbox, { recursive: true, force: true }) })
 
@@ -79,7 +83,7 @@ describe('codex-login routes', () => {
   it('are owner-only: the shared token is refused before any lookup', async () => {
     seedCodex('cx-token')
     const token = { kind: 'token' } as RouteContext['auth']
-    for (const [p, m] of [['/api/agents/cx-token/codex-login', 'GET'], ['/api/agents/cx-token/codex-login/device', 'POST'], ['/api/agents/cx-token/codex-login/api-key', 'POST']]) {
+    for (const [p, m] of [['/api/agents/cx-token/codex-login', 'GET'], ['/api/agents/cx-token/codex-login/device', 'POST'], ['/api/agents/cx-token/codex-login/api-key', 'POST'], ['/api/agents/cx-token/codex-login', 'DELETE']]) {
       const r = await request(p, m, { apiKey: KEY }, token)
       expect(r.status).toBe(403)
       expect(JSON.stringify(r.body)).not.toContain(KEY)
@@ -102,13 +106,38 @@ describe('codex-login routes', () => {
     expect((await request('/api/agents/cx-shared/codex-login', 'PUT', {})).status).toBe(405)
   })
 
+  // CODEXLOGOUT1213
+  it('DELETE signs a stopped agent out with codex logout, and refuses a running one', async () => {
+    const home = seedCodex('cx-logout')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'auth.json'), '{"secret":"never-shown"}')
+    vi.mocked(agentProcess.isAgentRunning).mockReturnValueOnce(true)
+    const running = await request('/api/agents/cx-logout/codex-login', 'DELETE', undefined)
+    expect(running.status).toBe(409)
+    expect(running.body.error).toMatch(/Stop the agent first/)
+    expect(existsSync(join(home, 'auth.json'))).toBe(true)
+    expect(existsSync(join(sandbox, 'argv.json')) && readFileSync(join(sandbox, 'argv.json'), 'utf-8').includes('logout')).toBe(false)
+    const r = await request('/api/agents/cx-logout/codex-login', 'DELETE', undefined)
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({ ok: true, loggedIn: false })
+    expect(JSON.parse(readFileSync(join(sandbox, 'argv.json'), 'utf-8'))).toEqual(['logout'])
+    expect(existsSync(join(home, 'auth.json'))).toBe(false)
+    expect((await request('/api/agents/cx-logout/codex-login', 'GET', undefined)).body).toEqual({ loggedIn: false, device: null, running: false })
+    // a shared seat is not signed out from here either
+    seedCodex('cx-shared-out', { codexIdentity: 'overrides' })
+    expect((await request('/api/agents/cx-shared-out/codex-login', 'DELETE', undefined)).status).toBe(400)
+  })
+
   it('GET shows signed in or not, never a value', async () => {
     const home = seedCodex('cx-status')
-    expect((await request('/api/agents/cx-status/codex-login', 'GET', undefined)).body).toEqual({ loggedIn: false, device: null })
+    expect((await request('/api/agents/cx-status/codex-login', 'GET', undefined)).body).toEqual({ loggedIn: false, device: null, running: false })
     mkdirSync(home, { recursive: true })
     writeFileSync(join(home, 'auth.json'), '{"secret":"never-shown"}')
     const r = await request('/api/agents/cx-status/codex-login', 'GET', undefined)
-    expect(r.body).toEqual({ loggedIn: true, device: null })
+    expect(r.body).toEqual({ loggedIn: true, device: null, running: false })
+    // CODEXLOGOUT1213 (Samu 97176): a running agent is reported, so the page can say so before the click
+    vi.mocked(agentProcess.isAgentRunning).mockReturnValueOnce(true)
+    expect((await request('/api/agents/cx-status/codex-login', 'GET', undefined)).body).toEqual({ loggedIn: true, device: null, running: true })
   })
 
   it('device: starts in the agent\'s own home, hands the address and code over, and cancels', async () => {

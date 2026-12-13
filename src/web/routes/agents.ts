@@ -33,7 +33,7 @@ import { readUpdatingTrace } from '../agent-package/update.js'
 import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
-import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin } from '../codex-login.js'
+import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import {
@@ -2507,6 +2507,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   //   POST   /api/agents/:name/codex-login/device     -> starts device auth, { url, code } for the owner's browser
   //   DELETE /api/agents/:name/codex-login/device     -> stops a waiting device login
   //   POST   /api/agents/:name/codex-login/api-key    -> { apiKey }: the typed key goes to codex's stdin, never stored
+  //   DELETE /api/agents/:name/codex-login            -> `codex logout` in the home (CODEXLOGOUT1213); a stopped agent only
   // Owner-only, before any lookup: the device code and the API key are sign-in material, and the login binds the agent
   // to an account of the caller's choosing.
   const CODEX_API_KEY_MAX = 1024
@@ -2514,7 +2515,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   if (codexLoginMatch) {
     const name = decodeURIComponent(codexLoginMatch[1])
     const sub = codexLoginMatch[2] ?? ''
-    const allowed = (sub === '' && method === 'GET') || (sub === 'device' && (method === 'POST' || method === 'DELETE')) || (sub === 'api-key' && method === 'POST')
+    const allowed = (sub === '' && (method === 'GET' || method === 'DELETE')) || (sub === 'device' && (method === 'POST' || method === 'DELETE')) || (sub === 'api-key' && method === 'POST')
     if (!allowed) { json(res, { error: 'Method not allowed' }, 405); return true }
     if (!mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, 'The Codex login of an agent needs the dashboard login (an owner session).')
@@ -2533,7 +2534,16 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const home = engineConfig.codexConfigDir
     try {
-      if (sub === '') { json(res, codexLoginStatus(home)); return true }
+      if (sub === '' && method === 'DELETE') {
+        // CODEXLOGOUT1213: a running Codex may keep its sign-in in memory, so "signed out" would not be true until it
+        // stops; the sign-out waits for a stopped agent.
+        if (isAgentRunning(name)) { json(res, { error: 'Stop the agent first: a running agent may keep its Codex login until it stops.' }, 409); return true }
+        const r = await codexLogout(home)
+        json(res, r.ok ? { ok: true, loggedIn: false } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+        return true
+      }
+      // CODEXLOGOUT1213 (Samu 97176): running tells the page BEFORE the click that the sign-out needs a stopped agent
+      if (sub === '') { json(res, { ...codexLoginStatus(home), running: isAgentRunning(name) }); return true }
       if (sub === 'device' && method === 'DELETE') { json(res, { ok: true, cancelled: cancelCodexDeviceLogin(home) }); return true }
       if (sub === 'device') {
         const device = await startCodexDeviceLogin(home)
