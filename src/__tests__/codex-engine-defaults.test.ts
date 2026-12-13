@@ -574,6 +574,41 @@ describe('relay secret read roots', () => {
     expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toEqual(entries)
   })
 
+  it('T6 hides every configDir plan and every agent claudeConfigDir outside agents/, lexically and physically', () => {
+    projectRoot = tmp()
+    const base = codexRelaySecretReadRoots()
+    expect(base).toHaveLength(19)
+    mkdirSync(join(projectRoot, 'store'))
+    const plans = join(projectRoot, 'store', 'claude-plans.json')
+    writeFileSync(plans, '{not json')
+    expect(codexRelaySecretReadRoots()).toEqual(base)
+    const physical = tmp()
+    const linked = join(tmp(), 'plan-link')
+    symlinkSync(physical, linked)
+    writeFileSync(plans, JSON.stringify([
+      { id: 'a', configDir: '~/plan-a' }, { id: 'b', configDir: linked }, { id: 'c', configDir: 'has space' },
+      { id: 'd', tokenSecretId: 'x' }, null, 'plan', { id: 'e', configDir: 7 },
+    ]))
+    const agents = join(projectRoot, 'agents')
+    const cfg = (name: string, body: string) => {
+      mkdirSync(join(agents, name), { recursive: true })
+      writeFileSync(join(agents, name, 'agent-config.json'), body)
+    }
+    cfg('zed', JSON.stringify({ claudeConfigDir: '~/zed-login' }))
+    cfg('amy', JSON.stringify({ claudeConfigDir: '/marveen-owncfg/amy-login' }))
+    cfg('inside', JSON.stringify({ claudeConfigDir: join(agents, 'inside', '.claude-config') }))
+    cfg('broken', '{not json')
+    cfg('invalid', JSON.stringify({ claudeConfigDir: '~other/x' }))
+    mkdirSync(join(agents, 'empty'))
+    expect(codexRelaySecretReadRoots()).toEqual([...base,
+      join(USER_HOME, 'plan-a'), linked, '/marveen-owncfg/amy-login', join(USER_HOME, 'zed-login')])
+    const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+    expect(entries).toContainEqual([linked, 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(() => codexRelayFilesystemEntries(join(physical, 'ws'), RELAY.codexHome))
+      .toThrow(`relay sandbox profile refuses workspace ${join(physical, 'ws')}: it is inside ${physical}`)
+  })
+
   it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {
     projectRoot = tmp()
     const base = codexRelaySecretReadRoots()

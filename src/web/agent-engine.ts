@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
@@ -242,6 +242,7 @@ export function codexRelaySecretReadRoots(): string[] {
     join(homedir(), '.marveen'),
     join(homedir(), '.local', 'share', 'marveen-voice'),
     ...mainAgentConfigDirRoot(),
+    ...claudeLoginDirRoots(),
   ]
 }
 
@@ -253,6 +254,34 @@ function mainAgentConfigDirRoot(): string[] {
   if (!raw) return []
   const dir = expandAndValidateConfigDir(raw, homedir())
   return dir ? [dir] : []
+}
+
+// CODEXRELAYOWNCFG1213: the other Claude logins the product itself points at. These are every configDir-mode plan in
+// store/claude-plans.json (any of them can be rotated in for the main agent or named by an agent), and every agent's
+// own claudeConfigDir outside agents/ (inside it, the agents/ root already hides it). The files are read here rather
+// than through claude-plans.ts / agent-config.ts, which import this module. A missing or unreadable file, bad JSON or
+// an invalid path adds nothing, as the launcher would not use it either.
+function claudeLoginDirRoots(): string[] {
+  const home = homedir()
+  const readJson = (path: string): unknown => {
+    try { return JSON.parse(readFileSync(path, 'utf-8')) } catch { return null }
+  }
+  const dirs: string[] = []
+  const plans = readJson(join(PROJECT_ROOT, 'store', 'claude-plans.json'))
+  for (const plan of Array.isArray(plans) ? plans : []) {
+    const raw = (plan as { configDir?: unknown } | null)?.configDir
+    const dir = typeof raw === 'string' ? expandAndValidateConfigDir(raw, home) : null
+    if (dir) dirs.push(dir)
+  }
+  const agentsRoot = join(PROJECT_ROOT, 'agents')
+  let names: string[] = []
+  try { names = readdirSync(agentsRoot) } catch { names = [] }
+  for (const name of names.sort()) {
+    const raw = (readJson(join(agentsRoot, name, 'agent-config.json')) as { claudeConfigDir?: unknown } | null)?.claudeConfigDir
+    const dir = typeof raw === 'string' ? expandAndValidateConfigDir(raw, home) : null
+    if (dir && !resolve(dir).startsWith(agentsRoot + sep)) dirs.push(dir)
+  }
+  return dirs
 }
 
 /** The mxd run dir (agent.sock, dash.sock, per-agent token files); hidden from the relay sandbox. */
