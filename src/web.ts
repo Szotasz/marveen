@@ -86,6 +86,8 @@ import { telegramTopicsEnabled } from './web/telegram-topics.js'
 import { tryHandleCommands } from './web/routes/commands.js'
 import { initCustomCommands } from './web/custom-commands.js'
 import { sweepModelHold, armHoldExpiryFromFile } from './web/main-model.js'
+import { sweepUltracode } from './web/agent-ultracode.js'
+import { liveUltracodeDeps, armUltracodeExpiryFromFile } from './web/agent-model-commands.js'
 import { runPendingWrite } from './web/pending-write.js'
 import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
@@ -866,7 +868,13 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     // here from a hold that survived a restart), with the gate's main sweep as
     // the fallback for a busy session at expiry.
     armHoldExpiryFromFile()
-    setMainSweepHook(async (nowMs) => { await sweepModelHold(nowMs); await runPendingWrite(nowMs) })
+    armUltracodeExpiryFromFile()
+    // AGENTEFFORT1211: the per-agent ultracode window (expiry, re-apply after a restart, a deferred on/off) rides the
+    // same sweep as the model hold, with its own catch so a failing hold revert cannot keep an expired window on.
+    setMainSweepHook(async (nowMs) => {
+      await sweepUltracode(nowMs, liveUltracodeDeps).catch((err) => logger.warn({ err }, 'agent-ultracode: sweep failed'))
+      await sweepModelHold(nowMs); await runPendingWrite(nowMs)
+    })
   }
 
   // Backfill the PreCompact hook into existing agents' settings.json so the

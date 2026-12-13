@@ -113,6 +113,11 @@ export interface SettingDefinition {
    */
   ownerGated?: boolean
   /**
+   * Optional: the refusal text of an ownerGated key, when the generic one (it names the network targets: "chooses where
+   * the token, a prompt or memory text is sent") is not true for it. English, like the other route errors.
+   */
+  ownerGatedReason?: string
+  /**
    * Optional (QUOTANOTICE1126): the key is a NETWORK TARGET (NETTARGETENV1104): its origin is recorded and a change is
    * told to the owner (src/net-target-notice.ts). Before this flag the notice took every `ownerGated` key as a target;
    * an owner-gated switch or number (QUOTA_NOTICE ...) is no target, so the two are named apart.
@@ -199,13 +204,16 @@ export function skillListingBudgetFraction(v: string): number | null {
   const n = Number(t)
   return n > 0 && n <= 1 ? n : null
 }
-// What Claude Code 2.1.110 accepts (`/effort [low|medium|high|max|auto]`,
-// measured in the binary): `xhigh` is not there and would fail silently.
+// What Claude Code accepts as an effort level. 2.1.110 had `/effort [low|medium|high|max|auto]` (no xhigh, it failed
+// silently there); 2.1.332 (measured in the installed binary, 2026-12-11: the level list
+// `["low","medium","high","xhigh","max"]`, used by /effort, --effort and the CLAUDE_CODE_EFFORT_LEVEL env parse) knows
+// `xhigh`, between high and max. Ordered low to high, as the CLI orders them.
+// `ultracode` is NOT a level: it is a session mode on top of any level (agent-ultracode.ts), so it is not listed here.
 // Lives here (a leaf module) so the registry can validate AGENT_EFFORT_LEVEL; main-model.ts re-exports it.
-export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /** AGENT_EFFORT_LEVEL as name -> level ('*' = every agent; a bare level is '*'), or null when it is not valid. */
-function agentEffortLevelMap(v: string): Map<string, string> | null {
+export function agentEffortLevelMap(v: string): Map<string, string> | null {
   const t = v.trim()
   const isLevel = (l: string) => (EFFORT_LEVELS as readonly string[]).includes(l)
   if (t === '') return new Map()
@@ -223,6 +231,28 @@ function agentEffortLevelMap(v: string): Map<string, string> | null {
 export function effortLevelFor(settingValue: string, agentName: string): string | null {
   const map = agentEffortLevelMap(settingValue)
   return map?.get(agentName) ?? map?.get('*') ?? null
+}
+
+/** The agent's OWN entry in AGENT_EFFORT_LEVEL (not the '*' one), or null: empty, invalid, or no own entry. */
+export function ownEffortLevelFor(settingValue: string, agentName: string): string | null {
+  return agentEffortLevelMap(settingValue)?.get(agentName) ?? null
+}
+
+/**
+ * AGENT_EFFORT_LEVEL with one agent's own entry set (level) or removed (null), every other entry kept in its order.
+ * A bare level is the '*' entry, and comes back bare when '*' is all that is left. Null when the current value is not
+ * valid (it is not rewritten blind: the caller says so) or the level / name is not one.
+ */
+export function withAgentEffortLevel(current: string, agentName: string, level: string | null): string | null {
+  const map = agentEffortLevelMap(current)
+  if (!map) return null
+  if (agentName !== '*' && !AGENT_NAME_RE.test(agentName)) return null
+  if (level !== null && !(EFFORT_LEVELS as readonly string[]).includes(level)) return null
+  if (level === null) map.delete(agentName)
+  else map.set(agentName, level)
+  if (map.size === 0) return ''
+  if (map.size === 1 && map.has('*')) return map.get('*') as string
+  return [...map].map(([n, l]) => `${n}=${l}`).join(',')
 }
 function validAgentNameList(v: string): string | null {
   const t = v.trim()
@@ -1194,10 +1224,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       agentEffortLevelMap(v) !== null
         ? null
         : `Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre, vagy vesszővel elválasztott név=szint párok, ahol a név * is lehet (pl. *=medium,uzemelteto=high).`,
-    description: `Az ügynökök munkamenetének gondolkodási szintje (effort), kézi settings.json-szerkesztés nélkül. Üresen (alapértelmezés) a dashboard nem nyúl az efforthoz, a fájlok változatlanok. Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre érvényes; név=szint párokkal ügynökönként állítható, a * minden ügynököt jelent, és a név szerinti pár erősebb a *-nál (pl. *=medium,uzemelteto=high). Az al-ügynök projekt-settings.json-jába effortLevel kerül, a saját config-gyökerének settings.json-jába pedig env.CLAUDE_CODE_EFFORT_LEVEL (ez nyer minden más effort-beállítás felett). A fő ágensnél csak akkor ír, ha saját config-gyökéren fut (MAIN_AGENT_ISOLATED_CONFIG vagy MAIN_AGENT_CONFIG_DIR); ha a közös ~/.claude-ot használja, nem nyúl hozzá. A beállítás törlése NEM veszi ki a korábban beírt értéket: visszaállni a régi szint kifejezett megadásával lehet. A módosítás az ügynök következő indításakor lép életbe.`,
+    description: `Az ügynökök munkamenetének gondolkodási szintje (effort), kézi settings.json-szerkesztés nélkül. Üresen (alapértelmezés) a dashboard nem nyúl az efforthoz, a fájlok változatlanok. Egy szint (${EFFORT_LEVELS.join(', ')}) minden ügynökre érvényes; név=szint párokkal ügynökönként állítható, a * minden ügynököt jelent, és a név szerinti pár erősebb a *-nál (pl. *=medium,uzemelteto=high). Az al-ügynök projekt-settings.json-jába effortLevel kerül, a saját config-gyökerének settings.json-jába pedig env.CLAUDE_CODE_EFFORT_LEVEL (ez nyer minden más effort-beállítás felett). A fő ágensnél csak akkor ír, ha saját config-gyökéren fut (MAIN_AGENT_ISOLATED_CONFIG vagy MAIN_AGENT_CONFIG_DIR); ha a közös ~/.claude-ot használja, nem nyúl hozzá. A beállítás törlése NEM veszi ki a korábban beírt értéket: visszaállni a régi szint kifejezett megadásával lehet. Egy ügynök saját párját a többi érintése nélkül is lehet írni: a gazda chatjéből /model <ügynök> <szint>, vagy az ügynök beállítás-lapján. A módosítás az ügynök következő indításakor lép életbe.`,
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // AGENTEFFORT1211 (review 8): the level is a cost decision, and PUT /api/agents/:name/effort is owner-only; without
+    // this the shared token (every agent holds it) went around that gate through POST /api/settings. Any change needs
+    // the owner; the .env line keeps working (ownerGated, unlike loosens, does not make the key overrides-only).
+    ownerGated: true,
+    ownerGatedReason: 'This setting sets how much every agent thinks per turn (its effort level), a cost decision: any ' +
+      'change needs the dashboard login (an owner session), not the shared token.',
   },
   {
     key: 'NOTIFY_SLACK_TARGET',

@@ -9,7 +9,7 @@ import { makeLazyBinResolver } from '../platform.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { listAgentNames } from './agent-config.js'
 import { resolveAgentConfigDirForRead } from './claude-plans.js'
-import { agentSessionName, capturePane } from './agent-process.js'
+import { agentSessionName, capturePane, tmuxInvocationFor } from './agent-process.js'
 import { sendSystemDirective } from './system-directive.js'
 import { wakeTextLang } from './restart-wake.js'
 import type { AgentTextLang } from './agent-text-lang.js'
@@ -833,8 +833,13 @@ export function diagnoseAgent(name: string, nowMs: number) {
  */
 export async function sendSlashCommand(session: string, command: string): Promise<void> {
   await withSessionSendLock(session, null, 'deliver', async () => {
-    execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(session), '-l', protectTrailingSemicolon(command)], { timeout: 5000 })
-    execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(session), 'Enter'], { timeout: 5000 })
+    // AGENTEFFORT1211 (review 5): the same target resolution as the pane capture (tmuxInvocationFor): an agent running
+    // under its own OS user is typed into as that user. For every other session this is the plain local tmux call.
+    // stderr piped into the thrown error (a missing session's "can't find session" no longer leaks into the log).
+    const literal = tmuxInvocationFor(['send-keys', '-t', exactTmuxTarget(session), '-l', protectTrailingSemicolon(command)])
+    execFileSync(literal.file, literal.args, { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
+    const enter = tmuxInvocationFor(['send-keys', '-t', exactTmuxTarget(session), 'Enter'])
+    execFileSync(enter.file, enter.args, { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
   })
 }
 

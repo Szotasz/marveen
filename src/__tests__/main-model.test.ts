@@ -683,10 +683,15 @@ describe('/model back and /model effort', () => {
     const d = deps()
     expect((await setEffort('high', d)).ok).toBe(true)
     expect(d.sent).toEqual(['/effort high'])
-    const bad = await setEffort('turbo', d)
-    expect(bad.ok).toBe(false)
-    expect(bad.text).toMatch(/low\|medium\|high\|max/)
-    expect(d.sent).toHaveLength(1)
+    // AGENTEFFORT1211: xhigh is a level (Claude Code 2.1.332); ultracode is a mode, not a level
+    expect((await setEffort('xhigh', d)).ok).toBe(true)
+    expect(d.sent).toEqual(['/effort high', '/effort xhigh'])
+    for (const word of ['turbo', 'ultracode']) {
+      const bad = await setEffort(word, d)
+      expect(bad.ok).toBe(false)
+      expect(bad.text).toMatch(/low\|medium\|high\|xhigh\|max/)
+    }
+    expect(d.sent).toHaveLength(2)
   })
 
   // ELSOKOR922 Phase 7 A-smoke: after /model effort high the status still said

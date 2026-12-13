@@ -102,7 +102,7 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
       }
       // NETTARGETENV1104: a target key needs the owner for ANY change, tightening or not.
       if (def.ownerGated && !ownerCredential(ctx)) {
-        refuseOwner(res, OWNER_GATED_FORBIDDEN.error)
+        refuseOwner(res, def.ownerGatedReason ?? OWNER_GATED_FORBIDDEN.error)
         return true
       }
 
@@ -168,7 +168,7 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         return true
       }
       if (def.ownerGated && !ownerCredential(ctx)) {
-        refuseOwner(res, OWNER_GATED_FORBIDDEN.error)
+        refuseOwner(res, def.ownerGatedReason ?? OWNER_GATED_FORBIDDEN.error)
         return true
       }
       setStoreWriteActor(actor)

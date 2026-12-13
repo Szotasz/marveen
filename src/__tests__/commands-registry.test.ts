@@ -15,6 +15,7 @@ import {
   type CommandContext,
 } from '../web/commands.js'
 import { registerBuiltinCommands, customCommandsText } from '../web/builtin-commands.js'
+import { MAIN_AGENT_ID } from '../config.js'
 
 function ctx(): CommandContext & { out: string[] } {
   const out: string[] = []
@@ -132,16 +133,30 @@ describe('/help generated from the registry (CMD920 test 3)', () => {
     expect(menu.find(m => m.command === 'model')?.description).toMatch(/mi fut most/)
   })
 
+  it('AGENTEFFORT1211: /model <agent> ... is its own entry, ahead of the plain write; the plain forms keep their meaning', () => {
+    const agentWrite = '/model <ügynök> <low|medium|high|xhigh|max>|default|ultracode on [<idő>|keep]|ultracode off'
+    expect(resolveCommand('model', [MAIN_AGENT_ID, 'xhigh'])?.usage).toBe(agentWrite)
+    expect(resolveCommand('model', [MAIN_AGENT_ID, 'ultracode', 'on', '2h'])?.usage).toBe(agentWrite)
+    expect(resolveCommand('model', [MAIN_AGENT_ID, 'ultracode', 'on'])?.kind).toBe('write')
+    expect(resolveCommand('model', [MAIN_AGENT_ID])?.usage).toBe('/model <ügynök>')
+    expect(resolveCommand('model', [MAIN_AGENT_ID])?.kind).toBe('read')
+    // the plain forms: xhigh is an effort here too, and an unknown first word is not an agent
+    expect(resolveCommand('model', ['xhigh', '30m'])?.usage).toBe('/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]')
+    expect(resolveCommand('model', ['nincs-ilyen-ugynok', 'xhigh'])?.usage).toBe('/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]')
+    expect(resolveCommand('model', ['details'])?.usage).toBe('/model details')
+    expect(commandHelpText('model')).toMatch(/\/model <ügynök> ultracode on \[<idő>\|keep\]/)
+  })
+
   it('A2: the /model and /context writes are real (not planned); the nonce writes stay planned', () => {
-    for (const usage of ['/model [<választás>] [<low|medium|high|max>] [<idő>|keep]', '/model default', '/context clear']) {
+    for (const usage of ['/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]', '/model default', '/context clear']) {
       const e = listCommands().find(x => x.usage === usage)
       expect(e?.planned).toBeFalsy()
       expect(typeof e?.run).toBe('function')
     }
-    expect(resolveCommand('model', ['opus', '30m'])?.usage).toBe('/model [<választás>] [<low|medium|high|max>] [<idő>|keep]')
+    expect(resolveCommand('model', ['opus', '30m'])?.usage).toBe('/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]')
     // one line, order-free: model and/or effort and/or time (ELSOKOR922 Phase 7)
-    expect(resolveCommand('model', ['opus', 'low', '4m'])?.usage).toBe('/model [<választás>] [<low|medium|high|max>] [<idő>|keep]')
-    expect(resolveCommand('model', ['low', '5m'])?.usage).toBe('/model [<választás>] [<low|medium|high|max>] [<idő>|keep]')
+    expect(resolveCommand('model', ['opus', 'low', '4m'])?.usage).toBe('/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]')
+    expect(resolveCommand('model', ['low', '5m'])?.usage).toBe('/model [<választás>] [<low|medium|high|xhigh|max>] [<idő>|keep]')
     expect(resolveCommand('model', ['default'])?.usage).toBe('/model default')
     expect(resolveCommand('model', ['back'])?.usage).toBe('/model default')
     expect(resolveCommand('model', [])?.kind).toBe('read')
