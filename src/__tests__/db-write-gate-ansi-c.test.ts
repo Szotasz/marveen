@@ -128,6 +128,15 @@ describe('ansiCSpans: where the shell expands the quoting', () => {
     expect(kinds(`echo "$(#'\nrm a$'b' # '\n)"`)).toEqual(['ansi:b'])
     expect(kinds(`(true)#'\nrm a$'b' # '`)).toEqual(['ansi:b'])
   })
+  it('a backtick body ends at the next backtick and is read as a command of its own: a # at its start is a comment', () => {
+    expect(kinds("echo `#$'`; rm a$'b' # '`")).toEqual(['ansi:b'])
+    expect(kinds("echo `#'`; rm a$'b' # '`")).toEqual(['ansi:b'])
+    expect(kinds("echo `rm a$'b'` $'c'")).toEqual(['ansi:b', 'ansi:c'])
+    // the shell removes a backslash before $ in the body first: a span may sit where the text shows none
+    expect(ansiCSpans("echo `rm a\\$'b'`")).toBeNull()
+    expect(kinds("echo `echo \\$HOME` $'c'")).toEqual(['ansi:c'])
+    expect(ansiCSpans("echo `echo '`; rm a$'b' # '`")).toBeNull()
+  })
 })
 
 describe('ansiCReadings: the command as each shell hands it on', () => {
@@ -147,6 +156,15 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     const c = `bash -c 'ls | grep -E "x$" | tr "a" "b"'`
     expect(ansiCSpans(c)).toEqual([])
     expect(ansiCReadings(c)).toEqual([`bash -c 'ls | grep -E "x" | tr "a" "b"'`, c])
+  })
+  it('the context-free search tries every $ as a start, also inside another span, and overlapping spans go to separate readings', () => {
+    expect(ansiCLooseSpans(`echo $'q x$'.json'`).map((s: { body: string }) => s.body)).toEqual(['q x$', '.json'])
+    // the scan reads both as literal text (bash 3.2 expands them); the first span would hide the second one's opening
+    const c = `rm "\${X:-$'q}" "\${Y:-autonomy-config$'.json'}"`
+    expect(ansiCSpans(c)).toEqual([])
+    const readings = ansiCReadings(c)
+    expect(readings).toHaveLength(4)
+    expect(readings.some((r: string) => r.includes("autonomy-config'.json'"))).toBe(true)
   })
   it('the context-free reading finds a span the scan reads as literal text but a shell expands', () => {
     // zsh runs a case inside $(...) in "..." (the scan ends the substitution at the pattern's ")"); bash 3.2 expands
@@ -280,6 +298,11 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
   it('a digit heredoc tag and a comment after ): denied', () => {
     expect(denied(`cat <<1\n'\n1\nrm ${name}$'.json' # '`)).toBe(true)
     expect(denied(`(true)#'\nrm ${name}$'.json' # '`)).toBe(true)
+  })
+  it('a comment at the start of a backtick body, and a backslash before $ inside one: denied', () => {
+    expect(denied("echo `#$'`; rm " + name + "$'.json' # '`")).toBe(true)
+    expect(denied("echo `#$'`; rm " + name + "$'\\x2ejson' # '`")).toBe(true)
+    expect(denied("echo `rm " + name + "\\$'.json'`")).toBe(true)
   })
   it('a span that does not resolve is denied', () => {
     expect(denied(`rm ${name}$'.json`)).toBe(true)

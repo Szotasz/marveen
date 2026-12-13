@@ -4827,12 +4827,27 @@ export function ansiCSpans(command) {
       }
       if (c === '"') { const e = dquoted(i + 1, src.length, true); if (e < 0) return -1; i = e + 1; continue }
       if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')'); if (e < 0) return -1; i = e + 1; continue }
-      if (c === '`') { const e = shell(i + 1, '`'); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '`') { const e = backtick(i); if (e < 0) return -1; i = e + 1; continue }
       // a # that begins a word starts a comment: after a blank or any operator character, ( and ) among them
       if (c === '#' && (i === 0 || /[\s;&|()<>]/.test(src[i - 1]))) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue }
       i++
     }
     return stop ? -1 : i
+  }
+  // `...` from i: the shell finds the closing backtick first (only a backslash escapes one), then reads the body as a
+  // command of its own, a # at its start a comment. A backslash before $ ` \ or " in the body is removed first: with
+  // one there and a $' or $" in the body, the spans are not where the text has them (undecidable).
+  const backtick = (i) => {
+    let e = i + 1
+    while (e < src.length && src[e] !== '`') e += src[e] === '\\' ? 2 : 1
+    if (e >= src.length) return -1
+    const body = src.slice(i + 1, e)
+    if (pending.length && body.includes('\n')) return -1
+    if (/\\[$`\\"]/.test(body)) return /\$['"]/.test(body) ? -1 : e
+    const inner = ansiCSpans(body)
+    if (inner == null) return -1
+    for (const x of inner) spans.push({ ...x, start: x.start + i + 1, end: x.end + i + 1 })
+    return e
   }
   // "..." (or an unquoted-tag heredoc body) from i: a $(...) or `...` inside is shell context. With `close`, the index
   // of the closing `"`; without, the body runs to `end`.
@@ -4842,7 +4857,7 @@ export function ansiCSpans(command) {
       if (close && c === '"') return i
       if (c === '\\') { i += 2; continue }
       if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')'); if (e < 0) return -1; i = e + 1; continue }
-      if (c === '`') { const e = shell(i + 1, '`'); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '`') { const e = backtick(i); if (e < 0) return -1; i = e + 1; continue }
       i++
     }
     return close ? -1 : i
@@ -4854,10 +4869,30 @@ export function ansiCSpans(command) {
 // read one as literal text, a reading made from it can only add a deny; where the scan above lost the shell's quoting
 // state, it still finds the span (Samu's review of #3507). A $ after an odd number of backslashes is never a span's
 // start, in any quoting, so it is left out.
-const ANSI_C_LOOSE_RX = /(?<=(?:^|[^\\])(?:\\\\)*)\$'((?:\\[\s\S]|[^'\\])*)'|(?<=(?:^|[^\\])(?:\\\\)*)\$"((?:\\[\s\S]|[^"\\])*)"/g
+// Every $ is tried as a start, also one inside another span's text, so a span cannot hide the next one's opening.
+const ANSI_C_LOOSE_RX = /(?<=(?:^|[^\\])(?:\\\\)*)\$(?:'((?:\\[\s\S]|[^'\\])*)'|"((?:\\[\s\S]|[^"\\])*)")/y
 export function ansiCLooseSpans(command) {
   const src = String(command ?? '')
-  return [...src.matchAll(ANSI_C_LOOSE_RX)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind: m[1] != null ? 'ansi' : 'locale', body: m[1] ?? m[2] }))
+  const out = []
+  for (let i = src.indexOf('$'); i >= 0; i = src.indexOf('$', i + 1)) {
+    ANSI_C_LOOSE_RX.lastIndex = i
+    const m = ANSI_C_LOOSE_RX.exec(src)
+    if (m) out.push({ start: i, end: i + m[0].length, kind: m[1] != null ? 'ansi' : 'locale', body: m[1] ?? m[2] })
+  }
+  return out
+}
+
+// The context-free spans as sets that do not overlap: one set per span, holding it and, left to right, every other span
+// that overlaps nothing already taken. Sets alike are given once.
+function looseSets(loose) {
+  const sets = new Map()
+  const apart = (a, b) => a.end <= b.start || b.end <= a.start
+  for (const s of loose) {
+    const set = []
+    for (const x of loose) if (x === s || (apart(x, s) && set.every((y) => apart(x, y)))) set.push(x)
+    sets.set(set.map((x) => `${x.start}:${x.end}`).join(','), set)
+  }
+  return [...sets.values()]
 }
 
 // The command as bash and as zsh hand it on, or null when it holds no span. Two from the scan's spans; when the
@@ -4868,12 +4903,12 @@ export function ansiCReadings(command) {
   if (!src.includes("$'") && !src.includes('$"')) return null
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
-  const loose = ansiCLooseSpans(src)
-  const same = loose.length === spans.length && loose.every((x, k) => x.start === spans[k].start && x.end === spans[k].end)
+  const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')
+  const sets = [spans, ...looseSets(ansiCLooseSpans(src)).filter((set) => key(set) !== key(spans))]
   const out = []
-  for (const set of same ? [spans] : [spans, loose]) {
+  for (const set of sets) {
     if (!set.length) continue
-    const r = readingsOf(src, set, set === loose)
+    const r = readingsOf(src, set, set !== spans)
     if (r === 'undecidable') return r
     out.push(...r)
   }
