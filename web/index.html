@@ -2687,6 +2687,21 @@
             <textarea id="agentDesc" rows="4" placeholder="pl. Piackutatást végez, versenytársakat elemez, táblázatos összefoglalókat készít magyarul." data-i18n-placeholder="agents.create.desc_ph"></textarea>
           </div>
           <div class="form-group">
+            <label for="agentEngine" data-i18n="agents.engine.label">Motor</label>
+            <select id="agentEngine">
+              <option value="claude" data-i18n="agents.engine.claude">Claude Code</option>
+              <option value="codex" data-i18n="agents.engine.codex">Codex</option>
+            </select>
+          </div>
+          <div class="form-group" id="agentCodexGroup" hidden>
+            <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a titkokat, a beállításokat és a többi ügynök mappáját. A munkamappán belül futtatott parancsait viszont nem ellenőrzi kapu.</div>
+            <label for="agentCodexModel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <label for="agentCodexEffort" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="agentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter.</small>
+          </div>
+          <div class="form-group" id="agentModelGroup">
             <label for="agentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="agentModel">
               <option value="inherit" data-i18n="agents.model.inherit">Öröklött (alapértelmezett)</option>
@@ -2930,6 +2945,15 @@
               <span data-i18n="agents.deepseek_hint_pre">DeepSeek-V4-Pro nincs konfigurálva.</span> <a href="#" id="deepseekConfigLink" data-i18n="agents.deepseek_link">API kulcs hozzáadása</a> <span data-i18n="agents.deepseek_hint_post">a Vault oldalon.</span>
             </small>
             <div id="modelSuggestionResult" style="display:none;margin-top:8px;font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--surface-hover);color:var(--text-muted)"></div>
+          </div>
+          <div class="form-group" id="editAgentCodexGroup" hidden>
+            <div class="info-box" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a titkokat, a beállításokat és a többi ügynök mappáját. A munkamappán belül futtatott parancsait viszont nem ellenőrzi kapu.</div>
+            <label for="editAgentCodexModel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <label for="editAgentCodexEffort" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="editAgentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter.</small>
+            <button class="btn-secondary btn-compact agent-save-section" id="saveCodexLaunchBtn" data-i18n="common.btn.save">Mentés</button>
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>

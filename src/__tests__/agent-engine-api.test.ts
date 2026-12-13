@@ -21,7 +21,7 @@ vi.mock('../db.js', async original => ({
 }))
 vi.mock('../web/agent-process.js', async original => ({
   ...await original<typeof import('../web/agent-process.js')>(),
-  isAgentRunning: () => false, agentHasChannel: () => false,
+  isAgentRunning: vi.fn(() => false), agentHasChannel: () => false,
 }))
 vi.mock('../web/agent-scaffold.js', async original => ({
   ...await original<typeof import('../web/agent-scaffold.js')>(),
@@ -34,6 +34,7 @@ vi.mock('../web/claude-cli-version.js', async original => ({
   measureClaudeCliVersion: async () => ({ version: null, measuredAt: 0, error: 'not probed in tests', source: 'probe' as const }),
 }))
 const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agents.js')
+const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const { seedAgentConfig, seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
@@ -75,7 +76,8 @@ it('T13 rejects inherited non-stdio MCP before creating an agent or CODEX_HOME',
 
 describe('engine API and scaffold wiring', () => {
   it('rejects invalid engines and channel bindings on creation before probing Claude', async () => {
-    for (const config of [{ engine: 'gpt' }, { engine: 'codex' }, { engine: 'codex', codexConfigDir: join(sandbox, 'home'), slack: 'bound' }]) {
+    // CODEXUI1213: { engine: 'codex' } alone is no longer a refusal: the server gives the home (its own test below).
+    for (const config of [{ engine: 'gpt' }, { engine: 'codex', codexConfigDir: 'relative/home' }, { engine: 'codex', codexConfigDir: join(sandbox, 'home'), slack: 'bound' }]) {
       const response = await request('/api/agents', 'POST', { name: 'pilot', description: 'Disposable pilot', ...config })
       expect(response.status).toBe(400)
       expect(existsSync(agentDir('pilot'))).toBe(false)
@@ -482,5 +484,83 @@ describe('engine boundary store through the owner routes', () => {
     expect(await record('deleted-codex')).toBeDefined()
     expect((await request('/api/agents/deleted-codex', 'DELETE', {})).status).toBe(200)
     expect(await record('deleted-codex')).toBeUndefined()
+  })
+})
+
+// CODEXUI1213: the form's Codex create (no path: the server gives the home), the model and the effort as owner values
+// in the boundary store, and their PUT, which needs no stop.
+describe('Codex create from the form, model and effort', () => {
+  const store = () => JSON.parse(readFileSync(join(sandbox, 'store', 'agent-engine-boundary.json'), 'utf-8')).agents
+
+  it('a Codex create without a path gets store/codex-homes/<id> by the sanitized id', async () => {
+    const response = await request('/api/agents', 'POST', { name: 'Codex Form', description: 'Disposable pilot', engine: 'codex' })
+    expect(response.status).toBe(200)
+    expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay' })
+    expect(store()['codex-form']).toMatchObject({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexSandbox: 'relay', origin: 'api' })
+  })
+
+  it('an API caller\'s own codexConfigDir still applies', async () => {
+    const home = join(sandbox, 'api-given-home')
+    const response = await request('/api/agents', 'POST', { name: 'codex-api', description: 'Disposable pilot', engine: 'codex', codexConfigDir: home })
+    expect(response.status).toBe(200)
+    expect(readAgentEngineConfig('codex-api').codexConfigDir).toBe(home)
+  })
+
+  it('a Claude create gets no Codex home', async () => {
+    const response = await request('/api/agents', 'POST', { name: 'plain-form', description: 'Disposable pilot' })
+    expect(response.status).toBe(200)
+    expect(store()['plain-form']).toBeUndefined()
+    expect(existsSync(join(sandbox, 'store', 'codex-homes', 'plain-form'))).toBe(false)
+  })
+
+  it('model and effort go to the store record, never into the agent file', async () => {
+    const response = await request('/api/agents', 'POST', { name: 'codex-tuned', description: 'Disposable pilot', engine: 'codex', codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    expect(response.status).toBe(200)
+    expect(store()['codex-tuned']).toMatchObject({ codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    expect(readAgentEngineConfig('codex-tuned')).toMatchObject({ codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    const file = JSON.parse(readFileSync(join(agentDir('codex-tuned'), 'agent-config.json'), 'utf-8'))
+    expect(file).not.toHaveProperty('codexModel')
+    expect(file).not.toHaveProperty('codexEffort')
+  })
+
+  it.each([
+    ['an argv-unsafe model', { engine: 'codex', codexModel: 'gpt 5' }, 'codexModel must be'],
+    ['an argv-unsafe effort', { engine: 'codex', codexEffort: 'hi"gh' }, 'codexEffort must be'],
+    ['a model on a Claude agent', { codexModel: 'gpt-5' }, 'only valid for engine=codex'],
+  ])('refuses %s before anything is created', async (_, extra, message) => {
+    const response = await request('/api/agents', 'POST', { name: 'codex-refused', description: 'Disposable pilot', ...extra })
+    expect(response.status).toBe(400)
+    expect(response.body.error).toContain(message)
+    expect(existsSync(agentDir('codex-refused'))).toBe(false)
+  })
+
+  it('a PUT of the model and the effort works on a running agent, keeps the home, and null clears', async () => {
+    vi.mocked(isAgentRunning).mockReturnValue(true)
+    try {
+      const set = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
+      expect(set.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay', codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
+      expect(store()['codex-form'].origin).toBe('api')
+      const clear = await request('/api/agents/codex-form', 'PUT', { codexModel: null })
+      expect(clear.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay', codexEffort: 'low' })
+      // An engine field on a running agent is still refused: only the launch values skip the stop.
+      expect((await request('/api/agents/codex-form', 'PUT', { codexIdentity: 'overrides' })).status).toBe(409)
+    } finally {
+      vi.mocked(isAgentRunning).mockReturnValue(false)
+    }
+  })
+
+  it('a PUT refuses a bad value and leaves the record as it was', async () => {
+    const before = store()['codex-form']
+    const response = await request('/api/agents/codex-form', 'PUT', { codexEffort: 'a b' })
+    expect(response.status).toBe(400)
+    expect(store()['codex-form']).toEqual(before)
+  })
+
+  it('the shared token cannot set them', async () => {
+    const response = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5' }, { kind: 'token' } as RouteContext['auth'])
+    expect(response.status).toBe(403)
+    expect(response.body.fields).toEqual(['codexModel'])
   })
 })

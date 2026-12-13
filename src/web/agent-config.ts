@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, resolveAgentEngine, codexLaunchValues, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -1235,6 +1235,7 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
       codexConfigDir: resolveCodexConfigDir(record.codexConfigDir),
       codexIdentity: resolveCodexIdentity(record.codexIdentity, engine),
       codexSandbox: resolveCodexSandbox(record.codexSandbox, engine),
+      ...codexLaunchValues(record as unknown as Record<string, unknown>, engine),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')

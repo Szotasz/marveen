@@ -1,4 +1,4 @@
-import { CHANNEL_TOKEN_UNSET, codexRelayDir } from './agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
 import { engineBoundaryPendingError } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
 import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
@@ -2989,6 +2989,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
+      if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
+        logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
+        return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
+      }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -3003,7 +3008,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
-        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox },
+        // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
+        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+          MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure

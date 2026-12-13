@@ -39,6 +39,35 @@ export interface AgentEngineConfig {
   engine: AgentEngine; codexConfigDir: string | null; codexIdentity: CodexIdentity; codexSandbox: CodexSandboxProfile
   /** CODEXCONFHATAR1212: boundary values the owner has not confirmed yet (agent-engine-boundary.ts); no start while set. */
   pending?: Array<'engine' | 'codexSandbox'>
+  /** CODEXUI1213: the model and reasoning effort a Codex agent starts with (`-m`, `-c model_reasoning_effort=`); absent = Codex's own default. */
+  codexModel?: string
+  codexEffort?: string
+}
+
+// CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
+// digits, dot, dash, underscore, at most 64. No fixed list: Codex 0.172.0's app-server schema says the effort is "a
+// non-empty reasoning effort value advertised by the model", and the model list needs a login to read (Samu 96600).
+export const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9._-]{1,64}$/
+export type CodexLaunchField = 'codexModel' | 'codexEffort'
+
+/** Absent or null = not set (Codex's default); a value is only valid on engine codex and must match CODEX_LAUNCH_VALUE_RE. */
+export function resolveCodexLaunchValue(field: CodexLaunchField, value: unknown, engine: AgentEngine): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (engine !== 'codex') throw new Error(`${field} is only valid for engine=codex`)
+  if (typeof value !== 'string' || !CODEX_LAUNCH_VALUE_RE.test(value)) {
+    throw new Error(`${field} must be 1 to 64 letters, digits, '.', '-' or '_'`)
+  }
+  return value
+}
+
+/** The resolved launch values, only the ones that are set (so a config without them keeps its old shape). */
+export function codexLaunchValues(config: Record<string, unknown>, engine: AgentEngine): Pick<AgentEngineConfig, CodexLaunchField> {
+  const out: Pick<AgentEngineConfig, CodexLaunchField> = {}
+  const model = resolveCodexLaunchValue('codexModel', config.codexModel, engine)
+  const effort = resolveCodexLaunchValue('codexEffort', config.codexEffort, engine)
+  if (model !== undefined) out.codexModel = model
+  if (effort !== undefined) out.codexEffort = effort
+  return out
 }
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
@@ -83,6 +112,10 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   if (persisted.codexIdentity === 'seat') delete persisted.codexIdentity
   if (persisted.engine !== 'codex' || persisted.codexSandbox === 'relay') delete persisted.codexSandbox
   delete persisted.pending
+  // CODEXUI1213: the model and the effort are owner values and live only in the boundary store; the agent's own file
+  // (its writable workspace) never carries them, so a stale copy there cannot outlive a clear.
+  delete persisted.codexModel
+  delete persisted.codexEffort
   return persisted
 }
 
@@ -109,7 +142,34 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine) }
+  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine) }
+}
+
+// CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):
+// store/codex-homes/<name>. store/ is hidden from every relay sandbox, so no Codex agent can read another one's home,
+// and it is gitignored. The ONE place this path is formed; the Codex login (CODEXCHGATE1213 D) uses it too. The
+// folder is made 0700 where it is created (scaffoldCodexHome), never here.
+export function codexHomeFor(agentName: string): string {
+  if (!agentName || agentName === '.' || agentName === '..' || /[/\\\0]/.test(agentName)) {
+    throw new Error('Codex home agent name must be non-empty, not dot or dot-dot, and contain no slash, backslash or NUL')
+  }
+  return join(PROJECT_ROOT, 'store', 'codex-homes', agentName)
+}
+
+// CODEXUI1213 (Samu 96600, 5): a Codex agent may be created before its login, but it does not start until its home
+// holds a login. The sign is only that auth.json is there as a regular file (a link is not one); its content is never
+// read. The login itself is CODEXCHGATE1213 D.
+export function codexHomeLoggedIn(home: string): boolean {
+  try {
+    return lstatSync(join(home, 'auth.json')).isFile()
+  } catch {
+    return false
+  }
+}
+
+export function codexLoginMissingError(home: string): string {
+  return `The Codex agent has no login yet: its Codex home ${home} holds no auth.json. ` +
+    'It does not start until the Codex login is done for this agent.'
 }
 
 export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR'] as const

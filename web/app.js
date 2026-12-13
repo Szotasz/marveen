@@ -4454,6 +4454,10 @@ function resetWizard() {
     document.getElementById('agentProfileDesc'),
     'default',
   )
+  document.getElementById('agentEngine').value = 'claude'
+  document.getElementById('agentCodexModel').value = ''
+  document.getElementById('agentCodexEffort').value = ''
+  updateWizardEngineFields()
   updateWizardUI()
 }
 
@@ -4472,6 +4476,26 @@ function updateWizardUI() {
 
 // The model ID field shows with a custom provider, as in the agent editor.
 agentModel.addEventListener('change', () => updateCustomModelIdRow(agentModel))
+
+// CODEXUI1213: a Codex value travels on the launch argv; the server holds it to the same shape (CODEX_LAUNCH_VALUE_RE).
+const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+// CODEXUI1213: Codex shows its limits and its own model and effort fields; the Claude model picker does not apply to it.
+function updateWizardEngineFields() {
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  document.getElementById('agentCodexGroup').hidden = !codex
+  document.getElementById('agentModelGroup').hidden = codex
+}
+document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
+
+// The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
+function readCodexLaunchInputs(modelEl, effortEl) {
+  const out = { codexModel: modelEl.value.trim(), codexEffort: effortEl.value.trim() }
+  for (const [el, v] of [[modelEl, out.codexModel], [effortEl, out.codexEffort]]) {
+    if (v && !CODEX_LAUNCH_VALUE_RE.test(v)) return { invalid: el }
+  }
+  return out
+}
 
 // Step 1 -> Step 2 (generate)
 document.getElementById('wizardNextBtn').addEventListener('click', async () => {
@@ -4493,7 +4517,14 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   const customModelId = customProvider ? customModelInput.value.trim() : ''
   if (!name) { agentName.focus(); return }
   if (!desc) { agentDesc.focus(); return }
-  if (customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codexLaunch = codex ? readCodexLaunchInputs(document.getElementById('agentCodexModel'), document.getElementById('agentCodexEffort')) : null
+  if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  // CODEXUI1213: a Codex agent gets no Claude model and no home path: the server gives it its own home.
+  const engineFields = codex
+    ? { engine: 'codex', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
+    : { model: customProvider ? customModelId : modelVal, customProvider }
 
   wizardStep = 2
   updateWizardUI()
@@ -4509,8 +4540,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       body: JSON.stringify({
         name,
         description: desc,
-        model: customProvider ? customModelId : modelVal,
-        customProvider,
+        ...engineFields,
         profile: document.getElementById('agentProfile').value,
       }),
     })
@@ -5661,6 +5691,12 @@ async function openAgentDetail(agentName) {
 
   const chConnected = agentOwnChannelConnected(currentAgent)
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
+
+  // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  codexGroup.hidden = currentAgent.engine !== 'codex'
+  document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
+  document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
   loadAvailableModels()
@@ -7468,6 +7504,33 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
       return
     }
     startModelRestartPolling(name, newModel, triggeredAt)
+  } catch { showToast(t('common.error_save'), 'error') }
+})
+
+// CODEXUI1213: the model and the effort are launch-only: the server keeps them without a stop, the next start uses them.
+document.getElementById('saveCodexLaunchBtn').addEventListener('click', async () => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const modelEl = document.getElementById('editAgentCodexModel')
+  const effortEl = document.getElementById('editAgentCodexEffort')
+  const values = readCodexLaunchInputs(modelEl, effortEl)
+  if (values.invalid) { values.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  const name = currentAgent.name
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codexModel: values.codexModel || null, codexEffort: values.codexEffort || null }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      return
+    }
+    currentAgent.codexModel = values.codexModel || undefined
+    currentAgent.codexEffort = values.codexEffort || undefined
+    markFieldSaved(modelEl)
+    showToast(t('agents.engine.codex_saved'), 'success')
+    loadAgents()
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
