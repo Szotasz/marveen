@@ -35,6 +35,29 @@ const build = new Function(`${extractFn('buildClaudePlanRequestBody')}; return b
 const FAKE = ['sk', 'ant', 'oat01', 'FAKE', 'test', 'token'].join('-')
 const base = { id: 'personal-2', label: 'Second Pro', planType: 'personal', channelsAllowed: true }
 
+describe('buildClaudePlanRequestBody: the usage cap field (PLANUSAGECAP1213)', () => {
+  const cfg = { ...base, mode: 'configDir', configDir: '/opt/c' }
+  it('add: empty sends no cap at all, a whole number 1..100 is sent as a number', () => {
+    expect(build({ ...cfg, usageCap: '' }, null).body).not.toHaveProperty('usageCapPercent')
+    expect(build({ ...cfg, usageCap: ' 50 ' }, null).body).toMatchObject({ usageCapPercent: 50 })
+  })
+  it('edit: empty is an explicit null, so a stored cap is removed', () => {
+    const editing = { id: 'personal-2', configDir: '/opt/c', usageCapPercent: 50 }
+    expect(build({ ...cfg, usageCap: '' }, editing).body).toMatchObject({ usageCapPercent: null })
+  })
+  it('out of range or not whole is refused client-side', () => {
+    for (const bad of ['0', '101', '12.5', 'abc']) {
+      expect(build({ ...cfg, usageCap: bad }, null).error, bad).toBe('settings.claude_plans.form.error_usage_cap')
+    }
+  })
+  it('the form has the field, the edit pre-fills it, the save sends it, the card shows it', () => {
+    expect(APP).toContain('id="cpFormUsageCap" type="number" min="1" max="100"')
+    expect(extractFn('editClaudePlan')).toContain("getElementById('cpFormUsageCap').value = Number.isInteger(plan.usageCapPercent)")
+    expect(extractFn('saveClaudePlan')).toContain("usageCap: document.getElementById('cpFormUsageCap').value")
+    expect(APP).toContain("t('settings.claude_plans.usage_cap_badge', { pct: plan.usageCapPercent })")
+  })
+})
+
 describe('buildClaudePlanRequestBody (token-mode form -> route contract)', () => {
   it('add in token mode sends the raw token and no configDir', () => {
     const r = build({ ...base, mode: 'token', token: `  ${FAKE}  `, configDir: '~/.claude-x' }, null)

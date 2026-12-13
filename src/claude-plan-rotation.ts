@@ -91,6 +91,9 @@ export interface RotationCandidate {
    *  used of the two) resets. Absent when nothing is used (no observation, or
    *  both windows already reset): there is no quota about to be wasted. */
   limitingResetsAt?: number
+  /** The plan's owner-set usage cap (ClaudePlan.usageCapPercent, 1..100), when
+   *  it has one. Its headroom is measured up to the cap, not up to 100%. */
+  capPercent?: number
 }
 
 /** A candidate's usable headroom: the TIGHTER of its two windows. A plan with
@@ -98,7 +101,9 @@ export interface RotationCandidate {
  *  hour, which is exactly the weekly-limit outage this ranking exists to
  *  avoid. */
 export function candidateHeadroom(c: RotationCandidate): number {
-  return Math.min(c.freeFivePct, c.freeSevenDayPct ?? 100)
+  // With a cap the usable part ends at the cap: 100 - cap of the free % is not
+  // ours to spend (PLANUSAGECAP1213). Without one this is the old min().
+  return Math.min(c.freeFivePct, c.freeSevenDayPct ?? 100) - (100 - (c.capPercent ?? 100))
 }
 
 /**
@@ -107,8 +112,9 @@ export function candidateHeadroom(c: RotationCandidate): number {
  * are ranked by reset time in pickRotationTarget.
  */
 export function hasSufficientHeadroom(c: RotationCandidate): boolean {
-  return 100 - c.freeFivePct < IDLE_PROBE_GATE.fiveHourPercent
-    && 100 - (c.freeSevenDayPct ?? 100) < IDLE_PROBE_GATE.sevenDayPercent
+  const near = nearLimitThresholds(c.capPercent)
+  return 100 - c.freeFivePct < near.fiveHourPercent
+    && 100 - (c.freeSevenDayPct ?? 100) < near.sevenDayPercent
 }
 
 /**
@@ -172,6 +178,41 @@ export const IDLE_PROBE_GATE = {
   sevenDayPercent: ROTATION_GATE.switchAtSevenDayPercent - 5,
 } as const
 
+/**
+ * PLANUSAGECAP1213: the owner can give a plan its own usage cap
+ * (ClaudePlan.usageCapPercent, 1..100, both windows): "this subscription may
+ * be used up to N%" (for example a colleague's personal plan the fleet may
+ * borrow only partly). The cap REPLACES the global switch threshold for that
+ * plan, in both directions: the active plan is left at its cap, and a plan
+ * at/over its cap is never a rotation target. Without a cap nothing changes:
+ * the global ROTATION_GATE applies, and on the 5h side only a spent window
+ * (100%) excludes a target, as before.
+ */
+export function validUsageCapPercent(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isInteger(raw)) return null
+  return raw >= 1 && raw <= 100 ? raw : null
+}
+
+/** The switch-away thresholds of a plan: its cap on both windows, or the global gate. */
+export function switchThresholds(capPercent?: number): { fiveHourPercent: number; sevenDayPercent: number } {
+  const cap = validUsageCapPercent(capPercent)
+  if (cap !== null) return { fiveHourPercent: cap, sevenDayPercent: cap }
+  return { fiveHourPercent: ROTATION_GATE.switchAtPercent, sevenDayPercent: ROTATION_GATE.switchAtSevenDayPercent }
+}
+
+/**
+ * The "near a limit" zone of a plan (idle probes, sufficient headroom): the
+ * same distance below its switch threshold as IDLE_PROBE_GATE is below the
+ * global one, never above IDLE_PROBE_GATE, never below 0.
+ */
+export function nearLimitThresholds(capPercent?: number): { fiveHourPercent: number; sevenDayPercent: number } {
+  const sw = switchThresholds(capPercent)
+  return {
+    fiveHourPercent: Math.max(0, Math.min(IDLE_PROBE_GATE.fiveHourPercent, sw.fiveHourPercent - (ROTATION_GATE.switchAtPercent - IDLE_PROBE_GATE.fiveHourPercent))),
+    sevenDayPercent: Math.max(0, Math.min(IDLE_PROBE_GATE.sevenDayPercent, sw.sevenDayPercent - (ROTATION_GATE.switchAtSevenDayPercent - IDLE_PROBE_GATE.sevenDayPercent))),
+  }
+}
+
 /** Last-known state of a would-be rotation target, as far as candidacy is
  *  concerned. Structurally a subset of ObservedPlanState
  *  (web/claude-plans-state.ts) -- kept local so this module stays pure and
@@ -202,6 +243,7 @@ export function candidateFromObservation(
   planId: string,
   observed: CandidateObservation | undefined,
   nowMs: number,
+  capPercent?: number,
 ): RotationCandidate | null {
   const probe = observed?.lastProbe
   if (probe && !probe.ok && probe.error === 'invalid_token' && probe.at >= (observed?.observedAt ?? 0)) {
@@ -209,8 +251,10 @@ export function candidateFromObservation(
   }
   const five = observed?.windows?.five_hour
   const seven = observed?.windows?.seven_day
-  if (effectiveUsedPct(seven, nowMs) >= ROTATION_GATE.switchAtSevenDayPercent) return null
-  if (effectiveUsedPct(five, nowMs) >= 100) return null
+  const cap = validUsageCapPercent(capPercent)
+  if (effectiveUsedPct(seven, nowMs) >= switchThresholds(capPercent).sevenDayPercent) return null
+  // With a cap a 5h window at the cap is as spent as a 100% one for this plan.
+  if (effectiveUsedPct(five, nowMs) >= (cap ?? 100)) return null
   const usedFive = effectiveUsedPct(five, nowMs)
   const usedSeven = effectiveUsedPct(seven, nowMs)
   const limiting = usedSeven >= usedFive ? seven : five
@@ -219,6 +263,7 @@ export function candidateFromObservation(
     freeFivePct: estimateWindowFree(five, nowMs),
     freeSevenDayPct: estimateWindowFree(seven, nowMs),
     ...(Math.max(usedFive, usedSeven) > 0 && limiting ? { limitingResetsAt: limiting.resetsAt } : {}),
+    ...(cap !== null ? { capPercent: cap } : {}),
   }
 }
 
@@ -251,12 +296,15 @@ export function decideRotationAction(input: {
   activeSevenDay?: ObservedWindow
   candidates: RotationCandidate[]
   nowMs: number
+  /** The active plan's usage cap (ClaudePlan.usageCapPercent), when it has one. */
+  activeCapPercent?: number
 }): RotationDecision {
   const { activePlanId, activeFiveHour, activeSevenDay, candidates, nowMs } = input
 
+  const sw = switchThresholds(input.activeCapPercent)
   const windows: Array<{ key: RotationTrigger; w: ObservedWindow | undefined; threshold: number }> = [
-    { key: '7d', w: activeSevenDay, threshold: ROTATION_GATE.switchAtSevenDayPercent },
-    { key: '5h', w: activeFiveHour, threshold: ROTATION_GATE.switchAtPercent },
+    { key: '7d', w: activeSevenDay, threshold: sw.sevenDayPercent },
+    { key: '5h', w: activeFiveHour, threshold: sw.fiveHourPercent },
   ]
   const pressured = windows
     .map(({ key, w, threshold }) => {

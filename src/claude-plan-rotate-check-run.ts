@@ -207,7 +207,10 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
   // the probed plan's own quota for a decision nobody is about to make.
   // CLAUDE_PLAN_USAGE_REFRESH (default on) is the operator's off switch.
   try {
-    if (settingIsOn('CLAUDE_PLAN_USAGE_REFRESH') && activeReadingNearLimit(reading, Date.now())) await refreshIdlePlans()
+    // PLANUSAGECAP1213: the main agent's active plan's own cap moves its near-limit zone.
+    const activeId = readClaudePlansState().activePlanByAgent[MAIN_AGENT_ID]
+    const activeCap = activeId ? readClaudePlans().find((p) => p.id === activeId)?.usageCapPercent : undefined
+    if (settingIsOn('CLAUDE_PLAN_USAGE_REFRESH') && activeReadingNearLimit(reading, Date.now(), activeCap)) await refreshIdlePlans()
   } catch (err) {
     // Never let the probe pass take the rotation heartbeat down with it.
     console.error('claude-plan-rotate-check: idle-plan probe pass failed:', err instanceof Error ? err.name : 'error')
