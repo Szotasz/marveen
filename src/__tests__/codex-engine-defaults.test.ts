@@ -256,6 +256,10 @@ describe('B3 relay seat sandbox compatibility', () => {
     expect(() => check(content)).not.toThrow()
   })
 
+  it('accepts an unrelated trailing table, so the approval_policy placement case below fails on placement', () => {
+    expect(() => check(fresh() + '\n[tui]\n')).not.toThrow()
+  })
+
   it.each([
     ['old workspace spool', (s: string) => s.replace(JSON.stringify(codexRelayDir('a')), JSON.stringify(join(WS, '.dashboard-relay')))],
     ['missing exclude_slash_tmp', (s: string) => s.replace('exclude_slash_tmp = true\n', '')],
@@ -270,6 +274,7 @@ describe('B3 relay seat sandbox compatibility', () => {
     ['approval on request', (s: string) => s.replace('approval_policy = "never"', 'approval_policy = "on-request"')],
     ['missing approval_policy', (s: string) => s.replace('approval_policy = "never"\n', '')],
     ['approval_policy inside a table', (s: string) => s.replace('[features]\n', '[features]\napproval_policy = "never"\n')],
+    ['the only approval_policy inside a table', (s: string) => s.replace('approval_policy = "never"\n', '') + '\n[tui]\napproval_policy = "never"\n'],
     ['duplicate approval_policy', (s: string) => s.replace('approval_policy = "never"', 'approval_policy = "never"\napproval_policy = "never"')],
     ['missing shell_environment_policy table', (s: string) => s.replace('[shell_environment_policy]\ninherit = "core"\n\n', '')],
     ['inherit all', (s: string) => s.replace('inherit = "core"', 'inherit = "all"')],
