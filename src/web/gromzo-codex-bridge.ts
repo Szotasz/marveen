@@ -19,7 +19,7 @@
 // are not delivered as the owner's words: they arrive as untrusted data with a line that says what was left out.
 // The agent's mxd token is read from its file fresh on every connect and never leaves this process.
 
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -165,7 +165,12 @@ export function deliverSpoolEntry(agent: string, dir: string, ref: string, deps:
   try {
     entry = spoolRead(agent, dir, ref)
   } catch (e) {
-    logger.error({ agent, ref, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: unreadable spool entry left in place')
+    // Set aside once (spoolEntries no longer picks up the .bad name), so the loop does not retry it every second.
+    // A torn write (an empty file after 'wx') is enough to get here (Samu, #3523 review 6322919761).
+    let aside = true
+    try { renameSync(join(dir, `${ref}.json`), join(dir, `${ref}.json.bad`)) } catch { aside = false }
+    logger.error({ agent, ref, aside, err: e instanceof Error ? e.message : String(e) },
+      aside ? 'gromzo codex bridge: unreadable spool entry set aside as .bad' : 'gromzo codex bridge: unreadable spool entry could not be set aside')
     return
   }
   let m = entry.m

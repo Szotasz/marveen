@@ -20,6 +20,7 @@ vi.mock('../web/fleet-freeze.js', async (orig) => ({
 const { GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, MESSAGE_LAYER_RESERVED_AGENT_IDS } = await import('../web/sanitize.js')
 const { classifyAgentMessage, classifySenderId, isChannelInboundSender, wrapAgentMessageForDelivery } = await import('../web/agent-message-wrap.js')
 const { GROMZO_INBOUND_PREAMBLE } = await import('../prompt-safety.js')
+const { MAIN_AGENT_ID } = await import('../config.js')
 const bridge = await import('../web/gromzo-codex-bridge.js')
 const { tryHandleGromzoRelay } = await import('../web/routes/gromzo-relay.js')
 const { validateAgentEngine } = await import('../web/agent-engine.js')
@@ -68,6 +69,23 @@ describe('the owner\'s Gromzo row on delivery', () => {
   it('an unsigned row from the Gromzo owner id is framed untrusted (HMACINBOUND1125)', () => {
     const row = { id: 1, from_agent: GROMZO_OWNER_SENDER_ID, to_agent: 'codexa', content: 'x', created_at: 1, stop_authorized: 0, urgent: 0, priority: 0, affects_current_work: null, inbound_sig: null }
     expect(classifyAgentMessage(row)?.category).toBe('untrusted')
+  })
+
+  it('the Gromzo id is untrusted even when an agent of that name exists and is on a team link (Samu, review 6322919761)', () => {
+    for (const [name, team] of [['gromzo', { reportsTo: 'codexa', trustFrom: ['codexa'] }], ['codexa', { delegatesTo: ['gromzo'], trustFrom: ['gromzo'] }]] as const) {
+      mkdirSync(join(root, 'agents', name), { recursive: true })
+      writeFileSync(join(root, 'agents', name, 'agent-config.json'), JSON.stringify({ team }))
+    }
+    try {
+      expect(classifySenderId(GROMZO_SENDER_ID, 'codexa')?.category).toBe('untrusted')
+      expect(classifySenderId(GROMZO_SENDER_ID, MAIN_AGENT_ID)?.category).toBe('untrusted')
+      // The same setup lifts any other name: the test would see a trusted-peer if the early return were gone.
+      mkdirSync(join(root, 'agents', 'gromzx'), { recursive: true })
+      writeFileSync(join(root, 'agents', 'gromzx', 'agent-config.json'), JSON.stringify({ team: { reportsTo: 'codexa' } }))
+      expect(classifySenderId('gromzx', 'codexa')?.category).toBe('trusted-peer')
+    } finally {
+      for (const n of ['gromzo', 'codexa', 'gromzx']) rmSync(join(root, 'agents', n), { recursive: true, force: true })
+    }
   })
 
   it('both Gromzo ids are reserved message-layer ids', () => {
@@ -124,9 +142,19 @@ describe('spool', () => {
       expect(r.ledger).toEqual([])
       expect(r.left).toEqual([])
     }
-    // The old bare-message shape is not a spool entry at all: left in place, nothing queued.
+    // The old bare-message shape is not a spool entry at all: set aside, nothing queued.
     writeFileSync(join(dir, `${ref}.json`), JSON.stringify(ownerText))
     expect(replay('codexa', dir, ref).queued).toEqual([])
+  })
+
+  it('an unreadable entry (a torn write) is set aside once as .bad, never retried', () => {
+    const dir = mkdtempSync(join(root, 'spool-'))
+    const ref = '1797200000002-0123456789ab'
+    writeFileSync(join(dir, `${ref}.json`), '')
+    const r = replay('codexa', dir, ref)
+    expect(r.queued).toEqual([])
+    expect(r.left).toEqual([])
+    expect(readdirSync(dir)).toEqual([`${ref}.json.bad`])
   })
 
   it('a signed entry is bound to its agent, its ref and its message', () => {
