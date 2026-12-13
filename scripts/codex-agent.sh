@@ -73,7 +73,7 @@ relay_hold() {
 # CODEXUI1213: the agent's Codex model and reasoning effort (MARVEEN_CODEX_MODEL, MARVEEN_CODEX_EFFORT) go on argv,
 # so both are held to an argv-safe shape here too, not only by the dashboard. Empty = not set (Codex's own default).
 codex_launch_value_ok() {
-  local re='^[A-Za-z0-9._-]{1,64}$'
+  local re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
   [ -z "$1" ] || [[ "$1" =~ $re ]]
 }
 
@@ -106,8 +106,8 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
     esac
   fi
   launch_args=()
-  codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_"' >&2; exit 1; }
-  codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_"' >&2; exit 1; }
+  codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
+  codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
   [ -z "${MARVEEN_CODEX_MODEL:-}" ] || launch_args+=(-m "$MARVEEN_CODEX_MODEL")
   [ -z "${MARVEEN_CODEX_EFFORT:-}" ] || launch_args+=(-c "model_reasoning_effort=\"$MARVEEN_CODEX_EFFORT\"")
   # Optional third argument: the .codex-overrides file (codexIdentity=overrides).
@@ -168,8 +168,8 @@ case "${MARVEEN_CODEX_SANDBOX:-}" in
     exit 1
     ;;
 esac
-codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_"' >&2; exit 1; }
-codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_"' >&2; exit 1; }
+codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
+codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
 # The overrides file decides this agent's identity, so it must be the file the
 # dashboard wrote: absolute, an existing regular file, and not a symlink pointed
 # somewhere else (a relative path would resolve inside the pane's cd target).

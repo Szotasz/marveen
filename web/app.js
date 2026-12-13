@@ -4478,7 +4478,7 @@ function updateWizardUI() {
 agentModel.addEventListener('change', () => updateCustomModelIdRow(agentModel))
 
 // CODEXUI1213: a Codex value travels on the launch argv; the server holds it to the same shape (CODEX_LAUNCH_VALUE_RE).
-const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9._-]{1,64}$/
+const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 // CODEXUI1213: Codex shows its limits and its own model and effort fields; the Claude model picker does not apply to it.
 function updateWizardEngineFields() {

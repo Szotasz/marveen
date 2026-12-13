@@ -360,6 +360,8 @@ describe('scripts/codex-agent.sh model and effort', () => {
   it.each([
     ['MARVEEN_CODEX_MODEL', 'gpt 5'], ['MARVEEN_CODEX_MODEL', 'a"b'], ['MARVEEN_CODEX_MODEL', 'x;y'], ['MARVEEN_CODEX_MODEL', 'a'.repeat(65)],
     ['MARVEEN_CODEX_EFFORT', 'hi=gh'], ['MARVEEN_CODEX_EFFORT', '$(x)'],
+    // CODEXLAUNCHDASH1213: a value that starts with a dash.
+    ['MARVEEN_CODEX_MODEL', '--version'], ['MARVEEN_CODEX_MODEL', '-m'], ['MARVEEN_CODEX_EFFORT', '-high'],
   ])('compose refuses %s=%j and prints no command', (key, value) => {
     const result = compose('/opt/codex-home', WORKSPACE, undefined, { [key]: value })
     expect(result.status).toBe(1)
@@ -393,7 +395,8 @@ describe('scripts/codex-agent.sh model and effort', () => {
   })
 
   it('--run checks the shape itself and does not start the binary on a bad value', () => {
-    for (const [key, value] of [['MARVEEN_CODEX_MODEL', 'a b'], ['MARVEEN_CODEX_EFFORT', 'x"y']]) {
+    for (const [key, value] of [['MARVEEN_CODEX_MODEL', 'a b'], ['MARVEEN_CODEX_EFFORT', 'x"y'],
+      ['MARVEEN_CODEX_MODEL', '--dangerously-bypass-approvals-and-sandbox'], ['MARVEEN_CODEX_EFFORT', '-x']]) {
       const result = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: { ...runEnv('', ''), [key]: value } })
       expect(result.status).toBe(1)
       expect(result.stdout).toBe('')
