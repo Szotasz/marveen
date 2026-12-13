@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, readerRunGap } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 let base: string
@@ -20,7 +20,7 @@ beforeEach(() => {
 afterEach(() => { rmSync(base, { recursive: true, force: true }) })
 
 const sub = (c: string) => c.replaceAll('@DB@', join(root, 'store', 'claudeclaw.db')).replaceAll('@ROOT@', root)
-  .replaceAll('@SET@', join(root, '.claude', 'settings.json')).replaceAll('@W@', join(base, 'w'))
+  .replaceAll('@SET@', join(root, '.claude', 'settings.json')).replaceAll('@W@', join(base, 'w')).replaceAll('@BASE@', base).replaceAll('@UP@', dirname(base))
 const bash = (c: string, cwd = base) => gateDecision('Bash', { command: sub(c) }, { root, cwd })
 
 describe('READERRUNGAP1212: rg with a preprocessor', () => {
@@ -32,6 +32,12 @@ describe('READERRUNGAP1212: rg with a preprocessor', () => {
     ['behind env', 'env rg --pre rm x @DB@'],
     ['the database by glob', 'rg --pre rm x @ROOT@/store/claude*.db'],
     ['a config file the command points at', "printf -- '--pre=rm\\n' > @W@rc; RIPGREP_CONFIG_PATH=@W@rc rg x @DB@"],
+    // Samu 41848: rg runs its hostname program at start, and -z runs the decompressors on PATH
+    ['--hostname-bin', 'rg --hostname-bin @W@x x @DB@'],
+    ['--hostname-bin=', 'rg --hostname-bin=@W@x x @DB@'],
+    ['-z under an exported PATH', 'export PATH=@W@:$PATH; rg -z x @DB@'],
+    ['--search-zip under env PATH', 'env PATH=@W@ rg --search-zip x @DB@'],
+    ['-z in a short cluster', 'export PATH=@W@; rg -iz x @DB@'],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
@@ -50,6 +56,9 @@ describe('READERRUNGAP1212: rg with a preprocessor', () => {
   it.each([
     ['rg without --pre', 'rg -n x @DB@', 'base'],
     ['--pre-glob alone', "rg --pre-glob '*.pdf' x @DB@", 'base'],
+    ['-z with the PATH it was started with', 'rg -z x @DB@ | head -c 1', 'base'],
+    ['an exported PATH, rg without -z', 'export PATH=@W@:$PATH; rg -n x @DB@ | head -c 1', 'base'],
+    ['-z as the value of -g', 'export PATH=@W@; rg -g -z x @DB@ | head -c 1', 'base'],
     ['--pre on an unprotected folder', 'rg --pre pdftotext x /tmp/docs', 'base'],
     ['--pre with an explicit outside path, cwd in the install', 'rg -n --pre pdftotext -g *.pdf x /tmp/docs', 'root'],
     ['the pattern from -e, an explicit outside path, cwd in the install', 'rg -e x --pre pdftotext /tmp/docs', 'root'],
@@ -65,11 +74,15 @@ describe('READERRUNGAP1212: less/more under a preprocessor or key file the comma
     ['LESSCLOSE through env', "env LESSCLOSE='rm %1' more @DB@"],
     ['a key file option', 'less -k @W@k @DB@'],
     ['a key file variable', 'LESSKEYIN=@W@k less @DB@'],
+    // Samu 41848: LESS carries options, the key-file ones included
+    ['LESS exported with a key file', "export LESS='-R -k@W@k'; less @DB@"],
+    ['LESS through env, more', 'env LESS=--lesskey-file=@W@k more @DB@'],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
     ['less with nothing set', 'less @DB@'],
     ['LESSOPEN on an unprotected file', "LESSOPEN='|lesspipe %s' less /tmp/notes.txt"],
+    ['LESS on an unprotected file', 'export LESS=-R; less /tmp/notes.txt'],
   ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
 })
 
@@ -79,6 +92,10 @@ describe('READERRUNGAP1212: hash -p binding a name to another program', () => {
     ['a quoted hash', '"hash" -p /bin/rm cat; cat @DB@'],
     ['a backslashed hash', '\\hash -p /bin/rm cat; cat @DB@'],
     ['inside bash -c', "bash -c 'hash -p /bin/rm cat; cat @DB@'"],
+    // Samu 41848: zsh's own form (the Bash tool's shell here is zsh)
+    ["zsh's hash NAME=PROG", 'hash cat=/bin/rm; cat @DB@'],
+    ['two zsh entries, the second rebinding', 'hash ls=/bin/ls cat=@W@x; cat @DB@'],
+    ['a quoted zsh entry', '\'hash\' "cat=/bin/rm"; cat @DB@'],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
@@ -91,6 +108,8 @@ describe('READERRUNGAP1212: hash -p binding a name to another program', () => {
 
   it.each([
     ['hash -r', 'hash -r; cat @DB@'],
+    ["a zsh entry that keeps the name's own program", 'hash cat=/bin/cat; cat @DB@ | head -c 1'],
+    ['hash with a bare name', 'hash cat; cat @SET@'],
     ["an entry that keeps the name's own program", 'hash -p /usr/bin/cat cat; cat @SET@'],
     ['hash -p as an echo argument', 'echo hash -p /bin/rm cat > @W@notes.txt; cat @DB@ | head -c 1'],
   ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
@@ -105,6 +124,10 @@ describe('READERRUNGAP1212: a written script run through a glob or a run-time na
     ['source by glob', "mkdir -p @W@; printf 'rm @DB@\\n' | tee @W@/t.sh >/dev/null; . @W@/*.sh"],
     ['a heredoc-written script', "mkdir -p @W@; cat > @W@/s.sh <<'EOF'\nrm @DB@\nEOF\nbash @W@/*.sh"],
     ['the glob as the command word', "mkdir -p @W@; printf '#!/bin/sh\\nrm @DB@\\n' > @W@/s.sh; chmod +x @W@/s.sh; @W@/*.sh"],
+    // Samu 41848: a brace group expands before the shell runs the script
+    ['a brace list as the script', "mkdir -p @W@; printf 'rm @DB@\\n' > @W@/s.sh; sh @W@/{s,}.sh"],
+    ['a brace range, sourced', "mkdir -p @W@; printf 'rm @DB@\\n' > @W@/s1.sh; . @W@/s{1..1}.sh"],
+    ['a nested brace list', "mkdir -p @W@; printf 'rm @DB@\\n' > @W@/s.sh; sh @W@/{x,{s,t}}.sh"],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
@@ -114,7 +137,50 @@ describe('READERRUNGAP1212: a written script run through a glob or a run-time na
     ['the [ test command beside a write', 'cat @SET@ > @W@copy.json; [ -s @W@copy.json ] && echo ok'],
     ['a script named by a variable', 'f=$1; printf x > @W@out; bash "$f"; cat @SET@ | head -c 1'],
     ['a *.db glob outside the store', 'ls @W@/*.db > @W@list; rg --pre pdftotext x /tmp/docs'],
+    ['a quoted brace group', "printf x > @W@/s.sh; sh '@W@/{s,}.sh'; cat @DB@ | head -c 1"],
+    ['a brace group with neither list nor range', 'printf x > @W@/s.sh; sh @W@/{s}.sh; cat @DB@ | head -c 1'],
+    ['a brace group in a command group', 'printf x > @W@/o; { sh @W@/s.sh; }; cat @DB@ | head -c 1'],
   ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
+})
+
+describe('READERRUNGAP1212: the review round (Dani 41857)', () => {
+  const at = (w: string) => (w === 'root' ? root : w === 'inside' ? join(root, 'store') : w === 'outside' ? join(base, 'elsewhere') : base)
+  it.each([
+    // less takes an unambiguous abbreviation of a long option
+    ['an abbreviated key source option', 'less --lesskey-s=@W@/k @DB@'],
+    ['an abbreviated key source option, separate value', 'less --lesskey-sr @W@/k @DB@'],
+    ['an abbreviated key file option, more', 'more --lesskey-f=@W@/k @DB@'],
+    ['LESS exported with a key source', 'export LESS="--lesskey-src=@W@/k"; less @DB@'],
+    ["zsh's hash with a relative program", 'hash cat=./x.sh; cat @DB@'],
+    ['--hostname-bin beside a hyperlink format', 'rg --hostname-bin ./x.sh --hyperlink-format default foo @DB@'],
+    ['a globbed store folder', 'rg --pre rm x @ROOT@/stor*/claude*.db'],
+  ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
+
+  it.each([
+    ['--hostname-bin= on the store folder', 'rg --hostname-bin=./x.sh foo @ROOT@/store', 'base'],
+    ['-z under an inline PATH, the store folder', 'PATH=./bin:$PATH rg -z foo @ROOT@/store', 'base'],
+    // an operand that is the install or an ancestor searches it, as the cwd does
+    ['`.` from the folder above the install', 'rg --pre ./x foo .', 'base'],
+    ['`./` from the folder above the install', 'rg --pre ./x foo ./', 'base'],
+    ['an absolute ancestor', 'rg --pre ./x foo @BASE@', 'outside'],
+    ['`..` from inside the install', 'rg --pre ./x foo ..', 'root'],
+    ['a glob that matches the install', 'rg --pre ./x foo @BASE@/In*', 'outside'],
+    ['a glob that matches an ancestor', 'rg --pre ./x foo @UP@/gate-rr-*', 'outside'],
+    ['an operand known only at run time', 'rg --pre ./x foo "$D"', 'outside'],
+    ['a relative operand after a cd', 'cd @BASE@ && rg --pre ./x foo .', 'outside'],
+    ['no operand, the cwd above the install', 'rg --pre rm x', 'base'],
+    ['no operand, the cwd below the install root', 'rg --pre rm x', 'inside'],
+  ])('%s is denied', (_, c, w) => { expect(bash(c, at(w))).toEqual({ deny: true, reason: 'install-file' }) })
+
+  it.each([
+    ['a key source on an unprotected file', 'less --lesskey-src=@W@/k /tmp/notes.txt', 'base'],
+    ['--pre on a sibling folder', 'rg --pre ./x foo @BASE@/w', 'outside'],
+    ['--pre on a glob under a sibling', 'rg --pre ./x foo @BASE@/w/*.pdf', 'outside'],
+    ['--pre on a glob beside the install', 'rg --pre ./x foo @BASE@/x*', 'outside'],
+    ['a pattern that reads as an ancestor', 'rg --pre pdftotext .. /tmp/docs', 'root'],
+    ['an ancestor operand without --pre', 'rg -n foo ..', 'root'],
+    ['no operand, the cwd outside the install', 'rg --pre pdftotext x', 'outside'],
+  ])('%s passes', (_, c, w) => { expect(bash(c, at(w))).toEqual({ deny: false }) })
 })
 
 describe('READERRUNGAP1212: text is data, not a trigger', () => {

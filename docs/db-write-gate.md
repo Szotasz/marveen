@@ -132,12 +132,15 @@ in, not the one an earlier `cd` of the same command moved to.
 **A reader, a rebound name or a script glob that runs a program** (READERRUNGAP1212). The segment rules judge `rg`,
 `less` and `cat` as readers. A command that also names the database or an install target (the gate's own reading, a
 glob included) is denied when a segment of it:
-- gives `rg` a preprocessor;
-- runs `less` or `more` under a preprocessor or key file the command itself sets;
-- binds a name with `hash -p` to anything but that name's own system program;
-- or runs, in a command that also writes a file, a script named by a glob or by a name known only at run time.
+- gives `rg` an option that runs a program, or searches compressed files under a `PATH` the command sets;
+- runs `less` or `more` under a preprocessor, key file or option the command itself sets, on the command line (an
+  abbreviated long option included) or in a variable;
+- binds a name with `hash`, in the bash or the zsh form, to anything but that name's own system program;
+- or runs, in a command that also writes a file, a script named by a glob, a brace group or a name known only at run
+  time.
 
-`rg` with a preprocessor and no path operand searches its cwd, so it is denied from inside or above the install too.
+`rg` with a program option and no path operand searches its cwd, so it is denied from inside or above the install
+too; so is a path operand that is the install or one of its ancestors.
 
 The triggers are read from the gate's own words of each segment: a quoted or backslashed program name is the same name,
 and a heredoc body, a quoted message or an `echo` argument is text, never a trigger. It fails closed:

@@ -4828,24 +4828,30 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
 
 // READERRUNGAP1212 (from #3500): a reader, a rebound name or a script glob that RUNS a program of the caller's choosing on
 // the files it is given. The segment engines judge rg, less and cat as readers, so a run hidden behind one of them passed:
-//   - rg with a preprocessor (`--pre`, or a RIPGREP_CONFIG_PATH the command sets): rg runs it on every file it searches,
-//     and with no path operand it searches the cwd;
-//   - less/more under a preprocessor or key file the command sets (LESSOPEN, LESSCLOSE, LESSKEY*, `-k`, `--lesskey*`);
-//   - `hash -p PROG NAME...` binding a name to anything but that name's own system program;
-//   - a written script run through a glob or a run-time name (`sh dir/*.sh`, `. dir/*.sh`, `dir/*.sh`, `sh $(...)`).
+//   - rg with a program option (`--pre`, `--hostname-bin`, or a RIPGREP_CONFIG_PATH the command sets), or with `-z` under a
+//     PATH the command sets: rg runs it, and with no path operand (or one that is the install or an ancestor) it searches
+//     the install;
+//   - less/more under a preprocessor, key file or option string the command sets (LESS, LESSOPEN, LESSCLOSE, LESSKEY*, `-k`,
+//     `--lesskey*` and its abbreviations);
+//   - `hash -p PROG NAME...` or zsh's `hash NAME=PROG` binding a name to anything but that name's own system program;
+//   - a written script run through a glob, a brace group or a run-time name (`sh dir/*.sh`, `sh dir/{a,b}.sh`, `. dir/*.sh`,
+//     `dir/*.sh`, `sh $(...)`).
 // The triggers are read from the gate's own words of each segment (shellSegments + shellWords): a quoted or backslashed
 // program name is the same name, and a heredoc body, a quoted message or an echo argument is data, never a trigger
 // (#3500 matched the raw text both ways). A trigger alone denies nothing: the command must also name the database or an
-// install target (the gate's own reading, a glob included), or, for rg, search from inside or above the install.
+// install target (the gate's own reading, a glob included), or, for rg, search the install from its cwd or an operand.
 // Fail closed: a segment the word parser cannot read is read loosely, an unreadable hash -p entry is a rebinding, and an
 // install reading that throws counts as a hit. Stated limit: it is no shell; a form split over two tool calls, or a
 // name built at run time outside these shapes, is not seen here (as elsewhere in the text gates).
 const DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
 const DB_NAMES = ['claudeclaw.db', 'claudeclaw.db-wal', 'claudeclaw.db-shm', 'claudeclaw.db-journal']
 const PAGERS = new Set(['less', 'more'])
-const LESS_RUN_VAR_RX = /^(?:LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|LESSKEY_SRC|LESSKEY_CONTENT)(?:=|$)/
-const LESS_RUN_OPT_RX = /^(?:-[A-Za-z]*k|--lesskey(?:-file|-src|-content)?(?:=|$))/
+const LESS_RUN_VAR_RX = /^(?:LESS|LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|LESSKEY_SRC|LESSKEY_CONTENT)(?:=|$)/
+const LESS_RUN_OPT_RX = /^(?:-[A-Za-z]*k|--lessk)/
 const RG_RUN_VAR_RX = /^RIPGREP_CONFIG_PATH(?:=|$)/
+// rg's options that name a program it runs (ripgrep 15: the preprocessor, and the hostname program it runs at start)
+const RG_RUN_OPT_RX = /^--(?:pre|hostname-bin)(?:=|$)/
+const PATH_SET_RX = /^PATH(?:=|$)/
 const WRITE_PROGRAMS = new Set(['tee', 'dd', ...COPY_PROGRAMS])
 // rg's options that take a value (ripgrep 15 --help), so its path operands can be told from the pattern
 const RG_SHORT_ARG = new Set([...'efEmjgdtTABCMr'])
@@ -4854,8 +4860,8 @@ const RG_LONG_ARG = new Set(['regexp', 'file', 'pre', 'pre-glob', 'dfa-size-limi
   'type-clear', 'after-context', 'before-context', 'color', 'colors', 'context', 'context-separator',
   'field-context-separator', 'field-match-separator', 'hostname-bin', 'hyperlink-format', 'max-columns', 'path-separator',
   'replace', 'sort', 'sortr', 'generate'])
-// true when the rg at words[at] names no path: it then searches its cwd
-function rgNamesNoPath(words, at) {
+// the rg at words[at]: its path operands, and whether it names none (it then searches its cwd)
+function rgOperands(words, at) {
   let pattern = false // the pattern came from -e/-f, or --files/--type-list take none
   const pos = []
   for (let i = at + 1; i < words.length; i++) {
@@ -4877,7 +4883,8 @@ function rgNamesNoPath(words, at) {
     }
     pos.push(words[i])
   }
-  return pos.length <= (pattern ? 0 : 1)
+  const paths = pattern ? pos : pos.slice(1)
+  return { paths, none: !paths.length }
 }
 // a hash -p word the gate cannot read as a literal name
 const runtimeName = (w) => !!w && (w.dollar || w.dqDollar || w.star || /[*?[$`\u0000]/.test(String(w.value)))
@@ -4898,7 +4905,14 @@ function hashRebinds(rest) {
     if (p < 0) continue
     prog = p + 1 < v.length ? { ...rest[i], value: v.slice(p + 1) } : rest[++i]
   }
-  if (prog === undefined) return false
+  // zsh's own form: `hash NAME=PROG ...` (bash refuses it; the Bash tool's shell here is zsh)
+  if (prog === undefined) return rest.slice(i).some((w) => {
+    const v = String(w.value)
+    const eq = v.indexOf('=')
+    if (eq <= 0) return false
+    const target = { ...w, value: v.slice(eq + 1) }
+    return runtimeName(w) || !target.value || commandName([target]) !== v.slice(0, eq)
+  })
   const names = rest.slice(i)
   if (!prog || !names.length || runtimeName(prog)) return true
   return names.some((n) => runtimeName(n) || commandName([prog]) !== n.value)
@@ -4919,15 +4933,41 @@ function globScriptRun(rest) {
   }
   return scriptAtRunTime(rest[i])
 }
+// rg's -z / --search-zip: it then runs the decompressors it finds on PATH
+function rgSearchesZip(words, at) {
+  for (let i = at + 1; i < words.length; i++) {
+    const v = String(words[i].value)
+    if (v === '--') break
+    if (v === '--search-zip') return true
+    if (v.startsWith('--')) { if (!v.includes('=') && RG_LONG_ARG.has(v.slice(2))) i++; continue }
+    if (v.startsWith('-') && v !== '-') {
+      for (let k = 1; k < v.length; k++) {
+        if (v[k] === 'z') return true
+        if (RG_SHORT_ARG.has(v[k])) { if (k === v.length - 1) i++; break }
+      }
+    }
+  }
+  return false
+}
+// a brace group with a list or a range (`{a,b}`, `{1..3}`) becomes `*`, innermost first: the word then names its file only
+// at run time, as a glob does. A quoted one stays quoted, and a quoted `*` is no glob; `${...}` and a `{ ...; }` command
+// group are left alone.
+const BRACE_GROUP_RX = /(?<!\$)\{([^{}\s]*)\}/g
+function braceAsGlob(own) {
+  for (let prev; prev !== own;) { prev = own; own = own.replace(BRACE_GROUP_RX, (m, body) => (body.includes(',') || body.includes('..') ? '*' : m)) }
+  return own
+}
 function readerRunTriggers(cmd, opts) {
   const segs = shellSegments(cmd, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })
   const flat = segs ? null : withoutHeredocs(cmd)
   const owns = segs ? segs.map((s) => s.own) : splitSegments(flat ?? cmd)
-  const t = { rg: false, rgNoPath: false, less: false, hash: false, glob: false, writes: false }
+  const t = { rg: false, rgNoPath: false, rgPaths: [], less: false, hash: false, glob: false, writes: false }
   const lessSet = []
   let pager = false
   let rgVar = false
   let rgWord = false
+  let rgZip = false
+  let pathSet = false
   for (const own of owns) {
     const words = wordsOf(own)
     if (!words.length && !(words.redirects?.length)) continue
@@ -4936,12 +4976,16 @@ function readerRunTriggers(cmd, opts) {
       const v = String(words[i].value)
       if (LESS_RUN_VAR_RX.test(v)) lessSet.push(v)
       if (RG_RUN_VAR_RX.test(v)) rgVar = true
+      if (PATH_SET_RX.test(v)) pathSet = true
       const n = wordName(words[i])
       // rg anywhere in the segment (behind env, xargs, find -exec, sudo ...), its option after it
       if (n === 'rg') {
         rgWord = true
-        if (words.slice(i + 1).some((w) => w.value === '--pre' || String(w.value).startsWith('--pre='))) t.rg = true
-        if (rgNamesNoPath(words, i)) t.rgNoPath = true
+        if (words.slice(i + 1).some((w) => RG_RUN_OPT_RX.test(String(w.value)))) t.rg = true
+        if (rgSearchesZip(words, i)) rgZip = true
+        const ops = rgOperands(words, i)
+        if (ops.none) t.rgNoPath = true
+        t.rgPaths.push(...ops.paths)
       }
       if (PAGERS.has(n)) {
         pager = true
@@ -4955,9 +4999,9 @@ function readerRunTriggers(cmd, opts) {
     if (name === 'hash' && hashRebinds(rest)) t.hash = true
     // the glob trigger needs a real segment: the loose split of an unreadable command cuts quoted text (a jq filter's
     // `[.id,...]`) into pieces that look like a glob command word (replay: every false denial left was this)
-    if (segs && globScriptRun(rest)) t.glob = true
+    if (segs && globScriptRun(own.includes('{') ? unwrapRun(shellWords(braceAsGlob(own)) ?? words).rest : rest)) t.glob = true
   }
-  if (rgVar && rgWord) t.rg = true
+  if ((rgVar && rgWord) || (rgZip && pathSet)) t.rg = true
   if (pager && lessSet.length) t.less = true
   return t
 }
@@ -4980,6 +5024,20 @@ function rgSearchesInstall(cmd, opts) {
   const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
   return above(root, cwd) || above(cwd, root)
 }
+// an rg path operand that is the install or one of its ancestors: rg searches the install as from such a cwd. A name known
+// only at run time (or relative after a cd the gate does not follow) counts as one; a glob is left to the strict hit check
+// above, which already reads a glob that can match the install or an ancestor.
+function rgPathAbove(paths, cmd, opts) {
+  const root = resolve(String(opts.root ?? INSTALL_ROOT))
+  const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
+  return paths.some((w) => {
+    let v = String(w.value)
+    if (w.dollar || w.dqDollar || /[$`\u0000]/.test(v)) return true
+    if (v === '~') v = homedir()
+    if (!v.startsWith('/') && !v.startsWith('~/') && DIR_CHANGE_RX.test(cmd)) return true
+    return above(resolve(cwd, expandHome(v)), root)
+  })
+}
 export function readerRunGap(command, opts = {}) {
   const cmd = String(command ?? '')
   const t = readerRunTriggers(cmd, opts)
@@ -4991,7 +5049,7 @@ export function readerRunGap(command, opts = {}) {
     try { inst = hitsIn(cmd, strictCtx(cmd, opts)).length > 0 } catch { inst = true }
   }
   if (db || inst) return db ? 'db' : 'install-file'
-  if (t.rg && t.rgNoPath && rgSearchesInstall(cmd, opts)) return 'install-file'
+  if (t.rg && ((t.rgNoPath && rgSearchesInstall(cmd, opts)) || rgPathAbove(t.rgPaths, cmd, opts))) return 'install-file'
   return null
 }
 
