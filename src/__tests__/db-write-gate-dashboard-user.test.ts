@@ -95,6 +95,15 @@ const WRITES = [
   "npm run dashboard-$'u'ser -- totp:off admin",
   'cd dist && NODE dashboard-user-cli.js totp:off admin',
   'node --no-warnings dist/d*.js totp:off admin',
+  // a command substitution inside double quotes, as the verb and as the script name (Abel 42099)
+  'node dist/dashboard-user-cli.js "$(echo totp:off)" admin',
+  'npm run dashboard-user -- "$(echo reset-password)" admin',
+  'node dist/dashboard-user-cli.js "$(cat /tmp/v)" admin',
+  'node dist/dashboard-user-cli.js "$(< /tmp/v)" admin',
+  'node dist/dashboard-user-cli.js "totp:$(echo off)" admin',
+  'node "$(echo dist/dashboard-user-cli.js)" totp:off admin',
+  'npm run "$(echo dashboard-user)" -- totp:off admin',
+  'tsx "scripts/$(echo dashboard-user).ts" remove bob',
 ]
 
 const PASSES = [

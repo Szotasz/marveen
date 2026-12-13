@@ -4708,8 +4708,8 @@ function dashboardUserCliWord(rest, w, i, textNames) {
   const before = rest.slice(0, i).map((p) => lastPart(p.value).toLowerCase())
   const afterJs = before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))
   // a script name with an ANSI-C quote ($'\x62', not decoded by the word reader), or from a variable in a command that
-  // names the CLI: read as the CLI (the verb rule decides)
-  if ((w.ansi || (w.dollar && textNames)) && (afterJs || before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p)))) return true
+  // names the CLI, also inside double quotes ("$(...)", marked dqDollar): read as the CLI (the verb rule decides)
+  if ((w.ansi || ((w.dollar || w.dqDollar) && textNames)) && (afterJs || before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p)))) return true
   const literal = last.startsWith('dashboard-user')
   if (!literal) {
     // a pattern counts only in the script's place (the first word after the last JS runner that is not an option): an
@@ -4738,7 +4738,7 @@ export function dashboardUserWrite(command, depth = 0) {
     if (at < 0) return false
     const verb = rest.slice(at + 1).find((w) => !w.value.startsWith('-'))
     if (!verb) return false
-    if (verb.dollar || DASHBOARD_USER_OPEN_RX.test(verb.value)) return true
+    if (verb.dollar || verb.dqDollar || DASHBOARD_USER_OPEN_RX.test(verb.value)) return true
     return /^[\w:-]+$/.test(verb.value) && !DASHBOARD_USER_READS.has(verb.value)
   })
 }
