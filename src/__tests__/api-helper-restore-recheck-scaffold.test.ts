@@ -179,6 +179,39 @@ describe('review R1: a restored block that the owner edited before the next scaf
     expect(existsSync(receipt)).toBe(false)
   })
 
+  it('hu to en self-contained: review R2: the language changes after the restore: the next launch pass copies no line of the old complete body after the END marker', () => {
+    const { name, file } = restoredBlock('self-contained', 'hu', 'language')
+    const completeHu = completeOf(name)
+    state.lang = 'en'
+    const launchEn = launchFor(name)
+    expect(completeOf(name)).not.toBe(completeHu)
+
+    ensure(name, launchEn)
+    const once = readFileSync(file, 'utf8')
+    expect(bodyOf(once)).toBe(shortOf(name, launchEn))
+    expect(afterEnd(once)).toBe('\n')
+    expect(once).toContain(`Owner line of ${name}.`)
+  })
+
+  it('hu self-contained: review R2: a stale "restored" mark (a pass wrote the shortened body back and its receipt rewrite did not reach the disk): a hand-written line moves after END once, and no line of the shortened body does', () => {
+    const { name, file, receipt, launch } = restoredBlock('self-contained', 'hu', 'stale-mark')
+    ensure(name, launch)
+    const fresh = { version: 1, short: shortOf(name, launch), full: completeOf(name) }
+    expect(receiptOf(receipt)).toEqual(fresh)
+    expect(bodyOf(readFileSync(file, 'utf8'))).toBe(shortOf(name, launch))
+    // The state after the failed rewrite: the file and the record hold the shortened body, the receipt still
+    // carries the mark of the restore.
+    writeFileSync(receipt, `${JSON.stringify({ ...fresh, restored: true })}\n`)
+    const hand = 'HAND-WRITTEN RULE written after the stale mark.'
+    writeFileSync(file, readFileSync(file, 'utf8').replace(end, `${hand}\n${end}`))
+
+    ensure(name, launch)
+    const once = readFileSync(file, 'utf8')
+    expect(bodyOf(once)).toBe(shortOf(name, launch))
+    expect(afterEnd(once)).toBe(`\n\n${hand}\n`)
+    expect(once).toContain(`Owner line of ${name}.`)
+  })
+
   it("canary: no template of the section's pass is a line-subsequence of another (the writer's rules rely on it)", () => {
     for (const lang of ['hu', 'en'] as const) {
       state.lang = lang

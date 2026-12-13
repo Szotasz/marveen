@@ -258,7 +258,7 @@ function recordBody(storeDir: string, file: string, name: string, body: string |
  * `legacyBody`, when supplied by a migrating section, recognizes its old template(s) with hand-line insertions
  * even without a full body record. Other sections retain the existing preservation policy.
  * `restoredBody`, when supplied by a section, is the generated body the section's launch fallback put back
- * into the file outside this writer (PR 3497): a block that differs from it was edited after that, and its
+ * into the file outside this writer (PR 3497): while the block is that body or was edited from it, its
  * lines are told apart from that body, whatever an older record says.
  * Returns true when the file was written.
  */
@@ -285,11 +285,13 @@ export function writeGeneratedClaudeMd(path: string, existing: string, updated: 
   const storedBody = typeof stored === 'object' && stored !== null && typeof stored.body === 'string' ? stored.body : undefined
   const recordHeld = oldBody !== null && storedBody !== undefined && isInsertionOf(oldBody, storedBody)
   const original = typeof stored === 'object' ? stored : fallback ?? stored
-  // Restored outside this writer and edited since: the record still names the shortened body, so only the
-  // restored body tells the generated lines from the hand-written ones (a deleted line is not copied back).
-  const restoredEdited = restoredBody !== undefined && oldBody !== null && oldBody !== restoredBody
+  // Restored outside this writer, and edited since or no longer a current template: the record still names the
+  // shortened body, so the restored body tells the generated lines from the hand-written ones (a deleted line
+  // is not copied back). Not while the record's body is held in the block and the restored one is not: a later
+  // pass wrote the shortened body back and the receipt kept the mark of the restore (a rewrite that failed).
+  const restoredIsBase = restoredBody !== undefined && oldBody !== null && (!recordHeld || isInsertionOf(oldBody, restoredBody))
   const recorded = exact !== undefined ? { body: exact }
-    : restoredEdited ? { body: restoredBody }
+    : restoredIsBase ? { body: restoredBody }
     : storedBody !== undefined && !recordHeld && baseline !== undefined ? { body: baseline }
     : original
   const { text, moved, dropped } = keepHandLines(existing, updated, name, recorded)
