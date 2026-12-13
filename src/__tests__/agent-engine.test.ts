@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CHANNEL_TOKEN_UNSET, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
 import { autoRestartSupportsEngine } from '../auto-restart.js'
 import { contextGuardSupportsEngine } from '../context-guard.js'
 import { detectPaneState, idleConsideringDimGhost } from '../pane-state.js'
@@ -525,5 +525,60 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       expect(() => preflightCodexHome(seatHomeWith(`relay-mixed-${identity}-`, mixedHeader, identity), relayWorkspace, {}, identity, relayOpts))
         .toThrow('codexSandbox=relay')
     }
+  })
+})
+
+// CODEXUI1213: the server-given Codex home, the login sign, and the model and effort values.
+describe('Codex home, login sign and launch values', () => {
+  it('codexHomeFor gives store/codex-homes/<name>, which the relay hides as part of store/', () => {
+    expect(codexHomeFor('pilot')).toBe(join(sandbox, 'store', 'codex-homes', 'pilot'))
+    for (const bad of ['', '.', '..', 'a/b', 'a\\b', 'a\0b']) expect(() => codexHomeFor(bad)).toThrow(/Codex home agent name/)
+  })
+
+  it('the server-given home passes the codexConfigDir check and the relay workspace check', () => {
+    const cfg = validateAgentEngine({ engine: 'codex', codexConfigDir: codexHomeFor('pilot') })
+    expect(cfg.codexConfigDir).toBe(codexHomeFor('pilot'))
+    expect(() => preflightCodexHome(cfg.codexConfigDir!, workspace, {}, 'seat', { profile: 'relay', agentName: 'pilot' })).not.toThrow()
+  })
+
+  it('codexHomeLoggedIn: only a regular auth.json counts, its content never matters', () => {
+    const h = join(sandbox, 'login-home')
+    mkdirSync(h, { recursive: true })
+    expect(codexHomeLoggedIn(h)).toBe(false)
+    expect(codexHomeLoggedIn(join(sandbox, 'no-such-home'))).toBe(false)
+    writeFileSync(join(h, 'auth.json'), '')
+    expect(codexHomeLoggedIn(h)).toBe(true)
+    rmSync(join(h, 'auth.json'))
+    fs.symlinkSync(join(sandbox, 'workspace'), join(h, 'auth.json'))
+    expect(codexHomeLoggedIn(h)).toBe(false)
+    rmSync(join(h, 'auth.json'))
+    mkdirSync(join(h, 'auth.json'))
+    expect(codexHomeLoggedIn(h)).toBe(false)
+  })
+
+  it('a launch value is argv-safe and only valid on codex; null and absent mean not set', () => {
+    expect(resolveCodexLaunchValue('codexModel', 'gpt-5.1-codex', 'codex')).toBe('gpt-5.1-codex')
+    expect(resolveCodexLaunchValue('codexEffort', 'x_HIGH.2', 'codex')).toBe('x_HIGH.2')
+    expect(resolveCodexLaunchValue('codexModel', 'a'.repeat(64), 'codex')).toBe('a'.repeat(64))
+    expect(resolveCodexLaunchValue('codexModel', undefined, 'codex')).toBeUndefined()
+    expect(resolveCodexLaunchValue('codexModel', null, 'claude')).toBeUndefined()
+    for (const bad of ['', ' ', 'a b', 'a"b', "a'b", 'a=b', 'a;b', '$(x)', 'a\nb', 'a'.repeat(65), 5, true, ['x']]) {
+      expect(() => resolveCodexLaunchValue('codexModel', bad, 'codex')).toThrow(/codexModel must be 1 to 64/)
+    }
+    expect(() => resolveCodexLaunchValue('codexEffort', 'high', 'claude')).toThrow(/codexEffort is only valid for engine=codex/)
+    expect(CODEX_LAUNCH_VALUE_RE.test('a-b.c_D9')).toBe(true)
+  })
+
+  it('validateAgentEngine carries them only when set, so an old config keeps its shape', () => {
+    const base = { engine: 'codex', codexConfigDir: '/opt/codex-home' }
+    expect(validateAgentEngine(base)).toEqual({ engine: 'codex', codexConfigDir: '/opt/codex-home', codexIdentity: 'seat', codexSandbox: 'relay' })
+    expect(validateAgentEngine({ ...base, codexModel: 'm', codexEffort: 'e' })).toEqual({ engine: 'codex', codexConfigDir: '/opt/codex-home', codexIdentity: 'seat', codexSandbox: 'relay', codexModel: 'm', codexEffort: 'e' })
+    expect(codexLaunchValues({ codexModel: 'm', codexEffort: null }, 'codex')).toEqual({ codexModel: 'm' })
+    expect(() => validateAgentEngine({ engine: 'claude', codexModel: 'm' })).toThrow(/only valid for engine=codex/)
+  })
+
+  it('the persisted agent-config.json never carries them: they live in the boundary store only', () => {
+    expect(omitDefaultCodexIdentity({ engine: 'codex', codexConfigDir: '/x', codexModel: 'm', codexEffort: 'e', keep: 1 }))
+      .toEqual({ engine: 'codex', codexConfigDir: '/x', keep: 1 })
   })
 })

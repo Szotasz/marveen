@@ -11,13 +11,13 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import {
-  codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox,
+  codexLaunchValues, codexRelayDir, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox,
   type AgentEngine, type AgentEngineConfig, type CodexIdentity, type CodexSandboxProfile,
 } from './agent-engine.js'
 
 export const ENGINE_BOUNDARY_FILE = 'agent-engine-boundary.json'
 /** The boundary keys. A launch-only field added later (e.g. a per-agent binary) joins this list, not agent-config.json. */
-export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox'] as const
+export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox', 'codexModel', 'codexEffort'] as const
 export type PendingField = 'engine' | 'codexSandbox'
 export type BoundaryOrigin = 'api' | 'migration' | 'import'
 
@@ -26,6 +26,9 @@ export interface BoundaryRecord {
   codexConfigDir?: string
   codexIdentity?: CodexIdentity
   codexSandbox?: CodexSandboxProfile
+  /** CODEXUI1213: launch-only owner values; absent = Codex's own default. */
+  codexModel?: string
+  codexEffort?: string
   /** Values the owner still has to confirm; the agent does not start while this is non-empty. */
   pending?: PendingField[]
   origin: BoundaryOrigin
@@ -76,6 +79,8 @@ export function boundaryConfigInput(record: BoundaryRecord): Record<string, unkn
   if (record.codexConfigDir !== undefined) out.codexConfigDir = record.codexConfigDir
   if (record.codexIdentity !== undefined) out.codexIdentity = record.codexIdentity
   if (record.codexSandbox !== undefined) out.codexSandbox = record.codexSandbox
+  if (record.codexModel !== undefined) out.codexModel = record.codexModel
+  if (record.codexEffort !== undefined) out.codexEffort = record.codexEffort
   return out
 }
 
@@ -93,6 +98,8 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
     if (config.codexConfigDir) record.codexConfigDir = config.codexConfigDir
     record.codexIdentity = config.codexIdentity
     record.codexSandbox = config.codexSandbox
+    if (config.codexModel !== undefined) record.codexModel = config.codexModel
+    if (config.codexEffort !== undefined) record.codexEffort = config.codexEffort
   }
   // A waiting sandbox belongs to a Codex start only: on any other engine there is nothing left to confirm (Samu 96096).
   const waiting = config.engine === 'codex' ? pending : pending.filter(field => field !== 'codexSandbox')
@@ -134,6 +141,7 @@ export function recordFromUnconfirmedConfig(config: Record<string, unknown>, opt
       codexConfigDir: resolveCodexConfigDir(config.codexConfigDir),
       codexIdentity: resolveCodexIdentity(config.codexIdentity, engine),
       codexSandbox: resolveCodexSandbox(config.codexSandbox, engine),
+      ...codexLaunchValues(config, engine),
     }
   } catch {
     return { engine: 'claude', pending: ['engine'], origin: opts.origin }

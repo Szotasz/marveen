@@ -79,6 +79,10 @@ beforeEach(() => {
   rmSync(join(sandbox, 'spool-victim'), { recursive: true, force: true })
   rmSync(join(sandbox, 'agents'), { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
+  // CODEXUI1213: a Codex start needs a login in its home; only the file's presence counts.
+  rmSync(codexConfigDir, { recursive: true, force: true })
+  mkdirSync(codexConfigDir, { recursive: true })
+  writeFileSync(join(codexConfigDir, 'auth.json'), '')
   seedAgentConfig(dir, name, join(sandbox, 'store'), ({
     // Explicit full-access: these tests pin the launcher dispatch, not the relay daemon (its own test is below).
     engine: 'codex', codexConfigDir, codexSandbox: 'full-access',
@@ -458,5 +462,57 @@ describe('engine boundary from the store at start', () => {
     expect(result.error).toContain("The agent's engine waits for the owner's confirmation")
     expect(launcherCalls()).toHaveLength(0)
     expect(sessionCalls()).toHaveLength(0)
+  })
+})
+
+// CODEXUI1213: no start without a login in the Codex home, and the model and effort reach the launcher from the store.
+describe('Codex login and launch values at start', () => {
+  const storeDir = join(sandbox, 'store')
+
+  it('a home without auth.json does not start: no launcher call, no tmux, the reason named', async () => {
+    rmSync(join(codexConfigDir, 'auth.json'))
+    const result = await startAgentProcess(name)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('has no login yet')
+    expect(result.error).toContain(codexConfigDir)
+    expect(launcherCalls()).toHaveLength(0)
+    expect(sessionCalls()).toHaveLength(0)
+  })
+
+  it('an auth.json that is a link is no login', async () => {
+    rmSync(join(codexConfigDir, 'auth.json'))
+    writeFileSync(join(sandbox, 'elsewhere-auth.json'), '')
+    symlinkSync(join(sandbox, 'elsewhere-auth.json'), join(codexConfigDir, 'auth.json'))
+    const result = await startAgentProcess(name)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('has no login yet')
+    expect(launcherCalls()).toHaveLength(0)
+  })
+
+  it('the store record gives the launcher its model and effort', async () => {
+    seedAgentConfig(dir, name, storeDir, { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    expect(await startAgentProcess(name)).toEqual({ ok: true })
+    expect(launcherCalls()[0].env).toEqual(expect.objectContaining({ MARVEEN_CODEX_MODEL: 'gpt-5.1-codex', MARVEEN_CODEX_EFFORT: 'high' }))
+  })
+
+  it('without them the launcher gets empty values, never an inherited one', async () => {
+    const before = { model: process.env.MARVEEN_CODEX_MODEL, effort: process.env.MARVEEN_CODEX_EFFORT }
+    process.env.MARVEEN_CODEX_MODEL = 'inherited-model'
+    process.env.MARVEEN_CODEX_EFFORT = 'inherited-effort'
+    try {
+      expect(await startAgentProcess(name)).toEqual({ ok: true })
+      expect(launcherCalls()[0].env).toEqual(expect.objectContaining({ MARVEEN_CODEX_MODEL: '', MARVEEN_CODEX_EFFORT: '' }))
+    } finally {
+      if (before.model === undefined) delete process.env.MARVEEN_CODEX_MODEL
+      else process.env.MARVEEN_CODEX_MODEL = before.model
+      if (before.effort === undefined) delete process.env.MARVEEN_CODEX_EFFORT
+      else process.env.MARVEEN_CODEX_EFFORT = before.effort
+    }
+  })
+
+  it('a model only the agent file names is not used', async () => {
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir, codexSandbox: 'full-access', codexModel: 'self-chosen' }))
+    expect(await startAgentProcess(name)).toEqual({ ok: true })
+    expect(launcherCalls()[0].env?.MARVEEN_CODEX_MODEL).toBe('')
   })
 })

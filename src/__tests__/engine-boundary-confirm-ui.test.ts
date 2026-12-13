@@ -47,8 +47,9 @@ describe('the engine boundary confirmation sends what it says', () => {
   it('the dialog names the set it sends: claude for the engine variant, full access for the other', () => {
     expect(text(HU, 'dialog_engine')).toContain('Claude')
     expect(text(EN, 'dialog_engine')).toContain('Claude')
-    expect(text(HU, 'dialog_full_access')).toContain('Teljes hozzáféréssel')
-    expect(text(EN, 'dialog_full_access')).toContain('full access')
+    // CODEXUI1213: the final full-access text (Marveen 96602) opens with the set's name.
+    expect(text(HU, 'dialog_full_access')).toMatch(/^Teljes hozzáférés:/)
+    expect(text(EN, 'dialog_full_access')).toMatch(/^Full access:/)
     const fn = APP.match(/async function confirmEngineBoundary\(agent\) \{[\s\S]*?\n\}/)![0]
     expect(fn).toContain('  const body = engineBoundaryConfirmBody(agent)\n')
     expect(fn).toContain('  const fullAccess = engineBoundaryFullAccess(agent)\n')
