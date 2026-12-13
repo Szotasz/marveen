@@ -156,7 +156,7 @@ function standIn(name: string, parent: string = tmpdir()): StandIn {
     "  const short = '\\n' + readFileSync(file + '.short', 'utf8') + '\\n'",
     "  if (!text.includes(full)) throw new Error('synthetic scaffold: no complete block to shorten')",
     '  writeFileSync(file, text.replace(full, () => short))',
-    '  recordApiHelperRestoreReceipt(file, full)',
+    '  recordApiHelperRestoreReceipt(file, full, short)',
     '}',
   ].join('\n'))
   const cli = join(projectRoot, 'synthetic-claude')
@@ -348,7 +348,10 @@ describe.each(SINK_NAMES)('launch sink %s', name => {
     expect(r.stderr).not.toContain(MESSAGE)
   })
 
-  it('f: no receipt and a shortened block: left as it is, the CLI still starts', () => {
+  // Declared limit (review R1, B1), not a guarantee: without a receipt the shortened guidance stays for this
+  // launch: a block the code shortened before the receipt existed, or a receipt the scaffold could not write.
+  // The restore script loads nothing but Node's builtins, so it cannot generate the complete text itself.
+  it('f (declared limit): no receipt and a shortened block: left as it is, the CLI still starts with the shortened guidance', () => {
     const t = rig(name)
     t.state('shortened-no-receipt')
     t.breakPreflight('missing-both')
@@ -383,7 +386,7 @@ describe.each(SINK_NAMES)('launch sink %s', name => {
     expect(readFileSync(t.file, 'utf8')).toBe(t.texts.shortened)
   })
 
-  it('i: the restore script missing as well: the CLI still starts', () => {
+  it('i (declared limit): the restore script missing as well: the CLI still starts with the shortened guidance', () => {
     const t = rig(name)
     t.state('shortened')
     t.breakPreflight('missing-both')

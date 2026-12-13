@@ -1,6 +1,6 @@
 // PR 3497: a block that is exactly a generated template carries no hand-written line, whatever the record says.
-import { afterAll, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeGeneratedClaudeMd } from '../web/generated-block-preserve.js'
@@ -80,4 +80,40 @@ it('control: a record whose body the block still holds comes first, so template 
   const result = readFileSync(file, 'utf8')
   expect(result.slice(0, result.indexOf(END) + END.length)).toBe(wrap(SHORT).trimEnd())
   expect(result.slice(result.indexOf(END) + END.length)).toBe('\n\nline A\nline B\nline C\n')
+})
+
+// Review R1 of 2026-12-13 (both legs): the owner edits the restored block before the next pass. The record still
+// names SHORT, so only the body the restore put back (the last argument, from the receipt's "restored") tells the
+// writer which lines are generated. These templates are the ambiguous kind: every line of SHORT is a line of FULL.
+// Measured 2026-12-13 15:34 on the unchanged candidate 3146cb17: the four cases red; green after the fix (15:43).
+describe('review R1: a restored block edited before the next pass, the restored body known to the pass', () => {
+  const templates = [FULL, SHORT]
+  const after = (text: string) => text.slice(text.indexOf(END) + END.length)
+  /** The pass shortens (recorded), the restore puts the complete block back, the owner edits it, the pass runs again. */
+  function pass(edited: string): string {
+    const { file, storeDir } = setup()
+    mkdirSync(storeDir)
+    writeGeneratedClaudeMd(file, wrap(FULL), wrap(SHORT), 'api-helper', storeDir, templates)
+    writeFileSync(file, wrap(edited))
+    writeGeneratedClaudeMd(file, wrap(edited), wrap(SHORT), 'api-helper', storeDir, templates, FULL)
+    const result = readFileSync(file, 'utf8')
+    expect(result.slice(0, result.indexOf(END) + END.length)).toBe(wrap(SHORT).trimEnd())
+    return after(result)
+  }
+
+  it('a line deleted: nothing is copied after the END marker', () => {
+    expect(pass(FULL.replace('line B\n', ''))).toBe('\n')
+  })
+
+  it('a line reworded: only the reworded line moves after the END marker', () => {
+    expect(pass(FULL.replace('line B\n', 'line B reworded\n'))).toBe('\n\nline B reworded\n')
+  })
+
+  it('a line replaced by a hand-written one: only that line moves after the END marker', () => {
+    expect(pass(FULL.replace('line B\n', 'HAND LINE\n'))).toBe('\n\nHAND LINE\n')
+  })
+
+  it("a hand-written line equal to the shortened template's pointer line: only that line moves after the END marker", () => {
+    expect(pass(`${FULL}pointer line\n`)).toBe('\n\npointer line\n')
+  })
 })

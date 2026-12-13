@@ -172,5 +172,6 @@ local-hooks/
 # VOICETOKENLEAK1101 PR-A1 (Dani 64941/2): the main agent's dashboard-API payload files (written in the project root)
 /api-*.txt
 
-# PR 3497: the launch fallback's receipt beside a CLAUDE.md
+# PR 3497: the launch fallback's receipt beside a CLAUDE.md, and the temp files of the restore that writes them
 CLAUDE.md.api-helper-restore.json
+CLAUDE.md*.tmp
