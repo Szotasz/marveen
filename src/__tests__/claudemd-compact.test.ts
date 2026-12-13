@@ -200,7 +200,8 @@ function blockOf(text: string, id: string): string | null {
   const j = text.indexOf(end(id))
   return i < 0 || j < 0 ? null : text.slice(i + begin(id).length + 1, j - 1)
 }
-const longestLine = (s: string) => s.split('\n').reduce((a, b) => (b.length > a.length ? b : a), '')
+// Lines that carry the (platform-dependent, long) temp path are kept in both bodies by design: not a candidate.
+const longestLine = (s: string) => s.split('\n').filter((l) => !l.includes(tmpRoot)).reduce((a, b) => (b.length > a.length ? b : a), '')
 const dirOf = (n: string) => (n === MAIN ? tmpRoot : join(tmpRoot, 'agents', n))
 const claudeMd = (n: string) => readFileSync(join(dirOf(n), 'CLAUDE.md'), 'utf-8')
 const detailsPath = (n: string) => join(dirOf(n), 'CLAUDE-details.md')
@@ -269,7 +270,8 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
       const block = blockOf(md, s.id)!
       const heading = full.split('\n')[0].replace(/^#+\s*/, '')
       expect([s.id, block.split('\n').at(-1)]).toEqual([s.id, `Teljes szöveg: ${detailsPath(n)}, "${heading}" szakasz.`])
-      expect([s.id, block.length < full.length]).toEqual([s.id, true])
+      // the pointer line carries the details path, whose length is the platform's: measure the body without it
+      expect([s.id, block.split('\n').slice(0, -1).join('\n').length < full.length]).toEqual([s.id, true])
       expect([s.id, md.includes(longestLine(full))]).toEqual([s.id, false])
       expect([s.id, blockOf(details, s.id)]).toEqual([s.id, full])
     }
