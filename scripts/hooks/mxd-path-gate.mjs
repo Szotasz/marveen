@@ -58,6 +58,15 @@ export function supportTokenPaths() {
   return [join(homedir(), '.marveen', 'support', SUPPORT_TOKEN_NAME)]
 }
 
+// CODEXHOMESGATE1213 (Dani's review of #3514, Samu 96794): the per-agent Codex homes (agent-engine.ts codexHomeFor:
+// <install>/store/codex-homes/<name>), where a Codex agent's login (auth.json) lives. A Claude sub-agent has no reason
+// to name them: the dashboard writes the login, the Codex agent's own process reads it, and a relay-mode Codex box
+// hides the folder already. The same rules as for a run dir, read and write alike, with the folder as the protected
+// path. The install root is this file's own (scripts/hooks/ -> two up).
+export function codexHomesPaths() {
+  return [resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'codex-homes')]
+}
+
 // Caps: a command is read at most this deep and this wide; past them the narrowed raw rule decides (budgetRule).
 const MAX_DEPTH = 8
 const MAX_TEXTS = 400
@@ -744,7 +753,7 @@ function namesSupportToken(text) {
 }
 
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
-// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths: tests only.
+// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
@@ -758,11 +767,14 @@ export function gateDecision(toolName, toolInput, opts = {}) {
   }
   if (texts.some((t) => namesSupportToken(t))) return { deny: true, reason: 'support-token' }
   const token = decideFor(toolName, toolInput, opts, opts.supportTokenPaths ?? supportTokenPaths(), SUPPORT_BUDGET_RX)
-  if (!token.deny) return token
-  return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  if (token.deny) return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  const codex = decideFor(toolName, toolInput, opts, opts.codexHomesPaths ?? codexHomesPaths(), CODEX_BUDGET_RX)
+  if (!codex.deny) return codex
+  return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
 }
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
+const CODEX_BUDGET_RX = /codex-homes/i
 
 // PATHGATESLOWFS1210: the same decision with the real paths resolved in a child against one deadline. A first pass,
 // with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
@@ -827,10 +839,17 @@ export const DENY_MSG = {
     'fajlnev helyett az allando nevere keress (SUPPORT_TOKEN_FILE).' + LIMIT,
   'support-ancestor': 'support-kapu: rekurziv olvasas (grep -r, rg, find, tar, cp -r, Grep eszkoz) a support-token ' +
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
+  'codex-home': 'codex-kapu (CODEXHOMESGATE1213): a hivas egy Codex-ugynok home-mappajat (store/codex-homes) olvasna, ' +
+    'irna vagy mintaval erne el. Ott all a Codex-ugynok belepese (auth.json); sub-agensnek ide nincs ut: a belepest a ' +
+    'dashboard irja, a Codex-ugynok sajat folyamata olvassa. Ha egy Codex-ugynok allapota kell, kerd a fo agenst.' + LIMIT,
+  'codex-ancestor': 'codex-kapu (CODEXHOMESGATE1213): a keresett mappat perjellel add meg (grep -rn MINTA src/ vagy ' +
+    './src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, rg, find, tar, ' +
+    'cp -r, Grep eszkoz) a store/codex-homes egy szulo-mappajan, es perjel nelkuli mappa-argumentumnal a kapu a cwd ' +
+    'bejarasat latja: igy a Codex-belepesek is beolvasodnanak.' + LIMIT,
 }
 // PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
 // Only on a denial a path decided: an env or entry-point denial reads no real path.
-const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor'])
+const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor'])
 export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
 
 // One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
