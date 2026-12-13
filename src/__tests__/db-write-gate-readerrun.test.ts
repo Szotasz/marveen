@@ -199,6 +199,13 @@ describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
     ['a number before k', 'less -z5k@W@/k @DB@'],
     ['a negative number before k', 'less -z-5k@W@/k @DB@'],
     ['a # option before k', 'less -#5k @W@/k @DB@'],
+    // less closes a string value at `$` and reads the cluster on
+    ['k after a prompt closed by $', "less '-Px$k@W@/k' @DB@"],
+    ['k after an escaped $', 'less -Px\\$k@W@/k @DB@'],
+    ['k after a search pattern closed by $', "less '-pfoo$k@W@/k' @DB@"],
+    ['k after a colour closed by $', "less '-Dd+r$k@W@/k' @DB@"],
+    ['k after two closed values', "less '-Px$Py$k@W@/k' @DB@"],
+    ['more, k after a prompt closed by $', "more '-Px$k@W@/k' @DB@"],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
@@ -213,6 +220,8 @@ describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
     // stated limit (replay: 17 false denials): a PATH set before a plain reader is not judged here
     ['a path array, rg without -z', 'path=(./bin $path); rg -n foo @DB@ | head -c 1'],
     ['a number option alone', 'less -z5 @DB@ | head -c 1'],
+    ['a prompt closed by $ with no k after it', "less '-Px$R' @DB@ | head -c 1"],
+    ['k after a prompt closed by $ on an unprotected file', "less '-Px$k@W@/k' /tmp/notes.txt"],
     ['a long option with a k', 'less --no-keypad @DB@ | head -c 1'],
   ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
 })
