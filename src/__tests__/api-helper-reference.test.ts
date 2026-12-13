@@ -74,7 +74,7 @@ for (const lang of ['hu', 'en'] as const) describe(`${lang} launch fallback rest
     const expected = join(dir, 'expected-full.md')
     const marker = join(dir, 'cli-marker')
     writeFileSync(expected, restored)
-    const prefix = apiHelperLaunchPrefix(root, name, '', '/synthetic/claude', target)
+    const prefix = apiHelperLaunchPrefix(root, name, '', '/synthetic/claude', target, file)
     expect(prefix).toBe('')
     // The synthetic CLI checks the full instructions before recording success.
     execFileSync('/bin/sh', ['-c', `${prefix}cmp "$1" "$2" && printf launched > "$3"`, 'synthetic-cli', file, expected, marker], { env: { PATH: '/usr/bin:/bin' } })

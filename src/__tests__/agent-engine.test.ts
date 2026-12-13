@@ -90,12 +90,24 @@ describe('per-agent engine pilot', () => {
       const flags = new Function(...names, 'disallowedToolsFlag', 'return `' + AGENT_HELPER_FLAGS + '`.trimEnd()')(...actualValues, tools)
       expect(flags).toBe(`--continue ${skip}--model 'synthetic-model' --disallowedTools 'Write,Edit' --channels plugin:telegram@claude-plugins-official --settings '/synthetic/settings file.json'`)
       const target = { host: null, runAsUser: null }
-      const prefix = apiHelperLaunchPrefix('/synthetic/project', 'worker', flags, '/bin/claude', target)
-      const actual = new Function(...names, 'apiHelperLaunchPrefix', 'PROJECT_ROOT', 'name', 'apiHelperFlags', 'startTarget', `return ${current}`)(...actualValues, apiHelperLaunchPrefix, '/synthetic/project', 'worker', flags, target)
-      const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools()).replace('<codeModeEnv>', '<connectorsHuEnv><codeModeEnv>')
-      expect(prefix).toContain("'worker' '/bin/claude' " + flags + ' && ')
-      expect(actual).toBe(original.replace(' && /bin/claude ', ' && ' + prefix + '/bin/claude '))
-      expect(actual.split(prefix)).toHaveLength(2)
+      const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+      // PR 3497: the only extra bytes are the non-fatal preflight group after cd. A failed or
+      // missing preflight restores from the receipt beside the CLAUDE.md (the main agent's at the
+      // project root, a worker's in its own directory), and even a missing restore script does not
+      // stop the CLI. The final CLI flags are the same as before the change.
+      for (const [agentName, mainId, claudeMd] of [
+        ['worker', 'chief', '/synthetic/project/agents/worker/CLAUDE.md'],
+        ['chief', 'chief', '/synthetic/project/CLAUDE.md'],
+      ] as const) {
+        const prefix = apiHelperLaunchPrefix('/synthetic/project', agentName, flags, '/bin/claude', target, claudeMd)
+        expect(prefix).toBe(`{ ${quote(process.execPath)} '/synthetic/project/dist/web/api-helper-launch.js' '${agentName}' '/bin/claude' ${flags} || ${quote(process.execPath)} '/synthetic/project/scripts/api-helper-restore.cjs' '${claudeMd}' || :; } && `)
+        const agentDir = (n: string) => join('/synthetic/project/agents', n)
+        const actual = new Function(...names, 'apiHelperLaunchPrefix', 'PROJECT_ROOT', 'name', 'apiHelperFlags', 'startTarget', 'MAIN_AGENT_ID', 'join', 'agentDir', `return ${current}`)(
+          ...actualValues, apiHelperLaunchPrefix, '/synthetic/project', agentName, flags, target, mainId, join, agentDir)
+        const original = new Function(...names, `return ${golden}`)(...actualValues).replace("--model 'synthetic-model'", "--model 'synthetic-model'" + tools()).replace('<codeModeEnv>', '<connectorsHuEnv><codeModeEnv>')
+        expect(actual).toBe(original.replace(' && /bin/claude ', ' && ' + prefix + '/bin/claude '))
+        expect(actual.split(prefix)).toHaveLength(2)
+      }
     }
 
     // The shell entry point is for the channel owner; it must stay untouched.
