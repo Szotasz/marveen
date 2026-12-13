@@ -134,7 +134,8 @@ in, not the one an earlier `cd` of the same command moved to.
 glob included) is denied when a segment of it:
 - gives `rg` an option that runs a program, or searches compressed files under a `PATH` (or zsh `path`) the command sets;
 - runs `less` or `more` under a preprocessor, key file or option the command itself sets: on the command line (an
-  abbreviated long option included), in a variable (`MORE` and `LESS_IS_MORE` included), through a `HOME` or
+  abbreviated long option included; any `k` in an option word fails closed, `--no-keypad` and a `k` in a prompt text
+  included), in a variable (`MORE` and `LESS_IS_MORE` included), through a `HOME` or
   `XDG_CONFIG_HOME` that moves the default key file, or by naming a default key file it may have written first;
 - binds a name with `hash` (the bash or the zsh form) or zsh's `commands` table to anything but that name's own system
   program;

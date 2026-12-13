@@ -206,6 +206,37 @@ describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
     ['k after a colour closed by $', "less '-Dd+r$k@W@/k' @DB@"],
     ['k after two closed values', "less '-Px$Py$k@W@/k' @DB@"],
     ['more, k after a prompt closed by $', "more '-Px$k@W@/k' @DB@"],
+    // any k in a short-option word: less 668 reads on past ~, +, ?, a space and a closed value (Samu 41985)
+    ['k after a tilde', 'less -~k@W@/k @DB@'],
+    ['k after a tilde, quoted', "less '-~k@W@/k' @DB@"],
+    ['k after a reset prefix', 'less -+Rk@W@/k @DB@'],
+    ['k after a question mark', "less '-?k@W@/k' @DB@"],
+    ['k after a number and a space in one word', "less '-h5 k@W@/k' @DB@"],
+    ['k after a closed value and a tilde', "less '-Pa$~k@W@/k' @DB@"],
+    ['more, k after a tilde', 'more -~k@W@/k @DB@'],
+    // after `$` less reads the rest of the word as LESS text: a space, a tab, a long option (Dani 41986)
+    ['k after a closed prompt and a space', "less '-Px$ k@W@/k' @DB@"],
+    ['k after a closed prompt and a tab', "less '-Px$\tk@W@/k' @DB@"],
+    ['k after a long prompt closed by $', "less '--prompt=x$k@W@/k' @DB@"],
+    ['k after a long tag closed by $', "less '--tag=foo$k@W@/k' @DB@"],
+    ['k after a long pattern closed by $', "less '--pattern=foo$k@W@/k' @DB@"],
+    ['k after a long colour closed by $', "less '--color=d+r$k@W@/k' @DB@"],
+    ['k after a long log file closed by $', "less '--log-file=lf$k@W@/k' @DB@"],
+    ['k after a long shift closed by $', "less '--shift=4$k@W@/k' @DB@"],
+    ['-k after a long prompt closed by $ and a space', "less '--prompt=x$ -k@W@/k' @DB@"],
+    ['a key file option after a long prompt closed by $', "less '--prompt=x$--lesskey-file=@W@/k' @DB@"],
+    ['a key file option after a closed prompt and a space', "less '-Px$ --lesskey-file=@W@/k' @DB@"],
+    ['more, k after a closed prompt and a space', "more '-Px$ k@W@/k' @DB@"],
+    ['more, k after a long prompt closed by $', "more '--prompt=x$k@W@/k' @DB@"],
+    // a long option reads on with no `$` at all (Samu 41987)
+    ['k after a long number option', 'less --shift=4k@W@/k @DB@'],
+    ['k after a long window option', 'less --window=5k@W@/k @DB@'],
+    ['k after a long switch and a space', "less '--tilde k@W@/k' @DB@"],
+    ['-k after a long switch and a space', "less '--quit-if-one-screen -k@W@/k' @DB@"],
+    // fails closed: a k that less reads as a value, or a long option with a k (stated cost, Samu 41987)
+    ['a k inside a prompt value', 'less -Pxk @DB@'],
+    ['a k inside a colour value', 'less -Ddk @DB@'],
+    ['a long option with a k', 'less --no-keypad @DB@'],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
@@ -221,8 +252,12 @@ describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
     ['a path array, rg without -z', 'path=(./bin $path); rg -n foo @DB@ | head -c 1'],
     ['a number option alone', 'less -z5 @DB@ | head -c 1'],
     ['a prompt closed by $ with no k after it', "less '-Px$R' @DB@ | head -c 1"],
+    ['a tilde option alone', 'less -~ @DB@ | head -c 1'],
     ['k after a prompt closed by $ on an unprotected file', "less '-Px$k@W@/k' /tmp/notes.txt"],
-    ['a long option with a k', 'less --no-keypad @DB@ | head -c 1'],
+    // a value given as its own word starts with no `-`: less does not read it as options (Dani F4/F5)
+    ['a prompt value as its own word', "less -P 'x$k@W@/k' @DB@ | head -c 1"],
+    ['a long prompt value as its own word', "less --prompt 'x$k@W@/k' @DB@ | head -c 1"],
+    ['a long option with no k', 'less --quit-if-one-screen @DB@ | head -c 1'],
   ])('%s passes', (_, c) => { expect(bash(c)).toEqual({ deny: false }) })
 })
 

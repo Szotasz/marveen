@@ -4853,8 +4853,11 @@ const LESS_RUN_VAR_RX = /^(?:LESS|MORE|LESS_IS_MORE|LESSOPEN|LESSCLOSE|LESSKEY|L
 // less's default key files (less 668: ~/.lesskey, $XDG_CONFIG_HOME/lesskey, ~/.config/lesskey, the system sysless): a command
 // that names one beside a pager may have written it first
 const LESS_KEY_FILE_RX = /(?:^|\/)(?:\.lesskey|lesskey|\.less|sysless|syslesskey)$/
-// a short cluster reaches k, also after a string value closed by `$` (less ends -P/-p/-D/... values there and reads on)
-const LESS_RUN_OPT_RX = /^(?:-(?!-)(?:[^$]*\$)*[A-Za-z0-9#.,-]*k|--lessk)/
+// a k ANYWHERE in a pager word that starts with `-`: less 668 reads a cluster on past numbers, `$`-closed values, `~`, `+`,
+// `?` and spaces, and a long option on past `=value` and a space, so no class can follow it; every key-file path (-k,
+// --lesskey-file, --lesskey-src, --lesskey-content) holds a k in that word, so any k fails closed (--no-keypad, a k in a
+// prompt text included). A value given as its own word (-P 'x$k') starts with no `-`: less does not read it as options
+const LESS_RUN_OPT_RX = /^-[\s\S]*k/
 const RG_RUN_VAR_RX = /^RIPGREP_CONFIG_PATH(?:=|$)/
 // rg's options that name a program it runs (ripgrep 15: the preprocessor, and the hostname program it runs at start)
 const RG_RUN_OPT_RX = /^--(?:pre|hostname-bin)(?:=|$)/
