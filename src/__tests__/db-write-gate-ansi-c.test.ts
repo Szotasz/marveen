@@ -147,6 +147,8 @@ describe('ansiCSpans: where the shell expands the quoting', () => {
     expect(ansiCSpans("echo `rm a\\$'b'`")).toBeNull()
     expect(kinds("echo `echo \\$HOME` $'c'")).toEqual(['ansi:c'])
     expect(ansiCSpans("echo `echo '`; rm a$'b' # '`")).toBeNull()
+    // a heredoc still pending when the body spans a newline: where its body lines end is not followed
+    expect(ansiCReadings("cat <<T `true\nrm x$'.json'\nT\n`\nT")).toBe('undecidable')
   })
 })
 
