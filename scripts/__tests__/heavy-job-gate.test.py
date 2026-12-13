@@ -21,6 +21,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import signal
@@ -1267,6 +1268,7 @@ def main():
     short_lane()
     file_modes_and_cmd_cut()
     side_lane()
+    side_lane_nested()
     cap_hint()
 
     print()
@@ -2602,6 +2604,55 @@ def hint_side_lane(td, py):
     ok = (side_st.get("side_lane") is True and "max_mem_hint" not in side_fin
           and "side_lane" not in q.line("M", "start") and main_fin.get("max_mem_hint") == "256M")
     return ok, (side_st, side_fin, main_fin)
+
+
+def side_lane_nested():
+    """A nested call whose outer job holds a SIDE slot (.side2) while the main lane is held by
+    someone else: verified by token + scope; a wrong token, or the side lane off, is not."""
+    unit, tok = "heavy-job-1-1", "cafe1234"
+    with tempfile.TemporaryDirectory() as td:
+        E = Env(td)
+        marker = os.path.join(td, "ran")
+        fds = []
+        for path, token in ((E.lock, "main0000"), (E.lock + ".side2", tok)):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.write(fd, ("token=%s pid=1 unit=%s since=x label=outer\n" % (token, unit)).encode())
+            fds.append(fd)
+
+        def call(token, side):
+            saved, saved_cg = dict(os.environ), gate.self_cgroup_parts
+            e = E.env(HEAVY_JOB_ACTIVE="1", HEAVY_JOB_TOKEN=token, HEAVY_JOB_SIDE_LANE=side)
+            os.environ.clear()
+            os.environ.update(e)
+            gate.self_cgroup_parts = lambda: ["user.slice", unit + ".scope"]
+            try:
+                rc = gate.main(["--wait-sec", "1", "--", "touch", marker])
+            finally:
+                gate.self_cgroup_parts = saved_cg
+                os.environ.clear()
+                os.environ.update(saved)
+            ev = [e for e in E.events() if e["event"].startswith("nested")]
+            return rc, ev[-1] if ev else None, os.path.exists(marker)
+        rc, ev, ran = call(tok, "1")
+        check("side lane nested: matching token + scope in the .side2 lock -> verified, command runs",
+              rc == 0 and ran and ev and ev["event"] == "nested", (rc, ev, ran))
+        if ran:
+            os.unlink(marker)
+        rc, ev, ran = call("deadbeef", "1")
+        check("side lane nested: a token no lock carries -> refused 73, nested_unverified, command not run",
+              rc == 73 and not ran and ev and ev["event"] == "nested_unverified", (rc, ev, ran))
+        rc, ev, ran = call(tok, "0")
+        check("side lane nested: the side lane off -> the .side2 lock is not read, refused 73",
+              rc == 73 and not ran and ev and ev["event"] == "nested_unverified", (rc, ev, ran))
+        for fd in fds:
+            os.close(fd)
+    # liveGatedJobs() in the dashboard lists the slot locks by hand: it must name the same ones
+    ts = open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "web", "heavy-job-owner.ts")).read()
+    ts_slots = re.findall(r"\$\{paths\.lock\}(\.side\d*)", ts)
+    gate_slots = [p[len(gate.lock_path()):] for p in gate.side_lock_paths()]
+    check("side lane: the dashboard's slot-lock list matches the gate's side_lock_paths()",
+          ts_slots == gate_slots, (ts_slots, gate_slots))
 
 
 def cap_hint():
