@@ -383,6 +383,8 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
   })
   it('a form only the text-alone rule catches: a backslash-newline before # hides a heredoc from the scan', () => {
     expect(denied(`echo a${B}\n#' '; bash <<EOF\nrm ${name}${B}$'.json'\nEOF`)).toBe(true)
+    // \$ before a bare " (bash and zsh both run kitalalt.json from it): only this rule sees it
+    expect(denied(`echo a${B}\n#' '; bash <<EOF\nrm ${name}${B}$".json"\nEOF`)).toBe(true)
   })
   it('a program that hands its words to a shell later, the name written with \\$\'...\' in "..." or with \\$\\\'...\\\': denied', () => {
     expect(denied(`watch -n1 "rm ${name}${B}$'.json'"`)).toBe(true)
@@ -392,6 +394,7 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
   })
   it('a form only the text-alone rule catches: a backslash-newline before # hides a backtick from the scan', () => {
     expect(denied(`echo a${B}\n#' ' \`rm ${name}${B}$'.json'\``)).toBe(true)
+    expect(denied(`echo a${B}\n#' ' \`rm ${name}${B}$".json"\``)).toBe(true)
   })
   it('more sets of spans than the limit: denied', () => {
     expect(denied('echo ' + "$'x".repeat(17) + "'", 'work')).toBe(true)
