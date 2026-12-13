@@ -10,6 +10,8 @@ import {
   wrapChannelInbound,
   wrapCompanionInbound,
   COMPANION_INBOUND_PREAMBLE,
+  wrapGromzoInbound,
+  GROMZO_INBOUND_PREAMBLE,
   UNTRUSTED_PREAMBLE,
   TRUSTED_PEER_PREAMBLE,
   CHANNEL_INBOUND_PREAMBLE,
@@ -19,7 +21,7 @@ import {
 } from '../prompt-safety.js'
 import { isTrustedPeer } from '../team-trust.js'
 import { MAIN_AGENT_ID, OWNER_NAME } from '../config.js'
-import { COMPANION_SENDER_ID } from './sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID } from './sanitize.js'
 import { isKnownAgent, readAgentChannelProvider } from './agent-config.js'
 import { readAgentTeam } from './agent-team.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../channel-coordinator/ingest.js'
@@ -41,7 +43,9 @@ const CHANNEL_COORDINATOR_AGENTS = new Set<string>(
 // channel-inbound, but its own category: channel-inbound content goes through verbatim and the delivery reads voice
 // file ids and chat ids out of it, which a typed text must never be able to plant. The server builds this envelope and
 // escapes the text (wrapCompanionInbound).
-export type AgentMessageCategory = 'channel-inbound' | 'companion-inbound' | 'trusted-peer' | 'untrusted' | 'federated'
+// 'gromzo-inbound' (CODEXGROMZOCH1213): the verified owner typing in Gromzo, for a relay-mode Codex agent whose Gromzo
+// connection the dashboard holds. The companion's shape: the server builds the envelope and escapes the text.
+export type AgentMessageCategory = 'channel-inbound' | 'companion-inbound' | 'gromzo-inbound' | 'trusted-peer' | 'untrusted' | 'federated'
 
 // True when this sender id earns the channel-inbound envelope -- "the owner is
 // speaking here, a reply is expected". Exported because /api/messages is NOT
@@ -63,7 +67,7 @@ export type AgentMessageCategory = 'channel-inbound' | 'companion-inbound' | 'tr
 // elsewhere): no other write path may mint it either.
 export function isChannelInboundSender(fromAgent: string): boolean {
   const id = sanitizeAgentIdent(fromAgent)
-  return CHANNEL_COORDINATOR_AGENTS.has(id) || id === COMPANION_SENDER_ID
+  return CHANNEL_COORDINATOR_AGENTS.has(id) || id === COMPANION_SENDER_ID || id === GROMZO_OWNER_SENDER_ID
 }
 
 
@@ -229,6 +233,7 @@ export function classifySenderId(
   if (!safeFrom) return null
   if (CHANNEL_COORDINATOR_AGENTS.has(safeFrom)) return { category: 'channel-inbound', safeFrom }
   if (safeFrom === COMPANION_SENDER_ID) return { category: 'companion-inbound', safeFrom }
+  if (safeFrom === GROMZO_OWNER_SENDER_ID) return { category: 'gromzo-inbound', safeFrom }
   if (isTrustedPeer(fromAgent, toAgent, { mainAgentId: MAIN_AGENT_ID, isKnownAgent, readAgentTeam })) {
     return { category: 'trusted-peer', safeFrom }
   }
@@ -246,7 +251,7 @@ export type ClassifiableRow = SignedRowFields & { inbound_sig?: string | null }
 export function classifyAgentMessage(row: ClassifiableRow): { category: AgentMessageCategory; safeFrom: string } | null {
   const cls = classifySenderId(row.from_agent, row.to_agent)
   // The owner's voice either way: the channel lanes and the desktop companion (FIGURAKULCS1125) need the signature.
-  if (!cls || (cls.category !== 'channel-inbound' && cls.category !== 'companion-inbound')) return cls
+  if (!cls || (cls.category !== 'channel-inbound' && cls.category !== 'companion-inbound' && cls.category !== 'gromzo-inbound')) return cls
   const signed = rowSigOk(row)
   if (signed && !signedRowReplayed(row.id)) return cls
   logger.warn({ id: row.id, from: cls.safeFrom, to: row.to_agent, signed, sigPresent: row.inbound_sig != null },
@@ -301,6 +306,11 @@ export function wrapAgentMessageForDelivery(
     // The msg_id rides in the prefix, so the agent can close the row; the source names the key (server-written).
     const idSuffix = msgId != null ? ` [msg_id:${msgId}]` : ''
     return { wrapped: wrapCompanionInbound(originNote, content), prefix: `${COMPANION_INBOUND_PREAMBLE}${idSuffix}\n${ownerRedelivery}` }
+  }
+  if (category === 'gromzo-inbound') {
+    // CODEXGROMZOCH1213: the owner's Gromzo message, as a user message; the row holds the raw text only.
+    const idSuffix = msgId != null ? ` [msg_id:${msgId}]` : ''
+    return { wrapped: wrapGromzoInbound(content), prefix: `${GROMZO_INBOUND_PREAMBLE}${idSuffix}\n${ownerRedelivery}` }
   }
   const idSuffix = msgId != null ? `, msg_id:${msgId}` : ''
   // Freshness/supersession heads-up appended AFTER the closing bracket of the

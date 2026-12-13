@@ -5,9 +5,11 @@
 // Codex has no channel notifications. So the dashboard (outside every sandbox) holds the agent's ONE agent.sock
 // connection here:
 // - inbound: recv -> the message is written to the agent's spool on disk first (only then is it taken) -> an
-//   inter-agent row the server signs (createAgentMessage) -> the message router types it into the Codex pane with the
-//   existing envelope: the verified owner's plain text as the owner's channel message (telegram-coordinator lane),
-//   everything else from "gromzo", which the router frames untrusted;
+//   inter-agent row the server signs (createAgentMessage) -> the message router types it into the Codex pane: the
+//   verified owner's plain text from GROMZO_OWNER_SENDER_ID ('gromzo-inbound': the server builds the envelope and
+//   escapes the text at delivery, as for the desktop companion), everything else from GROMZO_SENDER_ID, which the
+//   router frames untrusted. Owner and verified come from mxd's frame fields only, never from the text. The spool
+//   entry is deleted as soon as the row is written: the owner's text stays on disk only between recv and the row;
 // - outbound: the agent's reply and typing shim tools reach the dashboard through the relay daemon
 //   (routes/gromzo-relay.ts), which runs the fleet freeze and the outgoing-copy gate and then sends here.
 // First round (Marveen 96596, K2): the owner DM only (owner scope). Attachments, voice, decision cards and team rooms
@@ -19,14 +21,10 @@ import net from 'node:net'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { PROJECT_ROOT } from '../config.js'
-import { COORDINATOR_AGENT_ID } from '../channel-coordinator/ingest.js'
-import { neutralizeChannelTags } from '../channel-coordinator.js'
-import { createAgentMessage, getDb, hasAgentMessageContaining } from '../db.js'
+import { createAgentMessage, getDb } from '../db.js'
 import { logger } from '../logger.js'
 import { gromzoTokenFile, MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
-
-/** The sender id of a Gromzo message that is not the verified owner's plain text: the router frames it untrusted. */
-export const GROMZO_UNTRUSTED_SENDER = 'gromzo'
+import { GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID } from './sanitize.js'
 
 /** One message as mxd's agent.sock hands it out (marveen-mxd agent_sock.rs Incoming); only the fields read here. */
 export interface MxdIncoming {
@@ -59,10 +57,6 @@ function cleanName(n: unknown): string {
   return (typeof n === 'string' ? n : '').replace(/[^\p{L}\p{N} .,'()_-]/gu, '').trim().slice(0, 64)
 }
 
-function escapeUntrusted(t: string): string {
-  return t.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-}
-
 /** What a message that is not the owner's plain text says it is, without its payload ids. */
 function leftOutLine(m: MxdIncoming): string {
   if (m.voice !== undefined) return '[a voice-assistant message: not delivered as the owner\'s words in this channel]'
@@ -72,26 +66,22 @@ function leftOutLine(m: MxdIncoming): string {
   return ''
 }
 
-/** The row the router delivers: sender id, content. `ref` is the spool entry's id, kept in the block for dedup. */
-export function renderForCodex(m: MxdIncoming, ref: string): { from: string; content: string; owner: boolean } {
-  if (isOwnerPlainText(m)) {
-    const attrs = ['source="gromzo"', `ref="${ref}"`]
-    if (LEDGER_KEY_RE.test(String(m.chat))) attrs.push(`chat_id="${m.chat}"`)
-    if (LEDGER_KEY_RE.test(String(m.msg))) attrs.push(`message_id="${m.msg}"`)
-    attrs.push('sender_role="owner"', 'verified="true"')
-    const body = neutralizeChannelTags((m.body as string) || '(empty message)')
-    return { from: COORDINATOR_AGENT_ID, owner: true, content: `<channel ${attrs.join(' ')}>\n${body}\n</channel>\nReply with the marveen_gromzo_reply tool.` }
-  }
+/** The row the router delivers: sender id and content. The owner's row is the raw text (the envelope is built and the
+ *  text escaped at delivery, prompt-safety.ts wrapGromzoInbound); any other row is a plain description the router
+ *  wraps as untrusted data. */
+export function renderForCodex(m: MxdIncoming): { from: string; content: string; owner: boolean } {
+  if (isOwnerPlainText(m)) return { from: GROMZO_OWNER_SENDER_ID, owner: true, content: (m.body as string) || '(empty message)' }
   const owner = m.sender_role === 'owner' && m.verified === true
-  const reason = owner ? 'the owner, in a form this channel does not deliver as their words'
+  const who = owner ? 'the owner, in a form this channel does not deliver as their words'
     : m.sender_role === 'colleague' ? 'a colleague, not the owner' : 'not the verified owner'
   const name = cleanName(m.sender_name)
-  const text = [leftOutLine(m), typeof m.body === 'string' ? m.body : ''].filter(s => s !== '').join('\n')
-  return {
-    from: GROMZO_UNTRUSTED_SENDER,
-    owner: false,
-    content: `Gromzo message (ref ${ref}${name ? `, from ${name}` : ''}):\n<untrusted source="gromzo" reason="${reason}">\n${escapeUntrusted(text)}\n</untrusted>`,
-  }
+  const lines = [`Gromzo message${name ? ` from ${name}` : ''} (${who}):`, leftOutLine(m), typeof m.body === 'string' ? m.body : '']
+  return { from: GROMZO_SENDER_ID, owner: false, content: lines.filter(l => l !== '').join('\n') }
+}
+
+/** The row's origin note: the spool ref, which a second pass looks for instead of queuing the message twice. */
+export function spoolOriginNote(ref: string): string {
+  return `gromzo:${ref}`
 }
 
 export function gromzoSpoolDir(agent: string): string {
@@ -120,8 +110,8 @@ export function spoolEntries(dir: string): string[] {
 }
 
 export interface BridgeDeps {
-  enqueue: (from: string, to: string, content: string) => void
-  alreadyQueued: (from: string, to: string, ref: string) => boolean
+  enqueue: (from: string, to: string, content: string, originNote: string) => void
+  alreadyQueued: (from: string, to: string, originNote: string) => boolean
   ledgerIn: (agent: string, m: MxdIncoming) => void
 }
 
@@ -136,17 +126,19 @@ export function deliverSpoolEntry(agent: string, dir: string, ref: string, deps:
     logger.error({ agent, ref, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: unreadable spool entry left in place')
     return
   }
-  const row = renderForCodex(m, ref)
-  if (!deps.alreadyQueued(row.from, agent, ref)) {
-    deps.enqueue(row.from, agent, row.content)
+  const row = renderForCodex(m)
+  const note = spoolOriginNote(ref)
+  if (!deps.alreadyQueued(row.from, agent, note)) {
+    deps.enqueue(row.from, agent, row.content, note)
     if (row.owner) deps.ledgerIn(agent, m)
   }
   unlinkSync(path)
 }
 
 const defaultDeps: BridgeDeps = {
-  enqueue: (from, to, content) => { createAgentMessage(from, to, content, 'gromzo codex bridge') },
-  alreadyQueued: (from, to, ref) => hasAgentMessageContaining(from, to, `ref ${ref}`, 0) || hasAgentMessageContaining(from, to, `ref="${ref}"`, 0),
+  enqueue: (from, to, content, note) => { createAgentMessage(from, to, content, note) },
+  alreadyQueued: (from, to, note) => getDb()
+    .prepare('SELECT 1 FROM agent_messages WHERE from_agent = ? AND to_agent = ? AND origin_note = ? LIMIT 1').get(from, to, note) !== undefined,
   ledgerIn: (agent, m) => {
     if (!LEDGER_KEY_RE.test(String(m.chat)) || !LEDGER_KEY_RE.test(String(m.msg))) return
     const ts = typeof m.ts_ms === 'number' && Number.isSafeInteger(m.ts_ms) && m.ts_ms > 0 ? new Date(m.ts_ms).toISOString() : null
@@ -178,7 +170,9 @@ class MxdConn {
       const s = net.createConnection(this.path, () => resolve())
       const mine: typeof this.waiters = []
       let buf = ''
-      s.once('error', reject)
+      // Before the connect this rejects the open; after it the 'close' that follows fails the waiters. Never an
+      // unhandled 'error' event: that would take the dashboard down (Samu 97117, 3).
+      s.on('error', reject)
       s.setEncoding('utf8')
       s.on('data', (d: string) => {
         buf += d
@@ -268,7 +262,9 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
       if (!b.conn.connected) {
         const refused = await connect(b, sockPath)
         if (refused !== null) {
-          logger.warn({ agent: b.agent, code: refused }, 'gromzo codex bridge: mxd hello not accepted; retrying')
+          // MXDHARDEN1213 (Samu 97117, 5): mxd keeps one receiver per agent scope; when another one holds it, the hello
+          // is refused, and the bridge waits and tries again (never a second receiver beside it).
+          logger.warn({ agent: b.agent, code: refused }, 'gromzo codex bridge: mxd hello not accepted (refused, token not ready, or another receiver holds this agent); retrying with backoff')
           await sleep(backoff)
           backoff = Math.min(backoff * 2, 60_000)
           continue
