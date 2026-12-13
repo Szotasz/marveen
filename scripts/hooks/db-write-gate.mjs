@@ -4895,6 +4895,12 @@ function looseSets(loose) {
   return [...sets.values()]
 }
 
+// At most this many sets of spans are read (the scan's and the context-free ones), from at most this many context-free
+// spans: a command that needs more is denied rather than read in part. In the replay of the sub-agents' recorded
+// traffic no command needed more than one set, or more than eight spans.
+const ANSI_C_MAX_SETS = 8
+const ANSI_C_MAX_LOOSE = 256
+
 // The command as bash and as zsh hand it on, or null when it holds no span. Two from the scan's spans; when the
 // context-free search finds other spans, two more from those. A span that does not resolve ('undecidable') is denied by
 // the caller: the shell may still read it (a quoting this scan does not follow), and its name is unknown.
@@ -4904,7 +4910,10 @@ export function ansiCReadings(command) {
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
   const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')
-  const sets = [spans, ...looseSets(ansiCLooseSpans(src)).filter((set) => key(set) !== key(spans))]
+  const loose = ansiCLooseSpans(src)
+  if (loose.length > ANSI_C_MAX_LOOSE) return 'undecidable'
+  const sets = [spans, ...looseSets(loose).filter((set) => key(set) !== key(spans))]
+  if (sets.length > ANSI_C_MAX_SETS) return 'undecidable'
   const out = []
   for (const set of sets) {
     if (!set.length) continue

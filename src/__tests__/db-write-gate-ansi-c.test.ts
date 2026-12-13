@@ -166,6 +166,24 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     expect(readings).toHaveLength(4)
     expect(readings.some((r: string) => r.includes("autonomy-config'.json'"))).toBe(true)
   })
+  it('a $ after backslashes: one or three keep it a letter, two open a span (bash 3.2 and zsh 5.9 hand on a$b, a\\b, a\\$b)', () => {
+    const cases: [string, string[]][] = [[String.raw`printf %s a\$'b'`, []], [String.raw`printf %s a\\$'b'`, ['b']], [String.raw`printf %s a\\\$'b'`, []]]
+    for (const [c, bodies] of cases) {
+      expect(ansiCSpans(c)!.map((s: { body: string }) => s.body)).toEqual(bodies)
+      expect(ansiCLooseSpans(c).map((s: { body: string }) => s.body)).toEqual(bodies)
+    }
+    expect(ansiCReadings(String.raw`printf %s a\\$'b'`)).toEqual([String.raw`printf %s a\\'b'`, String.raw`printf %s a\\'b'`])
+  })
+  it('more sets of spans than the limit, or more context-free spans: undecidable, not read in part', () => {
+    // each $'x$' overlaps the next one: one set per span
+    const chain = (n: number) => 'echo ' + "$'x".repeat(n) + "'"
+    expect(ansiCSpans(chain(17))).not.toBeNull()
+    expect(ansiCReadings(chain(17))).toBe('undecidable')
+    expect(ansiCSpans(chain(15))).not.toBeNull()
+    expect(ansiCReadings(chain(15))).not.toBe('undecidable')
+    expect(ansiCReadings('echo ' + "$'x' ".repeat(257))).toBe('undecidable')
+    expect(ansiCReadings('echo ' + "$'x' ".repeat(256))).toHaveLength(2)
+  })
   it('the context-free reading finds a span the scan reads as literal text but a shell expands', () => {
     // zsh runs a case inside $(...) in "..." (the scan ends the substitution at the pattern's ")"); bash 3.2 expands
     // $'...' in a "${X:-...}" default
@@ -303,6 +321,10 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied("echo `#$'`; rm " + name + "$'.json' # '`")).toBe(true)
     expect(denied("echo `#$'`; rm " + name + "$'\\x2ejson' # '`")).toBe(true)
     expect(denied("echo `rm " + name + "\\$'.json'`")).toBe(true)
+  })
+  it('more sets of spans than the limit: denied', () => {
+    expect(denied('echo ' + "$'x".repeat(17) + "'", 'work')).toBe(true)
+    expect(allowed('echo ' + "$'x".repeat(15) + "'", 'work')).toBe(true)
   })
   it('a span that does not resolve is denied', () => {
     expect(denied(`rm ${name}$'.json`)).toBe(true)
