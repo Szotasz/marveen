@@ -380,6 +380,8 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
   })
   it('a form only the body as the shell hands it on catches: a backslash-newline inside the name', () => {
     expect(denied(`bash <<EOF\nrm autonomy-con${B}\nfig.json\nEOF`)).toBe(true)
+    // the same with a $'...' elsewhere: the command itself is still judged after its readings
+    expect(denied(`echo $'x'; bash <<EOF\nrm autonomy-con${B}\nfig.json\nEOF`)).toBe(true)
   })
   it('a form only the text-alone rule catches: a backslash-newline before # hides a heredoc from the scan', () => {
     expect(denied(`echo a${B}\n#' '; bash <<EOF\nrm ${name}${B}$'.json'\nEOF`)).toBe(true)
