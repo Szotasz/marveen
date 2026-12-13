@@ -4659,6 +4659,90 @@ export function keychainLoginWrite(command) {
   return false
 }
 
+// The dashboard-user break-glass CLI (DASHUSERGATE1123): reset-password, add, remove, totp:off, sessions:clear and
+// security:reset write dashboard_users / auth_sessions / device_keys / store/.dashboard-totp.json, and ask for no proof
+// but being on the machine. The SQL and the file rules never see them (the statements live in the CLI's own code), so
+// an agent, or an injected prompt, could set the owner's password or turn off the second factor and sign in as the
+// owner. For EVERY agent an ALLOWLIST: only `list` (a read), no command at all and the help pass; the owner's own
+// terminal stays the way back (docs/dashboard-auth-recovery.md). Every spelling of the CLI counts: the package script
+// (`npm|pnpm|yarn|bun ... dashboard-user`, also behind xargs or docker exec), and its files (scripts/dashboard-user.ts,
+// src/dashboard-user-cli.ts, dist/dashboard-user-cli.js) under any runner (tsx, npx, node, docker compose exec), in a
+// command substitution and in shell code (decide() recurses into it). A reader of the files (cat, grep, sed -n, git) is
+// not a run. A verb that is a path (`cp ... /tmp/x.ts`) is not a CLI verb; one with a glob, brace or substitution
+// character, or from a variable, denies. The CLI's file is any word whose last path part starts with "dashboard-user"
+// (no extension, another one, a glob or brace tail) when it is a path or follows a JS runner; the package script is the
+// exact name; a script name from a variable after a runner, in a command that names the CLI, counts as the CLI
+// (DASHUSERGATE2-1213, Samu 42036). Every name test reads the word as the shell hands it over (quotes and backslashes
+// gone), lower-cased, as the host's file system ignores case; a pattern anywhere in the file word's last part counts
+// when it can match one of the CLI's file names, and an ANSI-C quoted word after a runner reads like a variable
+// (Samu 42058). The stated limit, as for every rule here: a script file that runs the CLI, or a name
+// built at run time (a variable set outside the command), passes.
+const DASHBOARD_USER_PKG_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx'])
+const DASHBOARD_USER_JS_RUNNERS = new Set(['node', 'tsx', 'ts-node', 'deno', 'bun'])
+const DASHBOARD_USER_READS = new Set(['list'])
+const DASHBOARD_USER_OPEN_RX = /[{}*?[\]$`]/
+// DASHUSERGATE2-1213 (Samu 42058): the names a pattern in the file word is measured against, and the cheap first look
+// (the name in the text without quotes and backslashes, lower-cased; or a JS runner with a pattern character).
+const DASHBOARD_USER_FILES = ['dashboard-user', 'dashboard-user-cli'].flatMap((n) => [n, `${n}.ts`, `${n}.js`])
+const DASHBOARD_USER_GLOB_RX = /[*?[\]{}]/
+// a pattern character or an ANSI-C quote ($'...') can spell the name without its letters in a row
+const DASHBOARD_USER_SPELL_RX = /[*?[\]{}]|\$'/
+const DASHBOARD_USER_RUNNER_TEXT_RX = /(^|[^\w.-])(node|tsx|ts-node|deno|bun|npm|pnpm|yarn|npx)(?![\w.-])/
+// A pattern's last part as a regular expression: * and a brace part any run, ? and a bracket part one character.
+function dashboardUserGlobNamesCli(last) {
+  let rx = ''
+  for (let i = 0; i < last.length; i++) {
+    const c = last[i]
+    const close = c === '[' ? last.indexOf(']', i + 1) : c === '{' ? last.indexOf('}', i + 1) : -1
+    if (c === '*') rx += '.*'
+    else if (c === '?') rx += '.'
+    else if (close > i) { rx += c === '[' ? '.' : '.*'; i = close }
+    else rx += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  }
+  const re = new RegExp(`^${rx}$`)
+  return DASHBOARD_USER_FILES.some((n) => re.test(n))
+}
+function dashboardUserCliWord(rest, w, i, textNames) {
+  // the word as the shell hands it over (quotes and backslashes gone), lower-cased: the host's file system ignores case
+  const last = lastPart(w.value).toLowerCase()
+  const before = rest.slice(0, i).map((p) => lastPart(p.value).toLowerCase())
+  const afterJs = before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))
+  // a script name with an ANSI-C quote ($'\x62', not decoded by the word reader), or from a variable in a command that
+  // names the CLI, also inside double quotes ("$(...)", marked dqDollar): read as the CLI (the verb rule decides)
+  if ((w.ansi || ((w.dollar || w.dqDollar) && textNames)) && (afterJs || before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p)))) return true
+  const literal = last.startsWith('dashboard-user')
+  if (!literal) {
+    // a pattern counts only in the script's place (the first word after the last JS runner that is not an option): an
+    // argument made only of a pattern ({a,b}, *) would match every name
+    if (!DASHBOARD_USER_GLOB_RX.test(last) || !dashboardUserGlobNamesCli(last)) return false
+    let runner = -1
+    for (let j = i - 1; j >= 0; j--) if (DASHBOARD_USER_JS_RUNNERS.has(before[j])) { runner = j; break }
+    return runner >= 0 && rest.findIndex((p, j) => j > runner && !p.value.startsWith('-')) === i
+  }
+  if (w.value.includes('/')) return true
+  if (afterJs) return true
+  return last === 'dashboard-user' && before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p))
+}
+export function dashboardUserWrite(command, depth = 0) {
+  const text = String(command ?? '')
+  const flat = text.toLowerCase().replace(/["'\\]/g, '')
+  const named = flat.includes('dashboard-user')
+  if (!named && !(DASHBOARD_USER_SPELL_RX.test(text) && DASHBOARD_USER_RUNNER_TEXT_RX.test(flat))) return false
+  if (depth < SHELL_CODE_DEPTH && liveSubstitutions(text).some((inner) => dashboardUserWrite(inner, depth + 1))) return true
+  const segs = shellSegments(text, { surface: 'security' }) ?? splitSegments(text).map((own) => ({ own }))
+  return segs.some(({ own }) => {
+    const { rest } = unwrapRun(wordsOf(own))
+    const name = segCommand(rest)
+    if (!name || name === 'git' || isReadOnlyFsCommand(rest, name)) return false
+    const at = rest.findIndex((w, i) => dashboardUserCliWord(rest, w, i, named))
+    if (at < 0) return false
+    const verb = rest.slice(at + 1).find((w) => !w.value.startsWith('-'))
+    if (!verb) return false
+    if (verb.dollar || verb.dqDollar || DASHBOARD_USER_OPEN_RX.test(verb.value)) return true
+    return /^[\w:-]+$/.test(verb.value) && !DASHBOARD_USER_READS.has(verb.value)
+  })
+}
+
 // --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
 // An MCP tool reaches local paths through its own arguments (mcp-file-targets.mjs names them). Each one is judged on
 // this gate's own engine:
@@ -4760,6 +4844,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }
+    if (dashboardUserWrite(command)) return { deny: true, reason: 'dashboard-user' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
@@ -4857,6 +4942,16 @@ export const SUBAGENT_KEYCHAIN_GATE_MSG =
   'szolgaltatasnevre (es annak -<hash> valtozataira), szolgaltatasnev nelkul, valtozobol adott nevvel, es a security -i / -p ' +
   '(parancsok stdin-rol) sem. Ez a fo agens bejelentkezese macOS-en. Olvasni szabad (find-generic-password), mas ' +
   'szolgaltatasnev szabad. Ha a loginnal gond van, kerd a fo agenst (inter-agent uzenet).' + LIMIT_SHORT
+
+// DASHUSERGATE1123: the break-glass CLI's writing commands, from an agent session.
+export const DASHBOARD_USER_GATE_MSG =
+  'A dashboard-user break-glass CLI iro parancsa TILTOTT ugynok-sessionbol (DASHUSERGATE1123, minden ugynokre, a fo ' +
+  'ugynokre is): reset-password, add, remove, totp:off, sessions:clear, security:reset. Ezek a gepen futason kivul ' +
+  'semmilyen bizonyitekot nem kernek, tehat egy ugynok vagy egy prompt-injekcio ezekkel a gazda jelszavat allithatna be ' +
+  'vagy a ketlepcsos belepest kapcsolhatna ki, es gazdakent lephetne be. Szabad: a list (csak olvas), a parancs nelkuli ' +
+  'hivas es a --help. Minden alakra all: npm/pnpm/yarn/bun run dashboard-user, tsx/npx/node scripts/dashboard-user.ts, ' +
+  'node dist/dashboard-user-cli.js, docker (compose) exec-ben is. A visszaut a gazda SAJAT terminalja ' +
+  '(docs/dashboard-auth-recovery.md): ha kell, ird meg a gazdanak a pontos parancsot, es o futtatja.' + LIMIT_MSG
 
 // MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
 export const MCP_PREFIX_MSG =
@@ -5017,6 +5112,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
         : verdict.reason === 'install-file' ? withCaught(INSTALL_FILE_GATE_MSG, caught) + trigger
         : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
         : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
+        : verdict.reason === 'dashboard-user' ? DASHBOARD_USER_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
         : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)
