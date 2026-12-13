@@ -114,6 +114,9 @@ describe('ansiCSpans: where the shell expands the quoting', () => {
   })
   it('a heredoc word it does not follow: null, it does not read on (\\EOF, a digit, a partly quoted word)', () => {
     for (const w of [`${B}EOF`, '1', `E'O'F`, '"E"OF', `E${B}OF`, 'E-F', '"E$X"']) expect(ansiCSpans(`cat <<${w}\n'\nEOF\nrm a$'b' # '`)).toBeNull()
+    // the same, with an end line the misread word would take: still null, not a span read from a body
+    expect(ansiCSpans(`cat <<E"O"F\nE\n$'x'\nEOF\nrm a$'b'`)).toBeNull()
+    expect(ansiCSpans(`cat <<1\n$'x'\n1\nrm a$'b'`)).toBeNull()
   })
   it('the end line is the tag alone: an indented or trailing-blank line is body; after <<- leading tabs are stripped', () => {
     expect(kinds(`cat <<'EOF'\n EOF\n'\nEOF\nrm a$'b' # '`)).toEqual(['ansi:b'])
