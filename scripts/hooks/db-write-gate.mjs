@@ -4672,32 +4672,69 @@ export function keychainLoginWrite(command) {
 // character, or from a variable, denies. The CLI's file is any word whose last path part starts with "dashboard-user"
 // (no extension, another one, a glob or brace tail) when it is a path or follows a JS runner; the package script is the
 // exact name; a script name from a variable after a runner, in a command that names the CLI, counts as the CLI
-// (DASHUSERGATE2-1213, Samu 42036). The stated limit, as for every rule here: a script file that runs the CLI, or a name
+// (DASHUSERGATE2-1213, Samu 42036). Every name test reads the word as the shell hands it over (quotes and backslashes
+// gone), lower-cased, as the host's file system ignores case; a pattern anywhere in the file word's last part counts
+// when it can match one of the CLI's file names, and an ANSI-C quoted word after a runner reads like a variable
+// (Samu 42058). The stated limit, as for every rule here: a script file that runs the CLI, or a name
 // built at run time (a variable set outside the command), passes.
 const DASHBOARD_USER_PKG_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx'])
 const DASHBOARD_USER_JS_RUNNERS = new Set(['node', 'tsx', 'ts-node', 'deno', 'bun'])
 const DASHBOARD_USER_READS = new Set(['list'])
 const DASHBOARD_USER_OPEN_RX = /[{}*?[\]$`]/
-function dashboardUserCliWord(rest, w, i) {
-  const last = lastPart(w.value)
-  const before = rest.slice(0, i).map((p) => lastPart(p.value))
-  // a script name from a variable, in a command that names the CLI: read as the CLI (the verb rule decides)
-  if (w.dollar && before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p) || DASHBOARD_USER_PKG_RUNNERS.has(p))) return true
-  if (!last.startsWith('dashboard-user')) return false
+// DASHUSERGATE2-1213 (Samu 42058): the names a pattern in the file word is measured against, and the cheap first look
+// (the name in the text without quotes and backslashes, lower-cased; or a JS runner with a pattern character).
+const DASHBOARD_USER_FILES = ['dashboard-user', 'dashboard-user-cli'].flatMap((n) => [n, `${n}.ts`, `${n}.js`])
+const DASHBOARD_USER_GLOB_RX = /[*?[\]{}]/
+// a pattern character or an ANSI-C quote ($'...') can spell the name without its letters in a row
+const DASHBOARD_USER_SPELL_RX = /[*?[\]{}]|\$'/
+const DASHBOARD_USER_RUNNER_TEXT_RX = /(^|[^\w.-])(node|tsx|ts-node|deno|bun|npm|pnpm|yarn|npx)(?![\w.-])/
+// A pattern's last part as a regular expression: * and a brace part any run, ? and a bracket part one character.
+function dashboardUserGlobNamesCli(last) {
+  let rx = ''
+  for (let i = 0; i < last.length; i++) {
+    const c = last[i]
+    const close = c === '[' ? last.indexOf(']', i + 1) : c === '{' ? last.indexOf('}', i + 1) : -1
+    if (c === '*') rx += '.*'
+    else if (c === '?') rx += '.'
+    else if (close > i) { rx += c === '[' ? '.' : '.*'; i = close }
+    else rx += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  }
+  const re = new RegExp(`^${rx}$`)
+  return DASHBOARD_USER_FILES.some((n) => re.test(n))
+}
+function dashboardUserCliWord(rest, w, i, textNames) {
+  // the word as the shell hands it over (quotes and backslashes gone), lower-cased: the host's file system ignores case
+  const last = lastPart(w.value).toLowerCase()
+  const before = rest.slice(0, i).map((p) => lastPart(p.value).toLowerCase())
+  const afterJs = before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))
+  // a script name with an ANSI-C quote ($'\x62', not decoded by the word reader), or from a variable in a command that
+  // names the CLI: read as the CLI (the verb rule decides)
+  if ((w.ansi || (w.dollar && textNames)) && (afterJs || before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p)))) return true
+  const literal = last.startsWith('dashboard-user')
+  if (!literal) {
+    // a pattern counts only in the script's place (the first word after the last JS runner that is not an option): an
+    // argument made only of a pattern ({a,b}, *) would match every name
+    if (!DASHBOARD_USER_GLOB_RX.test(last) || !dashboardUserGlobNamesCli(last)) return false
+    let runner = -1
+    for (let j = i - 1; j >= 0; j--) if (DASHBOARD_USER_JS_RUNNERS.has(before[j])) { runner = j; break }
+    return runner >= 0 && rest.findIndex((p, j) => j > runner && !p.value.startsWith('-')) === i
+  }
   if (w.value.includes('/')) return true
-  if (before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))) return true
+  if (afterJs) return true
   return last === 'dashboard-user' && before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p))
 }
 export function dashboardUserWrite(command, depth = 0) {
   const text = String(command ?? '')
-  if (!text.includes('dashboard-user')) return false
+  const flat = text.toLowerCase().replace(/["'\\]/g, '')
+  const named = flat.includes('dashboard-user')
+  if (!named && !(DASHBOARD_USER_SPELL_RX.test(text) && DASHBOARD_USER_RUNNER_TEXT_RX.test(flat))) return false
   if (depth < SHELL_CODE_DEPTH && liveSubstitutions(text).some((inner) => dashboardUserWrite(inner, depth + 1))) return true
   const segs = shellSegments(text, { surface: 'security' }) ?? splitSegments(text).map((own) => ({ own }))
   return segs.some(({ own }) => {
     const { rest } = unwrapRun(wordsOf(own))
     const name = segCommand(rest)
     if (!name || name === 'git' || isReadOnlyFsCommand(rest, name)) return false
-    const at = rest.findIndex((w, i) => dashboardUserCliWord(rest, w, i))
+    const at = rest.findIndex((w, i) => dashboardUserCliWord(rest, w, i, named))
     if (at < 0) return false
     const verb = rest.slice(at + 1).find((w) => !w.value.startsWith('-'))
     if (!verb) return false

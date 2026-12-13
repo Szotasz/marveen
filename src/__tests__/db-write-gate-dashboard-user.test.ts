@@ -75,6 +75,26 @@ const WRITES = [
   'node dist/dashboard-user-cli.js {totp:off,admin}',
   'npm run dashboard-user -- {reset-password,} admin',
   'node dist/dashboard-user-cli.js totp:of? admin',
+  // DASHUSERGATE2-1213 round 4 (Samu 42058): quoting or a backslash inside the name, upper case (the host's file system
+  // ignores case), a pattern early in the name, an ANSI-C quote
+  'node dist/dash"board"-user-cli.js totp:off admin',
+  "node dist/dashboard-'user'-cli.js totp:off admin",
+  'node dist/dashboard\\-user-cli.js totp:off admin',
+  'npm run dashboard-"user" -- totp:off admin',
+  'node dist/Dashboard-User-cli.js totp:off admin',
+  'npx tsx scripts/DASHBOARD-USER.ts totp:off admin',
+  'NODE dist/dashboard-user-cli.js totp:off admin',
+  'node dist/dashboard-use?-cli.js totp:off admin',
+  'node dist/dash*-cli.js totp:off admin',
+  'node dist/d*.js totp:off admin',
+  'node dist/dashboard-{user,}-cli.js totp:off admin',
+  'node dist/dashboard-[u]ser-cli.js totp:off admin',
+  'cd dist && node d*.js totp:off admin',
+  'node dist/*.js remove admin',
+  "node dist/dash$'\\x62'oard-user-cli.js totp:off admin",
+  "npm run dashboard-$'u'ser -- totp:off admin",
+  'cd dist && NODE dashboard-user-cli.js totp:off admin',
+  'node --no-warnings dist/d*.js totp:off admin',
 ]
 
 const PASSES = [
@@ -100,6 +120,23 @@ const PASSES = [
   'F=dist/dashboard-user-cli.js; node $F list',
   'node dist/dashboard-user-cli list',
   'node $SCRIPT totp:off admin',
+  // round 4 controls: a pattern that cannot name the CLI, a list through any spelling, other runners and readers
+  'node dist/*.js list',
+  'bun test src/*.test.ts',
+  'npx tsx scripts/*.ts --check',
+  'node scripts/build.js all',
+  'node -e "console.log([1,2].map(x => x))"',
+  'ls dist/*.js',
+  '[ -d node_modules ] && echo ok',
+  'grep -n totp src/Dashboard-User-cli.ts',
+  'node dist/Dashboard-User-cli.js list',
+  "echo $'a\\tb'",
+  // a variable script with a variable argument, beside a pattern character, in a command that does not name the CLI
+  '{ echo "== a"; node $P/bunfig-probe.mjs $W; echo "== b"; } > $P/r.out 2>&1',
+  // a pattern counts only in the script's place: a pattern argument after another script, or with a slash elsewhere
+  'node dist/probe-cli.js {totp:off,} admin',
+  'node build.js src/* remove',
+  'scp dist/* host:dir',
 ]
 
 describe('dashboardUserWrite', () => {
