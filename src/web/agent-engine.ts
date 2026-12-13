@@ -5,6 +5,7 @@ import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { logger } from '../logger.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
 import { MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
 
 export type AgentEngine = 'claude' | 'codex'
@@ -27,7 +28,7 @@ export type CodexIdentity = 'seat' | 'overrides'
 //    secret. Codex starts this MCP server outside the command sandbox (measured
 //    on Codex 0.163.0, Linux); the token stays with the relay daemon. The spool
 //    lives under store/, hidden with the Codex home, mxd run dir, install .env,
-//    agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp.
+//    agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes.
 //    web_search = "disabled" and features.apps = false; other MCP servers are dropped.
 //  - 'full-access': explicit, owner-only opt-in that REMOVES the sandbox
 //    (danger-full-access: the agent can write anywhere the dashboard user can
@@ -133,7 +134,7 @@ export interface CodexRenderOptions {
 // other server entry is dropped under 'relay'; under 'full-access' (or with
 // opts omitted) NOTHING is replaced.
 // Relay hides store/, the Codex home, mxd run dir, install .env, agents/,
-// the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp, and sets
+// the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes, and sets
 // web_search = "disabled" and features.apps = false.
 const DASHBOARD_MCP_SERVER = 'marveen-dashboard'
 export const CODEX_RELAY_PERMISSION_PROFILE = 'marveen-relay'
@@ -169,7 +170,29 @@ export function codexRelaySecretReadRoots(): string[] {
     join(homedir(), '.config', 'gh'),
     join(homedir(), '.ssh'),
     join(homedir(), '.gmail-mcp'),
+    // CODEXRELAYMAINCFG1213: other credential homes measured readable from the relay sandbox (Geri, 41951), and the
+    // main agent's own Claude login when the owner points MAIN_AGENT_CONFIG_DIR at it.
+    join(homedir(), '.git-credentials'),
+    join(homedir(), '.docker', 'config.json'),
+    join(homedir(), '.supabase'),
+    join(homedir(), '.config', 'rclone'),
+    join(homedir(), '.config', 'stripe'),
+    join(homedir(), '.marveen-bridge-signing'),
+    join(homedir(), 'Library', 'Keychains'),
+    join(homedir(), '.marveen'),
+    join(homedir(), '.local', 'share', 'marveen-voice'),
+    ...mainAgentConfigDirRoot(),
   ]
+}
+
+// The same reading as resolveMainAgentConfigDir (agent-process.ts), without its existence check: a path the owner set
+// is hidden whether or not it exists yet. Unset or not a valid config dir path: nothing is added.
+function mainAgentConfigDirRoot(): string[] {
+  let raw = ''
+  try { raw = String(getEffectiveSettingValue('MAIN_AGENT_CONFIG_DIR') ?? '').trim() } catch { return [] }
+  if (!raw) return []
+  const dir = expandAndValidateConfigDir(raw, homedir())
+  return dir ? [dir] : []
 }
 
 /** The mxd run dir (agent.sock, dash.sock, per-agent token files); hidden from the relay sandbox. */
@@ -190,7 +213,7 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const workspacePaths = [resolve(workspace), codexPhysicalPath(workspace)]
   const hidden = denied.find(path => workspacePaths.includes(path))
   if (hidden !== undefined) {
-    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is ${hidden}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh or ~/.gmail-mcp); the workspace grant would replace that denial`)
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is ${hidden}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home); the workspace grant would replace that denial`)
   }
   // Agent workspaces live under agents/<name> by design, so the containment
   // check skips the two entries the agents/ root contributes (lexical and
@@ -201,7 +224,7 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const root = containmentRoots.find(parent =>
     workspacePaths.some(child => child !== parent && child.startsWith(parent.endsWith(sep) ? parent : parent + sep)))
   if (root !== undefined) {
-    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh or ~/.gmail-mcp); the workspace grant would open part of that hidden root`)
+    throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home); the workspace grant would open part of that hidden root`)
   }
   const entries: Array<[string, 'read' | 'write' | 'none']> = [
     ['/', 'read'], [workspace, 'write'],
@@ -258,7 +281,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
   // workspace-write has no full-access warning to hide, so under 'relay' the
   // [notice] block is omitted entirely (and the sandbox is nailed to the
   // workspace with the network off). Hide store/, the Codex home, mxd run dir,
-  // install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp;
+  // install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes;
   // set web_search = "disabled", features.apps = false and features.daemon_auto_start = false; disable startup update checks.
   const lines = opts.profile === 'relay'
     ? ['sandbox_mode = "workspace-write"', 'approval_policy = "never"',
@@ -337,7 +360,7 @@ function withheldFromCodex(key: string): boolean {
  * codexIdentity='overrides': the SAME settings renderCodexConfig writes into the
  * seat's config.toml, expressed as `codex -c key=value` overrides (value side is
  * valid TOML, strings via JSON.stringify). Relay hides store/, the Codex home,
- * mxd run dir, install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp;
+ * mxd run dir, install .env, agents/, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes;
  * sets web_search = "disabled" and features.apps = false; disables startup update checks.
  * Neither renderer expands `${VAR}`; here the result also lands on argv
  * (visible in `ps`), so only env_vars forwarding is allowed for secrets.
@@ -466,7 +489,7 @@ function relayWebAppsKey(line: string): boolean {
 /**
  * Relay refuses stale sandbox or MCP settings in the config.toml both renderers
  * preserve. It hides store/, the Codex home, mxd run dir, install .env, agents/,
- * the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh and ~/.gmail-mcp, and requires
+ * the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes, and requires
  * web_search = "disabled" and features.apps = false. No-op for full-access.
  */
 export function assertCodexSeatConfigCompatible(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
