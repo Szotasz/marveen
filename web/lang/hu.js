@@ -540,12 +540,13 @@ window._i18n.hu = {
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
   'agents.engineBoundary.dialog_full_access': 'Teljes hozzáférés: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Csak akkor válaszd, ha a feladat ezt valóban igényli.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
-  // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96602, via Samu 96604);
+  // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
+  // the hidden list stays itemized, so the text says it is not complete);
   // the labels, the placeholder and the hints are drafts for Marveen's copy round.
   'agents.engine.label': 'Motor',
   'agents.engine.claude': 'Claude Code',
   'agents.engine.codex': 'Codex',
-  'agents.engine.codex_limits_relay': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a titkokat, a beállításokat és a többi ügynök mappáját. A munkamappán belül futtatott parancsait viszont nem ellenőrzi kapu.',
+  'agents.engine.codex_limits_relay': 'Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.',
   'agents.engine.codex_model_label': 'Codex-modell',
   'agents.engine.codex_effort_label': 'Gondolkodási szint (effort)',
   'agents.engine.codex_default_ph': 'A Codex alapértelmezése',

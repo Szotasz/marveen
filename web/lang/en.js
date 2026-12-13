@@ -1746,12 +1746,13 @@ window._i18n.en = {
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
   'agents.engineBoundary.dialog_full_access': 'Full access: the agent can reach everything the machine\'s user can, it has internet access, and our safety gates do not run on it. Only choose this if the task really needs it.',
   'agents.engineBoundary.dialog_engine': 'Start this agent with Claude? If it ran with Codex before, that setting is not carried over.',
-  // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96602, via Samu 96604);
+  // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
+  // the hidden list stays itemized, so the text says it is not complete);
   // the labels, the placeholder and the hints are drafts for Marveen's copy round.
   'agents.engine.label': 'Engine',
   'agents.engine.claude': 'Claude Code',
   'agents.engine.codex': 'Codex',
-  'agents.engine.codex_limits_relay': "Sandboxed mode: the agent can only write to its own workspace, has no internet access, and cannot see the secrets, the settings or the other agents' folders. The commands it runs inside its workspace, however, are not checked by any gate.",
+  'agents.engine.codex_limits_relay': "Sandboxed mode: the agent can only write to its own workspace, has no internet access, and cannot see the install's secrets, its settings or the other agents' folders. Known credential folders on the machine are hidden from it too, but that list is not complete: other tools' credential files may stay readable. The commands it runs inside its workspace are not checked by any gate.",
   'agents.engine.codex_model_label': 'Codex model',
   'agents.engine.codex_effort_label': 'Reasoning effort',
   'agents.engine.codex_default_ph': "Codex's default",
