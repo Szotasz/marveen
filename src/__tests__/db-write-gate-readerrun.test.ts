@@ -237,6 +237,21 @@ describe('READERRUNGAP1212: the second review round (Samu 41876)', () => {
     ['a k inside a prompt value', 'less -Pxk @DB@'],
     ['a k inside a colour value', 'less -Ddk @DB@'],
     ['a long option with a k', 'less --no-keypad @DB@'],
+    // less takes a long option name in capitals and in some mixed forms (Samu 42023, 42025, Dani 42024); the values
+    // hold no k of their own, so the capital option name alone must deny
+    ['a key file option in capitals', 'less --LESSKEY-FILE=/F @DB@'],
+    ['an abbreviated key file option in capitals', 'less --LESSKEY-F=/F @DB@'],
+    ['a key file option, capitals and lower case', 'less --LESSKEY-file=/F @DB@'],
+    ['a key source option in capitals', 'less --LESSKEY-SRC=/F @DB@'],
+    ['a key content option in capitals', "less '--LESSKEY-CONTENT=X Y' @DB@"],
+    ['more, a key file option in capitals', 'more --LESSKEY-FILE=/F @DB@'],
+    ['a key file option in capitals, separate value', 'less --LESSKEY-FILE /F @DB@'],
+    ['a key file option in capitals after a closed prompt', "less '-Px$--LESSKEY-FILE=/F' @DB@"],
+    ['a key file option, capital L', 'less --Lesskey-file=/F @DB@'],
+    ['a key file option, LESS in capitals', 'less --LESSkey-file=/F @DB@'],
+    ['a key file option, LESSK in capitals', 'less --LESSKey-file=/F @DB@'],
+    // fails closed: -K (quit on interrupt) is denied beside a protected file (stated cost, Samu 42025)
+    ['a capital K option', 'less -K @DB@'],
   ])('%s is denied', (_, c) => { expect(bash(c)).toEqual({ deny: true, reason: 'db' }) })
 
   it.each([
