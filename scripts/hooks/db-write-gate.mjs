@@ -4826,6 +4826,175 @@ export function mcpDecision(toolName, toolInput, opts = {}) {
   return { deny: true, reason: 'mcp-install-file' }
 }
 
+// READERRUNGAP1212 (from #3500): a reader, a rebound name or a script glob that RUNS a program of the caller's choosing on
+// the files it is given. The segment engines judge rg, less and cat as readers, so a run hidden behind one of them passed:
+//   - rg with a preprocessor (`--pre`, or a RIPGREP_CONFIG_PATH the command sets): rg runs it on every file it searches,
+//     and with no path operand it searches the cwd;
+//   - less/more under a preprocessor or key file the command sets (LESSOPEN, LESSCLOSE, LESSKEY*, `-k`, `--lesskey*`);
+//   - `hash -p PROG NAME...` binding a name to anything but that name's own system program;
+//   - a written script run through a glob or a run-time name (`sh dir/*.sh`, `. dir/*.sh`, `dir/*.sh`, `sh $(...)`).
+// The triggers are read from the gate's own words of each segment (shellSegments + shellWords): a quoted or backslashed
+// program name is the same name, and a heredoc body, a quoted message or an echo argument is data, never a trigger
+// (#3500 matched the raw text both ways). A trigger alone denies nothing: the command must also name the database or an
+// install target (the gate's own reading, a glob included), or, for rg, search from inside or above the install.
+// Fail closed: a segment the word parser cannot read is read loosely, an unreadable hash -p entry is a rebinding, and an
+// install reading that throws counts as a hit. Stated limit: it is no shell; a form split over two tool calls, or a
+// name built at run time outside these shapes, is not seen here (as elsewhere in the text gates).
+const DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
+const DB_NAMES = ['claudeclaw.db', 'claudeclaw.db-wal', 'claudeclaw.db-shm', 'claudeclaw.db-journal']
+const PAGERS = new Set(['less', 'more'])
+const LESS_RUN_VAR_RX = /^(?:LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|LESSKEY_SRC|LESSKEY_CONTENT)(?:=|$)/
+const LESS_RUN_OPT_RX = /^(?:-[A-Za-z]*k|--lesskey(?:-file|-src|-content)?(?:=|$))/
+const RG_RUN_VAR_RX = /^RIPGREP_CONFIG_PATH(?:=|$)/
+const WRITE_PROGRAMS = new Set(['tee', 'dd', ...COPY_PROGRAMS])
+// rg's options that take a value (ripgrep 15 --help), so its path operands can be told from the pattern
+const RG_SHORT_ARG = new Set([...'efEmjgdtTABCMr'])
+const RG_LONG_ARG = new Set(['regexp', 'file', 'pre', 'pre-glob', 'dfa-size-limit', 'encoding', 'engine', 'max-count',
+  'regex-size-limit', 'threads', 'glob', 'iglob', 'ignore-file', 'max-depth', 'max-filesize', 'type', 'type-not', 'type-add',
+  'type-clear', 'after-context', 'before-context', 'color', 'colors', 'context', 'context-separator',
+  'field-context-separator', 'field-match-separator', 'hostname-bin', 'hyperlink-format', 'max-columns', 'path-separator',
+  'replace', 'sort', 'sortr', 'generate'])
+// true when the rg at words[at] names no path: it then searches its cwd
+function rgNamesNoPath(words, at) {
+  let pattern = false // the pattern came from -e/-f, or --files/--type-list take none
+  const pos = []
+  for (let i = at + 1; i < words.length; i++) {
+    const v = String(words[i].value)
+    if (v === '--') { pos.push(...words.slice(i + 1)); break }
+    if (v.startsWith('--')) {
+      const eq = v.indexOf('=')
+      const name = v.slice(2, eq < 0 ? undefined : eq)
+      if (name === 'regexp' || name === 'file' || name === 'files' || name === 'type-list') pattern = true
+      if (eq < 0 && RG_LONG_ARG.has(name)) i++
+      continue
+    }
+    if (v.startsWith('-') && v !== '-') {
+      for (let k = 1; k < v.length; k++) {
+        if (v[k] === 'e' || v[k] === 'f') pattern = true
+        if (RG_SHORT_ARG.has(v[k])) { if (k === v.length - 1) i++; break }
+      }
+      continue
+    }
+    pos.push(words[i])
+  }
+  return pos.length <= (pattern ? 0 : 1)
+}
+// a hash -p word the gate cannot read as a literal name
+const runtimeName = (w) => !!w && (w.dollar || w.dqDollar || w.star || /[*?[$`\u0000]/.test(String(w.value)))
+// a word that names its file only at run time: an unquoted glob (not the `[` / `[[` test command), or a command
+// substitution. A plain variable is not one: a definite one is already substituted, and an assigned-at-run-time one in
+// every `bash "$f"` would deny the fleet's everyday loops (replay: the stated limit instead).
+const realGlob = (w) => !!w && !!w.star && w.value !== '[' && w.value !== '[[' && /[*?]|\[[^\]]+\]/.test(String(w.value))
+const scriptAtRunTime = (w) => !!w && (realGlob(w) || /\$\(|`|\u0000/.test(String(w.value)))
+// `hash -p PROG NAME...`: true when a NAME may now run another program than its own system binary
+function hashRebinds(rest) {
+  let prog
+  let i = 1
+  for (; i < rest.length; i++) {
+    const v = String(rest[i].value)
+    if (v === '--') { i++; break }
+    if (!v.startsWith('-') || v === '-') break
+    const p = v.indexOf('p', 1)
+    if (p < 0) continue
+    prog = p + 1 < v.length ? { ...rest[i], value: v.slice(p + 1) } : rest[++i]
+  }
+  if (prog === undefined) return false
+  const names = rest.slice(i)
+  if (!prog || !names.length || runtimeName(prog)) return true
+  return names.some((n) => runtimeName(n) || commandName([prog]) !== n.value)
+}
+// the script a shell or source/. runs is a glob or a run-time name (a `-c` code word is judged as shell code elsewhere)
+function globScriptRun(rest) {
+  const name = wordName(rest[0])
+  if (realGlob(rest[0])) return true // the glob itself is the command word: its first match runs
+  if (name === 'source' || name === '.') return scriptAtRunTime(rest[1])
+  if (!SHELLS_ALL.has(name)) return false
+  let i = 1
+  for (; i < rest.length; i++) {
+    const v = String(rest[i].value)
+    if (v === '--') { i++; break }
+    if (/^-[A-Za-z]*c/.test(v)) return false
+    if (/^[-+]o$|^[-+]O$/.test(v)) { i++; continue }
+    if (!/^[-+]/.test(v) || v === '-') break
+  }
+  return scriptAtRunTime(rest[i])
+}
+function readerRunTriggers(cmd, opts) {
+  const segs = shellSegments(cmd, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })
+  const flat = segs ? null : withoutHeredocs(cmd)
+  const owns = segs ? segs.map((s) => s.own) : splitSegments(flat ?? cmd)
+  const t = { rg: false, rgNoPath: false, less: false, hash: false, glob: false, writes: false }
+  const lessSet = []
+  let pager = false
+  let rgVar = false
+  let rgWord = false
+  for (const own of owns) {
+    const words = wordsOf(own)
+    if (!words.length && !(words.redirects?.length)) continue
+    if (words.redirects?.length) t.writes = true
+    for (let i = 0; i < words.length; i++) {
+      const v = String(words[i].value)
+      if (LESS_RUN_VAR_RX.test(v)) lessSet.push(v)
+      if (RG_RUN_VAR_RX.test(v)) rgVar = true
+      const n = wordName(words[i])
+      // rg anywhere in the segment (behind env, xargs, find -exec, sudo ...), its option after it
+      if (n === 'rg') {
+        rgWord = true
+        if (words.slice(i + 1).some((w) => w.value === '--pre' || String(w.value).startsWith('--pre='))) t.rg = true
+        if (rgNamesNoPath(words, i)) t.rgNoPath = true
+      }
+      if (PAGERS.has(n)) {
+        pager = true
+        if (words.slice(i + 1).some((w) => LESS_RUN_OPT_RX.test(String(w.value)))) t.less = true
+      }
+    }
+    const { rest } = unwrapRun(words)
+    if (!rest.length) continue
+    const name = wordName(rest[0])
+    if (WRITE_PROGRAMS.has(name)) t.writes = true
+    if (name === 'hash' && hashRebinds(rest)) t.hash = true
+    // the glob trigger needs a real segment: the loose split of an unreadable command cuts quoted text (a jq filter's
+    // `[.id,...]`) into pieces that look like a glob command word (replay: every false denial left was this)
+    if (segs && globScriptRun(rest)) t.glob = true
+  }
+  if (rgVar && rgWord) t.rg = true
+  if (pager && lessSet.length) t.less = true
+  return t
+}
+const above = (a, b) => underKey(pathKey(b), pathKey(a))
+// a glob that may match the database: its last part matches the file name, in the store folder (a globbed folder part
+// counts as the store, fail closed); a bare `*.db` elsewhere does not
+function dbGlob(w, opts) {
+  if (!realGlob(w)) return false
+  const v = String(w.value)
+  const cut = v.lastIndexOf('/')
+  if (!DB_NAMES.some((d) => globMatchesName(v.slice(cut + 1), d))) return false
+  const dir = cut < 0 ? '.' : v.slice(0, cut) || '/'
+  if (/[*?[]/.test(dir)) return true
+  const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
+  return sameKey(pathKey(resolve(cwd, expandHome(dir))), pathKey(join(resolve(String(opts.root ?? INSTALL_ROOT)), 'store')))
+}
+function rgSearchesInstall(cmd, opts) {
+  if (DIR_CHANGE_RX.test(cmd)) return true // a cd the gate does not follow here: the cwd is unknown
+  const root = resolve(String(opts.root ?? INSTALL_ROOT))
+  const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
+  return above(root, cwd) || above(cwd, root)
+}
+export function readerRunGap(command, opts = {}) {
+  const cmd = String(command ?? '')
+  const t = readerRunTriggers(cmd, opts)
+  if (!t.rg && !t.less && !t.hash && !(t.glob && t.writes)) return null
+  let db = DB_REF_RX.test(cmd)
+  if (!db) db = (wordsOf(cmd.replace(/[;&|()<>]/g, ' ')) ?? []).some((w) => dbGlob(w, opts))
+  let inst = false
+  if (!db) {
+    try { inst = hitsIn(cmd, strictCtx(cmd, opts)).length > 0 } catch { inst = true }
+  }
+  if (db || inst) return db ? 'db' : 'install-file'
+  if (t.rg && t.rgNoPath && rgSearchesInstall(cmd, opts)) return 'install-file'
+  return null
+}
+
 // Refs #2974, #2975: how deep a shell code inside a shell code is still read (bash -c "sh -c '...'"); deeper denies.
 const SHELL_CODE_DEPTH = 8
 
@@ -4853,6 +5022,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
     if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     if (file) return { deny: true, reason: file === 'git' ? 'git' : 'install-file' }
+    const gap = readerRunGap(paths, opts) // READERRUNGAP1212
+    if (gap) return { deny: true, reason: gap }
     // Refs #2974, #2975: the code this command hands to a shell (sh/bash -c, eval, trap, a shell reading a heredoc or a
     // here-string, source) runs as a command of its own, so it is judged as one, with every rule above: the file-level
     // database rule (#2974) and a `cd` to an unknown directory read as the install (#2975) reach it too. It is judged in

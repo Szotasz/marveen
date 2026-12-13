@@ -129,6 +129,24 @@ like the same write at the top level, and a `cd` to an unknown directory counts 
 not as code (`bash x.sh <<'E' ... E`), unless `-s` is given. The inner code is judged in the cwd the command started
 in, not the one an earlier `cd` of the same command moved to.
 
+**A reader, a rebound name or a script glob that runs a program** (READERRUNGAP1212). The segment rules judge `rg`,
+`less` and `cat` as readers. A command that also names the database or an install target (the gate's own reading, a
+glob included) is denied when a segment of it:
+- gives `rg` a preprocessor;
+- runs `less` or `more` under a preprocessor or key file the command itself sets;
+- binds a name with `hash -p` to anything but that name's own system program;
+- or runs, in a command that also writes a file, a script named by a glob or by a name known only at run time.
+
+`rg` with a preprocessor and no path operand searches its cwd, so it is denied from inside or above the install too.
+
+The triggers are read from the gate's own words of each segment: a quoted or backslashed program name is the same name,
+and a heredoc body, a quoted message or an `echo` argument is text, never a trigger. It fails closed:
+- a segment the word parser cannot read is read loosely;
+- an entry the gate cannot read counts as a rebinding;
+- an install reading that throws counts as a hit.
+
+A form split over two Bash calls, or a name built at run time outside these shapes, is not seen here.
+
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
 written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. What the caller's
