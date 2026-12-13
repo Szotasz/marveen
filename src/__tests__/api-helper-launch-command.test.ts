@@ -62,13 +62,29 @@ it('channel-monitor passes the main agent root CLAUDE.md to the same prefix', ()
 
 
 it('the shell scripts build the same brace group around the preflight', () => {
+  // Each script's own launch line: the preflight call it writes, and the group it must build around it.
+  // scripts/watchdog.sh relaunches a sub-agent inside a double-quoted `CMD` string, so its quotes are escaped
+  // (`\"`) and its restore path (the relaunched agent's own file) is its own.
+  const call = '{ node $(sh_single_quote "$INSTALL_DIR/dist/web/api-helper-launch.js")'
   const group = '|| node $(sh_single_quote "$INSTALL_DIR/scripts/api-helper-restore.cjs") $(sh_single_quote "$INSTALL_DIR/CLAUDE.md") || :; } && $CLAUDE'
-  for (const [file, count] of [['channel-watchdog.sh', 1], ['stuck-modal-guard.sh', 1], ['channels.sh', 2]] as const) {
+  const WATCHDOG_CALL = '{ node \\"$INSTALL_DIR/dist/web/api-helper-launch.js\\"'
+  const WATCHDOG_GROUP = '|| node \\"$INSTALL_DIR/scripts/api-helper-restore.cjs\\" \\"$AGENT_DIR/CLAUDE.md\\" || :; } && ${CLAUDE_BIN}'
+  for (const [file, count, callText, groupText] of [
+    ['channel-watchdog.sh', 1, call, group],
+    ['stuck-modal-guard.sh', 1, call, group],
+    ['channels.sh', 2, call, group],
+    ['watchdog.sh', 1, WATCHDOG_CALL, WATCHDOG_GROUP],
+  ] as const) {
     const source = readFileSync(join(import.meta.dirname, '../../scripts', file), 'utf8')
-    expect(source.split(group).length - 1, file).toBe(count)
-    expect(source.split('{ node $(sh_single_quote "$INSTALL_DIR/dist/web/api-helper-launch.js")').length - 1, file).toBe(count)
+    expect(source.split(groupText).length - 1, file).toBe(count)
+    expect(source.split(callText).length - 1, file).toBe(count)
     expect(source).not.toContain('could not run and its restore script failed too')
   }
+  // The fatal form is gone: no script joins its CLI to the preflight with a plain `&&`, and each preflight call
+  // is written once per launch line.
+  const watchdog = readFileSync(join(import.meta.dirname, '../../scripts', 'watchdog.sh'), 'utf8')
+  expect(watchdog).not.toContain('--unsupported-watchdog-launch &&')
+  expect(watchdog.split('dist/web/api-helper-launch.js').length - 1).toBe(1)
 })
 
 it('the prefix is the preflight, the restore script and a fall-through inside one brace group', () => {
@@ -251,7 +267,34 @@ for (const [name, file, cliVar, settings, chan] of [
     CFG_ENV: '', PANE_AUTH_POST: setup, MAIN_AGENT_ID: MAIN,
   }), lines => ({ line: lines.find(l => l.includes('RESPAWN_CMD=') && l.includes('dist/web/api-helper-launch.js'))!.replace(/^\s*local\s+/, '').trimEnd(), after: 'CAPTURED="$RESPAWN_CMD"' })))
 }
-const SINK_NAMES = SINKS.map(s => s.name)
+const WATCHDOG_ARGS = ['--dangerously-skip-permissions', '--model', 'synthetic model', '--channels', 'plugin:synthetic@claude-plugins-official']
+// scripts/watchdog.sh: the cron watchdog's sub-agent relaunch. `CMD` is what the script hands to `tmux new-session`.
+// Its switch `--unsupported-watchdog-launch` is one the preflight does not model, so the preflight there never
+// shortens: the order of a healthy launch is `cli` only. It has its own cases below, so it stays out of SINK_NAMES.
+const watchdogSink: Sink = {
+  name: 'watchdog.sh',
+  target: i => ({ agent: 'worker', file: join(i.projectRoot, 'agents', 'worker', 'CLAUDE.md'), cwd: join(i.projectRoot, 'agents', 'worker') }),
+  build: (i, setup) => {
+    const out = join(i.capture, `command-${Math.random().toString(36).slice(2)}`)
+    const line = scriptLines('watchdog.sh').find(l => l.startsWith('  CMD="') && l.includes('dist/web/api-helper-launch.js'))!
+    const vars: Record<string, string> = {
+      ISO_ENV: setup, FLEET_VENV_PREFIX: '', STATE_ENV_VAR: 'SYNTHETIC_STATE', CHAN_DIR: join(i.capture, 'chan'),
+      CODE_MODE_ENV: '', AGENT_DIR: join(i.projectRoot, 'agents', 'worker') + '/', INSTALL_DIR: i.projectRoot,
+      AGENT_ID: 'worker', CLAUDE_BIN: i.cli, MODEL: 'synthetic model', AGENT_PROVIDER: 'synthetic', SANDBOX_FLAG: '',
+    }
+    const script = [
+      `OUT=${quote(`${out}.txt`)}`,
+      ...Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}`),
+      'eval "$LINE"',
+      'printf "%s" "$CMD" > "$OUT"',
+    ].join('\n') + '\n'
+    const r = spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, LINE: line } })
+    expect(r.status, r.stderr).toBe(0)
+    return readFileSync(`${out}.txt`, 'utf8')
+  },
+}
+SINKS.push(watchdogSink)
+const SINK_NAMES = SINKS.filter(s => s !== watchdogSink).map(s => s.name)
 
 interface Launch { status: number | null; stdout: string; stderr: string; command: string; ran: boolean; args: string[]; input: string | undefined; order: string }
 
@@ -302,6 +345,33 @@ function rig(sinkName: string) {
     }
   }
   return { i, target, receipt, texts, state, run, breakPreflight, file: target.file }
+}
+
+/** The shortened block with a real receipt beside the file, the way a healthy dashboard start leaves it: the
+ * stand-in scaffold's own recording call, made directly. `rig().state()` cannot make this state for a sink whose
+ * preflight never shortens. */
+function shortenedWithReceipt(i: StandIn, agent: string, file: string) {
+  mkdirSync(join(file, '..'), { recursive: true })
+  const body = fullBody(agent, i.projectRoot)
+  writeFileSync(file, claudeMd(body))
+  writeFileSync(`${file}.complete`, body)
+  writeFileSync(`${file}.short`, SHORT)
+  const helper = join(i.projectRoot, 'dist', 'web', 'shorten-like-the-dashboard.mjs')
+  // Like the stand-in scaffold: the receipt records the generated block's body (`\n<body>\n`), not the whole file.
+  writeFileSync(helper, [
+    "import { readFileSync, writeFileSync } from 'node:fs'",
+    "import { recordApiHelperRestoreReceipt } from './api-helper-restore-receipt.js'",
+    'const file = process.argv[2]',
+    "const text = readFileSync(file, 'utf8')",
+    "const full = '\\n' + readFileSync(file + '.complete', 'utf8') + '\\n'",
+    "const short = '\\n' + readFileSync(file + '.short', 'utf8') + '\\n'",
+    'writeFileSync(file, text.replace(full, () => short))',
+    'recordApiHelperRestoreReceipt(file, full, short)',
+  ].join('\n'))
+  const r = sh(`node ${quote(helper)} ${quote(file)}`, { SYNTHETIC_PROJECT_ROOT: i.projectRoot })
+  expect(r.status, r.stderr).toBe(0)
+  expect(existsSync(join(file, '..', RECEIPT)), r.stderr).toBe(true)
+  expect(readFileSync(file, 'utf8')).toBe(claudeMd(SHORT))
 }
 
 describe.each(SINK_NAMES)('launch sink %s', name => {
@@ -448,5 +518,81 @@ describe('project root, names and symlinks', () => {
     expect(readFileSync(join(real, 'CLAUDE.md'), 'utf8')).toBe(body('FULL'))
     expect(lstatSync(join(link, 'CLAUDE.md')).isSymbolicLink()).toBe(true)
     expect(readText(`${trace}.input`)).toBe(body('FULL'))
+  })
+})
+
+describe('launch sink watchdog.sh (the cron watchdog relaunches a sub-agent)', () => {
+  /** The worker's file shortened by an earlier healthy dashboard start, and the MAIN agent's file shortened the same
+   * way beside it: the restore must act on the worker's own file and leave the main agent's one as it is. */
+  function shortened() {
+    const t = rig('watchdog.sh')
+    const mainFile = join(t.i.projectRoot, 'CLAUDE.md')
+    shortenedWithReceipt(t.i, MAIN, mainFile)
+    shortenedWithReceipt(t.i, 'worker', t.file)
+    return { ...t, mainFile, mainShortened: readFileSync(mainFile, 'utf8'), mainReceipt: join(t.i.projectRoot, RECEIPT) }
+  }
+
+  it('w1: healthy preflight: the CLI starts with its flags and reads the file as it is (this preflight never shortens)', () => {
+    const t = rig('watchdog.sh')
+    t.state('complete')
+    const r = t.run({ setup: SETUP_PASSED })
+    expect(r.order, `${r.stderr}\n${r.stdout}\n${r.command}`).toBe('cli\n')
+    expect(r.args).toEqual(WATCHDOG_ARGS)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('SETUP-RAN-AND-PASSED')
+    expect(r.stderr).not.toContain('api-helper:')
+    expect(r.input).toBe(t.texts.complete)
+    expect(readFileSync(t.file, 'utf8')).toBe(t.texts.complete)
+  })
+
+  it.each([
+    ['a missing preflight', 'missing-preflight'],
+    ['a nonzero preflight', 'nonzero'],
+    ['a missing preflight and scaffold', 'missing-both'],
+  ] as const)('w2: %s after an earlier shortening: the CLI starts on the worker\'s complete text with its own exit code, the main agent\'s file is untouched', (_label, how) => {
+    const t = shortened()
+    t.breakPreflight(how)
+    const r = t.run({ cliExit: 7 })
+    expect(r.order, `${r.stderr}\n${r.command}`).toBe('cli\n')
+    expect(r.args).toEqual(WATCHDOG_ARGS)
+    expect(r.status).toBe(7)
+    expect(r.input).toBe(t.texts.complete)
+    expect(readFileSync(t.file, 'utf8')).toBe(t.texts.complete)
+    expect(r.stderr).toContain(MESSAGE)
+    expect(JSON.parse(readFileSync(t.receipt, 'utf8')).restored, 'the worker\'s receipt is marked as restored').toBe(true)
+    expect(readFileSync(t.mainFile, 'utf8'), 'the main agent\'s file stays as it was').toBe(t.mainShortened)
+    expect(JSON.parse(readFileSync(t.mainReceipt, 'utf8')).restored, 'the main agent\'s receipt is not touched').toBeUndefined()
+  })
+
+  it('w3 (declared limit): no receipt and a shortened block: left as it is, the CLI still starts with the shortened guidance', () => {
+    const t = shortened()
+    rmSync(t.receipt, { force: true })
+    t.breakPreflight('missing-both')
+    const r = t.run()
+    expect(r.order).toBe('cli\n')
+    expect(r.status).toBe(0)
+    expect(r.input).toBe(t.texts.shortened)
+    expect(readFileSync(t.file, 'utf8')).toBe(t.texts.shortened)
+    expect(r.stderr).toContain('left as it is')
+  })
+
+  it('w4 (declared limit): the restore script missing as well: the CLI still starts with the shortened guidance', () => {
+    const t = shortened()
+    t.breakPreflight('missing-both')
+    rmSync(join(t.i.projectRoot, 'scripts', 'api-helper-restore.cjs'))
+    const r = t.run({ cliExit: 5 })
+    expect(r.order).toBe('cli\n')
+    expect(r.args).toEqual(WATCHDOG_ARGS)
+    expect(r.status).toBe(5)
+    expect(r.input).toBe(t.texts.shortened)
+  })
+
+  it('w5: a setup step that fails before the preflight still stops the launch', () => {
+    const t = shortened()
+    t.breakPreflight('missing-both')
+    const r = t.run({ setup: SETUP_FAILED })
+    expect(r.ran).toBe(false)
+    expect(r.status).not.toBe(0)
+    expect(readFileSync(t.file, 'utf8')).toBe(t.texts.shortened)
   })
 })
