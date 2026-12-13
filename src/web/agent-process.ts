@@ -1,4 +1,5 @@
-import { CHANNEL_TOKEN_UNSET, codexRelayDir } from './agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
+import { engineBoundaryPendingError } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
 import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
 import { join, dirname, resolve } from 'node:path'
@@ -11,6 +12,7 @@ import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
 import {
   paneLooksIdle,
+  paneStateConsideringCodexGhost,
   decideSubmitFollowup,
   shouldClearTruncatedPreamble,
   detectsPastePlaceholder,
@@ -44,7 +46,7 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -88,6 +90,7 @@ import { getProvider, getProviderType, channelStateDir, providerCapabilities, re
 import { CODE_MODE_SWITCH_REASON, CONFIG_DIR_SWITCH_REASON, CONTINUE_OPT_OUT_REASON, configDirSwitchedSince, decideContinueFlag, readContinueOptOut, resolvedProjectsRoot, verifyContinueLaunch } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
 import { measureClaudeCliVersion } from './claude-cli-version.js'
+import { connectorsHuTokenLaunchEnv } from './connectors-hu-token-env.js'
 import { decideStateObserver, stateObserverLaunchEnv } from './state-observer.js'
 import { launchableInstallDefault } from './default-model-guard.js'
 import { getClaudePidForSession, probeChannelPluginLiveness } from '../channel-coordinator/liveness.js'
@@ -2975,12 +2978,22 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   // Dispatch before Claude authentication, plans, rotation or model resolution.
   try {
     const engineConfig = readAgentEngineConfig(name)
+    // CODEXCONFHATAR1212: a boundary value the owner has not confirmed stops the start, on both engines.
+    if (engineConfig.pending?.length) {
+      logger.warn({ name, pending: engineConfig.pending }, 'agent start refused: engine boundary waits for the owner')
+      return { ok: false, error: engineBoundaryPendingError(engineConfig.pending) }
+    }
     if (engineConfig.engine === 'codex') {
-      validateAgentEngineConfig(name, readJsonObjectForWrite(join(dir, 'agent-config.json')))
+      validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
       if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
+      if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
+        logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
+        return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
+      }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -2995,7 +3008,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
-        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox },
+        // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
+        env: { ...process.env, MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+          MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure
@@ -3436,6 +3451,16 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       stateObserverEnv = stateObserverLaunchEnv(observer.load, name, shSingleQuote)
       logger.info({ name, load: observer.load, reason: observer.reason }, 'agent-state-observer launch decision')
     }
+
+    // Opt-in connectors.hu token (default OFF): exported from a launch-secret FILE, never as a literal.
+    const connectorsHuEnv = connectorsHuTokenLaunchEnv(
+      readAgentConnectorsHuToken(name),
+      name === MAIN_AGENT_ID,
+      getSecret,
+      (value) => launchSecretRef(`${name}.CONNECTORS_HU_TOKEN`, value),
+      (msg) => logger.warn({ name }, msg),
+      !!agentTmuxTarget(name).runAsUser, // a remote agent took startRemoteAgentProcess above
+    )
 
     let worksourceFlags = ''
     if (readAgentWorksourceChannel(name) && name !== MAIN_AGENT_ID) {
@@ -4009,7 +4034,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
@@ -4959,7 +4984,9 @@ export async function waitForPaneIdle(
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const pane = capturePane(session, host)
-    if (pane != null && paneLooksIdle(pane)) return true
+    // #3490: a Codex 0.172 empty composer shows a dim placeholder the plain read
+    // takes for typed text; the helper re-reads that one case dim-stripped.
+    if (pane != null && paneStateConsideringCodexGhost(pane, () => captureParkedInputView(session, host)) === 'idle') return true
     if (Date.now() >= deadline) return false
     await delay(PANE_IDLE_POLL_MS)
   }

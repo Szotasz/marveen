@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, resolveAgentEngine, codexLaunchValues, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -21,6 +21,10 @@ import {
 } from '../model-profiles.js'
 import { expandAndValidateConfigDir, hasParentTraversal } from '../config-dir-path.js'
 import { readSenderRoleGates, senderRoleGatesPath, storedGateConfig, UNREADABLE_GATES_POLICY } from './sender-role-gate-store.js'
+import {
+  ENGINE_BOUNDARY_KEYS, boundaryConfigInput, engineBoundaryPath, hasCodexTrace, readEngineBoundaryStore,
+  recordFromEngineConfig, recordFromUnconfirmedConfig, withoutBoundaryKeys, type BoundaryRecord, type PendingField,
+} from './agent-engine-boundary.js'
 import {
   isValidPitchSemitones, isValidSpeed,
   VOICE_PITCH_DEFAULT, VOICE_PITCH_MIN, VOICE_PITCH_MAX,
@@ -632,6 +636,18 @@ export function readAgentStateObserver(name: string): boolean {
   return false
 }
 
+// Opt-in per-agent export of the connectors.hu vault token (default OFF).
+// When true the launcher exports CONNECTORS_HU_TOKEN into this agent's session
+// (see connectors-hu-token-env.ts). Anything but a literal `true` is off.
+export function readAgentConnectorsHuToken(name: string): boolean {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const config = JSON.parse(readFileOr(configPath, '{}'))
+    return config.connectorsHuToken === true
+  } catch { /* fall through */ }
+  return false
+}
+
 // ---- per-agent sender-role gate (hook wiring) --------------------------------
 //
 // The gate itself is scripts/hooks/sender-role-gate.py, a PreToolUse hook that
@@ -1201,31 +1217,75 @@ export function validateAgentEngineConfig(name: string, config: Record<string, u
   return resolved
 }
 
-export function readAgentEngineConfig(name: string): AgentEngineConfig {
-  let config: Record<string, unknown> = {}
+function readAgentConfigObject(name: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(readFileOr(join(agentConfigRoot(name), 'agent-config.json'), '{}'))
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as Record<string, unknown>
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
   } catch { /* Malformed JSON has the same defaults as an absent config. */ }
-  const engine = resolveAgentEngine(config.engine)
-  // Same resolve path as the engine itself, so an invalid codexSandbox is a
-  // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
-  // silently launching a relay agent as full-access. The message names the
-  // agent: the demotion's log line is the only diagnostic a bad value leaves.
-  let codexSandbox: CodexSandboxProfile
+  return {}
+}
+
+function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngineConfig {
+  // Same resolve path as the engine itself, so an invalid stored value is a fault (readAgentEngineConfigSafe demotes
+  // the agent to claude, and the start refuses) instead of a silent default. The message names the agent.
   try {
-    codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+    const engine = resolveAgentEngine(record.engine)
+    const resolved: AgentEngineConfig = {
+      engine,
+      codexConfigDir: resolveCodexConfigDir(record.codexConfigDir),
+      codexIdentity: resolveCodexIdentity(record.codexIdentity, engine),
+      codexSandbox: resolveCodexSandbox(record.codexSandbox, engine),
+      ...codexLaunchValues(record as unknown as Record<string, unknown>, engine),
+    }
+    if (Array.isArray(record.pending) && record.pending.length) {
+      resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')
+      if (!resolved.pending.length) resolved.pending = ['engine']
+    }
+    return resolved
   } catch (err) {
     throw new Error(`agent ${name}: ${err instanceof Error ? err.message : String(err)}`)
   }
+}
+
+const boundaryDivergenceWarnings = new Set<string>()
+
+// CODEXCONFHATAR1212: the boundary fields come ONLY from the store (agent-engine-boundary.ts), never from the agent's
+// own agent-config.json. A file value that differs is ignored, with one log line per agent and value.
+export function readAgentEngineConfig(name: string): AgentEngineConfig {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error(`agent ${name}: the engine boundary store ${engineBoundaryPath()} is unreadable`)
+  const file = readAgentConfigObject(name)
+  const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+  if (!record) {
+    // No owner-written record: only a plain claude agent starts. Anything else the file says (another engine, a
+    // claude engine beside a Codex trace) is the agent folder's own word, so it waits for the owner.
+    const derived = recordFromUnconfirmedConfig(file, { codexTrace: hasCodexTrace(name, agentConfigRoot(name)), origin: 'migration' })
+    const plain: AgentEngineConfig = { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+    if (derived.engine === 'claude' && !derived.pending) return plain
+    // The engine waits as claude, and no Codex value of the file comes over (Dani B1): the owner's one-click
+    // confirmation starts a plain claude agent, and an owner PUT that sets codex builds on the defaults, never the file's.
+    return { ...plain, pending: ['engine'] }
+  }
+  const resolved = resolveBoundaryRecord(name, record)
+  const stored = boundaryConfigInput(record)
+  for (const key of ENGINE_BOUNDARY_KEYS) {
+    if (!Object.hasOwn(file, key) || file[key] === null) continue
+    if (key === 'codexIdentity' && file[key] === 'seat' && stored[key] === undefined) continue
+    if (JSON.stringify(file[key]) === JSON.stringify(stored[key])) continue
+    const warnKey = JSON.stringify([name, key, file[key]])
+    if (boundaryDivergenceWarnings.has(warnKey)) continue
+    boundaryDivergenceWarnings.add(warnKey)
+    logger.warn({ name, field: key }, 'agent-config.json differs from the engine boundary store; the store value is used')
+  }
+  return resolved
+}
+
+/** What validateAgentEngineConfig checks at start: the store's boundary values over the file's other fields (the
+ *  file may still refuse a Codex launch, e.g. a channel binding, but never choose a boundary value). */
+export function engineValidationInput(name: string, engineConfig: AgentEngineConfig): Record<string, unknown> {
   return {
-    engine,
-    codexConfigDir: resolveCodexConfigDir(config.codexConfigDir),
-    // Same resolve path as the engine itself, so an invalid codexIdentity is a
-    // fault (readAgentEngineConfigSafe demotes the agent to claude) instead of
-    // silently launching an overrides agent as a seat agent.
-    codexIdentity: resolveCodexIdentity(config.codexIdentity, engine),
-    codexSandbox,
+    ...withoutBoundaryKeys(readJsonObjectForWrite(join(agentConfigRoot(name), 'agent-config.json'))),
+    ...boundaryConfigInput(recordFromEngineConfig(engineConfig, 'api')),
   }
 }
 

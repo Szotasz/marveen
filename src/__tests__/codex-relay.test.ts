@@ -9,6 +9,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codexRelayDir, codexRelayFilesystemEntries, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
 import { readAgentEngineConfig, AGENTS_BASE_DIR } from '../web/agent-config.js'
+import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
+import { engineBoundaryPath, writeEngineBoundaryRecord } from '../web/agent-engine-boundary.js'
+import { STORE_DIR } from '../config.js'
 
 const RELAY_MJS = fileURLToPath(new URL('../../scripts/codex-relay/relay.mjs', import.meta.url))
 const MCP_SHIM_MJS = fileURLToPath(new URL('../../scripts/codex-relay/mcp-shim.mjs', import.meta.url))
@@ -44,7 +47,7 @@ describe('renderCodexConfig relay profile', () => {
     const out = renderCodexConfig(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
     expect(out.startsWith([
       'sandbox_mode = "workspace-write"',
-      'approval_policy = "on-request"',
+      'approval_policy = "never"',
       'project_doc_max_bytes = 262144',
       'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
@@ -55,6 +58,9 @@ describe('renderCodexConfig relay profile', () => {
       'network_access = false',
       'exclude_slash_tmp = true',
       'exclude_tmpdir_env_var = true',
+      '',
+      '[shell_environment_policy]',
+      'inherit = "core"',
       '',
       '[permissions.marveen-relay.filesystem]',
       ...codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`),
@@ -108,15 +114,16 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 12)).toEqual([
+    expect(overrides.slice(0, 13)).toEqual([
       'sandbox_mode="workspace-write"',
-      'approval_policy="on-request"',
+      'approval_policy="never"',
       'default_permissions="marveen-relay"',
       'web_search="disabled"',
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      'shell_environment_policy.inherit="core"',
       `permissions.marveen-relay.filesystem={${codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
       'features.daemon_auto_start=false',
@@ -802,10 +809,9 @@ describe('readAgentEngineConfig codexSandbox', () => {
   const dir = join(AGENTS_BASE_DIR, name)
   const homes: string[] = []
 
-  const writeConfig = (config: Record<string, unknown>) => {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
-  }
+  // CODEXCONFHATAR1212: the reader takes the boundary from the store record, so the fixture writes both.
+  const storeHadFile = existsSync(engineBoundaryPath())
+  const writeConfig = (config: Record<string, unknown>) => seedAgentConfig(dir, name, STORE_DIR, config)
   const newCodexHome = () => {
     const home = mkdtempSync(join(tmpdir(), 'marveen-codex-home-'))
     homes.push(home)
@@ -815,6 +821,8 @@ describe('readAgentEngineConfig codexSandbox', () => {
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })
     for (const home of homes) rmSync(home, { recursive: true, force: true })
+    if (storeHadFile) writeEngineBoundaryRecord(name, null)
+    else rmSync(engineBoundaryPath(), { force: true })
     // Drop the agents/ root too when this run created it (ENOTEMPTY = a real
     // install already had agents; leave those alone).
     try { rmdirSync(AGENTS_BASE_DIR) } catch { /* not empty or absent */ }

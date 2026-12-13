@@ -3519,7 +3519,8 @@ const FUNCTION_DEF_RX = /^(?:function\s+[\w-]+|[\w-]+\s*\(\s*\))/
 // definition opening a subshell or group (`(ls(){ cp ...; }; ls <store>)`) is
 // seen too. A `name()` anywhere in unquoted shell text is a definition (or a
 // syntax error), so that one needs no position at all.
-const CMD_POS = String.raw`(?:^|[;&|(){}\n\x60])\s*(?:(?:!|do|then|else|elif|if|while|until|time)\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?`
+// `time -p` / `time --` keep the command position; so does zsh's `-` precommand (GATESHADOW1210).
+const CMD_POS = String.raw`(?:^|[;&|(){}\n\x60])\s*(?:(?:!|-|do|then|else|elif|if|while|until|time(?:\s+-{1,2}\w*)*)\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?`
 const ANY_FUNCTION_DEF_RX = /[\w.:-]+\s*\(\s*\)/
 const SHADOW_ANYWHERE_RX = new RegExp(`${CMD_POS}(?:alias|enable|builtin|command|exec|function)(?=\\s|$)`)
 // Builtins that assign a variable the taint tracking cannot see (their NAME is
@@ -3545,11 +3546,13 @@ function wholeCommandShadows(command) {
 // read that runs one of the words first (`source .venv/bin/activate && cat <file>`, `command -v jq && jq . <file>`,
 // `. ./env.sh; jq ... <file>`); split the command. A `.` counts only with a path-like
 // operand (`$`, `~`, `/`, `./`, `../`; `. <(...)` is a dynamic-command deny already), so a jq filter's
-// `select(. == "x")` is no command. Known gap (follow-up card): a `.` whose operand starts with a plain name is not
-// seen, `. name` (looked up in PATH and, outside POSIX mode, in the working directory) and `. d/x.sh` (sourced
-// directly), nor `. -- ./x.sh` (`--` ends the options).
+// `select(. == "x")` is no command. A `.` operand `--` and a plain name with a `.` or `/` in it (`. x.sh`, `. d/x.sh`) count
+// too (GATESHADOW1210); only `. name` with neither (looked up in PATH and the working directory) is not seen.
 // hash: the command hash table (zsh `hash cat=/x`, bash `hash -p /x cat`) maps a reader name to another binary.
-const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|hash|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:[$~]|\\.{0,2}/[\\w.-]))|case)(?=\\s|$)`)
+// GATESHADOW1210: `mapfile -C <cmd>` / `readarray -C` runs its callback, a `.` operand `--` or a plain name with a `.` or `/` in it
+// (`. x.sh`, `. d/x.sh`) is sourced, and a brace word in command position (`{alias,}`, `a{l,}ias`) expands to a word the text does
+// not show. shortcut: `. name` with no `.` or `/` is still not seen (a jq filter's `. as $x` reads alike), upgrade with a quote-aware scan.
+const READER_SHADOW_RX = new RegExp(`${CMD_POS}(?:alias|enable|function|builtin|command|eval|source|trap|hash|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:--|[$~]|\\.{0,2}/[\\w.-]|[\\w-]+[./]))|case|(?:mapfile|readarray)(?=\\s(?:[^;&|\\n]*\\s)?-\\w*C)|\\S*\\{[^\\s{}]*,[^\\s{}]*\\}\\S*)(?=\\s|$)`)
 // A PATH write (`PATH=/x:$PATH cat`, `export PATH=...`, `PATH+=`, zsh `path[1]=`) makes a reader name find another
 // binary. `$PATH`, `export PATH` without a value and `MANPATH=` are no write.
 const PATH_WRITE_RX = /(?:^|[\s;&|(){}`])(?:PATH|path)(?:\+?=|\[)/
@@ -3558,7 +3561,10 @@ function readerShadowed(command) {
   const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
   // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
   const masked = maskInertLiterals(src, [], true) ?? bare
-  return ANY_FUNCTION_DEF_RX.test(masked) || PATH_WRITE_RX.test(masked) || READER_SHADOW_RX.test(bare)
+  // GATESHADOW1210: a quoted or braced expansion glued to the next word (`"$X"alias`, `${X}alias`) may be empty, so the word
+  // is the one after it: read the expansion as a separator, as `bare` (quotes removed) would join it into one word
+  const spliced = src.replace(/"\$(?:\{[^}]*\}|\w+)"|\$\{[^}]*\}/g, ';').replace(/\$(?=['"])|["'\\]/g, '')
+  return ANY_FUNCTION_DEF_RX.test(masked) || PATH_WRITE_RX.test(masked) || READER_SHADOW_RX.test(bare) || READER_SHADOW_RX.test(spliced)
 }
 
 // The definition/shadow half of wholeCommandShadows, without the variable writers.

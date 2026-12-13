@@ -317,17 +317,11 @@ export function contextWindowForModel(model: string | null | undefined): { limit
   if (typeof model !== 'string') return { limit: 200_000, known: false }
   const m = model.toLowerCase()
   if (m.includes('[1m]')) return known(1_000_000)
-  // Fable 5.2 (FABLE52SELECTOR1109, measured 2026-11-09): the model has a 1M
-  // window (official models overview), but Claude Code 2.1.319, the fleet's
-  // CLI, does not know the id yet: `claude -p --model claude-fable-5-2` warns
-  // [claude-code:unrecognized_model] and reports contextWindow 200000 /
-  // maxOutputTokens 32000 in modelUsage, where claude-fable-5-1 on the same CLI
-  // reports 1000000 / 64000. The CLI therefore reports a 200k window for the
-  // session (inferred from that metadata; a 200k+ session was not run to watch
-  // a cap), and reading it against 1M would blind the proactive tiers (the
-  // 2026-07-26 failure mode above) if the CLI acts on what it reports. Drop
-  // this line once the CLI reports 1M for the id.
-  if (/fable-5-2\b/.test(m)) return known(200_000)
+  // Fable 5.2 has no line of its own: Claude Code 2.1.341 reports contextWindow 1000000 for the bare id
+  // claude-fable-5-2 (claude -p, modelUsage, measured 2026-12-12), so the 1M family rule below applies. The 200k
+  // line it replaces (FABLE52SELECTOR1109) was measured on 2.1.319, which did not know the id yet. On an older CLI that
+  // still reports 200k for the bare id, the session's own measured compaction point (compactionPoint) corrects the
+  // reading, but only after that session's first automatic compaction: until then its proactive tiers come late.
   if (ONE_MILLION_FAMILIES.some(rx => rx.test(m))) return known(1_000_000)
   // minimax-m3 is a special case, NOT a general "trust the vendor" precedent
   // (see deepseek-v4-pro below, which stays 200_000 on live measurement).
@@ -407,6 +401,72 @@ export function calibrateLimit(observedTokens: number, baseLimit: number): numbe
     if (tier > limit) limit = tier
   }
   return limit
+}
+
+/**
+ * CGCOMPACT1212: Claude Code auto-compacts a session well before a 1M window fills (measured on this host 2026-12-12:
+ * 73 of 84 automatic compactions at 340k-400k, none above 400k, on "[1m]" sessions), so measured against 1M the act
+ * (90%) and hard (97%) tiers were never reached and the guard had not stepped in for nine days. The window the guard
+ * measures against is therefore the smaller of the model's window and the compaction point. Windows of 200k and less
+ * are left as they were.
+ */
+export function capAtCompaction(window: number, compactAt: number | null): number {
+  if (compactAt === null || window <= CONTEXT_LIMIT_TIERS[0]) return window
+  return Math.min(window, compactAt)
+}
+
+/**
+ * Where Claude Code compacts a native-1M Anthropic model on its default "auto" window, used until the session has
+ * compacted once and nothing is set. Source, the official docs (code.claude.com/docs/en/model-config, read
+ * 2026-12-12): "On `auto` at 400K, compaction runs at about 367K tokens", for "Current models with a native 1M window
+ * ... the Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later". Measured on this host the same day:
+ * fleet median 367k. Some sessions run past it (resumed conversations above 400k, scheduled tasks); there the handoff
+ * comes early, which is the loud and self-correcting direction. The figure is tied to the CLI version (measured
+ * with Claude Code 2.1.341): a CLI that moves its default window or its margin moves this point.
+ */
+export const DEFAULT_1M_COMPACT_POINT = 367_000
+
+/** The default "auto" window DEFAULT_1M_COMPACT_POINT belongs to (the same docs line: "On `auto` at 400K"). */
+export const DEFAULT_AUTO_COMPACT_WINDOW = 400_000
+
+/**
+ * Where the CLI compacts under a CONFIGURED auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW, autoCompactWindow):
+ * not at the window itself. Only one pair is measured, the default 400k window and its 367k point; for any other window
+ * the point is an estimate from that one pair, taken in the loud direction (a too-small point hands off early, a
+ * too-large one leaves the guard blind): the smaller of the window less the same margin and the window times the same
+ * ratio. Never above the window, and above zero for every window the CLI accepts (AUTO_COMPACT_WINDOW_MIN).
+ */
+export function compactPointForWindow(window: number): number {
+  const margin = DEFAULT_AUTO_COMPACT_WINDOW - DEFAULT_1M_COMPACT_POINT
+  return Math.min(window - margin, Math.floor((window * DEFAULT_1M_COMPACT_POINT) / DEFAULT_AUTO_COMPACT_WINDOW))
+}
+
+/** DEFAULT_1M_COMPACT_POINT for an Anthropic model id the guard sizes at 1M; null for any other id, so a custom
+ *  provider's or another vendor's 1M window is capped only by what is set or measured. */
+export function defaultCompactPoint(model: string | null | undefined): number | null {
+  if (typeof model !== 'string') return null
+  const m = model.toLowerCase()
+  if (!/(claude|fable|mythos|opus|sonnet|haiku)/.test(m) || /^(minimax-|deepseek)/.test(m)) return null
+  return contextWindowForModel(model).limit >= 1_000_000 ? DEFAULT_1M_COMPACT_POINT : null
+}
+
+/** The smallest auto-compact window Claude Code accepts (its own setting text: "in tokens (at least 100000)"). */
+export const AUTO_COMPACT_WINDOW_MIN = 100_000
+
+/**
+ * An `autoCompactWindow` setting or CLAUDE_CODE_AUTO_COMPACT_WINDOW value as tokens: a number, or a string such as
+ * "400000", "400k" or "1M" (the forms the docs give for the variable). Null for "auto", a missing or malformed value, or one under the CLI's minimum (which the CLI
+ * itself ignores).
+ */
+export function parseAutoCompactWindow(raw: unknown): number | null {
+  let v: number
+  if (typeof raw === 'number') v = raw
+  else if (typeof raw === 'string') {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(raw)
+    if (!m) return null
+    v = Number(m[1]) * (m[2] ? (m[2].toLowerCase() === 'k' ? 1_000 : 1_000_000) : 1)
+  } else return null
+  return Number.isFinite(v) && v >= AUTO_COMPACT_WINDOW_MIN ? Math.floor(v) : null
 }
 
 export type GuardPhase = 'idle' | 'await-handoff' | 'await-ready' | 'cooldown'

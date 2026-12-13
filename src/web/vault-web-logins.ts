@@ -19,6 +19,24 @@ import { WEB_LOGIN_SECRET_PREFIX } from './vault-acl.js'
 
 export type LoginOutcome = 'success' | '2fa' | 'wrong' | 'unknown' | 'origin-mismatch' | 'no-form' | 'browser-unavailable'
 
+/** Why a submitted login was not counted as a success, as the owner reads it on a locked entry (VAULTFALSESUCCESS1211).
+ *  A code only: never page text, a URL or a field value. */
+export type LoginReason = 'failure-text' | 'sign-in-control' | 'password-field' | 'password-field-error' | 'no-page'
+export const LOGIN_REASONS: readonly LoginReason[] = ['failure-text', 'sign-in-control', 'password-field', 'password-field-error', 'no-page']
+
+/** The signals the filler reports after the submit, as far as the reason needs them. */
+export interface ReasonSignals { passwordField: boolean; failureText: boolean; signInControl: boolean }
+
+/** The reason for a wrong or unknown outcome after the submit; null for every other outcome and before the submit. */
+export function loginReason(outcome: LoginOutcome, submitted: boolean, seen: ReasonSignals | undefined): LoginReason | null {
+  if (!submitted || (outcome !== 'wrong' && outcome !== 'unknown')) return null
+  if (!seen) return 'no-page'
+  if (seen.passwordField) return outcome === 'wrong' ? 'password-field-error' : 'password-field'
+  if (seen.failureText) return 'failure-text'
+  if (seen.signInControl) return 'sign-in-control'
+  return 'no-page'
+}
+
 export const WEB_LOGIN_COOLDOWN_SECONDS = 15 * 60
 const SELECTOR_MAX = 200
 const USERNAME_MAX = 320
@@ -39,6 +57,7 @@ export interface WebLoginRow {
   allowed_agents: string
   locked_at: number | null
   last_result: string | null
+  last_reason?: string | null
   last_attempt_at: number | null
   last_agent: string | null
   created_at: number
@@ -61,6 +80,8 @@ export interface WebLogin {
   allowedAgents: string[]
   lockedAt: number | null
   lastResult: string | null
+  /** Why the last submitted attempt was not a success (LoginReason), or null. */
+  lastReason: LoginReason | null
   lastAttemptAt: number | null
   lastAgent: string | null
   createdAt: number
@@ -100,6 +121,7 @@ function toWebLogin(r: WebLoginRow): WebLogin {
     allowedAgents: parseAgents(r.allowed_agents),
     lockedAt: r.locked_at,
     lastResult: r.last_result,
+    lastReason: (LOGIN_REASONS as readonly string[]).includes(r.last_reason ?? '') ? r.last_reason as LoginReason : null,
     lastAttemptAt: r.last_attempt_at,
     lastAgent: r.last_agent,
     createdAt: r.created_at,
@@ -397,12 +419,12 @@ export function attemptRefusal(entry: WebLogin, agent: string, nowSec: number): 
 /** A wrong password locks the entry, and so does an unknown outcome after the password was submitted: the site may
  *  have counted it as a failed login (VAULTUNKNOWNLOCK1129). An origin change after the password was typed locks too:
  *  the page that left its origin may have taken the value (VAULTFILLLOCK1130). */
-export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, submitted: boolean, nowSec: number): void {
+export function recordAttempt(id: string, agent: string, outcome: LoginOutcome, submitted: boolean, nowSec: number, reason: LoginReason | null = null): void {
   getDb().prepare(
-    `UPDATE vault_web_logins SET last_result = ?, last_attempt_at = ?, last_agent = ?,
+    `UPDATE vault_web_logins SET last_result = ?, last_reason = ?, last_attempt_at = ?, last_agent = ?,
        locked_at = CASE WHEN ? THEN ? ELSE locked_at END
      WHERE id = ?`,
-  ).run(outcome, nowSec, agent, outcome === 'wrong' || (submitted && (outcome === 'unknown' || outcome === 'origin-mismatch')) ? 1 : 0, nowSec, id)
+  ).run(outcome, reason, nowSec, agent, outcome === 'wrong' || (submitted && (outcome === 'unknown' || outcome === 'origin-mismatch')) ? 1 : 0, nowSec, id)
 }
 
 /** Every sub-agent some entry allows: these get the browser and its MCP server. */

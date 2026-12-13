@@ -23,7 +23,7 @@ A memóriák **salience decay**-en mennek át: ami sokáig nincs használva, hal
 
 ### Tárolás és tier-ek
 
-SQLite (`store/`), FTS5 indexszel. Minden emlék: tartalom + tier + kulcsszavak + időbélyegek + opcionális 768-dimenziós embedding.
+SQLite (`store/`), FTS5 indexszel. Minden emlék: tartalom + tier + kulcsszavak + időbélyegek + opcionális embedding (JSON-szövegként a `memories.embedding` oszlopban, mellette az `embedding_model` oszlop mondja meg, melyik modell írta). A dimenzió a modelltől függ: az alapértelmezett `nomic-embed-text` 768, a `bge-m3` 1024; az `EMBED_DIMS` csak vágni tud (Matryoshka), kiegészíteni nem.
 
 | Tier | Mikor | Példa |
 |------|-------|-------|
@@ -36,13 +36,16 @@ Réteg-választás automatikus: feladat kész → hot-ból törlés + napi napl�
 
 ### Hibrid keresés (FTS5 + Vektor + RRF)
 
-A keresés két párhuzamos csatornán fut, majd fúzionál:
+A `GET /api/memories?q=` alapból CSAK kulcsszavas (FTS5) keresés. A hibrid keresést a `mode=hybrid` paraméter kéri (a dashboard memória-oldala ezt használja, az ügynökök a `marveen-api.sh memory-search ... --hybrid` igével). Hibrid módban két csatorna fut, majd fúzionál:
 
-- **FTS5** — SQLite natív full-text, pontos szóegyezés, gyors.
-- **Vektor** — minden emlék mentéskor kap egy 768-dim embedding-et (Ollama `nomic-embed-text`); cosine similarity rangsorol, a jelentést érti, nem csak a szavakat.
-- **RRF (Reciprocal Rank Fusion, k=60)** — a két lista összefésülése: `score(d) = Σ 1/(k + rank)`. Előnye: nem kell a pontszámokat normalizálni, csak a rangsor számít.
+- **FTS5** -- SQLite natív full-text, pontos szóegyezés, gyors. Hibrid módban mindig engedékeny (ha az ÉS-keresés üres, VAGY-gyal újrapróbál); a `strict=1` itt nem hat.
+- **Vektor** -- minden emlék mentéskor kap egy embeddinget az `EMBED_MODEL` modellel (Ollama `/api/embeddings`, alapértelmezés `nomic-embed-text`, felülírható a `store/config-overrides.json`-ban vagy `.env`-ben); cosine similarity rangsorol, a jelentést érti, nem csak a szavakat. Csak az aktuális `EMBED_MODEL` vektorai számítanak; modellváltás után a backfill újra-embeddeli a sorokat.
+- **Vektor-küszöb** -- egy CSAK vektorral talált sor akkor marad, ha a hasonlósága legalább `MEMORY_VECTOR_MIN_MARGIN`-nel (alap 0.10) a lekérdezés medián-hasonlósága fölött van; `MEMORY_VECTOR_BASELINE_MIN_ROWS` (alap 10) pontozott sor alatt helyette az abszolút `MEMORY_VECTOR_SMALL_CORPUS_MIN_SIMILARITY` (alap 0.72) érvényes. Mindhárom alapérték a `nomic-embed-text`-en kalibrált; más modellnél újra kell mérni (a kalibráció leírása a `src/db.ts` `VECTOR_MIN_MARGIN` kommentjében). A kulcsszóval is talált sorra a küszöb nem vonatkozik.
+- **RRF (Reciprocal Rank Fusion, k=60)** -- a két lista összefésülése: `score(d) = Σ w/(k + rank)`, ágankénti súllyal (`MEMORY_RRF_FTS_WEIGHT`, `MEMORY_RRF_VECTOR_WEIGHT`, alap 1/1). Előnye: nem kell a pontszámokat normalizálni, csak a rangsor számít.
 
-Az Ollama opcionális — nélküle is megy, csak FTS5-tel.
+A hibrid válasz `X-Memory-Search` fejléce más mezőket hordoz, mint a kulcsszavasé: `fts=<n>; vector=<n>; relaxed=<bool>; vector-only=<bool>; vector-dropped=<n>` (és időszűrésnél `; date=..`). A `relaxed` itt csak a kulcsszavas felére vonatkozik: `vector-only=true` mellett `relaxed=false` is azt jelenti, hogy egyetlen kulcsszó sem illeszkedett. Soronként a `match_kind` (`lexical`, `vector`, `lexical+vector`) és a `similarity` mondja meg, mi hozta a sort.
+
+Az Ollama opcionális: nélküle a hibrid kérés is lefut, csak a vektor-ág üres (`vector=0`).
 
 ### Salience decay
 
@@ -106,7 +109,7 @@ A dashboard memória-oldalán force-directed (HTML5 Canvas) gráf: zoom/pan, ker
 ```bash
 POST /api/memories                       # mentés (agent_id, content, tier, keywords)
 GET  /api/memories?agent=&q=&tier=        # keresés (kulcsszó); &date= | &since=&until= időszakra szűr
-GET  /api/memories/search?agent=&q=&hybrid=true   # hibrid (FTS5 + vektor)
+GET  /api/memories?agent=&q=&mode=hybrid  # hibrid (FTS5 + vektor); tier/category és date/since/until itt is szűr, strict nem
 POST /api/daily-log                       # napi napló (append-only); opcionális "date": "ÉÉÉÉ-HH-NN" egy múltbeli nap pótlására (rossz vagy jövőbeli dátum: 400, nem a mai nap)
 POST /api/memories/backfill               # embedding backfill
 ```

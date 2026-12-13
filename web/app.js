@@ -4454,6 +4454,10 @@ function resetWizard() {
     document.getElementById('agentProfileDesc'),
     'default',
   )
+  document.getElementById('agentEngine').value = 'claude'
+  document.getElementById('agentCodexModel').value = ''
+  document.getElementById('agentCodexEffort').value = ''
+  updateWizardEngineFields()
   updateWizardUI()
 }
 
@@ -4472,6 +4476,35 @@ function updateWizardUI() {
 
 // The model ID field shows with a custom provider, as in the agent editor.
 agentModel.addEventListener('change', () => updateCustomModelIdRow(agentModel))
+
+// CODEXUI1213: a Codex value travels on the launch argv; the server holds it to the same shape (CODEX_LAUNCH_VALUE_RE).
+const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+// CODEXUI1213: Codex shows its limits and its own model and effort fields; the Claude model picker does not apply to it.
+function updateWizardEngineFields() {
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  document.getElementById('agentCodexGroup').hidden = !codex
+  document.getElementById('agentModelGroup').hidden = codex
+}
+document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
+
+// CODEXUI1213 (Samu 96654): the limits text an existing Codex agent's editor shows comes from its own sandbox:
+// the sandboxed-mode text only under relay, the full-access text (the confirmation's key) under full access.
+function codexLimitsKey(agent) {
+  if (!agent || agent.engine !== 'codex') return null
+  if (agent.codexSandbox === 'relay') return 'agents.engine.codex_limits_relay'
+  if (agent.codexSandbox === 'full-access') return 'agents.engineBoundary.dialog_full_access'
+  return null
+}
+
+// The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
+function readCodexLaunchInputs(modelEl, effortEl) {
+  const out = { codexModel: modelEl.value.trim(), codexEffort: effortEl.value.trim() }
+  for (const [el, v] of [[modelEl, out.codexModel], [effortEl, out.codexEffort]]) {
+    if (v && !CODEX_LAUNCH_VALUE_RE.test(v)) return { invalid: el }
+  }
+  return out
+}
 
 // Step 1 -> Step 2 (generate)
 document.getElementById('wizardNextBtn').addEventListener('click', async () => {
@@ -4493,7 +4526,14 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   const customModelId = customProvider ? customModelInput.value.trim() : ''
   if (!name) { agentName.focus(); return }
   if (!desc) { agentDesc.focus(); return }
-  if (customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codexLaunch = codex ? readCodexLaunchInputs(document.getElementById('agentCodexModel'), document.getElementById('agentCodexEffort')) : null
+  if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  // CODEXUI1213: a Codex agent gets no Claude model and no home path: the server gives it its own home.
+  const engineFields = codex
+    ? { engine: 'codex', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
+    : { model: customProvider ? customModelId : modelVal, customProvider }
 
   wizardStep = 2
   updateWizardUI()
@@ -4509,8 +4549,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       body: JSON.stringify({
         name,
         description: desc,
-        model: customProvider ? customModelId : modelVal,
-        customProvider,
+        ...engineFields,
         profile: document.getElementById('agentProfile').value,
       }),
     })
@@ -5287,6 +5326,49 @@ function attachTmuxCopyButtons(card, agent) {
   card.appendChild(row)
 }
 
+// CODEXCONFHATAR1212 (Dani B3): the one PUT a confirmation sends. The banner and the dialog are chosen from this same
+// object, so what the owner reads is what is set: a waiting engine starts a plain claude agent ({engine: 'claude'}),
+// a waiting sandbox confirms the full access the card shows ({codexSandbox: 'full-access'}).
+function engineBoundaryConfirmBody(agent) {
+  const pending = Array.isArray(agent.pending) ? agent.pending : []
+  if (pending.includes('engine')) return { engine: 'claude' }
+  if (pending.includes('codexSandbox')) return { codexSandbox: agent.codexSandbox }
+  return null
+}
+
+// Which text the waiting engine boundary shows: the full-access one when confirming sets full access.
+function engineBoundaryFullAccess(agent) {
+  const body = engineBoundaryConfirmBody(agent)
+  return !!body && body.codexSandbox === 'full-access'
+}
+
+async function confirmEngineBoundary(agent) {
+  const body = engineBoundaryConfirmBody(agent)
+  if (!body) return
+  const fullAccess = engineBoundaryFullAccess(agent)
+  const confirmed = await confirmDialog({
+    title: t(fullAccess ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'),
+    message: t(fullAccess ? 'agents.engineBoundary.dialog_full_access' : 'agents.engineBoundary.dialog_engine', { name: agent.name }),
+    okLabel: t('agents.engineBoundary.confirm'),
+    danger: fullAccess,
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(agent.name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.unknown'), { kind: 'error', duration: 6000 })
+      return
+    }
+  } catch (err) {
+    showToast(String(err && err.message || err), { kind: 'error', duration: 6000 })
+    return
+  }
+  await loadAgents()
+}
+
 function renderAgents() {
   agentsGrid.querySelectorAll('.agent-card:not(.add-card)').forEach((el) => el.remove())
 
@@ -5388,6 +5470,11 @@ function renderAgents() {
           <span class="agent-reauth-reason">${escapeHtml(agent.reauthReason || t('agents.reauth.reason'))}</span>
           <button class="btn-danger btn-compact agent-login-btn" data-phase="start">${t('agents.btn.login')}</button>
         </div>` : ''}
+      ${Array.isArray(agent.pending) && agent.pending.length ? `
+        <div class="agent-reauth-banner agent-boundary-banner" title="${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.tip' : 'agents.engineBoundary.tip_engine'))}">
+          <span class="agent-reauth-reason">${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'))}</span>
+          <button class="btn-danger btn-compact agent-boundary-confirm-btn">${t('agents.engineBoundary.confirm')}</button>
+        </div>` : ''}
       ${Array.isArray(agent.sharedEnvAuthKeys) && agent.sharedEnvAuthKeys.length ? `
         <div class="agent-sharedenv-banner" title="${escapeHtml(t('agents.sharedEnvAuth.tip'))}">
           <span class="agent-sharedenv-text">${escapeHtml(t('agents.sharedEnvAuth.label'))}: ${escapeHtml(agent.sharedEnvAuthKeys.join(', '))}</span>
@@ -5404,6 +5491,11 @@ function renderAgents() {
       </div>
       <div class="agent-card-activity"></div>
     `
+    // CODEXCONFHATAR1212: the owner confirms a pending engine boundary value with the one PUT the dialog names
+    // (engineBoundaryConfirmBody); the server clears the mark only for a field the PUT sets.
+    card.querySelector('.agent-boundary-confirm-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation(); confirmEngineBoundary(agent)
+    })
     // Login button handler (start → confirm flow)
     card.querySelectorAll('.agent-login-btn').forEach(btn => {
       btn.addEventListener('click', (e) => { e.stopPropagation(); handleAgentLogin(agent.name, btn) })
@@ -5609,6 +5701,16 @@ async function openAgentDetail(agentName) {
 
   const chConnected = agentOwnChannelConnected(currentAgent)
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
+
+  // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  codexGroup.hidden = currentAgent.engine !== 'codex'
+  const limitsKey = codexLimitsKey(currentAgent)
+  const limitsBox = document.getElementById('editAgentCodexLimits')
+  limitsBox.hidden = !limitsKey
+  if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
+  document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
+  document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
   loadAvailableModels()
@@ -7420,6 +7522,33 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
+// CODEXUI1213: the model and the effort are launch-only: the server keeps them without a stop, the next start uses them.
+document.getElementById('saveCodexLaunchBtn').addEventListener('click', async () => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const modelEl = document.getElementById('editAgentCodexModel')
+  const effortEl = document.getElementById('editAgentCodexEffort')
+  const values = readCodexLaunchInputs(modelEl, effortEl)
+  if (values.invalid) { values.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  const name = currentAgent.name
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codexModel: values.codexModel || null, codexEffort: values.codexEffort || null }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      return
+    }
+    currentAgent.codexModel = values.codexModel || undefined
+    currentAgent.codexEffort = values.codexEffort || undefined
+    markFieldSaved(modelEl)
+    showToast(t('agents.engine.codex_saved'), 'success')
+    loadAgents()
+  } catch { showToast(t('common.error_save'), 'error') }
+})
+
 document.getElementById('modelSuggestBtn').addEventListener('click', async () => {
   if (!currentAgent) return
   const resultDiv = document.getElementById('modelSuggestionResult')
@@ -8770,6 +8899,40 @@ async function removeAllowed(kind, id) {
 
 document.getElementById('chRefreshAllowedBtn').addEventListener('click', refreshAllowedList)
 
+// INVITELINKLIST1201: the links of the invites made in this page, by token. The list shows the server's link and
+// falls back to this one, so a freshly made invite always shows its link and its copy button.
+const inviteLinksByToken = new Map()
+
+// INVITELINKLIST1201: copy that also works on a plain-http dashboard (a Tailscale address is no secure context, so
+// navigator.clipboard is missing there): the clipboard API when it is usable, else a selected textarea and
+// execCommand('copy'). The textarea stays inside the viewport (iOS Safari does not copy an off-screen selection).
+async function copyTextToClipboard(text) {
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // fall back to the textarea below
+    }
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px'
+  document.body.appendChild(ta)
+  let ok = false
+  try {
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  document.body.removeChild(ta)
+  return ok
+}
+
 async function refreshInvites() {
   if (!currentAgent) return
   const listEl = document.getElementById('chInviteList')
@@ -8789,16 +8952,17 @@ async function refreshInvites() {
       const status = inv.used
         ? `<span class="tg-allowed-kind" style="background:rgba(180,180,180,0.15); color:var(--text-muted);">${t('channel.invite.used_badge')}</span>`
         : `<span class="tg-allowed-kind tg-allowed-kind-group">${t('channel.invite.active_badge', { min: expiresIn })}</span>`
-      const linkHtml = safeHref(inv.deepLink)
-        ? `<a href="${escapeHtml(safeHref(inv.deepLink))}" target="_blank" class="tg-allowed-id" style="text-decoration:underline;">${escapeHtml(inv.deepLink)}</a>`
+      const deepLink = inv.deepLink || inviteLinksByToken.get(inv.token)
+      const linkHtml = safeHref(deepLink)
+        ? `<a href="${escapeHtml(safeHref(deepLink))}" target="_blank" class="tg-allowed-id tg-invite-link" style="text-decoration:underline;">${escapeHtml(deepLink)}</a>`
         : `<span class="tg-allowed-id">${t('channel.invite.no_username')}</span>`
       item.innerHTML = `
-        <div class="tg-allowed-meta" style="flex-wrap:wrap; gap:6px;">
+        <div class="tg-allowed-meta tg-invite-meta" style="flex-wrap:wrap; gap:6px;">
           ${status}
           ${linkHtml}
         </div>
-        <div style="display:flex; gap:6px;">
-          ${inv.deepLink && !inv.used ? `<button class="btn-secondary btn-compact" data-link="${escapeHtml(inv.deepLink)}" style="padding:4px 10px; font-size:11px; margin:0;">${t('common.btn.copy_btn')}</button>` : ''}
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          ${deepLink && !inv.used ? `<button class="btn-secondary btn-compact" data-link="${escapeHtml(deepLink)}" style="padding:4px 10px; font-size:11px; margin:0;">${t('common.btn.copy_btn')}</button>` : ''}
           <button class="btn-icon-danger" title="${t('channel.btn.revoke')}" data-token="${escapeHtml(inv.token)}">&times;</button>
         </div>
       `
@@ -8806,8 +8970,8 @@ async function refreshInvites() {
       if (copyBtn) {
         copyBtn.addEventListener('click', async (e) => {
           const link = e.currentTarget.getAttribute('data-link')
-          try { await navigator.clipboard.writeText(link); showToast(t('common.toast.copied'), 'success') }
-          catch { showToast(t('common.toast.copy_failed'), 'error') }
+          if (await copyTextToClipboard(link)) showToast(t('common.toast.copied'), 'success')
+          else showToast(t('common.toast.copy_failed'), 'error')
         })
       }
       const revokeBtn = item.querySelector('button[data-token]')
@@ -8832,8 +8996,9 @@ async function generateInvite() {
     }
     const data = await res.json()
     if (data.deepLink) {
-      try { await navigator.clipboard.writeText(data.deepLink); showToast(t('channel.toast.invite_copied'), 'success') }
-      catch { showToast(t('channel.toast.invite_created')) }
+      if (data.token) inviteLinksByToken.set(data.token, data.deepLink)
+      if (await copyTextToClipboard(data.deepLink)) showToast(t('channel.toast.invite_copied'), 'success')
+      else showToast(t('channel.toast.invite_created'))
     } else {
       showToast(t('channel.toast.invite_pending'))
     }
@@ -9399,9 +9564,9 @@ function parseCronToForm(cron) {
   if (minute === '0' && hour === '*/2') { scheduleFrequency.value = 'every2h'; scheduleTimeGroup.hidden = true; customScheduleGroup.hidden = true; return }
   if (minute === '0' && hour === '*/4') { scheduleFrequency.value = 'every4h'; scheduleTimeGroup.hidden = true; customScheduleGroup.hidden = true; return }
 
-  // Time-based patterns
+  // Time-based patterns. Plain digits only: parseInt('8,17') is 8, so a list, range or step would load as one time and Save would drop the rest.
   const h = parseInt(hour); const m = parseInt(minute)
-  if (!isNaN(h) && !isNaN(m)) {
+  if (/^\d+$/.test(hour) && /^\d+$/.test(minute)) {
     const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
     document.getElementById('scheduleTime').value = timeStr
     scheduleTimeGroup.hidden = false
@@ -13229,6 +13394,14 @@ function _webLoginResultText(result) {
   return text === key ? result : text
 }
 
+// VAULTFALSESUCCESS1211: why a locked entry was locked, in words; '' for an unknown or missing code.
+function _webLoginReasonText(reason) {
+  if (!reason) return ''
+  const key = 'vault.weblogin.reason.' + reason
+  const text = t(key)
+  return text === key ? '' : text
+}
+
 function renderWebLogins() {
   const cards = document.getElementById('webLoginCards')
   const empty = document.getElementById('webLoginEmpty')
@@ -13263,6 +13436,7 @@ function renderWebLogins() {
         </div>
         ${e.hasExtra ? `<div class="ssh-card-row web-login-extra"><span>${escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))}</span></div>` : ''}
         <div class="ssh-card-row web-login-last"><span>${escapeHtml(last)}</span></div>
+        ${e.locked && _webLoginReasonText(e.lastReason) ? `<div class="ssh-card-row web-login-locked-reason" role="note"><span>${escapeHtml(t('vault.weblogin.card.locked_reason', { reason: _webLoginReasonText(e.lastReason) }))}</span></div>` : ''}
       </div>
       <div class="ssh-card-footer">
         <div class="ssh-card-actions web-login-actions">

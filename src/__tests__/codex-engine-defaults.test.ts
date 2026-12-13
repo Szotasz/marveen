@@ -28,11 +28,24 @@ vi.mock('../config.js', async original => {
   const config = await original<typeof import('../config.js')>()
   return { ...config, get PROJECT_ROOT() { return projectRoot ?? config.PROJECT_ROOT } }
 })
+// CODEXRELAYMAINCFG1213: MAIN_AGENT_CONFIG_DIR as the settings store would return it; undefined means unset.
+let mainAgentConfigDir: string | undefined
+vi.mock('../settings-store.js', async original => {
+  const store = await original<typeof import('../settings-store.js')>()
+  return {
+    ...store,
+    getEffectiveSettingValue: (key: string) => key === 'MAIN_AGENT_CONFIG_DIR' ? (mainAgentConfigDir ?? '') : store.getEffectiveSettingValue(key),
+  }
+})
 
 const dirs: string[] = []
 const USER_HOME = '/marveen-cxdef-fixed/user-home'
+// CODEXRELAYMAINCFG1213: the credential homes added after ~/.gmail-mcp, relative to HOME, in rendered order.
+const CREDENTIAL_HOMES = ['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
+  '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice']
 beforeEach(() => {
   vi.stubEnv('HOME', USER_HOME)
+  mainAgentConfigDir = undefined
 })
 
 function tmp(): string {
@@ -56,6 +69,7 @@ const plain = { command: 'uvx' }
 // Overrides seats must not supply relay permissions or web/apps settings, even matching ones.
 const withoutPermissionsTable = (content: string) => content.replace(/\n\[permissions\.marveen-relay\.filesystem\][\s\S]*?(?=\n\[|$)/, '')
   .replace('web_search = "disabled"\n', '').replace('[features]\napps = false\n', '')
+  .replace('[shell_environment_policy]\ninherit = "core"\n\n', '')
 
 describe('startup update configuration', () => {
   it.each([RELAY, { profile: 'full-access' as const }])('U2B5E disables startup updates once before any table ($profile)', opts => {
@@ -255,6 +269,10 @@ describe('B3 relay seat sandbox compatibility', () => {
     expect(() => check(content)).not.toThrow()
   })
 
+  it('accepts an unrelated trailing table, so the approval_policy placement case below fails on placement', () => {
+    expect(() => check(fresh() + '\n[tui]\n')).not.toThrow()
+  })
+
   it.each([
     ['old workspace spool', (s: string) => s.replace(JSON.stringify(codexRelayDir('a')), JSON.stringify(join(WS, '.dashboard-relay')))],
     ['missing exclude_slash_tmp', (s: string) => s.replace('exclude_slash_tmp = true\n', '')],
@@ -265,6 +283,20 @@ describe('B3 relay seat sandbox compatibility', () => {
     ['duplicate sandbox table', (s: string) => s + '\n[sandbox_workspace_write]\n'],
     ['duplicate sandbox setting', (s: string) => s.replace('network_access = false', 'network_access = false\nnetwork_access = false')],
     ['foreign agent name', (s: string) => s.replace('"MARVEEN_AGENT_NAME" = "a"', '"MARVEEN_AGENT_NAME" = "other"')],
+    // CODEXRELAYHARD1213
+    ['approval on request', (s: string) => s.replace('approval_policy = "never"', 'approval_policy = "on-request"')],
+    ['missing approval_policy', (s: string) => s.replace('approval_policy = "never"\n', '')],
+    ['approval_policy inside a table', (s: string) => s.replace('[features]\n', '[features]\napproval_policy = "never"\n')],
+    ['the only approval_policy inside a table', (s: string) => s.replace('approval_policy = "never"\n', '') + '\n[tui]\napproval_policy = "never"\n'],
+    ['duplicate approval_policy', (s: string) => s.replace('approval_policy = "never"', 'approval_policy = "never"\napproval_policy = "never"')],
+    ['missing shell_environment_policy table', (s: string) => s.replace('[shell_environment_policy]\ninherit = "core"\n\n', '')],
+    ['inherit all', (s: string) => s.replace('inherit = "core"', 'inherit = "all"')],
+    ['an env set entry', (s: string) => s.replace('inherit = "core"', 'inherit = "core"\nset = { SSH_AUTH_SOCK = "/x" }')],
+    ['an env include_only entry', (s: string) => s.replace('inherit = "core"', 'inherit = "core"\ninclude_only = ["*"]')],
+    ['a dotted env key', (s: string) => 'shell_environment_policy.inherit = "all"\n' + s],
+    ['duplicate env table', (s: string) => s + '\n[shell_environment_policy]\n'],
+    ['a missing default Codex home denial', (s: string) => s.replace(`${JSON.stringify(join(USER_HOME, '.codex'))} = "none"\n`, '')],
+    ['a missing ~/.claude denial', (s: string) => s.replace(`${JSON.stringify(join(USER_HOME, '.claude'))} = "none"\n`, '')],
   ] as const)('refuses %s', (_name, mutate) => {
     const content = fresh()
     const stale = mutate(content)
@@ -299,10 +331,15 @@ describe('B4-overrides relay seat permissions compatibility', () => {
     ['dotted profile default_permissions', 'profiles.p.default_permissions = "x"\n'],
     ['default_permissions after a table header', '[projects."/w"]\ndefault_permissions = "other"\n'],
     ['permissions in a value', 'model = "permissions"\n'],
+    ['an env set entry', '[shell_environment_policy]\nset = { SSH_AUTH_SOCK = "/x" }\n'],
+    ['an env inherit other than core', '[shell_environment_policy]\ninherit = "all"\n'],
+    ['a dotted env key', 'shell_environment_policy.include_only = ["*"]\n'],
   ])('B4-overrides refuses %s', (_label, content) => {
     const refusal = _label === 'profile default_permissions'
       ? /codexSandbox=relay refuses the existing .*config\.toml: it sets Codex web search, ChatGPT apps, tools or a config profile \(\[profiles\.p\]\), which could re-enable them over the relay overrides/
-      : /codexSandbox=relay refuses the existing .*config\.toml: .*relay profile table would be merged with this file's permissions settings\./
+      : _label.startsWith('an env') || _label === 'a dotted env key'
+        ? /codexSandbox=relay refuses the existing .*config\.toml: it sets the command environment policy .*merged with the relay's inherit = "core"/
+        : /codexSandbox=relay refuses the existing .*config\.toml: .*relay profile table would be merged with this file's permissions settings\./
     expect(() => check(content)).toThrow(refusal)
   })
 
@@ -320,6 +357,7 @@ describe('B4-overrides relay seat permissions compatibility', () => {
     ['top-level default_permissions', '  default_permissions \t= "other" # permissions overridden\n[projects."/w"]\n'],
     ['permissions only in comments', '# [permissions.marveen-relay.filesystem]\nmodel = "x" # permissions = {}\n'],
     ['a hash inside a quoted value followed by a comment', 'model = "x#y" # permissions = {}\n'],
+    ['the relay env policy itself', '[shell_environment_policy]\ninherit = "core"\n'],
   ])('B4-overrides accepts %s', (_label, content) => {
     expect(() => check(content)).not.toThrow()
   })
@@ -348,7 +386,7 @@ describe('B4 named relay permissions', () => {
     expect(CODEX_RELAY_PERMISSION_PROFILE).toBe('marveen-relay')
     expect(renderCodexConfig(WS, {}, RELAY)).toBe([
       'sandbox_mode = "workspace-write"',
-      'approval_policy = "on-request"',
+      'approval_policy = "never"',
       'project_doc_max_bytes = 262144',
       'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
@@ -358,6 +396,7 @@ describe('B4 named relay permissions', () => {
       'network_access = false',
       'exclude_slash_tmp = true',
       'exclude_tmpdir_env_var = true',
+      '', '[shell_environment_policy]', 'inherit = "core"',
       '', '[permissions.marveen-relay.filesystem]',
       '"/" = "read"',
       '"/tmp/cxdef-ws" = "write"',
@@ -366,22 +405,38 @@ describe('B4 named relay permissions', () => {
       `${JSON.stringify(codexRelayMxdRunDir())} = "none"`,
       '"/marveen-b4-fixed-root/.env" = "none"',
       '"/marveen-b4-fixed-root/agents" = "none"',
-      '"/marveen-cxdef-fixed/user-home/.claude/channels" = "none"',
+      '"/marveen-b4-fixed-root/.channels-config" = "none"',
+      '"/marveen-b4-fixed-root/.claude/channels" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.claude" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.claude.json" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.codex" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.config/gh" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.ssh" = "none"',
       '"/marveen-cxdef-fixed/user-home/.gmail-mcp" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.git-credentials" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.docker/config.json" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.supabase" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.config/rclone" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.config/stripe" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.marveen-bridge-signing" = "none"',
+      '"/marveen-cxdef-fixed/user-home/Library/Keychains" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.marveen" = "none"',
+      '"/marveen-cxdef-fixed/user-home/.local/share/marveen-voice" = "none"',
       '', '[features]', 'apps = false', 'daemon_auto_start = false',
       '', '[projects."/tmp/cxdef-ws"]',
       'trust_level = "trusted"', '', '[mcp_servers]', '',
     ].join('\n'))
     expect(renderCodexOverrides(WS, {}, RELAY)).toEqual([
       'sandbox_mode="workspace-write"',
-      'approval_policy="on-request"',
+      'approval_policy="never"',
       'default_permissions="marveen-relay"',
       'web_search="disabled"',
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
-      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-cxdef-fixed/user-home/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none"}`,
+      'shell_environment_policy.inherit="core"',
+      `permissions.marveen-relay.filesystem={"/"="read","/tmp/cxdef-ws"="write","/marveen-b4-fixed-root/store"="none",${JSON.stringify(RELAY.codexHome)}="none",${JSON.stringify(codexRelayMxdRunDir())}="none","/marveen-b4-fixed-root/.env"="none","/marveen-b4-fixed-root/agents"="none","/marveen-b4-fixed-root/.channels-config"="none","/marveen-b4-fixed-root/.claude/channels"="none","/marveen-cxdef-fixed/user-home/.claude"="none","/marveen-cxdef-fixed/user-home/.claude.json"="none","/marveen-cxdef-fixed/user-home/.codex"="none","/marveen-cxdef-fixed/user-home/.config/gh"="none","/marveen-cxdef-fixed/user-home/.ssh"="none","/marveen-cxdef-fixed/user-home/.gmail-mcp"="none","/marveen-cxdef-fixed/user-home/.git-credentials"="none","/marveen-cxdef-fixed/user-home/.docker/config.json"="none","/marveen-cxdef-fixed/user-home/.supabase"="none","/marveen-cxdef-fixed/user-home/.config/rclone"="none","/marveen-cxdef-fixed/user-home/.config/stripe"="none","/marveen-cxdef-fixed/user-home/.marveen-bridge-signing"="none","/marveen-cxdef-fixed/user-home/Library/Keychains"="none","/marveen-cxdef-fixed/user-home/.marveen"="none","/marveen-cxdef-fixed/user-home/.local/share/marveen-voice"="none"}`,
       'features.apps=false',
       'features.daemon_auto_start=false',
       'projects./tmp/cxdef-ws.trust_level="trusted"',
@@ -404,7 +459,10 @@ describe('B4 named relay permissions', () => {
       ['/', 'read'], [WS, 'write'], [lexical, 'none'], [target, 'none'],
       [RELAY.codexHome, 'none'], [codexRelayMxdRunDir(), 'none'],
       [join(projectRoot, '.env'), 'none'], [join(projectRoot, 'agents'), 'none'],
-      [join(USER_HOME, '.claude', 'channels'), 'none'], [join(USER_HOME, '.gmail-mcp'), 'none'],
+      [join(projectRoot, '.channels-config'), 'none'], [join(projectRoot, '.claude', 'channels'), 'none'],
+      [join(USER_HOME, '.claude'), 'none'], [join(USER_HOME, '.claude.json'), 'none'], [join(USER_HOME, '.codex'), 'none'],
+      [join(USER_HOME, '.config', 'gh'), 'none'], [join(USER_HOME, '.ssh'), 'none'], [join(USER_HOME, '.gmail-mcp'), 'none'],
+      ...CREDENTIAL_HOMES.map((p): [string, string] => [join(USER_HOME, p), 'none']),
     ])
     const out = fresh()
     expect(out).toContain(`${JSON.stringify(target)} = "none"`)
@@ -482,18 +540,17 @@ describe('B4 named relay permissions', () => {
 })
 
 describe('relay secret read roots', () => {
-  it('T1 returns the four lexical paths, reading PROJECT_ROOT and HOME at call time', () => {
+  it('T1 returns the nineteen lexical paths, reading PROJECT_ROOT and HOME at call time', () => {
+    const roots = (project: string, home: string) => [
+      `${project}/.env`, `${project}/agents`, `${project}/.channels-config`, `${project}/.claude/channels`,
+      `${home}/.claude`, `${home}/.claude.json`, `${home}/.codex`, `${home}/.config/gh`, `${home}/.ssh`, `${home}/.gmail-mcp`,
+      ...CREDENTIAL_HOMES.map(p => `${home}/${p}`),
+    ]
     projectRoot = '/marveen-secret-project'
-    expect(codexRelaySecretReadRoots()).toEqual([
-      '/marveen-secret-project/.env', '/marveen-secret-project/agents',
-      '/marveen-cxdef-fixed/user-home/.claude/channels', '/marveen-cxdef-fixed/user-home/.gmail-mcp',
-    ])
+    expect(codexRelaySecretReadRoots()).toEqual(roots('/marveen-secret-project', '/marveen-cxdef-fixed/user-home'))
     projectRoot = '/marveen-secret-project-next'
     vi.stubEnv('HOME', '/marveen-secret-home-next')
-    expect(codexRelaySecretReadRoots()).toEqual([
-      '/marveen-secret-project-next/.env', '/marveen-secret-project-next/agents',
-      '/marveen-secret-home-next/.claude/channels', '/marveen-secret-home-next/.gmail-mcp',
-    ])
+    expect(codexRelaySecretReadRoots()).toEqual(roots('/marveen-secret-project-next', '/marveen-secret-home-next'))
   })
 
   it('T2 denies lexical and physical secret paths below a symlinked HOME, including missing leaves', () => {
@@ -505,14 +562,76 @@ describe('relay secret read roots', () => {
     const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
     for (const path of [
       join(projectRoot, '.env'), join(projectRoot, 'agents'),
-      join(linkedHome, '.claude', 'channels'), join(linkedHome, '.gmail-mcp'),
-      join(physicalHome, '.claude', 'channels'), join(physicalHome, '.gmail-mcp'),
+      join(linkedHome, '.claude'), join(linkedHome, '.codex'), join(linkedHome, '.ssh'), join(linkedHome, '.gmail-mcp'),
+      join(physicalHome, '.claude'), join(physicalHome, '.codex'), join(physicalHome, '.ssh'), join(physicalHome, '.gmail-mcp'),
     ]) {
       expect(entries).toContainEqual([path, 'none'])
     }
     mkdirSync(join(linkedHome, '.claude', 'channels'), { recursive: true })
+    mkdirSync(join(linkedHome, '.codex'))
+    mkdirSync(join(linkedHome, '.ssh'))
     mkdirSync(join(linkedHome, '.gmail-mcp'))
     expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toEqual(entries)
+  })
+
+  it('T6 hides every configDir plan and every agent claudeConfigDir outside agents/, lexically and physically', () => {
+    projectRoot = tmp()
+    const base = codexRelaySecretReadRoots()
+    expect(base).toHaveLength(19)
+    mkdirSync(join(projectRoot, 'store'))
+    const plans = join(projectRoot, 'store', 'claude-plans.json')
+    writeFileSync(plans, '{not json')
+    expect(codexRelaySecretReadRoots()).toEqual(base)
+    const physical = tmp()
+    const linked = join(tmp(), 'plan-link')
+    symlinkSync(physical, linked)
+    writeFileSync(plans, JSON.stringify([
+      { id: 'a', configDir: '~/plan-a' }, { id: 'b', configDir: linked }, { id: 'c', configDir: 'has space' },
+      { id: 'd', tokenSecretId: 'x' }, null, 'plan', { id: 'e', configDir: 7 },
+    ]))
+    const agents = join(projectRoot, 'agents')
+    const cfg = (name: string, body: string) => {
+      mkdirSync(join(agents, name), { recursive: true })
+      writeFileSync(join(agents, name, 'agent-config.json'), body)
+    }
+    cfg('zed', JSON.stringify({ claudeConfigDir: '~/zed-login' }))
+    cfg('amy', JSON.stringify({ claudeConfigDir: '/marveen-owncfg/amy-login' }))
+    cfg('inside', JSON.stringify({ claudeConfigDir: join(agents, 'inside', '.claude-config') }))
+    cfg('broken', '{not json')
+    cfg('invalid', JSON.stringify({ claudeConfigDir: '~other/x' }))
+    mkdirSync(join(agents, 'empty'))
+    expect(codexRelaySecretReadRoots()).toEqual([...base,
+      join(USER_HOME, 'plan-a'), linked, '/marveen-owncfg/amy-login', join(USER_HOME, 'zed-login')])
+    const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+    expect(entries).toContainEqual([linked, 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(() => codexRelayFilesystemEntries(join(physical, 'ws'), RELAY.codexHome))
+      .toThrow(`relay sandbox profile refuses workspace ${join(physical, 'ws')}: it is inside ${physical}`)
+  })
+
+  it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {
+    projectRoot = tmp()
+    const base = codexRelaySecretReadRoots()
+    expect(base).toHaveLength(19)
+    for (const unusable of ['', '   ', 'has space', '~other/cfg', '/x/../etc']) {
+      mainAgentConfigDir = unusable
+      expect(codexRelaySecretReadRoots()).toEqual(base)
+    }
+    mainAgentConfigDir = '~/bot-login'
+    expect(codexRelaySecretReadRoots()).toEqual([...base, join(USER_HOME, 'bot-login')])
+    const physical = tmp()
+    const linked = join(tmp(), 'bot-login-link')
+    symlinkSync(physical, linked)
+    mainAgentConfigDir = ` ${linked} `
+    expect(codexRelaySecretReadRoots()).toEqual([...base, linked])
+    const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+    expect(entries).toContainEqual([linked, 'none'])
+    expect(entries).toContainEqual([physical, 'none'])
+    expect(() => codexRelayFilesystemEntries(join(physical, 'ws'), RELAY.codexHome))
+      .toThrow(`relay sandbox profile refuses workspace ${join(physical, 'ws')}: it is inside ${physical}`)
+    const missing = join(tmp(), 'not-yet')
+    mainAgentConfigDir = missing
+    expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toContainEqual([missing, 'none'])
   })
 
   it('T3 refuses the agents root but keeps a nested agent workspace writable', () => {

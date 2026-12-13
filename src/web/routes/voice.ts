@@ -351,7 +351,9 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
     const unit = `marveen-stt-${process.pid}-${++_sttUnitSeq}`
     // NOTE on environment: a transient unit starts from the user manager's
     // environment, NOT the dashboard's. The variables _vtools.py reads on the
-    // transcribe path (MARVEEN_WHISPER_MODEL) and the proxy variables for the
+    // transcribe path (MARVEEN_WHISPER_MODEL, MARVEEN_WHISPER_DEVICE,
+    // MARVEEN_WHISPER_COMPUTE_TYPE; _vtools.py checks the last two against a
+    // closed list) and the proxy variables for the
     // Telegram download are forwarded by NAME with --setenv=NAME: systemd-run
     // copies the value from its own environment (it is our child), so the
     // value never reaches argv (a proxy URL can hold a password, and argv is
@@ -380,7 +382,7 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
       // Unit-side time limit: a unit outlives a dashboard restart by at most ~10 s beyond the budget.
       '-p', `RuntimeMaxSec=${Math.ceil(budgetMs / 1000) + 10}`,
     ]
-    for (const name of ['MARVEEN_WHISPER_MODEL', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
+    for (const name of ['MARVEEN_WHISPER_MODEL', 'MARVEEN_WHISPER_DEVICE', 'MARVEEN_WHISPER_COMPUTE_TYPE', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
       if (process.env[name] !== undefined) unitArgs.push(`--setenv=${name}`)
     }
     unitArgs.push(`--unit=${unit}`, VENV_PY, VTOOLS_PY, 'transcribe', fileId, stateDir)

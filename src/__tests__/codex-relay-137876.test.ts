@@ -75,7 +75,11 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
       [resolve(home), 'none'], [codexPhysicalPath(home), 'none'],
       [runDir, 'none'], [codexPhysicalPath(runDir), 'none'],
       ...[join(projectRoot, '.env'), join(projectRoot, 'agents'),
-        join(USER_HOME, '.claude', 'channels'), join(USER_HOME, '.gmail-mcp')]
+        join(projectRoot, '.channels-config'), join(projectRoot, '.claude', 'channels'),
+        join(USER_HOME, '.claude'), join(USER_HOME, '.claude.json'), join(USER_HOME, '.codex'),
+        join(USER_HOME, '.config', 'gh'), join(USER_HOME, '.ssh'), join(USER_HOME, '.gmail-mcp'),
+        ...['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
+          '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice'].map(p => join(USER_HOME, p))]
         .flatMap(p => [[resolve(p), 'none'], [codexPhysicalPath(p), 'none']]),
     ].filter(([path]) => {
       if (seen.has(path)) return false
@@ -475,7 +479,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('D0480 names the install dotenv file in the inside-refusal message', () => {
     writeFileSync(join(projectRoot!, '.env'), '')
     expect(() => codexRelayFilesystemEntries(join(projectRoot!, '.env', 'sub'), home))
-      .toThrow('(store/, the Codex home, the mxd run dir, the install dotenv file, ~/.claude/channels or ~/.gmail-mcp)')
+      .toThrow("(store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home)")
   })
 
   it('R1 refuses a workspace that is a hidden path, lexically or physically', () => {

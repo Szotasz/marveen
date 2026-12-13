@@ -391,6 +391,13 @@ function checkIdentity(route, query) {
   const row = ROWS[route.key]
   if (!row.identity || !isObj(route.body)) return
   if (Object.hasOwn(route.body, row.identity) && route.body[row.identity] !== AGENT) throw new Deny(403, 'identity mismatch', 'identity')
+  // CODEXRELAYSELF1213: no message to the agent's own queue (that would let it schedule its own wake-up). Compared
+  // after the server's own recipient sanitising (prompt-safety.ts sanitizeAgentIdent) and case-blind, so no spelling
+  // of the agent's own name gets through.
+  if (route.key === 'message.send' && typeof route.body.to === 'string'
+    && route.body.to.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() === AGENT.toLowerCase()) {
+    throw new Deny(403, 'message to self', 'self-message')
+  }
 }
 
 function parseIntParam(name, raw, min, max) {

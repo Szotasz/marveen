@@ -38,6 +38,8 @@ DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 HASH_RE = re.compile(r'^[A-Za-z0-9:_-]{8,128}$')
+MAX_AGE_RE = re.compile(r'^[1-9][0-9]{0,5}$')
+CONSUME_MAX_WINDOW_S = 24 * 3600   # src/db.ts CATEGORY_CONSUME_MAX_WINDOW_S
 # SKILLSPLIT1101: the server's rule (skill-quarantine.ts PROPOSED_FILE_RE) for the file name part.
 REF_FILE_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,99}\.md$')
 # a card id is one path segment: no '/', '.', '?' or '#', so it cannot leave /api/kanban/<id>/
@@ -89,7 +91,12 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (several ids: one close each, no --result-file; exit 0 only if every id succeeded, else the first failure's code)
   directive-verify <msg-id> [<msg-id> ...] [--json]
                 (prints id, from_agent, to_agent, status, sig_ok and the whole content; --json the whole row)
-  memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
+  memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict | --hybrid] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>] [--json]
+                (--hybrid: keyword + vector (meaning) search; the first line is then the hybrid label
+                 'fts=<n>; vector=<n>; relaxed=..; vector-only=..; vector-dropped=<n>', each row says match=lexical|vector|lexical+vector;
+                 vector-only=true means NO keyword matched: a meaning-based guess, not evidence; relaxed=true: the keyword rows are OR near-misses too.
+                 Without --limit it asks for 10 rows.
+                 --strict is keyword-only and cannot be combined with --hybrid)
   memory-save <agent> <hot|warm|cold|shared> {<keywords> | --keywords-file <file>} <content-file> [--supersedes <id>[,<id>...]]
                 (--keywords-file: the keywords from a file, one line or one keyword per line, in place of <keywords>)
                 (--supersedes: your own older memories this one replaces; the server retracts them)
@@ -105,7 +112,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   taskstate-save <agent> <json-file>
   approval-request <agent> <category-key> <timeout-seconds> <description-file> [--content-hash <h>] [--payload-file <json-file>]
   approval-status <approval-id>
-  approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>]
+  approval-consume <approval-id> <category-key> <consumer> [--content-hash <h>] [--max-age-seconds <n>]
+                (--max-age-seconds: accept an approval decided at most n seconds ago, 1..86400;
+                 without it the server's default window applies)
   skill-propose <skill-name> <skill-md-file> [--reason-file <file>] [--ref-file <name.md> ...]
                 (each --ref-file goes as references/<its file name>, markdown only)
   kanban-list [--json]
@@ -119,6 +128,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   kanban-release <card-id> <agent>
   kanban-comment <card-id> <author> <content-file> [--json]
                 (prints the answer without the echoed content; --json prints it whole)
+  kanban-comments <card-id> [--since <comment-id>] [--limit <n>] [--json]
+                (read only: the card's comments, oldest first, one per row '#id author time' then the whole text; --since keeps the ids after it, --limit the first <n> of those)
   kanban-archive <card-id> [--actor <name>]
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
   vault-logins <agent>
@@ -151,6 +162,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   tts <agent> <chat-id> <text-file> [--voice-model <model>]
                 (a voice reply: the file's text, spoken, to the chat through the agent's own channel; exit 0 only when
                  the server confirms the send, and a failed send keeps the file)
+  broadcast <from> <content-file> [--priority high|normal] [--include-stopped] [--dry-run]
+                (the same text to every running agent of the dashboard's list, the sender excluded; the stopped ones are
+                 listed, not sent to, unless --include-stopped. Exit 0 only if every send was accepted; the failed ones
+                 are named: retry them one by one with message, never rerun broadcast)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
 The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 
@@ -437,13 +452,23 @@ def build_request(verb, args):
         as_json = take_flag(args, '--json')
         category = take_opt(args, '--category')
         strict = take_flag(args, '--strict')
+        hybrid = take_flag(args, '--hybrid')
         date = take_opt(args, '--date')
         since = take_opt(args, '--since')
         until = take_opt(args, '--until')
         limit = take_opt(args, '--limit')
+        if strict and hybrid:
+            # The server's hybrid branch has no strict mode: it always relaxes its keyword half and adds vector rows.
+            # Sending both would answer a looser question than --strict asked, under a label without strict=.
+            fail_usage('memory-search: --strict and --hybrid cannot be combined: --strict is keyword-only (an empty answer '
+                       'means no match), --hybrid adds meaning-based rows; choose one. Nothing was sent.')
         agent, query = positional(args, 2, verb)
         check(agent, NAME_RE, 'agent name')
         q = {'agent': agent, 'q': query}
+        if hybrid:
+            # GET /api/memories?mode=hybrid: the same route, agent, category and date window go into both branches
+            # (src/web/routes/memories.ts); its X-Memory-Search label has its own fields (fts=, vector=, vector-only=).
+            q['mode'] = 'hybrid'
         if category is not None:
             q['category'] = check_category(category)
         if strict:
@@ -456,10 +481,15 @@ def build_request(verb, args):
             q['until'] = until
         if limit is not None:
             q['limit'] = check(limit, ID_RE, 'limit')
+        elif hybrid:
+            # Measured 2026-12-10 (bge-m3, 2685 rows, 20 paraphrased queries, vector margin 0.10): with the server default of 50 the keyword
+            # half fetches 100 relaxed OR-matches and their ranks crowd out the vector hits in the fusion; recall@5 was
+            # 14/20 at limit 50 and 17/20 at limit 10. An explicit --limit still wins.
+            q['limit'] = str(HYBRID_DEFAULT_LIMIT)
         # The server logs a matched search as a use of the top rows (memory_uses, #573), attributed to
         # X-Agent-Id. <agent> is the filter's name, not a proven caller: self-reported, as on memory-save.
         headers['X-Agent-Id'] = agent
-        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json}
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True, 'rows': not as_json, 'match_kind': hybrid}
     if verb == 'memory-save':
         supersedes = take_opt(args, '--supersedes')
         # MEMKWFILE1202: the keywords are the agent's own text, as the content is, but only the content came from a
@@ -573,6 +603,7 @@ def build_request(verb, args):
         return 'GET', f'/api/approvals/{approval_id}', None, headers, {}
     if verb == 'approval-consume':
         content_hash = take_opt(args, '--content-hash')
+        max_age = take_opt(args, '--max-age-seconds')
         approval_id, category, consumer = positional(args, 3, verb)
         check(approval_id, APPROVAL_ID_RE, 'approval id')
         check(category, CATEGORY_KEY_RE, 'category key')
@@ -580,6 +611,12 @@ def build_request(verb, args):
         body = {'category': category, 'consumer': consumer}
         if content_hash is not None:
             body['content_hash'] = check(content_hash, HASH_RE, 'content hash')
+        if max_age is not None:
+            # the server's consume window (CATEGORY_CONSUME_MAX_WINDOW_S): a whole number of seconds, 1..86400
+            check(max_age, MAX_AGE_RE, 'max age seconds')
+            if int(max_age) > CONSUME_MAX_WINDOW_S:
+                fail_usage(f'invalid max age seconds: {max_age!r} (at most {CONSUME_MAX_WINDOW_S})')
+            body['max_age_seconds'] = int(max_age)
         return 'POST', f'/api/approvals/{approval_id}/consume', body, headers, {}
     if verb == 'skill-propose':
         reason_file = take_opt(args, '--reason-file')
@@ -741,6 +778,19 @@ def build_request(verb, args):
             fail_usage('kanban-comment: the content is empty')
         # The answer echoes the whole comment back; the caller wrote it from its own file.
         return 'POST', f'/api/kanban/{card}/comments', {'author': author, 'content': content}, headers, {} if as_json else {'drop_echo': 'content'}
+    if verb == 'kanban-comments':
+        # The comment list had no verb: a card's discussion could not be read without sqlite3 or a token curl.
+        as_json = take_flag(args, '--json')
+        since = take_opt(args, '--since')
+        limit = take_opt(args, '--limit')
+        (card,) = positional(args, 1, verb)
+        check(card, CARD_ID_RE, 'card id')
+        if since is not None:
+            check(since, ID_RE, 'comment id')
+        if limit is not None:
+            check(limit, ID_RE, 'limit')
+        return 'GET', f'/api/kanban/{card}/comments', None, headers, {'comment_rows': {
+            'since': int(since) if since else 0, 'limit': int(limit) if limit else None, 'json': as_json}}
     if verb == 'kanban-project':
         # The dashboard's Projects page groups cards by this field; PUT /api/kanban/<id> already accepts it.
         card, project = positional(args, 2, verb)
@@ -985,8 +1035,30 @@ def card_rows(text):
         return '(0 cards)'
     return '\n'.join(f"{c.get('id')} {c.get('status')} {c.get('assignee')} {c.get('priority')} {c.get('title')}" for c in cards)
 
-def memory_rows(text):
-    """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut)."""
+def comment_rows(spec, text):
+    """The card's comments after spec['since'], the first spec['limit'] of them, oldest first: '#id author time' and the
+    WHOLE text per comment (--json: the filtered list). Anything but a JSON list as it came."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(rows, list):
+        return text
+    rows = [r for r in rows if isinstance(r, dict) and (r.get('id') or 0) > spec['since']][:spec['limit']]
+    if spec['json']:
+        return json.dumps(rows, ensure_ascii=False)
+    if not rows:
+        return '(0 comments)'
+    when = lambda t: datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M')
+    return '\n'.join(f"#{r.get('id')} {r.get('author')} {when(r.get('created_at') or 0)}\n{r.get('content')}" for r in rows)
+
+HYBRID_DEFAULT_LIMIT = 10
+
+
+def memory_rows(text, match_kind=False):
+    """One memory per row: '#id tier created [upd ...] owner [keywords]' then the WHOLE content (no cut).
+    match_kind (hybrid search): 'match=<lexical|vector|lexical+vector>' after the owner, with the cosine similarity when
+    the vector branch scored the row, so a row that only the vector branch vouched for is visible as such."""
     try:
         rows = json.loads(text)
     except ValueError:
@@ -999,7 +1071,11 @@ def memory_rows(text):
     out = []
     for r in rows:
         upd = f" upd {when(r['updated_at'])}" + (f" by {r['updated_by']}" if r.get('updated_by') else '') if r.get('updated_at') else ''
-        out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')} "
+        kind = ''
+        if match_kind:
+            sim = r.get('similarity')
+            kind = f" match={r.get('match_kind') or '?'}" + (f' sim={sim:.3f}' if isinstance(sim, (int, float)) else '')
+        out.append(f"#{r.get('id')} {r.get('category')} {when(r.get('created_at') or 0)}{upd} {r.get('agent_id')}{kind} "
                    f"[{r.get('keywords') or ''}] {r.get('content')}")
     return '\n'.join(out)
 
@@ -1128,7 +1204,9 @@ def main(argv):
                 text = json.dumps(answer, ensure_ascii=False)
             except (ValueError, AttributeError):
                 pass  # not the JSON object we expected: print it as it came
-        out = card_rows(text) if flags.get('card_rows') else memory_rows(text) if flags.get('rows') else text
+        out = card_rows(text) if flags.get('card_rows') else memory_rows(text, flags.get('match_kind', False)) if flags.get('rows') else text
+        if flags.get('comment_rows'):
+            out = comment_rows(flags['comment_rows'], text)
         if flags.get('keep'):
             try:
                 answer = json.loads(text)
