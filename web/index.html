@@ -2954,6 +2954,26 @@
             <input type="text" id="editAgentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
             <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
             <button class="btn-secondary btn-compact agent-save-section" id="saveCodexLaunchBtn" data-i18n="common.btn.save">Mentés</button>
+            <!-- CODEXLOGIN1213: the agent's own Codex login (device sign-in or an API key from the vault) -->
+            <div id="codexLoginBox" style="margin-top:14px">
+              <label data-i18n="agents.codexLogin.label">Codex-belépés</label>
+              <div id="codexLoginState" role="status" aria-live="polite" style="font-size:12.5px;margin:4px 0 8px;color:var(--text-muted)"></div>
+              <div id="codexLoginDevice" class="info-box" hidden>
+                <div data-i18n="agents.codexLogin.device_steps">Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.</div>
+                <a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer" style="display:block;margin:6px 0;word-break:break-all;color:var(--accent)"></a>
+                <code id="codexLoginCode" style="display:inline-block;font-size:16px;letter-spacing:1px;padding:2px 6px;user-select:all"></code>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button class="btn-secondary btn-compact" id="codexLoginDeviceBtn" data-i18n="agents.codexLogin.device_btn">Belépés böngészőben</button>
+                <button class="btn-secondary btn-compact" id="codexLoginCancelBtn" hidden data-i18n="common.btn.cancel">Mégse</button>
+              </div>
+              <label for="codexLoginApiKey" style="margin-top:10px" data-i18n="agents.codexLogin.key_label">API-kulcs</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <input type="password" id="codexLoginApiKey" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="sk-..." data-i18n-placeholder="agents.codexLogin.key_placeholder" style="flex:1;min-width:200px;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
+                <button class="btn-secondary btn-compact" id="codexLoginKeyBtn" data-i18n="agents.codexLogin.key_btn">Belépés API-kulccsal</button>
+              </div>
+              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.key_hint">A dashboard a kulcsot átadja a Codexnek, és a Codex a saját mappájában tárolja. A dashboard nem őrzi meg.</small>
+            </div>
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
