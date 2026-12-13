@@ -60,6 +60,21 @@ const WRITES = [
   'echo `node dist/dashboard-user-cli.js totp:off admin`',
   'true; npm run dashboard-user -- totp:off admin',
   'npm run dashboard-user -- list && npm run dashboard-user -- totp:off admin',
+  // DASHUSERGATE2-1213 (Samu 42036): the file without its extension, with another one, a glob or brace tail, or from a
+  // variable; the verb by brace expansion
+  'node dist/dashboard-user-cli totp:off admin',
+  'npx tsx scripts/dashboard-user totp:off admin',
+  'npx tsx src/dashboard-user-cli totp:off admin',
+  'npx tsx src/dashboard-user-cli.mts totp:off admin',
+  'node dist/dashboard-user-cli.{js,} totp:off admin',
+  'node dist/dashboard-user-cl?.js totp:off admin',
+  'node dist/dashboard-user-*.js totp:off admin',
+  'cd src && npx tsx dashboard-user-cli totp:off admin',
+  'F=dist/dashboard-user-cli.js; node $F totp:off admin',
+  'node dist/dashboard-user-cli.js {totp:off,} admin',
+  'node dist/dashboard-user-cli.js {totp:off,admin}',
+  'npm run dashboard-user -- {reset-password,} admin',
+  'node dist/dashboard-user-cli.js totp:of? admin',
 ]
 
 const PASSES = [
@@ -82,6 +97,9 @@ const PASSES = [
   'cp src/dashboard-user-cli.ts /tmp/copy.ts',
   'npm run build',
   'npm run dashboard-user-report -- totp:off',
+  'F=dist/dashboard-user-cli.js; node $F list',
+  'node dist/dashboard-user-cli list',
+  'node $SCRIPT totp:off admin',
 ]
 
 describe('dashboardUserWrite', () => {

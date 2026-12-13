@@ -4668,11 +4668,26 @@ export function keychainLoginWrite(command) {
 // (`npm|pnpm|yarn|bun ... dashboard-user`, also behind xargs or docker exec), and its files (scripts/dashboard-user.ts,
 // src/dashboard-user-cli.ts, dist/dashboard-user-cli.js) under any runner (tsx, npx, node, docker compose exec), in a
 // command substitution and in shell code (decide() recurses into it). A reader of the files (cat, grep, sed -n, git) is
-// not a run. A verb that is a path (`cp ... /tmp/x.ts`) is not a CLI verb; one from a variable denies. The stated
-// limit, as for every rule here: a script file that runs the CLI, or a name built at run time, passes.
-const DASHBOARD_USER_FILES = new Set(['dashboard-user.ts', 'dashboard-user.js', 'dashboard-user-cli.ts', 'dashboard-user-cli.js'])
+// not a run. A verb that is a path (`cp ... /tmp/x.ts`) is not a CLI verb; one with a glob, brace or substitution
+// character, or from a variable, denies. The CLI's file is any word whose last path part starts with "dashboard-user"
+// (no extension, another one, a glob or brace tail) when it is a path or follows a JS runner; the package script is the
+// exact name; a script name from a variable after a runner, in a command that names the CLI, counts as the CLI
+// (DASHUSERGATE2-1213, Samu 42036). The stated limit, as for every rule here: a script file that runs the CLI, or a name
+// built at run time (a variable set outside the command), passes.
 const DASHBOARD_USER_PKG_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx'])
+const DASHBOARD_USER_JS_RUNNERS = new Set(['node', 'tsx', 'ts-node', 'deno', 'bun'])
 const DASHBOARD_USER_READS = new Set(['list'])
+const DASHBOARD_USER_OPEN_RX = /[{}*?[\]$`]/
+function dashboardUserCliWord(rest, w, i) {
+  const last = lastPart(w.value)
+  const before = rest.slice(0, i).map((p) => lastPart(p.value))
+  // a script name from a variable, in a command that names the CLI: read as the CLI (the verb rule decides)
+  if (w.dollar && before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p) || DASHBOARD_USER_PKG_RUNNERS.has(p))) return true
+  if (!last.startsWith('dashboard-user')) return false
+  if (w.value.includes('/')) return true
+  if (before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))) return true
+  return last === 'dashboard-user' && before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p))
+}
 export function dashboardUserWrite(command, depth = 0) {
   const text = String(command ?? '')
   if (!text.includes('dashboard-user')) return false
@@ -4682,12 +4697,11 @@ export function dashboardUserWrite(command, depth = 0) {
     const { rest } = unwrapRun(wordsOf(own))
     const name = segCommand(rest)
     if (!name || name === 'git' || isReadOnlyFsCommand(rest, name)) return false
-    const at = rest.findIndex((w, i) => DASHBOARD_USER_FILES.has(lastPart(w.value))
-      || (w.value === 'dashboard-user' && rest.slice(0, i).some((p) => DASHBOARD_USER_PKG_RUNNERS.has(lastPart(p.value)))))
+    const at = rest.findIndex((w, i) => dashboardUserCliWord(rest, w, i))
     if (at < 0) return false
     const verb = rest.slice(at + 1).find((w) => !w.value.startsWith('-'))
     if (!verb) return false
-    if (verb.dollar || verb.value.includes('$')) return true
+    if (verb.dollar || DASHBOARD_USER_OPEN_RX.test(verb.value)) return true
     return /^[\w:-]+$/.test(verb.value) && !DASHBOARD_USER_READS.has(verb.value)
   })
 }
