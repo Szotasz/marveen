@@ -4779,8 +4779,9 @@ export function decodeAnsiC(body, shell) {
 
 // The $'...' and $"..." spans the shell expands, with their offsets in the command: at the top level, in a command
 // substitution ($(...), `...`, also inside "..." and an unquoted-tag heredoc body), never inside '...', "...", a quoted
-// heredoc body or a comment, where they are literal text. null: the quoting does not resolve here.
-const HEREDOC_START_RX = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([A-Za-z_]\w*))/
+// heredoc body or a comment, where they are literal text. null: the quoting does not resolve here, or the scan meets a
+// form it does not follow (a heredoc word other than 'TAG', "TAG" or a plain name): it does not read on past it.
+const HEREDOC_START_RX = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"\\$`]*)"|([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/
 export function ansiCSpans(command) {
   const src = String(command ?? '')
   const spans = []
@@ -4788,8 +4789,9 @@ export function ansiCSpans(command) {
   const pending = []
   const bodies = (i) => {
     while (pending.length) {
-      const { tag, quoted } = pending.shift()
-      const endRx = new RegExp(`^[ \\t]*${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`, 'm')
+      const { tag, quoted, tabs } = pending.shift()
+      // the end line is the tag alone; after <<- leading tabs are stripped first (the shell's rule, nothing looser)
+      const endRx = new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
       const rel = endRx.exec(src.slice(i))
       if (!rel) return -1
       if (!quoted && dquoted(i, i + rel.index) < 0) return -1
@@ -4806,9 +4808,10 @@ export function ansiCSpans(command) {
       if (c === '\n' && pending.length) { i = bodies(i + 1); if (i < 0) return -1; continue }
       if (c === '\\') { i += 2; continue }
       if (src.startsWith('<<<', i)) { i += 3; continue }
-      const here = HEREDOC_START_RX.exec(src.slice(i))
-      if (here) {
-        pending.push({ tag: here[1] ?? here[2] ?? here[3], quoted: here[1] != null || here[2] != null })
+      if (src.startsWith('<<', i)) {
+        const here = HEREDOC_START_RX.exec(src.slice(i))
+        if (!here) return -1
+        pending.push({ tag: here[2] ?? here[3] ?? here[4], quoted: here[2] != null || here[3] != null, tabs: here[1] === '-' })
         i += here[0].length
         continue
       }
@@ -4825,7 +4828,8 @@ export function ansiCSpans(command) {
       if (c === '"') { const e = dquoted(i + 1, src.length, true); if (e < 0) return -1; i = e + 1; continue }
       if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')'); if (e < 0) return -1; i = e + 1; continue }
       if (c === '`') { const e = shell(i + 1, '`'); if (e < 0) return -1; i = e + 1; continue }
-      if (c === '#' && (i === 0 || /[\s;&|]/.test(src[i - 1]))) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue }
+      // a # that begins a word starts a comment: after a blank or any operator character, ( and ) among them
+      if (c === '#' && (i === 0 || /[\s;&|()<>]/.test(src[i - 1]))) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue }
       i++
     }
     return stop ? -1 : i
@@ -4846,14 +4850,37 @@ export function ansiCSpans(command) {
   return shell(0, null) < 0 ? null : spans
 }
 
-// The command as bash and as zsh hand it on, or null when it holds no span. A span that does not resolve ('undecidable')
-// is denied by the caller: the shell may still read it (a quoting this scan does not follow), and its name is unknown.
+// Every $'...' and $"..." in the text, with no quoting state: a plain left-to-right search. Where the shell would have
+// read one as literal text, a reading made from it can only add a deny; where the scan above lost the shell's quoting
+// state, it still finds the span (Samu's review of #3507).
+const ANSI_C_LOOSE_RX = /\$'((?:\\[\s\S]|[^'\\])*)'|\$"((?:\\[\s\S]|[^"\\])*)"/g
+export function ansiCLooseSpans(command) {
+  const src = String(command ?? '')
+  return [...src.matchAll(ANSI_C_LOOSE_RX)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind: m[1] != null ? 'ansi' : 'locale', body: m[1] ?? m[2] }))
+}
+
+// The command as bash and as zsh hand it on, or null when it holds no span. Two from the scan's spans; when the
+// context-free search finds other spans, two more from those. A span that does not resolve ('undecidable') is denied by
+// the caller: the shell may still read it (a quoting this scan does not follow), and its name is unknown.
 export function ansiCReadings(command) {
   const src = String(command ?? '')
   if (!src.includes("$'") && !src.includes('$"')) return null
   const spans = ansiCSpans(src)
   if (spans == null) return 'undecidable'
-  if (!spans.length) return null
+  const loose = ansiCLooseSpans(src)
+  const same = loose.length === spans.length && loose.every((x, k) => x.start === spans[k].start && x.end === spans[k].end)
+  const out = []
+  for (const set of same ? [spans] : [spans, loose]) {
+    if (!set.length) continue
+    const r = readingsOf(src, set)
+    if (r === 'undecidable') return r
+    out.push(...r)
+  }
+  return out.length ? out : null
+}
+
+// The bash and the zsh reading of `src` with the given spans decoded
+function readingsOf(src, spans) {
   const quote = (t) => "'" + t.replaceAll("'", "'\\''") + "'"
   // where the word that goes on at `i` ends; -1 when this scan cannot tell (a substitution or a double quote in it)
   const wordEnd = (i) => {

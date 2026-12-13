@@ -4,7 +4,7 @@
 // judged also as bash and as zsh would pass it (each span decoded), and a deny in any reading denies.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, decodeAnsiC, ansiCSpans, ansiCReadings } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, decodeAnsiC, ansiCSpans, ansiCLooseSpans, ansiCReadings } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { shellWords } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -112,12 +112,40 @@ describe('ansiCSpans: where the shell expands the quoting', () => {
     expect(ansiCSpans(`rm a$"b`)).toBeNull()
     expect(ansiCSpans(`cat <<E\nno end`)).toBeNull()
   })
+  it('a heredoc word it does not follow: null, it does not read on (\\EOF, a digit, a partly quoted word)', () => {
+    for (const w of [`${B}EOF`, '1', `E'O'F`, '"E"OF', `E${B}OF`, 'E-F', '"E$X"']) expect(ansiCSpans(`cat <<${w}\n'\nEOF\nrm a$'b' # '`)).toBeNull()
+  })
+  it('the end line is the tag alone: an indented or trailing-blank line is body; after <<- leading tabs are stripped', () => {
+    expect(kinds(`cat <<'EOF'\n EOF\n'\nEOF\nrm a$'b' # '`)).toEqual(['ansi:b'])
+    expect(kinds(`cat <<'EOF'\nEOF \n'\nEOF\nrm a$'b' # '`)).toEqual(['ansi:b'])
+    expect(kinds(`cat <<-'EOF'\n\t$'x'\n\tEOF\nrm a$'b'`)).toEqual(['ansi:b'])
+  })
+  it('a # at the start of a word is a comment, also right after ( and )', () => {
+    expect(kinds(`(#'\nrm a$'b' # '\n)`)).toEqual(['ansi:b'])
+    expect(kinds(`echo "$(#'\nrm a$'b' # '\n)"`)).toEqual(['ansi:b'])
+    expect(kinds(`(true)#'\nrm a$'b' # '`)).toEqual(['ansi:b'])
+  })
 })
 
 describe('ansiCReadings: the command as each shell hands it on', () => {
-  it('no span: null, and no reading is made', () => {
+  it('no $\' or $" in the text: null, and no reading is made', () => {
     expect(ansiCReadings('rm a.txt')).toBeNull()
-    expect(ansiCReadings(`echo "a$'b'"`)).toBeNull()
+  })
+  it('the context-free reading: every $\'...\' in the text, also where the scan reads literal text', () => {
+    expect(ansiCLooseSpans(`echo "a$'b'" '$"c"'`).map((s: { body: string }) => s.body)).toEqual(['b', 'c'])
+    // same spans as the scan: two readings; other spans: two more
+    expect(ansiCReadings(`rm a$'b'`)).toHaveLength(2)
+    expect(ansiCReadings(`echo "a$'b'"`)).toEqual([`echo "a'b'"`, `echo "a'b'"`])
+  })
+  it('the context-free reading finds a span the scan reads as literal text but a shell expands', () => {
+    // zsh runs a case inside $(...) in "..." (the scan ends the substitution at the pattern's ")"); bash 3.2 expands
+    // $'...' in a "${X:-...}" default
+    for (const c of [`echo "$(case a in a) rm autonomy-config$'.json';; esac)"`, `rm "\${X:-autonomy-config$'.json'}"`]) {
+      expect(ansiCSpans(c)).toEqual([])
+      const readings = ansiCReadings(c)
+      expect(readings).toHaveLength(2)
+      for (const r of readings) expect(r).toContain("autonomy-config'.json'")
+    }
   })
   it('one reading per shell; $"..." differs between them', () => {
     expect(ansiCReadings(`rm a$'${B}x2e'json b$".x"`)).toEqual([`rm a'.'json b".x"`, `rm a'.'json b'$'".x"`])
@@ -149,7 +177,7 @@ describe('ansiCReadings: the command as each shell hands it on', () => {
     for (const c of cmds) {
       const readings = ansiCReadings(c)
       expect(Array.isArray(readings)).toBe(true)
-      for (const r of readings) expect(ansiCReadings(r)).toBeNull()
+      for (const r of readings) expect(ansiCSpans(r)).toEqual([])
     }
   })
   it('a span that does not resolve: undecidable', () => {
@@ -232,6 +260,16 @@ describe('the gate: a protected file named through $\'...\' or $"..." is denied,
     expect(denied(`echo $'a${B}tb' && rm ${name}.json`)).toBe(true)
     expect(denied(`bash -c $'rm ${name}${B}x2ejson'`)).toBe(true)
   })
+  it('Samu\'s four forms: a heredoc tag, an indented end line, a comment after ( and after $(', () => {
+    expect(denied(`cat <<${B}EOF\n'\nEOF\nrm ${name}$'.json' # '`)).toBe(true)
+    expect(denied(`cat <<'EOF'\n EOF\n'\nEOF\nrm ${name}$'.json' # '`)).toBe(true)
+    expect(denied(`(#'\nrm ${name}$'.json' # '\n)`)).toBe(true)
+    expect(denied(`echo "$(#'\nrm ${name}$'.json' # '\n)"`)).toBe(true)
+  })
+  it('a digit heredoc tag and a comment after ): denied', () => {
+    expect(denied(`cat <<1\n'\n1\nrm ${name}$'.json' # '`)).toBe(true)
+    expect(denied(`(true)#'\nrm ${name}$'.json' # '`)).toBe(true)
+  })
   it('a span that does not resolve is denied', () => {
     expect(denied(`rm ${name}$'.json`)).toBe(true)
     expect(denied(`rm ${name}$".json`)).toBe(true)
@@ -249,6 +287,9 @@ describe('the gate: an ordinary use of the quoting stays free', () => {
     expect(allowed(`echo $"hello"`, 'work')).toBe(true)
     expect(allowed(`IFS= read -r -d $'${B}0' x < notes.txt`, 'work')).toBe(true)
     expect(allowed(`find . -print0 | while IFS= read -r -d $'${B}0' f; do echo "$f"; done`, 'work')).toBe(true)
+    expect(allowed(`echo "cost: $'5'" > out.txt`, 'work')).toBe(true)
+    expect(allowed(`grep -n 'autonomy-config$' notes.txt`, 'work')).toBe(true)
+    expect(allowed(`cat <<-EOF > x.txt\n\tx $'a'\n\tEOF`, 'work')).toBe(true)
   })
   it('the quoting as literal text inside a quoted heredoc stays free', () => {
     expect(allowed(`cat > x.txt <<'EOF'\nrm autonomy-config$'.json'\nEOF`, 'work')).toBe(true)
