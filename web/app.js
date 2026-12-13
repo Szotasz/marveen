@@ -7591,7 +7591,14 @@ async function refreshCodexLogin(name, { announce = false } = {}) {
   if (!announce || !d) return
   if (d.status === 'done') showToast(t('agents.codexLogin.done'), 'success')
   else if (d.status === 'expired') showToast(t('agents.codexLogin.expired'), 'warn')
-  else if (d.status === 'failed') showToast(d.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+  else if (d.status === 'failed') showToast(codexLoginError(d.error), { kind: 'error', duration: 6000 })
+}
+// CODEXLOGIN1213: the server's error text is English; a page in another language leads with its own sentence and
+// keeps the server's text after it in brackets (Samu 96804)
+function codexLoginError(serverText) {
+  const own = t('agents.codexLogin.failed')
+  if (!serverText) return own
+  return window._lang === 'en' ? String(serverText) : `${own} (${serverText})`
 }
 async function loadCodexLoginVaultIds() {
   const sel = document.getElementById('codexLoginVaultId')
@@ -7624,7 +7631,7 @@ document.getElementById('codexLoginDeviceBtn').addEventListener('click', async (
     const res = await fetch(codexLoginPath(name, 'device'), { method: 'POST' })
     const body = await res.json().catch(() => ({}))
     if (!res.ok) {
-      showToast((body.device && body.device.error) || body.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+      showToast(codexLoginError((body.device && body.device.error) || body.error), { kind: 'error', duration: 6000 })
     }
   } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
   refreshCodexLogin(name, { announce: true })
@@ -7652,7 +7659,7 @@ document.getElementById('codexLoginKeyBtn').addEventListener('click', async (e) 
     })
     const body = await res.json().catch(() => ({}))
     if (res.ok && body.ok) showToast(t('agents.codexLogin.done'), 'success')
-    else showToast(body.error || t('agents.codexLogin.failed'), { kind: 'error', duration: 6000 })
+    else showToast(codexLoginError(body.error), { kind: 'error', duration: 6000 })
   } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
   refreshCodexLogin(name)
 })

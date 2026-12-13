@@ -57,6 +57,17 @@ describe('the Codex login block', () => {
     expect(els.codexLoginUrl.href).toBe('#')
   })
 
+  it('a server error: in English as it is, on a Hungarian page after its own sentence (Samu 96804)', () => {
+    const fn = APP.match(/function codexLoginError\(serverText\) \{[\s\S]*?\n\}/)
+    if (!fn) throw new Error('codexLoginError not found in web/app.js')
+    const make = (lang: string) => new Function('window', 't', `${fn[0]}; return codexLoginError`)({ _lang: lang }, (k: string) => `[${k}]`)
+    expect(make('en')('The codex program could not be started.')).toBe('The codex program could not be started.')
+    expect(make('hu')('The codex program could not be started.')).toBe('[agents.codexLogin.failed] (The codex program could not be started.)')
+    expect(make('hu')(undefined)).toBe('[agents.codexLogin.failed]')
+    expect(make('en')('')).toBe('[agents.codexLogin.failed]')
+    expect(APP).not.toMatch(/showToast\([^)]*error \|\| t\('agents\.codexLogin\.failed'\)/)
+  })
+
   it('the markup has every element, and the key is picked from the vault, never typed', () => {
     for (const id of [...IDS, 'codexLoginDeviceBtn', 'codexLoginVaultId', 'codexLoginKeyBtn']) expect(HTML).toContain(`id="${id}"`)
     const box = HTML.slice(HTML.indexOf('<div id="codexLoginBox"'), HTML.indexOf('id="autoRestartGroup"'))

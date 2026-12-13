@@ -14,7 +14,8 @@
 // every login form writes auth.json, and where `--with-api-key` keeps the key. The tests drive a fake `codex`.
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { codexHomeLoggedIn } from './agent-engine.js'
 import { logger } from '../logger.js'
 
@@ -55,6 +56,8 @@ interface DeviceSession {
   error?: string
   child?: ChildProcess
   timer?: NodeJS.Timeout
+  /** Resolves once the address and the code are read, or the start failed. */
+  ready?: Promise<CodexDeviceView>
 }
 
 const sessions = new Map<string, DeviceSession>()
@@ -81,13 +84,18 @@ export function parseDeviceAuthOutput(text: string): { url?: string, code?: stri
  */
 export function codexLoginEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { CODEX_HOME: home }
-  for (const k of ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']) {
+  // the proxy variables in both spellings: a host set up with only the lower-case one would otherwise fail the sign-in
+  for (const k of ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy']) {
     if (base[k] !== undefined) env[k] = base[k]
   }
   return env
 }
 
-/** Makes the agent's Codex home a 0700 directory. A link or a non-directory in its place is refused, not followed. */
+/**
+ * Makes the agent's Codex home a 0700 directory the login may write into. Refused, not followed: a link or a
+ * non-directory in the home's place, a link anywhere above it (its real path differs from its own), and an auth.json
+ * that is a link or has another name (a hard link): the login would write the owner's sign-in where someone else reads.
+ */
 export function prepareCodexHome(home: string): void {
   try {
     const st = lstatSync(home) // lstat: a link is not a directory here, so it is refused, not followed
@@ -95,6 +103,13 @@ export function prepareCodexHome(home: string): void {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     mkdirSync(home, { recursive: true, mode: 0o700 })
+  }
+  if (realpathSync(home) !== resolve(home)) throw new Error(`The Codex home ${home} is reached through a link; the login does not use it.`)
+  try {
+    const auth = lstatSync(join(home, 'auth.json'))
+    if (!auth.isFile() || auth.nlink > 1) throw new Error(`The auth.json in the Codex home ${home} is not a plain file; the login does not use it.`)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   }
   chmodSync(home, 0o700)
 }
@@ -129,7 +144,8 @@ function finish(home: string, s: DeviceSession, status: CodexDeviceStatus, error
 export async function startCodexDeviceLogin(home: string, deps: CodexLoginDeps = defaultCodexLoginDeps()): Promise<CodexDeviceView> {
   const running = sessions.get(home)
   if (running?.status === 'pending' && running.url && running.code) return view(running)!
-  if (running?.status === 'pending') finish(home, running, 'cancelled')
+  // a second start while the first still waits for its address joins it: one child per home, the same code for both
+  if (running?.status === 'pending' && running.ready) return await running.ready
   prepareCodexHome(home)
   const s: DeviceSession = { status: 'pending' }
   sessions.set(home, s)
@@ -142,7 +158,7 @@ export async function startCodexDeviceLogin(home: string, deps: CodexLoginDeps =
   }
   s.child = child
   logger.info({ home }, 'codex login: device login started')
-  return await new Promise<CodexDeviceView>((resolveView) => {
+  s.ready = new Promise<CodexDeviceView>((resolveView) => {
     let out = ''
     let settled = false
     const settle = (): void => { if (!settled) { settled = true; clearTimeout(ready); resolveView(view(s)!) } }
@@ -172,6 +188,7 @@ export async function startCodexDeviceLogin(home: string, deps: CodexLoginDeps =
       settle()
     }, deps.readyTimeoutMs)
   })
+  return await s.ready
 }
 
 /** Stops a device login that is waiting for the owner. */
@@ -188,6 +205,9 @@ export function cancelCodexDeviceLogin(home: string): boolean {
  */
 export async function codexApiKeyLogin(home: string, apiKey: string, deps: CodexLoginDeps = defaultCodexLoginDeps()): Promise<{ ok: true } | { ok: false, error: string }> {
   if (!apiKey || /[\r\n\0]/.test(apiKey.trim()) || !apiKey.trim()) return { ok: false, error: 'The vault entry is empty or holds more than one line.' }
+  // one login at a time in a home: a browser sign-in still waiting there is stopped first
+  const waiting = sessions.get(home)
+  if (waiting?.status === 'pending') finish(home, waiting, 'cancelled')
   prepareCodexHome(home)
   let child: ChildProcess
   try {

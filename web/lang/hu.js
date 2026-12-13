@@ -552,14 +552,14 @@ window._i18n.hu = {
   'agents.engine.codex_value_hint': 'Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter.',
   'agents.engine.codex_value_invalid': 'Csak betű, szám, pont, kötőjel és aláhúzás lehet benne, legfeljebb 64 karakter.',
   'agents.engine.codex_saved': 'Elmentve: a következő indításkor érvényes.',
-  // CODEXLOGIN1213: the Codex login on the agent editor (drafts for Marveen's copy round).
+  // CODEXLOGIN1213: the Codex login on the agent editor (passed Marveen's copy round, msg 96803).
   'agents.codexLogin.label': 'Codex-belépés',
   'agents.codexLogin.logged_in': 'Belépve.',
   'agents.codexLogin.logged_out': 'Még nincs belépve: az ügynök addig nem indul el.',
   'agents.codexLogin.waiting': 'Várakozás a böngészős belépésre...',
   'agents.codexLogin.device_steps': 'Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.',
   'agents.codexLogin.device_btn': 'Belépés böngészőben',
-  'agents.codexLogin.key_label': 'API-kulcs a széfből',
+  'agents.codexLogin.key_label': 'API-kulcs a Széfből',
   'agents.codexLogin.key_btn': 'Belépés API-kulccsal',
   'agents.codexLogin.key_none': 'Nincs bejegyzés a Széfben',
   'agents.codexLogin.key_pick': 'Válassz egy Széf-bejegyzést.',

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,7 +13,8 @@ vi.mock('../logger.js', async (orig) => {
 
 const cl = await import('../web/codex-login.js')
 
-const base = mkdtempSync(join(tmpdir(), 'codex-login-'))
+// the real path: the home check compares it, and macOS's tmpdir is reached through the /var link
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'codex-login-')))
 const fakeBin = join(base, 'fake-codex.mjs')
 // A fake `codex`: records its argv, environment and stdin, then acts by the mode file next to it.
 writeFileSync(fakeBin, `#!/usr/bin/env node
@@ -84,6 +85,10 @@ describe('codexLoginEnv', () => {
     const env = cl.codexLoginEnv('/h', { PATH: '/bin', HOME: '/u', TELEGRAM_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', DASHBOARD_TOKEN: 'd' })
     expect(env).toEqual({ CODEX_HOME: '/h', PATH: '/bin', HOME: '/u' })
   })
+  it('passes the proxy variables in both spellings', () => {
+    const env = cl.codexLoginEnv('/h', { https_proxy: 'http://p:1', http_proxy: 'http://p:2', no_proxy: 'localhost', HTTPS_PROXY: 'http://p:3' })
+    expect(env).toEqual({ CODEX_HOME: '/h', https_proxy: 'http://p:1', http_proxy: 'http://p:2', no_proxy: 'localhost', HTTPS_PROXY: 'http://p:3' })
+  })
 })
 
 describe('prepareCodexHome', () => {
@@ -97,6 +102,43 @@ describe('prepareCodexHome', () => {
     mkdirSync(join(base, 'homes'), { recursive: true })
     symlinkSync(target, home)
     expect(() => cl.prepareCodexHome(home)).toThrow(/not a plain directory/)
+  })
+  it('refuses a home reached through a link above it (Dani 42039)', () => {
+    const target = join(base, `elsewhere-${n}`)
+    mkdirSync(target)
+    const linked = join(base, `linked-${n}`)
+    symlinkSync(target, linked)
+    expect(() => cl.prepareCodexHome(join(linked, 'cx'))).toThrow(/reached through a link/)
+  })
+  it('refuses an auth.json that is a link', () => {
+    mkdirSync(home, { recursive: true })
+    const other = join(base, `other-${n}.json`)
+    writeFileSync(other, '{}')
+    symlinkSync(other, join(home, 'auth.json'))
+    expect(() => cl.prepareCodexHome(home)).toThrow(/auth\.json .* not a plain file/)
+  })
+  it('refuses an auth.json with another name (a hard link)', () => {
+    mkdirSync(home, { recursive: true })
+    const other = join(base, `other-${n}.json`)
+    writeFileSync(other, '{}')
+    linkSync(other, join(home, 'auth.json'))
+    expect(() => cl.prepareCodexHome(home)).toThrow(/auth\.json .* not a plain file/)
+  })
+  it('keeps a plain auth.json', () => {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'auth.json'), '{}')
+    expect(() => cl.prepareCodexHome(home)).not.toThrow()
+  })
+  it('starts no login child when the auth.json is a link', async () => {
+    mkdirSync(home, { recursive: true })
+    const other = join(base, `other-${n}.json`)
+    writeFileSync(other, '{}')
+    symlinkSync(other, join(home, 'auth.json'))
+    setMode('key-ok')
+    await expect(cl.codexApiKeyLogin(home, 'sk-test-' + 'y'.repeat(24), deps())).rejects.toThrow(/not a plain file/)
+    setMode('device-ok')
+    await expect(cl.startCodexDeviceLogin(home, deps())).rejects.toThrow(/not a plain file/)
+    expect(existsSync(join(base, 'argv.json'))).toBe(false)
   })
 })
 
@@ -164,6 +206,17 @@ describe('device login', () => {
     expect(existsSync(join(home, 'auth.json'))).toBe(false)
   })
 
+  it('a second start while the first waits for its address joins the first: one child, the same code (Dani 42039)', async () => {
+    setMode('device-ok')
+    let spawned = 0
+    const d = deps()
+    const counting = { ...d, spawn: (cmd: string, args: string[], opts: import('node:child_process').SpawnOptions) => { spawned++; return d.spawn(cmd, args, opts) } }
+    const [a, b] = await Promise.all([cl.startCodexDeviceLogin(home, counting), cl.startCodexDeviceLogin(home, counting)])
+    expect(spawned).toBe(1)
+    expect(a).toEqual({ status: 'pending', url: 'https://auth.example.test/codex/device', code: 'ABCD-12345' })
+    expect(b).toEqual(a)
+  })
+
   it('a codex that cannot be started is a failure', async () => {
     const v = await cl.startCodexDeviceLogin(home, deps({ codexBin: join(base, 'no-such-codex') }))
     expect(v).toEqual({ status: 'failed', error: 'The codex program could not be started.' })
@@ -198,6 +251,15 @@ describe('API-key login', () => {
     const r = await cl.codexApiKeyLogin(home, KEY, deps())
     expect(r).toEqual({ ok: false, error: expect.stringMatching(/no login appeared/) })
     expect(cl.codexLoginStatus(home).loggedIn).toBe(false)
+  })
+
+  it('stops a browser sign-in waiting in the same home before it starts', async () => {
+    setMode('device-ok')
+    expect((await cl.startCodexDeviceLogin(home, deps())).status).toBe('pending')
+    setMode('key-ok')
+    const r = await cl.codexApiKeyLogin(home, KEY, deps())
+    expect(r).toEqual({ ok: true })
+    expect(cl.codexLoginStatus(home)).toEqual({ loggedIn: true, device: { status: 'cancelled' } })
   })
 
   it('an empty or multi-line vault value starts no child', async () => {
