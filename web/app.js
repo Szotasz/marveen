@@ -4461,6 +4461,8 @@ function resetWizard() {
   codexModelLists.agent = undefined // CODEXMODELPICK1214: the list loads again when Codex is chosen
   codexPickManual.agent = false
   renderCodexPicker('agent')
+  setCodexSandboxPicked('agent', 'full-access') // CODEXOPEN1214: Open by default
+  renderCodexSandboxInfo('agent')
   updateWizardEngineFields()
   updateWizardUI()
 }
@@ -4556,6 +4558,92 @@ function codexLimitsKey(agent) {
   if (agent.codexSandbox === 'full-access') return 'agents.engineBoundary.dialog_full_access'
   return null
 }
+
+// CODEXOPEN1214 (owner decision 12-14, Marveen 98394 / Samu 98395): a Codex agent's access, Open (full-access) or
+// Closed (relay). A new agent is Open by default and is created without a confirmation; in the editor, turning a
+// Closed agent Open asks first (the full-access text names what an open agent can read), Open to Closed does not.
+// The access changes only while the agent is stopped (the server answers 409 otherwise).
+const CODEX_SANDBOXES = ['full-access', 'relay']
+
+// Fixed selectors per form (no selector is built from a value)
+const CODEX_SANDBOX_RADIOS = { agent: 'input[name="agentCodexSandbox"]', editAgent: 'input[name="editAgentCodexSandbox"]' }
+
+function codexSandboxRadios(prefix) {
+  const selector = Object.prototype.hasOwnProperty.call(CODEX_SANDBOX_RADIOS, prefix) ? CODEX_SANDBOX_RADIOS[prefix] : null
+  return selector ? [...document.querySelectorAll(selector)] : []
+}
+
+function codexSandboxPicked(prefix) {
+  const r = codexSandboxRadios(prefix).find((x) => x.checked)
+  return r && CODEX_SANDBOXES.includes(r.value) ? r.value : null
+}
+
+function setCodexSandboxPicked(prefix, value) {
+  for (const r of codexSandboxRadios(prefix)) r.checked = r.value === value
+}
+
+// The box under the choice explains the picked access, with the same texts an existing agent's box uses.
+function renderCodexSandboxInfo(prefix) {
+  const key = codexLimitsKey({ engine: 'codex', codexSandbox: codexSandboxPicked(prefix) })
+  const box = document.getElementById(prefix + 'CodexLimits')
+  box.hidden = !key
+  if (key) { box.setAttribute('data-i18n', key); box.textContent = t(key) }
+}
+
+function codexSandboxPending(agent) {
+  return !!agent && Array.isArray(agent.pending) && agent.pending.includes('codexSandbox')
+}
+
+// The editor's choice: locked while the agent runs; Save only when the picked access differs from the stored one,
+// or when the stored full access still waits for the owner's confirmation.
+function renderEditCodexSandbox() {
+  const a = currentAgent
+  if (!a || a.engine !== 'codex') return
+  const running = !!a.running
+  for (const r of codexSandboxRadios('editAgent')) r.disabled = running
+  document.getElementById('editAgentCodexSandboxRunning').hidden = !running
+  const picked = codexSandboxPicked('editAgent')
+  document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !codexSandboxPending(a))
+  renderCodexSandboxInfo('editAgent')
+}
+
+async function saveCodexSandbox() {
+  const a = currentAgent
+  if (!a || a.engine !== 'codex' || a.running) return
+  const name = a.name
+  const value = codexSandboxPicked('editAgent')
+  if (!value) return
+  if (value === 'full-access') {
+    const confirmed = await confirmDialog({
+      title: t('agents.engine.sandbox_open_confirm_title'),
+      message: t('agents.engineBoundary.dialog_full_access'),
+      okLabel: t('agents.engine.sandbox_open_confirm_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
+  }
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codexSandbox: value }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      return
+    }
+    if (currentAgent && currentAgent.name === name) {
+      currentAgent.codexSandbox = value
+      if (Array.isArray(currentAgent.pending)) currentAgent.pending = currentAgent.pending.filter((f) => f !== 'codexSandbox')
+      renderEditCodexSandbox()
+    }
+    showToast(t('agents.engine.codex_saved'), 'success')
+    loadAgents()
+  } catch { showToast(t('common.error_save'), 'error') }
+}
+
+for (const r of codexSandboxRadios('agent')) r.addEventListener('change', () => renderCodexSandboxInfo('agent'))
+for (const r of codexSandboxRadios('editAgent')) r.addEventListener('change', renderEditCodexSandbox)
+document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)
 
 // The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
 function readCodexLaunchInputs(modelEl, effortEl) {
@@ -4702,7 +4790,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
   // CODEXUI1213: a Codex agent gets no Claude model and no home path: the server gives it its own home.
   const engineFields = codex
-    ? { engine: 'codex', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
+    ? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
     : { model: customProvider ? customModelId : modelVal, customProvider }
 
   wizardStep = 2
@@ -5887,6 +5975,9 @@ async function openAgentDetail(agentName) {
   const limitsBox = document.getElementById('editAgentCodexLimits')
   limitsBox.hidden = !limitsKey
   if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
+  // CODEXOPEN1214: the stored access, Closed when none is stored (the server's relay default for an existing agent)
+  setCodexSandboxPicked('editAgent', currentAgent.codexSandbox === 'full-access' ? 'full-access' : 'relay')
+  renderEditCodexSandbox()
   document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
   document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
   // CODEXMODELPICK1214: the drop-downs, from this agent's own Codex home first
@@ -6551,6 +6642,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
       if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
+      if (currentAgent.engine === 'codex') renderEditCodexSandbox() // CODEXOPEN1214: the access choice follows the run state too
     }
     loadAgents()
   } catch (err) {
@@ -6584,6 +6676,7 @@ document.getElementById('agentStopBtn').addEventListener('click', async () => {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
       if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
+      if (currentAgent.engine === 'codex') renderEditCodexSandbox() // CODEXOPEN1214: the access choice follows the run state too
     }
     loadAgents()
   } catch (err) {

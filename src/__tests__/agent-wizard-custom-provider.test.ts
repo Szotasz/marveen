@@ -52,7 +52,8 @@ describe('the wizard sends a custom provider apart from the model id', () => {
   })
 
   it('a Codex agent sends its engine and launch values, and no Claude model or provider', () => {
-    expect(NEXT).toContain("? { engine: 'codex', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }")
+    // CODEXOPEN1214: the picked access (Open by default) goes with it
+    expect(NEXT).toContain("? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }")
     expect(NEXT).toContain("if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }")
   })
 
