@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
@@ -834,7 +834,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let commandSeen = false
   let argsSeen = false
   let shimApprovalSeen = false
-  const argsLine =`args = ${JSON.stringify([relayShimPath()])}`
+  const argsLine = `args = ${JSON.stringify([relayShimPath()])}`
   const refuseShimEntry = (line: string): never => {
     throw new Error(
       `codexSandbox=relay refuses the existing ${configPath}: its marveen-dashboard entry is not the relay shim entry (${line}); under relay only command = "node" with args = [the dashboard's mcp-shim.mjs], ${RELAY_SHIM_APPROVAL_LINE} and the shim's MARVEEN_AGENT_NAME / MARVEEN_RELAY_DIR env keys are accepted. ${remedy}`)
@@ -981,6 +981,12 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     refuseSeatConfig('the relay config must disable Codex web search (web_search = "disabled", before any table) and ChatGPT apps ([features] apps = false) exactly once')
   }
   if (dashboardSeen && (!commandSeen || !argsSeen)) refuseShimEntry('missing command/args')
+  // CODEXOPEN1214 (Samu, #3540): a shim entry without the approval line that the upgrade did not recognise as the
+  // older render (a hand edit, CRLF line ends): the agent starts, but Codex refuses its shim tool calls, so it cannot
+  // answer. Told, not refused: the rest of the entry is the relay shim.
+  if (dashboardSeen && !shimApprovalSeen) {
+    logger.warn({ agent: opts.agentName, configPath }, `codexSandbox=relay: the marveen-dashboard shim entry in ${configPath} has no ${RELAY_SHIM_APPROVAL_LINE} line, so Codex refuses its tool calls (Gromzo replies). ${remedy}`)
+  }
   // Last, so the specific shim-entry and permissions refusals above keep priority.
   if (identity === 'seat' && (content.includes("'''") || content.includes('"""'))) {
     refuseSeatConfig('it contains a TOML multi-line string (\'\'\' or \"\"\"), which this line-based check cannot parse, so it could hide or fake a setting')
@@ -1077,9 +1083,54 @@ export function assertCodexHomeOutsideWorkspace(home: string, workspace: string,
   }
 }
 
+/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
+export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+  const top: string[] = []
+  for (const raw of content.split('\n')) {
+    const line = stripTomlComment(raw).trim()
+    if (line.startsWith('[')) break
+    if (line) top.push(line)
+  }
+  const sandbox = top.filter((line) => /^sandbox_mode\s*=/.test(line))
+  if (sandbox.length !== 1) return null
+  if (/^sandbox_mode\s*=\s*"danger-full-access"$/.test(sandbox[0])) return 'full-access'
+  if (/^sandbox_mode\s*=\s*"workspace-write"$/.test(sandbox[0])
+    && top.some((line) => line === `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`)) return 'relay'
+  return null
+}
+
+/**
+ * CODEXOPEN1214: the seat config.toml is seeded once, so after a profile switch on an existing agent the start would
+ * keep the old profile's file: relay -> full-access stayed closed (the relay sandbox, no inherited servers), and
+ * full-access -> relay was refused. When the file's own sandbox_mode names the other profile, it is moved aside to
+ * config.toml.bak-<old profile>-<time> (mode 0600, kept, since it may hold manual edits), and the start renders the
+ * chosen profile fresh. Seat identity only: under overrides the file is a shared seat's own and is never moved. A file
+ * that names neither profile is left as it is (the strict check judges it under relay). A link or a non-plain file in
+ * place of config.toml is refused, never moved. Returns the backup path, or null when nothing was moved.
+ */
+export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): string | null {
+  if (identity !== 'seat') return null
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return null
+  const wanted = opts.profile === 'relay' ? 'relay' : 'full-access'
+  const current = codexSeatConfigProfile(readFileSync(configPath, 'utf-8'))
+  if (current === null || current === wanted) return null
+  if (!lstatSync(configPath).isFile()) {
+    throw new Error(`The Codex config ${configPath} was rendered for the ${current} profile, and it is not a plain file, so it is not moved aside for the ${wanted} profile. Move it aside yourself and start the agent so it is re-rendered`)
+  }
+  const backup = join(home, `config.toml.bak-${current}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  if (existsSync(backup)) throw new Error(`The Codex config ${configPath} cannot be moved aside: ${backup} already exists. Try again`)
+  renameSync(configPath, backup)
+  chmodSync(backup, 0o600)
+  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex profile switch ${current} -> ${wanted}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
+  return backup
+}
+
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  // The switch the start would make, made here: the owner's profile change is judged against the fresh render.
+  moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
@@ -1099,6 +1150,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
 export function scaffoldCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)

@@ -328,14 +328,17 @@ describe('relay profile refuses an incompatible existing seat config', () => {
     return home
   }
 
-  it('throws on a stale danger-full-access config for the seat identity, and only for the relay profile', () => {
-    const stale = seatHomeWith('relay-stale-home', 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n')
+  it('throws on a danger-full-access config for the seat identity that is not a full-access render, and only for the relay profile', () => {
+    // CODEXOPEN1214: a seat whose own sandbox_mode is danger-full-access is a profile switch: it is moved aside and
+    // re-rendered (codex-profile-switch.test.ts), so the refusal is pinned on a file that only mentions it.
+    const stale = seatHomeWith('relay-stale-home', 'sandbox_mode = "workspace-write"\n# danger-full-access\napproval_policy = "never"\n')
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay')
     expect(() => scaffoldCodexHome(stale, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay')
     // The same file is none of the default profile's business: omitted or
     // explicit 'full-access' must behave exactly as before.
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat')).not.toThrow()
     expect(() => preflightCodexHome(stale, relayWorkspace, {}, 'seat', { profile: 'full-access' })).not.toThrow()
+    expect(readFileSync(join(stale, 'config.toml'), 'utf-8')).toContain('# danger-full-access')
   })
 
   it('throws on a non-shim marveen-dashboard entry for BOTH identities, and passes the shim form', () => {
