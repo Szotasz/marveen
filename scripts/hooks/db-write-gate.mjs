@@ -1064,8 +1064,10 @@ function expandCallerVars(text, ctx = {}) {
   // DBGATEEXPR1212 D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as F2 reads it, but
   // only when that directory is known (no lost cd, no second possible directory) and the command never names PWD
   // otherwise (ctx.pwdFree: no assignment, read, export, for or nameref of it). Else it stays unresolved: the closed side.
+  // An unbraced $PWD only where nothing can continue the expansion (Samu 42968): zsh reads `$PWD:h` as the parent and
+  // `$PWD[1,N]` as a slice, so after it only a slash, a quote, a space, a separator or the end.
   if (ctx.pwdFree === true && ctx.cwd && !ctx.cwdLost && !ctx.altCwd) {
-    src = src.replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, () => String(ctx.cwd))
+    src = src.replace(/\$\{PWD\}|\$PWD(?=$|[/"'\s;&|<>)`])/g, () => String(ctx.cwd))
   }
   return src
 }
@@ -1077,9 +1079,38 @@ const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}
 // right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
 // nothing: a bare word or a double-quoted one of plain text and plain variables (no `$(`, backtick, quote or
 // parenthesis). Every other tmux word stays (the send-keys text, the pipe-pane command, a buffer file, a redirect).
-// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain).
-const TMUX_T_RX = /((?:^|[\s;&|(`])(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/g
-const tmuxTargetsBlanked = (text) => String(text).replace(TMUX_T_RX, (m, head) => head + 'TMUXTARGET')
+// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain), and only where `tmux` is the command (Samu
+// 42968): at the start, after a separator (`;`, `&`, `|`, `(`, `$(`, a backtick, a newline) and the keywords `if`,
+// `elif`, `while`, `until`, `then`, `else`, `do`, `!`, `{`, outside any quotes there. As another program's argument
+// (`cp a tmux x -t DIR`, `python3 w.py tmux x -t FILE`) or behind a wrapper (`sudo`, `env`) the -t value stays a word.
+const TMUX_T_RX = /((?:^|[;&|(`\n])[ \t]*(?:(?:if|elif|while|until|then|else|do|!|\{)[ \t]+)*(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/g
+// B1: the quote context at a position: a command position only outside single and double quotes, where `$(`, a
+// backtick and a `(` open a new command context (also inside double quotes for `$(` and the backtick)
+function inCommandContext(text, end) {
+  const st = ['c']
+  for (let i = 0; i < end; i++) {
+    const ch = text[i], top = st[st.length - 1]
+    if (top === 's') { if (ch === "'") st.pop(); continue }
+    if (ch === '\\') { i++; continue }
+    if (top === 'd') {
+      if (ch === '"') st.pop()
+      else if (ch === '$' && text[i + 1] === '(') { st.push('c'); i++ }
+      else if (ch === '`') st.push('b')
+      continue
+    }
+    if (ch === "'") st.push('s')
+    else if (ch === '"') st.push('d')
+    else if (ch === '`') { if (top === 'b') st.pop(); else st.push('b') }
+    else if (ch === '(') st.push('c')
+    else if (ch === ')' && top === 'c' && st.length > 1) st.pop()
+  }
+  const top = st[st.length - 1]
+  return top === 'c' || top === 'b'
+}
+const tmuxTargetsBlanked = (text) => {
+  const s = String(text)
+  return s.replace(TMUX_T_RX, (m, head, _v, off) => (inCommandContext(s, off + head.indexOf('tmux')) ? head + 'TMUXTARGET' : m))
+}
 // B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
 const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
 function pathWords(text, ctx = {}) {

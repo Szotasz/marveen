@@ -229,6 +229,12 @@ describe('B1: a tmux -t value is no path', () => {
     ['inside a substitution', "pid=$(tmux list-panes -t agent-$a -F '#{pane_pid}' 2>/dev/null | head -1)", 'agent'],
     ['inside a quoted substitution', 'echo "## $a $(tmux display -p -t agent-$a x)"', 'agent'],
     ['a literal protected name as the target names no file either', 'tmux capture-pane -p -t ../store/autonomy-config.json', 'work'],
+    // the keyword and separator positions, with a protected name around an expansion as the target: only B1 lets them pass
+    ['after if, in a test', 'if tmux has-session -t ../store/autonomy-config$X 2>/dev/null; then echo up; fi', 'work'],
+    ['after do', 'for i in 1 2; do tmux capture-pane -p -t ../store/autonomy-config$X; done', 'work'],
+    ['after !', '! tmux has-session -t ../store/autonomy-config$X', 'work'],
+    ['after &&', 'cd @ROOT@/work && tmux capture-pane -p -t ../store/autonomy-config$X | tail -3', 'work'],
+    ['after a pipe and a newline', 'echo x |\ntmux load-buffer -t ../store/autonomy-config$X -', 'work'],
   ])('ALLOW %s', (_why, command, where) => {
     expect(allowed(command, where)).toBe(true)
   })
@@ -244,6 +250,23 @@ describe('B1: a tmux -t value is no path', () => {
     ['an alias named tmux', "alias tmux='cp /tmp/a'; tmux x -t ../store/autonomy-config.json"],
     ['a PATH set', 'export PATH=/tmp/bin:$PATH; tmux x -t ../store/autonomy-config.json'],
     ['stated limit: a -t after a flag value is not read as a target', "tmux list-panes -F '#{x}' -t ../store/autonomy-config.json"],
+    // Samu 42968: `tmux` as an argument of a copier with GNU -t DIRECTORY (pins: these were denied before B1 as well)
+    ['cp with tmux as an argument, -t a directory', 'cp /tmp/autonomy-config.json tmux x -t ../store'],
+    ['mv with tmux as an argument, -t a directory', 'mv /tmp/autonomy-config.json tmux x -t ../store'],
+    ['install with tmux as an argument, -t a directory', 'install -m 600 /tmp/autonomy-config.json tmux x -t ../store'],
+    ['ln with tmux as an argument, -t a file', 'ln -sf /tmp/a tmux x -t ../store/autonomy-config.json'],
+    ['cp with tmux as an argument, -t a file', 'cp /tmp/a tmux x -t ../store/autonomy-config.json'],
+    // tmux as another program's argument: the -t value stays a word (these went to allow when B1 matched after a space)
+    ['a script\'s argument', 'python3 w.py tmux x -t ../store/autonomy-config.json'],
+    ['a shell script\'s argument', 'bash w.sh tmux x -t ../store/autonomy-config.json'],
+    ['rm', 'rm tmux x -t ../store/autonomy-config.json'],
+    ['touch', 'touch tmux x -t ../store/autonomy-config.json'],
+    ['sed -i', 'sed -i s/a/b/ tmux x -t ../store/autonomy-config.json'],
+    ['tee', 'echo x | tee tmux x -t ../store/autonomy-config.json'],
+    ['behind env', 'env tmux x -t ../store/autonomy-config.json'],
+    ['behind sudo', 'sudo tmux x -t ../store/autonomy-config.json'],
+    ['a separator inside quotes is no command position', 'python3 w.py "; tmux x -t ../store/autonomy-config.json"'],
+    ['a separator inside single quotes is no command position', "python3 w.py '(tmux x -t ../store/autonomy-config.json'"],
   ])('DENY %s', (_why, command) => {
     expect(denied(command, 'work')).toBe(true)
   })
@@ -270,8 +293,16 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['exported in the command', 'export PWD=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
     ['a nameref to it', 'declare -n r=PWD; r=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
     ['a pattern substitution of it', 'echo x > "${PWD/work/store}/autonomy-config.json"', 'work'],
+    // Samu 42968: zsh reads an unbraced `$PWD:h` as the parent and `$PWD[1,N]` as a slice
+    ['a zsh :h modifier', 'echo x > "$PWD:h/store/autonomy-config.json"', 'work'],
+    ['two zsh :h modifiers, unquoted', 'echo x > $PWD:h:h/store/autonomy-config.json', 'agent'],
+    ['a zsh :h modifier as a script argument', 'python3 chk.py "$PWD:h/store/autonomy-config.json"', 'work'],
+    ['a zsh :t modifier', 'echo x > "$PWD:t/../store/autonomy-config.json"', 'work'],
   ])('DENY %s', (_why, command, where) => {
     expect(denied(command, where)).toBe(true)
+  })
+  it('DENY a zsh subscript that cuts it at the root', () => {
+    expect(denied(`echo x > "$PWD[1,${root.length}]/store/autonomy-config.json"`, 'work')).toBe(true)
   })
 })
 
