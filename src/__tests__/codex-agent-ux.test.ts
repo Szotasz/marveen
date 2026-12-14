@@ -157,12 +157,14 @@ describe('the engine start refusals in the page\'s language', () => {
     expect(APP).toContain(": engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })")
   })
 
-  it('has its words in both languages, with no path in them', () => {
+  it('has its words in both languages, with no path and no "gazda" / "owner" in them', () => {
     for (const key of ['agents.engineStart.login_missing', 'agents.engineStart.no_channel', 'agents.engineStart.boundary_pending', 'agents.codexLogin.next_step']) {
       for (const [lang, src] of [['hu', HU], ['en', EN]] as const) {
         const line = src.split('\n').find(l => l.includes(`'${key}':`))
         expect(line, `${lang} ${key}`).toBeDefined()
         expect(line!.slice(line!.indexOf("':") + 2), `${lang} ${key}`).not.toMatch(/auth\.json|\/Users|\.codex/)
+        // Marveen's copy round (Samu 98472): the text speaks to the user, so it never names the owner
+        expect(line!.slice(line!.indexOf("':") + 2), `${lang} ${key}`).not.toMatch(lang === 'hu' ? /gazda/i : /owner/i)
       }
     }
     expect(HU).toContain("'agents.engineStart.login_missing': 'A Codex-ügynök még nincs belépve, ezért nem indult el.")
