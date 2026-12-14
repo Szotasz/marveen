@@ -1077,6 +1077,12 @@ function pathWords(text, ctx = {}) {
     for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
+  // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
+  // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quoted `$NAME` keeps its name's end;
+  // only a word with an expansion is added
+  const joined = src.replace(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/g, '\u0000s\u0000')
+    .replace(/"\$([A-Za-z_]\w*)"/g, '$${$1}').replace(/["']/g, '')
+  for (const t of joined.split(/[\s;&|<>]+/)) if (t && UNRESOLVED_RX.test(t)) out.add(t)
   return [...out]
 }
 
@@ -1154,9 +1160,13 @@ function exprMayName(w, ctx, list) {
   if (headDirOnly && !lits.slice(1).some(named)) return false
   if (head === '' && !lits.some((l) => l.includes('/'))) return false
   // the name starts with an expansion and the directory before it names nothing (`$S/$f.json`): the name's start is in
-  // the expansion, as above
+  // the expansion, as above; unless the name read with every expansion empty is a protected path's own base name
+  // (`$S/${X}<protected name>`: an empty value writes that very name, Dani 42388)
   const lastDir = lits.findLastIndex((l) => l.includes('/'))
-  if (lastDir >= 0 && lits[lastDir].endsWith('/') && !lits.slice(0, lastDir + 1).some(named)) return false
+  if (lastDir >= 0 && lits[lastDir].endsWith('/') && !lits.slice(0, lastDir + 1).some(named)) {
+    const name = lits.slice(lastDir + 1).join('').toLowerCase()
+    if (!list.some((t) => t.abs.split('/').pop().toLowerCase() === name)) return false
+  }
   let headAbs = null
   if (head.startsWith('/')) headAbs = head
   else if (head !== '' && ctx.cwd && !ctx.cwdLost) headAbs = resolve(ctx.cwd, head) + (headDirOnly ? '/' : '')
@@ -1295,7 +1305,7 @@ function hitsIn(text, ctx) {
     if (!isCandidate(w, ctx)) continue
     const why = {}
     const c = classifyWord(w, ctx, why)
-    if (c) hits.push({ word: w.split(CUT_SUBST).join('$'), kind: c, ...(why.expr ? { expr: true } : {}) })
+    if (c) hits.push({ word: w.split(CUT_SUBST).join('$').replace(/\u0000[^\u0000]*\u0000/g, '$(...)'), kind: c, ...(why.expr ? { expr: true } : {}) })
   }
   return hits
 }

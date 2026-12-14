@@ -90,6 +90,48 @@ describe('DENY: the word with every expansion empty is a protected path', () => 
   })
 })
 
+// Dani (card 42388): a directory variable, an expansion that may be empty, then a protected file's whole name.
+describe('DENY: a protected base name after a directory that names nothing', () => {
+  it.each([
+    ['rm $S/${X}autonomy-config.json', 'work'],
+    ['echo x > $S/${X}autonomy-config.json', 'work'],
+    ['rm $S/$(true)autonomy-config.json', 'work'],
+    ['rm "$S"/"$X"autonomy-config.json', 'work'],
+  ])('%s (cwd %s)', (command, where) => {
+    expect(denied(command, where)).toBe(true)
+  })
+
+  it('a name that is no protected base name still passes there', () => {
+    expect(allowed('rm $S/$f.json', 'work')).toBe(true)
+    expect(allowed('rm $p/$r.json', 'work')).toBe(true)
+  })
+})
+
+// Pins for the rule's parts (Dani's mutants Z5, Z8, Z9, Z11, Z13, Z14 on card 42388): each case is caught or passed by
+// that part alone.
+describe('each part of the rule', () => {
+  it('a literal text with no letter or digit names nothing, even with a slash in it (Z5)', () => {
+    expect(allowed('rm $X/.$Y', 'work')).toBe(true)
+  })
+  it('a head inside a protected directory is caught though the literal after it leaves it (Z8)', () => {
+    expect(denied('echo x > @ROOT@/scripts/hooks/x$X/../../y', 'work')).toBe(true)
+  })
+  it('the empty reading counts a path under a protected directory, not only the exact path (Z9)', () => {
+    expect(denied('echo x > ${X}@ROOT@/scripts/hooks/x${Y}', 'work')).toBe(true)
+  })
+  it('the match ignores letter case (Z11)', () => {
+    expect(denied('rm Autonomy-Config$X', 'store')).toBe(true)
+  })
+  it('an entry with a `*` segment (every agent\'s settings) is matched through the word\'s own segment (Z13)', () => {
+    expect(denied('echo x > ../agents/$a/.claude-config/settings.json', 'work')).toBe(true)
+    expect(denied('echo x > ../agents/sa$X/.claude-config/settings$Y', 'work')).toBe(true)
+  })
+  it('a word that only a cut substitution marks is a candidate (Z14)', () => {
+    expect(denied('rm @ROOT@/store/autonomy-config`printf .json`', 'work')).toBe(true)
+    expect(denied('rm ../store/autonomy-config`printf .json`', 'work')).toBe(true)
+  })
+})
+
 describe('a closing backtick marks nothing: the word before it is inside the substitution', () => {
   it('a glob inside a backtick substitution is still read as a glob', () => {
     expect(denied('echo "`echo x | tee *`"', 'store')).toBe(true)
