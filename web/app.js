@@ -4457,6 +4457,10 @@ function resetWizard() {
   document.getElementById('agentEngine').value = 'claude'
   document.getElementById('agentCodexModel').value = ''
   document.getElementById('agentCodexEffort').value = ''
+  codexModelsSeq.agent++
+  codexModelLists.agent = undefined // CODEXMODELPICK1214: the list loads again when Codex is chosen
+  codexPickManual.agent = false
+  renderCodexPicker('agent')
   updateWizardEngineFields()
   updateWizardUI()
 }
@@ -4485,6 +4489,8 @@ function updateWizardEngineFields() {
   const codex = document.getElementById('agentEngine').value === 'codex'
   document.getElementById('agentCodexGroup').hidden = !codex
   document.getElementById('agentModelGroup').hidden = codex
+  // CODEXMODELPICK1214: a new agent has no Codex home yet, so its list is the dashboard's own.
+  if (codex && codexModelLists.agent === undefined) loadCodexModels('agent')
 }
 document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
 
@@ -4504,6 +4510,116 @@ function readCodexLaunchInputs(modelEl, effortEl) {
     if (v && !CODEX_LAUNCH_VALUE_RE.test(v)) return { invalid: el }
   }
   return out
+}
+
+// CODEXMODELPICK1214: the Codex model and effort as drop-downs, from the Codex CLI's model cache (GET /api/codex/models:
+// the agent's own Codex home in the editor, else the dashboard's). The text inputs stay what the forms read and save;
+// the drop-downs write into them. No list (or "type a value instead") = the text inputs, as before. A saved value the
+// list does not name stays selectable, marked; the server still takes any value of the valid shape.
+// prefix: 'agent' (new agent form) or 'editAgent' (editor). A list is undefined while not loaded, null when none.
+const codexModelLists = { agent: undefined, editAgent: undefined }
+const codexPickManual = { agent: false, editAgent: false }
+const codexModelsSeq = { agent: 0, editAgent: 0 }
+
+function codexPickEls(prefix) {
+  const el = (s) => document.getElementById(prefix + s)
+  return {
+    model: el('CodexModel'), effort: el('CodexEffort'), modelPick: el('CodexModelPick'), effortPick: el('CodexEffortPick'),
+    modelLabel: el('CodexModelLabel'), effortLabel: el('CodexEffortLabel'), hint: el('CodexValueHint'),
+    source: el('CodexPickSource'), manual: el('CodexPickManual'),
+  }
+}
+
+function codexOption(value, label) {
+  const o = document.createElement('option')
+  o.value = value
+  o.textContent = label
+  return o
+}
+
+// The efforts the effort drop-down offers for a model: the model's own when the list names it, else (Codex's default
+// model, or a model the list does not name) every effort the list names.
+function codexEffortsFor(list, slug) {
+  const m = list.models.find((x) => x.slug === slug)
+  if (m) return { efforts: m.efforts, defaultEffort: m.defaultEffort }
+  const all = []
+  for (const x of list.models) for (const e of x.efforts) if (!all.includes(e)) all.push(e)
+  return { efforts: all, defaultEffort: null }
+}
+
+function fillCodexEffortPick(prefix) {
+  const els = codexPickEls(prefix)
+  const { efforts, defaultEffort } = codexEffortsFor(codexModelLists[prefix], els.model.value.trim())
+  const cur = els.effort.value.trim()
+  els.effortPick.replaceChildren(codexOption('', defaultEffort ? t('agents.engine.codex_default_named', { value: defaultEffort }) : t('agents.engine.codex_default_ph')))
+  for (const e of efforts) els.effortPick.append(codexOption(e, e))
+  if (cur && !efforts.includes(cur)) els.effortPick.append(codexOption(cur, t('agents.engine.codex_not_listed', { value: cur })))
+  els.effortPick.value = cur
+}
+
+function renderCodexPicker(prefix) {
+  const els = codexPickEls(prefix)
+  const list = codexModelLists[prefix]
+  const hasList = !!(list && Array.isArray(list.models) && list.models.length > 0)
+  const useList = hasList && !codexPickManual[prefix]
+  els.model.hidden = useList
+  els.effort.hidden = useList
+  els.hint.hidden = useList
+  els.modelPick.hidden = !useList
+  els.effortPick.hidden = !useList
+  els.modelLabel.htmlFor = useList ? els.modelPick.id : els.model.id
+  els.effortLabel.htmlFor = useList ? els.effortPick.id : els.effort.id
+  els.source.hidden = !useList
+  els.manual.hidden = !hasList
+  const manualKey = codexPickManual[prefix] ? 'agents.engine.codex_pick_from_list' : 'agents.engine.codex_type_instead'
+  els.manual.setAttribute('data-i18n', manualKey)
+  els.manual.textContent = t(manualKey)
+  if (!useList) return
+  const sourceKey = list.source === 'agent' ? 'agents.engine.codex_pick_source_agent' : 'agents.engine.codex_pick_source_install'
+  els.source.setAttribute('data-i18n', sourceKey)
+  els.source.textContent = t(sourceKey)
+  const cur = els.model.value.trim()
+  els.modelPick.replaceChildren(codexOption('', t('agents.engine.codex_default_ph')))
+  for (const m of list.models) els.modelPick.append(codexOption(m.slug, m.name === m.slug ? m.slug : `${m.name} (${m.slug})`))
+  if (cur && !list.models.some((m) => m.slug === cur)) els.modelPick.append(codexOption(cur, t('agents.engine.codex_not_listed', { value: cur })))
+  els.modelPick.value = cur
+  fillCodexEffortPick(prefix)
+}
+
+// A new model choice keeps the effort only when the new model offers it; otherwise the effort goes back to Codex's default.
+function onCodexModelPicked(prefix) {
+  const els = codexPickEls(prefix)
+  els.model.value = els.modelPick.value
+  const cur = els.effort.value.trim()
+  if (cur && !codexEffortsFor(codexModelLists[prefix], els.model.value).efforts.includes(cur)) els.effort.value = ''
+  fillCodexEffortPick(prefix)
+}
+
+async function loadCodexModels(prefix, agentName) {
+  const seq = ++codexModelsSeq[prefix]
+  codexModelLists[prefix] = null
+  codexPickManual[prefix] = false
+  renderCodexPicker(prefix)
+  let list = null
+  try {
+    const res = await fetch(agentName ? `/api/codex/models?agent=${encodeURIComponent(agentName)}` : '/api/codex/models')
+    if (res.ok) list = await res.json()
+  } catch { /* no list: the text inputs stay */ }
+  if (seq !== codexModelsSeq[prefix]) return
+  if (prefix === 'editAgent' && (!currentAgent || currentAgent.name !== agentName)) return
+  codexModelLists[prefix] = list && Array.isArray(list.models) ? list : null
+  renderCodexPicker(prefix)
+}
+
+for (const prefix of ['agent', 'editAgent']) {
+  const els = codexPickEls(prefix)
+  els.modelPick.addEventListener('change', () => onCodexModelPicked(prefix))
+  els.effortPick.addEventListener('change', () => { els.effort.value = els.effortPick.value })
+  els.manual.addEventListener('click', () => {
+    codexPickManual[prefix] = !codexPickManual[prefix]
+    renderCodexPicker(prefix)
+    ;(codexPickManual[prefix] ? els.model : els.modelPick).focus()
+  })
 }
 
 // Step 1 -> Step 2 (generate)
@@ -5710,6 +5826,9 @@ async function openAgentDetail(agentName) {
   if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
   document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
   document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
+  // CODEXMODELPICK1214: the drop-downs, from this agent's own Codex home first
+  if (currentAgent.engine === 'codex') loadCodexModels('editAgent', currentAgent.name)
+  else { codexModelsSeq.editAgent++; codexModelLists.editAgent = null; renderCodexPicker('editAgent') }
   // CODEXLOGIN1213: the agent's own Codex login state (signed in or not, a device sign-in in progress).
   stopCodexLoginPoll()
   renderCodexLogin(null)

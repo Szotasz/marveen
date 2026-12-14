@@ -553,6 +553,13 @@ window._i18n.hu = {
   'agents.engine.codex_value_hint': 'Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.',
   'agents.engine.codex_value_invalid': 'Csak betű, szám, pont, kötőjel és aláhúzás lehet benne, legfeljebb 64 karakter, és betűvel vagy számmal kezdődjön.',
   'agents.engine.codex_saved': 'Elmentve: a következő indításkor érvényes.',
+  // CODEXMODELPICK1214: the Codex model and effort drop-downs
+  'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
+  'agents.engine.codex_not_listed': '{value} (nincs a listában)',
+  'agents.engine.codex_pick_source_agent': 'A lista az ügynök saját Codex-belépéséből jön.',
+  'agents.engine.codex_pick_source_install': 'A lista a dashboardot futtató gép Codex-belépéséből jön; más fiókkal belépett ügynöknél eltérhet.',
+  'agents.engine.codex_type_instead': 'Saját érték beírása',
+  'agents.engine.codex_pick_from_list': 'Választás a listából',
   // CODEXLOGIN1213: the Codex login on the agent editor (passed Marveen's copy round, msgs 96803 and 96834; the API
   // key is typed, as for a Claude Code agent, owner decision msg 96823).
   'agents.codexLogin.label': 'Codex-belépés',

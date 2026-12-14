@@ -2695,11 +2695,16 @@
           </div>
           <div class="form-group" id="agentCodexGroup" hidden>
             <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
-            <label for="agentCodexModel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <label for="agentCodexModel" id="agentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
-            <label for="agentCodexEffort" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <select id="agentCodexModelPick" hidden></select>
+            <label for="agentCodexEffort" id="agentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
             <input type="text" id="agentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
-            <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <select id="agentCodexEffortPick" hidden></select>
+            <small id="agentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="agentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="agentCodexPickManual" hidden></button>
           </div>
           <div class="form-group" id="agentModelGroup">
             <label for="agentModel" data-i18n="agents.detail.model_label">Modell</label>
@@ -2948,11 +2953,16 @@
           </div>
           <div class="form-group" id="editAgentCodexGroup" hidden>
             <div class="info-box" id="editAgentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
-            <label for="editAgentCodexModel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <label for="editAgentCodexModel" id="editAgentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
-            <label for="editAgentCodexEffort" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <select id="editAgentCodexModelPick" hidden></select>
+            <label for="editAgentCodexEffort" id="editAgentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
             <input type="text" id="editAgentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
-            <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <select id="editAgentCodexEffortPick" hidden></select>
+            <small id="editAgentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="editAgentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="editAgentCodexPickManual" hidden></button>
             <button class="btn-secondary btn-compact agent-save-section" id="saveCodexLaunchBtn" data-i18n="common.btn.save">Mentés</button>
             <!-- CODEXLOGIN1213: the agent's own Codex login (device sign-in or an API key from the vault) -->
             <div id="codexLoginBox" style="margin-top:14px">
