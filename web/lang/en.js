@@ -1766,6 +1766,7 @@ window._i18n.en = {
   'agents.engine.sandbox_running': 'Access can only be changed while the agent is stopped: stop it first.',
   'agents.engine.sandbox_open_confirm_title': 'Turn on open mode',
   'agents.engine.sandbox_open_confirm_ok': 'Turn it on',
+  'agents.engine.sandbox_open_needs_login': 'Open mode needs a dashboard login. Choose Closed, or sign in first.',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': "Codex's default ({value})",
   'agents.engine.codex_not_listed': '{value} (not in the list)',
