@@ -143,6 +143,8 @@ export interface BridgeDeps {
   enqueue: (from: string, to: string, content: string, originNote: string) => void
   alreadyQueued: (from: string, to: string, originNote: string) => boolean
   ledgerIn: (agent: string, m: MxdIncoming) => void
+  /** Tests only: the loop's wait, so every backoff it writes can be read. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 /** Hand one message to the router under its spool ref, then drop the spool entry. A crash between the two leaves the
@@ -300,7 +302,16 @@ async function connect(b: Bridge, sockPath: string): Promise<string | null> {
 
 async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void> {
   const dir = gromzoSpoolDir(b.agent)
+  const wait = deps.sleep ?? sleep
+  // GROMZORELAYGATEASYNC1214 (Dani 97174, Samu 97178/97220): the wait grows on every refusal and every lost connection,
+  // and only a recv that mxd answered resets it. A hello that mxd accepts is not enough: since mxd #129 a second
+  // receiver's hello is accepted and its recv is refused (receiver_taken), so a reset on connect made the bridge
+  // reconnect every second while another receiver held the agent's scope.
   let backoff = 1000
+  const backOff = async () => {
+    await wait(backoff)
+    backoff = Math.min(backoff * 2, 60_000)
+  }
   while (!b.stopped) {
     try {
       // What a previous run took from mxd but did not hand on yet goes first.
@@ -311,16 +322,23 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
           // MXDHARDEN1213 (Samu 97117, 5): mxd keeps one receiver per agent scope; when another one holds it, the hello
           // is refused, and the bridge waits and tries again (never a second receiver beside it).
           logger.warn({ agent: b.agent, code: refused }, 'gromzo codex bridge: mxd hello not accepted (refused, token not ready, or another receiver holds this agent); retrying with backoff')
-          await sleep(backoff)
-          backoff = Math.min(backoff * 2, 60_000)
+          await backOff()
           continue
         }
-        backoff = 1000
         logger.info({ agent: b.agent }, 'gromzo codex bridge: connected to mxd')
       }
       const r = await b.conn.call({ verb: 'recv' })
+      if (r.ok !== true && r.error === 'receiver_taken') {
+        // mxd #129: another receiver holds this agent's scope. The bridge steps back and tries again later; it never
+        // becomes a second receiver beside it.
+        logger.warn({ agent: b.agent, wait_ms: backoff }, 'gromzo codex bridge: another receiver holds this agent in mxd (receiver_taken); retrying with backoff')
+        b.conn.close()
+        await backOff()
+        continue
+      }
       if (r.ok !== true) throw new Error(`recv: ${String(r.error)}`)
-      if (r.empty || !r.message || typeof r.message !== 'object') { await sleep(1000); continue }
+      backoff = 1000
+      if (r.empty || !r.message || typeof r.message !== 'object') { await wait(1000); continue }
       const m = r.message as MxdIncoming
       const ref = spoolWrite(b.agent, dir, m)
       if (isOwnerPlainText(m) && LEDGER_KEY_RE.test(String(m.chat))) b.chat = String(m.chat)
@@ -329,8 +347,7 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
       if (b.stopped) break
       logger.warn({ agent: b.agent, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: connection lost; reconnecting')
       b.conn.close()
-      await sleep(backoff)
-      backoff = Math.min(backoff * 2, 60_000)
+      await backOff()
     }
   }
 }

@@ -352,3 +352,87 @@ it('the real copy gate refuses an em dash on the Gromzo branch and lets plain te
   expect(copyGateVerdict('Kész a feladat, átnézheted.', gatePath)).toBeNull()
   expect(copyGateVerdict('Kész a feladat \u2014 átnézheted.', gatePath)).toMatch(/Gromzo/)
 }, 30_000)
+
+// GROMZORELAYGATEASYNC1214 (Dani 97174, Samu 97220): every wait the bridge loop writes. The wait grows on a refused hello,
+// a receiver_taken recv (mxd #129: the hello is accepted, the recv refused) and a lost connection, and only a recv mxd
+// answered resets it; a hello mxd accepts does not.
+describe('the bridge loop\'s waits', () => {
+  const token = 'B'.repeat(43)
+  /** A fake agent.sock answering hello and recv from scripts (then: hello ok, recv empty); every connection counted. */
+  function scriptedMxd(hello: Array<Record<string, unknown>>, recv: Array<Record<string, unknown>>) {
+    const sockDir = mkdtempSync(join(tmpdir(), 'gzw-'))
+    const sock = join(sockDir, 'agent.sock')
+    mkdirSync(join(sockDir, 'tokens'))
+    writeFileSync(join(sockDir, 'tokens', 'codexw.token'), `${token}\n`)
+    const seen = { connections: 0, hellos: 0, recvs: 0 }
+    const server = net.createServer(c => {
+      seen.connections++
+      let buf = ''
+      c.setEncoding('utf8')
+      c.on('error', () => {})
+      c.on('data', (d: string) => {
+        buf += d
+        let i: number
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const req = JSON.parse(buf.slice(0, i)) as Record<string, unknown>
+          buf = buf.slice(i + 1)
+          let reply: Record<string, unknown> = { ok: true }
+          if (req.verb === 'hello') { seen.hellos++; reply = hello.shift() ?? { ok: true } }
+          if (req.verb === 'recv') { seen.recvs++; reply = recv.shift() ?? { ok: true, empty: true } }
+          c.write(JSON.stringify(reply) + '\n')
+        }
+      })
+    })
+    return {
+      sock, seen,
+      listen: () => new Promise<void>(r => server.listen(sock, () => r())),
+      close: () => new Promise<void>(r => server.close(() => { rmSync(sockDir, { recursive: true, force: true }); r() })),
+    }
+  }
+  /** Run the bridge until it has written n waits; returns them. */
+  async function waits(mxd: ReturnType<typeof scriptedMxd>, n: number): Promise<number[]> {
+    const got: number[] = []
+    await mxd.listen()
+    try {
+      bridge.startGromzoCodexBridge('codexw', mxd.sock, {
+        enqueue: () => {}, alreadyQueued: () => false, ledgerIn: () => {},
+        sleep: async (ms: number) => { got.push(ms); if (got.length >= n) bridge.stopGromzoCodexBridge('codexw') },
+      })
+      await waitFor(() => got.length >= n && !bridge.gromzoCodexBridgeRunning('codexw'))
+    } finally {
+      bridge.stopGromzoCodexBridge('codexw')
+      await mxd.close()
+    }
+    return got
+  }
+  const taken = { ok: false, error: 'receiver_taken' }
+
+  it('receiver_taken: the wait grows across reconnects (a hello mxd accepts does not reset it), and each try is a new connection', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn')
+    const mxd = scriptedMxd([], [taken, taken, taken, taken])
+    expect(await waits(mxd, 5)).toEqual([1000, 2000, 4000, 8000, 1000])
+    // named as what it is, not as a lost connection
+    const lines = warn.mock.calls.map(c => String(c[1]))
+    warn.mockRestore()
+    expect(lines.filter(l => l.includes('receiver_taken'))).toHaveLength(4)
+    expect(lines.filter(l => l.includes('connection lost'))).toHaveLength(0)
+    expect(mxd.seen.hellos).toBe(5)
+    expect(mxd.seen.connections).toBe(5)
+  })
+
+  it('a refused hello grows the wait, and the receiver_taken after it goes on from there', async () => {
+    const mxd = scriptedMxd([{ ok: false, error: 'receiver_taken' }, { ok: false, error: 'bad_token' }], [taken])
+    expect(await waits(mxd, 4)).toEqual([1000, 2000, 4000, 1000])
+  })
+
+  it('a recv mxd answered resets the wait; a lost connection grows it like a refusal', async () => {
+    const mxd = scriptedMxd([], [taken, taken, { ok: true, message: { ...ownerText, msg: 'gz00000000000000000001' } }, taken, { ok: false, error: 'boom' }, taken])
+    expect(await waits(mxd, 5)).toEqual([1000, 2000, 1000, 2000, 4000])
+  })
+
+  it('the wait stops growing at 60 s', async () => {
+    const mxd = scriptedMxd([], Array.from({ length: 9 }, () => taken))
+    expect((await waits(mxd, 9)).slice(-3)).toEqual([60_000, 60_000, 60_000])
+  })
+})
