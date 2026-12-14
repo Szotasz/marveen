@@ -367,7 +367,7 @@ function relayOwnWordsPaths(workspace: string): string[] {
 /**
  * CODEXRELAYOWNWORDS1214: a relay seat rendered before the two read entries above has exactly the other rendered
  * entries in its filesystem table, and the strict check (assertCodexSeatConfigCompatible) would refuse it. Only that
- * exact table is brought up to date, in place: the two lines go where the renderer puts them, so the file matches a
+ * exact table is brought up to date, in place: the lines go where the renderer puts them, so the file matches a
  * fresh render. Anything else is left for the strict check to judge. A link or a non-plain file in place of
  * config.toml is refused, never written through. Returns whether it wrote.
  */
@@ -376,8 +376,10 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
   const rendered = codexRelayFilesystemEntries(workspace, opts.codexHome ?? home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
-  const added = relayOwnWordsPaths(workspace).map((path) => `${JSON.stringify(path)} = "read"`)
-  if (!added.every((line) => rendered.includes(line))) return false // a 'none' entry took the path: nothing to add
+  // A path a hidden entry already took (a .claude-config that links out) renders 'none', not 'read': only the lines
+  // a fresh render has are added (Samu 97297).
+  const added = relayOwnWordsPaths(workspace).map((path) => `${JSON.stringify(path)} = "read"`).filter((line) => rendered.includes(line))
+  if (added.length === 0) return false
   const old = rendered.filter((line) => !added.includes(line))
   const lines = readFileSync(configPath, 'utf-8').split('\n')
   const header = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`

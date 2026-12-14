@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -731,6 +731,28 @@ describe('relay secret read roots', () => {
     const nested = codexRelayFilesystemEntries(ws, RELAY.codexHome)
     expect(nested).toContainEqual([ws, 'write'])
     expect(nested).toContainEqual([agents, 'none'])
+  })
+})
+
+// CODEXRELAYOWNWORDS1214 (Samu 97297): an agent whose .claude-config links out of agents/ renders that path hidden, not
+// read. Its earlier seat lacks only the settings-file line; the start adds that one, and the file matches a fresh render.
+describe('existing relay seat of an agent whose config link points outside agents/', () => {
+  it('gets the one line a fresh render adds, keeps the link hidden, and starts', () => {
+    projectRoot = tmp()
+    const ws = join(projectRoot, 'agents', 'deflink')
+    mkdirSync(ws, { recursive: true })
+    symlinkSync(tmp(), join(ws, '.claude-config'))
+    const home = join(tmp(), 'home')
+    mkdirSync(home, { recursive: true })
+    const opts = { ...RELAY, codexHome: home }
+    const fresh = renderCodexConfig(ws, {}, opts)
+    const settingsLine = `${JSON.stringify(join(ws, 'agent-config.json'))} = "read"\n`
+    expect(fresh).toContain(`${JSON.stringify(join(ws, '.claude-config'))} = "none"\n`)
+    expect(fresh).not.toContain(`${JSON.stringify(join(ws, '.claude-config'))} = "read"`)
+    expect(fresh.split(settingsLine)).toHaveLength(2)
+    writeFileSync(join(home, 'config.toml'), fresh.replace(settingsLine, ''))
+    expect(() => scaffoldCodexHome(home, ws, {}, 'seat', opts)).not.toThrow()
+    expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(fresh)
   })
 })
 
