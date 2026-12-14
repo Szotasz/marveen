@@ -189,6 +189,9 @@ export interface CodexRenderOptions {
   agentName?: string
   /** Required by profile 'relay': the Codex home (CODEX_HOME) the agent runs with; the relay sandbox hides it (auth.json, sessions, history). */
   codexHome?: string
+  /** Profile 'relay' only: the agent has Gromzo (agent-config `gromzo: true`). Its replies go out through the shim,
+   *  so the shim entry is rendered even when the agent's .mcp.json names no marveen-dashboard server (CODEXGROMZOREPLY1214). */
+  gromzo?: boolean
 }
 
 // The one MCP entry the relay profile rewrites: the inherited dashboard server
@@ -400,6 +403,31 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   return true
 }
 
+/**
+ * CODEXGROMZOREPLY1214: a relay seat of a Gromzo agent rendered before the shim entry was rendered for Gromzo has no
+ * marveen-dashboard entry, so the agent receives Gromzo messages but has no tool to answer. Only a file that names no
+ * marveen-dashboard at all (outside comments) gets the shim section a fresh render has, appended as written there; a
+ * file that names it is left for the strict check (assertCodexSeatConfigCompatible) to judge. Whether a shim belongs is
+ * the render's decision (relayServers): without Gromzo the fresh render has no shim section, and nothing is written. A
+ * link or a non-plain file in place of config.toml is refused, never written through. Returns whether it wrote.
+ */
+export function upgradeRelaySeatGromzoShim(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
+  if (opts.profile !== 'relay' || identity !== 'seat') return false
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return false
+  const text = readFileSync(configPath, 'utf-8')
+  if (text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) return false
+  const rendered = renderCodexConfig(workspace, {}, { ...opts, codexHome: opts.codexHome ?? home })
+  const at = rendered.indexOf(`\n[mcp_servers.${JSON.stringify(DASHBOARD_MCP_SERVER)}]`)
+  if (at === -1) return false
+  if (!lstatSync(configPath).isFile()) {
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
+  }
+  atomicWriteFileSync(configPath, `${text.endsWith('\n') ? text : `${text}\n`}${rendered.slice(at)}`, { mode: 0o600 })
+  logger.info({ agent: opts.agentName, configPath }, 'codexSandbox=relay: added the relay shim entry for the agent\'s Gromzo replies (CODEXGROMZOREPLY1214)')
+  return true
+}
+
 // Read at call time: PROJECT_ROOT may be a lazily mocked getter in tests, which an import-time read would break.
 export function relayShimPath(): string {
   return join(PROJECT_ROOT, 'scripts', 'codex-relay', 'mcp-shim.mjs')
@@ -420,7 +448,9 @@ function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions
     throw new Error('relay sandbox profile needs the agent name for the MCP shim entry')
   }
   const relayDir = codexRelayDir(agentName)
-  if (!(DASHBOARD_MCP_SERVER in servers)) return {}
+  // CODEXGROMZOREPLY1214: a Gromzo agent gets the shim without a marveen-dashboard entry too (its only reply path);
+  // an agent with neither keeps no MCP server, as before.
+  if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true) return {}
   return {
     [DASHBOARD_MCP_SERVER]: {
       command: 'node',
@@ -1020,6 +1050,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
+  upgradeRelaySeatGromzoShim(home, workspace, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   // Validation only, before anything is written: in overrides mode the seat's
@@ -1037,6 +1068,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
+  upgradeRelaySeatGromzoShim(home, workspace, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
