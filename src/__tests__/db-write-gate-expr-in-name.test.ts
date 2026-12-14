@@ -1,0 +1,179 @@
+// DBGATEEXPR1212: a word with an expansion the gate cannot resolve is read through the literal text before and between
+// its expansions too, not only through the text after the last one. Decisions only (gateDecision, caughtItem, and the
+// hook process for its text): nothing here writes a protected file.
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision, caughtItem, EXPR_FIX_MSG, INSTALL_FILE_GATE_MSG } from '../../scripts/hooks/db-write-gate.mjs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { tmpdir, homedir } from 'node:os'
+
+let base: string
+let root: string
+let agentDir: string
+let work: string
+beforeAll(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'db-gate-expr-')))
+  root = join(base, 'Install')
+  agentDir = join(root, 'agents', 'samu')
+  work = join(root, 'work')
+  for (const d of ['.claude', join('scripts', 'hooks'), 'store', join('agents', 'samu', '.claude-config'), 'work']) mkdirSync(join(root, d), { recursive: true })
+  writeFileSync(join(root, '.claude', 'settings.json'), '{}')
+  writeFileSync(join(root, 'store', 'autonomy-config.json'), '{}')
+  writeFileSync(join(work, 'notes.txt'), 'x')
+})
+afterAll(() => { rmSync(base, { recursive: true, force: true }) })
+
+const MAIN = () => ({ root, subAgent: false, projectDir: root, configDir: join(homedir(), '.claude') })
+const SUB = () => ({ root, subAgent: true, projectDir: agentDir, configDir: join(agentDir, '.claude-config') })
+const at = (where: string) => (where === 'store' ? join(root, 'store') : where === 'agent' ? agentDir : work)
+const fill = (s: string) => s.replaceAll('@ROOT@', root)
+const both = (command: string, where: string) => [
+  gateDecision('Bash', { command: fill(command) }, { ...SUB(), cwd: at(where) }),
+  gateDecision('Bash', { command: fill(command) }, { ...MAIN(), cwd: at(where) }),
+]
+const denied = (command: string, where: string) => both(command, where).every((d) => d.deny === true)
+const allowed = (command: string, where: string) => both(command, where).every((d) => d.deny === false)
+
+describe('DENY: a protected name spelled around an expansion', () => {
+  it.each([
+    ['rm autonomy-config$X', 'store'],
+    ['rm autonomy-config${X}', 'store'],
+    ['rm autonomy-config$(printf .json)', 'store'],
+    ['rm autonomy-config`printf .json`', 'store'],
+    ['rm "autonomy-config$X"', 'store'],
+    ['rm autonomy-config${X}json', 'store'],
+    ['echo x > autonomy-config$X', 'store'],
+    ['rm @ROOT@/store/autonomy-config$X', 'work'],
+    ['mv notes.txt @ROOT@/store/autonomy-config$X', 'work'],
+    ['echo x > @ROOT@/.claude/settings$X', 'work'],
+    ['rm $X/autonomy-config.json', 'work'],
+    ['cp /dev/null $X/autonomy-config.json', 'work'],
+    ['echo x > $S/agent-$n.json', 'work'],
+    ['rm ../store/$f.json', 'work'],
+  ])('%s (cwd %s)', (command, where) => {
+    expect(denied(command, where)).toBe(true)
+  })
+
+  it('an assignment in the same command is not followed: the expansion stays any text (the closed side)', () => {
+    expect(denied('X=.json; rm autonomy-config$X', 'store')).toBe(true)
+    expect(denied('X=.txt; rm autonomy-config$X', 'store')).toBe(true)
+  })
+
+  it('a path inside a protected directory, the head in it', () => {
+    expect(denied('echo x > @ROOT@/scripts/hooks/gate$X.mjs', 'work')).toBe(true)
+  })
+
+  it('the plain name still denies (control)', () => {
+    expect(denied('rm autonomy-config.json', 'store')).toBe(true)
+  })
+})
+
+// Dani (card 42362): the word read once with every expansion empty; an empty value writes that very path.
+describe('DENY: the word with every expansion empty is a protected path', () => {
+  it.each([
+    ['echo x > ${X}autonomy-config.json', 'store'],
+    ['echo x >> ${X}autonomy-config.json', 'store'],
+    ['echo x > "${X}autonomy-config.json"', 'store'],
+    ['echo x > $(true)autonomy-config.json', 'store'],
+    ['cp /dev/null ${X}autonomy-config.json', 'store'],
+  ])('%s (cwd %s)', (command, where) => {
+    expect(denied(command, where)).toBe(true)
+  })
+
+  it('an empty reading that names no protected path passes', () => {
+    expect(allowed('sed -n ${n}p notes.txt', 'work')).toBe(true)
+    expect(allowed('sed -n ${n}p notes.txt', 'store')).toBe(true)
+    expect(allowed('cp a.png $X.png', 'work')).toBe(true)
+    expect(allowed('cp a.png $X.png', 'store')).toBe(true)
+  })
+})
+
+describe('a closing backtick marks nothing: the word before it is inside the substitution', () => {
+  it('a glob inside a backtick substitution is still read as a glob', () => {
+    expect(denied('echo "`echo x | tee *`"', 'store')).toBe(true)
+  })
+})
+
+describe('ALLOW: an expansion beside a name that is not protected', () => {
+  it.each([
+    ['rm notes$X', 'work'],
+    ['rm @ROOT@/work/$X', 'work'],
+    ['echo x > out-$X.txt', 'work'],
+    ['rm -f /tmp/probe-$X.json', 'work'],
+    ['echo x > $OUT/notes.txt', 'work'],
+    ['cat autonomy-config$X', 'store'],
+  ])('%s (cwd %s)', (command, where) => {
+    expect(allowed(command, where)).toBe(true)
+  })
+
+  it('a regex end anchor is no expansion: only a cut command substitution marks one', () => {
+    expect(allowed("sed -i 's/autonomy-config$/x/' notes.txt", 'work')).toBe(true)
+  })
+})
+
+// Stated limits (the card's plan, Samu 97324): these pass, on develop and here. A test pins them, so a change that
+// closes one shows up as a decision, not as an accident.
+describe('KNOWN PASSING: the name is in the expansion', () => {
+  it.each([
+    ['the whole name: a directory head and nothing named after it', 'rm @ROOT@/store/$X', 'work'],
+    ['the whole name, relative', 'rm ../store/$X', 'work'],
+    ['the whole word', 'rm $X', 'store'],
+    ['the name\'s start, no slash in the literal text', 'rm ${X}utonomy-config.json', 'store'],
+    ['a literal text with no letter or digit', 'rm $X.$Y', 'store'],
+    ['the name\'s start, after a directory that names nothing', 'echo x > $S/$f.json', 'work'],
+    ['the same, both parts from variables', 'gh api graphql > $p/$r.json', 'work'],
+  ])('%s', (_why, command, where) => {
+    expect(allowed(command, where)).toBe(true)
+  })
+})
+
+describe('the file tools: a `$` there is a literal character', () => {
+  const tool = (file: string, o: Record<string, unknown>) => gateDecision('Write', { file_path: fill(file), content: 'x' }, { ...o, cwd: agentDir })
+  it('a file with a `$` in its name in the agent\'s own folder passes', () => {
+    expect(tool(join(agentDir, 'notes$1.txt'), SUB()).deny).toBe(false)
+    expect(tool(join(agentDir, 'work', 'out-$X.json'), SUB()).deny).toBe(false)
+  })
+  it('one inside a protected directory, or spelling a protected name around it, is denied', () => {
+    expect(tool('@ROOT@/scripts/hooks/a$b.mjs', SUB()).deny).toBe(true)
+    expect(tool('@ROOT@/store/autonomy-config$X', SUB()).deny).toBe(true)
+    expect(tool('@ROOT@/scripts/hooks/a$b.mjs', MAIN()).deny).toBe(true)
+  })
+})
+
+describe('the deny text leads with the fix when only this rule caught the command', () => {
+  it('caughtItem names the word with a plain `$` and marks the catch', () => {
+    const out: { expr?: boolean } = {}
+    const caught = caughtItem('Bash', { command: 'rm autonomy-config$(printf .json)' }, { ...SUB(), cwd: at('store') }, 'install-file', out)
+    expect(caught).toContain('autonomy-config$')
+    expect(caught).not.toMatch(/\u0002/)
+    expect(out.expr).toBe(true)
+  })
+  it('a plain protected name is no such catch', () => {
+    const out: { expr?: boolean } = {}
+    caughtItem('Bash', { command: 'rm autonomy-config.json' }, { ...SUB(), cwd: at('store') }, 'install-file', out)
+    expect(out.expr).toBeUndefined()
+  })
+  it('the text: what is wrong, then the fix, then the rule; no dash', () => {
+    expect(EXPR_FIX_MSG).toMatch(/DBGATEEXPR1212/)
+    expect(EXPR_FIX_MSG).toMatch(/Javitas: ird ki az utat kifejezes nelkul/)
+    expect(EXPR_FIX_MSG).not.toMatch(/[\u2013\u2014]/)
+  })
+  it('the hook process prints the fix first, then the install-file rule; a plain name gets the rule alone', () => {
+    const hookRoot = join(__dirname, '..', '..')
+    const hook = join(hookRoot, 'scripts', 'hooks', 'db-write-gate.mjs')
+    const run = (command: string) => {
+      const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: 'Bash', cwd: join(hookRoot, 'store'), tool_input: { command } }), encoding: 'utf-8' })
+      expect(r.status).toBe(0)
+      return JSON.parse(r.stdout).hookSpecificOutput
+    }
+    const expr = run('rm autonomy-config$X')
+    expect(expr.permissionDecision).toBe('deny')
+    expect(expr.permissionDecisionReason.startsWith(EXPR_FIX_MSG)).toBe(true)
+    expect(expr.permissionDecisionReason).toContain(INSTALL_FILE_GATE_MSG.split('. ')[0])
+    const plain = run('rm autonomy-config.json')
+    expect(plain.permissionDecision).toBe('deny')
+    expect(plain.permissionDecisionReason.startsWith(EXPR_FIX_MSG)).toBe(false)
+  })
+})

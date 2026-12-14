@@ -1068,7 +1068,12 @@ function pathWords(text, ctx = {}) {
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
   // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
   const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
-  for (const v of scheduleSurfaceVariants(src)) {
+  // DBGATEEXPR1212: a command substitution (`$(` or a backtick) leaves CUT_SUBST on the word the split below ends
+  // there, so that word still shows an expansion (a `$` alone, such as a regex's end anchor, does not). Only an OPENING
+  // backtick marks: the word before a closing one is inside the substitution (`tee *` there stays a glob word)
+  let tick = 0
+  const marked = src.replace(/\\`|\$\(|`/g, (m) => m === '\\`' ? m : m === '`' && tick++ % 2 === 1 ? m : CUT_SUBST + m.slice(-1))
+  for (const v of scheduleSurfaceVariants(marked)) {
     for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
@@ -1116,7 +1121,7 @@ function lostCwdRel(word, list) {
 }
 
 function isCandidate(word, ctx) {
-  if (GLOB_CHAR_RX.test(word) || UNRESOLVED_RX.test(word)) return true
+  if (GLOB_CHAR_RX.test(word) || UNRESOLVED_RX.test(word) || word.includes(CUT_SUBST)) return true
   if (ctx.cwdLost && !word.startsWith('/') && !word.startsWith('~')) return true
   if (ctx.cwdInsideDir && !word.startsWith('/') && !word.startsWith('~')) return true
   if (!word.startsWith('/') && !word.startsWith('~') && cwdHoldsTarget(ctx)) return true
@@ -1125,21 +1130,93 @@ function isCandidate(word, ctx) {
   return nameForms(word).some((f) => f.split('/').some((s) => TARGET_SEGMENT_NAMES.has(s) || s === root))
 }
 
+// DBGATEEXPR1212: a word with an expansion this gate cannot resolve may name a protected path through the literal text
+// BEFORE and BETWEEN its expansions too, not only through the text after the last one (the tail rule in classifyWord).
+// Every expansion is read as any text, the literal parts in their order, the first one from the word's directory; when
+// a protected path can be spelled that way, the word is unresolved. These shapes name no path here (stated limits,
+// tested as passing): a literal text with no letter or digit; a head that is only a directory with no named literal
+// after it (the whole name is in the expansion, as in a word of one expansion); a word that starts with an
+// expansion and has no `/` in its literal text, and a name that starts with an expansion after a directory that names
+// nothing (`$S/$f.json`) (in both, the name's start is in the expansion). A protected DIRECTORY counts only
+// when the head lies in it. An expansion is not followed (an assignment in the same command neither): the closed side.
+const CUT_SUBST = '$\u0002'
+const EXPR_SPLIT_RX = new RegExp(`${UNRESOLVED_RX.source}|\\$\u0002`, 'g')
+const rxLit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const named = (l) => /[A-Za-z0-9]/.test(l)
+function exprMayName(w, ctx, list) {
+  // a NUL-fenced marker (an opaque `$(...)` the segment reader replaced) is one expansion, its name is no literal; a
+  // command substitution's own text (to its end, or the word's) is no literal either
+  const lits = w.replace(/\u0000[^\u0000]*\u0000/g, '\u0000').replace(/`[^`]*(?:`|$)/g, '`')
+    .replace(/\$\((?:[^()]|\([^()]*\))*(?:\)|$)/g, '$(').split(EXPR_SPLIT_RX)
+  if (lits.length < 2 || !lits.some(named)) return false
+  const head = lits[0]
+  const headDirOnly = head !== '' && /(?:^|\/)\.{0,2}$/.test(head)
+  if (headDirOnly && !lits.slice(1).some(named)) return false
+  if (head === '' && !lits.some((l) => l.includes('/'))) return false
+  // the name starts with an expansion and the directory before it names nothing (`$S/$f.json`): the name's start is in
+  // the expansion, as above
+  const lastDir = lits.findLastIndex((l) => l.includes('/'))
+  if (lastDir >= 0 && lits[lastDir].endsWith('/') && !lits.slice(0, lastDir + 1).some(named)) return false
+  let headAbs = null
+  if (head.startsWith('/')) headAbs = head
+  else if (head !== '' && ctx.cwd && !ctx.cwdLost) headAbs = resolve(ctx.cwd, head) + (headDirOnly ? '/' : '')
+  const start = headAbs != null ? '^' + rxLit(headAbs) : head === '' ? '^' : '^(?:[\\s\\S]*/)?' + rxLit(head)
+  const rx = new RegExp(start + lits.slice(1).map((l) => '[\\s\\S]*' + rxLit(l)).join('') + '$', 'i')
+  const headSegs = headAbs != null ? headAbs.split('/') : null
+  const tailSegs = lits[lits.length - 1].split('/')
+  for (const t of list) {
+    let forms = [t.abs, ...t.key]
+    if (t.pattern) {
+      // a `*` segment of the entry: the word's own segment at that place when it has one (from the start, then from the
+      // end), else any name (an expansion can spell it)
+      const T = t.abs.split('/')
+      forms = [T.map((s, i) => s !== '*' ? s
+        : headSegs && i < headSegs.length - 1 ? headSegs[i]
+          : headSegs && i === headSegs.length - 1 ? headSegs[i] + 'x'
+            : T.length - i <= tailSegs.length - 1 ? tailSegs[tailSegs.length - (T.length - i)] || 'x' : 'x').join('/')]
+    }
+    for (const f of forms) {
+      if (rx.test(f)) return true
+      if (t.dir && headAbs != null && headAbs.toLowerCase().startsWith(f.toLowerCase() + '/')) return true
+    }
+  }
+  return false
+}
+
 // Where a word lands relative to the protected paths: 'exact' (the path
 // itself), 'under' (inside a protected directory), 'ancestor' (a directory at
 // or below the install root that contains a protected path), or null.
 // 'unresolved': an expansion this gate cannot resolve, followed by a protected
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
-export function classifyWord(word, ctx) {
+// why (optional, DBGATEEXPR1212): set to { expr: true } when only exprMayName made the word unresolved (the deny text then
+// leads with the fix: write the path without the expansion).
+export function classifyWord(word, ctx, why) {
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
-  if (UNRESOLVED_RX.test(w)) {
+  if (UNRESOLVED_RX.test(w) || w.includes(CUT_SUBST)) {
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
       for (const t of list) {
         const rel = '/' + (t.rel ?? t.home).toLowerCase()
         if (f.endsWith(rel) || (t.dir && f.includes(rel + '/'))) return 'unresolved'
+      }
+    }
+    for (const f of new Set(nameForms(w))) {
+      if (exprMayName(f, ctx, list)) {
+        if (why) why.expr = true
+        return 'unresolved'
+      }
+    }
+    // DBGATEEXPR1212 (Dani, 42362): the word read once with EVERY expansion empty; a protected path itself or one under a
+    // protected directory is unresolved too (`${X}name`, `$(true)name`: an empty value writes that very path)
+    const plain = w.split(CUT_SUBST).join('').replace(/\u0000[^\u0000]*\u0000/g, '').replace(/`[^`]*(?:`|$)/g, '')
+      .replace(/\$\((?:[^()]|\([^()]*\))*(?:\)|$)/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]|\u0003/g, '')
+    if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
+      const c = classifyWord(plain, ctx)
+      if (c === 'exact' || c === 'under') {
+        if (why) why.expr = true
+        return 'unresolved'
       }
     }
     return null
@@ -1208,8 +1285,9 @@ function hitsIn(text, ctx) {
   const hits = []
   for (const w of pathWords(text, ctx)) {
     if (!isCandidate(w, ctx)) continue
-    const c = classifyWord(w, ctx)
-    if (c) hits.push({ word: w, kind: c })
+    const why = {}
+    const c = classifyWord(w, ctx, why)
+    if (c) hits.push({ word: w.split(CUT_SUBST).join('$'), kind: c, ...(why.expr ? { expr: true } : {}) })
   }
   return hits
 }
@@ -5461,6 +5539,13 @@ export const SUBAGENT_FILE_GATE_MSG =
   'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
   'elobb lepj ki onnan. Teljes lista es amit a kapu nem lat: docs/db-write-gate.md ("ENVRELAXGATE1104").' + LIMIT_SHORT
 
+// DBGATEEXPR1212: leads a git / install-file / subagent-file deny that only the expansion-in-the-name rule caught, so the
+// fix comes first (most such writes are a script's own output built from a variable).
+export const EXPR_FIX_MSG =
+  'Kifejezes a fajlnevben (DBGATEEXPR1212): a kapu nem latja, mive old fel a valtozo vagy a $(...), es a nev tobbi resze ' +
+  'egy vedett utra illik. Javitas: ird ki az utat kifejezes nelkul (a sajat mappadban: a teljes, szo szerinti ut), vagy ' +
+  'adj a fajlnak mas nevet. A szabaly: '
+
 // KEYCHAINCREDWRITE1201: the Claude login's Keychain item, for a sub-agent and a worker.
 export const SUBAGENT_KEYCHAIN_GATE_MSG =
   'A Claude-login Keychain-elemenek irasa TILTOTT (KEYCHAINCREDWRITE1201, sub-agensre es workerre): a security ' +
@@ -5528,7 +5613,8 @@ function deny(reason) {
 // What a git / install-file / subagent-file deny caught, for its message; computed only after the verdict, never part of it.
 const CAUGHT_FALLBACK = 'nincs megnevezheto ut (a parancs szerkezete tilt: cwd egy vedett fan belul, feloldatlan valtozo, ' +
   'idezett behelyettesites vagy shell-kod)'
-export function caughtItem(toolName, toolInput, opts = {}, reason = '') {
+// out (optional, DBGATEEXPR1212): out.expr is set when every strong catch came only from the expansion-in-the-name rule.
+export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(String(toolName))) {
     return String(toolInput?.file_path ?? toolInput?.notebook_path ?? '').slice(0, 200) || CAUGHT_FALLBACK
   }
@@ -5542,6 +5628,7 @@ export function caughtItem(toolName, toolInput, opts = {}, reason = '') {
   const hits = hitsIn(text, strictCtx(text, opts))
   // a protected path itself (or an unresolvable one) names the catch better than a directory that only contains one
   const strong = hits.filter((h) => h.kind !== 'ancestor')
+  if (out && strong.length && strong.every((h) => h.expr)) out.expr = true
   const words = [...new Set((strong.length ? strong : hits).map((h) => String(h.word)))]
   if (!words.length) return CAUGHT_FALLBACK
   return words.slice(0, 3).map((w) => w.slice(0, 120)).join(', ') + (strong.length ? '' : ' (vedett utat tartalmazo konyvtar)')
@@ -5604,13 +5691,14 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     const verdict = gateDecision(workerData.toolName, workerData.toolInput, workerData.opts ?? {})
     const trigger = verdict.reason === 'install-file' ? installFileTrigger(workerData.toolInput?.command, workerData.opts ?? {}) : ''
     let caught = ''
+    const why = {}
     // naming the catch must never turn a reasoned deny into a fail-closed error
     try {
       if (verdict.deny === true && !trigger && ['git', 'install-file', 'subagent-file'].includes(verdict.reason)) {
-        caught = caughtItem(workerData.toolName, workerData.toolInput, workerData.opts ?? {}, verdict.reason)
+        caught = caughtItem(workerData.toolName, workerData.toolInput, workerData.opts ?? {}, verdict.reason, why)
       }
     } catch { caught = '' }
-    parentPort.postMessage({ ok: true, deny: verdict.deny === true, reason: verdict.reason, error: verdict.error, trigger, caught })
+    parentPort.postMessage({ ok: true, deny: verdict.deny === true, reason: verdict.reason, error: verdict.error, trigger, caught, exprFix: why.expr === true })
   } catch (err) {
     parentPort.postMessage({ ok: false, error: String(err?.stack ?? err) })
   }
@@ -5643,7 +5731,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     if (verdict.deny) {
       const trigger = verdict.trigger ?? ''
       const caught = verdict.caught ?? ''
-      deny(verdict.reason === 'git' ? withCaught(GIT_GATE_MSG, caught)
+      deny((verdict.exprFix === true ? EXPR_FIX_MSG : '') + (verdict.reason === 'git' ? withCaught(GIT_GATE_MSG, caught)
         : verdict.reason === 'install-file' ? withCaught(INSTALL_FILE_GATE_MSG, caught) + trigger
         : verdict.reason === 'subagent-file' ? withCaught(SUBAGENT_FILE_GATE_MSG, caught)
         : verdict.reason === 'subagent-keychain' ? SUBAGENT_KEYCHAIN_GATE_MSG
@@ -5651,7 +5739,7 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
         : verdict.reason === 'quote-undecidable' ? QUOTE_UNDECIDABLE_GATE_MSG
         : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
         : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
-        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)
+        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG))
     }
     allow()
   } catch (err) {
