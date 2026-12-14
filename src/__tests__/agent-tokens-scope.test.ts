@@ -866,6 +866,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expectBinding403(await call('POST', '/api/skill-usage', agentTok, { agent_id: MAIN_AGENT_ID, skill_name: 'x', trigger_type: 'tool_call' }), 'skill-usage as main')
   })
 
+  it('gromzo relay (CODEXGROMZOCH1213): an agent token speaks on its own Gromzo channel only', async () => {
+    expectBinding403(await call('POST', '/api/gromzo-relay/reply', agentTok, { agent: OTHER, text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
+  })
+
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
     const own = await call('GET', '/api/vault/teszt-sajat', agentTok)
     expect(own.status, JSON.stringify(own.json)).toBe(200)
