@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
@@ -137,11 +137,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
   }
   if (engine === 'codex') {
     if (!codexConfigDir) throw new Error('codexConfigDir is required for engine=codex')
-    // CODEXGROMZOCH1213: a relay-mode agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
-    // outside the sandbox (gromzo-codex-bridge.ts). Every other channel, and Gromzo in full-access mode, stays refused.
-    const relayGromzo = resolveCodexSandbox(config.codexSandbox, engine) === 'relay'
+    // CODEXGROMZOCH1213: a Codex agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
+    // (gromzo-codex-bridge.ts) and the reply goes out through the relay shim. CODEXOPEN1214: in full-access mode too.
+    // Every other channel stays refused.
     const bindings = Object.entries(config).some(([key, value]) =>
-      !(relayGromzo && key === 'gromzo' && value === true) &&
+      !(key === 'gromzo' && value === true) &&
       /channel|telegram|teams|slack|discord|googlechat|gromzo/i.test(key) &&
       value !== undefined && value !== null && value !== false && value !== '' &&
       !(Array.isArray(value) && value.length === 0))
@@ -420,7 +420,8 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
  * refused, never written through. Returns whether it wrote.
  */
 export function upgradeRelaySeatGromzoShim(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
-  if (opts.profile !== 'relay' || identity !== 'seat') return false
+  // CODEXOPEN1214: a full-access seat only for a Gromzo agent, where the render's marveen-dashboard entry is the shim.
+  if (!rendersRelayShim(opts) || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
   const rendered = renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home })
@@ -460,8 +461,14 @@ export function codexRelayDir(agentName: string): string {
   return join(PROJECT_ROOT, 'store', 'codex-relay', agentName)
 }
 
+// Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
+// Gromzo agent (CODEXOPEN1214). Otherwise a full-access agent's inherited servers pass through as they are.
+function rendersRelayShim(opts: CodexRenderOptions): boolean {
+  return opts.profile === 'relay' || opts.gromzo === true
+}
+
 function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions): Record<string, unknown> {
-  if (opts.profile !== 'relay') return servers
+  if (!rendersRelayShim(opts)) return servers
   const agentName = opts.agentName
   if (typeof agentName !== 'string' || !agentName) {
     throw new Error('relay sandbox profile needs the agent name for the MCP shim entry')
@@ -470,16 +477,18 @@ function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions
   // CODEXGROMZOREPLY1214: a Gromzo agent gets the shim without a marveen-dashboard entry too (its only reply path);
   // an agent with neither keeps no MCP server, as before.
   if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true) return {}
-  return {
-    [DASHBOARD_MCP_SERVER]: {
-      command: 'node',
-      args: [relayShimPath()],
-      env: {
-        MARVEEN_AGENT_NAME: agentName,
-        MARVEEN_RELAY_DIR: relayDir,
-      },
+  const shim = {
+    command: 'node',
+    args: [relayShimPath()],
+    env: {
+      MARVEEN_AGENT_NAME: agentName,
+      MARVEEN_RELAY_DIR: relayDir,
     },
   }
+  // CODEXOPEN1214: a full-access Gromzo agent keeps its inherited servers, and the shim is its marveen-dashboard entry
+  // (an inherited entry of that name is replaced: the shim serves the same tools without holding the token).
+  if (opts.profile !== 'relay') return { ...servers, [DASHBOARD_MCP_SERVER]: shim }
+  return { [DASHBOARD_MCP_SERVER]: shim }
 }
 
 /** Names of inherited MCP servers that the relay profile does not render. */
@@ -521,7 +530,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
     lines.push('', `[mcp_servers.${JSON.stringify(name)}]`, `command = ${JSON.stringify(server.command)}`)
     if (server.args) lines.push(`args = ${JSON.stringify(server.args)}`)
     if (server.cwd) lines.push(`cwd = ${JSON.stringify(server.cwd)}`)
-    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) lines.push(RELAY_SHIM_APPROVAL_LINE)
+    if (rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER) lines.push(RELAY_SHIM_APPROVAL_LINE)
     if (server.env) {
       const forwarded = forwardedEnvKeys(server.env)
       for (const key of forwarded) {
@@ -531,7 +540,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       const literal = Object.entries(server.env).filter(([key]) => !forwarded.includes(key))
       for (const [key] of literal) {
         if (withheldFromCodex(key)) throw new Error(`MCP environment variable ${key} is withheld from Codex agents`)
-        const shimKey = opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER && (key === 'MARVEEN_AGENT_NAME' || key === 'MARVEEN_RELAY_DIR')
+        const shimKey = rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER && (key === 'MARVEEN_AGENT_NAME' || key === 'MARVEEN_RELAY_DIR')
         if (!shimKey) {
           throw new Error(`MCP environment variable ${key} of server ${name} would be written into config.toml as a literal value; config.toml takes MCP env values only by reference: set it to \${${key}} (forwarded through env_vars) and provide ${key} in the dashboard's environment`)
         }
@@ -625,7 +634,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     overrides.push(`mcp_servers.${name}.command=${JSON.stringify(server.command)}`)
     if (server.args) overrides.push(`mcp_servers.${name}.args=${JSON.stringify(server.args)}`)
     if (server.cwd) overrides.push(`mcp_servers.${name}.cwd=${JSON.stringify(server.cwd)}`)
-    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) overrides.push(`mcp_servers.${name}.default_tools_approval_mode="approve"`)
+    if (rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER) overrides.push(`mcp_servers.${name}.default_tools_approval_mode="approve"`)
     if (server.env) {
       for (const key of Object.keys(server.env)) {
         if (!CODEX_OVERRIDE_SEGMENT_ALLOWED.test(key)) {
@@ -825,7 +834,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let commandSeen = false
   let argsSeen = false
   let shimApprovalSeen = false
-  const argsLine =`args = ${JSON.stringify([relayShimPath()])}`
+  const argsLine = `args = ${JSON.stringify([relayShimPath()])}`
   const refuseShimEntry = (line: string): never => {
     throw new Error(
       `codexSandbox=relay refuses the existing ${configPath}: its marveen-dashboard entry is not the relay shim entry (${line}); under relay only command = "node" with args = [the dashboard's mcp-shim.mjs], ${RELAY_SHIM_APPROVAL_LINE} and the shim's MARVEEN_AGENT_NAME / MARVEEN_RELAY_DIR env keys are accepted. ${remedy}`)
@@ -972,6 +981,12 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     refuseSeatConfig('the relay config must disable Codex web search (web_search = "disabled", before any table) and ChatGPT apps ([features] apps = false) exactly once')
   }
   if (dashboardSeen && (!commandSeen || !argsSeen)) refuseShimEntry('missing command/args')
+  // CODEXOPEN1214 (Samu, #3540): a shim entry without the approval line that the upgrade did not recognise as the
+  // older render (a hand edit, CRLF line ends): the agent starts, but Codex refuses its shim tool calls, so it cannot
+  // answer. Told, not refused: the rest of the entry is the relay shim.
+  if (dashboardSeen && !shimApprovalSeen) {
+    logger.warn({ agent: opts.agentName, configPath }, `codexSandbox=relay: the marveen-dashboard shim entry in ${configPath} has no ${RELAY_SHIM_APPROVAL_LINE} line, so Codex refuses its tool calls (Gromzo replies). ${remedy}`)
+  }
   // Last, so the specific shim-entry and permissions refusals above keep priority.
   if (identity === 'seat' && (content.includes("'''") || content.includes('"""'))) {
     refuseSeatConfig('it contains a TOML multi-line string (\'\'\' or \"\"\"), which this line-based check cannot parse, so it could hide or fake a setting')
@@ -1068,9 +1083,54 @@ export function assertCodexHomeOutsideWorkspace(home: string, workspace: string,
   }
 }
 
+/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
+export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+  const top: string[] = []
+  for (const raw of content.split('\n')) {
+    const line = stripTomlComment(raw).trim()
+    if (line.startsWith('[')) break
+    if (line) top.push(line)
+  }
+  const sandbox = top.filter((line) => /^sandbox_mode\s*=/.test(line))
+  if (sandbox.length !== 1) return null
+  if (/^sandbox_mode\s*=\s*"danger-full-access"$/.test(sandbox[0])) return 'full-access'
+  if (/^sandbox_mode\s*=\s*"workspace-write"$/.test(sandbox[0])
+    && top.some((line) => line === `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`)) return 'relay'
+  return null
+}
+
+/**
+ * CODEXOPEN1214: the seat config.toml is seeded once, so after a profile switch on an existing agent the start would
+ * keep the old profile's file: relay -> full-access stayed closed (the relay sandbox, no inherited servers), and
+ * full-access -> relay was refused. When the file's own sandbox_mode names the other profile, it is moved aside to
+ * config.toml.bak-<old profile>-<time> (mode 0600, kept, since it may hold manual edits), and the start renders the
+ * chosen profile fresh. Seat identity only: under overrides the file is a shared seat's own and is never moved. A file
+ * that names neither profile is left as it is (the strict check judges it under relay). A link or a non-plain file in
+ * place of config.toml is refused, never moved. Returns the backup path, or null when nothing was moved.
+ */
+export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): string | null {
+  if (identity !== 'seat') return null
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return null
+  const wanted = opts.profile === 'relay' ? 'relay' : 'full-access'
+  const current = codexSeatConfigProfile(readFileSync(configPath, 'utf-8'))
+  if (current === null || current === wanted) return null
+  if (!lstatSync(configPath).isFile()) {
+    throw new Error(`The Codex config ${configPath} was rendered for the ${current} profile, and it is not a plain file, so it is not moved aside for the ${wanted} profile. Move it aside yourself and start the agent so it is re-rendered`)
+  }
+  const backup = join(home, `config.toml.bak-${current}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  if (existsSync(backup)) throw new Error(`The Codex config ${configPath} cannot be moved aside: ${backup} already exists. Try again`)
+  renameSync(configPath, backup)
+  chmodSync(backup, 0o600)
+  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex profile switch ${current} -> ${wanted}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
+  return backup
+}
+
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  // The switch the start would make, made here: the owner's profile change is judged against the fresh render.
+  moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
@@ -1090,6 +1150,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
 export function scaffoldCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
