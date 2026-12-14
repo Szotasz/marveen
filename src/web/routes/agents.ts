@@ -1696,11 +1696,17 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
       if (id) data.codexConfigDir = codexHomeFor(id)
     }
+    // CODEXOPEN1214 (owner decision 12-14): a new Codex agent is open by default. A create that names no codexSandbox
+    // gets 'full-access' with the owner's session, and 'relay' without it (the first-run token), so the owner-only rule
+    // below is unchanged. The record written is explicit, so an existing agent keeps its stored profile.
+    if (data && data.engine === 'codex' && (data.codexSandbox === undefined || data.codexSandbox === null)) {
+      data.codexSandbox = mayActAsOwner(ctx.auth, req) ? 'full-access' : 'relay'
+    }
     let engineConfig
     try { engineConfig = validateAgentEngine(data) }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
-    // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
+    // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
+    // without a sandbox, whether it asks for it or not.
     if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
       return true
