@@ -94,6 +94,13 @@ describe('a closing backtick marks nothing: the word before it is inside the sub
   it('a glob inside a backtick substitution is still read as a glob', () => {
     expect(denied('echo "`echo x | tee *`"', 'store')).toBe(true)
   })
+
+  it('the text before an opening backtick or $( is still its own word: a glob onto a directory that holds a protected path', () => {
+    expect(denied('rm -rf @ROOT@/sto*`true`', 'work')).toBe(true)
+    expect(denied('rm -rf @ROOT@/sto*$(true)', 'work')).toBe(true)
+    expect(allowed('rm -rf @ROOT@/wor*`true`', 'work')).toBe(true)
+    expect(allowed('rm -rf @ROOT@/wor*$(true)', 'work')).toBe(true)
+  })
 })
 
 describe('ALLOW: an expansion beside a name that is not protected', () => {

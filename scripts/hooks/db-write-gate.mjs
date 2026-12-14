@@ -1195,6 +1195,14 @@ export function classifyWord(word, ctx, why) {
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
   if (UNRESOLVED_RX.test(w) || w.includes(CUT_SUBST)) {
+    // the text before a cut command substitution is first read as its own word, every class (a glob onto a directory
+    // that holds a protected path is 'ancestor'): before the marker the split ended the word there, and that reading stays
+    // (an opaque NUL-fenced `$(...)` from the segment reader cuts the same way)
+    const cut = Math.min(...[w.indexOf(CUT_SUBST), w.indexOf('\u0000')].filter((i) => i >= 0))
+    if (cut > 0 && cut !== Infinity) {
+      const c = classifyWord(w.slice(0, cut), ctx, why)
+      if (c) return c
+    }
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
       for (const t of list) {
