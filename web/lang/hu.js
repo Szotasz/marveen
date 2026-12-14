@@ -560,6 +560,7 @@ window._i18n.hu = {
   'agents.engine.sandbox_running': 'A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.',
   'agents.engine.sandbox_open_confirm_title': 'Nyitott mód bekapcsolása',
   'agents.engine.sandbox_open_confirm_ok': 'Bekapcsolom',
+  'agents.engine.sandbox_open_needs_login': 'A Nyitott módhoz dashboard-belépés kell. Válaszd a Zártat, vagy előbb lépj be.',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
   'agents.engine.codex_not_listed': '{value} (nincs a listában)',

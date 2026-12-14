@@ -4233,11 +4233,15 @@ function attachOverlayCloseGuard(overlay, check = () => confirmUnsavedInputClose
 // public status says whether this window can act as the owner: no login set up yet (the token is the owner then), a
 // browser login, or the owner's session cookie beside the token or the Bridge key. An unknown answer opens the
 // wizard anyway; the server's own gate still decides.
+// CODEXOPENNOLOGIN1214: the status this check read is kept for the wizard's Codex access preset (null: unread).
+let wizardAuthStatus = null
 async function canActAsOwnerNow() {
+  wizardAuthStatus = null
   try {
     const r = await fetch('/api/auth/status', { cache: 'no-store' })
     if (!r.ok) return true
     const s = await r.json()
+    wizardAuthStatus = s
     return Boolean(s && (s.setup_required || s.method === 'session' || s.owner_session === true))
   } catch {
     return true
@@ -4252,6 +4256,7 @@ addBtn.addEventListener('click', async () => {
     return
   }
   resetWizard()
+  presetWizardCodexSandbox(wizardAuthStatus) // CODEXOPENNOLOGIN1214: Closed without the owner's session
   openModal(agentWizardOverlay)
   setTimeout(() => agentName.focus(), 200)
 })
@@ -4590,6 +4595,26 @@ function renderCodexSandboxInfo(prefix) {
   if (key) { box.setAttribute('data-i18n', key); box.textContent = t(key) }
 }
 
+// CODEXOPENNOLOGIN1214 (Marveen 98604): Open needs the owner's session on the server (mayActAsOwner: a browser login,
+// or the owner's session cookie beside the token or a full Bridge key); the first-run token may create an agent, but
+// not an open one. The page reads the same from /api/auth/status. Unread or unknown counts as no session: the wizard
+// then offers Closed, which the server takes, and the owner can still pick Open.
+function codexOpenAllowed(authStatus) {
+  return Boolean(authStatus && (authStatus.method === 'session' || authStatus.owner_session === true))
+}
+
+function presetWizardCodexSandbox(authStatus) {
+  setCodexSandboxPicked('agent', codexOpenAllowed(authStatus) ? 'full-access' : 'relay')
+  renderCodexSandboxInfo('agent')
+}
+
+// The server's refusal of Open for want of the owner's session (create: 403 with fields ['codexSandbox']; editor:
+// 403 naming codexSandbox among the fields), said in the page's language. Null for any other answer.
+function codexOpenRefusal(status, body, value) {
+  if (value !== 'full-access' || status !== 403 || !body || body.code !== 'owner_session_required') return null
+  return Array.isArray(body.fields) && body.fields.includes('codexSandbox') ? t('agents.engine.sandbox_open_needs_login') : null
+}
+
 function codexSandboxPending(agent) {
   return !!agent && Array.isArray(agent.pending) && agent.pending.includes('codexSandbox')
 }
@@ -4628,7 +4653,7 @@ async function saveCodexSandbox() {
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      showToast(err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      showToast(codexOpenRefusal(res.status, err, value) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
       return
     }
     if (currentAgent && currentAgent.name === name) {
@@ -4814,6 +4839,9 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
 
     if (!res.ok) {
       const err = await res.json()
+      // CODEXOPENNOLOGIN1214: Open refused for want of the owner's session: the page's own sentence, as it is
+      const openRefused = codex ? codexOpenRefusal(res.status, err, engineFields.codexSandbox) : null
+      if (openRefused) throw Object.assign(new Error(openRefused), { plainToast: true })
       throw new Error(err.error || t('common.unknown'))
     }
 
@@ -4868,7 +4896,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       updateWizardUI()
     }, 600)
   } catch (err) {
-    showToast(`${t('common.error')}: ${err.message}`, 'error')
+    showToast(err.plainToast ? err.message : `${t('common.error')}: ${err.message}`, 'error')
     // Back to step 1 only when the create POST itself failed. Once the agent exists, a later error (detail fetch,
     // avatar) goes on to its review: step 1 would only offer to create it again (#2845).
     if (wizardCreatedName) {
