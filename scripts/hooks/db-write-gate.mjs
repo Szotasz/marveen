@@ -939,8 +939,11 @@ export function reShellsText(text) {
 const SCRIPT_PY_RX = /^(?:python(?:\d+(?:\.\d+)*)?|pypy\d*)$/
 const SCRIPT_NODE_RX = /^(?:node|nodejs)$/
 const PY_SCRIPT_FLAGS = new Set(['-I', '-S', '-B', '-u', '-E', '-s', '-O', '-OO', '-q'])
-export function scriptFileRun(words) {
-  if (!words || !words.length || words.some((w) => w.dollar || String(w.value).includes('$'))) return false
+// DBGATEEXPR1212 A1 (owner decision, Marveen 98247; Dani 42943): with quotedExpansions, an argument may hold an
+// expansion inside double quotes (`"A$r:S$r"`, `"$(cat rows.json)"`); an unquoted one, and any `$` in the command or
+// the script word, still makes it no script-file run.
+export function scriptFileRun(words, quotedExpansions = false) {
+  if (!words || !words.length || words.some((w) => w.dollar || (!quotedExpansions && String(w.value).includes('$')))) return false
   const name = commandName(words)
   const py = SCRIPT_PY_RX.test(name)
   if (!py && !SCRIPT_NODE_RX.test(name)) return false
@@ -949,7 +952,7 @@ export function scriptFileRun(words) {
     if (!py || !PY_SCRIPT_FLAGS.has(words[i].value)) return false
   }
   const script = i < words.length ? String(words[i].value) : ''
-  return script !== '' && !/[*?[{]/.test(script)
+  return script !== '' && !/[*?[{$]/.test(script)
 }
 // The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text).
 export function reShellText(cmd, root = INSTALL_ROOT) {
@@ -1176,7 +1179,9 @@ function tmuxTargetsBlankedOnce(text, depth) {
   for (const seg of segs) {
     const own = String(seg?.own ?? '')
     const at = own ? s.indexOf(own, from) : -1
-    if (at < 0) continue
+    // a segment not found as written (a line continuation) ends the masking: a later segment's text could otherwise be
+    // found inside its arguments, and the mask would land there
+    if (at < 0) break
     out += s.slice(from, at) + tmuxSegmentBlanked(own)
     from = at + own.length
   }
@@ -1345,16 +1350,19 @@ export function classifyWord(word, ctx, why) {
         if (f.endsWith(rel) || (t.dir && f.includes(rel + '/'))) return 'unresolved'
       }
     }
-    for (const f of new Set(nameForms(w))) {
+    // DBGATEEXPR1212 (Dani, 42362): the word read once with EVERY expansion empty; a protected path itself or one under a
+    // protected directory is unresolved too (`${X}name`, `$(true)name`: an empty value writes that very path)
+    const plain = w.split(CUT_SUBST).join('').replace(/\u0000[^\u0000]*\u0000/g, '').replace(/`[^`]*(?:`|$)/g, '')
+      .replace(/\$\((?:[^()]|\([^()]*\))*(?:\)|$)/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]|\u0003/g, '')
+    // DBGATEEXPR1212 A1: a python/node script file's quoted argument (ctx.scriptArgs) is read by the tail rule above
+    // and the empty-expression rule below, not by this one; unless its literal text holds a `/` (a path's shape:
+    // `agents/$n/agent-config.json`, which the tail rule does not read, Dani 42943's acceptance row)
+    for (const f of ctx.scriptArgs === true && !plain.includes('/') ? [] : new Set(nameForms(w))) {
       if (exprMayName(f, ctx, list)) {
         if (why) why.expr = true
         return 'unresolved'
       }
     }
-    // DBGATEEXPR1212 (Dani, 42362): the word read once with EVERY expansion empty; a protected path itself or one under a
-    // protected directory is unresolved too (`${X}name`, `$(true)name`: an empty value writes that very path)
-    const plain = w.split(CUT_SUBST).join('').replace(/\u0000[^\u0000]*\u0000/g, '').replace(/`[^`]*(?:`|$)/g, '')
-      .replace(/\$\((?:[^()]|\([^()]*\))*(?:\)|$)/g, '').replace(/\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]|\u0003/g, '')
     if (named(plain) && !UNRESOLVED_RX.test(plain) && !plain.includes(CUT_SUBST)) {
       const c = classifyWord(plain, ctx)
       if (c === 'exact' || c === 'under') {
@@ -4734,7 +4742,13 @@ export function installFileDeny(command, opts = {}) {
       for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
       continue
     }
-    const hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' }))
+    // DBGATEEXPR1212 A1 (owner decision, Marveen 98247): the words of a python/node script-file run with quoted
+    // arguments are read without the expression rule (classifyWord, ctx.scriptArgs). The script's own code is not seen
+    // here anyway (the stated limit), and a word that is only an expansion already passes. Its redirect targets were
+    // read above with the whole rule; inline code (-c, -e), a shell and a heredoc body stay strict.
+    ctx.scriptArgs = !(seg.bodies?.length) && scriptFileRun(words, true)
+    let hits
+    try { hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' })) } finally { ctx.scriptArgs = false }
     if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)

@@ -287,6 +287,18 @@ describe('B1: a tmux -t value is no path', () => {
   ])('DENY %s', (_why, command) => {
     expect(denied(command, 'work')).toBe(true)
   })
+  // Samu 98256 (p3532b), Dani 98303: a segment not found as written (a line continuation) ends the masking, so a later
+  // tmux segment's text found inside its quoted argument masks nothing there
+  it.each([
+    ['single-quoted, the later tmux target its prefix', "python3 w.py \\\n'tmux x -t @ROOT@/store/autonomy-config.json'; tmux x -t @ROOT@/store/autonomy-config", 'work'],
+    ['double-quoted', 'python3 w.py \\\n"tmux x -t @ROOT@/store/autonomy-config.json"; tmux x -t @ROOT@/store/autonomy-config', 'work'],
+  ])('DENY a skipped segment holds the later tmux text: %s', (_why, command, where) => {
+    expect(denied(command, where)).toBe(true)
+  })
+  it('DENY a skipped segment holds the later tmux text: the own agent-config (a sub-agent; the main agent may write it)', () => {
+    const command = "python3 w.py \\\n'tmux x -t agent-config.json'; tmux x -t agent-config"
+    expect(gateDecision('Bash', { command }, { ...SUB(), cwd: agentDir }).deny).toBe(true)
+  })
 })
 
 // D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as the F2 check reads it. Unknown
@@ -335,6 +347,46 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
   })
   it('DENY a zsh subscript that cuts it at the root', () => {
     expect(denied(`echo x > "$PWD[1,${root.length}]/store/autonomy-config.json"`, 'work')).toBe(true)
+  })
+})
+
+// A1 (owner decision, Marveen 98247; Dani 42943): a python/node SCRIPT FILE's quoted argument is read by the tail rule
+// and the empty-expression rule, not by the expression rule. Inline code, a shell, a heredoc and every write target keep
+// the whole rule.
+describe('A1: a python/node script file\'s quoted argument', () => {
+  it.each([
+    ['a sheet range around a loop variable', 'cd @ROOT@ && for r in 1 2; do python3 -I x.py sheet "A$r:S$r"; done'],
+    ['a sheet range, node', 'cd @ROOT@ && node x.mjs "A$r:S$r"'],
+    ['a substitution in double quotes', 'cd @ROOT@ && python3 -I x.py append \'A:S\' "$(cat /tmp/rows.json)" USER_ENTERED'],
+    ['a literal argument in single quotes', 'cd @ROOT@ && node x.mjs \'A$r:S$r\''],
+  ])('ALLOW %s', (_why, command) => {
+    expect(allowed(command, 'work')).toBe(true)
+  })
+  it.each([
+    // an argument with a path's shape (a `/` in its literal text) keeps the expression rule (Dani 42943)
+    ['a path-shaped argument around an expansion', 'cd @ROOT@ && python3 x.py "st$x/autonomy-config.json"'],
+    ['a path-shaped single-quoted argument', 'cd @ROOT@ && node x.mjs \'$S/$(true)autonomy-config.json\''],
+    // the tail rule still reads the argument
+    ['a protected tail after the expansion', 'cd @ROOT@ && python3 x.py "agents/$n/.claude-config/x/../../../../store/autonomy-config.json"'],
+    ['a protected tail, node', 'node x.mjs "$S/store/autonomy-config.json"'],
+    // the empty-expression rule still reads it
+    ['the protected path with every expansion empty', 'cd @ROOT@ && python3 x.py "store/${X}autonomy-config.json"'],
+    // write targets keep the whole rule
+    ['a redirect onto the spelled name', 'cd @ROOT@ && python3 x.py a > "S$r"'],
+    ['a later segment\'s redirect, after a script-file run', 'cd @ROOT@ && python3 x.py "A$r"; echo x > "S$r"'],
+    ['cp onto the spelled name', 'cd @ROOT@ && cp x "S$r"'],
+    ['tee onto the spelled name', 'cd @ROOT@ && echo x | tee "S$r"'],
+    ['sed -i on the spelled name', 'cd @ROOT@ && sed -i s/a/b/ "S$r"'],
+    ['mv onto the spelled name', 'cd @ROOT@ && mv x "S$r"'],
+    // inline code, a shell, a heredoc, an unquoted expansion, a script word with an expansion: no script-file run
+    ['python -c', 'cd @ROOT@ && python3 -c "import sys" "S$r"'],
+    ['node -e', 'cd @ROOT@ && node -e "1" "S$r"'],
+    ['a shell script', 'cd @ROOT@ && bash x.sh "S$r"'],
+    ['a script file fed a heredoc', 'cd @ROOT@ && python3 x.py "S$r" <<\'EOF\'\nrows\nEOF'],
+    ['an unquoted expansion', 'cd @ROOT@ && python3 x.py S$r'],
+    ['a script word with an expansion', 'cd @ROOT@ && python3 "$G" "S$r"'],
+  ])('DENY %s', (_why, command) => {
+    expect(denied(command, 'work')).toBe(true)
   })
 })
 
