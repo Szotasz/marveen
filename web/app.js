@@ -4494,6 +4494,60 @@ function updateWizardEngineFields() {
 }
 document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
 
+// CODEXINSTALL1214: on the Codex engine choice the form checks the Codex CLI the launch would use, and offers the
+// pinned install (none found) or update (older than the pin). The server takes no version or path from the page.
+let codexCliInstalling = false
+function renderCodexCli(s, note) {
+  const state = document.getElementById('agentCodexCliState')
+  const btn = document.getElementById('agentCodexCliBtn')
+  const lines = []
+  if (note) lines.push(note)
+  if (!s) { state.textContent = lines.join(' ') || t('agents.codexCli.err_check'); btn.hidden = true; return }
+  if (s.installing || codexCliInstalling) lines.push(t('agents.codexCli.installing'))
+  else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : !s.version ? t('agents.codexCli.unknown_env') : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
+  else if (s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
+  else if (s.found && s.version) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
+  else if (s.found) lines.push(t('agents.codexCli.unknown'))
+  else lines.push(t('agents.codexCli.missing'))
+  state.textContent = lines.join(' ')
+  // no button at or above the pinned version (Dani 43064, D3); an unknown version is offered the install
+  const offer = s.canInstall && !s.current
+  btn.hidden = !offer
+  btn.disabled = !!(s.installing || codexCliInstalling)
+  if (offer && s.pinned) btn.textContent = t(s.version ? 'agents.codexCli.update_btn' : 'agents.codexCli.install_btn', { pinned: s.pinned })
+}
+async function refreshCodexCliBox() {
+  try {
+    const res = await fetch('/api/codex-cli')
+    renderCodexCli(res.ok ? await res.json() : null)
+  } catch { renderCodexCli(null) }
+}
+document.getElementById('agentEngine').addEventListener('change', () => {
+  if (document.getElementById('agentEngine').value === 'codex') refreshCodexCliBox()
+})
+document.getElementById('agentCodexCliBtn').addEventListener('click', async () => {
+  if (codexCliInstalling) return
+  codexCliInstalling = true
+  renderCodexCli({ installing: true, canInstall: true })
+  let s = null
+  let note = ''
+  try {
+    const res = await fetch('/api/codex-cli/install', { method: 'POST' })
+    s = await res.json().catch(() => null)
+    if (res.status === 403) note = t('agents.codexCli.err_owner')
+    else if (res.status === 409) note = t('agents.codexCli.err_busy')
+    else if (s && s.lastError) note = t('agents.codexCli.err_' + s.lastError)
+    else if (s && s.found && s.current) note = t('agents.codexCli.installed', { version: s.version })
+    else if (!res.ok) note = t('agents.codexCli.err_check')
+  } catch { note = t('agents.codexCli.err_check') }
+  codexCliInstalling = false
+  // a refusal or a failed request carries no status: read it again, so the page shows what is on the machine now
+  if (!(s && s.pinned)) {
+    try { const r = await fetch('/api/codex-cli'); s = r.ok ? await r.json() : null } catch { s = null }
+  }
+  renderCodexCli(s, note)
+})
+
 // CODEXUI1213 (Samu 96654): the limits text an existing Codex agent's editor shows comes from its own sandbox:
 // the sandboxed-mode text only under relay, the full-access text (the confirmation's key) under full access.
 function codexLimitsKey(agent) {

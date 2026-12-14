@@ -23,6 +23,7 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:c
 import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { codexHomeLoggedIn } from './agent-engine.js'
+import { codexBinForLaunch } from './codex-cli.js'
 import { logger } from '../logger.js'
 
 export type CodexDeviceStatus = 'pending' | 'done' | 'failed' | 'expired' | 'cancelled'
@@ -51,7 +52,8 @@ export interface CodexLoginDeps {
 
 export const defaultCodexLoginDeps = (): CodexLoginDeps => ({
   spawn: (cmd, args, opts) => nodeSpawn(cmd, args, opts),
-  codexBin: process.env.MARVEEN_CODEX_BIN || 'codex',
+  // CODEXINSTALL1214: the owner's MARVEEN_CODEX_BIN, else the dashboard's own install, else codex on PATH
+  codexBin: codexBinForLaunch(),
   readyTimeoutMs: 20_000,
   deviceTtlMs: 15 * 60_000,
   apiKeyTimeoutMs: 60_000,
