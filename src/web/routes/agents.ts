@@ -34,6 +34,7 @@ import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-supp
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
 import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
+import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import {
@@ -1253,6 +1254,29 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const store = readEngineBoundaryStore()
     if (!store.ok) { json(res, { error: 'The engine boundary store is unreadable' }, 500); return true }
     json(res, engineBoundaryReview(store))
+    return true
+  }
+
+  // CODEXMODELPICK1214: the Codex models and efforts the agent forms offer as drop-downs. GET /api/codex/models, with
+  // ?agent=<name> from the editor: that agent's own Codex home first, else the dashboard's own (CODEX_HOME or ~/.codex).
+  // No path comes from the request; only the listed models' slug, name and efforts, the source kind and fetched_at
+  // leave the server (codex-models.ts). Owner-only: the install home is the owner's signed-in Codex folder.
+  if (path === '/api/codex/models' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex model list needs the dashboard login (an owner session).')
+      return true
+    }
+    let agentHome: string | null = null
+    const agent = url.searchParams.get('agent')
+    if (agent !== null && agent !== '') {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(agent) || isMainChannelsAgent(agent) || !existsSync(agentDir(agent))) {
+        json(res, { error: 'Agent not found' }, 404)
+        return true
+      }
+      const engineConfig = readAgentEngineConfigSafe(agent)
+      if (engineConfig.engine === 'codex' && engineConfig.codexConfigDir) agentHome = engineConfig.codexConfigDir
+    }
+    json(res, codexModelList(agentHome, installCodexHome()))
     return true
   }
 

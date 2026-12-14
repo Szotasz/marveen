@@ -1759,6 +1759,13 @@ window._i18n.en = {
   'agents.engine.codex_value_hint': "Leave empty for Codex's default. Letters, digits, dot, dash and underscore only, at most 64 characters, starting with a letter or digit.",
   'agents.engine.codex_value_invalid': 'Letters, digits, dot, dash and underscore only, at most 64 characters, starting with a letter or digit.',
   'agents.engine.codex_saved': 'Saved: it applies at the next start.',
+  // CODEXMODELPICK1214: the Codex model and effort drop-downs
+  'agents.engine.codex_default_named': "Codex's default ({value})",
+  'agents.engine.codex_not_listed': '{value} (not in the list)',
+  'agents.engine.codex_pick_source_agent': "The list comes from this agent's own Codex login.",
+  'agents.engine.codex_pick_source_install': 'The list comes from the Codex login of the machine the dashboard runs on; an agent signed in with another account may see a different list.',
+  'agents.engine.codex_type_instead': 'Type a value instead',
+  'agents.engine.codex_pick_from_list': 'Choose from the list',
   // CODEXLOGIN1213: the Codex login on the agent editor (passed Marveen's copy round, msgs 96803 and 96834; the API
   // key is typed, as for a Claude Code agent, owner decision msg 96823).
   'agents.codexLogin.label': 'Codex login',
