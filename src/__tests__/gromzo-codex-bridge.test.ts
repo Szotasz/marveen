@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -289,6 +289,15 @@ describe('the bridge against agent.sock', () => {
   it('MXDTOKENPATHEXPORT1214: a file in the tokens dir\'s place is no older mxd: it waits, no hello', async () => {
     rmSync(join(mxd.sockDir, 'tokens'), { recursive: true })
     writeFileSync(join(mxd.sockDir, 'tokens'), '')
+    bridge.startGromzoCodexBridge('codexa', mxd.sock, { enqueue: () => {}, alreadyQueued: () => false, ledgerIn: () => {} })
+    await new Promise(r => setTimeout(r, 300))
+    expect(mxd.calls).toEqual([])
+  })
+
+  it('MXDTOKENPATHEXPORT1214: a dangling link in the tokens dir\'s place is no older mxd: it waits, no hello', async () => {
+    rmSync(join(mxd.sockDir, 'tokens'), { recursive: true })
+    symlinkSync(join(mxd.sockDir, 'nowhere'), join(mxd.sockDir, 'tokens'))
+    expect(bridge.tokenDirAbsent(join(mxd.sockDir, 'tokens', 'codexa.token')), 'the link itself is there').toBe(false)
     bridge.startGromzoCodexBridge('codexa', mxd.sock, { enqueue: () => {}, alreadyQueued: () => false, ledgerIn: () => {} })
     await new Promise(r => setTimeout(r, 300))
     expect(mxd.calls).toEqual([])
