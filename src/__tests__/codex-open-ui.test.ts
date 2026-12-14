@@ -203,8 +203,8 @@ describe('the texts', () => {
     }
   })
 
-  it('the full-access text says what an open agent can read (Dani\'s measurement, Samu 98393)', () => {
-    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': '[^\n]*A nyitott ügynök el tudja olvasni a Marveen saját kulcsát és a beállításfájlt a benne lévő API-kulcsokkal\.',/)
-    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': '[^\n]*An open agent can read Marveen\\'s own key and the settings file with the API keys in it\.',/)
+  it('the full-access text says what an open agent can read (Dani\'s measurement, Samu 98393), in Marveen\'s copy (98584)', () => {
+    expect(HU).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Nyitott mód: [^\n]*El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt\. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra\.',/)
+    expect(EN).toMatch(/'agents\.engineBoundary\.dialog_full_access': 'Open mode: [^\n]*It can also read Marveen\\'s own key and the settings file, with the API keys in it\. If an agent does not need this, set it to Closed\.',/)
   })
 })

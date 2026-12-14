@@ -1744,7 +1744,7 @@ window._i18n.en = {
   'agents.engineBoundary.label_engine': 'Start: waiting for your approval',
   'agents.engineBoundary.tip_engine': 'It is not clear how this agent should start, so it stays stopped until you approve. Once approved, it starts with Claude.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Full access: the agent can reach everything the machine\'s user can, it has internet access, and our safety gates do not run on it. Only choose this if the task really needs it. An open agent can read Marveen\'s own key and the settings file with the API keys in it.',
+  'agents.engineBoundary.dialog_full_access': 'Open mode: the agent can reach everything the machine\'s user can, has internet access, and our safety gates do not run on it. It can also read Marveen\'s own key and the settings file, with the API keys in it. If an agent does not need this, set it to Closed.',
   'agents.engineBoundary.dialog_engine': 'Start this agent with Claude? If it ran with Codex before, that setting is not carried over.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);

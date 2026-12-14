@@ -48,8 +48,8 @@ describe('the engine boundary confirmation sends what it says', () => {
     expect(text(HU, 'dialog_engine')).toContain('Claude')
     expect(text(EN, 'dialog_engine')).toContain('Claude')
     // CODEXUI1213: the final full-access text (Marveen 96602) opens with the set's name.
-    expect(text(HU, 'dialog_full_access')).toMatch(/^Teljes hozzáférés:/)
-    expect(text(EN, 'dialog_full_access')).toMatch(/^Full access:/)
+    expect(text(HU, 'dialog_full_access')).toMatch(/^Nyitott mód:/)
+    expect(text(EN, 'dialog_full_access')).toMatch(/^Open mode:/)
     const fn = APP.match(/async function confirmEngineBoundary\(agent\) \{[\s\S]*?\n\}/)![0]
     expect(fn).toContain('  const body = engineBoundaryConfirmBody(agent)\n')
     expect(fn).toContain('  const fullAccess = engineBoundaryFullAccess(agent)\n')

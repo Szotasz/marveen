@@ -538,7 +538,7 @@ window._i18n.hu = {
   'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
   'agents.engineBoundary.tip_engine': 'Ennél az ügynöknél nem egyértelmű, hogyan induljon, ezért nem indul el, amíg jóvá nem hagyod. Jóváhagyás után Claude-dal indul.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáférés: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Csak akkor válaszd, ha a feladat ezt valóban igényli. A nyitott ügynök el tudja olvasni a Marveen saját kulcsát és a beállításfájlt a benne lévő API-kulcsokkal.',
+  'agents.engineBoundary.dialog_full_access': 'Nyitott mód: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. El tudja olvasni a Marveen saját kulcsát és a beállításfájlt is, a benne lévő API-kulcsokkal együtt. Ha egy ügynöknek erre nincs szüksége, állítsd Zártra.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);
