@@ -348,6 +348,9 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   const entries: Array<[string, 'read' | 'write' | 'none']> = [
     ['/', 'read'], [workspace, 'write'],
     ...denied.map((path): [string, 'none'] => [path, 'none']),
+    // CODEXRELAYOWNWORDS1214: the workspace is the agent's folder, and the server reads these two as the agent's
+    // settings, so the box may not write them. After the hidden roots: a .claude-config link out stays 'none'.
+    ...relayOwnWordsPaths(workspace).map((path): [string, 'read'] => [path, 'read']),
   ]
   const seen = new Set<string>()
   return entries.filter(([path]) => {
@@ -356,6 +359,45 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
     return true
   })
 }
+
+function relayOwnWordsPaths(workspace: string): string[] {
+  return [join(workspace, 'agent-config.json'), join(workspace, '.claude-config')]
+}
+
+/**
+ * CODEXRELAYOWNWORDS1214: a relay seat rendered before the two read entries above has exactly the other rendered
+ * entries in its filesystem table, and the strict check (assertCodexSeatConfigCompatible) would refuse it. Only that
+ * exact table is brought up to date, in place: the two lines go where the renderer puts them, so the file matches a
+ * fresh render. Anything else is left for the strict check to judge. A link or a non-plain file in place of
+ * config.toml is refused, never written through. Returns whether it wrote.
+ */
+export function upgradeRelaySeatOwnWords(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
+  if (opts.profile !== 'relay' || identity !== 'seat') return false
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return false
+  const rendered = codexRelayFilesystemEntries(workspace, opts.codexHome ?? home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
+  const added = relayOwnWordsPaths(workspace).map((path) => `${JSON.stringify(path)} = "read"`)
+  if (!added.every((line) => rendered.includes(line))) return false // a 'none' entry took the path: nothing to add
+  const old = rendered.filter((line) => !added.includes(line))
+  const lines = readFileSync(configPath, 'utf-8').split('\n')
+  const header = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
+  const start = lines.findIndex((line) => stripTomlComment(line).trim() === header)
+  if (start === -1 || lines.findIndex((line, i) => i > start && stripTomlComment(line).trim() === header) !== -1) return false
+  let end = start + 1
+  while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
+  const body = lines.slice(start + 1, end).map((line) => stripTomlComment(line).trim()).filter((line) => line !== '')
+  if (body.length !== old.length || body.some((line, i) => line !== old[i])) return false
+  if (!lstatSync(configPath).isFile()) {
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
+  }
+  let last = end - 1
+  while (last > start && stripTomlComment(lines[last]).trim() === '') last--
+  lines.splice(last + 1, 0, ...added)
+  atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
+  logger.info({ agent: opts.agentName, configPath }, 'codexSandbox=relay: added the read entries for the agent\'s own settings (CODEXRELAYOWNWORDS1214)')
+  return true
+}
+
 // Read at call time: PROJECT_ROOT may be a lazily mocked getter in tests, which an import-time read would break.
 export function relayShimPath(): string {
   return join(PROJECT_ROOT, 'scripts', 'codex-relay', 'mcp-shim.mjs')
@@ -974,6 +1016,8 @@ export function assertCodexHomeOutsideWorkspace(home: string, workspace: string,
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
+  upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   // Validation only, before anything is written: in overrides mode the seat's
@@ -990,6 +1034,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
 export function scaffoldCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
