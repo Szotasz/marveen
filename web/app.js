@@ -4848,13 +4848,15 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 
     closeModal(agentWizardOverlay)
     if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
-    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : notStarted }), { kind: 'warn', duration: 12000 })
+    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.
+    // CODEXAGENTUX1214: a Codex agent has no channel and starts only after its own Codex login: that is its next step.
     try {
       await openAgentDetail(name)
-      switchAgentTab('channel')
+      if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()
+      else switchAgentTab('channel')
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')
@@ -5409,24 +5411,31 @@ function applyMarveenReadonlyMode(readOnly) {
   // a router-only install is never pushed toward a Claude login. A note says why.
   const agent = typeof currentAgent === 'undefined' ? null : currentAgent
   const onProvider = !readOnly && !!(agent && agent.role !== 'main' && agent.customProvider)
+  // CODEXAGENTUX1214: a Codex agent's start returns before every Claude launch input (startAgentProcess), so the
+  // Claude-only sections are not offered for it. Display only: each section keeps its own Save, the server is unchanged.
+  const onCodex = !readOnly && !!(agent && agent.engine === 'codex')
+  for (const id of ['editAgentModelGroup', 'autoRestartGroup', 'contextGuardGroup', 'idleFlushGroup']) {
+    const group = document.getElementById(id)
+    if (group) group.hidden = onCodex
+  }
   const providerNote = document.getElementById('agentProviderAuthNote')
-  if (providerNote) providerNote.hidden = !onProvider
+  if (providerNote) providerNote.hidden = !onProvider || onCodex
   const providerNoteText = document.getElementById('agentProviderAuthNoteText')
   if (onProvider && providerNoteText) providerNoteText.textContent = t('agents.plan_login.provider_note', { provider: agent.customProvider })
   const authModeGroup = document.getElementById('authModeGroup')
-  if (authModeGroup) authModeGroup.hidden = readOnly || onProvider
+  if (authModeGroup) authModeGroup.hidden = readOnly || onProvider || onCodex
   const memoryIsolationGroup = document.getElementById('memoryIsolationGroup')
-  if (memoryIsolationGroup) memoryIsolationGroup.hidden = readOnly
+  if (memoryIsolationGroup) memoryIsolationGroup.hidden = readOnly || onCodex
   // CODEMODEFLAG1119: sub-agents only (the main agent does not start through the launcher that reads it)
   const codeModeGroup = document.getElementById('codeModeGroup')
-  if (codeModeGroup) codeModeGroup.hidden = readOnly
+  if (codeModeGroup) codeModeGroup.hidden = readOnly || onCodex
   // #2727: the security profile and the Claude plan are per SUB-agent settings. openMarveenDetail never fills
   // their selects, so for the main agent they showed whatever the last opened sub-agent left there (or an empty
   // select on a fresh load), above a Save button that returns early for role 'main'. Hidden here, the one hook
   // both open paths run; openAgentDetail used to hide the plan group itself, which the main agent never reached.
   for (const id of ['securityProfileGroup', 'claudePlanGroup']) {
     const group = document.getElementById(id)
-    if (group) group.hidden = readOnly || (id === 'claudePlanGroup' && onProvider)
+    if (group) group.hidden = readOnly || (id === 'claudePlanGroup' && (onProvider || onCodex))
   }
 
   // MAINAUTHSWITCH1107: the main agent's own authentication switch, on the main agent card only
@@ -6533,7 +6542,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/start`, { method: 'POST' })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || t('agents.toast.start_failed'))
+      throw new Error(engineStartErrorText(err.error) || t('agents.toast.start_failed'))
     }
     showToast(t('agents.toast.started'), 'success')
     // Refresh
@@ -7429,7 +7438,7 @@ async function agentCatalogStart(name, item, status, box) {
   }
   item.classList.add('ac-failed')
   status.className = 'ac-error'
-  status.textContent = t('agentCatalog.start_failed', { reason: ownerSessionText(r.body) || r.body.error || r.body.message || t('agentCatalog.err.generic') })
+  status.textContent = t('agentCatalog.start_failed', { reason: ownerSessionText(r.body) || engineStartErrorText(r.body.error) || r.body.message || t('agentCatalog.err.generic') })
   const again = acBtn('btn-secondary btn-compact', t('agentCatalog.start_btn'), async () => {
     again.remove()
     await agentCatalogStart(name, item, status, box)
@@ -7735,8 +7744,16 @@ function codexLoginPath(name, sub = '') {
 function stopCodexLoginPoll() {
   if (codexLoginPoll) { clearTimeout(codexLoginPoll); codexLoginPoll = null }
 }
+// CODEXAGENTUX1214: the Settings tab at the Codex login, the next step after a Codex agent's create.
+function showCodexLoginStep() {
+  switchAgentTab('settings')
+  document.getElementById('codexLoginBox').scrollIntoView({ block: 'center' })
+  document.getElementById('codexLoginDeviceBtn').focus({ preventScroll: true })
+}
 function renderCodexLogin(st) {
   const pending = !!(st && st.device && st.device.status === 'pending')
+  // CODEXAGENTUX1214: while there is no login, the box says it is the next step the agent waits for.
+  document.getElementById('codexLoginNext').hidden = !(st && !st.loggedIn && !pending)
   document.getElementById('codexLoginState').textContent = st == null ? ''
     : pending ? t('agents.codexLogin.waiting')
     : st.loggedIn ? t('agents.codexLogin.logged_in') : t('agents.codexLogin.logged_out')
@@ -7776,6 +7793,16 @@ async function refreshCodexLogin(name, { announce = false } = {}) {
   else if (d.status === 'expired') showToast(t('agents.codexLogin.expired'), 'warn')
   else if (d.status === 'failed') showToast(codexLoginError(d.error), { kind: 'error', duration: 6000 })
   return st
+}
+// CODEXAGENTUX1214: the engine start refusals come from the server in English (agent-engine.ts codexLoginMissingError,
+// agent-engine-boundary.ts engineBoundaryPendingError, the channel refusal in agent-process.ts and routes/agents.ts). The
+// page says them in its own language, without the Codex home's path; any other text is shown as it came.
+function engineStartErrorText(serverText) {
+  const text = String(serverText || '')
+  if (text.startsWith('The Codex agent has no login yet:')) return t('agents.engineStart.login_missing')
+  if (text === 'Codex agents cannot own channel bindings') return t('agents.engineStart.no_channel')
+  if (/^The agent's .+ waits? for the owner's confirmation \(engine boundary not set by the owner\)/.test(text)) return t('agents.engineStart.boundary_pending')
+  return text
 }
 // CODEXLOGIN1213: the server's error text is English; a page in another language leads with its own sentence and
 // keeps the server's text after it in brackets (Samu 96804)
@@ -8881,7 +8908,7 @@ document.getElementById('chConnectBtn').addEventListener('click', async () => {
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || t('channel.toast.connect_error'))
+      throw new Error(engineStartErrorText(err.error) || t('channel.toast.connect_error'))
     }
     const result = await res.json()
     // #1878 (6): on the main agent the save restarts the channels session; a failed
