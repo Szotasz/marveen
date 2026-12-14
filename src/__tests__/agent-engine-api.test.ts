@@ -256,6 +256,41 @@ it('T17 a Codex agent with codexSandbox full-access is created by the owner only
   expect(existsSync(home)).toBe(false)
 })
 
+it('T17b CODEXOPEN1214: a Codex create without codexSandbox is full-access with the owner session, relay with the token, and both are stored explicitly', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const stored = (name: string) => {
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    return store.agents[name]
+  }
+  const names = ['t17b-owner', 't17b-token', 't17b-explicit']
+  try {
+    const owner = await request('/api/agents', 'POST', { name: 't17b-owner', description: 'x', engine: 'codex' })
+    expect(owner.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-owner').codexSandbox).toBe('full-access')
+    expect(stored('t17b-owner').codexSandbox).toBe('full-access')
+    // the owner's own create needs no confirmation afterwards
+    expect(stored('t17b-owner').pending).toBeUndefined()
+    expect(JSON.parse(readFileSync(join(agentDir('t17b-owner'), 'agent-config.json'), 'utf-8')).codexSandbox).toBe('full-access')
+    // the token (first-run owner of the create gate here) keeps the relay default: no full-access without the session
+    const token = await request('/api/agents', 'POST', { name: 't17b-token', description: 'x', engine: 'codex' }, { kind: 'token' } as RouteContext['auth'])
+    expect(token.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-token').codexSandbox).toBe('relay')
+    expect(stored('t17b-token').codexSandbox).toBe('relay')
+    // the owner can still ask for relay
+    const explicit = await request('/api/agents', 'POST', { name: 't17b-explicit', description: 'x', engine: 'codex', codexSandbox: 'relay' })
+    expect(explicit.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-explicit').codexSandbox).toBe('relay')
+    // an existing relay agent keeps relay on a PUT that does not name the sandbox
+    const put = await request('/api/agents/t17b-explicit', 'PUT', { displayName: 'T17b Y' })
+    expect(put.status).toBe(200)
+    expect(readAgentEngineConfig('t17b-explicit').codexSandbox).toBe('relay')
+    expect(stored('t17b-explicit').codexSandbox).toBe('relay')
+  } finally {
+    for (const name of names) rmSync(agentDir(name), { recursive: true, force: true })
+  }
+})
+
 it('T18 creates a Codex agent with persisted engine config and synchronized instructions', async () => {
   const dir = agentDir('t18-codex')
   const home = join(sandbox, 't18-codex-home')
@@ -493,10 +528,11 @@ describe('Codex create from the form, model and effort', () => {
   const store = () => JSON.parse(readFileSync(join(sandbox, 'store', 'agent-engine-boundary.json'), 'utf-8')).agents
 
   it('a Codex create without a path gets store/codex-homes/<id> by the sanitized id', async () => {
+    // CODEXOPEN1214: the form runs with the owner session, so a new Codex agent is open (full-access) by default.
     const response = await request('/api/agents', 'POST', { name: 'Codex Form', description: 'Disposable pilot', engine: 'codex' })
     expect(response.status).toBe(200)
-    expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay' })
-    expect(store()['codex-form']).toMatchObject({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexSandbox: 'relay', origin: 'api' })
+    expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access' })
+    expect(store()['codex-form']).toMatchObject({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexSandbox: 'full-access', origin: 'api' })
   })
 
   it('an API caller\'s own codexConfigDir still applies', async () => {
@@ -542,11 +578,11 @@ describe('Codex create from the form, model and effort', () => {
     try {
       const set = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
       expect(set.status).toBe(200)
-      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay', codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access', codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
       expect(store()['codex-form'].origin).toBe('api')
       const clear = await request('/api/agents/codex-form', 'PUT', { codexModel: null })
       expect(clear.status).toBe(200)
-      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'relay', codexEffort: 'low' })
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access', codexEffort: 'low' })
       // An engine field on a running agent is still refused: only the launch values skip the stop.
       expect((await request('/api/agents/codex-form', 'PUT', { codexIdentity: 'overrides' })).status).toBe(409)
     } finally {
