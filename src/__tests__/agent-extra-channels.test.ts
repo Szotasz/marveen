@@ -120,17 +120,30 @@ describe('GROMZOAGENTS1028: the Gromzo channel rides the extra-channel launch', 
       expect(gromzoTokenExport(bad), bad).toBe('')
     }
   })
-  it('MXDAGENTSOCKID1106: gromzoTokenFile is <agent.sock dir>/tokens/<slug>.token, only when the tokens dir exists', () => {
+  it('MXDAGENTSOCKID1106 + MXDTOKENPATHEXPORT1214: gromzoTokenFile is <agent.sock dir>/tokens/<slug>.token, with or without the tokens dir', () => {
     const d = mkdtempSync(join(tmpdir(), 'gz-tok-'))
     try {
       const sock = join(d, 'agent.sock')
-      expect(gromzoTokenFile('samu', sock)).toBeNull()
+      const want = join(d, 'tokens', 'samu.token')
+      // before mxd's first start: no tokens dir, still the path (the plugin judges an older mxd itself)
+      expect(gromzoTokenFile('samu', sock)).toBe(want)
       writeFileSync(join(d, 'tokens'), '')
-      expect(gromzoTokenFile('samu', sock), 'a file named tokens is not the dir').toBeNull()
+      expect(gromzoTokenFile('samu', sock)).toBe(want)
       rmSync(join(d, 'tokens'))
       mkdirSync(join(d, 'tokens'))
-      expect(gromzoTokenFile('samu', sock)).toBe(join(d, 'tokens', 'samu.token'))
-      expect(gromzoTokenFile('Samu', sock), 'a slug mxd refuses').toBeNull()
+      expect(gromzoTokenFile('samu', sock)).toBe(want)
+      for (const bad of ['Samu', '', 'a'.repeat(33), 'bad name', 'é']) expect(gromzoTokenFile(bad, sock), `a slug mxd refuses: ${bad}`).toBeNull()
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+  it('MXDTOKENPATHEXPORT1214: a sub-agent launch exports the token path with no tokens dir yet; a bad slug none', () => {
+    const d = mkdtempSync(join(tmpdir(), 'gz-tok-launch-'))
+    try {
+      const sock = join(d, 'agent.sock')
+      const on = buildExtraChannelLaunch([], 'slack', AGENT, none, { slug: 'samu', sockUsable: true, tokenFile: gromzoTokenFile('samu', sock) })
+      expect(on.envExports).toBe(`export MXD_AGENT="samu" && export MXD_SCOPE="both" && export MXD_AGENT_TOKEN_FILE="${join(d, 'tokens', 'samu.token')}" && `)
+      expect(gromzoTokenExport(gromzoTokenFile('Samu', sock))).toBe('')
     } finally {
       rmSync(d, { recursive: true, force: true })
     }

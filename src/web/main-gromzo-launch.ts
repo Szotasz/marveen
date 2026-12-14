@@ -32,7 +32,7 @@ export function filterMainGromzoIds(mainAgentId: string | undefined | null, ids:
 export function mainGromzoEnv(mainAgentId: string | undefined | null, ids: string[], sockPath: string = MXD_AGENT_SOCK_DEFAULT): string {
   if (!ids.includes(MAIN_GROMZO_PLUGIN_ID)) return ''
   const slug = mainGromzoSlug(mainAgentId)
-  // MXDAGENTSOCKID1106: the token path too, when mxd has a tokens dir (agent-extra-channels.ts gromzoTokenFile).
+  // MXDAGENTSOCKID1106: the token path too; MXDTOKENPATHEXPORT1214: also before mxd made its tokens dir (gromzoTokenFile).
   return slug === null ? '' : `export MXD_AGENT="${slug}" && export MXD_SCOPE="both" && ${gromzoTokenExport(gromzoTokenFile(slug, sockPath))}`
 }
 
