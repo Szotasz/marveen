@@ -526,6 +526,104 @@ describe('relay profile refuses an incompatible existing seat config', () => {
         .toThrow('codexSandbox=relay')
     }
   })
+
+  // CODEXRELAYOWNWORDS1214: a seat rendered before the read entries for the agent's own settings is brought up to date
+  // in place, only when its filesystem table is exactly the earlier render; anything else stays with the strict check.
+  describe('existing seat without the own-settings read entries', () => {
+    const ownLines = ['agent-config.json', '.claude-config'].map(n => `${JSON.stringify(join(relayWorkspace, n))} = "read"\n`)
+    const freshFor = (home: string) => renderCodexConfig(relayWorkspace, {}, { ...relayOpts, codexHome: home })
+    const oldFor = (home: string) => {
+      const fresh = freshFor(home)
+      for (const line of ownLines) expect(fresh.split(line).length).toBe(2)
+      return ownLines.reduce((text, line) => text.replace(line, ''), fresh)
+    }
+    const homeWith = (name: string, text: (home: string) => string): string => {
+      const home = mkdtempSync(join(sandbox, name))
+      writeFileSync(join(home, 'config.toml'), text(home))
+      return home
+    }
+
+    it('an exact earlier render gets the two lines, logs once, starts, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        const home = homeWith(`relay-ownw-old-${run}-`, oldFor)
+        const info = vi.spyOn(logger, 'info')
+        const go = () => run === 'scaffold'
+          ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+        expect(go).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+        const own = info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYOWNWORDS1214'))
+        expect(own).toHaveLength(1)
+        expect(own[0][0]).toEqual({ agent: 'relay-agent', configPath: join(home, 'config.toml') })
+        expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+        info.mockClear()
+        expect(go).not.toThrow()
+        expect(info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYOWNWORDS1214'))).toHaveLength(0)
+        info.mockRestore()
+      }
+    })
+
+    it('an earlier render with one foreign filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-ownw-foreign-', h => oldFor(h).replace('[features]', '').replace(
+        '\n\n\napps = false', '\n"/marveen-ownw-extra" = "read"\n\n[features]\napps = false'))
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(before).toContain('"/marveen-ownw-extra" = "read"\n\n[features]')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts))
+        .toThrow('unexpected or duplicate relay filesystem setting ("/marveen-ownw-extra" = "read")')
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    // Ábel's review 6324102333: the length check, pinned for a MISSING line too.
+    it('an earlier render missing its last filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-ownw-short-', h => {
+        const lines = oldFor(h).split('\n')
+        const start = lines.findIndex(l => l.trim().startsWith('[permissions.') && l.trim().endsWith('.filesystem]'))
+        let end = start + 1
+        while (end < lines.length && !lines[end].trim().startsWith('[')) end++
+        let last = end - 1
+        while (last > start && lines[last].trim() === '') last--
+        lines.splice(last, 1)
+        return lines.join('\n')
+      })
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
+    it('a seat that already has the lines is left byte for byte', () => {
+      const home = homeWith('relay-ownw-new-', freshFor)
+      const before = readFileSync(join(home, 'config.toml'))
+      const ino = lstatSync(join(home, 'config.toml')).ino
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml')).equals(before)).toBe(true)
+      expect(lstatSync(join(home, 'config.toml')).ino).toBe(ino)
+    })
+
+    it('a shared seat under the overrides identity is never written, even when it is an earlier render', () => {
+      const home = homeWith('relay-ownw-overrides-', oldFor)
+      const before = readFileSync(join(home, 'config.toml'))
+      for (const go of [
+        () => preflightCodexHome(home, relayWorkspace, {}, 'overrides', relayOpts),
+        () => scaffoldCodexHome(home, relayWorkspace, {}, 'overrides', relayOpts),
+      ]) expect(go).toThrow('codexSandbox=relay')
+      expect(readFileSync(join(home, 'config.toml')).equals(before)).toBe(true)
+    })
+
+    it('a link in place of an earlier render is refused, not written through', () => {
+      const home = mkdtempSync(join(sandbox, 'relay-ownw-link-'))
+      const target = join(mkdtempSync(join(sandbox, 'relay-ownw-target-')), 'real.toml')
+      writeFileSync(target, oldFor(home))
+      fs.symlinkSync(target, join(home, 'config.toml'))
+      const before = readFileSync(target, 'utf-8')
+      for (const go of [
+        () => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts),
+        () => preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts),
+      ]) expect(go).toThrow('it is not a plain file')
+      expect(lstatSync(join(home, 'config.toml')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(target, 'utf-8')).toBe(before)
+    })
+  })
 })
 
 // CODEXUI1213: the server-given Codex home, the login sign, and the model and effort values.
