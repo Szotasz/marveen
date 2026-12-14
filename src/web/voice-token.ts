@@ -59,9 +59,15 @@ export interface VoiceProviderAdapter {
    *  is not the app's to choose (GROMZOVOICEPROVIDER1207 5a, D2: ElevenLabs fixes it on the provider's agent). */
   voices?(setting: (key: string) => string): string[] | null
   /** `main`: the request is for the install's main agent's voice mode (the caller decides it from the agent's slug,
-   *  never from anything the client sent besides that slug). `voice`: a voice already checked against `voices`. */
-  mint(args: { key: string; agent: string; main: boolean; voice?: string; setting: (key: string) => string; fetch: VoiceFetch; call: VoiceCallContext }): Promise<VoiceTokenGrant>
+   *  never from anything the client sent besides that slug). `voice`: a voice already checked against `voices`.
+   *  `savedVoice`: GVOICEELCHOICE1211, ElevenLabs only (see ElevenLabsSavedVoice). */
+  mint(args: { key: string; agent: string; main: boolean; voice?: string; setting: (key: string) => string; fetch: VoiceFetch; call: VoiceCallContext; savedVoice?: ElevenLabsSavedVoice }): Promise<VoiceTokenGrant>
 }
+
+/** GVOICEELCHOICE1211: the owner's saved ElevenLabs voice for one call, checked against the provider's live list and
+ *  the provider agent's override permission (voice-options-v2.ts elevenLabsSavedVoice). The voice when it may go into
+ *  the grant, else undefined: the call then has the provider agent's own voice. Never throws. */
+export type ElevenLabsSavedVoice = (args: { key: string; agentId: string; voice: string }) => Promise<string | undefined>
 
 export const VOICE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 /** A voice as a request may name it (GROMZOVOICEPROVIDER1207 5a, card 38885): the union of the providers' voice name
@@ -102,6 +108,8 @@ export interface VoiceTokenDeps {
   fetch: VoiceFetch
   /** The call's context for the agent (its slug): absent, the slug is the name and the team is empty. */
   call?: (agent: string) => VoiceCallContext
+  /** GVOICEELCHOICE1211: the saved ElevenLabs voice's check; absent, no saved voice goes into a grant. */
+  savedVoice?: ElevenLabsSavedVoice
 }
 
 /** The providers that are live on this install: configured AND with a key in the vault. In adapter order. */
@@ -152,7 +160,7 @@ export async function issueVoiceToken(req: { agent: string; main?: boolean; prov
       language: callLanguage(req.language, deps.setting('DASHBOARD_LANG')),
       ...(req.language === undefined ? {} : { appLanguage: req.language }),
     }
-    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, ...(req.voice === undefined ? {} : { voice: req.voice }), setting: deps.setting, fetch: deps.fetch, call })
+    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, ...(req.voice === undefined ? {} : { voice: req.voice }), setting: deps.setting, fetch: deps.fetch, call, ...(deps.savedVoice === undefined ? {} : { savedVoice: deps.savedVoice }) })
   } catch (err) {
     // Only this module's own codes leave; anything else (a network error with a URL in it) becomes one fixed code.
     throw err instanceof VoiceTokenError ? err : new VoiceTokenError('provider_unreachable')
@@ -185,6 +193,12 @@ function grantOk(g: VoiceTokenGrant, provider: string, key: string): boolean {
 // ONLY for the main agent's voice mode. So a voice session of any other agent cannot propose a decision whatever
 // the app does: the tool is not on the provider agent its token is for. Without the main one set, the main agent
 // gets the team-task-only agent too (the safe direction).
+//
+// THE VOICE (GVOICEELCHOICE1211, owner decision 2026-12-11, contract on the card, 42471, 42477, 42479): the owner may
+// save one voice for both provider agents (VOICE_LIVE_ELEVENLABS_VOICE, written only by the settings save). A request
+// still cannot name one (voices() stays null: voice_not_allowed). The saved voice goes into connect.voice_id only when
+// it is on the live list AND the provider agent this token is for allows the tts.voice_id override; the check runs
+// alongside the token request, and anything else gives the agent's own voice, never a failed call.
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Whole seconds until a JWT's own `exp`, or undefined when the text is not a JWT with a numeric `exp` still ahead.
@@ -206,18 +220,28 @@ export function jwtSecondsLeft(token: string, nowMs: number): number | undefined
 export const ELEVENLABS_API = 'https://api.elevenlabs.io'
 export const ELEVENLABS_KEY_HEADER = 'xi-api-key'
 /** An ElevenLabs agent id as the reference shows it (agent_...). */
-const ELEVENLABS_AGENT_ID_RE = /^agent_[A-Za-z0-9]{8,64}$/
+export const ELEVENLABS_AGENT_ID_RE = /^agent_[A-Za-z0-9]{8,64}$/
+/** GVOICEELCHOICE1211: the saved voice's setting. */
+export const ELEVENLABS_VOICE_SETTING = 'VOICE_LIVE_ELEVENLABS_VOICE'
+
+/** The provider agent a token is for: the main one only for the main agent's voice mode, when it is set. */
+export function elevenLabsAgentId(setting: (key: string) => string, main: boolean): string {
+  const mainId = setting('VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID').trim()
+  return main && mainId !== '' ? mainId : setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()
+}
 
 export const elevenLabsVoice: VoiceProviderAdapter = {
   id: 'elevenlabs',
   configured: (setting) => ELEVENLABS_AGENT_ID_RE.test(setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()),
   secretId: (setting) => setting('VOICE_LIVE_ELEVENLABS_VAULT_ID').trim(),
-  // D2 (Marveen 91782, A): the voice is the provider agent's; the app may listen to the list, not choose from it.
+  // A token request never names an ElevenLabs voice: the voice is the saved setting's (see above).
   voices: () => null,
-  async mint({ key, main, setting, fetch }) {
-    const mainId = setting('VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID').trim()
-    const agentId = main && mainId !== '' ? mainId : setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()
+  async mint({ key, main, setting, fetch, savedVoice }) {
+    const agentId = elevenLabsAgentId(setting, main)
     if (!ELEVENLABS_AGENT_ID_RE.test(agentId)) throw new VoiceTokenError('provider_not_enabled')
+    // Started before the token request, so it does not eat the token's lifetime (Dani 42470), and only with a saved voice.
+    const saved = setting(ELEVENLABS_VOICE_SETTING).trim()
+    const voiceCheck = savedVoice !== undefined && saved !== '' ? savedVoice({ key, agentId, voice: saved }) : undefined
     let res: { status: number; json: () => Promise<unknown> }
     try {
       res = await fetch(`${ELEVENLABS_API}/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`,
@@ -233,7 +257,11 @@ export const elevenLabsVoice: VoiceProviderAdapter = {
       throw new VoiceTokenError('provider_bad_reply')
     }
     const expiresInS = jwtSecondsLeft(b.token, Date.now())
-    return { provider: 'elevenlabs', token: b.token, ...(expiresInS === undefined ? {} : { expiresInS }), connect: { conversation_id: b.conversation_id } }
+    const voiceId = voiceCheck === undefined ? undefined : await voiceCheck
+    return {
+      provider: 'elevenlabs', token: b.token, ...(expiresInS === undefined ? {} : { expiresInS }),
+      connect: { conversation_id: b.conversation_id, ...(voiceId === undefined ? {} : { voice_id: voiceId }) },
+    }
   },
 }
 

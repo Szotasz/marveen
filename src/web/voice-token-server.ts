@@ -13,7 +13,7 @@ import { MxdDashError, type MxdDashCall, type MxdDashReply } from './mxd-dash.js
 import { VOICE_FIELD_RE, VoiceTokenError, type VoiceTokenGrant } from './voice-token.js'
 import { VOICE_LANGUAGES } from './voice-call-script.js'
 import type { VoiceOptions } from './voice-options.js'
-import { VOICE_MODEL_ID_RE, queryOk, type VoiceOptionsV2, type VoiceOptionsV2Request } from './voice-options-v2.js'
+import { VOICE_LISTEN_ID_RE, VOICE_MODEL_ID_RE, queryOk, type VoiceOptionsV2, type VoiceOptionsV2Request } from './voice-options-v2.js'
 import type { SaveAnswer, SettingsAsk } from './voice-settings-save.js'
 
 /** mxd holds a `voice_request_wait` for 20 s (marveen-mxd voice_token.rs WAIT_S): the call's own limit is above it. */
@@ -108,6 +108,9 @@ function readOptionsV2(id: string, r: Record<string, unknown>): VoiceRequest | n
     return true
   }
   if (!field('provider', (s) => PROVIDER_RE.test(s)) || !field('model', (s) => VOICE_MODEL_ID_RE.test(s)) || !field('query', queryOk)) return null
+  // GVOICEELCHOICE1211 (contract 42479 D0): mxd passes an app's v3 list request on as v 2 with this flag, so a
+  // dashboard from before it still answers a v 2 list. Only exactly true counts.
+  if (r.elevenlabs_voice === true) req.elevenlabsVoice = true
   return { kind: 'options', id, v: 2, req }
 }
 
@@ -120,6 +123,12 @@ const TRANSCRIBE_PROVIDER = 'openai'
  *  for OpenAI (Dani 40059 (2)). One out of shape is not served, so nothing is written: mxd lets none through. */
 function readSettings(id: string, r: Record<string, unknown>): VoiceRequest | null {
   const str = (x: unknown, re: RegExp): x is string => typeof x === 'string' && re.test(x)
+  // GVOICEELCHOICE1211 (contract 42479 D1): ElevenLabs has no model, so its request has no model key and no
+  // transcribe; its voice is in mxd's ElevenLabs shape. One with a model is refused (Dani 42470 c).
+  if (r.provider === 'elevenlabs') {
+    if (r.v !== 1 || !str(r.device, DEVICE_RE) || 'model' in r || 'transcribe' in r || !str(r.voice, VOICE_LISTEN_ID_RE)) return null
+    return { kind: 'settings', ask: { id, device: r.device, provider: r.provider, voice: r.voice } }
+  }
   if (r.v !== 1 || !str(r.device, DEVICE_RE) || !str(r.provider, PROVIDER_RE) || !str(r.model, VOICE_MODEL_ID_RE) || !str(r.voice, VOICE_FIELD_RE)) return null
   const ask: SettingsAsk = { id, device: r.device, provider: r.provider, model: r.model, voice: r.voice }
   if (r.transcribe !== undefined) {

@@ -6,8 +6,12 @@
 //
 // The rules, each with its source:
 //   - Closed key list, by provider (Dani 39500 (2), 40059 (2)): openai -> MODEL, VOICE, TRANSCRIBE_MODEL; gemini ->
-//     MODEL, VOICE. No key name comes from the request. VOICE_LIVE_PROVIDER, the vault ids and the *_VOICES lists
-//     are never written here. ElevenLabs is not_choosable, whatever the voice (Dani 40061 (3)).
+//     MODEL, VOICE; elevenlabs -> VOICE only, and a request for it carries no model (GVOICEELCHOICE1211, contract
+//     42471, 42479 D1; one with a model is refused, Dani 42470 c). No key name comes from the request.
+//     VOICE_LIVE_PROVIDER, the vault ids, the provider agent ids and the *_VOICES lists are never written here.
+//   - ElevenLabs' voice list says whether the voice may be chosen (voice-options-v2.ts providerLists): empty while a
+//     provider agent does not allow the override (not_choosable), null while that cannot be read (list_unavailable).
+//   - The owner's notice names an ElevenLabs voice by its id, never by the provider's free-text name (Dani 42473).
 //   - no_key: the provider's vault id names no vault entry, measured at the request (Dani 39500 (b)).
 //   - Validation against the install's own lists (voice-options-v2.ts providerLists, the version 2 list's reads):
 //     a new model in the model list, a new voice in the provider's voice list, a new transcription model in the
@@ -31,17 +35,18 @@
 //   - The same request id gets the same answer and writes once (Samu 93508, 3.).
 
 import { logger } from '../logger.js'
-import { OPENAI_VOICE_RE, GEMINI_VOICE_RE, type VoiceProviderAdapter } from './voice-token.js'
+import { ELEVENLABS_VOICE_SETTING, OPENAI_VOICE_RE, GEMINI_VOICE_RE, type VoiceProviderAdapter } from './voice-token.js'
 import type { VoiceOption } from './voice-options.js'
-import type { SaveLists } from './voice-options-v2.js'
+import { VOICE_LISTEN_ID_RE, type SaveLists } from './voice-options-v2.js'
 
 /** The settings each provider's choice may write: the closed list of the code, never of the request. */
-export const VOICE_SAVE_KEYS: Readonly<Record<string, { model: string; voice: string; transcribe?: string }>> = {
+export const VOICE_SAVE_KEYS: Readonly<Record<string, { model?: string; voice: string; transcribe?: string }>> = {
   openai: { model: 'VOICE_LIVE_OPENAI_MODEL', voice: 'VOICE_LIVE_OPENAI_VOICE', transcribe: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL' },
   gemini: { model: 'VOICE_LIVE_GEMINI_MODEL', voice: 'VOICE_LIVE_GEMINI_VOICE' },
+  elevenlabs: { voice: ELEVENLABS_VOICE_SETTING },
 }
 /** Each provider's voice shape (the registry's validate rule for its _VOICE). */
-const VOICE_SHAPE: Readonly<Record<string, RegExp>> = { openai: OPENAI_VOICE_RE, gemini: GEMINI_VOICE_RE }
+const VOICE_SHAPE: Readonly<Record<string, RegExp>> = { openai: OPENAI_VOICE_RE, gemini: GEMINI_VOICE_RE, elevenlabs: VOICE_LISTEN_ID_RE }
 
 /** mxd's SETTINGS_ERRORS (marveen-mxd voice_token.rs): the only codes a save answers with. `busy` is mxd's own. */
 export const SAVE_ERRORS = ['no_key', 'not_choosable', 'unknown_model', 'unknown_voice', 'list_unavailable', 'rate_limited', 'busy', 'write_failed', 'unknown_transcribe'] as const
@@ -54,8 +59,9 @@ export const SAVE_RATE_WINDOW_MS = 60_000
 export const SAVE_ANSWER_KEEP_MS = 10 * 60_000
 export const SAVE_ANSWERS_MAX = 64
 
-export interface SettingsAsk { id: string; device: string; provider: string; model: string; voice: string; transcribe?: string }
-export interface Saved { unchanged: boolean; provider: string; model: string; voice: string; transcribe?: string }
+/** `model`: absent exactly for a provider without one (ElevenLabs). */
+export interface SettingsAsk { id: string; device: string; provider: string; model?: string; voice: string; transcribe?: string }
+export interface Saved { unchanged: boolean; provider: string; model?: string; voice: string; transcribe?: string }
 export type SaveAnswer = { saved: Saved } | { error: SaveError }
 
 /** The rate counts and the answers kept per id: one per process. */
@@ -162,6 +168,8 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
   const keys = VOICE_SAVE_KEYS[ask.provider]
   const adapter = deps.adapters.find((a) => a.id === ask.provider)
   if (!keys || !adapter) return { error: 'not_choosable' }
+  // A model for a provider without one (or none for one with it) never reaches here (readSettings refuses it); held twice.
+  if ((keys.model === undefined) !== (ask.model === undefined)) return { error: 'not_choosable' }
   // A transcription model for a provider without one never reaches here (readSettings refuses it); held twice.
   if (ask.transcribe !== undefined && keys.transcribe === undefined) return { error: 'not_choosable' }
   const vaultId = adapter.secretId(deps.setting)
@@ -169,21 +177,21 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
   if (key === '') return { error: 'no_key' }
   if (!VOICE_SHAPE[ask.provider].test(ask.voice)) return { error: 'unknown_voice' }
 
-  const model = deps.stored(keys.model)
+  const model = keys.model === undefined ? null : deps.stored(keys.model)
   const voice = deps.stored(keys.voice)
   const transcribe = keys.transcribe === undefined ? null : deps.stored(keys.transcribe)
   // Dani 40059 a: kept only when byte-identical to a stored value.
   const kept = (asked: string, s: { value: string }) => s.value !== '' && asked === s.value
-  const modelKept = kept(ask.model, model)
+  const modelKept = model === null || kept(ask.model!, model)
   const voiceKept = kept(ask.voice, voice)
   const transcribeKept = ask.transcribe === undefined || (transcribe !== null && kept(ask.transcribe, transcribe))
-  const result: Saved = { unchanged: true, provider: ask.provider, model: ask.model, voice: ask.voice, ...(ask.transcribe === undefined ? {} : { transcribe: ask.transcribe }) }
+  const result: Saved = { unchanged: true, provider: ask.provider, ...(ask.model === undefined ? {} : { model: ask.model }), voice: ask.voice, ...(ask.transcribe === undefined ? {} : { transcribe: ask.transcribe }) }
   if (modelKept && voiceKept && transcribeKept) return { saved: result }
 
   const lists = await deps.lists(ask.provider, key)
   if (!modelKept) {
     if (lists.models === null) return { error: 'list_unavailable' }
-    if (!lists.models.includes(ask.model)) return { error: 'unknown_model' }
+    if (!lists.models.includes(ask.model!)) return { error: 'unknown_model' }
   }
   if (!voiceKept) {
     if (lists.voices === null) return { error: 'list_unavailable' }
@@ -199,10 +207,12 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
   const add = (what: Change['what'], k: string, s: { value: string; overridden: boolean }, after: string) => {
     if (after !== s.value) changes.push({ what, key: k, before: s.value, overridden: s.overridden, after })
   }
-  add('model', keys.model, model, ask.model)
+  if (keys.model !== undefined && model !== null) add('model', keys.model, model, ask.model!)
   add('voice', keys.voice, voice, ask.voice)
   if (ask.transcribe !== undefined && keys.transcribe !== undefined && transcribe !== null) add('transcribe', keys.transcribe, transcribe, ask.transcribe)
 
+  // The notices' voice names: ElevenLabs' are free text a stranger may have written (Dani 42473), so its id is used.
+  const named = ask.provider === 'elevenlabs' ? null : lists.voices
   // One unit: a failed write restores the ones before it.
   const written: Change[] = []
   for (const c of changes) {
@@ -221,7 +231,7 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
         for (const w of stuck) {
           try { deps.logChange(w.key, w.before, w.after, actor) } catch { /* the error line above names it */ }
         }
-        sendNotice(deps, stuckNotice(ask.provider, stuck, lists.voices, ask.device, when(deps.nowMs(), deps.timeZone)), 'stuck')
+        sendNotice(deps, stuckNotice(ask.provider, stuck, named, ask.device, when(deps.nowMs(), deps.timeZone)), 'stuck')
       }
       return { error: 'write_failed' }
     }
@@ -231,6 +241,6 @@ async function decide(ask: SettingsAsk, deps: VoiceSaveDeps): Promise<SaveAnswer
   for (const c of changes) {
     try { deps.logChange(c.key, c.before, c.after, actor) } catch { /* the write stands; the notice still goes */ }
   }
-  sendNotice(deps, savedNotice(ask.provider, changes, lists.voices, ask.device, when(deps.nowMs(), deps.timeZone)), 'saved')
+  sendNotice(deps, savedNotice(ask.provider, changes, named, ask.device, when(deps.nowMs(), deps.timeZone)), 'saved')
   return { saved: { ...result, unchanged: false } }
 }

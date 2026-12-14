@@ -141,6 +141,7 @@ describe('the save: what is written', () => {
     expect(VOICE_SAVE_KEYS).toEqual({
       openai: { model: 'VOICE_LIVE_OPENAI_MODEL', voice: 'VOICE_LIVE_OPENAI_VOICE', transcribe: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL' },
       gemini: { model: 'VOICE_LIVE_GEMINI_MODEL', voice: 'VOICE_LIVE_GEMINI_VOICE' },
+      elevenlabs: { voice: 'VOICE_LIVE_ELEVENLABS_VOICE' },
     })
   })
 })
@@ -283,7 +284,7 @@ describe('the save: the keep exemption (Dani 40059 a-c)', () => {
 })
 
 describe('the save: refusals, each with nothing written', () => {
-  it('ElevenLabs: not_choosable, whatever the voice, no list read (Dani 40061 3.)', async () => {
+  it('ElevenLabs WITH a model: not_choosable, whatever the voice, no list read (Dani 40061 3., 42470 c; the model-less save: voice-elevenlabs-choice.test.ts)', async () => {
     for (const voice of ['Fx0aBcDeFgHiJkLmNoPq', 'Zephyr']) {
       const r = rig()
       expect(await saveVoiceSettings(ask({ provider: 'elevenlabs', model: 'eleven-model', voice }), r.deps)).toEqual({ error: 'not_choosable' })
