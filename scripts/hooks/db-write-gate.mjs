@@ -1061,8 +1061,27 @@ function expandCallerVars(text, ctx = {}) {
   let src = String(text)
   if (ctx.configDir) src = src.replace(/\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR(?!\w)/g, String(ctx.configDir))
   if (ctx.projectDir) src = src.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR(?!\w)/g, String(ctx.projectDir))
+  // DBGATEEXPR1212 D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as F2 reads it, but
+  // only when that directory is known (no lost cd, no second possible directory) and the command never names PWD
+  // otherwise (ctx.pwdFree: no assignment, read, export, for or nameref of it). Else it stays unresolved: the closed side.
+  if (ctx.pwdFree === true && ctx.cwd && !ctx.cwdLost && !ctx.altCwd) {
+    src = src.replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, () => String(ctx.cwd))
+  }
   return src
 }
+// D1: a PWD that is not a plain `$PWD` / `${PWD}` reference (`PWD=`, `read PWD`, `${PWD/x/y}`, `declare -n r=PWD`)
+const PWD_NAMED_RX = /(?<![A-Za-z0-9_])PWD(?![A-Za-z0-9_])/
+const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, ''))
+// DBGATEEXPR1212 B1 (Dani 42943, Samu 42945): a tmux -t value is a target session, window or pane, never a file tmux
+// opens, so it is no path (`tmux capture-pane -p -t "agent-$a"`, also inside a `$(...)`). Only a -t among the flags
+// right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
+// nothing: a bare word or a double-quoted one of plain text and plain variables (no `$(`, backtick, quote or
+// parenthesis). Every other tmux word stays (the send-keys text, the pipe-pane command, a buffer file, a redirect).
+// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain).
+const TMUX_T_RX = /((?:^|[\s;&|(`])(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/g
+const tmuxTargetsBlanked = (text) => String(text).replace(TMUX_T_RX, (m, head) => head + 'TMUXTARGET')
+// B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
+const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
 function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
@@ -1305,7 +1324,7 @@ export function classifyWord(word, ctx, why) {
 
 function hitsIn(text, ctx) {
   const hits = []
-  for (const w of pathWords(text, ctx)) {
+  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(text) : text, ctx)) {
     if (!isCandidate(w, ctx)) continue
     const why = {}
     const c = classifyWord(w, ctx, why)
@@ -3910,6 +3929,10 @@ export function installFileDeny(command, opts = {}) {
   // INSTRWRITEEXEC1105: a printf/echo escape glued to a name (`scripts/hooks\\n`, `\\x2f`) hides it from the raw text, so
   // a command with a backslash is also read with its escapes decoded
   const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
+  // DBGATEEXPR1212 D1: $PWD is read as the segment's directory only when nothing in the command names PWD otherwise
+  ctx.pwdFree = pwdOnlyRead(cmd) && (!decoded || pwdOnlyRead(decoded))
+  // DBGATEEXPR1212 B1: a tmux -t value is read as no path only when nothing in the command gives tmux another meaning
+  ctx.tmuxPlain = !TMUX_REDEF_RX.test(cmd) && !(decoded && TMUX_REDEF_RX.test(decoded))
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false

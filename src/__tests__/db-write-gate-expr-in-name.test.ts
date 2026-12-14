@@ -218,6 +218,63 @@ describe('KNOWN PASSING: the name is in the expansion', () => {
   })
 })
 
+// B1 (Dani 42943, Samu 42945): a tmux -t value is a target, never a file tmux opens. The fleet's supervision reads
+// panes with `tmux ... -t agent-$a` (Samu 42919, class B); from an agent's own folder that word could spell its
+// agent-config.json, so the expression rule denied it. Only the -t value among the flags right after the subcommand.
+describe('B1: a tmux -t value is no path', () => {
+  it.each([
+    ['quoted, from the own folder', 'for a in iris boni; do tmux capture-pane -p -t "agent-$a" 2>/dev/null | tail -4; done', 'agent'],
+    ['unquoted, after other flags', 'tmux capture-pane -p -S -40 -t agent-$a', 'agent'],
+    ['an exact-match target', 'for d in /x/*/; do n=$(basename "$d"); tmux has-session -t "=agent-$n" 2>/dev/null || echo no; done', 'agent'],
+    ['inside a substitution', "pid=$(tmux list-panes -t agent-$a -F '#{pane_pid}' 2>/dev/null | head -1)", 'agent'],
+    ['inside a quoted substitution', 'echo "## $a $(tmux display -p -t agent-$a x)"', 'agent'],
+    ['a literal protected name as the target names no file either', 'tmux capture-pane -p -t ../store/autonomy-config.json', 'work'],
+  ])('ALLOW %s', (_why, command, where) => {
+    expect(allowed(command, where)).toBe(true)
+  })
+  it.each([
+    ['the send-keys text', 'tmux send-keys -t x "cp a ../store/autonomy-config.json" Enter'],
+    ['an unquoted send-keys key after the first one', 'tmux send-keys -t x cp -t ../store/autonomy-config.json a Enter'],
+    ['a -t after the first send-keys key', 'tmux send-keys cp -t ../store/autonomy-config.json a Enter'],
+    ['a -t value that runs a command', 'tmux capture-pane -p -t "$(cp /tmp/a ../store/autonomy-config.json)"'],
+    ['the pipe-pane command', "tmux pipe-pane -t x 'cat > ../store/autonomy-config.json'"],
+    ['a buffer file', 'tmux save-buffer -b x ../store/autonomy-config.json'],
+    ['a redirect on the tmux line', 'tmux capture-pane -p -t x > ../store/autonomy-config.json'],
+    ['a function named tmux', 'tmux() { cp /tmp/a "$3"; }; tmux x -t ../store/autonomy-config.json'],
+    ['an alias named tmux', "alias tmux='cp /tmp/a'; tmux x -t ../store/autonomy-config.json"],
+    ['a PATH set', 'export PATH=/tmp/bin:$PATH; tmux x -t ../store/autonomy-config.json'],
+    ['stated limit: a -t after a flag value is not read as a target', "tmux list-panes -F '#{x}' -t ../store/autonomy-config.json"],
+  ])('DENY %s', (_why, command) => {
+    expect(denied(command, 'work')).toBe(true)
+  })
+})
+
+// D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as the F2 check reads it. Unknown
+// (a lost cd) or named otherwise in the command (assigned, read, exported, a nameref, a pattern substitution): it stays
+// an unresolved expansion, the closed side.
+describe('D1: $PWD is the segment\'s directory when that is known', () => {
+  it.each([
+    ['a checker script\'s argument (Samu 42919, class D)', 'python3 -B /tmp/check.py "$PWD/index.html" /tmp/shots', 'work'],
+    ['braced', 'python3 -B /tmp/check.py "${PWD}/index.html"', 'work'],
+    ['after a known cd', 'cd @ROOT@/work && python3 -B /tmp/check.py "$PWD/index.html"', 'agent'],
+    ['a write into an unprotected folder', 'echo x > "$PWD/out.txt"', 'work'],
+  ])('ALLOW %s', (_why, command, where) => {
+    expect(allowed(command, where)).toBe(true)
+  })
+  it.each([
+    ['a protected file under it', 'echo x > "$PWD/autonomy-config.json"', 'store'],
+    ['after a cd to the root', 'cd @ROOT@ && python3 chk.py "$PWD/store/autonomy-config.json"', 'work'],
+    ['after a cd to an unknown place', 'cd "$X" && python3 chk.py "$PWD/store/autonomy-config.json"', 'work'],
+    ['assigned in the command', 'PWD=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
+    ['read in the command', 'read PWD < /tmp/p; echo x > "$PWD/autonomy-config.json"', 'work'],
+    ['exported in the command', 'export PWD=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
+    ['a nameref to it', 'declare -n r=PWD; r=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
+    ['a pattern substitution of it', 'echo x > "${PWD/work/store}/autonomy-config.json"', 'work'],
+  ])('DENY %s', (_why, command, where) => {
+    expect(denied(command, where)).toBe(true)
+  })
+})
+
 describe('the file tools: a `$` there is a literal character', () => {
   const tool = (file: string, o: Record<string, unknown>) => gateDecision('Write', { file_path: fill(file), content: 'x' }, { ...o, cwd: agentDir })
   it('a file with a `$` in its name in the agent\'s own folder passes', () => {
