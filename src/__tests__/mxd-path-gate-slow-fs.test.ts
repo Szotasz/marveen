@@ -154,7 +154,11 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
     const children = existsSync(pids) ? readFileSync(pids, 'utf-8').trim().split('\n').filter(Boolean).map(Number) : []
     return { r, ms, log: existsSync(log) ? readFileSync(log, 'utf-8') : '', children }
   }
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+  // A zombie is an exited child waiting for its parent to reap it (a VM's PID 1 can take over a second): kill(pid, 0)
+  // still succeeds on it, so ask ps for the state; `ps` exits non-zero once the pid is gone.
+  const alive = (pid: number) => {
+    try { return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf-8' }).trim().startsWith('Z') } catch { return false }
+  }
 
   it('a harmless read: exit 0, no denial, inside the launcher limit, the resolver child gone, one log line without the command', () => {
     const { r, ms, log, children } = hook(`ls ${slow}/docs`)
