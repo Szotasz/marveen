@@ -4504,8 +4504,9 @@ function renderCodexCli(s, note) {
   if (note) lines.push(note)
   if (!s) { state.textContent = lines.join(' ') || t('agents.codexCli.err_check'); btn.hidden = true; return }
   if (s.installing || codexCliInstalling) lines.push(t('agents.codexCli.installing'))
-  // CODEXINSTFOLLOW1214: no pin in this installation, nothing to install or compare against
-  else if (s.pinned === null) { if (!note) lines.push(t('agents.codexCli.err_pin_missing')) }
+  // CODEXINSTFOLLOW1214: no pin in this installation, nothing to install or compare against; with MARVEEN_CODEX_BIN
+  // set the launch runs the owner's binary, so the env line says it (Samu 43186)
+  else if (s.pinned === null) { if (!s.canInstall) lines.push(t('agents.codexCli.env_set')); else if (!note) lines.push(t('agents.codexCli.err_pin_missing')) }
   else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : !s.version ? t('agents.codexCli.unknown_env') : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
   else if (s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
   else if (s.found && s.version) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
