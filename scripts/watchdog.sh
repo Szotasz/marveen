@@ -463,7 +463,7 @@ for AGENT_DIR in "$INSTALL_DIR/agents"/*/; do
   CODE_MODE_ENV="$(agent_code_mode_env "$AGENT_ID" "$AGENT_DIR")"
   # PREFIXCACHE1213: same opt-in marker as excludeDynamicPromptFlag() in agent-process.ts, so a respawn here starts the agent as the dashboard would.
   EXCLUDE_DYNAMIC_FLAG=""
-  if [ -f "$AGENT_DIR/.exclude-dynamic-prompt" ]; then EXCLUDE_DYNAMIC_FLAG=" --exclude-dynamic-system-prompt-sections"; fi
+  if [ -e "$AGENT_DIR/.exclude-dynamic-prompt" ]; then EXCLUDE_DYNAMIC_FLAG=" --exclude-dynamic-system-prompt-sections"; fi
   if ! SANDBOX_FLAG="$(agent_sandbox_flag "$AGENT_ID")"; then
     echo "$(timestamp) [watchdog] $AGENT_ID: not started: bash-sandbox settings could not be produced (fail-closed, BASH_SANDBOX_AGENTS)" >> "$LOG"
     continue

@@ -2764,7 +2764,9 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
 // PREFIXCACHE1213: opt-in per agent (a marker file in its dir) for the CLI's --exclude-dynamic-system-prompt-sections, which moves
 // cwd/env/memory paths/git status out of the system prompt so a fresh session can read the prompt prefix from cache. A trial
 // switch: remove the file to go back. shortcut: the dashboard start path and the sub-agent respawn in scripts/watchdog.sh carry
-// it; the remote launch (ssh-tmux.ts) and the main session restart (channel-monitor.ts) do not, add it there if the trial is kept.
+// it; these do not (add the flag there if the trial is kept): the remote launch (ssh-tmux.ts:166), the worker launch
+// (agent-worker.ts:1127) and every main-session respawn (channel-monitor.ts:1308, stuck-modal-guard.sh:592, channels.sh:2021 and
+// :2123, channel-watchdog.sh:402).
 export function excludeDynamicPromptFlag(name: string): string {
   return existsSync(join(agentDir(name), '.exclude-dynamic-prompt')) ? '--exclude-dynamic-system-prompt-sections ' : ''
 }
