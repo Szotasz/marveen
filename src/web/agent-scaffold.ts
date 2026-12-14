@@ -16,7 +16,7 @@ import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
@@ -4217,7 +4217,7 @@ export function scaffoldAgentDir(name: string) {
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
     const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
-    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name })
+    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
   }
 }
 
