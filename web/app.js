@@ -4504,15 +4504,17 @@ function renderCodexCli(s, note) {
   if (note) lines.push(note)
   if (!s) { state.textContent = lines.join(' ') || t('agents.codexCli.err_check'); btn.hidden = true; return }
   if (s.installing || codexCliInstalling) lines.push(t('agents.codexCli.installing'))
-  else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
-  else if (s.found && s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
-  else if (s.found) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
+  else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : !s.version ? t('agents.codexCli.unknown_env') : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
+  else if (s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
+  else if (s.found && s.version) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
+  else if (s.found) lines.push(t('agents.codexCli.unknown'))
   else lines.push(t('agents.codexCli.missing'))
   state.textContent = lines.join(' ')
-  const offer = s.canInstall && !(s.found && s.current)
+  // no button at or above the pinned version (Dani 43064, D3); an unknown version is offered the install
+  const offer = s.canInstall && !s.current
   btn.hidden = !offer
   btn.disabled = !!(s.installing || codexCliInstalling)
-  if (offer && s.pinned) btn.textContent = t(s.found ? 'agents.codexCli.update_btn' : 'agents.codexCli.install_btn', { pinned: s.pinned })
+  if (offer && s.pinned) btn.textContent = t(s.version ? 'agents.codexCli.update_btn' : 'agents.codexCli.install_btn', { pinned: s.pinned })
 }
 async function refreshCodexCliBox() {
   try {
@@ -4533,6 +4535,7 @@ document.getElementById('agentCodexCliBtn').addEventListener('click', async () =
     const res = await fetch('/api/codex-cli/install', { method: 'POST' })
     s = await res.json().catch(() => null)
     if (res.status === 403) note = t('agents.codexCli.err_owner')
+    else if (res.status === 409) note = t('agents.codexCli.err_busy')
     else if (s && s.lastError) note = t('agents.codexCli.err_' + s.lastError)
     else if (s && s.found && s.current) note = t('agents.codexCli.installed', { version: s.version })
     else if (!res.ok) note = t('agents.codexCli.err_check')

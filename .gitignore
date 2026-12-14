@@ -174,5 +174,5 @@ local-hooks/
 
 # CODEXINSTALL1214: the Codex CLI the dashboard installs (npm ci from scripts/codex-cli), and its swap folders
 /.codex-cli/
-/.codex-cli.staging-*/
+/.codex-cli.tmp-*/
 /.codex-cli.old-*/

@@ -1,21 +1,26 @@
 // CODEXINSTALL1214 (owner decision 2026-12-14 18:30): the Codex CLI, installed and updated from the dashboard.
 //
 // The install goes into the install root's own `.codex-cli/` folder, without root rights, on macOS and Linux alike:
-// `npm ci --ignore-scripts` from the package.json and package-lock.json in scripts/codex-cli/. The lockfile pins the
-// version AND the integrity (sha512) of the package and of every platform package, and npm ci checks them; the request
-// carries nothing (no version, package name or path). One install runs at a time. The page gets an error class, never
-// npm's output (a registry line may hold a credential from the owner's .npmrc).
+// `npm ci --ignore-scripts --include=optional` from the package.json and package-lock.json in scripts/codex-cli/. The
+// lockfile pins the version AND the integrity (sha512) of the package and of every platform package, and npm ci checks
+// them (--include=optional: an `omit=optional` in the owner's .npmrc would drop the platform binary). The request
+// carries nothing (no version, package name or path). One install runs at a time; a second one is refused (busy).
+// The page gets an error class, never npm's output (a registry line may hold a credential from the owner's .npmrc).
 //
 // Measured 2026-12-14 (card CODEXINSTALL1214, 43053): npm ci of the pinned lock runs on macOS and on Linux as a
 // non-root user; under the relay profile (macOS seatbelt) the codex under `.codex-cli/` starts, the same under store/
-// does not, and the relay box cannot write `.codex-cli/`. NOT measured: the Linux bwrap relay box.
+// does not, and the relay box cannot write `.codex-cli/`. A stated limit, NOT measured: the Linux bwrap relay box.
 //
-// Which codex a launch uses (codexBinForLaunch): MARVEEN_CODEX_BIN when the owner set it, else the own install when it
-// is there, else `codex` on PATH. The own install comes before PATH, or an update could not win over an older global one.
+// Which codex a launch uses (resolveCodexBin, the one source): MARVEEN_CODEX_BIN when the owner set it, else the own
+// install when it is there, else `codex` on PATH. The own install comes before PATH, or an update could not win over an
+// older global one. The dashboard resolves the order and hands the launcher and the login the resolved path as
+// MARVEEN_CODEX_BIN (codexBinForLaunch), so the status compares the very binary a launch runs.
+// The own install is used only when `.codex-cli` itself is a real folder (lstat: a link there is not followed) and the
+// binary's realpath stays inside its realpath (Dani 43064, D1).
 
 import { spawn, execFile } from 'node:child_process'
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { delimiter, join, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { logger } from '../logger.js'
 
@@ -67,22 +72,33 @@ export function resolveCodexBin(env: NodeJS.ProcessEnv = process.env, paths: Cod
     const bin = set.includes('/') ? (isExecutable(set) ? set : null) : onPath(set, env.PATH)
     return bin ? { bin, source: 'env' } : null
   }
-  const own = ownCodexBin(paths)
-  if (isExecutable(own)) return { bin: own, source: 'own' }
+  if (ownInstallUsable(paths)) return { bin: ownCodexBin(paths), source: 'own' }
   const found = onPath('codex', env.PATH)
   return found ? { bin: found, source: 'path' } : null
 }
 
-/** The value a Codex launch and login get as their binary: the owner's MARVEEN_CODEX_BIN, the own install, or `codex`. */
-export function codexBinForLaunch(env: NodeJS.ProcessEnv = process.env, paths: CodexCliPaths = defaultCodexCliPaths()): string {
-  if (env.MARVEEN_CODEX_BIN) return env.MARVEEN_CODEX_BIN
-  const own = ownCodexBin(paths)
-  return isExecutable(own) ? own : 'codex'
+/** `.codex-cli` is a real folder (a link there is not followed), and its codex is executable with a realpath inside it. */
+export function ownInstallUsable(paths: CodexCliPaths): boolean {
+  try {
+    if (!lstatSync(paths.installDir).isDirectory()) return false
+    const bin = ownCodexBin(paths)
+    if (!isExecutable(bin)) return false
+    return realpathSync(bin).startsWith(realpathSync(paths.installDir) + sep)
+  } catch {
+    return false
+  }
 }
 
-/** x.y.z out of `codex --version` ("codex-cli 0.177.4"), or null. */
+/** The binary a Codex launch and login get, as MARVEEN_CODEX_BIN: the resolved path; when none resolves, the owner's
+ *  value or `codex`, so the launcher reports the missing binary in its own words. */
+export function codexBinForLaunch(env: NodeJS.ProcessEnv = process.env, paths: CodexCliPaths = defaultCodexCliPaths()): string {
+  return resolveCodexBin(env, paths)?.bin ?? (env.MARVEEN_CODEX_BIN || 'codex')
+}
+
+/** x.y.z out of `codex --version` ("codex-cli 0.177.4"), or null for anything else (a pre-release, another output):
+ *  that is an unknown version. */
 export function parseCodexVersion(out: string): string | null {
-  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(out))
+  const m = /^codex-cli (\d+)\.(\d+)\.(\d+)$/.exec(String(out).trim())
   return m ? `${m[1]}.${m[2]}.${m[3]}` : null
 }
 
@@ -96,16 +112,29 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-export type CodexInstallError = 'env_override' | 'npm_missing' | 'npm_failed' | 'timeout' | 'version_mismatch' | 'swap_failed' | 'pin_missing'
+export type CodexInstallError =
+  | 'env_override' | 'pin_missing' | 'unsafe_dir' | 'npm_missing'
+  | 'network' | 'integrity' | 'no_space' | 'npm_failed' | 'timeout'
+  | 'version_mismatch' | 'swap_failed' | 'install_failed'
+
+/** The error class of a failed npm ci, from its stderr (which stays on the server, never logged or answered). */
+export function classifyNpmFailure(stderr: string): CodexInstallError {
+  const s = String(stderr)
+  if (/\bEINTEGRITY\b/.test(s)) return 'integrity'
+  if (/\bENOSPC\b/.test(s)) return 'no_space'
+  if (/\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ESOCKETTIMEDOUT)\b/.test(s)) return 'network'
+  return 'npm_failed'
+}
 
 export interface CodexCliStatus {
-  /** A codex the launch would use was found and answered --version. */
+  /** A codex the launch would use was found. */
   found: boolean
   source: CodexBinSource | null
   path: string | null
+  /** Its x.y.z; null when it is unknown (no answer to --version, a pre-release, another output). */
   version: string | null
   pinned: string
-  /** found, and its version is at least the pinned one */
+  /** found, its version known, and at least the pinned one (numerically) */
   current: boolean
   /** The dashboard installs or updates (no MARVEEN_CODEX_BIN set by the owner). */
   canInstall: boolean
@@ -118,12 +147,15 @@ export interface CodexCliDeps {
   paths: CodexCliPaths
   /** Runs `<bin> --version`; resolves its stdout, rejects on failure. */
   version: (bin: string) => Promise<string>
-  /** Runs `npm ci ...` in cwd; resolves the exit code (or 'timeout' / 'missing'). */
-  npmCi: (cwd: string) => Promise<number | 'timeout' | 'missing'>
+  /** Runs `npm ci ...` in cwd; resolves the exit code (or 'timeout' / 'missing') and stderr (for the error class). */
+  npmCi: (cwd: string) => Promise<{ code: number | 'timeout' | 'missing'; stderr: string }>
 }
 
 const VERSION_TIMEOUT_MS = 10_000
 const NPM_TIMEOUT_MS = 5 * 60_000
+const STDERR_CAP = 64 * 1024
+
+export const NPM_CI_ARGS = ['ci', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund', '--loglevel=error'] as const
 
 // Only what npm needs to reach the registry; no install secret rides along.
 function npmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -143,11 +175,15 @@ export const defaultCodexCliDeps = (): CodexCliDeps => ({
   }),
   npmCi: (cwd) => new Promise((resolve) => {
     const npm = onPath('npm', process.env.PATH)
-    if (!npm) { resolve('missing'); return }
-    const child = spawn(npm, ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd, env: npmEnv(process.env), stdio: ['ignore', 'ignore', 'ignore'] })
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout') }, NPM_TIMEOUT_MS)
-    child.on('error', () => { clearTimeout(timer); resolve('missing') })
-    child.on('exit', (code) => { clearTimeout(timer); resolve(code ?? 1) })
+    if (!npm) { resolve({ code: 'missing', stderr: '' }); return }
+    const child = spawn(npm, [...NPM_CI_ARGS], { cwd, env: npmEnv(process.env), stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    child.stderr?.on('data', (b: Buffer) => { if (stderr.length < STDERR_CAP) stderr += b.toString('utf-8') })
+    let timedOut = false
+    // on the time limit npm is killed, and the result waits for its exit, so the staging folder is removed after it
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, NPM_TIMEOUT_MS)
+    child.on('error', () => { clearTimeout(timer); resolve({ code: 'missing', stderr: '' }) })
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code: timedOut ? 'timeout' : (code ?? 1), stderr }) })
   }),
 })
 
@@ -161,23 +197,23 @@ export async function codexCliStatus(deps: CodexCliDeps = defaultCodexCliDeps())
   if (at) {
     try { version = parseCodexVersion(await deps.version(at.bin)) } catch { version = null }
   }
-  const found = at !== null && version !== null
   return {
-    found,
+    found: at !== null,
     source: at?.source ?? null,
     path: at?.bin ?? null,
     version,
     pinned,
-    current: found && compareVersions(version!, pinned) >= 0,
+    current: version !== null && compareVersions(version, pinned) >= 0,
     canInstall: !deps.env.MARVEEN_CODEX_BIN,
     installing: inflight !== null,
     lastError,
   }
 }
 
-/** Installs (or updates to) the pinned Codex CLI into `.codex-cli/`. A second call while one runs joins it. */
-export function installCodexCli(deps: CodexCliDeps = defaultCodexCliDeps()): Promise<CodexCliStatus> {
-  if (inflight) return inflight
+/** Installs (or updates to) the pinned Codex CLI into `.codex-cli/`. While one runs, another call is refused: null
+ *  (the route answers 409). */
+export function installCodexCli(deps: CodexCliDeps = defaultCodexCliDeps()): Promise<CodexCliStatus> | null {
+  if (inflight) return null
   inflight = (async () => {
     lastError = await runInstall(deps)
     if (lastError) logger.warn({ error: lastError }, 'codex cli install failed')
@@ -192,17 +228,23 @@ async function runInstall(deps: CodexCliDeps): Promise<CodexInstallError | null>
   let pinned: string
   try { pinned = pinnedCodexVersion(deps.paths) } catch { return 'pin_missing' }
   if (!existsSync(join(pinDir, 'package-lock.json'))) return 'pin_missing'
-  // A fresh folder next to the install: npm ci fills it, and only a working codex of the pinned version replaces the
-  // installed one.
-  const staging = `${installDir}.staging-${process.pid}-${Date.now()}`
+  // D1: `.codex-cli` is a real folder or not there; a link (or a file) in its place is refused, not followed or replaced.
   try {
-    mkdirSync(staging, { recursive: true })
+    if (!lstatSync(installDir).isDirectory()) return 'unsafe_dir'
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return 'unsafe_dir'
+  }
+  // A fresh folder in the same parent (.codex-cli.tmp-*): npm ci fills it, and only a working codex of exactly the
+  // pinned version replaces the installed one.
+  let staging: string | null = null
+  try {
+    staging = mkdtempSync(`${installDir}.tmp-`)
     copyFileSync(join(pinDir, 'package.json'), join(staging, 'package.json'))
     copyFileSync(join(pinDir, 'package-lock.json'), join(staging, 'package-lock.json'))
-    const rc = await deps.npmCi(staging)
-    if (rc === 'missing') return 'npm_missing'
-    if (rc === 'timeout') return 'timeout'
-    if (rc !== 0) return 'npm_failed'
+    const { code, stderr } = await deps.npmCi(staging)
+    if (code === 'missing') return 'npm_missing'
+    if (code === 'timeout') return 'timeout'
+    if (code !== 0) return classifyNpmFailure(stderr)
     let got: string | null = null
     try { got = parseCodexVersion(await deps.version(ownCodexBin({ pinDir, installDir: staging }))) } catch { got = null }
     if (got !== pinned) return 'version_mismatch'
@@ -217,8 +259,10 @@ async function runInstall(deps: CodexCliDeps): Promise<CodexInstallError | null>
     }
     rmSync(old, { recursive: true, force: true })
     return null
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOSPC' ? 'no_space' : 'install_failed'
   } finally {
-    rmSync(staging, { recursive: true, force: true })
+    if (staging) rmSync(staging, { recursive: true, force: true })
   }
 }
 
