@@ -263,9 +263,12 @@ function mainAgentConfigDirRoot(): string[] {
 
 // CODEXRELAYOWNCFG1213: the other Claude logins the product itself points at. These are every configDir-mode plan in
 // store/claude-plans.json (any of them can be rotated in for the main agent or named by an agent), and every agent's
-// own claudeConfigDir outside agents/ (inside it, the agents/ root already hides it). The files are read here rather
-// than through claude-plans.ts / agent-config.ts, which import this module. A missing or unreadable file, bad JSON or
-// an invalid path adds nothing, as the launcher would not use it either.
+// own claudeConfigDir. The files are read here rather than through claude-plans.ts / agent-config.ts, which import
+// this module. A missing or unreadable file, bad JSON or an invalid path adds nothing, as the launcher would not use
+// it either. CODEXRELAYOWNCFG2-1213: a claudeConfigDir inside agents/ is listed too, because a link there can point
+// out of agents/ and the sandbox reads the target by its real path; the physical pair is added by the caller. The
+// default agents/<name>/.claude-config (used with no claudeConfigDir) is listed when its real path is outside the
+// real agents/ root; one that cannot be resolved (a link loop) points at nothing readable and adds nothing.
 function claudeLoginDirRoots(): string[] {
   const home = homedir()
   const readJson = (path: string): unknown => {
@@ -284,7 +287,11 @@ function claudeLoginDirRoots(): string[] {
   for (const name of names.sort()) {
     const raw = (readJson(join(agentsRoot, name, 'agent-config.json')) as { claudeConfigDir?: unknown } | null)?.claudeConfigDir
     const dir = typeof raw === 'string' ? expandAndValidateConfigDir(raw, home) : null
-    if (dir && !resolve(dir).startsWith(agentsRoot + sep)) dirs.push(dir)
+    if (dir) dirs.push(dir)
+    const own = join(agentsRoot, name, '.claude-config')
+    try {
+      if (!codexPhysicalPath(own).startsWith(codexPhysicalPath(agentsRoot) + sep)) dirs.push(own)
+    } catch { /* unresolvable: nothing readable behind it */ }
   }
   return dirs
 }

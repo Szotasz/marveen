@@ -5084,7 +5084,260 @@ export function readerRunGap(command, opts = {}) {
 // Refs #2974, #2975: how deep a shell code inside a shell code is still read (bash -c "sh -c '...'"); deeper denies.
 const SHELL_CODE_DEPTH = 8
 
-function decide(toolName, toolInput, opts = {}, depth = 0) {
+// DBGATEANSIC1212: the shell rewrites $'...' (ANSI-C quoting) and $"..." (bash's locale quoting) before the program
+// sees its words, but every reading below takes the quotes off and keeps the `$`, and the word splitter keeps the escapes
+// as written. So the command is judged a second and a third time, as bash and as zsh would hand it on: each span
+// replaced by its decoded text in plain single quotes. A deny in any reading denies. The two shells differ (measured,
+// bash 3.2 and zsh 5.9): zsh drops the backslash of an escape it does not know (\c among them), reads a \x with no hex
+// digit as a NUL and $"..." as a `$` followed by "..."; bash keeps the backslash and reads $"..." as "..." (bash 3.2
+// has no \u or \U either: decoding them anyway only adds a deny). A NUL ends the span's text in bash, and the word goes
+// on after the span; in zsh it ends the whole argument, and the rest of the word is not passed on.
+const ANSI_C_SIMPLE = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' }
+export function decodeAnsiC(body, shell) {
+  const s = String(body ?? '')
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\' || i + 1 >= s.length) { out += s[i]; continue }
+    const n = s[++i]
+    const rest = s.slice(i + 1)
+    let m
+    if (Object.hasOwn(ANSI_C_SIMPLE, n)) out += ANSI_C_SIMPLE[n]
+    else if ((m = /^[0-7]{1,3}/.exec(s.slice(i)))) { out += String.fromCharCode(parseInt(m[0], 8) & 0xff); i += m[0].length - 1 }
+    else if (n === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(rest))) { out += String.fromCharCode(parseInt(m[0], 16)); i += m[0].length }
+    else if ((n === 'u' || n === 'U') && (m = (n === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(rest))) {
+      const cp = parseInt(m[0], 16)
+      out += cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+      i += m[0].length
+    } else if (n === 'c' && shell !== 'zsh') out += i + 1 < s.length ? String.fromCharCode(s.charCodeAt(++i) & 0x1f) : '\\'
+    else if (n === 'x' && shell === 'zsh') out += '\0' // zsh reads a \x with no hex digit as a NUL
+    else out += shell === 'zsh' ? n : '\\' + n
+  }
+  const nul = out.indexOf('\0')
+  return nul < 0 ? { text: out, cut: false } : { text: out.slice(0, nul), cut: true }
+}
+
+// The $'...' and $"..." spans the shell expands, with their offsets in the command: at the top level, in a command
+// substitution ($(...), `...`, also inside "..." and an unquoted-tag heredoc body), never inside '...', "...", a quoted
+// heredoc body or a comment, where they are literal text. null: the quoting does not resolve here, or the scan meets a
+// form it does not follow (a heredoc word other than 'TAG', "TAG" or a plain name): it does not read on past it.
+const HEREDOC_START_RX = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"\\$`]*)"|([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/
+export function ansiCSpans(command, hereBodies = null) {
+  const src = String(command ?? '')
+  const spans = []
+  // heredocs announced on the current line: their bodies start after its newline, in order
+  const pending = []
+  const bodies = (i) => {
+    while (pending.length) {
+      const { tag, quoted, tabs } = pending.shift()
+      // the end line is the tag alone; after <<- leading tabs are stripped first (the shell's rule, nothing looser)
+      const endRx = new RegExp(`^${tabs ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
+      const rel = endRx.exec(src.slice(i))
+      if (!rel) return -1
+      if (!quoted && dquoted(i, i + rel.index) < 0) return -1
+      if (!quoted && hereBodies) hereBodies.push([i, i + rel.index])
+      i += rel.index + rel[0].length
+      if (src[i] === '\n') i++
+    }
+    return i
+  }
+  // shell context from i until `stop` (')' of a $(...) or a (...), '}' of a ${...}, ']' of a $[...], or the end); returns
+  // the index of the stop. `noHere`: arithmetic and ${...}, where << is not a heredoc.
+  const shell = (i, stop, noHere = false) => {
+    while (i < src.length) {
+      const c = src[i]
+      if (stop && c === stop) return i
+      if (c === '\n' && pending.length) { i = bodies(i + 1); if (i < 0) return -1; continue }
+      if (c === '\\') { i += 2; continue }
+      if (src.startsWith('<<<', i)) { i += 3; continue }
+      if (!noHere && src.startsWith('<<', i)) {
+        const here = HEREDOC_START_RX.exec(src.slice(i))
+        if (!here) return -1
+        pending.push({ tag: here[2] ?? here[3] ?? here[4], quoted: here[2] != null || here[3] != null, tabs: here[1] === '-' })
+        i += here[0].length
+        continue
+      }
+      if (c === "'") { const e = src.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && (src[i + 1] === "'" || src[i + 1] === '"')) {
+        const q = src[i + 1]
+        let j = i + 2
+        if (q === "'") { while (j < src.length && src[j] !== "'") j += src[j] === '\\' ? 2 : 1; if (j >= src.length) return -1 }
+        else { j = dquoted(i + 2, src.length, true); if (j < 0) return -1 }
+        spans.push({ start: i, end: j + 1, kind: q === "'" ? 'ansi' : 'locale', body: src.slice(i + 2, j) })
+        i = j + 1
+        continue
+      }
+      if (c === '"') { const e = dquoted(i + 1, src.length, true); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')', src[i + 2] === '('); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '{') { const e = shell(i + 2, '}', true); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && src[i + 1] === '[') { const e = shell(i + 2, ']', true); if (e < 0) return -1; i = e + 1; continue }
+      // a (...) nests: its ) is not the one of an enclosing $(...); (( )) is arithmetic
+      if (c === '(') { const e = shell(i + 1, ')', noHere || src[i + 1] === '('); if (e < 0) return -1; i = e + 1; continue }
+      // a case inside (...): its patterns end in an unpaired ), which this scan does not pair (zsh does; bash 3.2 does not)
+      if (stop === ')' && /^case\s/.test(src.slice(i, i + 5)) && (i === 0 || /[\s;&|()]/.test(src[i - 1]))) return -1
+      if (c === '`') { const e = backtick(i); if (e < 0) return -1; i = e + 1; continue }
+      // a # that begins a word starts a comment: after a blank or any operator character, ( and ) among them
+      if (c === '#' && (i === 0 || /[\s;&|()<>]/.test(src[i - 1]))) { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue }
+      i++
+    }
+    return stop ? -1 : i
+  }
+  // `...` from i: the shell finds the closing backtick first (only a backslash escapes one), then reads the body as a
+  // command of its own, a # at its start a comment. A backslash before $ ` \ or " in the body is removed first: with
+  // one there and a $' or $" in the body, the spans are not where the text has them (undecidable).
+  const backtick = (i) => {
+    let e = i + 1
+    while (e < src.length && src[e] !== '`') e += src[e] === '\\' ? 2 : 1
+    if (e >= src.length) return -1
+    const body = src.slice(i + 1, e)
+    if (pending.length && body.includes('\n')) return -1
+    if (/\\[$`\\"]/.test(body)) return /\$['"]/.test(body) ? -1 : e
+    const inner = ansiCSpans(body)
+    if (inner == null) return -1
+    for (const x of inner) spans.push({ ...x, start: x.start + i + 1, end: x.end + i + 1 })
+    return e
+  }
+  // "..." (or an unquoted-tag heredoc body) from i: a $(...) or `...` inside is shell context. With `close`, the index
+  // of the closing `"`; without, the body runs to `end`.
+  const dquoted = (i, end, close = false) => {
+    while (i < end) {
+      const c = src[i]
+      if (close && c === '"') return i
+      if (c === '\\') { i += 2; continue }
+      if (c === '$' && src[i + 1] === '(') { const e = shell(i + 2, ')'); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '`') { const e = backtick(i); if (e < 0) return -1; i = e + 1; continue }
+      i++
+    }
+    return close ? -1 : i
+  }
+  return shell(0, null) < 0 ? null : spans
+}
+
+// Every $'...' and $"..." in the text, with no quoting state: a plain left-to-right search. Where the shell would have
+// read one as literal text, a reading made from it can only add a deny; where the scan above lost the shell's quoting
+// state, it still finds the span (Samu's review of #3507). A $ after an odd number of backslashes is never a span's
+// start, in any quoting, so it is left out.
+// Every $ is tried as a start, also one inside another span's text, so a span cannot hide the next one's opening.
+const ANSI_C_LOOSE_RX = /(?<=(?:^|[^\\])(?:\\\\)*)\$(?:'((?:\\[\s\S]|[^'\\])*)'|"((?:\\[\s\S]|[^"\\])*)")/y
+export function ansiCLooseSpans(command) {
+  const src = String(command ?? '')
+  const out = []
+  for (let i = src.indexOf('$'); i >= 0; i = src.indexOf('$', i + 1)) {
+    ANSI_C_LOOSE_RX.lastIndex = i
+    const m = ANSI_C_LOOSE_RX.exec(src)
+    if (m) out.push({ start: i, end: i + m[0].length, kind: m[1] != null ? 'ansi' : 'locale', body: m[1] ?? m[2] })
+  }
+  return out
+}
+
+// The context-free spans as sets that do not overlap: one set per span, holding it and, left to right, every other span
+// that overlaps nothing already taken. Sets alike are given once.
+function looseSets(loose) {
+  const sets = new Map()
+  const apart = (a, b) => a.end <= b.start || b.end <= a.start
+  for (const s of loose) {
+    const set = []
+    for (const x of loose) if (x === s || (apart(x, s) && set.every((y) => apart(x, y)))) set.push(x)
+    sets.set(set.map((x) => `${x.start}:${x.end}`).join(','), set)
+  }
+  return [...sets.values()]
+}
+
+// At most this many sets of spans are read (the scan's and the context-free ones), from at most this many context-free
+// spans: a command that needs more is denied rather than read in part. In the replay of the sub-agents' recorded
+// traffic no command needed more than one set, or more than eight spans.
+const ANSI_C_MAX_SETS = 8
+const ANSI_C_MAX_LOOSE = 256
+
+// The command as bash and as zsh hand it on, or null when it holds no span. Two from the scan's spans; when the
+// context-free search finds other spans, two more from those. A span that does not resolve ('undecidable') is denied by
+// the caller: the shell may still read it (a quoting this scan does not follow), and its name is unknown.
+export function ansiCReadings(command) {
+  const src = String(command ?? '')
+  // a backslash-newline between $ and the quote is removed before the quote is read
+  if (/\$(?:\\\r?\n)+['"]/.test(src)) return 'undecidable'
+  // On the text alone, whatever the scan or the heredoc reader reads: where the shell removes a backslash before $ (in
+  // "...", a backtick, the body of a heredoc with an unquoted word), a later shell that reads the result as code (a -c,
+  // watch, tmux, a shell fed the heredoc) sees a span where the command shows \$'...', \$\'...\' or \$\"...\". A \$"
+  // is such a span only inside a backtick or a heredoc body (in "..." its quote ends the string). Any << counts: the
+  // word is not read here.
+  if (/(?:^|[^\\])(?:\\\\)*\\\$(?:'|\\['"])/.test(src)) return 'undecidable'
+  if ((src.includes('`') || /(?<!<)<<(?!<)/.test(src)) && /(?:^|[^\\])(?:\\\\)*\\\$['"]/.test(src)) return 'undecidable'
+  if (!src.includes("$'") && !src.includes('$"')) return null
+  const spans = ansiCSpans(src)
+  if (spans == null) return 'undecidable'
+  const key = (set) => set.map((x) => `${x.start}:${x.end}`).join(',')
+  const loose = ansiCLooseSpans(src)
+  if (loose.length > ANSI_C_MAX_LOOSE) return 'undecidable'
+  const sets = [spans, ...looseSets(loose).filter((set) => key(set) !== key(spans))]
+  if (sets.length > ANSI_C_MAX_SETS) return 'undecidable'
+  const out = []
+  for (const set of sets) {
+    if (!set.length) continue
+    const r = readingsOf(src, set, set !== spans)
+    if (r === 'undecidable') return r
+    out.push(...r)
+  }
+  return out.length ? out : null
+}
+
+// The bash and the zsh reading of `src` with the given spans decoded. A context-free $"..." stays as written in the zsh
+// reading (zsh keeps the $ as a letter): rewritten, its quote would land in a quoting the search did not see.
+// DBGATEANSIC1212: the command with the body of every heredoc with an unquoted word as the shell hands it to the program
+// it feeds: a backslash before $ ` \ and a backslash-newline removed (a shell that reads the body as code sees a
+// $'...' where the command shows \$'...'). A backslash-newline that ends a body is kept: removed, it would join the body
+// with its end line. The command itself when nothing changes, or when the scan does not follow it (the text-alone rule in
+// ansiCReadings then decides).
+export function heredocBodiesExpanded(command) {
+  const src = String(command ?? '')
+  if (!src.includes('<<') || !/\\[$`\\\n]/.test(src)) return src
+  const here = []
+  if (ansiCSpans(src, here) == null) return src
+  let out = src
+  for (const [a, b] of here.sort((x, y) => y[0] - x[0])) {
+    const body = src.slice(a, b)
+    const keep = /(?:^|[^\\])(?:\\\\)*\\\r?\n$/.test(body) ? body.match(/\\\r?\n$/)[0].length : 0
+    const head = body.slice(0, body.length - keep).replace(/\\(?:([$`\\])|\r?\n)/g, '$1')
+    out = out.slice(0, a) + head + body.slice(body.length - keep) + out.slice(b)
+  }
+  return out
+}
+
+function readingsOf(src, spans, loose = false) {
+  const quote = (t) => "'" + t.replaceAll("'", "'\\''") + "'"
+  // where the word that goes on at `i` ends; -1 when this scan cannot tell (a substitution or a double quote in it)
+  const wordEnd = (i) => {
+    while (i < src.length) {
+      const c = src[i]
+      if (/[\s;&|<>()]/.test(c)) return i
+      if (c === '\\') { i += 2; continue }
+      if (c === "'") { const e = src.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue }
+      if (c === '$' && (src[i + 1] === "'" || src[i + 1] === '"')) { const s = spans.find((x) => x.start === i); if (!s) return -1; i = s.end; continue }
+      if (c === '"' || c === '`' || (c === '$' && src[i + 1] === '(')) return -1
+      i++
+    }
+    return i
+  }
+  const readings = []
+  for (const sh of ['bash', 'zsh']) {
+    let out = ''
+    let at = 0
+    for (const s of spans) {
+      if (s.start < at) continue // in the rest of a word a NUL already ended
+      out += src.slice(at, s.start)
+      at = s.end
+      if (s.kind === 'locale' && loose && sh === 'zsh') { out += src.slice(s.start, s.end); continue }
+      if (s.kind === 'locale') { out += sh === 'zsh' ? `'$'"${s.body}"` : `"${s.body}"`; continue }
+      const d = decodeAnsiC(s.body, sh)
+      out += quote(d.text)
+      // zsh: the NUL ends the argument, the rest of the word is dropped (bash: only the span's text ends there)
+      if (d.cut && sh === 'zsh') { at = wordEnd(s.end); if (at < 0) return 'undecidable' }
+    }
+    readings.push(out + src.slice(at))
+  }
+  return readings
+}
+
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -5096,6 +5349,21 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
   }
   if (name === 'Bash') {
     const command = String(toolInput?.command ?? '')
+    // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too. A reading
+    // is not read again (one level: its spans are already decoded); the shell code inside it is, from its own top level.
+    const readings = reading ? null : ansiCReadings(command)
+    if (readings === 'undecidable') return { deny: true, reason: 'install-file' }
+    for (const text of readings ?? []) {
+      const r = decide('Bash', { ...toolInput, command: text }, opts, depth, true)
+      if (r.deny) return r
+    }
+    // ...and as the programs its unquoted-word heredocs feed get them (the code a shell reads from such a body is then
+    // judged with its own readings, below)
+    const expanded = reading ? command : heredocBodiesExpanded(command)
+    if (expanded !== command) {
+      const r = decide('Bash', { ...toolInput, command: expanded }, opts, depth, true)
+      if (r.deny) return r
+    }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (subOnly() && keychainLoginWrite(command)) return { deny: true, reason: 'subagent-keychain' }

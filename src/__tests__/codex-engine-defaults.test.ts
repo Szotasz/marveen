@@ -574,7 +574,7 @@ describe('relay secret read roots', () => {
     expect(codexRelayFilesystemEntries(WS, RELAY.codexHome)).toEqual(entries)
   })
 
-  it('T6 hides every configDir plan and every agent claudeConfigDir outside agents/, lexically and physically', () => {
+  it('T6 hides every configDir plan and every agent claudeConfigDir, lexically and physically', () => {
     projectRoot = tmp()
     const base = codexRelaySecretReadRoots()
     expect(base).toHaveLength(19)
@@ -601,12 +601,45 @@ describe('relay secret read roots', () => {
     cfg('invalid', JSON.stringify({ claudeConfigDir: '~other/x' }))
     mkdirSync(join(agents, 'empty'))
     expect(codexRelaySecretReadRoots()).toEqual([...base,
-      join(USER_HOME, 'plan-a'), linked, '/marveen-owncfg/amy-login', join(USER_HOME, 'zed-login')])
+      join(USER_HOME, 'plan-a'), linked, '/marveen-owncfg/amy-login', join(agents, 'inside', '.claude-config'),
+      join(USER_HOME, 'zed-login')])
     const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
     expect(entries).toContainEqual([linked, 'none'])
     expect(entries).toContainEqual([physical, 'none'])
     expect(() => codexRelayFilesystemEntries(join(physical, 'ws'), RELAY.codexHome))
       .toThrow(`relay sandbox profile refuses workspace ${join(physical, 'ws')}: it is inside ${physical}`)
+  })
+
+  // CODEXRELAYOWNCFG2-1213: a config dir inside agents/ that is a link out of it; the sandbox reads the target by its real path.
+  it('T7 hides the real target of a claudeConfigDir or a default .claude-config that links out of agents/', () => {
+    projectRoot = tmp()
+    const base = codexRelaySecretReadRoots()
+    const agents = join(projectRoot, 'agents')
+    const outField = tmp()
+    const outDefault = tmp()
+    const outAgent = tmp()
+    mkdirSync(join(agents, 'field'), { recursive: true })
+    symlinkSync(outField, join(agents, 'field', 'login'))
+    writeFileSync(join(agents, 'field', 'agent-config.json'), JSON.stringify({ claudeConfigDir: join(agents, 'field', 'login') }))
+    mkdirSync(join(agents, 'deflink'))
+    symlinkSync(outDefault, join(agents, 'deflink', '.claude-config'))
+    mkdirSync(join(outAgent, '.claude-config'))
+    symlinkSync(outAgent, join(agents, 'agentlink'))
+    mkdirSync(join(agents, 'loop'))
+    symlinkSync(join(agents, 'loop', '.claude-config'), join(agents, 'loop', '.claude-config'))
+    mkdirSync(join(agents, 'plain', '.claude-config'), { recursive: true })
+    mkdirSync(join(agents, 'inner', 'sub'), { recursive: true })
+    symlinkSync(join(agents, 'inner', 'sub'), join(agents, 'inner', '.claude-config'))
+    writeFileSync(join(agents, 'stray-file'), '')
+    expect(codexRelaySecretReadRoots()).toEqual([...base,
+      join(agents, 'agentlink', '.claude-config'), join(agents, 'deflink', '.claude-config'), join(agents, 'field', 'login')])
+    const ws = join(agents, 'deflink')
+    const entries = codexRelayFilesystemEntries(ws, RELAY.codexHome)
+    for (const target of [outField, outDefault, join(outAgent, '.claude-config')]) expect(entries).toContainEqual([target, 'none'])
+    expect(entries).toContainEqual([ws, 'write'])
+    expect(entries).toContainEqual([join(ws, '.claude-config'), 'none'])
+    expect(() => codexRelayFilesystemEntries(join(outDefault, 'ws'), RELAY.codexHome))
+      .toThrow(`relay sandbox profile refuses workspace ${join(outDefault, 'ws')}: it is inside ${outDefault}`)
   })
 
   it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {

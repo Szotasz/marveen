@@ -33,6 +33,7 @@ import { readUpdatingTrace } from '../agent-package/update.js'
 import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
+import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin } from '../codex-login.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import {
@@ -2497,6 +2498,64 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { ok: true })
     } else {
       json(res, { error: 'Request not found or already resolved' }, 404)
+    }
+    return true
+  }
+
+  // CODEXLOGIN1213 (CODEXCHGATE1213 D): the Codex login of a Codex agent, in its own Codex home.
+  //   GET    /api/agents/:name/codex-login            -> { loggedIn, device }   (never a key, never auth.json content)
+  //   POST   /api/agents/:name/codex-login/device     -> starts device auth, { url, code } for the owner's browser
+  //   DELETE /api/agents/:name/codex-login/device     -> stops a waiting device login
+  //   POST   /api/agents/:name/codex-login/api-key    -> { apiKey }: the typed key goes to codex's stdin, never stored
+  // Owner-only, before any lookup: the device code and the API key are sign-in material, and the login binds the agent
+  // to an account of the caller's choosing.
+  const CODEX_API_KEY_MAX = 1024
+  const codexLoginMatch = path.match(/^\/api\/agents\/([^/]+)\/codex-login(?:\/(device|api-key))?$/)
+  if (codexLoginMatch) {
+    const name = decodeURIComponent(codexLoginMatch[1])
+    const sub = codexLoginMatch[2] ?? ''
+    const allowed = (sub === '' && method === 'GET') || (sub === 'device' && (method === 'POST' || method === 'DELETE')) || (sub === 'api-key' && method === 'POST')
+    if (!allowed) { json(res, { error: 'Method not allowed' }, 405); return true }
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex login of an agent needs the dashboard login (an owner session).')
+      return true
+    }
+    if (isMainChannelsAgent(name) || !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    const engineConfig = readAgentEngineConfigSafe(name)
+    if (engineConfig.engine !== 'codex' || !engineConfig.codexConfigDir) {
+      json(res, { error: 'This agent does not run on Codex.' }, 400)
+      return true
+    }
+    // A shared seat (codexIdentity=overrides) is one home for several agents: a login there would sign them all in.
+    if (engineConfig.codexIdentity === 'overrides') {
+      json(res, { error: 'This agent uses a shared Codex home; its login is not changed from here.' }, 400)
+      return true
+    }
+    const home = engineConfig.codexConfigDir
+    try {
+      if (sub === '') { json(res, codexLoginStatus(home)); return true }
+      if (sub === 'device' && method === 'DELETE') { json(res, { ok: true, cancelled: cancelCodexDeviceLogin(home) }); return true }
+      if (sub === 'device') {
+        const device = await startCodexDeviceLogin(home)
+        json(res, { ok: device.status === 'pending', device }, device.status === 'pending' ? 200 : 502)
+        return true
+      }
+      const raw = await readBodyOrRefuse(req, res)
+      if (raw === null) return true
+      let data: unknown
+      try { data = JSON.parse(raw.toString() || '{}') } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+      const fields = checkConfigPutFields(data, ['apiKey'])
+      if (!fields.ok) { json(res, { error: fields.message, rejected: fields.rejected, known: ['apiKey'] }, 400); return true }
+      // the key typed on the owner's page (Marveen 96823: as a Claude Code agent's key); no answer or log line names it
+      const given = (data as { apiKey?: unknown }).apiKey
+      const apiKey = typeof given === 'string' ? given.trim() : ''
+      if (!apiKey) { json(res, { error: 'apiKey is required: the Codex API key.' }, 400); return true }
+      if (apiKey.length > CODEX_API_KEY_MAX) { json(res, { error: `The API key is longer than ${CODEX_API_KEY_MAX} characters.` }, 400); return true }
+      const r = await codexApiKeyLogin(home, apiKey)
+      json(res, r.ok ? { ok: true, loggedIn: true } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+    } catch (err) {
+      logger.error({ name, err: (err as Error).message }, 'codex login failed')
+      json(res, { error: (err as Error).message }, 500)
     }
     return true
   }
