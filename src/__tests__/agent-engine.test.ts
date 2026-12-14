@@ -574,6 +574,23 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
     })
 
+    // Ábel's review 6324102333: the length check, pinned for a MISSING line too.
+    it('an earlier render missing its last filesystem line is refused and left as it was', () => {
+      const home = homeWith('relay-ownw-short-', h => {
+        const lines = oldFor(h).split('\n')
+        const start = lines.findIndex(l => l.trim().startsWith('[permissions.') && l.trim().endsWith('.filesystem]'))
+        let end = start + 1
+        while (end < lines.length && !lines[end].trim().startsWith('[')) end++
+        let last = end - 1
+        while (last > start && lines[last].trim() === '') last--
+        lines.splice(last, 1)
+        return lines.join('\n')
+      })
+      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    })
+
     it('a seat that already has the lines is left byte for byte', () => {
       const home = homeWith('relay-ownw-new-', freshFor)
       const before = readFileSync(join(home, 'config.toml'))
