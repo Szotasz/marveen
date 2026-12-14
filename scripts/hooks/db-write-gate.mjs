@@ -1074,6 +1074,34 @@ function expandCallerVars(text, ctx = {}) {
 // D1: a PWD that is not a plain `$PWD` / `${PWD}` reference (`PWD=`, `read PWD`, `${PWD/x/y}`, `declare -n r=PWD`)
 const PWD_NAMED_RX = /(?<![A-Za-z0-9_])PWD(?![A-Za-z0-9_])/
 const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, ''))
+// D1 (Dani 42969/42972): every $PWD in the command is expanded by the OUTER shell. A $PWD in single quotes (also
+// `$'...'`), an escaped `\$PWD`, or one in a heredoc body is expanded by another shell, perhaps in another directory
+// (`env -C DIR sh -c '... $PWD ...'`, `tmux new-window -c DIR '...'`): then no $PWD of the command is resolved.
+function pwdOuterOnly(text) {
+  if (!/PWD/.test(String(text))) return true
+  // a heredoc body is read without the quote scan: a PWD in any body (or an unclosed heredoc) resolves none
+  const s = withoutHeredocs(text)
+  if (s === null || (s.match(/PWD/g) ?? []).length !== (String(text).match(/PWD/g) ?? []).length) return false
+  const isPwd = (i) => s.startsWith('${PWD}', i) || (s.startsWith('$PWD', i) && !/[A-Za-z0-9_]/.test(s[i + 4] ?? ''))
+  const st = ['c']
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i], top = st[st.length - 1]
+    if (top === 's') { if (ch === "'") st.pop(); else if (isPwd(i)) return false; continue }
+    if (ch === '\\') { if (isPwd(i + 1)) return false; i++; continue }
+    if (top === 'd') {
+      if (ch === '"') st.pop()
+      else if (ch === '$' && s[i + 1] === '(') { st.push('c'); i++ }
+      else if (ch === '`') st.push('b')
+      continue
+    }
+    if (ch === "'") st.push('s')
+    else if (ch === '"') st.push('d')
+    else if (ch === '`') { if (top === 'b') st.pop(); else st.push('b') }
+    else if (ch === '(') st.push('c')
+    else if (ch === ')' && top === 'c' && st.length > 1) st.pop()
+  }
+  return true
+}
 // DBGATEEXPR1212 B1 (Dani 42943, Samu 42945): a tmux -t value is a target session, window or pane, never a file tmux
 // opens, so it is no path (`tmux capture-pane -p -t "agent-$a"`, also inside a `$(...)`). Only a -t among the flags
 // right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
@@ -3961,7 +3989,7 @@ export function installFileDeny(command, opts = {}) {
   // a command with a backslash is also read with its escapes decoded
   const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
   // DBGATEEXPR1212 D1: $PWD is read as the segment's directory only when nothing in the command names PWD otherwise
-  ctx.pwdFree = pwdOnlyRead(cmd) && (!decoded || pwdOnlyRead(decoded))
+  ctx.pwdFree = pwdOnlyRead(cmd) && (!decoded || pwdOnlyRead(decoded)) && pwdOuterOnly(cmd) && (!decoded || pwdOuterOnly(decoded))
   // DBGATEEXPR1212 B1: a tmux -t value is read as no path only when nothing in the command gives tmux another meaning
   ctx.tmuxPlain = !TMUX_REDEF_RX.test(cmd) && !(decoded && TMUX_REDEF_RX.test(decoded))
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative

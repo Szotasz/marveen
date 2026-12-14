@@ -267,6 +267,11 @@ describe('B1: a tmux -t value is no path', () => {
     ['behind sudo', 'sudo tmux x -t ../store/autonomy-config.json'],
     ['a separator inside quotes is no command position', 'python3 w.py "; tmux x -t ../store/autonomy-config.json"'],
     ['a separator inside single quotes is no command position', "python3 w.py '(tmux x -t ../store/autonomy-config.json'"],
+    // Dani 42969: tmux as a SOURCE file of a GNU copier, whose -t is the target directory (develop denies these)
+    ['gcp with tmux as a source, -t the hooks folder', 'gcp tmux a -t ../scripts/hooks /tmp/evil.mjs'],
+    ['ginstall with tmux as a source', 'ginstall tmux a -t ../scripts/hooks /tmp/evil.mjs'],
+    ['gmv with tmux as a source', 'gmv tmux a -t ../scripts/hooks /tmp/evil.mjs'],
+    ['gln with tmux as a source', 'gln -s tmux a -t ../scripts/hooks /tmp/evil.mjs'],
   ])('DENY %s', (_why, command) => {
     expect(denied(command, 'work')).toBe(true)
   })
@@ -281,6 +286,8 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['braced', 'python3 -B /tmp/check.py "${PWD}/index.html"', 'work'],
     ['after a known cd', 'cd @ROOT@/work && python3 -B /tmp/check.py "$PWD/index.html"', 'agent'],
     ['a write into an unprotected folder', 'echo x > "$PWD/out.txt"', 'work'],
+    // a heredoc that holds no PWD does not stop the outer $PWD (Boni's checker scripts are written by a heredoc first)
+    ['after a quoted heredoc without PWD', `cat > /tmp/c.py <<'EOF'\nprint("don't")\nEOF\npython3 -B /tmp/c.py "$PWD/index.html"`, 'work'],
   ])('ALLOW %s', (_why, command, where) => {
     expect(allowed(command, where)).toBe(true)
   })
@@ -298,6 +305,15 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['two zsh :h modifiers, unquoted', 'echo x > $PWD:h:h/store/autonomy-config.json', 'agent'],
     ['a zsh :h modifier as a script argument', 'python3 chk.py "$PWD:h/store/autonomy-config.json"', 'work'],
     ['a zsh :t modifier', 'echo x > "$PWD:t/../store/autonomy-config.json"', 'work'],
+    // Dani 42969/42972: a $PWD another shell expands, perhaps in another directory, resolves no $PWD of the command
+    ['single-quoted, under env -C', `env -C @ROOT@ sh -c 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['single-quoted, under genv -C', `genv -C @ROOT@ sh -c 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['single-quoted, a tmux window in another directory', `tmux new-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['escaped in double quotes, under env -C', 'env -C @ROOT@ sh -c "cp /tmp/a \\$PWD/store/autonomy-config.json"', 'work'],
+    ['in a quoted heredoc, under env -C', `env -C @ROOT@ sh <<'EOF'\ncp /tmp/a "$PWD/store/autonomy-config.json"\nEOF`, 'work'],
+    ['an ANSI-C quote', "env -C @ROOT@ sh -c $'cp /tmp/a $PWD/store/autonomy-config.json'", 'work'],
+    ['an unquoted heredoc body, under env -C', `env -C @ROOT@ sh <<EOF\ncp /tmp/a "\\$PWD/store/autonomy-config.json"\nEOF`, 'work'],
+    ['an unclosed heredoc', `cat > /tmp/c.py <<'EOF'\nprint(1)\ncp /tmp/a "$PWD/../store/autonomy-config.json"`, 'work'],
   ])('DENY %s', (_why, command, where) => {
     expect(denied(command, where)).toBe(true)
   })
