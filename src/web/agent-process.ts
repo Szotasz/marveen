@@ -2761,6 +2761,13 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureSoulSection(name)
 }
 
+// PREFIXCACHE1213: opt-in per agent (a marker file in its dir) for the CLI's --exclude-dynamic-system-prompt-sections, which moves
+// cwd/env/memory paths/git status out of the system prompt so a fresh session can read the prompt prefix from cache. A trial
+// switch: remove the file to go back. shortcut: only the dashboard start path carries it, not the watchdog respawn scripts.
+export function excludeDynamicPromptFlag(name: string): string {
+  return existsSync(join(agentDir(name), '.exclude-dynamic-prompt')) ? '--exclude-dynamic-system-prompt-sections ' : ''
+}
+
 // CODEMODEFLAG1119: the launch piece for the per-agent Code Mode switch. Empty when off: the variable is then only
 // unset (unsetTokens in startAgentProcess), so an agent without codeMode launches exactly as before apart from that.
 export function codeModeLaunchEnv(enabled: boolean): string {
@@ -4034,7 +4041,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
