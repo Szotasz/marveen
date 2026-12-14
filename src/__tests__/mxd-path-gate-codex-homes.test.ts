@@ -126,8 +126,10 @@ describe('an owner-set Codex home from the engine boundary store', () => {
       i: { engine: 'codex', codexConfigDir: C() },
       j: { engine: 'claude', pending: ['engine'], codexConfigDir: '/opt/pending-home' },
       k: { engine: 'claude' },
+      // The launcher trims the value before it starts the agent, so the gate lists the trimmed folder too (Geri 97283).
+      l: { engine: 'codex', codexConfigDir: '/opt/trailing-home  ' },
     } })
-    expect(homes()).toEqual([...base, C(), '/opt/pending-home'])
+    expect(homes()).toEqual([...base, C(), '/opt/pending-home', '/opt/trailing-home'])
   })
 
   it('denies it like the default folder: by path, by a recursive read of its parent, by the file tools', () => {
@@ -162,5 +164,8 @@ describe('an owner-set Codex home from the engine boundary store', () => {
     expect(gateDecision('mcp__x__y', big('own-codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
     expect(gateDecision('mcp__x__y', big('.codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
     expect(gateDecision('mcp__x__y', big('codex/auth.json'), o)).toEqual({ deny: false })
+    // The same early branch also judges the Gromzo spool by its own name rule (Geri 97283).
+    expect(gateDecision('mcp__x__y', big('store/codex-gromzo/cx/spool/x.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('store/codex-gromz/x.json'), o)).toEqual({ deny: false })
   })
 })
