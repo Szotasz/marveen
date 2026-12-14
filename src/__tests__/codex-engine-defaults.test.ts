@@ -642,6 +642,55 @@ describe('relay secret read roots', () => {
       .toThrow(`relay sandbox profile refuses workspace ${join(outDefault, 'ws')}: it is inside ${outDefault}`)
   })
 
+  // CODEXRELAYROOTBOUND1214: an agent's folder is writable from its relay box. A config dir that is or holds the install
+  // root, agents/, an agent's folder or HOME would hide every relay workspace, and one that cannot be resolved would make
+  // the caller fail closed: neither is listed, each with a warning. A narrow dir is still listed.
+  it('T8 does not list an agent config dir that is or holds the install, agents/, an agent folder or HOME, nor an unresolvable one', () => {
+    projectRoot = tmp()
+    const home = tmp()
+    vi.stubEnv('HOME', home)
+    const base = codexRelaySecretReadRoots()
+    const warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+    const agents = join(projectRoot, 'agents')
+    const agent = (name: string) => { mkdirSync(join(agents, name), { recursive: true }); return join(agents, name) }
+    const field = (name: string, dir: string) => writeFileSync(join(agent(name), 'agent-config.json'), JSON.stringify({ claudeConfigDir: dir }))
+    const link = (name: string, target: string) => symlinkSync(target, join(agent(name), '.claude-config'))
+    const victim = agent('victim')
+    link('l-root', projectRoot)
+    link('l-slash', '/')
+    link('l-home', home)
+    link('l-agents', agents)
+    field('f-root', projectRoot)
+    field('f-slash', '/')
+    field('f-tilde', '~')
+    field('f-home', home)
+    field('f-sibling', victim)
+    symlinkSync(join(agent('f-loop'), 'loop'), join(agents, 'f-loop', 'loop'))
+    field('f-loop', join(agents, 'f-loop', 'loop'))
+    symlinkSync(projectRoot, join(agent('f-nested'), 'sub'))
+    field('f-nested', join(agents, 'f-nested', 'sub'))
+    // An agent folder that is itself a link: the field names its real target.
+    const linkedVictimReal = tmp()
+    mkdirSync(agents, { recursive: true })
+    symlinkSync(linkedVictimReal, join(agents, 'linked-victim'))
+    field('f-linked-real', linkedVictimReal)
+    const narrowField = tmp()
+    const narrowLink = tmp()
+    field('ok-field', narrowField)
+    link('ok-link', narrowLink)
+    // linked-victim's own .claude-config resolves outside agents/ (inside its real folder, not holding it): hidden (#3522).
+    expect(codexRelaySecretReadRoots()).toEqual([...base, join(agents, 'linked-victim', '.claude-config'), narrowField,
+      join(agents, 'ok-link', '.claude-config')])
+    for (const ws of [victim, join(agents, 'linked-victim'), join(agents, 'l-root'), join(agents, 'f-root')]) {
+      const entries = codexRelayFilesystemEntries(ws, RELAY.codexHome)
+      expect(entries).toContainEqual([ws, 'write'])
+      expect(entries).toContainEqual([narrowField, 'none'])
+      expect(entries).toContainEqual([narrowLink, 'none'])
+    }
+    expect(new Set(warn.mock.calls.map(c => (c[0] as { agent?: string }).agent))).toEqual(new Set(['l-root', 'l-slash', 'l-home',
+      'l-agents', 'f-root', 'f-slash', 'f-tilde', 'f-home', 'f-sibling', 'f-loop', 'f-nested', 'f-linked-real']))
+  })
+
   it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {
     projectRoot = tmp()
     const base = codexRelaySecretReadRoots()
