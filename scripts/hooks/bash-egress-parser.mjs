@@ -125,6 +125,8 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync, openS
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve, basename, relative } from 'node:path'
 import { spawn } from 'node:child_process'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { homedir } from 'node:os'
 import { maskInertLiterals } from '../self-pace-gate.mjs'
 
@@ -300,8 +302,17 @@ export function measureOnly(command, measureHosts) {
 //   route (-x/--proxy/--resolve/--connect-to), command (--exec*), extra input (-a/--batch-file,
 //   --load-info-json), external program (--downloader*), or server-chosen name (-O/-J). An option
 //   not on the list is enough to fall through.
-// - exactly one URL: https, a public host (not local, not private), no userinfo, no port, no curl
-//   glob characters.
+// - exactly one URL of at most DOWNLOAD_URL_MAX characters: https, a DNS name (not local, not
+//   private), no userinfo, no port, no curl glob characters. The length cap bounds what one call can
+//   carry OUT in its path and query; with the hourly count it bounds the class as an outbound channel.
+// - the name RESOLVES to public addresses only, checked by the hook (resolvePublic): one loopback,
+//   private, link-local, CGNAT, unique-local, multicast, reserved or metadata address and the command
+//   leaves the class. The residual is DNS rebinding: curl resolves the name again, and a name whose
+//   answer changes between the two lookups is not caught.
+// - redirects (-L) are followed only with --proto-redir =https, and the redirect TARGET is not
+//   checked by the hook: a public host may still redirect to an internal one that speaks TLS. The
+//   owner accepted this residual in writing (PR #3263, 2026-12-14), because the owner's own short
+//   links resolve through a redirector; yt-dlp follows redirects by itself in any case.
 // - -o is required, once, and the file lands under <root>/agents/<agent>/letoltesek/ or under
 //   /tmp/claude-<uid>/ (the agent's scratchpad), with no `..`, no dot-named path element below the
 //   root and no symlink on the way, so a download can never overwrite a setting, a persona, .env or
@@ -390,8 +401,9 @@ export function downloadTarget(p, cwd, roots) {
   }
   return null
 }
+export const DOWNLOAD_URL_MAX = 400
 function downloadUrl(url) {
-  if (typeof url !== 'string' || !url.startsWith('https://') || /[\s\\[\]{}'"`<>^|]/.test(url)) return null
+  if (typeof url !== 'string' || url.length > DOWNLOAD_URL_MAX || !url.startsWith('https://') || /[\s\\[\]{}'"`<>^|]/.test(url)) return null
   let u
   try { u = new URL(url) } catch { return null }
   if (u.protocol !== 'https:' || u.username || u.password || u.port || !u.hostname) return null
@@ -415,7 +427,8 @@ const DL_CURL_VALUES = new Map([
 ])
 // -L follows a redirect to plain http too, so a public redirector could turn the download into a GET
 // on a loopback port this gate keeps closed (an agent browser's DevTools port, CDPSUTI1126). A
-// redirect is therefore allowed only with --proto-redir =https (those ports do not speak TLS).
+// redirect is therefore allowed only with --proto-redir =https (those ports do not speak TLS). The
+// target host itself is not checked (the owner-accepted residual above).
 const followsRedirect = (a) => a === '--location' || (DL_CURL_CLUSTER.test(a) && a.includes('L'))
 const DL_YTDLP_FLAGS = new Set(['--no-playlist', '--write-subs', '--write-auto-subs', '--skip-download',
   '--write-thumbnail', '--write-info-json', '-q', '--quiet', '--no-progress', '--no-warnings', '--no-cache-dir',
@@ -478,6 +491,74 @@ export function downloadOnly(command, agent, cwd, roots = agent ? downloadRoots(
   if (!yt && w.some(followsRedirect) && !w.some((a, k) => a === '--proto-redir' && w[k + 1] === '=https')) return null
   const u = downloadUrl(url)
   return u ? { tool: w[0], ...u, out } : null
+}
+// The addresses no download may reach: loopback, private, link-local (169.254.169.254, the cloud
+// metadata address, included), CGNAT (100.100.100.200, another metadata address, included), unique-
+// local (fd00:ec2::254 included), multicast, and the reserved and special-purpose ranges. An IPv6
+// address that carries an IPv4 one (mapped, NAT64, 6to4) is judged by the IPv4 address it carries.
+const INTERNAL_V4 = new BlockList()
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]]) INTERNAL_V4.addSubnet(net, bits, 'ipv4')
+const INTERNAL_V6 = new BlockList()
+for (const [net, bits] of [['::', 128], ['::1', 128], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['fc00::', 7],
+  ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) INTERNAL_V6.addSubnet(net, bits, 'ipv6')
+// The 16 bytes of an IPv6 address, or null.
+function v6Bytes(a) {
+  let s = a
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s)
+  if (v4) {
+    if (!isIPv4(v4[1])) return null
+    const [p, q, r, t] = v4[1].split('.').map(Number)
+    s = s.slice(0, -v4[1].length) + ((p << 8) | q).toString(16) + ':' + ((r << 8) | t).toString(16)
+  }
+  const [head, tail] = s.split('::')
+  const hp = head ? head.split(':') : []
+  const tp = tail ? tail.split(':') : []
+  const groups = s.includes('::') ? [...hp, ...Array(8 - hp.length - tp.length).fill('0'), ...tp] : hp
+  if (groups.length !== 8) return null
+  return groups.flatMap((g) => { const n = parseInt(g, 16); return [n >> 8, n & 255] })
+}
+export function isInternalAddress(addr) {
+  const a = String(addr ?? '').toLowerCase().replace(/%.*$/, '')
+  if (isIPv4(a)) return INTERNAL_V4.check(a, 'ipv4')
+  if (!isIPv6(a)) return true // not an address: never public
+  if (INTERNAL_V6.check(a, 'ipv6')) return true
+  const b = v6Bytes(a)
+  if (!b) return true
+  const v4 = (o) => b.slice(o, o + 4).join('.')
+  const zero = (from, to) => b.slice(from, to).every((x) => x === 0)
+  if (zero(0, 10) && b[10] === 255 && b[11] === 255) return INTERNAL_V4.check(v4(12), 'ipv4') // ::ffff:a.b.c.d
+  if (zero(0, 12)) return true // ::a.b.c.d, the deprecated compatible form
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return INTERNAL_V4.check(v4(12), 'ipv4') // 64:ff9b::/96
+  if (b[0] === 0x20 && b[1] === 0x02) return INTERNAL_V4.check(v4(2), 'ipv4') // 2002::/16, 6to4
+  return false
+}
+// The host's addresses when every one is public, null otherwise (no answer, an error, a timeout, or
+// one internal address). The lookup is the system resolver (getaddrinfo, /etc/hosts included), the
+// one curl uses. lookup and timeoutMs are test seams; BASH_EGRESS_DOWNLOAD_RESOLVE names a JSON file
+// { "<host>": ["<address>", ...] } that stands in for DNS in the end-to-end tests, like the other
+// BASH_EGRESS_* paths (the hook's environment comes from its settings, not from the agent's command).
+export const DOWNLOAD_RESOLVE_MS = 3000
+const systemLookup = async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((r) => r.address)
+function fixtureLookup(file) {
+  return async (host) => {
+    const map = JSON.parse(readFileSync(file, 'utf-8'))
+    const v = map?.[host]
+    if (!Array.isArray(v)) throw Object.assign(new Error(`no fixture for ${host}`), { code: 'ENOTFOUND' })
+    return v
+  }
+}
+export async function resolvePublic(host, lookup = process.env.BASH_EGRESS_DOWNLOAD_RESOLVE ? fixtureLookup(process.env.BASH_EGRESS_DOWNLOAD_RESOLVE) : systemLookup, timeoutMs = DOWNLOAD_RESOLVE_MS) {
+  let timer
+  try {
+    const addrs = await Promise.race([
+      lookup(host),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs) }),
+    ])
+    if (!Array.isArray(addrs) || addrs.length === 0 || addrs.some(isInternalAddress)) return null
+    return addrs
+  } catch { return null } finally { clearTimeout(timer) }
 }
 // THE THRESHOLD (Sanyi TG 3319, 2026-12-01): up to DOWNLOAD_ALERT_PER_HOUR downloads an hour per
 // agent pass on record. Past it a curl download needs one of two things, else it falls through to
@@ -2687,6 +2768,8 @@ if (isInvokedDirectly()) {
     const cwd = typeof payload?.cwd === 'string' && payload.cwd.startsWith('/') ? payload.cwd : process.cwd()
     let d = null
     try { d = downloadOnly(payload?.tool_input?.command, grant, cwd) } catch { d = null } // classify() judges
+    // A name that resolves to an internal address (or does not resolve) leaves the class.
+    if (d && !(await resolvePublic(d.host))) d = null
     if (d) {
       const now = Date.now()
       let extra = {}

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { downloadOnly, loadDownloadGrant, downloadTarget, plainWords, recordDownload, downloadRoots, downloadHour, bulkUntil, bulkApproved } from '../../scripts/hooks/bash-egress-parser.mjs'
+import { downloadOnly, loadDownloadGrant, downloadTarget, plainWords, recordDownload, downloadRoots, downloadHour, bulkUntil, bulkApproved, isInternalAddress, resolvePublic, DOWNLOAD_URL_MAX } from '../../scripts/hooks/bash-egress-parser.mjs'
 import { DatabaseSync } from 'node:sqlite'
 
 // AGENTEGRESS1111: spawned hooks must not inherit the running agent's vendor exceptions.
@@ -34,6 +34,7 @@ const pass = (cmd: string, cwd = DL) => downloadOnly(cmd, 'expert', cwd, ROOTS)
 describe('downloadOnly: the allowed shapes', () => {
   it.each([
     `curl -q -o ${DL}/szamla.pdf https://www.eregistrator.hu/szamla/123.pdf`,
+    `curl -q -fsS -o ${DL}/a.jpg 'https://cdn.example.com/img/a.jpg?w=800&h=600'`,
     `curl -q -fsSL --proto-redir =https -o ${DL}/a.jpg 'https://cdn.example.com/img/a.jpg?w=800&h=600'`,
     `curl -q --silent --show-error --fail --location --proto-redir =https --create-dirs --max-time 120 --connect-timeout 10 --max-redirs 5 --retry 2 --max-filesize 500M -X GET -o ${DL}/sub/b.png https://example.org/b.png`,
     `curl -q -sS -o szamla.pdf https://agopen.shop/wp-content/uploads/x.pdf`,
@@ -92,10 +93,12 @@ describe('downloadOnly: every neighbour is refused', () => {
     ['--output-dir', `curl -q --output-dir ${DL} ${O} ${U}`],
     ['-sSv cluster', `curl -q -sSv ${O} ${U}`],
     ['=form', `curl -q --max-time=5 ${O} ${U}`],
+    // a redirect is followed only with --proto-redir =https
     ['-L without --proto-redir', `curl -q -L ${O} ${U}`],
     ['-fsSL without --proto-redir', `curl -q -fsSL ${O} ${U}`],
     ['--location without --proto-redir', `curl -q --location ${O} ${U}`],
     ['--proto-redir other than =https', `curl -q -L --proto-redir all ${O} ${U}`],
+    ['--location-trusted', `curl -q --location-trusted --proto-redir =https ${O} ${U}`],
     ['--compressed', `curl -q --compressed ${O} ${U}`],
     ['-o the shared /tmp/claude-<uid> outside the own project', `curl -q -o /tmp/claude-1000/bundled-skills/x.py ${U}`],
     ['yt-dlp dot name', `yt-dlp --ignore-config --no-plugin-dirs -o '${DL}/.bashrc' ${U}`],
@@ -166,12 +169,56 @@ describe('downloadOnly: every neighbour is refused', () => {
     expect(pass(cmd)).toBeNull()
   })
 
+  it(`caps the URL at ${DOWNLOAD_URL_MAX} characters, the query included`, () => {
+    const at = (n: number) => { const head = 'https://example.org/f.pdf?q='; return head + 'a'.repeat(n - head.length) }
+    expect(at(DOWNLOAD_URL_MAX)).toHaveLength(DOWNLOAD_URL_MAX)
+    expect(pass(`curl -q ${O} '${at(DOWNLOAD_URL_MAX)}'`)).not.toBeNull()
+    expect(pass(`curl -q ${O} '${at(DOWNLOAD_URL_MAX + 1)}'`)).toBeNull()
+    expect(pass(`curl -q ${O} https://example.org/${'p'.repeat(DOWNLOAD_URL_MAX)}`)).toBeNull()
+    expect(pass(`curl -q ${O} https://${'h'.repeat(60)}.${'h'.repeat(60)}.${'h'.repeat(60)}.${'h'.repeat(60)}.${'h'.repeat(60)}.${'h'.repeat(60)}.${'h'.repeat(60)}.org/f`)).toBeNull()
+  })
+
   it('refuses without a granted agent', () => {
     expect(downloadOnly(`curl -q -o ${DL}/f.pdf ${U}`, null, DL, ROOTS)).toBeNull()
   })
 
   it('refuses a relative -o from a cwd outside the roots', () => {
     expect(pass(`curl -q -o f.pdf ${U}`, BASE)).toBeNull()
+  })
+})
+
+describe('isInternalAddress', () => {
+  it.each([
+    '127.0.0.1', '127.255.255.254', '10.0.0.1', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254',
+    '100.64.0.1', '100.100.100.200', '0.0.0.0', '192.0.0.1', '198.18.0.1', '224.0.0.1', '255.255.255.255',
+    '::', '::1', 'fc00::1', 'fd00:ec2::254', 'fe80::1', 'fe80::1%eth0', 'ff02::1',
+    '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:169.254.169.254', '::127.0.0.1', '64:ff9b::a00:1', '2002:c0a8:101::1',
+    'not-an-address', '',
+  ])('internal: %s', (a) => { expect(isInternalAddress(a)).toBe(true) })
+  it.each([
+    '8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '93.184.216.34', '140.82.121.3',
+    '2a00:1450:4001:82a::200e', '2001:4860:4860::8888', '::ffff:8.8.8.8', '64:ff9b::808:808',
+  ])('public: %s', (a) => { expect(isInternalAddress(a)).toBe(false) })
+})
+
+describe('resolvePublic', () => {
+  const fixed = (addrs: string[]) => async () => addrs
+  it('returns the addresses when every one is public', async () => {
+    expect(await resolvePublic('a.example', fixed(['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']))).toEqual(['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'])
+  })
+  it.each([
+    ['one internal among public ones', fixed(['93.184.216.34', '10.0.0.5'])],
+    ['loopback', fixed(['127.0.0.1'])],
+    ['metadata', fixed(['169.254.169.254'])],
+    ['unique-local IPv6', fixed(['fd12::1'])],
+    ['no answer', fixed([])],
+    ['NXDOMAIN', async () => { throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' }) }],
+    ['a non-array answer', async () => '93.184.216.34'],
+  ])('null for %s', async (_n, lookup) => {
+    expect(await resolvePublic('a.example', lookup as never)).toBeNull()
+  })
+  it('null when the resolver does not answer in time', async () => {
+    expect(await resolvePublic('a.example', () => new Promise(() => {}), 50)).toBeNull()
   })
 })
 
@@ -340,10 +387,18 @@ describe('the hook end to end', () => {
   afterAll(() => rmSync(grant, { force: true }))
   const scratch = `/tmp/claude-${process.getuid?.() ?? 0}/${join(REPO, 'agents').replace(/[^A-Za-z0-9]/g, '-')}`
   const work = tmp('dl-hook-')
+  // DNS stands in from a fixture: the tests run offline, and an internal answer is reproducible.
+  const resolveFile = join(work, 'resolve.json')
+  writeFileSync(resolveFile, JSON.stringify({
+    'unlisted.example.com': ['93.184.216.34'],
+    'youtu.be': ['142.250.180.14'],
+    'inside.example.com': ['93.184.216.34', '192.168.1.10'],
+    'meta.example.com': ['169.254.169.254'],
+  }))
   const run = (command: string, env: Record<string, string> = {}) => spawnSync('node', [HOOK], {
     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: work, session_id: 'sess' }),
     encoding: 'utf-8',
-    env: { ...process.env, BASH_EGRESS_AGENT_VENDOR_HOSTS: grant, BASH_EGRESS_DOWNLOAD_LOG: join(work, 'dl.jsonl'), BASH_EGRESS_BLOCK_LOG: join(work, 'blocks.jsonl'), BASH_EGRESS_VENDOR_HOSTS: join(work, 'none.json'), BASH_EGRESS_DOWNLOAD_NOTIFY: join(work, 'notify.sh'), BASH_EGRESS_APPROVALS_DB: join(work, 'no.db'), ...env },
+    env: { ...process.env, BASH_EGRESS_AGENT_VENDOR_HOSTS: grant, BASH_EGRESS_DOWNLOAD_LOG: join(work, 'dl.jsonl'), BASH_EGRESS_BLOCK_LOG: join(work, 'blocks.jsonl'), BASH_EGRESS_VENDOR_HOSTS: join(work, 'none.json'), BASH_EGRESS_DOWNLOAD_NOTIFY: join(work, 'notify.sh'), BASH_EGRESS_APPROVALS_DB: join(work, 'no.db'), BASH_EGRESS_DOWNLOAD_RESOLVE: resolveFile, ...env },
   })
   const out = `${scratch}-${agent}/s1/scratchpad/f.pdf`
 
@@ -358,6 +413,25 @@ describe('the hook end to end', () => {
   it('still denies the same host in any other shape', () => {
     const r = run(`curl -q -sS -H 'X: y' -o ${out} https://unlisted.example.com/f.pdf`)
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
+  it.each([
+    ['a name with one internal address', 'inside.example.com'],
+    ['a name resolving to the metadata address', 'meta.example.com'],
+    ['a name that does not resolve', 'nx.example.com'],
+  ])('denies %s, and records nothing', (_n, host) => {
+    const log = join(work, `resolve-${host}.jsonl`)
+    const r = run(`curl -q -sS -o ${out} https://${host}/f.pdf`, { BASH_EGRESS_DOWNLOAD_LOG: log })
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(existsSync(log)).toBe(false)
+  })
+
+  it('lets a redirect-following download through only with --proto-redir =https', () => {
+    const ok = run(`curl -q -sSL --proto-redir =https -o ${out} https://unlisted.example.com/f.pdf`)
+    expect(ok.status).toBe(0)
+    expect(ok.stdout).toBe('')
+    const bare = run(`curl -q -sSL -o ${out} https://unlisted.example.com/f.pdf`)
+    expect(JSON.parse(bare.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   })
 
   it('denies the download for an agent without the grant', () => {
