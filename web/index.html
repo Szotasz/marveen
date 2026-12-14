@@ -2699,6 +2699,12 @@
               <div id="agentCodexCliState" role="status" aria-live="polite" data-i18n="agents.codexCli.checking">A Codex CLI ellenőrzése...</div>
               <button type="button" class="btn-secondary btn-compact" id="agentCodexCliBtn" hidden style="margin-top:6px"></button>
             </div>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="agentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="full-access" checked> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+            </fieldset>
             <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
             <label for="agentCodexModel" id="agentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
@@ -2957,6 +2963,14 @@
             <div id="modelSuggestionResult" style="display:none;margin-top:8px;font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--surface-hover);color:var(--text-muted)"></div>
           </div>
           <div class="form-group" id="editAgentCodexGroup" hidden>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="editAgentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="full-access"> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+              <small id="editAgentCodexSandboxRunning" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.sandbox_running">A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.</small>
+              <button type="button" class="btn-secondary btn-compact agent-save-section" id="saveCodexSandboxBtn" data-i18n="common.btn.save">Mentés</button>
+            </fieldset>
             <div class="info-box" id="editAgentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
             <label for="editAgentCodexModel" id="editAgentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">

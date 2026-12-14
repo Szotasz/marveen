@@ -538,7 +538,7 @@ window._i18n.hu = {
   'agents.engineBoundary.label_engine': 'Indítás: a jóváhagyásodra vár',
   'agents.engineBoundary.tip_engine': 'Ennél az ügynöknél nem egyértelmű, hogyan induljon, ezért nem indul el, amíg jóvá nem hagyod. Jóváhagyás után Claude-dal indul.',
   // CODEXUI1213: the full-access boundary text, final (Marveen 96602, via Samu 96604).
-  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáférés: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Csak akkor válaszd, ha a feladat ezt valóban igényli.',
+  'agents.engineBoundary.dialog_full_access': 'Teljes hozzáférés: az ügynök mindenhez hozzáfér, amihez a gép felhasználója, van internete, és a biztonsági kapuink nem futnak rá. Csak akkor válaszd, ha a feladat ezt valóban igényli. A nyitott ügynök el tudja olvasni a Marveen saját kulcsát és a beállításfájlt a benne lévő API-kulcsokkal.',
   'agents.engineBoundary.dialog_engine': 'Claude-dal indítod ezt az ügynököt? Ha korábban Codexszel futott, az a beállítása nem kerül át.',
   // CODEXUI1213: the engine picker and the Codex launch fields. codex_limits_relay is final (Marveen 96733, CODEXLIMITSCOPY1213:
   // the hidden list stays itemized, so the text says it is not complete);
@@ -553,6 +553,13 @@ window._i18n.hu = {
   'agents.engine.codex_value_hint': 'Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.',
   'agents.engine.codex_value_invalid': 'Csak betű, szám, pont, kötőjel és aláhúzás lehet benne, legfeljebb 64 karakter, és betűvel vagy számmal kezdődjön.',
   'agents.engine.codex_saved': 'Elmentve: a következő indításkor érvényes.',
+  // CODEXOPEN1214: a Codex agent's access, Open (full-access) or Closed (relay)
+  'agents.engine.sandbox_label': 'Hozzáférés',
+  'agents.engine.sandbox_open': 'Nyitott',
+  'agents.engine.sandbox_closed': 'Zárt',
+  'agents.engine.sandbox_running': 'A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.',
+  'agents.engine.sandbox_open_confirm_title': 'Nyitott mód bekapcsolása',
+  'agents.engine.sandbox_open_confirm_ok': 'Bekapcsolom',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
   'agents.engine.codex_default_named': 'A Codex alapértelmezése ({value})',
   'agents.engine.codex_not_listed': '{value} (nincs a listában)',
