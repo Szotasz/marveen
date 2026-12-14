@@ -18,6 +18,9 @@
 // First round (Marveen 96596, K2): the owner DM only (owner scope). Attachments, voice, decision cards and team rooms
 // are not delivered as the owner's words: they arrive as untrusted data with a line that says what was left out.
 // The agent's mxd token is read from its file fresh on every connect and never leaves this process.
+// GTYPINGAUTOCODEX1214 (owner decision 12-14 19:23): the typing notice is the bridge's job, as the gromzo-channel
+// plugin does it for a Claude agent: on when the owner's message is handed to the agent, refreshed, off when the reply
+// goes out, at most TYPING_MAX_MS. The agent's own typing tool stays.
 
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import net from 'node:net'
@@ -25,6 +28,7 @@ import { join } from 'node:path'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { PROJECT_ROOT } from '../config.js'
 import { createAgentMessage, getDb } from '../db.js'
+import { isFleetFrozen } from './fleet-freeze.js'
 import { ensureInboundSigKey, readInboundSigKey } from '../inbound-sig.js'
 import { logger } from '../logger.js'
 import { gromzoTokenFile, MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
@@ -145,19 +149,110 @@ export interface BridgeDeps {
   ledgerIn: (agent: string, m: MxdIncoming) => void
   /** Tests only: the loop's wait, so every backoff it writes can be read. */
   sleep?: (ms: number) => Promise<void>
+  /** Tests only: the typing notice's clock (a fake one drives the refresh and the time limit). */
+  typingTimers?: TypingTimers
 }
 
 /** Hand one message to the router under its spool ref, then drop the spool entry. A crash between the two leaves the
  *  entry, and the next pass finds the row by its ref and only drops it. The live path passes the message it got from
- *  recv; the owner role is never read back from the disk there. */
-export function deliverMessage(agent: string, dir: string, ref: string, m: MxdIncoming, deps: BridgeDeps): void {
+ *  recv; the owner role is never read back from the disk there. Returns whether an owner row was queued now. */
+export function deliverMessage(agent: string, dir: string, ref: string, m: MxdIncoming, deps: BridgeDeps): boolean {
   const row = renderForCodex(m)
   const note = spoolOriginNote(ref)
+  let ownerQueued = false
   if (!deps.alreadyQueued(row.from, agent, note)) {
     deps.enqueue(row.from, agent, row.content, note)
-    if (row.owner) deps.ledgerIn(agent, m)
+    if (row.owner) { deps.ledgerIn(agent, m); ownerQueued = true }
   }
   unlinkSync(join(dir, `${ref}.json`))
+  return ownerQueued
+}
+
+// GTYPINGAUTOCODEX1214: the same refresh and limit as the gromzo-channel plugin's TypingKeeper (marveen-mxd
+// plugin/gromzo-channel/typing.ts, #103), so a Codex agent shows the notice like a Claude agent. A Matrix typing notice
+// expires on its own after 4 s (matrix-sdk), so it is refreshed just after 3 s. The limit: a Codex turn with tool calls
+// can take minutes, and the plugin's 10 minutes is what the owner already sees from the Claude agents; past it a
+// session that never replies does not leave the owner looking at "typing".
+export const TYPING_REFRESH_MS = 3_200
+export const TYPING_MAX_MS = 10 * 60_000
+
+export interface TypingTimers {
+  every: (fn: () => void, ms: number) => unknown
+  cancel: (h: unknown) => void
+  now: () => number
+}
+
+const realTypingTimers: TypingTimers = {
+  every: (fn, ms) => { const h = setInterval(fn, ms); h.unref(); return h },
+  cancel: (h) => clearInterval(h as NodeJS.Timeout),
+  now: () => Date.now(),
+}
+
+/** The bridge's typing notice for one agent: one timer however many owner messages arrive. A failed notice is
+ *  cosmetic: it never fails the delivery or the reply, and a failing refresh is logged once per on period. */
+export class TypingKeeper {
+  private handle: unknown = null
+  private since = 0
+  private starts = 0
+  private onFailed = false
+
+  constructor(
+    private readonly send: (on: boolean) => Promise<void>,
+    private readonly log: (msg: string) => void,
+    private readonly timers: TypingTimers = realTypingTimers,
+  ) {}
+
+  get active(): boolean { return this.handle !== null }
+
+  /** How many starts there were: a reply reads it before it sends (stopUnlessStartedSince). */
+  get mark(): number { return this.starts }
+
+  /** On, and kept on. A start while on only restarts the TYPING_MAX_MS window (one timer, never a second). */
+  start(): void {
+    this.since = this.timers.now()
+    this.starts += 1
+    if (this.handle !== null) return
+    this.onFailed = false
+    this.push(true)
+    this.handle = this.timers.every(() => {
+      if (this.timers.now() - this.since >= TYPING_MAX_MS) { this.stop(); return }
+      this.push(true)
+    }, TYPING_REFRESH_MS)
+  }
+
+  /** Off. Sends the off notice only when it was on, so a reply without a start sends nothing extra. */
+  stop(): void {
+    if (!this.halt()) return
+    this.push(false)
+  }
+
+  /** A reply's stop: off, unless an owner message arrived (a start) after the reply began: that one is not answered
+   *  yet, so the notice stays on for it. */
+  stopUnlessStartedSince(mark: number): void {
+    if (this.starts !== mark) return
+    this.stop()
+  }
+
+  /** The timer goes, nothing is sent (the bridge stops, or the agent's own tool sends its off). True if it was on. */
+  halt(): boolean {
+    if (this.handle === null) return false
+    this.timers.cancel(this.handle)
+    this.handle = null
+    return true
+  }
+
+  private push(on: boolean): void {
+    let p: Promise<void>
+    try { p = this.send(on) } catch (e) { p = Promise.reject(e) }
+    p.then(
+      () => { if (on) this.onFailed = false },
+      (e: unknown) => {
+        if (on && this.onFailed) return
+        if (on) this.onFailed = true
+        this.log(`typing ${on ? 'on' : 'off'} failed: ${e instanceof Error ? e.message : String(e)}`)
+      },
+    )
+  }
 }
 
 /** Crash replay of one spool entry. Only an entry the server signed can become an owner row; an unsigned or wrongly
@@ -210,7 +305,15 @@ export function ledgerOut(agent: string, chat: string | null, text: string): voi
 class MxdConn {
   private sock: net.Socket | null = null
   private waiters: Array<{ ok: (line: string) => void; fail: (e: Error) => void }> = []
+  /** The socket mxd accepted the hello on (GTYPINGAUTOCODEX1214): a timer-driven typing notice waits for it, so it
+   *  never goes out on a new connection before the hello. */
+  private helloSock: net.Socket | null = null
   constructor(private readonly path: string, private readonly timeoutMs = 30_000) {}
+
+  /** Connected and past mxd's accepted hello. */
+  get ready(): boolean { return this.sock !== null && this.helloSock === this.sock }
+
+  markHello(): void { this.helloSock = this.sock }
 
   open(): Promise<void> {
     this.close()
@@ -264,6 +367,7 @@ class MxdConn {
   close(): void {
     const s = this.sock
     this.sock = null
+    this.helloSock = null
     s?.destroy()
   }
 }
@@ -274,6 +378,18 @@ interface Bridge {
   stopped: boolean
   /** The owner DM's ledger key from the owner's last message (null until one came). */
   chat: string | null
+  typing: TypingKeeper
+}
+
+/** The bridge's own typing notice: only on a connection past the hello, and never while the fleet is frozen (nothing
+ *  goes out then, as on the relay route). */
+function bridgeTypingSend(b: Bridge): (on: boolean) => Promise<void> {
+  return async (on) => {
+    if (isFleetFrozen()) return
+    if (!b.conn.ready) throw new Error('not_connected')
+    const r = await b.conn.call({ verb: 'typing', on })
+    if (r.ok !== true) throw new Error(typeof r.error === 'string' ? r.error : 'typing_failed')
+  }
 }
 
 const bridges = new Map<string, Bridge>()
@@ -297,6 +413,7 @@ async function connect(b: Bridge, sockPath: string): Promise<string | null> {
     b.conn.close()
     return typeof r.error === 'string' ? r.error : 'unknown'
   }
+  b.conn.markHello()
   return null
 }
 
@@ -342,7 +459,10 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
       const m = r.message as MxdIncoming
       const ref = spoolWrite(b.agent, dir, m)
       if (isOwnerPlainText(m) && LEDGER_KEY_RE.test(String(m.chat))) b.chat = String(m.chat)
-      deliverMessage(b.agent, dir, ref, m, deps)
+      // GTYPINGAUTOCODEX1214: the owner's message is with the agent now, so the owner sees it typing. Only the live
+      // path: a crash replay (above) hands on a message from before the restart, and the start is synchronous and
+      // never throws, so a failing notice cannot hold up the delivery.
+      if (deliverMessage(b.agent, dir, ref, m, deps)) b.typing.start()
     } catch (e) {
       if (b.stopped) break
       logger.warn({ agent: b.agent, err: e instanceof Error ? e.message : String(e) }, 'gromzo codex bridge: connection lost; reconnecting')
@@ -355,7 +475,9 @@ async function run(b: Bridge, sockPath: string, deps: BridgeDeps): Promise<void>
 /** Start the agent's bridge (idempotent). */
 export function startGromzoCodexBridge(agent: string, sockPath: string = MXD_AGENT_SOCK_DEFAULT, deps: BridgeDeps = defaultDeps): void {
   if (bridges.has(agent)) return
-  const b: Bridge = { agent, conn: new MxdConn(sockPath), stopped: false, chat: null }
+  const b = { agent, conn: new MxdConn(sockPath), stopped: false, chat: null } as Bridge
+  b.typing = new TypingKeeper(bridgeTypingSend(b),
+    (msg) => logger.warn({ agent }, `gromzo codex bridge: ${msg}`), deps.typingTimers)
   bridges.set(agent, b)
   void run(b, sockPath, deps).finally(() => { if (bridges.get(agent) === b) bridges.delete(agent) })
 }
@@ -364,6 +486,8 @@ export function stopGromzoCodexBridge(agent: string): void {
   const b = bridges.get(agent)
   if (!b) return
   b.stopped = true
+  // The timer goes with the bridge; no off is sent on the closing connection (the notice expires on its own in mxd).
+  b.typing.halt()
   b.conn.close()
   bridges.delete(agent)
 }
@@ -376,13 +500,19 @@ export function gromzoCodexBridgeRunning(agent: string): boolean {
 export async function gromzoCodexSend(agent: string, text: string): Promise<{ error: string | null; chat: string | null }> {
   const b = bridges.get(agent)
   if (!b || !b.conn.connected) return { error: 'not_connected', chat: null }
+  const mark = b.typing.mark
   const r = await b.conn.call({ verb: 'send', body: text })
+  // GTYPINGAUTOCODEX1214: the reply is out, the notice goes off, unless a newer owner message came meanwhile.
+  if (r.ok === true) b.typing.stopUnlessStartedSince(mark)
   return { error: r.ok === true ? null : typeof r.error === 'string' ? r.error : 'send_failed', chat: b.chat }
 }
 
+/** The agent's own typing tool. Its off also ends the bridge's refresh (else the next refresh would turn it back on);
+ *  its on leaves the bridge's notice as it is. */
 export async function gromzoCodexTyping(agent: string, on: boolean): Promise<string | null> {
   const b = bridges.get(agent)
   if (!b || !b.conn.connected) return 'not_connected'
+  if (!on) b.typing.halt()
   const r = await b.conn.call({ verb: 'typing', on })
   return r.ok === true ? null : typeof r.error === 'string' ? r.error : 'typing_failed'
 }

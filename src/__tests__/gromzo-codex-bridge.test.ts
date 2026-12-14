@@ -248,7 +248,11 @@ describe('the bridge against agent.sock', () => {
     expect(readdirSync(bridge.gromzoSpoolDir('codexa'))).toEqual([])
     expect(await bridge.gromzoCodexSend('codexa', 'Kész.')).toEqual({ error: null, chat: ownerText.chat })
     expect(await bridge.gromzoCodexTyping('codexa', true)).toBeNull()
-    expect(mxd.calls.filter(c => c.verb === 'send' || c.verb === 'typing')).toEqual([{ verb: 'send', body: 'Kész.' }, { verb: 'typing', on: true }])
+    // GTYPINGAUTOCODEX1214: the bridge's own notice goes on with the owner's message and off with the reply; the
+    // agent's own typing call after that still goes out as it is.
+    expect(mxd.calls.filter(c => c.verb === 'send' || c.verb === 'typing')).toEqual([
+      { verb: 'typing', on: true }, { verb: 'send', body: 'Kész.' }, { verb: 'typing', on: false }, { verb: 'typing', on: true },
+    ])
   })
 
   it('does not connect without a token file and never says a tokenless hello', async () => {
