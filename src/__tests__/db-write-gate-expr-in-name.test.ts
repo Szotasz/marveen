@@ -228,6 +228,8 @@ describe('B1: a tmux -t value is no path', () => {
     ['an exact-match target', 'for d in /x/*/; do n=$(basename "$d"); tmux has-session -t "=agent-$n" 2>/dev/null || echo no; done', 'agent'],
     ['inside a substitution', "pid=$(tmux list-panes -t agent-$a -F '#{pane_pid}' 2>/dev/null | head -1)", 'agent'],
     ['inside a quoted substitution', 'echo "## $a $(tmux display -p -t agent-$a x)"', 'agent'],
+    ['inside a substitution with a pipe in it', "pid=$(tmux list-panes -t ../store/autonomy-config$X -F '#{pane_pid}' 2>/dev/null | head -1)", 'work'],
+    ['the same substitution spelled twice (two loops)', "for a in x; do pid=$(tmux list-panes -t ../store/autonomy-config$a -F '#{pane_pid}' | head -1); done; for a in y; do pid=$(tmux list-panes -t ../store/autonomy-config$a -F '#{pane_pid}' | head -1); done", 'work'],
     ['a literal protected name as the target names no file either', 'tmux capture-pane -p -t ../store/autonomy-config.json', 'work'],
     // the keyword and separator positions, with a protected name around an expansion as the target: only B1 lets them pass
     ['after if, in a test', 'if tmux has-session -t ../store/autonomy-config$X 2>/dev/null; then echo up; fi', 'work'],
@@ -272,6 +274,16 @@ describe('B1: a tmux -t value is no path', () => {
     ['ginstall with tmux as a source', 'ginstall tmux a -t ../scripts/hooks /tmp/evil.mjs'],
     ['gmv with tmux as a source', 'gmv tmux a -t ../scripts/hooks /tmp/evil.mjs'],
     ['gln with tmux as a source', 'gln -s tmux a -t ../scripts/hooks /tmp/evil.mjs'],
+    // Samu 42977: the shell's own reading decides where tmux is the command (the gate's segment reader, not a text match)
+    ['a line continuation: tmux is the previous command\'s argument', 'python3 w.py \\\ntmux x -t ../store/autonomy-config.json'],
+    ['a line continuation, rm', 'rm \\\ntmux x -t ../store/autonomy-config.json'],
+    ['a line continuation, indented', 'touch \\\n  tmux x -t ../store/autonomy-config.json'],
+    ['an ANSI-C quote holding an escaped quote, then ; tmux', "python3 w.py $'a\\'; tmux x -t ../store/autonomy-config.json'"],
+    ['an ANSI-C quote holding an escaped quote, then ( tmux', "python3 w.py $'a\\'(tmux x -t ../store/autonomy-config.json'"],
+    ['a substitution spelled again in single quotes is read nowhere', "python3 w.py '$(tmux x -t ../store/autonomy-config.json)' $(tmux x -t ../store/autonomy-config.json)"],
+    ['a single-quoted $(...) is a script\'s literal argument', "python3 w.py '$(tmux x -t ../store/autonomy-config.json)'"],
+    ['a -t value that is a backtick substitution runs it', 'tmux x -t `cp /tmp/a ../store/autonomy-config.json`'],
+    ['a -t value that is a $(...) substitution runs it', 'tmux x -t $(cp /tmp/a ../store/autonomy-config.json)'],
   ])('DENY %s', (_why, command) => {
     expect(denied(command, 'work')).toBe(true)
   })
@@ -314,6 +326,10 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['an ANSI-C quote', "env -C @ROOT@ sh -c $'cp /tmp/a $PWD/store/autonomy-config.json'", 'work'],
     ['an unquoted heredoc body, under env -C', `env -C @ROOT@ sh <<EOF\ncp /tmp/a "\\$PWD/store/autonomy-config.json"\nEOF`, 'work'],
     ['an unclosed heredoc', `cat > /tmp/c.py <<'EOF'\nprint(1)\ncp /tmp/a "$PWD/../store/autonomy-config.json"`, 'work'],
+    // Samu 42983: a quote character in a comment must not turn the quote reading around
+    ['after a comment holding an apostrophe, under env -C', `echo hi # it's\nenv -C @ROOT@ sh -c 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['after a comment holding an apostrophe, a tmux window', `echo hi # it's\ntmux new-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['an ANSI-C quote holding an escaped quote, under env -C', `env -C @ROOT@ sh -c $'echo \\'\\'; cp /tmp/a $PWD/store/autonomy-config.json'`, 'work'],
   ])('DENY %s', (_why, command, where) => {
     expect(denied(command, where)).toBe(true)
   })

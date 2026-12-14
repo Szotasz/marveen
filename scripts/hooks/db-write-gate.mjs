@@ -72,6 +72,7 @@ import {
   globMatchesName,
   isReadOnlyFsCommand,
   laterRuns,
+  maskInertLiterals,
   shellCodeStrings,
   shellScriptWord,
   nameForms,
@@ -1079,6 +1080,11 @@ const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}
 // (`env -C DIR sh -c '... $PWD ...'`, `tmux new-window -c DIR '...'`): then no $PWD of the command is resolved.
 function pwdOuterOnly(text) {
   if (!/PWD/.test(String(text))) return true
+  // Samu 42983: the scan below does not know comments (a quote character in one turns its pairing around) or the
+  // `\'` escape of an ANSI-C `$'...'`. The gate's own reader (maskInertLiterals) finds the comments: with one, with an
+  // ANSI-C quote, or with text that reader cannot read, no $PWD is resolved (the closed side).
+  const comments = []
+  if (/\$'/.test(String(text)) || maskInertLiterals(String(text), null, true, comments) === null || comments.length > 0) return false
   // a heredoc body is read without the quote scan: a PWD in any body (or an unclosed heredoc) resolves none
   const s = withoutHeredocs(text)
   if (s === null || (s.match(/PWD/g) ?? []).length !== (String(text).match(/PWD/g) ?? []).length) return false
@@ -1107,37 +1113,74 @@ function pwdOuterOnly(text) {
 // right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
 // nothing: a bare word or a double-quoted one of plain text and plain variables (no `$(`, backtick, quote or
 // parenthesis). Every other tmux word stays (the send-keys text, the pipe-pane command, a buffer file, a redirect).
-// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain), and only where `tmux` is the command (Samu
-// 42968): at the start, after a separator (`;`, `&`, `|`, `(`, `$(`, a backtick, a newline) and the keywords `if`,
-// `elif`, `while`, `until`, `then`, `else`, `do`, `!`, `{`, outside any quotes there. As another program's argument
-// (`cp a tmux x -t DIR`, `python3 w.py tmux x -t FILE`) or behind a wrapper (`sudo`, `env`) the -t value stays a word.
-const TMUX_T_RX = /((?:^|[;&|(`\n])[ \t]*(?:(?:if|elif|while|until|then|else|do|!|\{)[ \t]+)*(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/g
-// B1: the quote context at a position: a command position only outside single and double quotes, where `$(`, a
-// backtick and a `(` open a new command context (also inside double quotes for `$(` and the backtick)
-function inCommandContext(text, end) {
-  const st = ['c']
-  for (let i = 0; i < end; i++) {
-    const ch = text[i], top = st[st.length - 1]
-    if (top === 's') { if (ch === "'") st.pop(); continue }
-    if (ch === '\\') { i++; continue }
-    if (top === 'd') {
-      if (ch === '"') st.pop()
-      else if (ch === '$' && text[i + 1] === '(') { st.push('c'); i++ }
-      else if (ch === '`') st.push('b')
-      continue
-    }
-    if (ch === "'") st.push('s')
-    else if (ch === '"') st.push('d')
-    else if (ch === '`') { if (top === 'b') st.pop(); else st.push('b') }
-    else if (ch === '(') st.push('c')
-    else if (ch === ')' && top === 'c' && st.length > 1) st.pop()
-  }
-  const top = st[st.length - 1]
-  return top === 'c' || top === 'b'
+// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain), and only where the gate's own segment reader
+// puts tmux first in a segment (Dani 42969, Samu 42977): shellSegments splits the command line (quotes, ANSI-C,
+// comments, a line continuation), liveSubstitutions gives each command substitution's text, read the same way as a
+// command line of its own, and the head below is anchored at the segment's start. A segment that starts with a
+// control word or a parenthesis is read by the gate's callers as its body, which starts with the command. A line the
+// reader cannot read, or a segment whose text is not found as written (a joined line continuation), keeps every word.
+// As another program's argument (`cp a tmux x -t DIR`) or behind a wrapper (`sudo`, `env`) the -t value stays a word.
+const TMUX_HEAD_RX = /^((?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/
+function tmuxSegmentBlanked(own) {
+  const m = TMUX_HEAD_RX.exec(own)
+  // a value that stands for a command substitution (its placeholder) runs that command: it stays
+  if (!m || /GATESUBST\d+X/.test(m[2])) return own
+  return m[1] + 'TMUXTARGET' + own.slice(m[0].length)
 }
-const tmuxTargetsBlanked = (text) => {
+// A piece the segment reader cut inside a command substitution (`pid=$(tmux ... -t x` before a `|` inside it) is read
+// with that substitution closed: the closing `)` or backtick is put back for the reading and taken off again.
+function tmuxTargetsBlanked(text, depth = 0) {
   const s = String(text)
-  return s.replace(TMUX_T_RX, (m, head, _v, off) => (inCommandContext(s, off + head.indexOf('tmux')) ? head + 'TMUXTARGET' : m))
+  if (!s.includes('tmux') || depth > 8) return s
+  const once = tmuxTargetsBlankedOnce(s, depth)
+  if (once !== s || !/\$\(|`/.test(s)) return once
+  for (const close of [')', '))', '`']) {
+    const r = tmuxTargetsBlankedOnce(s + close, depth)
+    if (r !== s + close && r.endsWith(close)) return r.slice(0, -close.length)
+  }
+  return once
+}
+function tmuxTargetsBlankedOnce(text, depth) {
+  let s = String(text)
+  // Each live command substitution (liveSubstitutions: not one in single quotes or a quoted heredoc) is read as a
+  // command line of its own, then stands in as one placeholder word while the segment reader reads the line around it:
+  // a substitution inside double quotes or an arithmetic `$((...))` would make the whole line unreadable to it. A
+  // substitution is handled only when every place its spelling occurs is a live one (a loop may spell the same one
+  // twice); a spelling that also stands in single quotes or inside another substitution is left as written (the
+  // closed side). A placeholder-like word the command itself holds is never blanked as a -t value, and putting the
+  // spellings back only adds substitution text, so it cannot hide a word.
+  const masks = []
+  const live = liveSubstitutions(s)
+  const seen = new Set()
+  const occurrences = (str, part) => str.split(part).length - 1
+  for (const inner of live) {
+    if (seen.has(inner)) continue
+    seen.add(inner)
+    const forms = [['$(', ')'], ['`', '`']].map(([o, c]) => [o, c, o + inner + c])
+    const liveCount = live.filter((x) => x === inner).length
+    if (forms.reduce((n, f) => n + occurrences(s, f[2]), 0) !== liveCount) continue
+    const blanked = inner.includes('tmux') ? tmuxTargetsBlanked(inner, depth + 1) : inner
+    for (const [o, c, spelled] of forms) {
+      if (!s.includes(spelled)) continue
+      const token = `GATESUBST${masks.length}X`
+      masks.push([token, o + blanked + c])
+      s = s.split(spelled).join(token)
+    }
+  }
+  const unmask = (x) => masks.reduceRight((acc, [token, spelled]) => acc.split(token).join(spelled), x)
+  let segs
+  try { segs = shellSegments(s) } catch { segs = null }
+  if (!Array.isArray(segs)) return unmask(s)
+  let out = ''
+  let from = 0
+  for (const seg of segs) {
+    const own = String(seg?.own ?? '')
+    const at = own ? s.indexOf(own, from) : -1
+    if (at < 0) continue
+    out += s.slice(from, at) + tmuxSegmentBlanked(own)
+    from = at + own.length
+  }
+  return unmask(out + s.slice(from))
 }
 // B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
 const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
@@ -4192,7 +4235,10 @@ export function installFileDeny(command, opts = {}) {
   const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
     hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
   const segs = shellSegments(cmdForSegs, { surface: 'security', projectRoot: ctx.root,
-    keepSubst: (inner) => hitsIn(inner, ctx).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
+    // DBGATEEXPR1212 B1: the keep decision reads the substitution without the tmux -t exception. The shared reader also
+    // offers a single-quoted `'$(...)'` here; dropped, it would take a script's literal argument with it. A kept live
+    // substitution is still read with the exception where the segment's own hitsIn finds it (liveSubstitutions).
+    keepSubst: (inner) => hitsIn(inner, { ...ctx, tmuxPlain: false }).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
   // A git write or an implicit cwd writer inside a live command substitution: the segments below see only a marker
   // in its place.
   for (const inner of liveSubstitutions(cmd)) {
