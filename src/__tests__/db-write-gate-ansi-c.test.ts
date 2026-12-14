@@ -4,11 +4,12 @@
 // judged also as bash and as zsh would pass it (each span decoded), and a deny in any reading denies.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, decodeAnsiC, ansiCSpans, ansiCLooseSpans, ansiCReadings, heredocBodiesExpanded } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, decodeAnsiC, ansiCSpans, ansiCLooseSpans, ansiCReadings, heredocBodiesExpanded, QUOTE_UNDECIDABLE_GATE_MSG } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { shellWords } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { tmpdir, homedir } from 'node:os'
 
 const B = '\\' // one backslash, so the shell text below reads as written in a terminal
@@ -430,5 +431,43 @@ describe('the gate: an ordinary use of the quoting stays free', () => {
   })
   it('the quoting as literal text inside a quoted heredoc stays free', () => {
     expect(allowed(`cat > x.txt <<'EOF'\nrm autonomy-config$'.json'\nEOF`, 'work')).toBe(true)
+  })
+})
+
+// GATEUNDECMSG1213: the undecidable branch keeps its deny, with its own reason and text (it was install-file).
+describe('an undecidable quoting: its own reason and text, the same deny', () => {
+  const reasons = (command: string, where = 'store') => both(command, where).map((d) => [d.deny, d.reason])
+  it.each([
+    // a harmless pattern naming no protected file (the replay's class, Samu's measure): denied all the same
+    [`grep -n 'x${B}$' notes.txt`, 'work'],
+    [`python3 -c "print('a${B}$')"`, 'work'],
+    // a protected name behind the same quoting
+    [`rm a${B}$'b'`, 'store'],
+    [`echo x$${B}\n'${B}x41'y`, 'store'],
+    [`rm a$'b`, 'store'],
+    ['echo ' + "$'x' ".repeat(257), 'work'],
+  ])('%s', (command, where) => {
+    expect(reasons(command, where)).toEqual([[true, 'quote-undecidable'], [true, 'quote-undecidable']])
+  })
+  it('a protected path without such quoting keeps install-file; a decidable $\'...\' to it too', () => {
+    expect(reasons('echo x > @ROOT@/store/autonomy-config.json'.replaceAll('@ROOT@', root))).toEqual([[true, 'install-file'], [true, 'install-file']])
+    expect(reasons(`echo x > ${root}/store/autonomy$'-'config.json`)).toEqual([[true, 'install-file'], [true, 'install-file']])
+  })
+  it('the text says what is wrong, that a plain file name is denied too, and the way out', () => {
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toMatch(/GATEUNDECMSG1213/)
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toMatch(/nem tud egyertelmuen felbontani/)
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toMatch(/nem vedett fajlt/)
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toContain('[$]')
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toMatch(/fajlbol/)
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).toMatch(/szoveg-alapu fek, NEM OS-hatar/)
+    expect(QUOTE_UNDECIDABLE_GATE_MSG).not.toMatch(/[\u2013\u2014]/)
+  })
+  it('the hook process prints that text, not the install-file one', () => {
+    const hook = join(__dirname, '..', '..', 'scripts', 'hooks', 'db-write-gate.mjs')
+    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: 'Bash', cwd: work, tool_input: { command: `grep -n 'x${B}$' notes.txt` } }), encoding: 'utf-8' })
+    expect(r.status).toBe(0)
+    const out = JSON.parse(r.stdout).hookSpecificOutput
+    expect(out.permissionDecision).toBe('deny')
+    expect(out.permissionDecisionReason).toBe(QUOTE_UNDECIDABLE_GATE_MSG)
   })
 })
