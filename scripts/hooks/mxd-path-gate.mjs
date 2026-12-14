@@ -782,17 +782,22 @@ export function gateDecision(toolName, toolInput, opts = {}) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
+  const homes = opts.codexHomesPaths ?? codexHomesPaths()
+  const codexBudgetRx = namesRx(homes)
   let texts
   try {
     texts = String(toolName ?? '') === 'Bash' ? [String(input.command ?? '')] : leaves(input)
   } catch (err) {
     if (!(err instanceof BudgetExceeded)) throw err
-    return SUPPORT_BUDGET_RX.test(JSON.stringify(input)) ? { deny: true, reason: 'budget' } : { deny: false }
+    // CODEXHOMESGATE2-1213 (Samu 42329): an input too large to read is judged by every later check's name rule, not
+    // the support token's alone.
+    const text = JSON.stringify(input)
+    return [SUPPORT_BUDGET_RX, codexBudgetRx, GROMZO_SPOOL_BUDGET_RX].some((rx) => rx.test(text)) ? { deny: true, reason: 'budget' } : { deny: false }
   }
   if (texts.some((t) => namesSupportToken(t))) return { deny: true, reason: 'support-token' }
   const token = decideFor(toolName, toolInput, opts, opts.supportTokenPaths ?? supportTokenPaths(), SUPPORT_BUDGET_RX)
   if (token.deny) return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
-  const codex = decideFor(toolName, toolInput, opts, opts.codexHomesPaths ?? codexHomesPaths(), CODEX_BUDGET_RX)
+  const codex = decideFor(toolName, toolInput, opts, homes, codexBudgetRx)
   if (codex.deny) return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
   const spool = decideFor(toolName, toolInput, opts, opts.codexGromzoPaths ?? codexGromzoPaths(), GROMZO_SPOOL_BUDGET_RX)
   if (!spool.deny) return spool
@@ -800,7 +805,15 @@ export function gateDecision(toolName, toolInput, opts = {}) {
 }
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
-const CODEX_BUDGET_RX = /codex-homes/i
+// CODEXHOMESGATE2-1213 (Samu 42329): the Codex homes' name rule for a command too deep to read, built from the list:
+// each folder's own name as a whole path part (escaped), so an owner-set home is caught by its relative name too, and
+// ~/.codex is ".codex", never the bare word "codex".
+function namesRx(paths) {
+  const names = [...new Set(paths.map((p) => basename(String(p))).filter((n) => n !== ''))]
+  if (names.length === 0) return /(?!)/
+  const alt = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  return new RegExp(`(?:^|[^A-Za-z0-9_.-])(?:${alt})(?:$|[^A-Za-z0-9_.-])`, 'i')
+}
 const GROMZO_SPOOL_BUDGET_RX = /codex-gromzo/i
 
 // PATHGATESLOWFS1210: the same decision with the real paths resolved in a child against one deadline. A first pass,

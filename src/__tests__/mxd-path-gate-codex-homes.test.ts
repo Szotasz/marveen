@@ -140,4 +140,27 @@ describe('an owner-set Codex home from the engine boundary store', () => {
     expect(gateDecision('Read', { file_path: join(C(), 'auth.json') }, o)).toEqual({ deny: true, reason: 'codex-home' })
     expect(gateDecision('Bash', { command: `cat ${resolve(C(), '..')}/other.txt` }, o)).toEqual({ deny: false })
   })
+
+  // Samu 42329: a command too deep to read, or a tool input too large to read, is judged by the homes' own names
+  it('too deep or too large to read: denied when it names an owner-set home, ~/.codex as ".codex" only', () => {
+    const deep = (inner: string) => Array.from({ length: 12 }).reduce<string>((t) => `bash -c ${JSON.stringify(t)}`, inner)
+    const dot = join(R, '..', '.codex')
+    const o = { cwd: CWD(), codexHomesPaths: [H(), C(), dot] }
+    const run = (command: string): V => gateDecision('Bash', { command }, o)
+    const parent = resolve(C(), '..')
+    expect(run(`cd ${parent} && cat own-codex/auth.json`)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(run(deep('cat own-codex/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('cat .codex/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('ls codex-homes'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('cat other-codex/auth.json')).deny).toBe(false)
+    expect(run(deep('echo codex && codex --version')).deny).toBe(false)
+    // a home's name counts as a whole path part only: a short one does not catch a longer word
+    const short = (command: string): V => gateDecision('Bash', { command }, { cwd: CWD(), codexHomesPaths: [H(), '/opt/cx'] })
+    expect(short(deep('cat cx/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(short(deep('npx cxx && echo xcx')).deny).toBe(false)
+    const big = (named: string) => ({ items: Array.from({ length: 20_002 }, () => 'x'), path: named })
+    expect(gateDecision('mcp__x__y', big('own-codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('.codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('codex/auth.json'), o)).toEqual({ deny: false })
+  })
 })
