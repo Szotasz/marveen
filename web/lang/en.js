@@ -1763,7 +1763,7 @@ window._i18n.en = {
   'agents.engine.sandbox_label': 'Access',
   'agents.engine.sandbox_open': 'Open',
   'agents.engine.sandbox_closed': 'Closed',
-  'agents.engine.sandbox_running': 'The access can be changed only while the agent is stopped: stop it first.',
+  'agents.engine.sandbox_running': 'Access can only be changed while the agent is stopped: stop it first.',
   'agents.engine.sandbox_open_confirm_title': 'Turn on open mode',
   'agents.engine.sandbox_open_confirm_ok': 'Turn it on',
   // CODEXMODELPICK1214: the Codex model and effort drop-downs
