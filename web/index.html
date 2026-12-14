@@ -2694,6 +2694,11 @@
             </select>
           </div>
           <div class="form-group" id="agentCodexGroup" hidden>
+            <!-- CODEXINSTALL1214: the Codex CLI on this machine, installed or updated from here (owner session) -->
+            <div class="info-box" id="agentCodexCliBox" style="margin-bottom:10px">
+              <div id="agentCodexCliState" role="status" aria-live="polite" data-i18n="agents.codexCli.checking">A Codex CLI ellenőrzése...</div>
+              <button type="button" class="btn-secondary btn-compact" id="agentCodexCliBtn" hidden style="margin-top:6px"></button>
+            </div>
             <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
             <label for="agentCodexModel" id="agentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
             <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
