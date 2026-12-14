@@ -6368,6 +6368,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
     if (detailRes.ok) {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
+      if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
     }
     loadAgents()
   } catch (err) {
@@ -6400,6 +6401,7 @@ document.getElementById('agentStopBtn').addEventListener('click', async () => {
     if (detailRes.ok) {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
+      if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
     }
     loadAgents()
   } catch (err) {
@@ -7552,7 +7554,7 @@ document.getElementById('saveCodexLaunchBtn').addEventListener('click', async ()
 })
 
 // CODEXLOGIN1213: a Codex agent's login, in its own Codex home. The sign-in address and the one-time code are shown
-// here only; the page never stores them. An API key is never typed here: it is picked from the vault by its id.
+// here only; the page never stores them. The API key is typed here and sent once; the page keeps no copy.
 let codexLoginPoll = null
 function codexLoginPath(name, sub = '') {
   return `/api/agents/${encodeURIComponent(name)}/codex-login${sub ? `/${sub}` : ''}`
@@ -7567,36 +7569,45 @@ function renderCodexLogin(st) {
     : st.loggedIn ? t('agents.codexLogin.logged_in') : t('agents.codexLogin.logged_out')
   document.getElementById('codexLoginDevice').hidden = !pending
   document.getElementById('codexLoginCancelBtn').hidden = !pending
+  // CODEXLOGOUT1213: sign-out only while signed in and no browser sign-in waits; a running agent is told BEFORE the
+  // click that it has to stop first (Samu 97176): the button is disabled and the hint line says why
+  const canLogout = !!(st && st.loggedIn && !pending)
+  const logoutBtn = document.getElementById('codexLoginLogoutBtn')
+  logoutBtn.hidden = !canLogout
+  logoutBtn.disabled = canLogout && st.running === true
+  document.getElementById('codexLoginLogoutHint').hidden = !(canLogout && st.running === true)
   const link = document.getElementById('codexLoginUrl')
   const url = pending ? String(st.device.url || '') : ''
   link.textContent = url
   link.href = safeHref(/^https:\/\//.test(url) ? url : '') || '#'
   document.getElementById('codexLoginCode').textContent = pending ? String(st.device.code || '') : ''
 }
+// Returns the state it read (null when it read none), so the sign-out can measure its own result (CODEXLOGOUT1213).
 async function refreshCodexLogin(name, { announce = false } = {}) {
   stopCodexLoginPoll()
-  if (!currentAgent || currentAgent.name !== name || currentAgent.engine !== 'codex') return
+  if (!currentAgent || currentAgent.name !== name || currentAgent.engine !== 'codex') return null
   let st = null
   try {
     const res = await fetch(codexLoginPath(name))
     if (res.ok) st = await res.json()
   } catch { /* the state line stays empty */ }
-  if (!currentAgent || currentAgent.name !== name) return
+  if (!currentAgent || currentAgent.name !== name) return null
   renderCodexLogin(st)
   const d = st && st.device
   if (d && d.status === 'pending') {
     codexLoginPoll = setTimeout(() => refreshCodexLogin(name, { announce: true }), 3000)
-    return
+    return st
   }
-  if (!announce || !d) return
+  if (!announce || !d) return st
   if (d.status === 'done') showToast(t('agents.codexLogin.done'), 'success')
   else if (d.status === 'expired') showToast(t('agents.codexLogin.expired'), 'warn')
   else if (d.status === 'failed') showToast(codexLoginError(d.error), { kind: 'error', duration: 6000 })
+  return st
 }
 // CODEXLOGIN1213: the server's error text is English; a page in another language leads with its own sentence and
 // keeps the server's text after it in brackets (Samu 96804)
-function codexLoginError(serverText) {
-  const own = t('agents.codexLogin.failed')
+function codexLoginError(serverText, ownKey = 'agents.codexLogin.failed') {
+  const own = t(ownKey)
   if (!serverText) return own
   return window._lang === 'en' ? String(serverText) : `${own} (${serverText})`
 }
@@ -7642,6 +7653,34 @@ document.getElementById('codexLoginKeyBtn').addEventListener('click', async (e) 
     else showToast(codexLoginError(body.error), { kind: 'error', duration: 6000 })
   } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { input.value = ''; btn.disabled = false }
   refreshCodexLogin(name)
+})
+
+// CODEXLOGOUT1213: the sign-out, after the page's own confirmation; the server refuses it while the agent runs
+document.getElementById('codexLoginLogoutBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  const btn = e.currentTarget
+  const confirmed = await confirmDialog({
+    title: t('agents.codexLogin.logout_title'),
+    message: t('agents.codexLogin.logout_confirm'),
+    okLabel: t('agents.codexLogin.logout_btn'),
+  })
+  if (!confirmed) return
+  btn.disabled = true
+  let failure = null
+  try {
+    const res = await fetch(codexLoginPath(name), { method: 'DELETE' })
+    const body = await res.json().catch(() => ({}))
+    // a 409 is a running agent (the page's state was stale): the hint's own sentence, not the generic failure
+    if (!(res.ok && body.ok)) failure = res.status === 409 ? t('agents.codexLogin.logout_running') : codexLoginError(body.error, 'agents.codexLogin.logout_failed')
+  } catch { failure = t('agents.codexLogin.logout_failed') }
+  // the render sets the button again from the state just read (running or not)
+  const st = await refreshCodexLogin(name)
+  if (failure) { showToast(failure, { kind: 'error', duration: 6000 }); return }
+  // "signed out" only when the home, measured again AFTER the sign-out, says so (Samu 97176)
+  if (st && st.loggedIn === false) showToast(t('agents.codexLogin.logout_done'), 'success')
+  else if (st && st.loggedIn === true) showToast(t('agents.codexLogin.logout_failed'), { kind: 'error', duration: 6000 })
+  else showToast(t('agents.codexLogin.logout_unverified'), { kind: 'warn', duration: 6000 })
 })
 
 document.getElementById('modelSuggestBtn').addEventListener('click', async () => {

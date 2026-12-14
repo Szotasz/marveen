@@ -10,12 +10,17 @@
 // The one-time code is a sign-in secret: it goes to the owner's page and nowhere else (no log line, no error text). The
 // "signed in" sign is only that auth.json is in the home (codexHomeLoggedIn); its content is never read.
 //
+// CODEXLOGOUT1213: the sign-out is `codex logout` in the same home. Measured on codex-cli 0.172.0 (a throwaway home, no
+// network): the default credential store is the file (cli_auth_credentials_store = "file"), and logout removes
+// auth.json with exit 0, also for a ChatGPT-shaped sign-in whose token revocation could not reach the network. With a
+// network, a ChatGPT sign-in's tokens are also revoked; how long that takes is NOT measured (no live sign-in yet).
+//
 // NOT MEASURED LIVE (no signed-in Codex session yet, a separate GO): the exact shape of the device-auth output (the
 // address and code patterns below are read from the CLI's help and common device-flow shapes, not from a run), whether
 // every login form writes auth.json, and where `--with-api-key` keeps the key. The tests drive a fake `codex`.
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { codexHomeLoggedIn } from './agent-engine.js'
 import { logger } from '../logger.js'
@@ -40,6 +45,8 @@ export interface CodexLoginDeps {
   deviceTtlMs: number
   /** How long an API-key login may run. */
   apiKeyTimeoutMs: number
+  /** How long a sign-out may run (a ChatGPT sign-in's tokens are revoked over the network). */
+  logoutTimeoutMs: number
 }
 
 export const defaultCodexLoginDeps = (): CodexLoginDeps => ({
@@ -48,6 +55,7 @@ export const defaultCodexLoginDeps = (): CodexLoginDeps => ({
   readyTimeoutMs: 20_000,
   deviceTtlMs: 15 * 60_000,
   apiKeyTimeoutMs: 60_000,
+  logoutTimeoutMs: 30_000,
 })
 
 interface DeviceSession {
@@ -234,6 +242,45 @@ export async function codexApiKeyLogin(home: string, apiKey: string, deps: Codex
     child.stdin?.end(`${apiKey.trim()}\n`)
   })
   logger.info({ home, ok: result.ok }, 'codex login: API-key login ended')
+  return result
+}
+
+/**
+ * CODEXLOGOUT1213: signs the agent's home out with `codex logout`. A browser sign-in still waiting there is stopped
+ * first; the home gets the login's own checks (a link or a hard link is refused, not followed). Success only when codex
+ * ends with 0 AND auth.json is gone: the server never removes the file itself. The child's output is not read.
+ */
+/** CODEXLOGOUT1213 (Samu 97176): every sign-out failure tells the owner what to do next. */
+const LOGOUT_NEXT = ' Try again; if it still fails, report this message.'
+
+export async function codexLogout(home: string, deps: CodexLoginDeps = defaultCodexLoginDeps()): Promise<{ ok: true } | { ok: false, error: string }> {
+  const waiting = sessions.get(home)
+  if (waiting?.status === 'pending') finish(home, waiting, 'cancelled')
+  if (!existsSync(home)) return { ok: true } // never signed in here: nothing to remove, and no home is made for it
+  prepareCodexHome(home)
+  if (!codexHomeLoggedIn(home)) return { ok: true }
+  let child: ChildProcess
+  try {
+    child = deps.spawn(deps.codexBin, ['logout'], { env: codexLoginEnv(home), stdio: ['ignore', 'ignore', 'ignore'] })
+  } catch {
+    return { ok: false, error: 'The codex program could not be started.' + LOGOUT_NEXT }
+  }
+  logger.info({ home }, 'codex login: sign-out started')
+  const result = await new Promise<{ ok: true } | { ok: false, error: string }>((resolveResult) => {
+    let settled = false
+    const done = (r: { ok: true } | { ok: false, error: string }): void => { if (!settled) { settled = true; clearTimeout(timer); resolveResult(r) } }
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      done({ ok: false, error: 'The Codex sign-out did not finish in time.' + LOGOUT_NEXT })
+    }, deps.logoutTimeoutMs)
+    child.on('error', () => done({ ok: false, error: 'The codex program could not be started.' + LOGOUT_NEXT }))
+    child.on('close', (exitCode) => {
+      if (exitCode !== 0) return done({ ok: false, error: `The Codex sign-out failed (exit code ${exitCode ?? 'none'}).` + LOGOUT_NEXT })
+      if (codexHomeLoggedIn(home)) return done({ ok: false, error: 'Codex ended the sign-out, but the login is still in the agent\'s Codex home.' + LOGOUT_NEXT })
+      done({ ok: true })
+    })
+  })
+  logger.info({ home, ok: result.ok }, 'codex login: sign-out ended')
   return result
 }
 

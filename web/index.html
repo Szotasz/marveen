@@ -2966,7 +2966,10 @@
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
                 <button class="btn-secondary btn-compact" id="codexLoginDeviceBtn" data-i18n="agents.codexLogin.device_btn">Belépés böngészőben</button>
                 <button class="btn-secondary btn-compact" id="codexLoginCancelBtn" hidden data-i18n="common.btn.cancel">Mégse</button>
+                <button class="btn-secondary btn-compact" id="codexLoginLogoutBtn" hidden aria-describedby="codexLoginLogoutHint" data-i18n="agents.codexLogin.logout_btn">Kilépés</button>
               </div>
+              <!-- no inline display here: it would override the hidden attribute and show the hint always -->
+              <div id="codexLoginLogoutHint" hidden style="margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.logout_running">A kilépéshez előbb állítsd le az ügynököt: futás közben megtarthatja a Codex-belépését.</div>
               <label for="codexLoginApiKey" style="margin-top:10px" data-i18n="agents.codexLogin.key_label">API-kulcs</label>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                 <input type="password" id="codexLoginApiKey" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="sk-..." data-i18n-placeholder="agents.codexLogin.key_placeholder" style="flex:1;min-width:200px;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
