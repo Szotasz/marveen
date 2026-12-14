@@ -99,3 +99,73 @@ describe('PASS: the agent\'s own folder, the rest of store/, the source', () => 
     expect(tool('Grep', { pattern: 'x', path: CWD() })).toEqual({ deny: false })
   })
 })
+
+// CODEXHOMESGATE2-1213: an owner-set Codex home (codexConfigDir in the engine boundary store), outside store/codex-homes.
+describe('an owner-set Codex home from the engine boundary store', () => {
+  const B = () => join(R, 'store', 'agent-engine-boundary.json')
+  const C = () => join(R, '..', 'own-codex')
+  const write = (body: unknown) => writeFileSync(B(), typeof body === 'string' ? body : JSON.stringify(body))
+  const homes = () => codexHomesPaths(B())
+
+  it('lists every valid codexConfigDir after the default folder; anything else adds nothing', () => {
+    const base = codexHomesPaths(join(R, 'store', 'missing.json'))
+    expect(base).toHaveLength(1)
+    for (const bad of ['{not json', '[]', '{"agents":[]}', '{"agents":null}', '{}']) {
+      write(bad)
+      expect(homes()).toEqual(base)
+    }
+    write({ version: 1, agents: {
+      a: { engine: 'codex', codexConfigDir: C() },
+      b: { engine: 'codex', codexConfigDir: 'relative/x' },
+      c: { engine: 'codex', codexConfigDir: '~/x' },
+      d: { engine: 'codex', codexConfigDir: '/opt/a/../b' },
+      e: { engine: 'codex', codexConfigDir: '/opt/has space' },
+      f: { engine: 'codex', codexConfigDir: '/opt/x~y' },
+      g: { engine: 'codex', codexConfigDir: 7 },
+      h: null,
+      i: { engine: 'codex', codexConfigDir: C() },
+      j: { engine: 'claude', pending: ['engine'], codexConfigDir: '/opt/pending-home' },
+      k: { engine: 'claude' },
+      // The launcher trims the value before it starts the agent, so the gate lists the trimmed folder too (Geri 97283).
+      l: { engine: 'codex', codexConfigDir: '/opt/trailing-home  ' },
+    } })
+    expect(homes()).toEqual([...base, C(), '/opt/pending-home', '/opt/trailing-home'])
+  })
+
+  it('denies it like the default folder: by path, by a recursive read of its parent, by the file tools', () => {
+    mkdirSync(C())
+    writeFileSync(join(C(), 'auth.json'), '{}')
+    write({ agents: { a: { engine: 'codex', codexConfigDir: C() } } })
+    const o = { cwd: CWD(), codexHomesPaths: homes() }
+    expect(gateDecision('Bash', { command: `cat ${C()}/auth.json` }, o)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(gateDecision('Bash', { command: `grep -r token ${resolve(C(), '..')}` }, o)).toEqual({ deny: true, reason: 'codex-ancestor' })
+    expect(gateDecision('Read', { file_path: join(C(), 'auth.json') }, o)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(gateDecision('Bash', { command: `cat ${resolve(C(), '..')}/other.txt` }, o)).toEqual({ deny: false })
+  })
+
+  // Samu 42329: a command too deep to read, or a tool input too large to read, is judged by the homes' own names
+  it('too deep or too large to read: denied when it names an owner-set home, ~/.codex as ".codex" only', () => {
+    const deep = (inner: string) => Array.from({ length: 12 }).reduce<string>((t) => `bash -c ${JSON.stringify(t)}`, inner)
+    const dot = join(R, '..', '.codex')
+    const o = { cwd: CWD(), codexHomesPaths: [H(), C(), dot] }
+    const run = (command: string): V => gateDecision('Bash', { command }, o)
+    const parent = resolve(C(), '..')
+    expect(run(`cd ${parent} && cat own-codex/auth.json`)).toEqual({ deny: true, reason: 'codex-home' })
+    expect(run(deep('cat own-codex/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('cat .codex/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('ls codex-homes'))).toEqual({ deny: true, reason: 'budget' })
+    expect(run(deep('cat other-codex/auth.json')).deny).toBe(false)
+    expect(run(deep('echo codex && codex --version')).deny).toBe(false)
+    // a home's name counts as a whole path part only: a short one does not catch a longer word
+    const short = (command: string): V => gateDecision('Bash', { command }, { cwd: CWD(), codexHomesPaths: [H(), '/opt/cx'] })
+    expect(short(deep('cat cx/auth.json'))).toEqual({ deny: true, reason: 'budget' })
+    expect(short(deep('npx cxx && echo xcx')).deny).toBe(false)
+    const big = (named: string) => ({ items: Array.from({ length: 20_002 }, () => 'x'), path: named })
+    expect(gateDecision('mcp__x__y', big('own-codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('.codex/auth.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('codex/auth.json'), o)).toEqual({ deny: false })
+    // The same early branch also judges the Gromzo spool by its own name rule (Geri 97283).
+    expect(gateDecision('mcp__x__y', big('store/codex-gromzo/cx/spool/x.json'), o)).toEqual({ deny: true, reason: 'budget' })
+    expect(gateDecision('mcp__x__y', big('store/codex-gromz/x.json'), o)).toEqual({ deny: false })
+  })
+})
