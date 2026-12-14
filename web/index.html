@@ -2913,7 +2913,7 @@
               vagy szólj az agent-nek Telegramon, hogy módosítsa.</span>
             </div>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="editAgentModelGroup">
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
@@ -2973,6 +2973,7 @@
             <div id="codexLoginBox" style="margin-top:14px">
               <label data-i18n="agents.codexLogin.label">Codex-belépés</label>
               <div id="codexLoginState" role="status" aria-live="polite" style="font-size:12.5px;margin:4px 0 8px;color:var(--text-muted)"></div>
+              <div class="info-box" id="codexLoginNext" role="note" hidden data-i18n="agents.codexLogin.next_step">Következő lépés: a Codex-belépés. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.</div>
               <div id="codexLoginDevice" class="info-box" hidden>
                 <div data-i18n="agents.codexLogin.device_steps">Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.</div>
                 <a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer" style="display:block;margin:6px 0;word-break:break-all;color:var(--accent)"></a>
@@ -3087,6 +3088,7 @@
               <span data-i18n="agents.settings.ctx_guard_status_prefix">Állapot:</span> <strong id="cgPhaseDisplay">-</strong> &middot; <span data-i18n="agents.settings.ctx_guard_status_ctx">Kontextus:</span> <strong id="cgPctDisplay">-</strong>
             </div>
             <button class="btn-secondary btn-compact agent-save-section" id="saveContextGuardBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
+          </div>
           <div class="form-group" id="idleFlushGroup">
             <label data-i18n="agents.settings.idle_flush_label">Tétlen-ürítés</label>
             <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.idle_flush_desc">
@@ -3331,7 +3333,6 @@
             <textarea id="editMcpJson" class="code-textarea" rows="8"></textarea>
             <button class="btn-secondary btn-compact agent-save-section" id="saveMcpJsonBtn" data-i18n="common.btn.save">Mentés</button>
           </div>
-        </div>
         </div>
 
         <!-- Tab: Channel -->

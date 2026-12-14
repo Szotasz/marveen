@@ -12,7 +12,7 @@ const HU = readFileSync(join(__dirname, '../../web/lang/hu.js'), 'utf-8')
 const EN = readFileSync(join(__dirname, '../../web/lang/en.js'), 'utf-8')
 
 type El = { hidden: boolean, disabled: boolean, textContent: string, href: string }
-const IDS = ['codexLoginState', 'codexLoginDevice', 'codexLoginCancelBtn', 'codexLoginLogoutBtn', 'codexLoginLogoutHint', 'codexLoginUrl', 'codexLoginCode']
+const IDS = ['codexLoginState', 'codexLoginDevice', 'codexLoginCancelBtn', 'codexLoginLogoutBtn', 'codexLoginLogoutHint', 'codexLoginUrl', 'codexLoginCode', 'codexLoginNext']
 
 function render(): { run: (st: unknown) => void, els: Record<string, El> } {
   const fn = APP.match(/function renderCodexLogin\(st\) \{[\s\S]*?\n\}/)
