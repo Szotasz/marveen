@@ -205,6 +205,11 @@ export interface CodexRenderOptions {
 // the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes, and sets
 // web_search = "disabled" and features.apps = false.
 const DASHBOARD_MCP_SERVER = 'marveen-dashboard'
+// CODEXGROMZOREPLY1214: measured on Codex 0.177.4 (macOS): under approval_policy = "never" a shim tool call without
+// this setting is refused ("MCP tool call requires approval, but approval policy is never"), and so it is with
+// "auto", "prompt" and "writes" (the shim declares no read-only hints). Only "approve" lets the call reach the shim;
+// the relay routes behind it keep their own checks. Rendered on the shim entry only, never on another server.
+const RELAY_SHIM_APPROVAL_LINE = 'default_tools_approval_mode = "approve"'
 export const CODEX_RELAY_PERMISSION_PROFILE = 'marveen-relay'
 // Measured on Codex 0.163.0: its 32 KiB default truncates the synced AGENTS.md;
 // the fallback lets Codex load the install-root CLAUDE.md as Claude Code does.
@@ -406,25 +411,39 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
 /**
  * CODEXGROMZOREPLY1214: a relay seat of a Gromzo agent rendered before the shim entry was rendered for Gromzo has no
  * marveen-dashboard entry, so the agent receives Gromzo messages but has no tool to answer. Only a file that names no
- * marveen-dashboard at all (outside comments) gets the shim section a fresh render has, appended as written there; a
- * file that names it is left for the strict check (assertCodexSeatConfigCompatible) to judge. Whether a shim belongs is
- * the render's decision (relayServers): without Gromzo the fresh render has no shim section, and nothing is written. A
- * link or a non-plain file in place of config.toml is refused, never written through. Returns whether it wrote.
+ * marveen-dashboard at all (outside comments) gets the shim section a fresh render has, appended as written there.
+ * A shim section rendered before RELAY_SHIM_APPROVAL_LINE (its tool calls are refused under approval_policy = "never")
+ * gets the line only when the file holds that older render byte for byte, once; any other file that names
+ * marveen-dashboard is left for the strict check (assertCodexSeatConfigCompatible) to judge. Whether a shim belongs
+ * is the render's decision (relayServers, from the same servers and options the start renders with): without one the
+ * fresh render has no shim section, and nothing is written. A link or a non-plain file in place of config.toml is
+ * refused, never written through. Returns whether it wrote.
  */
-export function upgradeRelaySeatGromzoShim(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
+export function upgradeRelaySeatGromzoShim(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
   if (opts.profile !== 'relay' || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
-  const text = readFileSync(configPath, 'utf-8')
-  if (text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) return false
-  const rendered = renderCodexConfig(workspace, {}, { ...opts, codexHome: opts.codexHome ?? home })
+  const rendered = renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home })
   const at = rendered.indexOf(`\n[mcp_servers.${JSON.stringify(DASHBOARD_MCP_SERVER)}]`)
   if (at === -1) return false
+  const shim = rendered.slice(at)
+  const text = readFileSync(configPath, 'utf-8')
+  let next: string
+  let what: string
+  if (!text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) {
+    next = `${text.endsWith('\n') ? text : `${text}\n`}${shim}`
+    what = 'added the relay shim entry for the agent\'s Gromzo replies'
+  } else {
+    const olderShim = shim.replace(`\n${RELAY_SHIM_APPROVAL_LINE}\n`, '\n')
+    if (olderShim === shim || text.split(olderShim).length !== 2) return false
+    next = text.replace(olderShim, () => shim)
+    what = 'added the tool approval setting to the relay shim entry'
+  }
   if (!lstatSync(configPath).isFile()) {
     throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
   }
-  atomicWriteFileSync(configPath, `${text.endsWith('\n') ? text : `${text}\n`}${rendered.slice(at)}`, { mode: 0o600 })
-  logger.info({ agent: opts.agentName, configPath }, 'codexSandbox=relay: added the relay shim entry for the agent\'s Gromzo replies (CODEXGROMZOREPLY1214)')
+  atomicWriteFileSync(configPath, next, { mode: 0o600 })
+  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${what} (CODEXGROMZOREPLY1214)`)
   return true
 }
 
@@ -502,6 +521,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
     lines.push('', `[mcp_servers.${JSON.stringify(name)}]`, `command = ${JSON.stringify(server.command)}`)
     if (server.args) lines.push(`args = ${JSON.stringify(server.args)}`)
     if (server.cwd) lines.push(`cwd = ${JSON.stringify(server.cwd)}`)
+    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) lines.push(RELAY_SHIM_APPROVAL_LINE)
     if (server.env) {
       const forwarded = forwardedEnvKeys(server.env)
       for (const key of forwarded) {
@@ -605,6 +625,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     overrides.push(`mcp_servers.${name}.command=${JSON.stringify(server.command)}`)
     if (server.args) overrides.push(`mcp_servers.${name}.args=${JSON.stringify(server.args)}`)
     if (server.cwd) overrides.push(`mcp_servers.${name}.cwd=${JSON.stringify(server.cwd)}`)
+    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) overrides.push(`mcp_servers.${name}.default_tools_approval_mode="approve"`)
     if (server.env) {
       for (const key of Object.keys(server.env)) {
         if (!CODEX_OVERRIDE_SEGMENT_ALLOWED.test(key)) {
@@ -803,10 +824,11 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let dashboardSeen = false
   let commandSeen = false
   let argsSeen = false
-  const argsLine = `args = ${JSON.stringify([relayShimPath()])}`
+  let shimApprovalSeen = false
+  const argsLine =`args = ${JSON.stringify([relayShimPath()])}`
   const refuseShimEntry = (line: string): never => {
     throw new Error(
-      `codexSandbox=relay refuses the existing ${configPath}: its marveen-dashboard entry is not the relay shim entry (${line}); under relay only command = "node" with args = [the dashboard's mcp-shim.mjs] and the shim's MARVEEN_AGENT_NAME / MARVEEN_RELAY_DIR env keys are accepted. ${remedy}`)
+      `codexSandbox=relay refuses the existing ${configPath}: its marveen-dashboard entry is not the relay shim entry (${line}); under relay only command = "node" with args = [the dashboard's mcp-shim.mjs], ${RELAY_SHIM_APPROVAL_LINE} and the shim's MARVEEN_AGENT_NAME / MARVEEN_RELAY_DIR env keys are accepted. ${remedy}`)
   }
   const sandboxLines = new Set([
     'network_access = false',
@@ -921,6 +943,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     } else if (currentKey === '[mcp_servers."marveen-dashboard"]' || currentKey === '[mcp_servers.marveen-dashboard]') {
       if (line === 'command = "node"' && !commandSeen) commandSeen = true
       else if (line === argsLine && !argsSeen) argsSeen = true
+      else if (line === RELAY_SHIM_APPROVAL_LINE && !shimApprovalSeen) shimApprovalSeen = true
       else refuseShimEntry(line)
     } else if (currentKey === '[mcp_servers."marveen-dashboard".env]' || currentKey === '[mcp_servers.marveen-dashboard.env]') {
       // The whole line must be one shim key and a one-line string without quotes or escapes: a value that opens a
@@ -1050,7 +1073,7 @@ export function preflightCodexHome(home: string, workspace: string, servers: Rec
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
-  upgradeRelaySeatGromzoShim(home, workspace, identity, renderOpts)
+  upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   // Validation only, before anything is written: in overrides mode the seat's
@@ -1068,7 +1091,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
-  upgradeRelaySeatGromzoShim(home, workspace, identity, renderOpts)
+  upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
