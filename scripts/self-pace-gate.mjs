@@ -1466,12 +1466,15 @@ export function joinContinuations(text) {
   return out
 }
 
-// The gates' second reading when joinContinuations cannot resolve the quoting: every backslash-newline joined, blind
-// (Dani, card 42384: an open quote may be closed elsewhere by the shell, so both readings count, and either deny
-// denies). null when no second reading is needed.
+// The gates' second reading when joinContinuations cannot resolve the quoting, or when its reading still keeps a
+// backslash-newline: every backslash-newline joined, blind (Dani, card 42384: an open quote may be closed elsewhere
+// by the shell, so both readings count, and either deny denies; Samu 42427: a kept one may be a quote the helper
+// tracked differently from the shell, so it gets the second reading too). null when no second reading is needed.
 export function blindJoinReading(command) {
   const s = String(command ?? '')
-  return s.includes('\\\n') && joinContinuations(s) == null ? s.replace(/\\\n/g, '') : null
+  if (!s.includes('\\\n')) return null
+  const joined = joinContinuations(s)
+  return joined == null || joined.includes('\\\n') ? s.replace(/\\\n/g, '') : null
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the

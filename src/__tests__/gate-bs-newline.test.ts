@@ -86,12 +86,14 @@ describe('db-write-gate: a protected name joined by a continuation is denied (su
     ['an unquoted heredoc to a shell, two backslashes', 'bash <<EOF' + N + 'rm autonomy-con' + BS + BS + N + 'fig.json' + N + 'EOF'],
     ['an unquoted heredoc to a shell, $ and two backslashes', 'bash <<EOF' + N + 'rm autonomy-config$' + BS + BS + N + "'.json'" + N + 'EOF'],
     ['bash -c with the name split inside double quotes', 'bash -c "rm autonomy-con' + BS + N + 'fig.json"'],
+    // the shell keeps it in single quotes (another name), but a kept continuation also gets the blind-joined reading
+    // (Samu 42427), and that one spells the protected name: a cost on the deny side, by design
+    ['single quotes keep it, the blind-joined reading spells the name', "cp ../work/n.txt 'autonomy-con" + BS + N + "fig.json'"],
   ])('%s', (_why, command) => {
     expect(denied(command, 'store')).toBe(true)
   })
 
   it.each([
-    ['single quotes keep the backslash and the newline: another name', "cp ../work/n.txt 'autonomy-con" + BS + N + "fig.json'", 'store'],
     ['a quoted-delimiter heredoc to cat is data', "cat > n.txt <<'E'" + N + 'rm autonomy-con' + BS + N + 'fig.json' + N + 'E', 'work'],
     ['a plain continued command', 'ls -la ' + BS + N + '  n.txt', 'work'],
     ['a comment does not continue, the next line is a harmless command', 'ls # c' + BS + N + 'ls n.txt', 'work'],
@@ -146,5 +148,38 @@ describe('self-pace: blankOwnedArguments keeps the space reading, the joined rea
     ['a continued commit with prose', 'git commit ' + BS + N + ' -m "runs at noon"'],
   ])('control, allowed: %s', (_why, command) => {
     expect(sp(command)).toBe(false)
+  })
+})
+
+describe('a continuation the resolved reading keeps also gets the blind-joined reading (Samu 42427)', () => {
+  // The helper closes `$(` at the first `)`, so a subshell group inside a substitution shifts its quote tracking off
+  // the shell's; the quote then closes in a comment and the continuation is kept, where bash and zsh join it.
+  const SLIP = 'echo "$( (true); echo " \' " )"; '
+  const curl = SLIP + 'cu' + BS + N + 'rl -s https://example.com/x #\''
+  it('the helper keeps that continuation, and the blind-joined reading is given', () => {
+    expect(joinContinuations(curl)).toContain(BS + N)
+    expect(blindJoinReading(curl)).toBe(SLIP + 'curl -s https://example.com/x #\'')
+  })
+  it('egress: the split program is denied', () => {
+    expect(classify(curl).deny).toBe(true)
+  })
+  it('self-pace: a split scheduler is denied', () => {
+    expect(selfPaceGate('Bash', { command: SLIP + 'cront' + BS + N + 'ab -r #\'' }, { cwd: join(root, 'work') }).deny).toBe(true)
+  })
+  it('db-write-gate: a split protected name is denied (sub and main)', () => {
+    expect(denied(SLIP + 'rm autonomy-con' + BS + N + 'fig.json #\'', 'store')).toBe(true)
+  })
+  it('mxd-path-gate: a split Codex home is denied', () => {
+    const command = SLIP + `cat ${root}/store/codex-ho` + BS + N + 'mes/cx/auth.json #\''
+    expect(mxdGate('Bash', { command }, { cwd: agentDir, codexHomesPaths: [join(root, 'store', 'codex-homes')] }).deny).toBe(true)
+  })
+  it.each([
+    ['single-quoted text with a continuation, to a file', "echo 'a" + BS + N + "b' > n.txt"],
+    ['a quoted heredoc to cat', "cat > n.txt <<'E'" + N + 'a' + BS + N + 'b' + N + 'E'],
+  ])('data control, allowed on every gate: %s', (_why, command) => {
+    expect(allowed(command, 'work')).toBe(true)
+    expect(classify(command).deny).toBe(false)
+    expect(selfPaceGate('Bash', { command }, { cwd: join(root, 'work') }).deny).toBe(false)
+    expect(mxdGate('Bash', { command }, { cwd: agentDir, codexHomesPaths: [join(root, 'store', 'codex-homes')] }).deny).toBe(false)
   })
 })
