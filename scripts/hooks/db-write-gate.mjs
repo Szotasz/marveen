@@ -1078,10 +1078,10 @@ function pathWords(text, ctx = {}) {
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
   }
   // DBGATEEXPR1212 (Dani 42388): the word as the shell joins it, where a substitution and the quotes do not end it
-  // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quoted `$NAME` keeps its name's end;
-  // only a word with an expansion is added
+  // (`$S/$(true)name`, `"$S"/"$X"name`): a substitution is one opaque expansion, a quote or a backslash ends a `$NAME`
+  // (Dani 42399); only a word with an expansion is added
   const joined = src.replace(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/g, '\u0000s\u0000')
-    .replace(/"\$([A-Za-z_]\w*)"/g, '$${$1}').replace(/["']/g, '')
+    .replace(/\$([A-Za-z_]\w*)(?=["'\\])/g, '$${$1}').replace(/["']/g, '').replace(/\\(.)/g, '$1')
   for (const t of joined.split(/[\s;&|<>]+/)) if (t && UNRESOLVED_RX.test(t)) out.add(t)
   return [...out]
 }
@@ -1208,10 +1208,14 @@ export function classifyWord(word, ctx, why) {
     // the text before a cut command substitution is first read as its own word, every class (a glob onto a directory
     // that holds a protected path is 'ancestor'): before the marker the split ended the word there, and that reading stays
     // (an opaque NUL-fenced `$(...)` from the segment reader cuts the same way)
+    // (Samu 42398) an 'ancestor' there is only the fallback: the rules below may still read the whole word as a protected
+    // path (`<root>/store$(echo /x.json)` as a write target)
     const cut = Math.min(...[w.indexOf(CUT_SUBST), w.indexOf('\u0000')].filter((i) => i >= 0))
+    let cutAncestor = null
     if (cut > 0 && cut !== Infinity) {
       const c = classifyWord(w.slice(0, cut), ctx, why)
-      if (c) return c
+      if (c === 'ancestor') cutAncestor = c
+      else if (c) return c
     }
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
@@ -1237,7 +1241,7 @@ export function classifyWord(word, ctx, why) {
         return 'unresolved'
       }
     }
-    return null
+    return cutAncestor
   }
   if (GLOB_CHAR_RX.test(w)) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]

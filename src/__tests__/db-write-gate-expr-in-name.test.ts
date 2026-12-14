@@ -107,6 +107,46 @@ describe('DENY: a protected base name after a directory that names nothing', () 
   })
 })
 
+// Every write form, for each shape a review found open in one of them (Samu 42398, Dani 42399).
+const WRITE_FORMS = (t: string) => [`rm ${t}`, `echo x > ${t}`, `echo x >> ${t}`, `cp notes.txt ${t}`, `tee ${t} < notes.txt`]
+
+// Dani 42399: a quote or a backslash ends an unbraced `$NAME`, so the text after it is the file's own name.
+describe('DENY: a quote or a backslash ends the variable before a protected base name, in every write form', () => {
+  it.each([
+    '"$S"/"$X"autonomy-config.json',
+    '"$S/$X"autonomy-config.json',
+    '$S/$X"autonomy-config.json"',
+    "$S/$X'autonomy-config.json'",
+    '$S/$X\\autonomy-config.json',
+  ].flatMap(WRITE_FORMS))('%s', (command) => {
+    expect(denied(command, 'work')).toBe(true)
+  })
+
+  it('the same shapes before a name that is no protected base name still pass', () => {
+    for (const t of ['"$S"/"$X"notes.json', '"$S/$X"notes.json', '$S/$X"notes.txt"', '$S/$X\\notes.txt']) {
+      for (const c of WRITE_FORMS(t)) expect(allowed(c, 'work')).toBe(true)
+    }
+    expect(allowed('echo x > "$OUT"', 'work')).toBe(true)
+  })
+})
+
+// Samu 42398: a directory that only HOLDS a protected path before a cut substitution is no reason to stop reading: the
+// whole word may still name a protected path, and a write target is denied for that.
+describe('DENY: a cut substitution after a directory that holds a protected path, in every write form', () => {
+  it.each([
+    '@ROOT@/store$(echo /autonomy-config.json)',
+    '@ROOT@/.claude$(echo /settings.json)',
+    '@ROOT@/scripts$(echo /hooks/x.mjs)',
+    '@ROOT@$(echo /store/autonomy-config.json)',
+  ].flatMap(WRITE_FORMS))('%s', (command) => {
+    expect(denied(command, 'work')).toBe(true)
+  })
+
+  it('one after a directory that holds nothing protected still passes', () => {
+    for (const c of WRITE_FORMS('@ROOT@/work$(echo /out.txt)')) expect(allowed(c, 'work')).toBe(true)
+  })
+})
+
 // Pins for the rule's parts (Dani's mutants Z5, Z8, Z9, Z11, Z13, Z14 on card 42388): each case is caught or passed by
 // that part alone.
 describe('each part of the rule', () => {

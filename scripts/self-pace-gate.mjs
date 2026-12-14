@@ -2616,8 +2616,11 @@ function readWord(s, i) {
   let star = false // an unquoted * or [ glob
   let ansi = false // a $'...' part: its \r \n escapes become real control characters
   let dqDollar = false // a `$` inside "...": expanded at run time, but no word splitting (dollar stays false)
+  // DBGATEEXPR1212 (Dani 42399): where a quote or a backslash starts or a "..." ends, a `$NAME` before it ends there
+  const ends = []
   while (i < s.length && !/\s/.test(s[i])) {
     const c = s[i]
+    if (c === "'" || c === '"' || c === '\\' || (c === '$' && s[i + 1] === "'")) ends.push(value.length)
     if (c === "'") {
       const e = s.indexOf("'", i + 1)
       if (e === -1) return null
@@ -2642,6 +2645,7 @@ function readWord(s, i) {
         value += s[j]; j++
       }
       if (j >= s.length) return null
+      ends.push(value.length)
       i = j + 1; continue
     }
     if (c === '\\') {
@@ -2657,6 +2661,11 @@ function readWord(s, i) {
     if (c === '$' || c === '\u0000') dollar = true // $ or a NUL substitution marker
     if (c === '*' || c === '[') star = true
     value += c; i++
+  }
+  // ...so the joined value braces it where the next text would read as more of the name (`"$S/$X"name` -> `$S/${X}name`)
+  for (const b of [...new Set(ends)].sort((x, y) => y - x)) {
+    const m = /\w/.test(value[b] ?? '') ? /\$([A-Za-z_]\w*)$/.exec(value.slice(0, b)) : null
+    if (m) value = value.slice(0, m.index) + '${' + m[1] + '}' + value.slice(b)
   }
   return { word: { value, dollar, star, ansi, dqDollar }, i }
 }
