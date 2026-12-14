@@ -242,6 +242,16 @@ describe('a comment line\'s continuation where the helper sees a heredoc the she
     expect(classify(command).deny).toBe(true)
     expect(sp(A('echo $[1<<2]', 'crontab -r'))).toBe(true)
   })
+  it.each([
+    ['a ; before the #', 'echo $[1<<2];# x' + BS + N + 'crontab -r' + N + '2'],
+    ['a tab before the #', 'echo $[1<<2]\t# x' + BS + N + 'crontab -r' + N + '2'],
+    ['a ) before the #', '(echo $[1<<2])# x' + BS + N + 'crontab -r' + N + '2'],
+  ])('the belt: a comment that starts after a metacharacter, not a space (Dani H14): %s', (_why, command) => {
+    expect(sp(command)).toBe(true)
+  })
+  it('the belt on egress: a ; before the #', () => {
+    expect(classify('echo $[1<<2];# x' + BS + N + CURL + N + '2').deny).toBe(true)
+  })
   it('db-write-gate denies (sub and main): $((1<<2))', () => {
     expect(denied(A('echo $((1<<2))', 'rm autonomy-config.json'), 'store')).toBe(true)
   })
