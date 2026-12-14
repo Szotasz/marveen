@@ -330,12 +330,13 @@ describe('POST /api/gromzo-relay/*', () => {
   })
 })
 
-describe('the channel ban keeps one exception: Gromzo on a relay-mode Codex agent', () => {
+describe('the channel ban keeps one exception: Gromzo on a Codex agent', () => {
   const base = { engine: 'codex', codexConfigDir: '/Users/x/codex-home' }
-  it('allows gromzo: true in relay mode only', () => {
+  it('allows gromzo: true in both profiles (CODEXOPEN1214: full-access too)', () => {
     expect(() => validateAgentEngine({ ...base, gromzo: true })).not.toThrow()
     expect(() => validateAgentEngine({ ...base, codexSandbox: 'relay', gromzo: true })).not.toThrow()
-    expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', gromzo: true })).toThrow('Codex agents cannot own channel bindings')
+    expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', gromzo: true })).not.toThrow()
+    expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', channelProvider: 'telegram' })).toThrow('Codex agents cannot own channel bindings')
   })
   it('refuses every other channel key and any other gromzo value, also in relay mode', () => {
     for (const extra of [{ channelProvider: 'telegram' }, { extraChannels: ['slack'] }, { gromzo: 'yes' }, { gromzoScope: 'team' }]) {

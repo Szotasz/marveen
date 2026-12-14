@@ -2509,13 +2509,13 @@ export function agentRunState(name: string): AgentRunState {
 }
 
 // CODEXGROMZOCH1213: the bridge lives in the dashboard process, so a dashboard restart drops it while the Codex agent
-// keeps running. At boot every running relay-mode Codex agent with Gromzo on gets its bridge back; mxd kept the
-// messages that came meanwhile in its queue.
+// keeps running. At boot every running Codex agent with Gromzo on (either profile, CODEXOPEN1214) gets its bridge
+// back; mxd kept the messages that came meanwhile in its queue.
 export function resumeGromzoCodexBridges(): void {
   for (const name of listAgentNames()) {
     try {
       const engine = readAgentEngineConfig(name)
-      if (engine.engine === 'codex' && engine.codexSandbox === 'relay' && readAgentGromzo(name) && isAgentRunning(name)) {
+      if (engine.engine === 'codex' && readAgentGromzo(name) && isAgentRunning(name)) {
         startGromzoCodexBridge(name)
       }
     } catch (err) {
@@ -3032,7 +3032,11 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure
       // refuses the start without leaving an agent session behind.
-      if (engineConfig.codexSandbox === 'relay') {
+      // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
+      // daemon as well.
+      const gromzo = readAgentGromzo(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo
+      if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
       }
@@ -3040,7 +3044,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       try {
         runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command], { timeout: 10000 })
       } catch (err) {
-        if (engineConfig.codexSandbox === 'relay') {
+        if (relayDaemon) {
           try {
             await stopDashboardRelay(name)
           } catch (stopErr) {
@@ -3049,8 +3053,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         }
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
-      // CODEXGROMZOCH1213: Gromzo for a relay-mode agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts).
-      if (engineConfig.codexSandbox === 'relay' && readAgentGromzo(name)) startGromzoCodexBridge(name)
+      // CODEXGROMZOCH1213: Gromzo for a Codex agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts),
+      // in either profile (CODEXOPEN1214).
+      if (gromzo) startGromzoCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }

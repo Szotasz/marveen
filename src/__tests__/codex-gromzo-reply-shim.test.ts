@@ -66,8 +66,60 @@ describe('relay shim for a Gromzo Codex agent (CODEXGROMZOREPLY1214)', () => {
     }
   })
 
-  it('gives the full-access profile nothing new for gromzo: true (Gromzo stays refused there)', () => {
-    expect(renderCodexConfig(ws, noDashboard, { gromzo: true })).toBe(renderCodexConfig(ws, noDashboard, {}))
+  it('CODEXOPEN1214: a full-access Gromzo agent keeps its servers and gets the shim as its marveen-dashboard entry', () => {
+    const APPROVAL = 'default_tools_approval_mode = "approve"'
+    const full = { profile: 'full-access', agentName: AGENT, codexHome: home } as const
+    const toml = renderCodexConfig(ws, noDashboard, { ...full, gromzo: true })
+    expect(toml).toContain('sandbox_mode = "danger-full-access"')
+    expect(toml).toContain('[mcp_servers."aiam-blog"]')
+    const shimArgs = `args = ${JSON.stringify([join(projectRoot!, 'scripts', 'codex-relay', 'mcp-shim.mjs')])}`
+    expect(toml).toContain(`${SHIM_HEADER}\ncommand = "node"\n${shimArgs}\n${APPROVAL}\n[mcp_servers."marveen-dashboard".env]\n`)
+    expect(toml).toContain(`"MARVEEN_RELAY_DIR" = ${JSON.stringify(join(projectRoot!, 'store', 'codex-relay', AGENT))}`)
+    // an inherited marveen-dashboard entry is replaced by the shim, not kept beside it
+    const inherited = { 'marveen-dashboard': { command: 'node', args: ['/x/server.mjs'] } }
+    const replaced = renderCodexConfig(ws, inherited, { ...full, gromzo: true })
+    expect(replaced).not.toContain('/x/server.mjs')
+    expect(replaced.split(SHIM_HEADER).length).toBe(2)
+    // without Gromzo the full-access render is what it was: inherited servers as they are, no shim, no approval line
+    expect(renderCodexConfig(ws, noDashboard, { ...full, gromzo: false })).toBe(renderCodexConfig(ws, noDashboard, {}))
+    const plain = renderCodexConfig(ws, inherited, full)
+    expect(plain).toContain('/x/server.mjs')
+    expect(plain).not.toContain('default_tools_approval_mode')
+    expect(plain).not.toContain('MARVEEN_RELAY_DIR')
+    // the overrides identity
+    const over = renderCodexOverrides(ws, noDashboard, { ...full, gromzo: true })
+    expect(over).toContain('sandbox_mode="danger-full-access"')
+    expect(over.some((line) => line.startsWith('mcp_servers.aiam-blog.command='))).toBe(true)
+    expect(over.some((line) => line.startsWith('mcp_servers.marveen-dashboard.args=') && line.includes('mcp-shim.mjs'))).toBe(true)
+    expect(over).toContain('mcp_servers.marveen-dashboard.default_tools_approval_mode="approve"')
+    expect(renderCodexOverrides(ws, noDashboard, full).join('\n')).not.toContain('marveen-dashboard')
+  })
+
+  it('CODEXOPEN1214: the seat upgrade brings a full-access Gromzo seat up to a fresh render, and never writes without Gromzo', () => {
+    const full = { profile: 'full-access', agentName: AGENT } as const
+    scaffoldCodexHome(home, ws, noDashboard, 'seat', full)
+    const before = configToml()
+    expect(before).not.toContain('marveen-dashboard')
+    scaffoldCodexHome(home, ws, noDashboard, 'seat', full)
+    expect(configToml()).toBe(before)
+    scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, gromzo: true })
+    expect(configToml()).toBe(renderCodexConfig(ws, noDashboard, { ...full, codexHome: home, gromzo: true }))
+    // a full-access seat whose inherited marveen-dashboard (a token-holding server) was removed by hand: without
+    // Gromzo the upgrade never appends that inherited entry back
+    const inherited = { 'marveen-dashboard': { command: 'node', args: ['/x/server.mjs'] } }
+    writeFileSync(join(home, 'config.toml'), before)
+    expect(upgradeRelaySeatGromzoShim(home, ws, inherited, 'seat', { ...full, codexHome: home })).toBe(false)
+    expect(configToml()).toBe(before)
+  })
+
+  it('CODEXOPEN1214: the start runs the relay daemon and the bridge for a Gromzo agent in either profile (source pin)', () => {
+    const proc = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf8')
+    expect(proc).toContain("const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo")
+    expect(proc).toMatch(/if \(relayDaemon\) \{\n\s+const relay = await startDashboardRelayDaemon\(name\)/)
+    expect(proc).toMatch(/\} catch \(err\) \{\n\s+if \(relayDaemon\) \{\n\s+try \{\n\s+await stopDashboardRelay\(name\)/)
+    expect(proc).toContain('if (gromzo) startGromzoCodexBridge(name)')
+    expect(proc).toContain("if (engine.engine === 'codex' && readAgentGromzo(name) && isAgentRunning(name)) {")
+    expect(proc).not.toContain("codexSandbox === 'relay' && readAgentGromzo")
   })
 
   it('renders the shim in the overrides identity too', () => {
@@ -94,7 +146,8 @@ describe('relay shim for a Gromzo Codex agent (CODEXGROMZOREPLY1214)', () => {
     const before = configToml()
     scaffoldCodexHome(home, ws, noDashboard, 'seat', relay)
     expect(configToml()).toBe(before)
-    expect(upgradeRelaySeatGromzoShim(home, ws, {}, 'seat', { agentName: AGENT, codexHome: home, gromzo: true })).toBe(false)
+    // a non-relay seat without Gromzo (with Gromzo, full-access gets the shim too: CODEXOPEN1214, tested below)
+    expect(upgradeRelaySeatGromzoShim(home, ws, {}, 'seat', { agentName: AGENT, codexHome: home })).toBe(false)
     expect(upgradeRelaySeatGromzoShim(home, ws, {}, 'overrides', { ...relay, codexHome: home, gromzo: true })).toBe(false)
     expect(configToml()).toBe(before)
   })

@@ -137,11 +137,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
   }
   if (engine === 'codex') {
     if (!codexConfigDir) throw new Error('codexConfigDir is required for engine=codex')
-    // CODEXGROMZOCH1213: a relay-mode agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
-    // outside the sandbox (gromzo-codex-bridge.ts). Every other channel, and Gromzo in full-access mode, stays refused.
-    const relayGromzo = resolveCodexSandbox(config.codexSandbox, engine) === 'relay'
+    // CODEXGROMZOCH1213: a Codex agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
+    // (gromzo-codex-bridge.ts) and the reply goes out through the relay shim. CODEXOPEN1214: in full-access mode too.
+    // Every other channel stays refused.
     const bindings = Object.entries(config).some(([key, value]) =>
-      !(relayGromzo && key === 'gromzo' && value === true) &&
+      !(key === 'gromzo' && value === true) &&
       /channel|telegram|teams|slack|discord|googlechat|gromzo/i.test(key) &&
       value !== undefined && value !== null && value !== false && value !== '' &&
       !(Array.isArray(value) && value.length === 0))
@@ -420,7 +420,8 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
  * refused, never written through. Returns whether it wrote.
  */
 export function upgradeRelaySeatGromzoShim(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
-  if (opts.profile !== 'relay' || identity !== 'seat') return false
+  // CODEXOPEN1214: a full-access seat only for a Gromzo agent, where the render's marveen-dashboard entry is the shim.
+  if (!rendersRelayShim(opts) || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
   const rendered = renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home })
@@ -460,8 +461,14 @@ export function codexRelayDir(agentName: string): string {
   return join(PROJECT_ROOT, 'store', 'codex-relay', agentName)
 }
 
+// Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
+// Gromzo agent (CODEXOPEN1214). Otherwise a full-access agent's inherited servers pass through as they are.
+function rendersRelayShim(opts: CodexRenderOptions): boolean {
+  return opts.profile === 'relay' || opts.gromzo === true
+}
+
 function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions): Record<string, unknown> {
-  if (opts.profile !== 'relay') return servers
+  if (!rendersRelayShim(opts)) return servers
   const agentName = opts.agentName
   if (typeof agentName !== 'string' || !agentName) {
     throw new Error('relay sandbox profile needs the agent name for the MCP shim entry')
@@ -470,16 +477,18 @@ function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions
   // CODEXGROMZOREPLY1214: a Gromzo agent gets the shim without a marveen-dashboard entry too (its only reply path);
   // an agent with neither keeps no MCP server, as before.
   if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true) return {}
-  return {
-    [DASHBOARD_MCP_SERVER]: {
-      command: 'node',
-      args: [relayShimPath()],
-      env: {
-        MARVEEN_AGENT_NAME: agentName,
-        MARVEEN_RELAY_DIR: relayDir,
-      },
+  const shim = {
+    command: 'node',
+    args: [relayShimPath()],
+    env: {
+      MARVEEN_AGENT_NAME: agentName,
+      MARVEEN_RELAY_DIR: relayDir,
     },
   }
+  // CODEXOPEN1214: a full-access Gromzo agent keeps its inherited servers, and the shim is its marveen-dashboard entry
+  // (an inherited entry of that name is replaced: the shim serves the same tools without holding the token).
+  if (opts.profile !== 'relay') return { ...servers, [DASHBOARD_MCP_SERVER]: shim }
+  return { [DASHBOARD_MCP_SERVER]: shim }
 }
 
 /** Names of inherited MCP servers that the relay profile does not render. */
@@ -521,7 +530,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
     lines.push('', `[mcp_servers.${JSON.stringify(name)}]`, `command = ${JSON.stringify(server.command)}`)
     if (server.args) lines.push(`args = ${JSON.stringify(server.args)}`)
     if (server.cwd) lines.push(`cwd = ${JSON.stringify(server.cwd)}`)
-    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) lines.push(RELAY_SHIM_APPROVAL_LINE)
+    if (rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER) lines.push(RELAY_SHIM_APPROVAL_LINE)
     if (server.env) {
       const forwarded = forwardedEnvKeys(server.env)
       for (const key of forwarded) {
@@ -531,7 +540,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       const literal = Object.entries(server.env).filter(([key]) => !forwarded.includes(key))
       for (const [key] of literal) {
         if (withheldFromCodex(key)) throw new Error(`MCP environment variable ${key} is withheld from Codex agents`)
-        const shimKey = opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER && (key === 'MARVEEN_AGENT_NAME' || key === 'MARVEEN_RELAY_DIR')
+        const shimKey = rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER && (key === 'MARVEEN_AGENT_NAME' || key === 'MARVEEN_RELAY_DIR')
         if (!shimKey) {
           throw new Error(`MCP environment variable ${key} of server ${name} would be written into config.toml as a literal value; config.toml takes MCP env values only by reference: set it to \${${key}} (forwarded through env_vars) and provide ${key} in the dashboard's environment`)
         }
@@ -625,7 +634,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     overrides.push(`mcp_servers.${name}.command=${JSON.stringify(server.command)}`)
     if (server.args) overrides.push(`mcp_servers.${name}.args=${JSON.stringify(server.args)}`)
     if (server.cwd) overrides.push(`mcp_servers.${name}.cwd=${JSON.stringify(server.cwd)}`)
-    if (opts.profile === 'relay' && name === DASHBOARD_MCP_SERVER) overrides.push(`mcp_servers.${name}.default_tools_approval_mode="approve"`)
+    if (rendersRelayShim(opts) && name === DASHBOARD_MCP_SERVER) overrides.push(`mcp_servers.${name}.default_tools_approval_mode="approve"`)
     if (server.env) {
       for (const key of Object.keys(server.env)) {
         if (!CODEX_OVERRIDE_SEGMENT_ALLOWED.test(key)) {
