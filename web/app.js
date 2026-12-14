@@ -7671,7 +7671,8 @@ document.getElementById('codexLoginLogoutBtn').addEventListener('click', async (
   try {
     const res = await fetch(codexLoginPath(name), { method: 'DELETE' })
     const body = await res.json().catch(() => ({}))
-    if (!(res.ok && body.ok)) failure = codexLoginError(body.error, 'agents.codexLogin.logout_failed')
+    // a 409 is a running agent (the page's state was stale): the hint's own sentence, not the generic failure
+    if (!(res.ok && body.ok)) failure = res.status === 409 ? t('agents.codexLogin.logout_running') : codexLoginError(body.error, 'agents.codexLogin.logout_failed')
   } catch { failure = t('agents.codexLogin.logout_failed') }
   // the render sets the button again from the state just read (running or not)
   const st = await refreshCodexLogin(name)

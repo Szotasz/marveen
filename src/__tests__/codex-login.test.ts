@@ -25,6 +25,7 @@ const mode = readFileSync(join(dir, 'mode'), 'utf-8').trim()
 const home = process.env.CODEX_HOME
 writeFileSync(join(dir, 'argv.json'), JSON.stringify(process.argv.slice(2)))
 writeFileSync(join(dir, 'env.json'), JSON.stringify(process.env))
+writeFileSync(join(dir, 'pid'), String(process.pid))
 if (process.argv[2] === 'logout') {
   // CODEXLOGOUT1213: as measured on codex-cli 0.172.0, a sign-out removes auth.json and ends with 0
   if (mode === 'logout-ok') { rmSync(join(home, 'auth.json'), { force: true }); process.exit(0) }
@@ -68,7 +69,7 @@ const until = async (cond: () => boolean) => { for (let i = 0; i < 200 && !cond(
 beforeEach(() => {
   home = join(base, `homes/agent-${++n}`)
   logLines.length = 0
-  for (const f of ['approve', 'argv.json', 'env.json', 'stdin.txt']) rmSync(join(base, f), { force: true })
+  for (const f of ['approve', 'argv.json', 'env.json', 'stdin.txt', 'pid']) rmSync(join(base, f), { force: true })
 })
 afterEach(() => { cl.resetCodexLoginSessionsForTest() })
 afterAll(() => { rmSync(base, { recursive: true, force: true }) })
@@ -283,11 +284,19 @@ describe('sign-out', () => {
   it('runs codex logout in the home with the narrowed environment, and reports the login gone', async () => {
     signedIn()
     setMode('logout-ok')
-    expect(await cl.codexLogout(home, deps())).toEqual({ ok: true })
+    // the host's own secrets are in this process's environment; the child gets the narrowed one (Dani 42307)
+    vi.stubEnv('OPENAI_API_KEY', 'sk-host-' + 'z'.repeat(20))
+    vi.stubEnv('TELEGRAM_BOT_TOKEN', 'tg-host-secret')
+    try {
+      expect(await cl.codexLogout(home, deps())).toEqual({ ok: true })
+    } finally {
+      vi.unstubAllEnvs()
+    }
     expect(JSON.parse(readFileSync(join(base, 'argv.json'), 'utf-8'))).toEqual(['logout'])
     const env = JSON.parse(readFileSync(join(base, 'env.json'), 'utf-8'))
     expect(env.CODEX_HOME).toBe(home)
     expect(env.OPENAI_API_KEY).toBeUndefined()
+    expect(env.TELEGRAM_BOT_TOKEN).toBeUndefined()
     expect(existsSync(join(home, 'auth.json'))).toBe(false)
     expect(cl.codexLoginStatus(home).loggedIn).toBe(false)
     expect(logLines.join('\n')).not.toContain('never-shown')
@@ -312,6 +321,15 @@ describe('sign-out', () => {
     setMode('logout-hang')
     expect(await cl.codexLogout(home, deps({ logoutTimeoutMs: 300 }))).toEqual({ ok: false, error: 'The Codex sign-out did not finish in time. Try again; if it still fails, report this message.' })
     expect(existsSync(join(home, 'auth.json'))).toBe(true)
+    // the hung child is stopped, not left running (Dani 42307)
+    const pid = Number(readFileSync(join(base, 'pid'), 'utf-8'))
+    const alive = (): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
+    try {
+      await until(() => !alive())
+      expect(alive()).toBe(false)
+    } finally {
+      if (alive()) process.kill(pid, 'SIGKILL')
+    }
   })
 
   it('no home or no login: nothing to do, no child, and no home is made', async () => {

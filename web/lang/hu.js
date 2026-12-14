@@ -571,7 +571,7 @@ window._i18n.hu = {
   'agents.codexLogin.cancelled': 'A belépést leállítottad.',
   'agents.codexLogin.logout_btn': 'Kilépés',
   'agents.codexLogin.logout_title': 'Kilépsz a Codexből?',
-  'agents.codexLogin.logout_confirm': 'Az ügynök Codex-belépése törlődik a Codex-mappájából. Az ügynök addig nem indul el, amíg újra be nem lépsz.',
+  'agents.codexLogin.logout_confirm': 'Az ügynök Codex-belépése törlődik. Amíg újra be nem lépsz, az ügynök nem indul el.',
   'agents.codexLogin.logout_done': 'Kiléptél a Codexből.',
   'agents.codexLogin.logout_failed': 'A Codex-kilépés nem sikerült. Próbáld újra; ha most sem sikerül, jelezd a hibát ezzel az üzenettel együtt.',
   'agents.codexLogin.logout_running': 'A kilépéshez előbb állítsd le az ügynököt: futás közben megtarthatja a Codex-belépését.',
