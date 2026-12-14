@@ -62,7 +62,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import {
-  blindJoinReading,
+  altReadings,
   commandName,
   cwdAfterSegment,
   substituteDefiniteCommand,
@@ -5412,10 +5412,9 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // GATEBSNEWLINE1212: unresolved quoting around a backslash-newline is read joined as well; a deny there denies
-    const joinedAlt = toolName === 'Bash' ? blindJoinReading(toolInput?.command) : null
-    if (joinedAlt != null) {
-      const alt = gateDecision(toolName, { ...toolInput, command: joinedAlt }, opts)
+    // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
     return decide(toolName, toolInput, opts)

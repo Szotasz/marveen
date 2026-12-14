@@ -1366,16 +1366,18 @@ export function fileToolTargetsAllowlist(toolInput, allowlistPath = DEFAULT_ALLO
 // body of a heredoc whose delimiter is unquoted; KEPT between single quotes, in `$'...'`, in a quoted-delimiter heredoc
 // body and in a comment (a comment ends at the newline; the next line is a new command). Two backslashes + newline are
 // an escaped backslash and a real newline; a backslash + CR + LF is no continuation either (it escapes the CR). A `#`
-// that a join puts inside a word is no comment. Returns null when the quoting does not resolve (an open quote or
-// heredoc at the end): the caller then reads it both ways (joinOrSpace, and the gates' blind-join reading), and a deny
-// from either reading denies.
+// that a join puts inside a word is no comment. A heredoc opens only where the shell opens one: not inside $((...)),
+// ((...)) or ${...}; its delimiter is the whole word, quoted if any part of it is quoted or backslashed (Dani 42445).
+// A `(` group nests, so its `)` does not close an enclosing `$(` (Samu 42427). Returns null when the quoting does not
+// resolve (an open quote or heredoc at the end): the caller then reads it both ways (joinOrSpace, and the gates'
+// blind-join reading), and a deny from either reading denies.
 export function joinContinuations(text) {
   const s = String(text ?? '')
   if (!s.includes('\\\n')) return s
   let out = ''
   let i = 0
   const pending = [] // heredocs opened on this line: { delim, quoted, strip }
-  const stack = [] // open contexts: '"', '`', '$(', '${'
+  const stack = [] // open contexts: '"', '`', '$(', '${', '(' (a group), '((' (arithmetic, also $((...)))
   const top = () => stack[stack.length - 1]
   const wordStart = () => out === '' || /[\s;&|()<>]$/.test(out)
   const lineEnd = () => {
@@ -1431,27 +1433,31 @@ export function joinContinuations(text) {
       out += c; i++
       continue
     }
-    // unquoted, or inside `...`, $(...), ${...}
+    // unquoted, or inside `...`, $(...), ${...}, a group or arithmetic
     if (c === '`' && ctx === '`') { stack.pop(); out += c; i++; continue }
-    if (c === ')' && ctx === '$(') { stack.pop(); out += c; i++; continue }
+    if (ctx === '((' && s.startsWith('))', i)) { stack.pop(); out += '))'; i += 2; continue }
+    if (c === ')' && (ctx === '$(' || ctx === '(')) { stack.pop(); out += c; i++; continue }
     if (c === '}' && ctx === '${') { stack.pop(); out += c; i++; continue }
     if (c === "'") { stack.push(s[i - 1] === '$' && out.endsWith('$') ? "$'" : "'"); out += c; i++; continue }
     if (c === '"') { stack.push('"'); out += c; i++; continue }
     if (c === '`') { stack.push('`'); out += c; i++; continue }
+    if (s.startsWith('$((', i)) { stack.push('(('); out += '$(('; i += 3; continue }
     if (s.startsWith('$(', i)) { stack.push('$('); out += '$('; i += 2; continue }
     if (s.startsWith('${', i)) { stack.push('${'); out += '${'; i += 2; continue }
-    if (c === '#' && wordStart()) {
+    if (s.startsWith('((', i) && ctx !== '((' && wordStart()) { stack.push('(('); out += '(('; i += 2; continue }
+    if (c === '(') { stack.push('('); out += c; i++; continue }
+    const inExpansion = ctx === '${' || ctx === '(('
+    if (c === '#' && wordStart() && !inExpansion) {
       let nl = s.indexOf('\n', i)
       if (nl < 0) nl = s.length
       out += s.slice(i, nl); i = nl
       continue
     }
-    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
-      const m = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.\-]+))/.exec(s.slice(i))
-      if (m) {
-        const quoted = m[2] != null || m[3] != null || m[0].includes('\\')
-        pending.push({ delim: m[2] ?? m[3] ?? m[4], quoted, strip: m[1] === '-' })
-        out += m[0]; i += m[0].length
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && !inExpansion) {
+      const h = heredocWord(s, i)
+      if (h) {
+        pending.push({ delim: h.delim, quoted: h.quoted, strip: h.strip })
+        out += s.slice(i, h.end); i = h.end
         continue
       }
     }
@@ -1466,6 +1472,35 @@ export function joinContinuations(text) {
   return out
 }
 
+// The heredoc operator at s[i] (`<<` or `<<-`) and its delimiter word as the shell reads it: every quoted and unquoted
+// part up to a blank or a metacharacter; the delimiter is the parts' text without the quoting, and it is quoted if any
+// part is quoted or backslashed. null when no word follows.
+function heredocWord(s, i) {
+  let j = i + 2
+  const strip = s[j] === '-'
+  if (strip) j++
+  while (s[j] === ' ' || s[j] === '\t') j++
+  let delim = ''
+  let quoted = false
+  const start = j
+  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
+    const c = s[j]
+    if (c === "'" || c === '"') {
+      const e = s.indexOf(c, j + 1)
+      if (e < 0) return null
+      delim += s.slice(j + 1, e); quoted = true; j = e + 1
+      continue
+    }
+    if (c === '\\') {
+      if (j + 1 >= s.length || s[j + 1] === '\n') return null
+      delim += s[j + 1]; quoted = true; j += 2
+      continue
+    }
+    delim += c; j++
+  }
+  return j > start ? { delim, quoted, strip, end: j } : null
+}
+
 // The gates' second reading when joinContinuations cannot resolve the quoting, or when its reading still keeps a
 // backslash-newline: every backslash-newline joined, blind (Dani, card 42384: an open quote may be closed elsewhere
 // by the shell, so both readings count, and either deny denies; Samu 42427: a kept one may be a quote the helper
@@ -1475,6 +1510,27 @@ export function blindJoinReading(command) {
   if (!s.includes('\\\n')) return null
   const joined = joinContinuations(s)
   return joined == null || joined.includes('\\\n') ? s.replace(/\\\n/g, '') : null
+}
+
+// The gates' third reading (Dani, card 42445): a line that holds a word-start `#` and ends in a continuation, read
+// with that backslash dropped, so the comment ends at the newline and the next line is a command. Where the helper
+// sees a heredoc body or a delimiter the shell does not (`$((1<<2))`, `${x:-<<2}`, `<<'A'B`), it joins such a line,
+// and the next line's command is hidden in the comment; the shell runs it. null when no line has that form.
+export function commentBreakReading(command) {
+  const s = String(command ?? '')
+  if (!s.includes('\\\n')) return null
+  const lines = s.split('\n')
+  let changed = false
+  for (let i = 0; i < lines.length - 1; i++) {
+    const trail = /\\+$/.exec(lines[i])?.[0].length ?? 0
+    if (trail % 2 === 1 && /(?:^|[\s;&|()])#/.test(lines[i])) { lines[i] = lines[i].slice(0, -1); changed = true }
+  }
+  return changed ? lines.join('\n') : null
+}
+
+// Every second reading a gate entry checks next to its own; a deny in any of them denies (GATEBSNEWLINE1212).
+export function altReadings(command) {
+  return [blindJoinReading(command), commentBreakReading(command)].filter((r) => r != null)
 }
 
 // The shell's reading where it resolves, else today's (a space): a gate entry adds the blind-join reading for the
@@ -4110,10 +4166,9 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    // GATEBSNEWLINE1212: unresolved quoting around a backslash-newline is read joined as well; a deny there denies
-    const joinedAlt = toolName === 'Bash' ? blindJoinReading(toolInput?.command) : null
-    if (joinedAlt != null) {
-      const alt = gateDecision(toolName, { ...toolInput, command: joinedAlt }, opts)
+    // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+    for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+      const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
       if (alt.deny) return alt
     }
     return decide(toolName, toolInput, opts)

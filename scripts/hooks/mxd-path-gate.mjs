@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  blindJoinReading, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  altReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -779,10 +779,9 @@ function namesSupportToken(text) {
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
 // opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths, opts.codexGromzoPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
-  // GATEBSNEWLINE1212: unresolved quoting around a backslash-newline is read joined as well; a deny there denies
-  const joinedAlt = toolName === 'Bash' ? blindJoinReading(toolInput?.command) : null
-  if (joinedAlt != null) {
-    const alt = gateDecision(toolName, { ...toolInput, command: joinedAlt }, opts)
+  // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+  for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+    const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
     if (alt.deny) return alt
   }
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)

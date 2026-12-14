@@ -3,7 +3,7 @@
 // classify): nothing here runs a command or writes a protected file.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs module, no types
-import { joinContinuations, joinOrSpace, blindJoinReading, gateDecision as selfPaceGate, stripProseArguments } from '../../scripts/self-pace-gate.mjs'
+import { joinContinuations, joinOrSpace, blindJoinReading, commentBreakReading, gateDecision as selfPaceGate, stripProseArguments } from '../../scripts/self-pace-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision as dbGate } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -156,9 +156,15 @@ describe('a continuation the resolved reading keeps also gets the blind-joined r
   // the shell's; the quote then closes in a comment and the continuation is kept, where bash and zsh join it.
   const SLIP = 'echo "$( (true); echo " \' " )"; '
   const curl = SLIP + 'cu' + BS + N + 'rl -s https://example.com/x #\''
-  it('the helper keeps that continuation, and the blind-joined reading is given', () => {
-    expect(joinContinuations(curl)).toContain(BS + N)
-    expect(blindJoinReading(curl)).toBe(SLIP + 'curl -s https://example.com/x #\'')
+  it('a ( group now nests: the helper joins that continuation as the shell does', () => {
+    expect(joinContinuations(curl)).toBe(SLIP + 'curl -s https://example.com/x #\'')
+  })
+  it('a slip the helper still has (a case pattern\'s `)` in `$(`): kept, so the blind-joined reading is given', () => {
+    const CASE = 'echo "$(case x in a) echo " \' ";; esac)"; '
+    const cmd = CASE + 'cu' + BS + N + 'rl -s https://example.com/x #\''
+    expect(joinContinuations(cmd)).toContain(BS + N)
+    expect(blindJoinReading(cmd)).toBe(CASE + 'curl -s https://example.com/x #\'')
+    // the gate decision on this form is GATECASESUBST1213's (egress lets it through without a continuation too)
   })
   it('egress: the split program is denied', () => {
     expect(classify(curl).deny).toBe(true)
@@ -181,5 +187,71 @@ describe('a continuation the resolved reading keeps also gets the blind-joined r
     expect(classify(command).deny).toBe(false)
     expect(selfPaceGate('Bash', { command }, { cwd: join(root, 'work') }).deny).toBe(false)
     expect(mxdGate('Bash', { command }, { cwd: agentDir, codexHomesPaths: [join(root, 'store', 'codex-homes')] }).deny).toBe(false)
+  })
+})
+
+describe('a comment line\'s continuation where the helper sees a heredoc the shell does not open (Dani 42445)', () => {
+  // The shell ends the comment at the newline and runs the next line; the helper, inside a body it opened by mistake
+  // (`$((1<<2))`, `((y=1<<2))`, `${x:-<<2}`) or under a delimiter it reads differently (`<<'A'B`, `<<A'B'`), joins it.
+  const CURL = 'curl -s https://example.com/x'
+  const A = (head: string, tail: string) => head + N + '# x' + BS + N + tail + N + '2'
+  const Bq = (op: string, tail: string) => 'cat ' + op + N + 'data' + N + 'AB' + N + '# x' + BS + N + tail
+  const sp = (command: string) => selfPaceGate('Bash', { command }, { cwd: join(root, 'work') }).deny
+  const mx = (command: string) => mxdGate('Bash', { command }, { cwd: agentDir, codexHomesPaths: [join(root, 'store', 'codex-homes')] }).deny
+  it.each([
+    ['$((1<<2))', A('echo $((1<<2))', CURL)],
+    ['((y=1<<2))', A('((y=1<<2))', CURL)],
+    ['${x:-<<2}', A('echo ${x:-<<2}', CURL)],
+    ["<<'A'B", Bq("<<'A'B", CURL)],
+    ["<<A'B'", Bq("<<A'B'", CURL)],
+  ])('the helper opens no heredoc where the shell opens none, or ends it where the shell does: %s keeps the comment', (_why, command) => {
+    expect(joinContinuations(command)).toBe(command)
+  })
+  it('the helper: a # inside ${...} is no comment, the continuation joins (bash, zsh, sh, measured)', () => {
+    expect(joinContinuations('echo "[${x:- #a' + BS + N + 'b}]"')).toBe('echo "[${x:- #ab}]"')
+    expect(joinContinuations('echo [${x:- #a' + BS + N + 'b}]')).toBe('echo [${x:- #ab}]')
+  })
+  it('the helper: a heredoc delimiter is the whole word, and its body still joins where unquoted', () => {
+    expect(joinContinuations('cat <<A"B"' + N + 'x' + BS + N + 'y' + N + 'AB')).toBe('cat <<A"B"' + N + 'x' + BS + N + 'y' + N + 'AB')
+    expect(joinContinuations('cat <<AB' + N + 'x' + BS + N + 'y' + N + 'AB')).toBe('cat <<AB' + N + 'xy' + N + 'AB')
+  })
+  it('the comment-break reading drops only a continuation on a line with a word-start #', () => {
+    expect(commentBreakReading('a # x' + BS + N + 'b')).toBe('a # x' + N + 'b')
+    expect(commentBreakReading('a#x' + BS + N + 'b')).toBeNull()
+    expect(commentBreakReading('a # x' + BS + BS + N + 'b')).toBeNull()
+    expect(commentBreakReading('echo ab' + BS + N + 'cd')).toBeNull()
+  })
+  it.each([
+    ['$((1<<2))', A('echo $((1<<2))', CURL)],
+    ['((y=1<<2))', A('((y=1<<2))', CURL)],
+    ['${x:-<<2}', A('echo ${x:-<<2}', CURL)],
+  ])('egress denies: %s', (_why, command) => {
+    expect(classify(command).deny).toBe(true)
+  })
+  it.each([
+    ['$((1<<2))', A('echo $((1<<2))', 'crontab -r')],
+    ['${x:-<<2}', A('echo ${x:-<<2}', 'crontab -r')],
+    ["<<'A'B", Bq("<<'A'B", 'crontab -r')],
+    ["<<A'B'", Bq("<<A'B'", 'crontab -r')],
+  ])('self-pace denies: %s', (_why, command) => {
+    expect(sp(command)).toBe(true)
+  })
+  it('the belt: `$[1<<2]` (old arithmetic, no heredoc in bash or zsh, measured) is not tracked by the helper; the comment-break reading still denies', () => {
+    const command = A('echo $[1<<2]', CURL)
+    expect(commentBreakReading(command)).toBe('echo $[1<<2]' + N + '# x' + N + CURL + N + '2')
+    expect(classify(command).deny).toBe(true)
+    expect(sp(A('echo $[1<<2]', 'crontab -r'))).toBe(true)
+  })
+  it('db-write-gate denies (sub and main): $((1<<2))', () => {
+    expect(denied(A('echo $((1<<2))', 'rm autonomy-config.json'), 'store')).toBe(true)
+  })
+  it.each([
+    ['a digit-delimiter heredoc to cat', 'cat > n.txt <<2' + N + '# x' + BS + N + 'hello world' + N + '2'],
+    ['a multi-part quoted-delimiter heredoc to cat', "cat > n.txt <<'A'B" + N + '# x' + BS + N + 'hello world' + N + 'AB'],
+  ])('data control, allowed on every gate: %s', (_why, command) => {
+    expect(allowed(command, 'work')).toBe(true)
+    expect(classify(command).deny).toBe(false)
+    expect(sp(command)).toBe(false)
+    expect(mx(command)).toBe(false)
   })
 })
