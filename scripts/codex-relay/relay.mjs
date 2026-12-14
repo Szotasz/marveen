@@ -225,7 +225,7 @@ const PROMISE_QUERY_KEYS = ['agent', 'status']
 const PROMISE_MAX_DUE_AT = 253402300799
 // The three promise routes: the only ones whose upstream call carries X-Agent-Id (callDashboard).
 const PROMISE_ROUTES = new Set(['promise.add', 'promise.close', 'promise.list'])
-const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send', 'promise.add', 'promise.close'])
+const WRITE_ROUTES = new Set(['kanban.comment', 'kanban.move', 'memory.save', 'memory.retract', 'daily.log', 'message.send', 'promise.add', 'promise.close', 'gromzo.reply', 'gromzo.typing'])
 
 // Injectable clock for the limiter.
 const now = () => Date.now()
@@ -345,6 +345,16 @@ const ROWS = {
     fields: { status: oneOf(PROMISE_CLOSE_STATUSES, true), close_reason: promiseText(2000, { required: true }) },
   },
   'promise.list': { method: 'GET', kind: 'query' },
+  // CODEXGROMZOCH1213: the agent's Gromzo channel (owner DM only). The dashboard runs the fleet freeze and the
+  // outgoing-copy gate before mxd sends; the agent names only itself.
+  'gromzo.reply': {
+    method: 'POST', identity: 'agent', exact: true,
+    fields: { agent: { required: true, check() {} }, text: text(16000, { required: true, nonEmpty: true, unit: 'chars' }) },
+  },
+  'gromzo.typing': {
+    method: 'POST', identity: 'agent', exact: true,
+    fields: { agent: { required: true, check() {} }, on: { required: true, check(name, v) { if (typeof v !== 'boolean') throw schemaErr(name) } } },
+  },
 }
 
 function matchRoute(method, pathname) {
@@ -360,6 +370,8 @@ function matchRoute(method, pathname) {
   // ownership preflight, which has nothing to do with a promise.
   if (method === 'PUT' && (m = /^\/api\/promises\/([^/]+)$/.exec(pathname)) && PROMISE_ID.test(m[1])) return { key: 'promise.close', promiseId: m[1] }
   if (method === 'GET' && pathname === '/api/promises') return { key: 'promise.list' }
+  if (method === 'POST' && pathname === '/api/gromzo-relay/reply') return { key: 'gromzo.reply' }
+  if (method === 'POST' && pathname === '/api/gromzo-relay/typing') return { key: 'gromzo.typing' }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/comments$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.comment', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/kanban\/([^/]+)\/move$/.exec(pathname)) && CARD_ID.test(m[1])) return { key: 'kanban.move', cardId: m[1] }
   if (method === 'POST' && (m = /^\/api\/memories\/([^/]+)\/retract$/.exec(pathname)) && MEMORY_ID.test(m[1])) return { key: 'memory.retract', memoryId: m[1] }
@@ -479,6 +491,8 @@ function validate(route, query, hasQuery) {
     // The id was matched exactly in matchRoute, so it needs no encoding.
     case 'promise.add': path = '/api/promises'; break
     case 'promise.close': path = `/api/promises/${route.promiseId}`; break
+    case 'gromzo.reply': path = '/api/gromzo-relay/reply'; break
+    case 'gromzo.typing': path = '/api/gromzo-relay/typing'; break
     default: path = key === 'message.send' ? '/api/messages' : ''
   }
   // The row's own method: POST for every older write route and promise.add, PUT for promise.close.

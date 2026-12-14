@@ -46,6 +46,7 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
+import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
 import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
@@ -2507,6 +2508,22 @@ export function agentRunState(name: string): AgentRunState {
   }
 }
 
+// CODEXGROMZOCH1213: the bridge lives in the dashboard process, so a dashboard restart drops it while the Codex agent
+// keeps running. At boot every running relay-mode Codex agent with Gromzo on gets its bridge back; mxd kept the
+// messages that came meanwhile in its queue.
+export function resumeGromzoCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      const engine = readAgentEngineConfig(name)
+      if (engine.engine === 'codex' && engine.codexSandbox === 'relay' && readAgentGromzo(name) && isAgentRunning(name)) {
+        startGromzoCodexBridge(name)
+      }
+    } catch (err) {
+      logger.warn({ err, name }, 'gromzo codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
 export function isAgentRunning(name: string): boolean {
   return agentRunState(name) === 'running'
 }
@@ -3032,6 +3049,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         }
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
+      // CODEXGROMZOCH1213: Gromzo for a relay-mode agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts).
+      if (engineConfig.codexSandbox === 'relay' && readAgentGromzo(name)) startGromzoCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }
@@ -4271,6 +4290,7 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
     } catch (err) {
       logger.warn({ err, name }, 'relay daemon stop failed')
     }
+    stopGromzoCodexBridge(name)
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
   } catch (err) {

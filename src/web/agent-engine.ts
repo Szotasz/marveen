@@ -137,7 +137,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
   }
   if (engine === 'codex') {
     if (!codexConfigDir) throw new Error('codexConfigDir is required for engine=codex')
+    // CODEXGROMZOCH1213: a relay-mode agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
+    // outside the sandbox (gromzo-codex-bridge.ts). Every other channel, and Gromzo in full-access mode, stays refused.
+    const relayGromzo = resolveCodexSandbox(config.codexSandbox, engine) === 'relay'
     const bindings = Object.entries(config).some(([key, value]) =>
+      !(relayGromzo && key === 'gromzo' && value === true) &&
       /channel|telegram|teams|slack|discord|googlechat|gromzo/i.test(key) &&
       value !== undefined && value !== null && value !== false && value !== '' &&
       !(Array.isArray(value) && value.length === 0))

@@ -320,11 +320,13 @@ describe('marveen-dashboard MCP tools: the promise log', () => {
         const listed = await request('tools/list')
         type Tool = { name: string; description: string; inputSchema: Record<string, unknown> }
         const tools = (listed.result as { tools: Tool[] }).tools
-        // eleven: the eight that existed, in their order, then the three promise tools in order
+        // the eight that existed, in their order, then the three promise tools in order, then the two Gromzo tools
+        // (CODEXGROMZOCH1213)
         expect(tools.map(tool => tool.name)).toEqual([
           'marveen_kanban_query', 'marveen_kanban_comment_post', 'marveen_kanban_move', 'marveen_memory_save',
           'marveen_memory_search', 'marveen_memory_retract', 'marveen_daily_log_append', 'marveen_inter_agent_message',
           'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list',
+          'marveen_gromzo_reply', 'marveen_gromzo_typing',
         ])
         // sha256 of the JSON of those eight definitions as they were committed before the promise log: a name,
         // a description or a field changed on any of them changes this
@@ -332,7 +334,7 @@ describe('marveen-dashboard MCP tools: the promise log', () => {
           .toBe('c6307989c2b8c17d7e65ab66c716fe68d9b4837836d0b6e441b5f04fa2e766ad')
 
         const described = expect.stringMatching(/\S/)
-        const [add, close, list] = tools.slice(8)
+        const [add, close, list] = tools.slice(8, 11)
         expect(add.inputSchema).toEqual({
           type: 'object',
           additionalProperties: false,
@@ -377,7 +379,7 @@ describe('marveen-dashboard MCP tools: the promise log', () => {
         expect(list.description).toMatch(/^GET \/api\/promises\b/)
         expect(list.description).toMatch(/list/i)
         expect(list.description).toMatch(/open/i)
-        for (const tool of tools.slice(8)) {
+        for (const tool of tools.slice(8, 11)) {
           expect(tool.description).toMatch(/internal/i)
           expect(tool.description).toMatch(/never/i)
           expect(tool.description).toMatch(/human/)
