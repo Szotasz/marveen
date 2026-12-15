@@ -21,10 +21,10 @@ Minden más hoszt kérdés nélkül tiltva van, nyers sockettel és proxy-megker
 
 A `store/egress-allowlist.json` hordozhatja a `"bash_read_posture": "open"` kulcsot (a quarantine-reader
 `quarantine_reader_posture` kulcsának Bash-párja). Ekkor a `scripts/hooks/bash-egress-parser.mjs` EGY sima lekérést
-átenged bármely publikus hosztra, mást nem: `curl -q [-sS -I -m N -A szöveg -H 'Accept: ...'] <http(s) URL>` vagy
+átenged bármely publikus hosztra, mást nem: `curl -q [-sS -I -m N -H 'Accept: ...'] <http(s) URL>` vagy
 `wget --no-config --max-redirect=0 -qO- <URL>` (a `-q` / `--no-config` az első, így a `~/.curlrc` / `~/.wgetrc` nem
-tud törzset vagy fejlécet hozzátenni). Nincs törzs, nincs hitelesítő vagy süti fejléc (a fejlécek név szerinti
-engedélylistán vannak), nincs `$változó`, backtick, `~`, cső, `;`, `&` vagy átirányítás, nincs titok-szó (vault,
+tud törzset vagy fejlécet hozzátenni). Nincs törzs, nincs hitelesítő vagy süti fejléc (csak rögzített fejlécek: Accept*, Cache-Control, Range=bájt-szám;
+szabad szövegű fejléc és user-agent nincs), nincs `$változó`, backtick, `~`, cső, `;`, `&` vagy átirányítás, nincs titok-szó (vault,
 `.env`, token, secret, credential, password, `key=`, bearer, auth, cookie), nincs átirányítás-követő (`-L`), nincs
 írt fájl, nincs IP-cím, port vagy userinfo, nincs `.local`, `.internal`, `.lan`, `.localhost` vagy helyettesítő-DNS
 host, és az URL-ben nincs token alakú (32+ hex/base64) futam. Minden átengedés a `store/bash-egress-read.jsonl`-ba

@@ -21,9 +21,10 @@ Every other host is blocked without a prompt, raw sockets and proxy bypasses inc
 
 `store/egress-allowlist.json` may carry `"bash_read_posture": "open"` (the Bash counterpart of the quarantine-reader's
 `quarantine_reader_posture`). Then `scripts/hooks/bash-egress-parser.mjs` lets ONE plain fetch of any public host
-through, and nothing else: `curl -q [-sS -I -m N -A text -H 'Accept: ...'] <http(s) URL>` or
+through, and nothing else: `curl -q [-sS -I -m N -H 'Accept: ...'] <http(s) URL>` or
 `wget --no-config --max-redirect=0 -qO- <URL>` (`-q` / `--no-config` first, so `~/.curlrc` / `~/.wgetrc` cannot add a
-body or a header). No body, no credential or cookie header (headers are allow-listed by name), no `$var`, backtick,
+body or a header). No body, no credential or cookie header (only fixed headers: Accept*, Cache-Control, a numeric Range;
+no free-text header or user-agent), no `$var`, backtick,
 `~`, pipe, `;`, `&` or redirection, no secret-store word (vault, `.env`, token, secret, credential, password, `key=`,
 bearer, auth, cookie), no redirect follower (`-L`), no file written, no IP literal, port or userinfo, no `.local`,
 `.internal`, `.lan`, `.localhost` or wildcard-DNS host, no token-shaped (32+ hex/base64) run in the URL. Every pass

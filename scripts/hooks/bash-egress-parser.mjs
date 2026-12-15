@@ -283,9 +283,10 @@ export function measureOnly(command, measureHosts) {
 // and an unreadable file mean "off": today's behaviour, byte for byte. With it on, the command passes ONLY when
 // it is exactly this shape (anything else is judged by classify() as before):
 //   curl -q [-s -S -sS -Ss -f -I -i --compressed | -m N | --connect-timeout N | --retry N | -X GET|HEAD
-//            | -o /dev/null | -D - | -A <plain text> | -H '<Accept|Accept-Language|Accept-Encoding|User-Agent|
-//            Cache-Control|Range|If-None-Match|If-Modified-Since|Referer>: <plain text>']... <one http(s) URL>
-//   wget --no-config --max-redirect=0 (-O - | -qO- | --spider) [-q -nv -S -T N -t N -U <text> --header=<as above>]... <URL>
+//            | -o /dev/null | -D - | -H '<one of the FIXED headers below>']... <one http(s) URL>
+//   wget --no-config --max-redirect=0 (-O - | -qO- | --spider) [-q -nv -S -T N -t N --header=<as above>]... <URL>
+//   fixed headers (READ_HEADER_FIXED, exact text) plus `Range: bytes=N-M`; NO free-text header or user-agent
+//   (-A, -U, --user-agent, Referer, If-None-Match ...): a value we do not control is a channel to any public host.
 // - the first word is the verb; `-q` / `--no-config` first, so ~/.curlrc / ~/.wgetrc cannot add a body, a header,
 //   a cookie or a config. No redirect is followed (curl without -L, wget with --max-redirect=0): a redirect's
 //   target is not checked, so following it could reach an internal address. No file is written (-o /dev/null only).
@@ -312,20 +313,22 @@ const READ_URL = /^https?:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9._~!'+,=:@%/-]*)?(?:\?[A
 const READ_DENY_SUFFIX = /\.(?:local|internal|lan|localhost|home\.arpa|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|traefik\.me)$/
 const READ_TOKEN_RUN = /[A-Za-z0-9_+/=]{32,}/g
 const READ_TOKEN_PREFIX = /(?:sk|pk|ghp|gho|ghs|github_pat|xox[abprs]|AKIA|eyJ)[-_A-Za-z0-9]{8,}/
-const READ_HEADER = /^(?:Accept|Accept-Language|Accept-Encoding|User-Agent|Cache-Control|Range|If-None-Match|If-Modified-Since|Referer): ?[A-Za-z0-9 ,;=./:_'+-]{0,200}$/i
-const READ_TEXT = /^[A-Za-z0-9 ._/:-]{1,80}$/
+const READ_HEADER_FIXED = new Set(['Accept: */*', 'Accept: text/html', 'Accept: text/plain', 'Accept: text/xml', 'Accept: application/json', 'Accept: application/xml',
+  'Accept: application/rss+xml', 'Accept: application/atom+xml', 'Accept-Language: en', 'Accept-Language: en-US', 'Accept-Language: hu', 'Accept-Language: hu-HU',
+  'Accept-Encoding: gzip', 'Accept-Encoding: identity', 'Accept-Encoding: gzip, deflate', 'Cache-Control: no-cache', 'Cache-Control: max-age=0'])
+// shortcut: a Range number is up to 9+9 digits, too short to carry a token; upgrade if a longer value is ever needed.
+const readHeaderOk = (v) => READ_HEADER_FIXED.has(v) || /^Range: bytes=\d{1,9}-\d{0,9}$/.test(v)
 const READ_N = /^\d{1,3}$/
 const READ_CURL_FLAGS = new Set(['-s', '-S', '-sS', '-Ss', '--silent', '--show-error', '-f', '--fail', '-fsS', '-fS', '-sf', '-I', '--head', '-i', '--include', '--compressed'])
 const READ_CURL_VALUES = new Map([
   ['-m', (v) => READ_N.test(v)], ['--max-time', (v) => READ_N.test(v)], ['--connect-timeout', (v) => READ_N.test(v)], ['--retry', (v) => READ_N.test(v)],
   ['-X', (v) => v === 'GET' || v === 'HEAD'], ['--request', (v) => v === 'GET' || v === 'HEAD'],
   ['-o', (v) => v === '/dev/null'], ['--output', (v) => v === '/dev/null'], ['-D', (v) => v === '-'], ['--dump-header', (v) => v === '-'],
-  ['-A', (v) => READ_TEXT.test(v)], ['--user-agent', (v) => READ_TEXT.test(v)],
-  ['-H', (v) => READ_HEADER.test(v)], ['--header', (v) => READ_HEADER.test(v)],
+  ['-H', readHeaderOk], ['--header', readHeaderOk],
 ])
 const READ_WGET_FLAGS = new Set(['-q', '--quiet', '-nv', '--no-verbose', '-S', '--server-response', '--spider', '-O-', '-qO-', '--output-document=-', '--max-redirect=0'])
 const READ_WGET_VALUES = new Map([
-  ['-O', (v) => v === '-'], ['-T', (v) => READ_N.test(v)], ['-t', (v) => READ_N.test(v)], ['-U', (v) => READ_TEXT.test(v)],
+  ['-O', (v) => v === '-'], ['-T', (v) => READ_N.test(v)], ['-t', (v) => READ_N.test(v)],
 ])
 function readUrlOk(url) {
   if (!READ_URL.test(url)) return null
@@ -361,8 +364,7 @@ export function readOnlyFetch(command) {
   for (let i = 2; i < w.length; i++) {
     const a = w[i]
     if (flags.has(a)) { seen.add(a); continue }
-    if (wget && a.startsWith('--header=') && READ_HEADER.test(a.slice(9))) continue
-    if (wget && a.startsWith('--user-agent=') && READ_TEXT.test(a.slice(13))) continue
+    if (wget && a.startsWith('--header=') && readHeaderOk(a.slice(9))) continue
     if (wget && /^--(?:timeout|tries)=\d{1,3}$/.test(a)) continue
     const check = values.get(a)
     if (check) { if (i + 1 >= w.length || !check(w[i + 1])) return null; seen.add(a); i++; continue }
@@ -2499,7 +2501,7 @@ const GATE_MSG =
   'a quarantine-reader sub-ugynokon at kerj le; ha ez egy vendor-API hivas vagy jovahagyott letoltes, a hosztot ' +
   'a gazda veheti fel a store/egress-vendor-hosts.json listara.'
 // Only when the open read posture is on: what shape of plain fetch passes (see EGRESSREAD1215).
-const READ_HINT = ' Nyitott olvasas (bash_read_posture): EGY sima lekeres atmegy: curl -q [-sS -I -m N -A szoveg -H "Accept: ..."] <http(s) URL> vagy wget --no-config --max-redirect=0 -qO- <URL>; torzs, Authorization/Cookie fejlec, valtozo, titok-szo, port, IP, atiranyitas-koveto -L nelkul.'
+const READ_HINT = ' Nyitott olvasas (bash_read_posture): EGY sima lekeres atmegy: curl -q [-sS -I -m N -H "Accept: ..."] <http(s) URL> vagy wget --no-config --max-redirect=0 -qO- <URL>; torzs, Authorization/Cookie fejlec, valtozo, titok-szo, port, IP, atiranyitas-koveto -L nelkul.'
 function isInvokedDirectly() {
   try { return realpathSync(fileURLToPath(import.meta.url)) === (process.argv[1] ? realpathSync(process.argv[1]) : '') } catch { return false }
 }
