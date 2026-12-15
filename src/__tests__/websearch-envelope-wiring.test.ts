@@ -138,7 +138,7 @@ describe('WebSearch envelope: where it lands', () => {
     const groups = envelopeGroups(s as any)
     expect(groups).toHaveLength(1)
     expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
-    for (const tool of ['mcp__stripe__x', 'mcp__claude_ai_Gmail__x', 'mcp__Claude_Browser__x', 'mcp__google-workspace__manage_email', 'Read']) {
+    for (const tool of ['mcp__stripe__x', 'mcp__claude_ai_Gmail__x', 'mcp__Claude_Browser__x', 'mcp__google-workspace__manage_email', 'mcp__gmail-erik__eb_read_email', 'mcp__google-drive-maslenaptar__readGoogleDoc', 'Read']) {
       expect(new RegExp(String(groups[0].matcher)).test(tool), tool).toBe(true)
     }
     expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
@@ -279,6 +279,29 @@ describe('WebSearch envelope: where it lands', () => {
     const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
     expect(injectWebSearchEnvelope(s)).toBe(true)
     expect(envelopeGroups(s as any).map((g) => g.matcher)).toEqual([WEBSEARCH_ENVELOPE_MATCHER])
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('ENVSUFFIX1215: a second account wired under a suffixed name is enveloped, and the group from before is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+    // the defect, measured live: two agents ran six suffixed servers and none of their results was enveloped
+    for (const tool of ['mcp__gmail-erik__eb_read_email', 'mcp__google-drive-erik__readGoogleDoc', 'mcp__google-calendar-erik__list-events',
+      'mcp__gmail-maslenaptar__mn_read_email', 'mcp__google-drive-maslenaptar__search', 'mcp__google-calendar-maslenaptar__get-event']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    // the suffix is a server name, not any tool: an unrelated server that merely starts with the word stays out
+    for (const tool of ['mcp__gmailer__read', 'mcp__google-sheets__read']) {
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(false)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
     expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })

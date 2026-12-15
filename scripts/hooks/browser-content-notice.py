@@ -168,7 +168,9 @@ INSTRUCTION_PATTERNS = [
 # CLAUDEAICONN1205: the hosted claude.ai Gmail, Calendar, Drive and Claude Docs connectors are the same private text, and the two
 # logged-in browser servers (Claude_Browser, claude-in-chrome) are private like playwright.
 # GWSENVELOPE1207: the google-workspace server (manage_email, manage_drive, manage_docs ...) is the same private text.
-PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__")
+# ENVSUFFIX1215: a second account of the mail, calendar or Drive server is wired under a suffixed name
+# (gmail-erik, google-drive-maslenaptar); its text is just as private.
+PRIVATE_PAYLOAD_RX = re.compile(r"^mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__")
 # The browser servers among them: their page text gets the generic label, not the mail one.
 BROWSER_RX = re.compile(r"^mcp__(playwright|Claude_Browser|claude-in-chrome)__")
 EXCERPT_CHARS = 200
