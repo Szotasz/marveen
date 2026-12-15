@@ -6311,9 +6311,25 @@ def strip_for_name(text: str) -> str:
     return NAME_MASK.sub(" ", text)
 
 
+# HUMARKERWORD1210 (2026-12-10, measured): the markers are matched as SUBSTRINGS, so foreign words that contain them
+# made a foreign letter "Hungarian", and the accent-ratio rule then blocked it: an Italian customer letter (tramite ->
+# amit + ami, davanti -> van) and German ones (einem -> nem, Familie -> ami, Marke -> mar, then 'es' -> 'és').
+# A plain word-boundary match was rejected: Hungarian builds words around these markers (kiírja, egyeztet, valami,
+# elmarad, hanem), and \b on every marker lost 93 of the 289 caught 3-sentence Hungarian windows (one 'és' -> 'es'
+# each). So the substring count stays as it was, and on top of it at least one marker must START a word. 'mar' and
+# 'van' do not count for that: they start common foreign words and names (Marke, Markt, Mario, Spanish 'mar', Dutch
+# 'van'). Measured on the same corpus: Hungarian loss 0 (61/835 sentences, 289/855 windows, 14/14 fully accentless
+# drafts, before and after), foreign false positives 1/287 -> 0/287 on real expert drafts and 6/10 -> 1/10 on a
+# hand-written adversarial set; the one left is Dutch, where 'van' is a whole word. Test:
+# scripts/__tests__/outgoing-copy-gate-humarkerword1210.test.py.
+_HU_WORD_START = [re.compile(r"(?<!\w)" + re.escape(m)) for m in HU_MARKERS if m not in ("mar", "van")]
+
+
 def is_hungarian(text: str) -> bool:
     low = text.lower()
-    return sum(1 for m in HU_MARKERS if m in low) >= 3
+    if sum(1 for m in HU_MARKERS if m in low) < 3:
+        return False
+    return any(r.search(low) for r in _HU_WORD_START)
 
 
 # GATETG816 (2026-08-16, Marveen merese): az is_hungarian() funkcionalis szavakra
