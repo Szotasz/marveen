@@ -11,6 +11,7 @@ VISELKEDES mindket agon (komment ES letrehozas), plusz a SZANDEKOS kivetel, ami 
 
 Futtatas:  python3 scripts/__tests__/kartya-fleet-koordinator.test.py
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

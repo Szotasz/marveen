@@ -12,6 +12,7 @@ server writes, so the script's read-back has something real to find. Run:
     python3 scripts/__tests__/kartya-feloldas-ertesites.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import importlib.util, json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

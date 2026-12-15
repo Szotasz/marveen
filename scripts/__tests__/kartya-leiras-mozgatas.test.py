@@ -15,6 +15,7 @@ Az izolalt DB-n hajtja meg a szkriptet alfolyamatkent (KARTYA_DB). Futtatas:
     python3 scripts/__tests__/kartya-leiras-mozgatas.test.py
 Exit 0 = minden pass.
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import os, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
