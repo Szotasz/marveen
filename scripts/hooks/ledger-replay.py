@@ -109,14 +109,21 @@ def _max_snippet():
 
 
 _LINE_BREAK_CHARS = "\r\n\v\f\x1c\x1d\x1e\x85" + chr(0x2028) + chr(0x2029)
-_LINE_BREAK_RE = re.compile(f"[ \t]*[{_LINE_BREAK_CHARS}][{_LINE_BREAK_CHARS} \t]*")
+_TO_NEWLINE = {ord(c): "\n" for c in _LINE_BREAK_CHARS}
 
 
 def _single_line(value):
-    """Collapse line breaks so untrusted row fields cannot forge separate lines."""
+    """Collapse line breaks so untrusted row fields cannot forge separate lines.
+
+    A run of line breaks, together with the spaces and tabs around it, becomes
+    one space. Linear in the input on purpose: a regex with a leading `[ \\t]*`
+    rescans a long blank run from every start position (quadratic: 40000
+    spaces took 14 s against the hook's 15 s timeout).
+    """
     if value is None:
         return ""
-    return _LINE_BREAK_RE.sub(" ", str(value)).strip()
+    pieces = (piece.strip(" \t") for piece in str(value).translate(_TO_NEWLINE).split("\n"))
+    return " ".join(piece for piece in pieces if piece).strip()
 
 
 def _snippet(text, limit):

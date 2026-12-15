@@ -3,8 +3,10 @@ import html
 import io
 import json
 import os
+import random
 import re
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -231,6 +233,36 @@ class TestLedgerReplayCompact(unittest.TestCase):
                 self.assertIsNone(self.mod._shorten_compact_turn(start + body + "</untrusted>", 30, nonce))
         escaped = "x &lt;b&gt; " * 10
         self.assertIsNotNone(self.mod._shorten_compact_turn(start + escaped + "</untrusted>", 30, nonce))
+
+    def test_single_line_equals_the_reference_collapse(self):
+        # Reference semantics: every run of line breaks with the spaces/tabs around it -> one space, then strip.
+        # Short inputs only: the reference regex is quadratic on long blank runs.
+        breaks = self.mod._LINE_BREAK_CHARS
+        reference = re.compile(f"[ \t]*[{breaks}][{breaks} \t]*")
+        alphabet = list(breaks) + [" ", "\t", "a", "b", " ", "<", "&", "　"]
+        rng = random.Random(77986)
+        for _ in range(20000):
+            value = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+            self.assertEqual(self.mod._single_line(value), reference.sub(" ", value).strip(), repr(value))
+        self.assertEqual(self.mod._single_line(None), "")
+        self.assertEqual(self.mod._single_line(42), "42")
+
+    def test_single_line_is_linear_on_long_blank_runs(self):
+        for value in (" " * 2_000_000, "\t" * 2_000_000, "a" + " \t" * 1_000_000 + "b"):
+            started = time.perf_counter()
+            out = self.mod._single_line(value)
+            self.assertLess(time.perf_counter() - started, 2.0)
+            self.assertNotIn("\n", out)
+
+    def test_compact_main_with_a_huge_blank_untrusted_row_finishes_within_budget(self):
+        started = time.perf_counter()
+        out = self._run_main(
+            '{"source":"compact"}',
+            rows=[("in", "chat", " " * 400_000 + "x", " " * 400_000, None, None, "paired", " " * 400_000)],
+        )
+        self.assertLess(time.perf_counter() - started, 5.0)
+        self.assertIsNotNone(out)
+        self.assertLessEqual(len(self.last_stdout.encode("utf-8")), self.mod._byte_budget())
 
     def test_compact_rejects_lone_surrogate_metadata_without_output(self):
         self.assertIsNone(self.mod._fit_output(
