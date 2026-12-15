@@ -337,6 +337,12 @@ function readUrlOk(url) {
   // the secret words again on the DECODED text: %74oken= is token=
   if (READ_TOKEN_PREFIX.test(where) || READ_SECRET_WORD.test(where)) return null
   for (const run of where.match(READ_TOKEN_RUN) ?? []) if (/\d/.test(run) && /[A-Za-z]/.test(run)) return null
+  // the same token-shape test on the HOST labels (https://<40 hex>.attacker.example/ is a channel as well); hyphens are
+  // dropped inside a label (a token may carry them), and a prefix counts only at the start of a label (task-manager is fine)
+  for (const label of u.hostname.split('.')) {
+    const bare = label.replace(/-/g, '')
+    if (label.match(READ_TOKEN_PREFIX)?.index === 0 || (bare.length >= 32 && /\d/.test(bare) && /[A-Za-z]/.test(bare))) return null
+  }
   return u
 }
 // { host, path, queryLength } when the command is exactly the open-read shape, null otherwise.
