@@ -4918,6 +4918,56 @@
       "name": "KNOWNLIMITS1127 review 4 (Revizor 5994 L15): a mailbox word that looks like an option",
       "cmd": "mutt -f -p",
       "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: python, -c at the end of a cluster (-Ic CODE)",
+      "cmd": "python3 -Ic \"import smtplib; smtplib.SMTP('h').sendmail('a',['b'],'x')\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: python, -c after a value option (-W ignore -c CODE)",
+      "cmd": "python3 -W ignore -c \"import smtplib; smtplib.SMTP('h').sendmail('a',['b'],'x')\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: control: python -Ic with harmless code",
+      "cmd": "python3 -Ic \"print(1)\"",
+      "expected": false
+    },
+    {
+      "name": "EMAILGATEOPT1207: node --eval=CODE",
+      "cmd": "node --eval=\"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: node -p CODE (print runs its operand as code)",
+      "cmd": "node -p \"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: node -pe CODE",
+      "cmd": "node -pe \"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: node, an option with a value before -e",
+      "cmd": "node --title t -e \"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: npx -y tsx -e CODE (the runner after npx options)",
+      "cmd": "npx -y tsx -e \"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: deno eval CODE",
+      "cmd": "deno eval \"require('nodemailer').createTransport({}).sendMail({})\"",
+      "expected": true
+    },
+    {
+      "name": "EMAILGATEOPT1207: control: node -p with harmless code",
+      "cmd": "node -p \"1+1\"",
+      "expected": false
     }
   ]
 }

@@ -249,11 +249,14 @@ describe('guards on the source', () => {
     }
     expect(calls).toBe(5)
   })
-  it('drain-inbox counts the delivery after it classified the claimed row', () => {
+  it('drain-inbox reserves before it classifies the row, never counts the delivery in the route, and the ack branch acknowledges', () => {
     const s = read('web/routes/agents.ts')
-    const block = s.slice(s.indexOf('const claimed = claimPendingForAgent('), s.indexOf("json(res, { count: blocks.length"))
-    expect(block.indexOf('classifyAgentMessage(msg)')).toBeGreaterThan(-1)
-    expect(block.indexOf('recordSignedDelivery(msg.id)')).toBeGreaterThan(block.indexOf('classifyAgentMessage(msg)'))
+    const block = s.slice(s.indexOf('const drainMatch'), s.indexOf('json(res, { protocol: 2, count: blocks.length'))
+    expect(block.length).toBeGreaterThan(0)
+    expect(block.indexOf('reserveInboxForAgent(')).toBeGreaterThan(-1)
+    expect(block.indexOf('reserveInboxForAgent(')).toBeLessThan(block.indexOf('classifyAgentMessage(msg)'))
+    expect(block).not.toContain('recordSignedDelivery(msg.id)')
+    expect(block).toContain('acknowledgeInboxForAgent(')
   })
   it('the key stays out of every export: the backup skips it, no export module names it', () => {
     const backup = readFileSync(join(__dirname, '..', '..', 'scripts', 'backup.sh'), 'utf8')

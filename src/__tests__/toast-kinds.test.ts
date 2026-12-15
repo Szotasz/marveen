@@ -219,26 +219,25 @@ const TOASTS: Toast[] = (() => {
 })()
 
 describe('the catch toasts', () => {
-  // The one catch toast that is not an error: the invite was created, only copying its link to the clipboard failed,
-  // and the toast says the invite is there.
-  const NOT_ERRORS = ['channel.toast.invite_created']
   const inCatch = TOASTS.filter(c => c.caught)
 
   it('the catch toasts were found', () => {
     expect(inCatch.length).toBeGreaterThanOrEqual(120)
   })
 
+  // No exception any more: the one neutral catch toast (an invite created, only copying its link failed) moved out of
+  // the catch when copying went through copyTextToClipboard (INVITELINKLIST1201); it is pinned just below.
   it('every toast in a catch clause is an error toast', () => {
-    const missed = inCatch.filter(c => c.kind !== 'error' && !NOT_ERRORS.some(k => c.text.includes(`'${k}'`)))
+    const missed = inCatch.filter(c => c.kind !== 'error')
     expect(missed.map(c => `${c.line}: ${c.text}`)).toEqual([])
   })
 
-  it('the exception is still a catch toast, and still neutral', () => {
-    for (const k of NOT_ERRORS) {
-      const hits = inCatch.filter(c => c.text.includes(`'${k}'`))
-      expect(hits.length).toBe(1)
-      expect(hits[0].kind).toBeNull()
-    }
+  // The invite was created, only the copy of its link failed, and the toast says the invite is there: neutral, not a
+  // failure. It is the else of the copy, outside any catch, so the check above can stay without exceptions.
+  it('an invite created whose link could not be copied stays neutral, and is the else of the copy', () => {
+    const hits = TOASTS.filter(c => c.msg.includes("'channel.toast.invite_created'"))
+    expect(hits.map(c => [c.kind, c.caught])).toEqual([[null, false]])
+    expect(APP).toMatch(/if \(await copyTextToClipboard\(data\.deepLink\)\) showToast\(t\('channel\.toast\.invite_copied'\), 'success'\)\s*else showToast\(t\('channel\.toast\.invite_created'\)\)/)
   })
 
   it('a duration the catch toast had is kept next to the kind', () => {

@@ -1,6 +1,6 @@
 import http from 'node:http'
 import { existsSync, mkdirSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runLsof } from './lsof.js'
 import { readPortHolder, selectReclaimVictims } from './port-reclaim.js'
@@ -9,6 +9,7 @@ import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
 import { isPublicRequest, issueSetupCode, markPublicRequest, publicListenerPort, SETUP_CODE_TTL_MS } from './web/public-access.js'
+import { startLoopbackCompanion } from './web/loopback-companion.js'
 import { createAgentTokenResolver } from './web/agent-tokens.js'
 import { operatorGateDecision } from './web/operator-gate.js'
 import { readOperatorAccess } from './web/operator-access.js'
@@ -34,9 +35,9 @@ import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
 import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
-import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
+import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
-import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
+import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
@@ -53,6 +54,7 @@ import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
 import { startQuotaNotice } from './web/quota-notice.js'
 import { startTelegramInboundReplay } from './web/telegram-inbound-replay.js'
+import { startChannelDropGuard } from './web/channel-drop-guard.js'
 import { startTeamsCredentialMonitor } from './web/teams-credential-monitor.js'
 import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
 import { startMessageSeenSweep } from './web/message-seen-sweep.js'
@@ -96,6 +98,7 @@ import { tryHandleDailyLog } from './web/routes/daily-log.js'
 import { tryHandlePrLedger } from './web/routes/pr-ledger.js'
 import { tryHandleOpensourceInventory } from './web/routes/opensource-inventory.js'
 import { tryHandleCliInventory } from './web/routes/cli-inventory.js'
+import { tryHandleCodexCli } from './web/routes/codex-cli.js'
 import { tryHandleHomoglyphs } from './web/routes/homoglyphs.js'
 import { tryHandleMemories } from './web/routes/memories.js'
 import { tryHandleMigrate } from './web/routes/migrate.js'
@@ -105,6 +108,7 @@ import { tryHandleKanbanProjects } from './web/routes/kanban-projects.js'
 import { tryHandleHeartbeat } from './web/routes/heartbeat.js'
 import { tryHandleSchedules } from './web/routes/schedules.js'
 import { tryHandleConnectors } from './web/routes/connectors.js'
+import { tryHandleSlackAppScopes } from './web/routes/slack-app-scopes.js'
 import { tryHandleDocs } from './web/routes/docs.js'
 import { tryHandleResearch } from './web/routes/research.js'
 import { tryHandleConnectorsHu } from './web/routes/connectors-hu.js'
@@ -131,6 +135,7 @@ import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
 import { initGromzoConsentWatch, tryHandleGromzo } from './web/routes/gromzo.js'
+import { tryHandleGromzoRelay } from './web/routes/gromzo-relay.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
@@ -154,6 +159,7 @@ import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
+import { upgradeBridgeKeyLinesOnStart } from './bridge-listen-limit.js'
 
 const WEB_DIR = join(PROJECT_ROOT, 'web')
 
@@ -329,6 +335,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandlePrLedger(routeCtx)) return
       if (await tryHandleOpensourceInventory(routeCtx)) return
       if (await tryHandleCliInventory(routeCtx)) return
+      if (await tryHandleCodexCli(routeCtx)) return
       if (await tryHandleHomoglyphs(routeCtx)) return
       if (await tryHandleMemories(routeCtx)) return
       if (await tryHandleMigrate(routeCtx)) return
@@ -339,6 +346,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleSchedules(routeCtx)) return
       if (await tryHandleConnectorsHu(routeCtx)) return
       if (await tryHandleConnectors(routeCtx)) return
+      if (await tryHandleSlackAppScopes(routeCtx)) return
       if (await tryHandleDocs(routeCtx)) return
       if (await tryHandleResearch(routeCtx)) return
       if (await tryHandleAgentPackages(routeCtx)) return
@@ -365,6 +373,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleDesktopLock(routeCtx)) return
       if (await tryHandleFleetFreeze(routeCtx)) return
       if (await tryHandleGromzo(routeCtx)) return
+      if (await tryHandleGromzoRelay(routeCtx)) return
       if (await tryHandleTokenUsage(routeCtx)) return
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
@@ -481,6 +490,13 @@ export function startWebServer(port = 3420): http.Server {
     })
   }
 
+  // GROMZOJOEDOCKER1208 A: a WEB_HOST that is one non-loopback address leaves 127.0.0.1 empty, and the Bridge's tunnel
+  // (its key opens only 127.0.0.1:<port>) and local tools found nothing. The same handler there too; a loopback or a
+  // wildcard WEB_HOST already covers it and gets no second listener. Its failure is logged, it never stops the dashboard.
+  // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
+  // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
+  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
+
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)
     // COLLANLOCK1120: name what an active colleague LAN lock cuts off, so the owner sees it in the log at once.
@@ -561,6 +577,7 @@ export function startWebServer(port = 3420): http.Server {
   // GROMZOBRIDGEWIZARD1107 D1: a pending Gromzo approval comes back after a restart; the server checks it on its own only
   // with the background services on (finishing a switch restarts a live session).
   initGromzoConsentWatch({ watch: !servicesOff })
+  if (!servicesOff) resumeGromzoCodexBridges()
 
   const routerInterval = servicesOff ? undefined : startMessageRouter()
   if (!servicesOff) logger.info('Agent message router started (5s poll)')
@@ -664,6 +681,10 @@ export function startWebServer(port = 3420): http.Server {
   // first seconds after every restart) is dropped silently; this re-delivers it from the plugin's own inbound log.
   const stopTelegramInboundReplay = servicesOff ? undefined : startTelegramInboundReplay()
   if (!servicesOff) logger.info('Telegram inbound replay started (60s poll, 90s offset)')
+  // CHANALLOWGUARD1209: a managed-settings allowlist without the main channel's plugin makes Claude Code drop every
+  // inbound message while the bot keeps polling and answering; this says so (alert only).
+  const stopChannelDropGuard = servicesOff ? undefined : startChannelDropGuard()
+  if (!servicesOff) logger.info('Channel drop guard started (60s poll, 75s offset)')
   const teamsCredentialInterval = servicesOff ? undefined : startTeamsCredentialMonitor()
   if (!servicesOff) logger.info('Teams credential monitor started (daily, 5min offset)')
 
@@ -744,6 +765,9 @@ export function startWebServer(port = 3420): http.Server {
   // SCHEDPROPOSAL1126: the same for schedule_change proposals
   registerScheduleChangeConsumer()
   try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // BRIDGEPERMITLISTENFIX1207: the Bridge key lines written before the listen limit get it once. Not on a second
+  // instance: it shares this user's ~/.ssh, and the live install's own start does the job.
+  if (!servicesOff) void upgradeBridgeKeyLinesOnStart()
   // VOICEACTION1204: the same for voice_action proposals
   registerVoiceActionConsumer()
   try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
@@ -895,6 +919,20 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       // need the guard hooks MORE than visible agents, not less.
       // A hook the install moved into local-hooks/ counts as ours for the prune below.
       const extraHookNames = extraHookScriptNames(extraHooksConfigPath())
+      // HOOKGLOBALPRUNE1207: the pre-v1.38 copies of the main agent's hooks in the user-global settings, which
+      // the repo-shipped project settings now run too (each fired twice). Only our own, same event + same matcher.
+      const mainUserSettings = agentSettingsPath(MAIN_AGENT_ID)
+      try {
+        pruned.push(...pruneUserScopeDuplicateHooksFile({
+          userSettingsPath: mainUserSettings,
+          projectSettingsPaths: [join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json')],
+          liveRoot: PROJECT_ROOT,
+          userHooksDir: join(dirname(mainUserSettings), 'hooks'),
+          backupDir: join(STORE_DIR, 'hook-prune-backups'),
+        }).map((r) => r.command))
+      } catch (err) {
+        logger.warn({ err }, 'user-scope hook prune failed; the agent hook backfill continues')
+      }
       forEachAgentIsolated([MAIN_AGENT_ID, ...listAllAgentNames()], (agentName) => {
         // Self-heal FIRST: drop entries this app previously wrote whose script
         // file no longer exists (e.g. a deleted worktree instance's paths), so
@@ -1018,6 +1056,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     clearInterval(channelHealthInterval)
     if (channelIntakeInterval) clearInterval(channelIntakeInterval)
     if (stopTelegramInboundReplay) stopTelegramInboundReplay()
+    if (stopChannelDropGuard) stopChannelDropGuard()
     if (teamsCredentialInterval) clearInterval(teamsCredentialInterval)
     if (costsSyncInterval) clearInterval(costsSyncInterval)
     clearInterval(stuckInputInterval)

@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   channelAnswer: { status: 200, body: { ok: true } as Record<string, unknown> },
   onCreate: null as null | (() => void),
   acl: {} as Record<string, string[]>,
+  starts: [] as string[],
 }))
 h.root = mkdtempSync(join(tmpdir(), 'agent-create-appr-'))
 afterAll(() => { rmSync(h.root, { recursive: true, force: true }) })
@@ -36,6 +37,8 @@ vi.mock('../web/agent-create.js', async (orig) => ({
 vi.mock('../web/routes/agents.js', async (orig) => ({
   ...(await orig<typeof import('../web/routes/agents.js')>()),
   setupAgentChannel: async (name: string, provider: string, data: Record<string, unknown>) => { h.channelSetups.push([name, provider, data]); return h.channelAnswer },
+  // HOSTINGERAUTOSTART1208: the start at the end of an approved create is a recorder here (never a real launch).
+  startAgentAndKeepUp: async (name: string) => { h.starts.push(name); return { ok: true } },
 }))
 vi.mock('../web/vault-acl.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-acl.js')>()), readVaultAcl: () => h.acl }))
 vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => h.settings[k] ?? '' }))
@@ -75,6 +78,7 @@ beforeEach(() => {
   h.settings = { AGENT_CREATE_VIA_APPROVAL: 'on' }
   h.channelSetups.length = 0
   h.channelAnswer = { status: 200, body: { ok: true } }
+  h.starts.length = 0
   h.onCreate = null
   h.acl = { 'TG-KUTATO': ['samu'] }
 })

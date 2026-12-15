@@ -1,0 +1,21 @@
+• Waiting for background terminal (13s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to clo…
+  └ sleep 30
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.1-Sol low · ~/project · Run 30-second shell wait
+  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view
+
+
+
+
+
+
+
+
+
+
+
+
+

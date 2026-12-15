@@ -1492,6 +1492,28 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
   },
   {
+    // #3462: the faster-whisper device and compute type of the hangüzenet-átirat (scripts/voice/_vtools.py checks
+    // the same closed lists; an unknown value falls back to the default there too).
+    key: 'MARVEEN_WHISPER_DEVICE',
+    type: 'string',
+    default: 'cpu',
+    description: 'A hangüzenet-átirat (faster-whisper) eszköze: cpu, cuda vagy auto. A cuda egy NVIDIA GPU-t használ; ehhez a gépen a CUDA-könyvtáraknak elérhetőnek kell lenniük, különben az átirat elmarad. Ismeretlen értékre a cpu marad. Alapértelmezés: cpu, a korábbi viselkedés. A hangcsatorna-démon (Discord) ettől függetlenül CPU-n marad. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['cpu', 'cuda', 'auto'],
+  },
+  {
+    key: 'MARVEEN_WHISPER_COMPUTE_TYPE',
+    type: 'string',
+    default: 'int8',
+    description: 'A hangüzenet-átirat (faster-whisper) számítási típusa, a CTranslate2 nevei szerint. GPU-n tipikusan int8_float16 vagy float16. Ismeretlen értékre az int8 marad. Alapértelmezés: int8, a korábbi viselkedés. A módosítás a dashboard újraindításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+    valueSet: ['default', 'auto', 'int8', 'int8_float32', 'int8_float16', 'int8_bfloat16', 'int16', 'float16', 'float32', 'bfloat16'],
+  },
+  {
     key: 'TELEGRAM_TOPICS_ENABLED',
     type: 'boolean',
     default: '0',
@@ -1705,6 +1727,26 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
   },
   {
+    key: 'DISCORD_VOICE_BARGE_IN',
+    type: 'boolean',
+    default: '1',
+    description: 'Közbeszólás a hangcsatornában: ha a beszélgetés résztvevője a felolvasás közben megszólal, a felolvasás elhalkul (DISCORD_VOICE_BARGE_DUCK_PCT), és csak akkor áll le, ha a beszédéből a leirat szót ad; zajra vagy szó nélküli hangra visszahangosodik. Kikapcsolva a felolvasás alatti beszéd nem hat a felolvasásra. Csak DISCORD_VOICE mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
+    key: 'DISCORD_VOICE_BARGE_DUCK_PCT',
+    type: 'int',
+    default: 25,
+    min: 0,
+    max: 100,
+    description: 'A felolvasás hangereje százalékban, amíg a közbeszólás leirata el nem dönti, hogy szó volt-e (0: néma, de nem áll meg; 100: nincs halkítás). Csak DISCORD_VOICE és DISCORD_VOICE_BARGE_IN mellett. A csatorna következő indításakor lép életbe.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: true,
+  },
+  {
     key: 'DISCORD_VOICE_JOIN_NOTICE',
     type: 'string',
     default: '',
@@ -1809,6 +1851,30 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: true,
     valueSet: ['', ...AGENT_MODEL_CHOICES],
   },
+  {
+    key: 'WORKER_OAUTH_TOKEN_FILE',
+    type: 'string',
+    default: '',
+    description: 'A LASSÚ háttér-worker saját setup-token fájljának ABSZOLÚT útja (a fájlt a tulajdonosa hozza létre, 0600 módban, sk-ant-oat előtaggal; a token értéke SOHA nem ide kerül, csak az út). Üresen a worker a flotta-tokent használja, tehát a beállítás nélkül semmi nem változik. Ha meg van adva, de hibás (nem abszolút út, hiányzó fájl, idegen tulajdonos, 0600-nál szélesebb jog, rossz előtag, vagy a flotta-fájl vagy annak másolata), a worker NEM indul, és NEM esik vissza a flotta-tokenre. A módosítás a szolgáltatás újraindítása után, a worker következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
+  },
+  {
+    key: 'WORKER_OAUTH_TOKEN_FILE_FAST',
+    type: 'string',
+    default: '',
+    description: 'A GYORS háttér-worker saját setup-token fájljának ABSZOLÚT útja. Ugyanazok a szabályok, mint a WORKER_OAUTH_TOKEN_FILE-nál: üresen a flotta-token marad, megadva és hibásan a worker nem indul, és nem esik vissza a flotta-tokenre. A módosítás a szolgáltatás újraindítása után, a worker következő indításakor lép életbe.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: true,
+    // WORKEROAUTHFILE review (Dani, 6013480928): a credential source decides whose account the workers run and
+    // bill on, so like the network targets (NETTARGETENV1104) any change needs the owner, not the shared token.
+    ownerGated: true,
+  },
   // --- Claude plans module (PR2b/PR2c) ---
   // Gates BOTH POST /api/claude-plans/rotate (returns 409 while off) and the
   // heartbeat script's decision to call it (scripts/claude-plan-rotate-check.ts)
@@ -1911,7 +1977,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'VOICE_LIVE_PROVIDER',
     type: 'string',
     default: '',
-    description: 'Az app élő hangmódjának alapértelmezett szolgáltatója (például elevenlabs). Üresen az első olyan szolgáltató az alapértelmezett, amelyikhez van beállítás és kulcs. Ha egyikhez sincs, az élő hangmód ki van kapcsolva.',
+    // GROMZOVOICEPICKER1208: the caption's first three sentences are the owner's approved text, word for word (card
+    // 40055, Marveen 93517). A request that names a provider wins over this setting (voice-token.ts pickVoiceProvider).
+    description: 'Tartalék szolgáltató. Ha az appban szolgáltatót választasz, a hívás azzal megy, és ez a beállítás nem számít. Csak akkor érvényes, ha az app nem nevez meg szolgáltatót. Üresen az első olyan szolgáltató az alapértelmezett, amelyikhez van beállítás és kulcs. Ha egyikhez sincs, az élő hangmód ki van kapcsolva.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
@@ -1923,7 +1991,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'VOICE_LIVE_ELEVENLABS_AGENT_ID',
     type: 'string',
     default: '',
-    description: 'Az ElevenLabs-fiókban létrehozott hang-ügynök azonosítója (agent_...). Üresen az ElevenLabs nem választható az élő hangmódban.',
+    description: 'Az ElevenLabs-fiókban létrehozott hang-ügynök azonosítója (agent_...). Üresen az ElevenLabs nem választható az élő hangmódban. Az ügynökön engedélyezni kell a nyelv felülírását (platform_settings.overrides.conversation_config_override.agent.language), mert az app ezzel küldi a hívás nyelvét; enélkül az ElevenLabs a hívást azonnal lezárja.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
@@ -1935,13 +2003,27 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID',
     type: 'string',
     default: '',
-    description: 'A fő ügynök hangmódjához tartozó ElevenLabs hang-ügynök azonosítója (agent_...): ezen van rajta a döntés-javaslat eszköz is. Üresen a fő ügynök is a közös hang-ügynököt kapja, döntés-javaslat nélkül.',
+    description: 'A fő ügynök hangmódjához tartozó ElevenLabs hang-ügynök azonosítója (agent_...): ezen van rajta a döntés-javaslat eszköz is. Üresen a fő ügynök is a közös hang-ügynököt kapja, döntés-javaslat nélkül. Az ügynökön engedélyezni kell a nyelv felülírását (platform_settings.overrides.conversation_config_override.agent.language), mert az app ezzel küldi a hívás nyelvét; enélkül az ElevenLabs a hívást azonnal lezárja.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
     ownerGated: true,
     overridesOnly: true,
     validate: (v) => (v === '' || /^agent_[A-Za-z0-9]{8,64}$/.test(v) ? null : 'Az azonosító agent_ kezdetű, utána betűk és számok.'),
+  },
+  {
+    // GVOICEELCHOICE1211: the owner's chosen ElevenLabs voice, written by the app's settings save. mxd's ElevenLabs
+    // voice shape (listen_id_ok: a letter or a digit first).
+    key: 'VOICE_LIVE_ELEVENLABS_VOICE',
+    type: 'string',
+    default: '',
+    description: 'Az élő hangmód ElevenLabs-hangjának azonosítója (voice_id), mindkét ElevenLabs hang-ügynökre. Az appból választható, ha az ügynökökön engedélyezve van a hang felülírása (platform_settings.overrides.conversation_config_override.tts.voice_id). Üresen, vagy ha a hang már nincs a fiók listáján, az ügynök saját hangja szól.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => (v === '' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(v) ? null : 'Hang-azonosító kell (betű vagy szám az elején, utána betű, szám, kötőjel, aláhúzás, legfeljebb 32 karakter).'),
   },
   {
     key: 'VOICE_LIVE_ELEVENLABS_VAULT_ID',
@@ -1992,6 +2074,22 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     validate: (v) => (v === '' || /^[a-z][a-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (kisbetű, szám, kötőjel, aláhúzás).'),
   },
   {
+    // GROMZOVOICEPROVIDER1207 5a (D1, Samu 38880; Dani 38891): the voices the owner may choose from the app.
+    // OPENAIVOICEDEFAULT1210 (owner request, 2026-12-10, Marveen 93999): the earlier "no voice name in the code" rule
+    // no longer holds for this list. While this setting is empty, the documented Realtime voices
+    // (OPENAI_DEFAULT_VOICES in src/web/voice-token.ts) are offered; a non-empty value replaces them.
+    key: 'VOICE_LIVE_OPENAI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'Az OpenAI élő hang további választható hangjai az appban, vesszővel elválasztva (legfeljebb 50, a beállított hang mindig választható). Üresen az OpenAI dokumentált Realtime-hangjai választhatók (alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar); ha kitöltöd, ez a lista lép a helyükre.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[a-z][a-z0-9_-]{0,31}$/),
+  },
+  {
     key: 'VOICE_LIVE_OPENAI_TRANSCRIBE_MODEL',
     type: 'string',
     default: '',
@@ -2039,7 +2137,32 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     overridesOnly: true,
     validate: (v) => (v === '' || /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(v) ? null : 'Hangnév kell (betű, szám, kötőjel, aláhúzás).'),
   },
+  {
+    // GROMZOVOICEPROVIDER1207 5a: as VOICE_LIVE_OPENAI_VOICES, for Gemini Live.
+    key: 'VOICE_LIVE_GEMINI_VOICES',
+    type: 'string',
+    default: '',
+    description: 'A Gemini Live további választható hangjai az appban, vesszővel elválasztva, ahogy a szolgáltató írja (legfeljebb 50, a beállított hang mindig választható). Üresen csak a beállított hang választható.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    overridesOnly: true,
+    validate: (v) => voiceListError(v, /^[A-Za-z][A-Za-z0-9_-]{0,31}$/),
+  },
 ]
+
+/** A voice list setting's check (GROMZOVOICEPROVIDER1207 5a): comma-separated, every item of the provider's voice
+ *  shape, at most 50, no duplicates. The same rule as parseVoiceList in web/voice-token.ts (pinned by a test). */
+function voiceListError(v: string, shape: RegExp): string | null {
+  const text = v.trim()
+  if (text === '') return null
+  const items = text.split(',').map((x) => x.trim())
+  if (items.length > 50) return 'Legfeljebb 50 hang adható meg.'
+  if (items.some((x) => !shape.test(x))) return 'Minden elem hangnév kell legyen (betű, szám, kötőjel, aláhúzás), vesszővel elválasztva.'
+  if (new Set(items).size !== items.length) return 'Egy hang csak egyszer szerepelhet.'
+  return null
+}
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {
   return SETTINGS_REGISTRY.find((s) => s.key === key)

@@ -10,7 +10,7 @@
 //   - the token is never logged and never put in an error or in the action log;
 //   - every failure is a fixed code, never provider bytes.
 
-import { VOICE_MAX_CALL_S, voiceCallInstructions, voiceCallTools, type VoiceCallContext } from './voice-call-script.js'
+import { callLanguage, callLocale, VOICE_MAX_CALL_S, voiceCallInstructions, voiceCallTools, type VoiceCallContext } from './voice-call-script.js'
 
 // The call script moved to voice-call-script.ts (shared with the Gemini adapter); these stay importable from here.
 export { TEAM_ANSWER_PREFIX, VOICE_MAX_CALL_S, buildCallContext, type VoiceCallContext } from './voice-call-script.js'
@@ -32,6 +32,7 @@ export type VoiceTokenFailure =
   | 'provider_refused' // the provider answered with an error
   | 'provider_unreachable'
   | 'provider_bad_reply' // not the documented shape, or it carried the key
+  | 'voice_not_allowed' // the request named a voice that is not on its provider's list (or the provider has no choice)
 
 export class VoiceTokenError extends Error {
   readonly code: VoiceTokenFailure
@@ -54,12 +55,49 @@ export interface VoiceProviderAdapter {
   configured(setting: (key: string) => string): boolean
   /** The vault id of this provider's key, from the install's settings; '' when none is named. */
   secretId(setting: (key: string) => string): string
+  /** The voices the owner may choose from the app for this provider, the configured one first; null when the voice
+   *  is not the app's to choose (GROMZOVOICEPROVIDER1207 5a, D2: ElevenLabs fixes it on the provider's agent). */
+  voices?(setting: (key: string) => string): string[] | null
   /** `main`: the request is for the install's main agent's voice mode (the caller decides it from the agent's slug,
-   *  never from anything the client sent besides that slug). */
-  mint(args: { key: string; agent: string; main: boolean; setting: (key: string) => string; fetch: VoiceFetch; call: VoiceCallContext }): Promise<VoiceTokenGrant>
+   *  never from anything the client sent besides that slug). `voice`: a voice already checked against `voices`.
+   *  `savedVoice`: GVOICEELCHOICE1211, ElevenLabs only (see ElevenLabsSavedVoice). */
+  mint(args: { key: string; agent: string; main: boolean; voice?: string; setting: (key: string) => string; fetch: VoiceFetch; call: VoiceCallContext; savedVoice?: ElevenLabsSavedVoice }): Promise<VoiceTokenGrant>
 }
 
+/** GVOICEELCHOICE1211: the owner's saved ElevenLabs voice for one call, checked against the provider's live list and
+ *  the provider agent's override permission (voice-options-v2.ts elevenLabsSavedVoice). The voice when it may go into
+ *  the grant, else undefined: the call then has the provider agent's own voice. Never throws. */
+export type ElevenLabsSavedVoice = (args: { key: string; agentId: string; voice: string }) => Promise<string | undefined>
+
 export const VOICE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
+/** A voice as a request may name it (GROMZOVOICEPROVIDER1207 5a, card 38885): the union of the providers' voice name
+ *  shapes. mxd and the app check the same rule; whether the voice is allowed is the provider's list's to say. */
+export const VOICE_FIELD_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/
+/** The most voices one provider offers the app (Samu 38880, 2.; Dani 38891, 3.). */
+export const VOICE_LIST_MAX = 50
+
+/** A comma-separated voice list setting: every item trimmed and of the provider's voice shape, at most VOICE_LIST_MAX,
+ *  no duplicates. null when any item is malformed or there are too many (the registry refuses such a value). */
+export function parseVoiceList(raw: string, shape: RegExp): string[] | null {
+  const text = raw.trim()
+  if (text === '') return []
+  const items = text.split(',').map((v) => v.trim())
+  if (items.length > VOICE_LIST_MAX || items.some((v) => !shape.test(v))) return null
+  if (new Set(items).size !== items.length) return null
+  return items
+}
+
+/** The choosable voices of a provider whose voice is a setting: the configured voice first, then the list setting's
+ *  other voices, at most VOICE_LIST_MAX in all; the configured voice is always on it (Samu 38880, 2.). An EMPTY list
+ *  setting offers `defaults` (OPENAIVOICEDEFAULT1210); a list setting that does not parse offers the configured voice
+ *  only. [] while no voice is configured. */
+export function settingVoices(setting: (key: string) => string, voiceKey: string, listKey: string, shape: RegExp, defaults: readonly string[] = []): string[] {
+  const configured = setting(voiceKey).trim()
+  if (!shape.test(configured)) return []
+  const raw = setting(listKey).trim()
+  const listed = raw === '' ? defaults.filter((v) => shape.test(v)) : parseVoiceList(raw, shape) ?? []
+  return [configured, ...listed.filter((v) => v !== configured)].slice(0, VOICE_LIST_MAX)
+}
 
 export interface VoiceTokenDeps {
   adapters: readonly VoiceProviderAdapter[]
@@ -70,6 +108,8 @@ export interface VoiceTokenDeps {
   fetch: VoiceFetch
   /** The call's context for the agent (its slug): absent, the slug is the name and the team is empty. */
   call?: (agent: string) => VoiceCallContext
+  /** GVOICEELCHOICE1211: the saved ElevenLabs voice's check; absent, no saved voice goes into a grant. */
+  savedVoice?: ElevenLabsSavedVoice
 }
 
 /** The providers that are live on this install: configured AND with a key in the vault. In adapter order. */
@@ -96,19 +136,31 @@ export function pickVoiceProvider(requested: string | undefined, deps: Pick<Voic
 }
 
 /** Mint one grant for one agent. The grant never contains the vault key. */
-export async function issueVoiceToken(req: { agent: string; main?: boolean; provider?: string }, deps: VoiceTokenDeps): Promise<VoiceTokenGrant> {
+export async function issueVoiceToken(req: { agent: string; main?: boolean; provider?: string; voice?: string; language?: string }, deps: VoiceTokenDeps): Promise<VoiceTokenGrant> {
   const id = pickVoiceProvider(req.provider, deps)
   const adapter = deps.adapters.find((a) => a.id === id)
   if (!adapter) throw new VoiceTokenError('provider_not_enabled')
+  // A named voice is checked against THIS provider's list (Dani 38891): another provider's voice, a provider without
+  // a choice and a voice off the list are all refused; it never falls back to the configured voice silently.
+  if (req.voice !== undefined) {
+    const allowed = adapter.voices?.(deps.setting) ?? null
+    if (allowed === null || !VOICE_FIELD_RE.test(req.voice) || !allowed.includes(req.voice)) throw new VoiceTokenError('voice_not_allowed')
+  }
   const key = (deps.secret(adapter.secretId(deps.setting)) ?? '').trim()
   if (key === '') throw new VoiceTokenError('no_key')
   let grant: VoiceTokenGrant
   try {
     // Without a context (no caller passes none today but a test), the host zone: the live wiring passes APP_TZ.
-    const call: VoiceCallContext = deps.call
+    const base: VoiceCallContext = deps.call
       ? deps.call(req.agent)
       : { agentName: req.agent, team: [], nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, setting: deps.setting, fetch: deps.fetch, call })
+    // GROMZOVOICELANG1208: the language the owner picked in the app, else the install's.
+    const call: VoiceCallContext = {
+      ...base,
+      language: callLanguage(req.language, deps.setting('DASHBOARD_LANG')),
+      ...(req.language === undefined ? {} : { appLanguage: req.language }),
+    }
+    grant = await adapter.mint({ key, agent: req.agent, main: req.main === true, ...(req.voice === undefined ? {} : { voice: req.voice }), setting: deps.setting, fetch: deps.fetch, call, ...(deps.savedVoice === undefined ? {} : { savedVoice: deps.savedVoice }) })
   } catch (err) {
     // Only this module's own codes leave; anything else (a network error with a URL in it) becomes one fixed code.
     throw err instanceof VoiceTokenError ? err : new VoiceTokenError('provider_unreachable')
@@ -141,6 +193,12 @@ function grantOk(g: VoiceTokenGrant, provider: string, key: string): boolean {
 // ONLY for the main agent's voice mode. So a voice session of any other agent cannot propose a decision whatever
 // the app does: the tool is not on the provider agent its token is for. Without the main one set, the main agent
 // gets the team-task-only agent too (the safe direction).
+//
+// THE VOICE (GVOICEELCHOICE1211, owner decision 2026-12-11, contract on the card, 42471, 42477, 42479): the owner may
+// save one voice for both provider agents (VOICE_LIVE_ELEVENLABS_VOICE, written only by the settings save). A request
+// still cannot name one (voices() stays null: voice_not_allowed). The saved voice goes into connect.voice_id only when
+// it is on the live list AND the provider agent this token is for allows the tts.voice_id override; the check runs
+// alongside the token request, and anything else gives the agent's own voice, never a failed call.
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Whole seconds until a JWT's own `exp`, or undefined when the text is not a JWT with a numeric `exp` still ahead.
@@ -162,16 +220,28 @@ export function jwtSecondsLeft(token: string, nowMs: number): number | undefined
 export const ELEVENLABS_API = 'https://api.elevenlabs.io'
 export const ELEVENLABS_KEY_HEADER = 'xi-api-key'
 /** An ElevenLabs agent id as the reference shows it (agent_...). */
-const ELEVENLABS_AGENT_ID_RE = /^agent_[A-Za-z0-9]{8,64}$/
+export const ELEVENLABS_AGENT_ID_RE = /^agent_[A-Za-z0-9]{8,64}$/
+/** GVOICEELCHOICE1211: the saved voice's setting. */
+export const ELEVENLABS_VOICE_SETTING = 'VOICE_LIVE_ELEVENLABS_VOICE'
+
+/** The provider agent a token is for: the main one only for the main agent's voice mode, when it is set. */
+export function elevenLabsAgentId(setting: (key: string) => string, main: boolean): string {
+  const mainId = setting('VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID').trim()
+  return main && mainId !== '' ? mainId : setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()
+}
 
 export const elevenLabsVoice: VoiceProviderAdapter = {
   id: 'elevenlabs',
   configured: (setting) => ELEVENLABS_AGENT_ID_RE.test(setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()),
   secretId: (setting) => setting('VOICE_LIVE_ELEVENLABS_VAULT_ID').trim(),
-  async mint({ key, main, setting, fetch }) {
-    const mainId = setting('VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID').trim()
-    const agentId = main && mainId !== '' ? mainId : setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()
+  // A token request never names an ElevenLabs voice: the voice is the saved setting's (see above).
+  voices: () => null,
+  async mint({ key, main, setting, fetch, savedVoice }) {
+    const agentId = elevenLabsAgentId(setting, main)
     if (!ELEVENLABS_AGENT_ID_RE.test(agentId)) throw new VoiceTokenError('provider_not_enabled')
+    // Started before the token request, so it does not eat the token's lifetime (Dani 42470), and only with a saved voice.
+    const saved = setting(ELEVENLABS_VOICE_SETTING).trim()
+    const voiceCheck = savedVoice !== undefined && saved !== '' ? savedVoice({ key, agentId, voice: saved }) : undefined
     let res: { status: number; json: () => Promise<unknown> }
     try {
       res = await fetch(`${ELEVENLABS_API}/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`,
@@ -187,7 +257,11 @@ export const elevenLabsVoice: VoiceProviderAdapter = {
       throw new VoiceTokenError('provider_bad_reply')
     }
     const expiresInS = jwtSecondsLeft(b.token, Date.now())
-    return { provider: 'elevenlabs', token: b.token, ...(expiresInS === undefined ? {} : { expiresInS }), connect: { conversation_id: b.conversation_id } }
+    const voiceId = voiceCheck === undefined ? undefined : await voiceCheck
+    return {
+      provider: 'elevenlabs', token: b.token, ...(expiresInS === undefined ? {} : { expiresInS }),
+      connect: { conversation_id: b.conversation_id, ...(voiceId === undefined ? {} : { voice_id: voiceId }) },
+    }
   },
 }
 
@@ -215,13 +289,27 @@ export const elevenLabsVoice: VoiceProviderAdapter = {
 // ---------------------------------------------------------------------------------------------------------------
 
 export const OPENAI_API = 'https://api.openai.com'
-// NO model or voice name is written here (Samu 38721): the names in the provider's documentation are a reading, not
-// a measurement, until the owner's key lists them live. They come from the owner-gated settings below, and the
-// adapter is not configured until all of them are set.
+// NO model name is written here (Samu 38721): the models come from the owner's key, live. The model, the voice and
+// the transcription model come from the owner-gated settings below, and the adapter is not configured until all of
+// them are set. The one exception is the default voice list below (owner request, 2026-12-10).
 /** A model name as the settings take it. */
 export const OPENAI_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 /** A built-in voice name as the settings take it. */
 export const OPENAI_VOICE_RE = /^[a-z][a-z0-9_-]{0,31}$/
+/** OpenAI's built-in Realtime voices, the choosable list while VOICE_LIVE_OPENAI_VOICES is empty (OPENAIVOICEDEFAULT1210:
+ *  owner request on 2026-12-10, Marveen 93999; it replaces the "no voice name in the code" rule of
+ *  GROMZOVOICEPROVIDER1207 5a for this list only). OpenAI has NO voice list call, so this is the provider's
+ *  documentation, not a measurement: https://developers.openai.com/api/docs/guides/realtime-conversations, read on
+ *  2026-12-10. Whether the chosen model takes every one of them shows only when a call starts. A non-empty setting
+ *  replaces this list. */
+export const OPENAI_DEFAULT_VOICES: readonly string[] = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse', 'marin', 'cedar']
+
+/** The OpenAI voices the app may choose: the configured voice first, then the list setting, or the documented list
+ *  while that setting is empty. The ONE source for the app's list, the save and the token issuer, so the picker never
+ *  offers a voice that the save or the issuer refuses. [] while no voice is configured. */
+export function openAiVoices(setting: (key: string) => string): string[] {
+  return settingVoices(setting, 'VOICE_LIVE_OPENAI_VOICE', 'VOICE_LIVE_OPENAI_VOICES', OPENAI_VOICE_RE, OPENAI_DEFAULT_VOICES)
+}
 /** How long the client secret may START a session (Dani 38703, 2b). */
 export const OPENAI_SECRET_TTL_S = 60
 
@@ -244,8 +332,21 @@ export function openAiSessionSettings(setting: (key: string) => string): OpenAiS
   return { model, voice, transcribeModel }
 }
 
+/** The languages this module names to OpenAI's transcription (ISO-639-1). Measured on the provider on 2026-12-09
+ *  (GROMZOVOICEIOSADAPT1208): "hu" came back in the session, and an unknown code made the whole request a 400. */
+export const OPENAI_TRANSCRIPTION_LANGUAGES: readonly string[] = ['hu', 'en']
+
+/** The app's language for the transcription, or undefined when the app sent none or it is not on the list: then the
+ *  field is left out and the call still starts, with the language detected by the provider. */
+export function openAiTranscriptionLanguage(language: string | undefined): string | undefined {
+  return language !== undefined && OPENAI_TRANSCRIPTION_LANGUAGES.includes(language) ? language : undefined
+}
+
 /** The secret's request body: everything the session may do is fixed here. */
 export function openAiSecretRequest(main: boolean, call: VoiceCallContext, chosen: OpenAiSessionSettings): Record<string, unknown> {
+  // The app's language (the instructions speak it too): without it the owner's first words came back in other scripts.
+  // An app that sends none gets the session as before, with no transcription language.
+  const language = openAiTranscriptionLanguage(call.appLanguage)
   return {
     expires_after: { anchor: 'created_at', seconds: OPENAI_SECRET_TTL_S },
     session: {
@@ -257,7 +358,7 @@ export function openAiSecretRequest(main: boolean, call: VoiceCallContext, chose
       tool_choice: 'auto',
       audio: {
         input: {
-          transcription: { model: chosen.transcribeModel },
+          transcription: { model: chosen.transcribeModel, ...(language === undefined ? {} : { language }) },
           // Semantic turn detection, eager low: it waits longer for the owner to finish. No idle timeout: that one
           // would make the model speak on its own after a silence.
           turn_detection: { type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true },
@@ -276,9 +377,12 @@ export const openAiVoice: VoiceProviderAdapter = {
   // The vault id, the model, the voice and the transcription model (Samu 38721, 38745); the rest is this module's.
   configured: (setting) => VAULT_ID_RE.test(setting('VOICE_LIVE_OPENAI_VAULT_ID').trim()) && openAiSessionSettings(setting) !== null,
   secretId: (setting) => setting('VOICE_LIVE_OPENAI_VAULT_ID').trim(),
-  async mint({ key, main, setting, fetch, call }) {
-    const chosen = openAiSessionSettings(setting)
-    if (chosen === null) throw new VoiceTokenError('provider_not_enabled')
+  voices: (setting) => openAiVoices(setting),
+  async mint({ key, main, voice, setting, fetch, call }) {
+    const configured = openAiSessionSettings(setting)
+    if (configured === null) throw new VoiceTokenError('provider_not_enabled')
+    // The owner's choice from the app (checked by the issuer against the list) goes into the secret's session.
+    const chosen = voice === undefined ? configured : { ...configured, voice }
     let res: { status: number; json: () => Promise<unknown> }
     try {
       res = await fetch(`${OPENAI_API}/v1/realtime/client_secrets`, {
@@ -365,14 +469,18 @@ export function geminiTokenRequest(main: boolean, call: VoiceCallContext, chosen
       model: geminiSetupModel(chosen),
       generationConfig: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } } },
+        // GROMZOVOICELANG1208: without languageCode a prebuilt voice is conditioned to en-US (the Live API's
+        // capabilities page, read through the quarantine reader on the card).
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: chosen.voice } }, ...(call.language === undefined ? {} : { languageCode: callLocale(call.language) }) },
       },
       systemInstruction: { parts: [{ text: voiceCallInstructions(call) }] },
       tools: [{ functionDeclarations: geminiFunctionDeclarations(main) }],
       // The provider's own activity detection, the end of speech at low sensitivity: as OpenAI's low eagerness, it
       // waits longer for the owner to finish. No proactive audio is set: the field errors on some models.
       realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_LOW' } },
-      inputAudioTranscription: {},
+      // The owner's speech is recognised in the call's language (a hint; without it detection is automatic, and
+      // Hungarian speech came back transcribed as English).
+      inputAudioTranscription: call.language === undefined ? {} : { languageCodes: [callLocale(call.language)] },
       outputAudioTranscription: {},
       sessionResumption: {},
       contextWindowCompression: { slidingWindow: {} },
@@ -394,9 +502,12 @@ export const geminiLiveVoice: VoiceProviderAdapter = {
   // The vault id, the model and the voice; the rest of the session config is this module's.
   configured: (setting) => VAULT_ID_RE.test(setting('VOICE_LIVE_GEMINI_VAULT_ID').trim()) && geminiSessionSettings(setting) !== null,
   secretId: (setting) => setting('VOICE_LIVE_GEMINI_VAULT_ID').trim(),
-  async mint({ key, main, setting, fetch, call }) {
-    const chosen = geminiSessionSettings(setting)
-    if (chosen === null) throw new VoiceTokenError('provider_not_enabled')
+  voices: (setting) => settingVoices(setting, 'VOICE_LIVE_GEMINI_VOICE', 'VOICE_LIVE_GEMINI_VOICES', GEMINI_VOICE_RE),
+  async mint({ key, main, voice, setting, fetch, call }) {
+    const configured = geminiSessionSettings(setting)
+    if (configured === null) throw new VoiceTokenError('provider_not_enabled')
+    // The owner's choice from the app (checked by the issuer against the list) goes into the token's setup.
+    const chosen = voice === undefined ? configured : { ...configured, voice }
     let res: { status: number; json: () => Promise<unknown> }
     try {
       res = await fetch(`${GEMINI_API}/v1beta/auth_tokens`, {

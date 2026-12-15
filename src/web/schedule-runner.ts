@@ -99,6 +99,7 @@ import {
   startAgentProcess,
   sessionExistsOnHost,
   capturePane,
+  captureParkedInputView,
   readRemoteTranscriptMtime,
   sendEnterToSession,
   clearStaleParkedInput,
@@ -115,7 +116,7 @@ import { trackDetachedGroup } from './detached-groups.js'
 import { decideQuotaAction, quotaBlindness, type QuotaSnapshot, type QuotaWorkClass } from '../quota-gate.js'
 import { isAgentBudgetHeld } from './agent-budget-alerts.js'
 import { readQuotaSnapshot } from '../quota-snapshot.js'
-import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, type PaneState } from '../pane-state.js'
+import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, paneStateConsideringCodexGhost, type PaneState } from '../pane-state.js'
 import { getInjectedPrompt, matchesInjectedPrompt, type InjectedPromptRecord } from './injected-prompt-registry.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
@@ -1437,6 +1438,13 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
   return users.length > 0 ? { chatId: null, discordNoChannel: true } : { chatId: null }
 }
 
+/** The directory holding an agent's own <provider> access.json: the main agent's install channel state dir, a
+ *  sub-agent's agents/<name>/.claude/channels/<provider>. No fallback to another agent's dir. Throws on a name
+ *  agentDir refuses. */
+export function agentChannelAccessDir(agentName: string, provider: ChannelProviderType): string {
+  return agentName === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(agentName))
+}
+
 /** The agent's own bound channel + chat, or {provider, chatId:null} when no
  *  binding exists. Reads <agent channels dir>/<provider>/access.json -- the
  *  exact file the plugin's assertAllowedChat enforces, so a resolved id is
@@ -1445,9 +1453,7 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
  *  there is the precise bug the old sentinel existed to avoid. */
 export function resolveBoundChannel(agentName: string, providerOverride?: ChannelProviderType): BoundChannel {
   const provider = providerOverride ?? resolveAgentProvider(agentName)
-  const dir = agentName === MAIN_AGENT_ID
-    ? channelStateDir(provider)
-    : channelStateDir(provider, agentDir(agentName))
+  const dir = agentChannelAccessDir(agentName, provider)
   try {
     const raw = JSON.parse(readFileSync(join(dir, 'access.json'), 'utf-8')) as Record<string, unknown>
     // #2390: on Discord the allowFrom entries are user ids, never targets, so
@@ -3694,7 +3700,8 @@ export function startScheduleRunner(): NodeJS.Timeout {
     // or the maximum tracking age is reached.
     for (const [key, entry] of taskInflightMap) {
       const pane = capturePane(entry.session, entry.host)
-      const state = pane != null ? detectPaneState(pane) : null
+      // #3490: a Codex 0.172 placeholder is not a parked prompt; the helper re-reads that case dim-stripped.
+      const state = pane != null ? paneStateConsideringCodexGhost(pane, () => captureParkedInputView(entry.session, entry.host)) : null
       // Record evidence that the injection actually started a turn. 'busy' is
       // the direct observation; the transcript mtime covers the task that ran
       // and finished entirely between two sweeps, which no pane sample would

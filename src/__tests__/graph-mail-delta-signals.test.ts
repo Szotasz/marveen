@@ -89,8 +89,12 @@ const within = <T>(promise: Promise<T>, label: string): Promise<T> => new Promis
 })
 // Starts the child for `mode` over `state directories` with nothing inherited from this environment except the
 // checkout it resolves `tsx` from. Every wait for it is bounded and `stop` never leaves it running.
+// Node 26 deprecates module.register(), which tsx (4.21) still calls: the DEP0205 warning went to the child's stderr,
+// which every exit below expects to be empty, and failed them on a Node 26 host. Only that one warning is silenced
+// for the child; anything else it writes to stderr still fails the comparison.
+const CHILD_ENV = { NODE_OPTIONS: '--disable-warning=DEP0205' }
 const launch = (mode: 'hold' | 'after', state: string[]): Child => {
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', CHILD, MODULE, mode, ...state], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: {} })
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', CHILD, MODULE, mode, ...state], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: CHILD_ENV })
   const output = { stdout: '', stderr: '' }
   let exit: Exited | undefined
   const waiters = new Set<() => void>()

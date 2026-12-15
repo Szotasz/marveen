@@ -2,7 +2,9 @@ import { allowTargetSessionsForTest } from './helpers/allow-target-sessions.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScheduledTask } from '../web/scheduled-tasks-io.js'
 import type { PendingTaskRetryRow } from '../db.js'
-import { detectPaneState } from '../pane-state.js'
+import { detectPaneState, stripGhostSuggestion } from '../pane-state.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { BOT_NAME, MAIN_AGENT_ID } from '../config.js'
 
 // Scheduled tasks reach a worksource agent through its queue, not the keyboard.
@@ -74,6 +76,10 @@ let pendingRetryRows: PendingTaskRetryRow[] = []
 // under; a test that drives the post-fire watchdog sweep sets a real pane text
 // here so the REAL detectPaneState classifies it in the tick itself.
 let paneText: string | null = null
+// #3490: what the mocked captureParkedInputView (the dim-stripped re-read)
+// returns, and how often the sweep asked for it.
+let dimStrippedText: string | null = null
+const mockDimReread = vi.fn(() => dimStrippedText)
 
 // Scheduled-task registry: the runner fires only registry-matched tasks; here it
 // is a passthrough (the gate is covered by schedule-source-registry.test.ts).
@@ -202,6 +208,7 @@ vi.mock('../web/agent-process.js', () => ({
   startAgentProcess: vi.fn(() => ({ ok: false, error: 'not in tests' })),
   sessionExistsOnHost: () => true,
   capturePane: () => paneText,
+  captureParkedInputView: () => mockDimReread(),
   sendEnterToSession: vi.fn(),
   clearStaleParkedInput: vi.fn(() => false),
   resolveAgentProvider: () => 'telegram',
@@ -263,6 +270,10 @@ const BUSY_PANE_TEXT = [
 // runsFor filters by name, and a shared name would pool two tests' run rows.
 const QUEUED_ONCE = task({ name: 'ws-idle-never-lost', schedule: '30 12 * * *', targetSession: 'ws-session' })
 const TYPED_ONCE = task({ name: 'ws-idle-typed-lost', schedule: '30 12 * * *', targetSession: 'ws-session' })
+// #3490: the same typed-path timing on Codex 0.172 panes, one name per test.
+const CODEX_EMPTY_ONCE = task({ name: 'ws-codex-empty-idle', schedule: '30 12 * * *', targetSession: 'ws-session' })
+const CODEX_TYPED_ONCE = task({ name: 'ws-codex-typed-held', schedule: '30 12 * * *', targetSession: 'ws-session' })
+const CODEX_REREAD_FAILS_ONCE = task({ name: 'ws-codex-reread-fails', schedule: '30 12 * * *', targetSession: 'ws-session' })
 // 12:20 Budapest = 10:20 UTC: 10 minutes stale at the startup tick, so the
 // cold-start catch-up window (last 30 min, no persisted tick stamp) is what
 // hands it to the fire -- the restart catch-up path.
@@ -348,6 +359,7 @@ describe('schedule runner: a worksource agent gets scheduled prompts through its
     ownerChat = null
     pendingRetryRows = []
     paneText = null
+    dimStrippedText = null
     mockListScheduledTasks.mockReturnValue([TASK])
     mockReadScheduledTask.mockImplementation((n: string) => mockListScheduledTasks().find(t => t.name === n) ?? null)
   })
@@ -441,6 +453,42 @@ describe('schedule runner: a worksource agent gets scheduled prompts through its
     expect(sentPrompts).toHaveLength(1)
     expect(mockEnqueue).not.toHaveBeenCalled()
     expect(runsFor(TYPED_ONCE.name)).toContainEqual([TYPED_ONCE.name, AGENT, 'lost'])
+    // A Claude pane is never re-read.
+    expect(mockDimReread).not.toHaveBeenCalled()
+  })
+
+  // #3490: Codex 0.172 draws its empty composer without rules, its placeholder
+  // dim; a plain capture reads that as typed text. The sweep re-reads such a
+  // pane dim-stripped. Real captures from fixtures/codex-0172-composer.
+  const codexFixture = (name: string) => readFileSync(join(__dirname, 'fixtures', 'codex-0172-composer', name), 'utf8')
+
+  it('#3490: an empty Codex 0.172 composer is idle to the sweep, exactly like the idle control', async () => {
+    paneText = codexFixture('empty-120.txt')
+    dimStrippedText = stripGhostSuggestion(codexFixture('empty-120.ansi.txt'))
+    expect(detectPaneState(paneText)).toBe('typing')
+    mockListScheduledTasks.mockReturnValue([CODEX_EMPTY_ONCE])
+    await runForMs(4 * 60_000)
+    expect(sentPrompts).toHaveLength(1)
+    expect(runsFor(CODEX_EMPTY_ONCE.name)).toContainEqual([CODEX_EMPTY_ONCE.name, AGENT, 'lost'])
+    expect(mockDimReread).toHaveBeenCalled()
+  })
+
+  it('#3490: real text typed into the Codex composer is never idle to the sweep: held, not lost', async () => {
+    paneText = codexFixture('typed-120.txt')
+    dimStrippedText = stripGhostSuggestion(codexFixture('typed-120.ansi.txt'))
+    mockListScheduledTasks.mockReturnValue([CODEX_TYPED_ONCE])
+    await runForMs(4 * 60_000)
+    expect(sentPrompts).toHaveLength(1)
+    expect(runsFor(CODEX_TYPED_ONCE.name)).not.toContainEqual([CODEX_TYPED_ONCE.name, AGENT, 'lost'])
+  })
+
+  it('#3490: a failed re-read keeps the empty Codex composer out of idle', async () => {
+    paneText = codexFixture('empty-120.txt')
+    dimStrippedText = null
+    mockListScheduledTasks.mockReturnValue([CODEX_REREAD_FAILS_ONCE])
+    await runForMs(4 * 60_000)
+    expect(runsFor(CODEX_REREAD_FAILS_ONCE.name)).not.toContainEqual([CODEX_REREAD_FAILS_ONCE.name, AGENT, 'lost'])
+    expect(mockDimReread).toHaveBeenCalled()
   })
 
   it('a queued item still in pending/ past the grace window alerts the main agent, not just holds', async () => {

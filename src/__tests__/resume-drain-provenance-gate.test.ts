@@ -41,6 +41,7 @@ vi.mock('../config.js', () => ({
   DB_FILENAME: 'claudeclaw.db',
   DEFAULT_AGENT_MODEL: 'test-model',
   VOICE_CHANNEL_ID: null,
+  OWNER_NAME: 'Owner', // HOSTINGERMSGREPLY1208: the envelope reads it (agent-message-wrap.ts); config's placeholder
 }))
 
 const { sendResumeWithDrain } = await import('../web/resume-queue-drain.js')

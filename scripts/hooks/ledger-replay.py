@@ -229,7 +229,9 @@ def main():
 
     try:
         rows = ledger_lib.recent(agent_id, _window_limit())
-        open_q = ledger_lib.open_question(agent_id)
+        # FORCEDREPLY1209: a Telegram group message is never the open question (it owes no reply), and it must
+        # not hide an earlier private one. It still shows among the recent turns.
+        open_q = ledger_lib.open_question(agent_id, skip_groups=True)
     except Exception:
         sys.exit(0)  # ledger unavailable -> no-op
     if not rows and not open_q:

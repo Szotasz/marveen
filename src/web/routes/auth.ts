@@ -241,13 +241,18 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *   - 'onboarding-claude-auth': POST /api/onboarding/claude-auth. The wizard stores the Claude credential the fleet
  *     runs on; nothing works before it. ONLY while no Claude credential is stored yet (the call site checks
  *     noClaudeCredentialYet: none where claudeAuthPresent looks, none of its files unreadable); replacing one is strict.
+ *     ONBSETUPTOKEN1208: the wizard's login (routes/claude-plans-login.ts, target 'onboarding') stores the same credential
+ *     and takes this same gate, on top of the plan login's.
  *   - 'claude-plans-login': the plan login (routes/claude-plans-login.ts). The first Claude login of the install.
  *     ONLY while the install has no plan at all yet, the first plan (the call site checks noPlanExistsYet: no registry
  *     entry, no plan token in the vault; unreadable counts as one). A further plan could be the rotate target.
  *   - 'first-login': POST /api/auth/users. Creating the FIRST dashboard login; without this path a login could
  *     never be created from the dashboard, and every refuseOwner answer sends the user here.
  *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). Pairing the owner's
- *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued). */
+ *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued).
+ *   - 'codex-cli-install': POST /api/codex-cli/install (CODEXINSTALL1214, Dani 43064). The wizard's first agent may be a
+ *     Codex agent ('agent-create'), and it does not start without the Codex CLI. The route reads no body, so it can
+ *     only install the version and integrity pinned in scripts/codex-cli. */
 export const FIRST_RUN_PATHS = [
   'agent-create',
   'channel-setup',
@@ -257,6 +262,7 @@ export const FIRST_RUN_PATHS = [
   'claude-plans-login',
   'first-login',
   'first-device',
+  'codex-cli-install',
 ] as const
 
 export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]

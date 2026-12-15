@@ -30,6 +30,7 @@ import { notifySecurityEvent } from '../../notify.js'
 import { WEB_PORT } from '../../config.js'
 import { validateBridgeServicePorts, extractServicePorts, COMMENT_PREFIX, ACCEPTED_KEY_TYPE } from '../../remote-enroll-core.js'
 import { updateEnrolledServicePorts } from '../../remote-enroll-fs.js'
+import { bridgeListenLimit } from '../../bridge-listen-limit.js'
 import { getDeviceKey } from '../auth-device-keys.js'
 import { sshDirOverride, resolveSshDir as resolveSshDirShared, isSshDirGuardError } from '../../ssh-dir.js'
 import { join } from 'node:path'
@@ -201,11 +202,14 @@ export async function tryHandleBridgeServicePorts(ctx: RouteContext): Promise<bo
   }
 
   try {
+    const listen = await bridgeListenLimit()
+    if (listen.warning !== null) logger.warn({ installId }, listen.warning)
     const result = await updateEnrolledServicePorts({
       sshDir: resolveSshDir(),
       installId,
       webPort: WEB_PORT,
       ports: verdict.ports,
+      listenLimit: listen.listenLimit,
     })
     if (!result.found) {
       json(res, { error: 'No enrollment found for this install id' }, 404)

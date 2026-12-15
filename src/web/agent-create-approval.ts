@@ -12,7 +12,7 @@
 // The channel adapters that ask the owner and decide (Teams, Telegram, Slack, Gromzo) come in PR-3.
 import { createHash, randomUUID } from 'node:crypto'
 import { getSecret } from './vault.js'
-import { applyAgentTeam, issueAgentChannelInvite, setupAgentChannel } from './routes/agents.js'
+import { applyAgentTeam, issueAgentChannelInvite, setupAgentChannel, startAgentAndKeepUp } from './routes/agents.js'
 import { findConnectorConfig, writeConnectorIntoAgent } from './routes/connectors.js'
 import { getDb, createApproval, consumeApproval, registerApprovalConsumer, createAgentMessage, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
@@ -106,13 +106,42 @@ const approvedSecret = (r: SecretRef): string | null => {
   return value !== null && sha256hex(value) === r.value_sha256 ? value : null
 }
 
+/** HOSTINGERAUTOSTART1208: the alert sentence of a start that did not happen. The Hostinger router install's
+ *  no-claude-auth refusal gets the owner's words: what is missing, and the two ways out. */
+export function notStartedText(reason: string): string {
+  if (reason.startsWith('no-claude-auth')) {
+    return 'ezen a telepítésen nincs Claude-előfizetéses bejelentkezés, ezért egy Claude-modellen futó ügynök nem tud belépni. Állítsd át az ügynököt a Hostinger AI Routerre (az ügynök beállításai, Modell), vagy adj hozzá Claude-bejelentkezést, és indítsd el a dashboardon.'
+  }
+  return `${reason}. A dashboardon elindítható.`
+}
+
+/** The start at the end of an approved create, through the /start route's own start (startAgentAndKeepUp). A failed
+ *  start does not fail the create: the outcome stays, and the main agent hears why the agent did not start. */
+async function startCreated(approvalId: string, name: string): Promise<void> {
+  let reason: string | null
+  try {
+    const r = await startAgentAndKeepUp(name)
+    reason = r.ok || r.error === 'Agent is already running' ? null : (r.error || 'unknown')
+  } catch (err) {
+    reason = err instanceof Error ? err.message : String(err)
+  }
+  if (reason === null) return
+  logger.warn({ approvalId, name, reason }, 'agent_create: the agent was created but did not start')
+  alertMain(`Az ügynök (${name}) létrejött a jóváhagyott kérésből (${approvalId}), de nem indult el: ${notStartedText(reason)}`)
+}
+
+/** Appended to the alert of a partial outcome that leaves the agent stopped: the owner looks before it runs. */
+const NOT_STARTED = ' Az ügynököt nem indítottam el: előbb nézd meg, és a dashboardon indítsd el.'
+
 /** After the consume: the create itself, through the dashboard's own code, then (spec version 2) the team block, the
- *  MCP servers, the channel and the invite, each through the code its owner-session route uses. The team and the
- *  servers come before the channel (the channel setup restarts the agent). A step that cannot run as approved stops
- *  there: the agent exists, the outcome names the step, and the main agent is alerted. An invite's link is never in
- *  an alert or a log line: the owner sees it on the dashboard (Samu 81360, F). Resolves when the outcome is written. */
+ *  MCP servers, the channel and the invite, each through the code its owner-session route uses, and the start last
+ *  (HOSTINGERAUTOSTART1208), so the agent starts with everything the owner approved in place. The channel setup
+ *  restarts only a running agent, so before the start it writes the channel config and nothing else. A step that
+ *  cannot run as approved stops there: the agent exists, the outcome names the step, the main agent is alerted, and
+ *  the agent is not started, except for a failed invite (everything else is set). An invite's link is never in an
+ *  alert or a log line: the owner sees it on the dashboard (Samu 81360, F). Resolves when the outcome is written. */
 export async function createFromConsumed(approvalId: string, spec: AgentSpec): Promise<void> {
-  const partial = (outcome: string, alert: string) => { setOutcome(approvalId, outcome, spec.name); alertMain(alert) }
+  const partial = (outcome: string, alert: string) => { setOutcome(approvalId, outcome, spec.name); alertMain(alert + NOT_STARTED) }
   try {
     const r = await createAgentFromSpec({ name: spec.display_name, description: spec.description, model: spec.model, profile: spec.profile, customProvider: spec.custom_provider })
     if (r.status !== 200 || r.body.ok !== true) {
@@ -161,12 +190,16 @@ export async function createFromConsumed(approvalId: string, spec: AgentSpec): P
       if (spec.spec_version === 2 && spec.invite) {
         const inv = await issueAgentChannelInvite(spec.name, spec.channel.provider)
         if (inv.status !== 200) {
-          partial(`created_invite_failed:${inv.status}`, `Az ügynök (${spec.name}) létrejött a csatornájával, de a meghívót nem tudtam kiállítani (${inv.status}, ${approvalId}). A dashboardon kiállítható.`)
+          // Everything but the invite is set, so the agent starts: the invite can be issued on the dashboard later.
+          await startCreated(approvalId, spec.name)
+          setOutcome(approvalId, `created_invite_failed:${inv.status}`, spec.name)
+          alertMain(`Az ügynök (${spec.name}) létrejött a csatornájával, de a meghívót nem tudtam kiállítani (${inv.status}, ${approvalId}). A dashboardon kiállítható.`)
           return
         }
         logger.info({ approvalId, name: spec.name, provider: spec.channel.provider }, 'agent_create: the approved invite was issued (its link is on the dashboard)')
       }
     }
+    await startCreated(approvalId, spec.name)
     setOutcome(approvalId, 'created', spec.name)
     logger.info({ approvalId, name: spec.name, channel: spec.channel?.provider ?? null }, 'agent created from an approved agent_create spec')
   } catch (err) {

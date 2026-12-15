@@ -1,5 +1,7 @@
 # Marveen
 
+**English:** [README.en.md](README.en.md)
+
 ![Marveen Banner](banner.png)
 
 [![Node.js](https://img.shields.io/badge/Node.js-20+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -123,33 +125,32 @@ A telepítő végigvezet a beállításokon:
 1. Függőségek ellenőrzése és telepítése
 2. Claude Code bejelentkezés
 3. Telegram bot létrehozása
-4. Személyes beállítások (a bot neve és a termék/márka neve)
+4. Személyes beállítások (a bot neve)
 5. Szolgáltatások indítása
 
 ### Branding (saját márkanév)
 
-A platform szabadon márkázható telepítéskor. Két, egymástól **független** beállítás:
+Két, egymástól **független** beállítás:
 
 | Beállítás | Mi ez | Default |
 |-----------|-------|---------|
 | `BOT_NAME` | A fő ágens megjelenített neve (pl. `MyAssistant`) | `Marveen` |
 | `BRAND_NAME` | A termék / rendszer neve a dashboard fejlécében (böngésző-cím, oldalsáv, mobil topbar) | `BOT_NAME` |
 
-A telepítő mindkettőt megkérdezi. Ha csak Entert nyomsz, minden marad `Marveen` (a viselkedés változatlan a meglévő telepítésekhez képest). Ha külön márkanevet adsz meg, a teljes felület és az OS szolgáltatás-azonosítók is azzal jönnek létre:
+A telepítő csak a bot nevét kérdezi meg, márkanevet nem: a `BRAND_NAME` a bot nevét kapja. Ha csak Entert nyomsz, minden marad `Marveen` (a viselkedés változatlan a meglévő telepítésekhez képest). Ha más nevet adsz meg, a teljes felület és az OS szolgáltatás-azonosítók is azzal jönnek létre:
 
 ```bash
-# Példa: az ágens neve "MyAssistant", a terméké "AcmeAI"
+# Példa: az ágens neve "MyAssistant"
 #   Mi legyen a botod neve? [Marveen]: MyAssistant
-#   Mi a termék/márka neve? [MyAssistant]: AcmeAI
 ```
 
 A `.env`-ben ezek a kulcsok jelennek meg (lásd `.env.example`):
 
 ```env
 BOT_NAME=MyAssistant
-BRAND_NAME=AcmeAI
+BRAND_NAME=MyAssistant
 MAIN_AGENT_ID=myassistant   # belső ágens-azonosító (a BOT_NAME ASCII slug-ja)
-SERVICE_ID=acmeai           # OS szolgáltatás-azonosító (a BRAND_NAME ASCII slug-ja)
+SERVICE_ID=myassistant      # OS szolgáltatás-azonosító (a BRAND_NAME ASCII slug-ja)
 ```
 
 A `MAIN_AGENT_ID` és `SERVICE_ID` értékeket a telepítő automatikusan származtatja; ritkán kell kézzel szerkeszteni. Ha a `BRAND_NAME` megegyezik a `BOT_NAME`-mel (a default), a `SERVICE_ID` megegyezik a `MAIN_AGENT_ID`-vel, így a launchd/systemd unit-nevek byte-azonosak a márkázatlan telepítéssel: a helyben történő frissítés nem törik el.
@@ -239,7 +240,7 @@ Időzített feladatok és heartbeat monitorok beállítása:
 
 ### Vault & Titkosítás
 
-Az MCP szerverek API kulcsait, tokenjeit és jelszavait egy titkosított Vault kezeli (AES-256-GCM), a master key macOS-en a Keychain-ben (Linuxon fájl-alapú fallback). A `.mcp.json`-ben csak `vault:SECRET_ID` referenciák állnak — a plaintext kulcsok nem hevernek olvashatóan. A dashboard Vault-oldalán kezelheted a titkokat, a Scan & Import megtalálja a meglévő plaintext kulcsokat.
+Az MCP szerverek API kulcsait, tokenjeit és jelszavait egy titkosított Vault kezeli (AES-256-GCM), a master key macOS-en a Keychain-ben (Linuxon fájl-alapú fallback). A `.mcp.json`-ben csak `vault:SECRET_ID` referenciák állnak: a plaintext kulcsok nem hevernek olvashatóan. A dashboard Vault-oldalán kezelheted a titkokat, a Keresés és import megtalálja a meglévő plaintext kulcsokat.
 
 → **Részletek:** [docs/vault.md](docs/vault.md)
 
@@ -282,10 +283,10 @@ The public key line must be exactly three fields (type, key, comment) with no `a
 It appends (or replaces, when the same id is re-enrolled) this restricted line to the invoking user's `~/.ssh/authorized_keys`:
 
 ```
-restrict,port-forwarding,permitopen="127.0.0.1:3420",command="/bin/false" ssh-ed25519 <base64 key> marveen-remote:<uuid>
+restrict,port-forwarding,permitopen="127.0.0.1:3420",permitlisten="127.0.0.1:1",command="/bin/false" ssh-ed25519 <base64 key> marveen-remote:<uuid>
 ```
 
-`restrict` disables pty, agent, and X11 forwarding; the forced command is `/bin/false`; and the only endpoint the key may open is `127.0.0.1:3420`. The write is atomic (temp file plus rename) and guarded by an `authorized_keys.lock` file so concurrent runs cannot corrupt the list. `~/.ssh` is created 0700 and `authorized_keys` 0600 when missing; if either already exists with looser permissions the tool warns instead of changing them silently.
+`restrict` disables pty, agent, and X11 forwarding; the forced command is `/bin/false`; the only endpoint the key may open is `127.0.0.1:3420`, and the only one it may listen on is loopback port 1, which nothing uses (an sshd older than 7.8 does not know `permitlisten`; there the line is written without it, with a warning). The write is atomic (temp file plus rename) and guarded by an `authorized_keys.lock` file so concurrent runs cannot corrupt the list. `~/.ssh` is created 0700 and `authorized_keys` 0600 when missing; if either already exists with looser permissions the tool warns instead of changing them silently.
 
 After enrolling, it prints a base64 connection bundle between clearly marked delimiters. The bundle carries the host, SSH port and user, the fixed remote port (3420), the device id, the machine's `ssh-ed25519` host key, and -- by default -- the dashboard bearer token (`DASHBOARD_TOKEN` env or `store/.dashboard-token`), so the connecting app can authenticate against the dashboard without a separate step. A token-bearing bundle is a SECRET: hand it over on a private channel only, never by email or shared chat. Pass `--no-dashboard-token` to emit a token-free bundle (the device user must then obtain the dashboard access URL out of band). If no token can be found the tool warns and emits a token-free bundle. The host key is looked up in the known public-key locations (`/etc/ssh`, `/private/etc/ssh`, Homebrew and `/usr/local` prefixes) and, when none of those files exist -- as on stock macOS -- read from the running SSH server itself via `ssh-keyscan` on loopback. The connecting side requires the host key, so if it cannot be obtained from any source the tool exits with an error instead of printing an unusable bundle; start the SSH server (macOS: System Settings > General > Sharing > Remote Login) and re-run. When `--host` is not given, the tool prints a hint to verify the resolved address is the one the device will reach.
 

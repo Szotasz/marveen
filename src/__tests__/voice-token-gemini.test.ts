@@ -8,7 +8,7 @@ import {
   liveVoiceProviders, pickVoiceProvider,
   type GeminiSessionSettings, type VoiceCallContext, type VoiceFetch,
 } from '../web/voice-token.js'
-import { TEAM_ANSWER_PREFIX, voiceCallInstructions, voiceCallTools } from '../web/voice-call-script.js'
+import { TEAM_ANSWER_PREFIX, VOICE_CALL_TEMPO_LINE, voiceCallInstructions, voiceCallTools } from '../web/voice-call-script.js'
 import { envValueTightens, getSettingDefinition, isOverridesOnly, validateSettingValue } from '../config-registry.js'
 
 const KEY = 'fixture-vault-value-gemini-0123' // not a key shape on purpose (the commit gate scans fixtures too)
@@ -52,7 +52,37 @@ describe('the Gemini Live adapter', () => {
     expect(GEMINI_KEY_HEADER).toBe('x-goog-api-key')
     expect(calls[0].url).not.toContain(KEY)
     expect(calls[0].body).not.toContain(KEY)
-    expect(JSON.parse(calls[0].body!)).toEqual(geminiTokenRequest(false, CALL, CHOSEN))
+    // The mint adds the call's language (no request language, no DASHBOARD_LANG: Hungarian, the setting's default).
+    expect(JSON.parse(calls[0].body!)).toEqual(geminiTokenRequest(false, { ...CALL, language: 'hu' }, CHOSEN))
+  })
+
+  // GROMZOVOICELANG1208: the owner's Hungarian came back transcribed as English and the answer was English: the
+  // voice's language and the input transcription's are the call's, the one the owner picked in the app first.
+  it('sets the voice and the input transcription to the call\'s language: the app\'s pick, else the install\'s', async () => {
+    const body = async (req: { language?: string }, over: Record<string, string> = {}) => {
+      let sent = ''
+      await issueVoiceToken({ agent: 'lucy', provider: 'gemini', ...req }, {
+        adapters: VOICE_PROVIDER_ADAPTERS, setting: settings(over), secret: vault(), call: () => CALL,
+        fetch: async (_url, init) => { sent = init.body ?? ''; return { status: 200, json: async () => ({ name: 'auth_tokens/fixture', newSessionExpireTime: iso(60), expireTime: iso(7200) }) } },
+      })
+      const setup = JSON.parse(sent).bidiGenerateContentSetup
+      return { code: setup.generationConfig.speechConfig.languageCode, hints: setup.inputAudioTranscription.languageCodes, text: setup.systemInstruction.parts[0].text as string }
+    }
+    expect(await body({ language: 'hu' }, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    expect(await body({ language: 'en' }, { DASHBOARD_LANG: 'hu' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    expect(await body({}, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    expect(await body({}, { DASHBOARD_LANG: 'hu' })).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    expect(await body({})).toMatchObject({ code: 'hu-HU', hints: ['hu-HU'] })
+    // A value off the list never reaches the provider: the install's language stands.
+    expect(await body({ language: 'de' }, { DASHBOARD_LANG: 'en' })).toMatchObject({ code: 'en-US', hints: ['en-US'] })
+    const hu = await body({ language: 'hu' })
+    expect(hu.text).toContain('Speak Hungarian by default, from your first word. Switch to another language only when the owner clearly speaks it.')
+    expect((await body({ language: 'en' })).text).toContain('Speak English by default')
+    // The voice itself stays the owner's choice next to the language.
+    expect(geminiTokenRequest(false, { ...CALL, language: 'hu' }, CHOSEN).bidiGenerateContentSetup).toMatchObject({
+      generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Fixturevoice' } }, languageCode: 'hu-HU' } },
+      inputAudioTranscription: { languageCodes: ['hu-HU'] },
+    })
   })
 
   it('fixes the whole session in the token: the owner\'s model and voice, the shared instructions and tools, transcription, resumption', () => {
@@ -83,6 +113,16 @@ describe('the Gemini Live adapter', () => {
     expect(JSON.stringify(geminiTokenRequest(true, CALL, CHOSEN))).not.toMatch(/proactiv/i)
     // The shared text, the team's-answer frame in it: the same words the OpenAI session gets.
     expect(voiceCallInstructions(CALL)).toContain(`A message that starts with ${TEAM_ANSWER_PREFIX.trim()} is the team's answer`)
+  })
+
+  it('GROMZOVOICETEMPO1209: the pace is asked for in the instructions the token locks, beside "keep answers short"', () => {
+    // Gemini Live has no speaking-rate field: the speech config stays the voice and the language only.
+    const setup = geminiTokenRequest(true, CALL, CHOSEN).bidiGenerateContentSetup as Record<string, any>
+    for (const key of Object.keys(setup.generationConfig.speechConfig)) expect(['voiceConfig', 'languageCode']).toContain(key)
+    const text: string = setup.systemInstruction.parts[0].text
+    expect(VOICE_CALL_TEMPO_LINE).toBe('Speak at a brisk, natural conversational pace, never slow or drawn out.')
+    expect(text).toContain(`Keep answers short, as in a spoken conversation.\n- ${VOICE_CALL_TEMPO_LINE}\n`)
+    expect(text.split(VOICE_CALL_TEMPO_LINE).length).toBe(2)
   })
 
   it('the tools are the shared list, the decision tool only for the main agent\'s voice mode', async () => {

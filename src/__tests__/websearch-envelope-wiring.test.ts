@@ -127,6 +127,24 @@ describe('WebSearch envelope: where it lands', () => {
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })
 
+  it('GWSENVELOPEFLEET1208: the pre-stripe managed group and the Read group added beside it become the one managed group', () => {
+    // The shape measured on every sub-agent of a fleet installed before #2809: the pre-stripe group (kept as an
+    // operator group until now) and the single-tool Read group the UNTRUSTEDREAD1126 migration added beside it.
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright)__.*'
+    const env = () => ({ type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 })
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [env(), own] }, { matcher: 'Read', hooks: [env()] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    for (const tool of ['mcp__stripe__x', 'mcp__claude_ai_Gmail__x', 'mcp__Claude_Browser__x', 'mcp__google-workspace__manage_email', 'Read']) {
+      expect(new RegExp(String(groups[0].matcher)).test(tool), tool).toBe(true)
+    }
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
   it('empty settings get exactly one managed group, the full managed matcher', () => {
     const s: Record<string, any> = {}
     expect(injectWebSearchEnvelope(s)).toBe(true)
@@ -219,6 +237,25 @@ describe('WebSearch envelope: where it lands', () => {
     // the defect: the previous matcher misses every hosted connector tool
     for (const tool of ['mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Drive__read_file_content',
       'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('GWSENVELOPE1207: the google-workspace tools are enveloped, and the group from before is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+    // the defect: the previous matcher misses every google-workspace tool, the live install's main mail path
+    for (const tool of ['mcp__google-workspace__manage_email', 'mcp__google-workspace__manage_drive', 'mcp__google-workspace__manage_docs',
+      'mcp__google-workspace__manage_calendar', 'mcp__google-workspace__manage_sheets']) {
       expect(new RegExp(prev).test(tool), tool).toBe(false)
       expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
     }

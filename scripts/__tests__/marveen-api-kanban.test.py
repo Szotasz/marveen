@@ -129,6 +129,21 @@ rc, out, err, seen = run('kanban-comment', 'abcd1234', 'dani', fpath('c.txt', 'e
 g, d = one(seen, 'POST', '/api/kanban/abcd1234/comments', {'author': 'dani', 'content': 'eredmeny `backtick` es $(nem fut)\nmasodik sor\n'})
 ok(rc == 0 and g, 'P6 kanban-comment: the file content byte for byte, author', 'rc=%d %s %s' % (rc, d, err[:160]))
 
+CM = '[{"id":5,"author":"a","content":"one\\nline two","created_at":1796985531},{"id":9,"author":"b","content":"three","created_at":1796985600},{"id":12,"author":"c","content":"four","created_at":1796985700}]'
+rc, out, err, seen = run('kanban-comments', 'abcd1234', body=CM)
+g, d = one(seen, 'GET', '/api/kanban/abcd1234/comments', None)
+ok(rc == 0 and g and '#5 a ' in out and 'one\nline two' in out and '#12 c ' in out, 'P6c kanban-comments: GET the comments, one row per comment, the whole text', 'rc=%d %s %s' % (rc, d, out[:200]))
+rc, out, err, seen = run('kanban-comments', 'abcd1234', '--since', '5', '--limit', '1', body=CM)
+ok(rc == 0 and '#9 b ' in out and '#5 ' not in out and '#12 ' not in out, 'P6d kanban-comments: --since drops ids up to it, --limit keeps the first n of the rest', 'rc=%d %s' % (rc, out[:200]))
+rc, out, err, seen = run('kanban-comments', 'abcd1234', '--since', '12', body=CM)
+ok(rc == 0 and out.strip() == '(0 comments)', 'P6e kanban-comments: nothing after the cursor prints (0 comments)', 'rc=%d %s' % (rc, out[:200]))
+rc, out, err, seen = run('kanban-comments', 'abcd1234', '--since', '9', '--json', body=CM)
+ok(rc == 0 and [c['id'] for c in json.loads(out)] == [12], 'P6f kanban-comments --json: the filtered list as JSON', 'rc=%d %s' % (rc, out[:200]))
+rc, out, err, seen = run('kanban-comments', 'nincs', status=404, body='{"error":"x"}')
+ok(rc != 0, 'P6g kanban-comments: an unknown card (404) is a failure, not an empty list', 'rc=%d %s' % (rc, out[:200]))
+res = [run('kanban-comments', *a) for a in (('ab/../x',), ('abcd1234', '--since', 'x'), ('abcd1234', '--limit', '-1'), ('abcd1234', 'extra'), ())]
+ok(all(r[0] == 2 and not r[3] for r in res), 'P6h kanban-comments: a bad id, since, limit or extra argument exits 2 and sends nothing', [(r[0], len(r[3])) for r in res])
+
 rc, out, err, seen = run('kanban-archive', 'abcd1234')
 g, d = one(seen, 'POST', '/api/kanban/abcd1234/archive', {})
 ok(rc == 0 and g, 'P6b kanban-archive: POST to /archive with an empty body', 'rc=%d %s %s' % (rc, d, err[:160]))

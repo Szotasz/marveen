@@ -7,7 +7,7 @@ import { logger } from '../logger.js'
 import { MxdDashError, type MxdDashReply } from '../web/mxd-dash.js'
 import {
   APP_KEYS_MAX, KEY_MAX_BYTES, LABEL_RE, VAULT_KEY_ALARM_EVERY_MS, VOICE_KEY_SETTINGS, fingerprintOf, readHanded, resetVaultKeyAlarmForTest, savedNotice,
-  VAULT_KEY_MIN_ROUND_MS, VAULT_KEY_WAIT_TIMEOUT_MS, serveOneVaultKey, startVaultKeyServer, vaultIdFor, vaultKeyPauseMs, type VaultKeyDeps,
+  VAULT_KEY_MIN_ROUND_MS, VAULT_KEY_START_HOLD_MS, VAULT_KEY_WAIT_TIMEOUT_MS, serveOneVaultKey, startVaultKeyServer, vaultIdFor, vaultKeyPauseMs, type VaultKeyDeps,
 } from '../web/vault-key-server.js'
 
 const KEY = 'PLANTED-key-value-0123456789abcdef' // the pattern every output is searched for
@@ -260,6 +260,57 @@ describe('Samu\'s review on #3378', () => {
   })
 })
 
+describe('VAULTKEYREADY1208: the loop says once when the key path waits at mxd', () => {
+  const IDLE = { ok: true, key: null }
+  const OLD = { ok: false, error: 'unknown_verb' }
+  /** Runs the loop over the scripted replies (an Error is thrown by the call), then stops it; the ready lines. */
+  async function readyLines(replies: unknown[]): Promise<string[]> {
+    const d = deps(IDLE).d
+    let i = 0
+    let done!: () => void
+    const finished = new Promise<void>((r) => { done = r })
+    // A call after the script hangs: every scripted round was fully handled (logged) before it is made.
+    d.call = async () => {
+      if (i >= replies.length) { done(); return new Promise(() => {}) as never }
+      const r = replies[i++]
+      await new Promise((res) => setImmediate(res))
+      if (r instanceof Error) throw r
+      return r as never
+    }
+    const server = startVaultKeyServer(d, async () => {})
+    await finished
+    server.stop()
+    return logged.filter((l) => l.includes('vault key server: ready'))
+  }
+
+  it('unsupported, then idle: one ready line; idle after idle: no new one', async () => {
+    expect(await readyLines([OLD, IDLE, IDLE, IDLE])).toEqual([JSON.stringify([{ round: 'idle' }, 'vault key server: ready'])])
+  })
+
+  it('ready, then unsupported, then idle again: a second ready line', async () => {
+    expect(await readyLines([OLD, IDLE, IDLE, OLD, IDLE, IDLE])).toHaveLength(2)
+  })
+
+  it('idle at once at start: one ready line; mxd down, then idle: one more', async () => {
+    expect(await readyLines([IDLE, IDLE])).toHaveLength(1)
+    logged = []
+    expect(await readyLines([IDLE, new MxdDashError('not_running'), IDLE, IDLE])).toHaveLength(2)
+  })
+
+  it('the line carries the round name only, and a saved key in between also ends the idle state', async () => {
+    // The saved round makes two calls: the wait that brings the key, and the put of the result.
+    const lines = await readyLines([IDLE, { ok: true, key: handed() }, { ok: true }, IDLE])
+    expect(lines).toHaveLength(2)
+    for (const l of lines) expect(JSON.parse(l)).toEqual([{ round: 'idle' }, 'vault key server: ready'])
+    expect(logged.some((l) => l.includes(KEY))).toBe(false)
+  })
+
+  it('an idle round is still never logged as a round', async () => {
+    await readyLines([IDLE, IDLE, IDLE])
+    expect(logged.filter((l) => l.includes('vault key server: round'))).toEqual([])
+  })
+})
+
 describe('the waiting connection', () => {
   it('nothing within the wait is idle; mxd missing or too old backs off', async () => {
     expect(await serveOneVaultKey(deps({ ok: true, key: null }).d)).toBe('idle')
@@ -275,6 +326,10 @@ describe('the waiting connection', () => {
     const notices: string[] = []
     const now = () => new Date(t)
     const notify = async (s: string) => { notices.push(s) }
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
+    // VAULTKEYRESTARTALARM1208: the process's start is held; still there after the hold, the alarm.
+    expect(notices).toHaveLength(0)
+    t += VAULT_KEY_START_HOLD_MS
     expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
     expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
     expect(notices).toHaveLength(1)
@@ -301,6 +356,71 @@ describe('the waiting connection', () => {
     expect(await serveOneVaultKey(deps({ ok: false, error: 'contended' }, { now, notify }).d)).toBe('contended')
     expect(notices).toHaveLength(4)
     expect(notices[3]).toContain('el lett dobva')
+  })
+
+  it('VAULTKEYRESTARTALARM1208: only the start is held; the hold ends at its end or at the first own wait, for good', async () => {
+    let t = Date.UTC(2026, 11, 8, 14, 15, 19)
+    const notices: string[] = []
+    const now = () => new Date(t)
+    const notify = async (s: string) => { notices.push(s) }
+    const busy = () => serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)
+    const idle = () => serveOneVaultKey(deps({ ok: true, key: null } as MxdDashReply, { now, notify }).d)
+    // The restart as measured (31 s): busy rounds 5 s apart while the old wait lives, then the wait is this process's.
+    for (let i = 0; i <= 6; i++) {
+      expect(await busy()).toBe('busy')
+      t += 5_000
+    }
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'contended_idle' }, { now, notify }).d)).toBe('busy')
+    expect(notices).toHaveLength(0)
+    expect(await idle()).toBe('idle')
+    // The hold is over, though the start is less than its length ago: the next busy round alarms at once.
+    expect(t - Date.UTC(2026, 11, 8, 14, 15, 19)).toBeLessThan(VAULT_KEY_START_HOLD_MS)
+    expect(await busy()).toBe('busy')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('másik folyamat')
+
+    // A start that never gets its own wait: held until the end of the hold, then the alarm.
+    resetVaultKeyAlarmForTest()
+    const start = t
+    expect(await busy()).toBe('busy')
+    t = start + VAULT_KEY_START_HOLD_MS - 1
+    expect(await busy()).toBe('busy')
+    expect(notices).toHaveLength(1)
+    t = start + VAULT_KEY_START_HOLD_MS
+    expect(await busy()).toBe('busy')
+    expect(notices).toHaveLength(2)
+
+    // A dropped key is reported at once, inside the hold too.
+    resetVaultKeyAlarmForTest()
+    expect(await busy()).toBe('busy')
+    expect(await serveOneVaultKey(deps({ ok: false, error: 'contended' }, { now, notify }).d)).toBe('contended')
+    expect(notices).toHaveLength(3)
+    expect(notices[2]).toContain('el lett dobva')
+  })
+
+  it('VAULTKEYRESTARTALARM1208 (Dani 39191): a waiter that comes and goes while running alarms on its first busy round', async () => {
+    let t = Date.UTC(2026, 11, 8, 16, 0, 0)
+    const notices: string[] = []
+    const now = () => new Date(t)
+    const notify = async (s: string) => { notices.push(s) }
+    // A process that has been running: its start ended with its own wait.
+    expect(await serveOneVaultKey(deps({ ok: true, key: null } as MxdDashReply, { now, notify }).d)).toBe('idle')
+    t += 10 * 60_000
+    // Dani's rhythm: the other one holds the slot for five rounds 5 s apart, lets one empty wait through, 20 s later again.
+    const alarmsAt: number[] = []
+    for (let cycle = 0; cycle < 15; cycle++) {
+      for (let i = 0; i < 5; i++) {
+        const before = notices.length
+        expect(await serveOneVaultKey(deps({ ok: false, error: 'already_waiting' }, { now, notify }).d)).toBe('busy')
+        if (notices.length > before) alarmsAt.push(cycle * 5 + i)
+        t += 5_000
+      }
+      expect(await serveOneVaultKey(deps({ ok: true, key: null } as MxdDashReply, { now, notify }).d)).toBe('idle')
+      t += 20_000
+    }
+    // The first busy round alarms, and the period limits the rest (15 cycles of 45 s: one more after 10 minutes).
+    expect(alarmsAt[0]).toBe(0)
+    expect(alarmsAt).toHaveLength(2)
   })
 
   it('the notice is built without the key and says where to undo it', () => {

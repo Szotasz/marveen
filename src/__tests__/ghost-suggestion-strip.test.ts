@@ -191,3 +191,22 @@ describe('isSessionReadyForPrompt wiring (dim-ghost tolerant idle)', () => {
     expect(fn).not.toMatch(/paneShowsContextSaturation\((?:first|second)\)/)
   })
 })
+
+// 2026-12-07: after an API error Claude Code shows a dim "Resend your message
+// to try again" hint in the EMPTY box, with the cursor painted in reverse video
+// over its first letter. The janitor read that lone "R" as a parked input,
+// "rescued" it and cleared the box. The cursor cell over a ghost must drop too.
+describe('stripGhostSuggestion: reverse-video cursor over a dim hint', () => {
+  const box = (inner: string) =>
+    `${ESC}[39m❯${NBSP}${inner}\n────────\n  Opus 5.5 | ctx 85%\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`
+  it('drops the cursor letter of a dim placeholder', () => {
+    const pane = box(`${ESC}[7mR${ESC}[0;2mesend${ESC}[0m ${ESC}[2myour${ESC}[0m ${ESC}[2mmessage${ESC}[0m`)
+    const out = stripGhostSuggestion(pane)
+    expect(out.split('\n')[0].trimEnd()).toBe('❯')
+    expect(parkedInputText(out) ?? '').not.toContain('R')
+  })
+  it('keeps a reverse cursor cell over real typed text', () => {
+    expect(stripGhostSuggestion(`❯ hel${ESC}[7ml${ESC}[0mo`)).toBe('❯ hello')
+    expect(stripGhostSuggestion(`❯ R${ESC}[7m ${ESC}[0m`)).toBe('❯ R ')
+  })
+})

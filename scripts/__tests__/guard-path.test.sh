@@ -6,7 +6,8 @@
 # channel-keepalive-probe.sh call it before their first lookup.
 #
 # Hermetic: a throwaway HOME and install copy, stub tmux and claude, and a private
-# TMUX_TMPDIR, so a real tmux that a widened PATH may reach has no server to talk to.
+# TMUX_TMPDIR (and no inherited $TMUX: inside a tmux pane it overrides TMUX_TMPDIR and points the real tmux at the
+# live server), so a real tmux that a widened PATH may reach has no server to talk to.
 #
 # Run: bash scripts/__tests__/guard-path.test.sh
 set -u
@@ -39,7 +40,7 @@ printf '#!/bin/sh\n[ "$1" = has-session ] && exit 1\nexit 0\n' > "$H/.local/bin/
 printf '#!/bin/sh\nexit 0\n' > "$H/.local/bin/claude"
 chmod +x "$H/.local/bin/tmux" "$H/.local/bin/claude"
 mkdir -p "$TMP/tmuxsock"
-log="$(HOME="$H" PATH="/usr/bin:/bin" TMUX_TMPDIR="$TMP/tmuxsock" MAIN_AGENT_ID="guardpathprobe" /bin/bash "$INST/scripts/channel-watchdog.sh" 2>&1)"; rc=$?
+log="$(env -u TMUX HOME="$H" PATH="/usr/bin:/bin" TMUX_TMPDIR="$TMP/tmuxsock" MAIN_AGENT_ID="guardpathprobe" /bin/bash "$INST/scripts/channel-watchdog.sh" 2>&1)"; rc=$?
 if printf '%s' "$log" | grep -q "cannot act"; then
   fail "the watchdog gave up although tmux and claude are in \$HOME/.local/bin (rc=$rc): $log"
 elif printf '%s' "$log" | grep -q "not present"; then

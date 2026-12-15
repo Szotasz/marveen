@@ -57,6 +57,33 @@ def _whisper_model_name():
     """faster-whisper model size (MARVEEN_WHISPER_MODEL, default 'small')."""
     return (os.environ.get("MARVEEN_WHISPER_MODEL") or "small").strip()
 
+
+# Device and compute type for faster-whisper (#3462). The defaults are the values that were
+# hard-coded before (cpu, int8), so an install without the settings runs exactly as it did.
+# Only documented names pass: the devices from faster-whisper's WhisperModel docstring, the
+# compute types from CTranslate2's docs/quantization.md. Anything else falls back to the
+# default with one stderr line that names the setting, not its value.
+_WHISPER_DEVICES = ("cpu", "cuda", "auto")
+_WHISPER_COMPUTE_TYPES = ("default", "auto", "int8", "int8_float32", "int8_float16",
+                          "int8_bfloat16", "int16", "float16", "float32", "bfloat16")
+
+
+def _whisper_setting(name, allowed, default):
+    value = (os.environ.get(name) or "").strip().lower()
+    if not value:
+        return default
+    if value not in allowed:
+        print(f"{name} is not one of {', '.join(allowed)}; using {default}", file=sys.stderr)
+        return default
+    return value
+
+
+def _whisper_runtime():
+    """(device, compute_type) for WhisperModel: MARVEEN_WHISPER_DEVICE (default 'cpu') and
+    MARVEEN_WHISPER_COMPUTE_TYPE (default 'int8')."""
+    return (_whisper_setting("MARVEEN_WHISPER_DEVICE", _WHISPER_DEVICES, "cpu"),
+            _whisper_setting("MARVEEN_WHISPER_COMPUTE_TYPE", _WHISPER_COMPUTE_TYPES, "int8"))
+
 def _getaddrinfo_ipv4_first(host, port, family=0, *args, **kwargs):
     results = _orig_getaddrinfo(host, port, family, *args, **kwargs)
     # Stable sort: AF_INET entries move to the front, every other family keeps the
@@ -164,7 +191,8 @@ def _whisper(path, words=False):
     # Model size is configurable: 'medium' is noticeably better than 'small' on
     # Hungarian accents/diacritics, at a cost in latency and memory. Default
     # stays 'small'; set MARVEEN_WHISPER_MODEL=medium to trade speed for accuracy.
-    m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
+    device, compute_type = _whisper_runtime()
+    m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
     segs, _ = m.transcribe(_decode_audio(path), language="hu", beam_size=5,
                            condition_on_previous_text=False, word_timestamps=words)
     segs = list(segs)
@@ -547,7 +575,8 @@ def canary(voice_onnx, expected_text):
                        input=expected_text.encode(), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         from faster_whisper import WhisperModel
-        m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
+        device, compute_type = _whisper_runtime()
+        m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
         segs, _ = m.transcribe(_decode_audio(wav), language="hu", beam_size=5,
                                condition_on_previous_text=False)
         transcript = " ".join(s.text.strip() for s in segs).strip()

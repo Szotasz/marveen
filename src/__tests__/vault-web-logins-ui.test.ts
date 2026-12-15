@@ -4,6 +4,7 @@
 // statement about the password and the browser snapshots (owner decision: "nem kell kiírni sehova").
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { LOGIN_REASONS } from '../web/vault-web-logins.js'
 
 const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
 const HTML = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf-8')
@@ -32,6 +33,8 @@ describe('the web logins section of the Vault page', () => {
     const used = new Set([...(SECTION + JS).matchAll(/vault\.weblogin\.[a-z0-9_.-]+/g)].map((m) => m[0]))
     // The result keys are built from the outcome name.
     used.delete('vault.weblogin.result.')
+    // So are the reason keys (VAULTFALSESUCCESS1211): every code the server stores has its text below.
+    used.delete('vault.weblogin.reason.')
     const hu = keysOf(HU)
     const en = keysOf(EN)
     expect(used.size).toBeGreaterThan(20)
@@ -42,6 +45,11 @@ describe('the web logins section of the Vault page', () => {
     for (const o of ['success', '2fa', 'wrong', 'unknown', 'origin-mismatch', 'no-form', 'browser-unavailable']) {
       expect(hu.has(`vault.weblogin.result.${o}`), o).toBe(true)
       expect(en.has(`vault.weblogin.result.${o}`), o).toBe(true)
+    }
+    expect(LOGIN_REASONS.length).toBeGreaterThan(0)
+    for (const r of LOGIN_REASONS) {
+      expect(hu.has(`vault.weblogin.reason.${r}`), r).toBe(true)
+      expect(en.has(`vault.weblogin.reason.${r}`), r).toBe(true)
     }
     expect([...hu.keys()].sort()).toEqual([...en.keys()].sort())
   })
@@ -62,6 +70,70 @@ describe('the web logins section of the Vault page', () => {
   it('an edit sends the password only when one was typed', () => {
     expect(JS).toContain('if (password) body.password = password')
     expect(JS).not.toMatch(/body\s*=\s*\{[^}]*password/)
+  })
+
+  it('the extra field value is a new-password field the page never fills back, sent only when typed', () => {
+    expect(SECTION).toMatch(/<input type="password" id="webLoginExtraValueInput"[^>]*autocomplete="new-password"/)
+    expect(SECTION).toContain('id="webLoginExtraSelInput"')
+    expect(SECTION).toContain('id="webLoginExtraLabelInput"')
+    expect(JS).toContain("extraVal.value = ''")
+    expect(JS).not.toMatch(/\.extraValue\b(?!\s*=\s*null)/)
+    expect(JS).toContain('if (extraValue) Object.assign(body, { extraValue, extraSelector')
+    // Removing it is explicit: an emptied selector on an entry that has one.
+    expect(JS).toContain('else if (hadExtra && !extraSelector) body.extraValue = null')
+  })
+
+  // Szotasz #3379: the card's extra label is owner input; it goes into the card through escapeHtml.
+  it('the card escapes the extra label (and the selector shown in its place)', () => {
+    const start = APP.indexOf('function renderWebLogins() {')
+    const src = APP.slice(start, APP.indexOf('\n}\n', start) + 2)
+    expect(src).toContain("escapeHtml(t('vault.weblogin.card.extra', { label: e.extraLabel || e.extraSelector || '' }))")
+    const esc = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+    const tr = (k: string, p: Record<string, string> = {}) => k === 'vault.weblogin.card.extra' ? `+ extra field: ${p.label}` : k
+    const render = (entry: Record<string, unknown>): string => {
+      // The cards' buttons are wired after the render; nothing to wire in this stub.
+      const el = () => ({ innerHTML: '', hidden: false, querySelectorAll: () => [] })
+      const els: Record<string, { innerHTML: string; hidden: boolean }> = { webLoginCards: el(), webLoginEmpty: el() }
+      const doc = { getElementById: (id: string) => els[id] ?? null }
+      const base = { id: 'x', origin: 'https://shop.example.com', username: 'u', allowedAgents: [], locked: false, lastResult: null }
+      new Function('document', 'escapeHtml', 't', '_webLogins', '_webLoginResultText', 'window', `${src}; renderWebLogins()`)(
+        doc, esc, tr, [{ ...base, ...entry }], (r: string) => r, {})
+      return els.webLoginCards!.innerHTML
+    }
+    const evil = '<img src=x onerror="alert(1)">'
+    for (const entry of [{ hasExtra: true, extraLabel: evil, extraSelector: '#c' }, { hasExtra: true, extraLabel: null, extraSelector: evil }]) {
+      const html = render(entry)
+      expect(html).toContain('web-login-extra')
+      expect(html).toContain('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;')
+      expect(html).not.toContain('<img')
+    }
+  })
+
+  // VAULTFALSESUCCESS1211: a locked entry says in words why it was locked and how to go on; nothing else shows it.
+  it('the card shows the lock reason in words only on a locked entry with a known code, escaped', () => {
+    const start = APP.indexOf('function renderWebLogins() {')
+    const src = APP.slice(start, APP.indexOf('\n}\n', start) + 2)
+    const rStart = APP.indexOf('function _webLoginReasonText(reason) {')
+    const reasonSrc = APP.slice(rStart, APP.indexOf('\n}\n', rStart) + 2)
+    const huText = new Map([...HU.matchAll(/'(vault\.weblogin\.[a-z0-9_.-]+)':\s*'((?:[^'\\]|\\.)*)'/g)].map((m) => [m[1]!, m[2]!]))
+    const esc = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+    const tr = (k: string, p: Record<string, string> = {}) => (huText.get(k) ?? k).replace(/\{(\w+)\}/g, (_m, n: string) => p[n] ?? '')
+    const render = (entry: Record<string, unknown>): string => {
+      const el = () => ({ innerHTML: '', hidden: false, querySelectorAll: () => [] })
+      const els: Record<string, { innerHTML: string; hidden: boolean }> = { webLoginCards: el(), webLoginEmpty: el() }
+      const doc = { getElementById: (id: string) => els[id] ?? null }
+      const base = { id: 'x', origin: 'https://shop.example.com', username: 'u', allowedAgents: [], locked: false, lastResult: null, lastReason: null }
+      new Function('document', 'escapeHtml', 't', '_webLogins', '_webLoginResultText', 'window', `${reasonSrc}; ${src}; renderWebLogins()`)(
+        doc, esc, tr, [{ ...base, ...entry }], (r: string) => r, {})
+      return els.webLoginCards!.innerHTML
+    }
+    const locked = render({ locked: true, lastResult: 'unknown', lastReason: 'sign-in-control' })
+    expect(locked).toContain('web-login-locked-reason')
+    expect(locked).toContain('Zárolva: a belépés után a lapon belépés-gomb maradt, tehát kijelentkezettnek látszott. Nézd meg kézzel')
+    expect(locked).toContain('Feloldás')
+    expect(render({ locked: false, lastResult: 'unknown', lastReason: 'sign-in-control' })).not.toContain('web-login-locked-reason')
+    expect(render({ locked: true, lastResult: 'wrong', lastReason: null })).not.toContain('web-login-locked-reason')
+    expect(render({ locked: true, lastResult: 'unknown', lastReason: '<img src=x onerror=alert(1)>' })).not.toContain('web-login-locked-reason')
   })
 
   it('the agent checkboxes start unchecked for a new entry, and the hint says an empty list means nobody', () => {

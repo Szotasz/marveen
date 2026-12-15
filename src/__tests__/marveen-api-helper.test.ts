@@ -152,6 +152,8 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(url.pathname).toBe('/api/memories')
     expect(Object.fromEntries(url.searchParams)).toEqual({ agent: 'dani', q: 'funkcionális', category: 'warm', strict: '1', since: '2026-10-01' })
     expect(seen[0].url).toContain('q=funkcion%C3%A1lis')
+    // memory_uses attribution: without it every search use is logged with agent_id NULL.
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
     expect(r.stdout.split('\n')[0]).toBe('X-Memory-Search: strict=true; relaxed=false; hits=0')
   })
 
@@ -202,6 +204,56 @@ describe('marveen-api.sh: what each verb sends', () => {
     reply = { status: 400, body: '' }
     const r = await run(['memory-search', 'dani', 'x'])
     expect(r.code).toBe(1)
+    expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
+  })
+
+  it('memory-search --hybrid: mode=hybrid with the same filters, the hybrid label first, match kind per row', async () => {
+    const rows = [
+      { id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: 'k', content: 'lexikális', match_kind: 'lexical+vector', score: 0.03, similarity: 0.61234 },
+      { id: 8, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak vektor', match_kind: 'vector', score: 0.01, similarity: 0.5 },
+      { id: 9, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak kulcsszó', match_kind: 'lexical', score: 0.01 },
+    ]
+    const label = 'fts=2; vector=2; relaxed=false; vector-only=false; vector-dropped=3; date=2026-10-01..'
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': label } }
+    const r = await run(['memory-search', 'dani', 'irodai mentés', '--hybrid', '--category', 'warm', '--since', '2026-10-01', '--date', 'tegnap', '--until', '2026-12-01'])
+    expect(r.code).toBe(0)
+    const url = new URL(seen[0].url, 'http://x')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent: 'dani', q: 'irodai mentés', mode: 'hybrid', category: 'warm', date: 'tegnap', since: '2026-10-01', until: '2026-12-01', limit: '10',
+    })
+    const lines = r.stdout.split('\n')
+    expect(lines[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(lines[1]).toMatch(/^#7 warm \S+ \S+ dani match=lexical\+vector sim=0\.612 \[k\] lexikális$/)
+    expect(lines[2]).toMatch(/^#8 warm \S+ \S+ dani match=vector sim=0\.500 \[\] csak vektor$/)
+    expect(lines[3]).toMatch(/^#9 warm \S+ \S+ dani match=lexical \[\] csak kulcsszó$/)
+    // An explicit --limit wins over the hybrid default; --json is the raw answer.
+    const j = await run(['memory-search', 'dani', 'q', '--hybrid', '--limit', '25', '--json'])
+    expect(new URL(seen[1].url, 'http://x').searchParams.get('limit')).toBe('25')
+    expect(j.stdout.split('\n')[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(JSON.parse(j.stdout.split('\n').slice(1).join('\n'))).toEqual(rows)
+  })
+
+  it('memory-search without --hybrid sends no mode and no default limit, and prints no match kind', async () => {
+    reply = { status: 200, body: JSON.stringify([{ id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: '', content: 'c', match_kind: 'strict' }]), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=1' } }
+    const r = await run(['memory-search', 'dani', 'q'])
+    expect(r.code).toBe(0)
+    expect(Object.fromEntries(new URL(seen[0].url, 'http://x').searchParams)).toEqual({ agent: 'dani', q: 'q' })
+    expect(r.stdout).not.toContain('match=')
+  })
+
+  it('memory-search: --strict with --hybrid is refused before anything is sent (exit 2)', async () => {
+    for (const args of [['--strict', '--hybrid'], ['--hybrid', '--strict']]) {
+      const r = await run(['memory-search', 'dani', 'q', ...args])
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('--strict and --hybrid cannot be combined')
+      expect(r.stdout).toBe('')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('memory-search --hybrid: a missing label is printed as MISSING, as on the keyword path', async () => {
+    reply = { status: 200, body: '[]' }
+    const r = await run(['memory-search', 'dani', 'x', '--hybrid'])
     expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
   })
 
@@ -698,7 +750,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
     '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
@@ -707,7 +759,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
-    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',
+    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
     '    print(json.dumps({"verbs": verbs, "samples": sorted(s), "built": built}))',
     'elif mode == "guard-base":',
     '    m.api_base = lambda: sys.argv[3]',
@@ -741,7 +793,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(r.code, r.stderr).toBe(0)
     const { verbs, samples, built } = JSON.parse(r.stdout) as { verbs: string[]; samples: string[]; built: [string, string, string][] }
     // every verb of the usage has a sample here (a new verb fails until it gets one), and none is left over
-    expect([...verbs.filter((v) => v !== 'message')].sort()).toEqual(samples)
+    // message and broadcast run in marveen-api.sh (agent-msg.sh POSTs /api/messages; broadcast's list is agents-list's GET)
+    expect([...verbs.filter((v) => v !== 'message' && v !== 'broadcast')].sort()).toEqual(samples)
     const writes = built.filter(([, method, path]) => path.split('?')[0]!.startsWith(SCHED) && method !== 'GET')
     expect(writes).toEqual([])
     expect(built.filter(([, , path]) => path.startsWith(SCHED))).toEqual([['schedules-list', 'GET', SCHED]])

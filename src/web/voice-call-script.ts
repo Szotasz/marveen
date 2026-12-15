@@ -14,7 +14,32 @@ export interface VoiceCallContext {
   nowMs: number
   /** The install's zone (APP_TZ): the start time in the instructions is told in it. */
   timeZone: string
+  /** GROMZOVOICELANG1208: the call's language: the one the owner picked in the app (sent with the request), else the
+   *  install's (DASHBOARD_LANG). Absent, the instructions name none (a test's context). */
+  language?: VoiceLanguage
+  /** The language the app sent with the request, as sent; absent for an app that sends none. Only this one goes to a
+   *  provider's transcription (gazda-döntés 2026-12-09, GROMZOVOICEIOSADAPT1208: the language always comes from the
+   *  app's setting; without one, the call is as before). */
+  appLanguage?: string
 }
+
+/** The languages a call may be set to: the app's own (AppLanguage resolved: hu or en). */
+export type VoiceLanguage = 'hu' | 'en'
+export const VOICE_LANGUAGES: readonly VoiceLanguage[] = ['hu', 'en']
+
+/** The language a call gets: the request's when it names one of the list, else the install's DASHBOARD_LANG, else
+ *  Hungarian (the setting's own default). */
+export function callLanguage(requested: string | undefined, installLang: string): VoiceLanguage {
+  if (requested !== undefined && (VOICE_LANGUAGES as readonly string[]).includes(requested)) return requested as VoiceLanguage
+  return installLang.trim() === 'en' ? 'en' : 'hu'
+}
+
+/** The language as a BCP-47 locale, for a provider field that takes one (Gemini's speechConfig.languageCode). */
+export function callLocale(language: VoiceLanguage): string {
+  return language === 'hu' ? 'hu-HU' : 'en-US'
+}
+
+const LANGUAGE_NAME: Record<VoiceLanguage, string> = { hu: 'Hungarian', en: 'English' }
 
 /** Builds the call context from the install's reads: the agent's display name (the main agent's is the bot name)
  *  and the install's agents, the main agent first. A failed read leaves that part out, never the mint. */
@@ -37,12 +62,17 @@ export const VOICE_MAX_CALL_S = 7200
 export const TEAM_ANSWER_PREFIX = '[TEAM ANSWER] '
 const TEAM_ANSWER = TEAM_ANSWER_PREFIX.trim()
 
+/** GROMZOVOICETEMPO1209: the owner found the Gemini voice too slow. Gemini Live has no speaking-rate field (its speech
+ *  config takes a voice and a language only), so the pace is asked for in the instructions, for every provider. */
+export const VOICE_CALL_TEMPO_LINE = 'Speak at a brisk, natural conversational pace, never slow or drawn out.'
+
 /** The general part of the instructions. The two [TEAM ANSWER] lines are Marveen's wording for every voice agent
  *  (workspace/voiceidleclose-1207/team-answer-line.txt), word for word. */
 export const VOICE_CALL_BASE_INSTRUCTIONS = `You are the voice of the owner's assistant in the Gromzo app. You talk with one person: the owner.
 
 How you speak:
 - Answer in the language the owner speaks. Keep answers short, as in a spoken conversation.
+- ${VOICE_CALL_TEMPO_LINE}
 - Say plainly when you do not know something. Do not invent facts, numbers, names or results.
 
 What you can do:
@@ -94,6 +124,11 @@ export function voiceCallInstructions(call: VoiceCallContext): string {
   if (agent !== '') lines.push(`You speak for the agent ${agent}; the owner's tasks go to ${agent}.`)
   if (names.length > 0) lines.push(`Team names, spelled exactly: ${names.join(', ')}. Use these spellings in every team_task.`)
   lines.push(`This call started on ${started.text} (${started.zone} time). This is the start of the call, not the current time: it does not advance during the call.`)
+  // GROMZOVOICELANG1208: without a default the model starts in English and stays there on an unclear start.
+  if (call.language !== undefined) {
+    const lang = LANGUAGE_NAME[call.language]
+    lines.push(`Speak ${lang} by default, from your first word. Switch to another language only when the owner clearly speaks it.`)
+  }
   return lines.join('\n')
 }
 

@@ -50,6 +50,7 @@ import {
   type ConnectionBundleInput,
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
+import { bridgeListenLimit } from '../src/bridge-listen-limit.js'
 import { chooseBundleToken, defaultDeviceName, withCredential, type BundleTokenChoice, type BundleTokenMode } from '../src/bridge-device-key.js'
 import { DEVICE_NAME_RE, mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
@@ -225,6 +226,8 @@ export interface EnrollDeps {
   openDb?: () => void
   /** Diagnostics sink (stderr in the CLI). */
   note?: (line: string) => void
+  /** What `sshd -V` printed, for the listen-limit decision; the real sshd when left out. */
+  sshdVersionText?: () => Promise<string | null>
 }
 
 export type EnrollOutcome = { ok: true; encoded: string } | { ok: false; reason: string }
@@ -250,7 +253,9 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
     throw err
   }
 
-  const restrictedLine = buildRestrictedLine(parsed, args.webPort)
+  const listen = await bridgeListenLimit(deps.sshdVersionText)
+  if (listen.warning !== null) note(`warning: ${listen.warning}`)
+  const restrictedLine = buildRestrictedLine(parsed, args.webPort, listen.listenLimit)
   const result = await enrollAuthorizedKey({
     sshDir: deps.sshDir,
     restrictedLine,

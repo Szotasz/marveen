@@ -326,6 +326,17 @@ _t() {
     hu:linux.adminprereq_linger_fail) echo "a loginctl enable-linger nem sikerült ehhez:" ;;
     en:linux.adminprereq_linger_nouser) echo "no user named (--user): after a non-admin install its services would stop with its session. Run again with the user's name:" ;;
     hu:linux.adminprereq_linger_nouser) echo "nem adtál meg felhasználót (--user): a nem-admin telepítés után a szolgáltatásai a munkamenettel leállnának. Futtasd újra a nevével:" ;;
+    # BRIDGESSHDSTREAMLOCAL1207: the sshd drop-in for the installer user.
+    en:linux.sshd_lock_ok) echo "SSH: no unix-socket forwarding through sshd for" ;;
+    hu:linux.sshd_lock_ok) echo "SSH: nincs unix-socket továbbítás az sshd-n át ennek a felhasználónak:" ;;
+    en:linux.sshd_lock_none) echo "SSH: no SSH server on this machine, nothing to tighten" ;;
+    hu:linux.sshd_lock_none) echo "SSH: ezen a gépen nincs SSH-szerver, nincs mit szigorítani" ;;
+    en:linux.sshd_lock_fail) echo "SSH: the sshd setting could not be tightened (the install goes on) for" ;;
+    hu:linux.sshd_lock_fail) echo "SSH: az sshd-beállítás szigorítása nem sikerült (a telepítés folytatódik) ennél a felhasználónál:" ;;
+    en:linux.sshd_lock_manual) echo "Once the reason above is fixed, run as an administrator:" ;;
+    hu:linux.sshd_lock_manual) echo "A fenti ok javítása után egy rendszergazda futtassa:" ;;
+    en:linux.sshd_lock_nonadmin) echo "SSH: tightening the sshd setting needs root; an administrator should run:" ;;
+    hu:linux.sshd_lock_nonadmin) echo "SSH: az sshd-beállítás szigorításához rendszergazda kell; ő futtassa:" ;;
     en:linux.nonadmin_skips) echo "Without sudo, the semantic memory (ollama) and the bumblebee supply-chain scan are left out; they need root and are not part of --admin-prereq yet." ;;
     hu:linux.nonadmin_skips) echo "Sudo nélkül a szemantikus memória (ollama) és a bumblebee ellátási-lánc vizsgálat kimarad; ezek root jogot kérnek, és az --admin-prereq még nem tartalmazza őket." ;;
     en:linux.adminprereq_next_same) echo "run the installer again the same way it was started (no sudo needed)" ;;

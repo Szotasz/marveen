@@ -16,13 +16,15 @@ import { listAgentNames } from '../agent-config.js'
 import { readFileOr, readJsonObjectForWrite } from '../agent-config.js'
 import {
   SCHEDULED_TASKS_DIR, MAX_SCHEDULED_TASK_PROMPT_LEN,
-  listScheduledTasks, writeScheduledTask, markDefaultTaskRemoved, readScheduledTask,
+  listScheduledTasks, writeScheduledTask, markDefaultTaskRemoved, readScheduledTask, parseChannelProvider,
   type ScheduledTaskWritten, type ScheduledTask,
 } from '../scheduled-tasks-io.js'
 import {
   registerScheduledTask, unregisterScheduledTask, verifyScheduledTask, describeVerdict,
 } from '../schedule-registry.js'
-import { runScheduledTaskNow } from '../schedule-runner.js'
+import { runScheduledTaskNow, agentChannelAccessDir } from '../schedule-runner.js'
+import { resolveAgentProvider } from '../agent-process.js'
+import { listAllAgentNames } from '../agent-config.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import { recordAction } from '../../action-log.js'
@@ -35,6 +37,7 @@ import { recordAction } from '../../action-log.js'
 // Setting or changing any of them is an owner action (mayActAsOwner: a session, or the shared token beside the
 // owner's session cookie). The prompt, the agent, the cron, enabled, forceSend and skipIfBusy stay on today's path:
 // the fleet edits those legitimately (a prompt to an agent is what the message queue already allows).
+// One narrowing: a telegramChatId already in the task agent's Telegram allowFrom (SCHEDCHATALLOW1208, below).
 export const SCHEDULE_OWNER_FIELDS = [
   'type', 'command', 'timeoutMs', 'preCheck', 'preCheckTimeoutSeconds', 'targetSession', 'telegramChatId', 'channelProvider',
 ] as const
@@ -59,6 +62,58 @@ export function changedScheduleOwnerFields(data: Record<string, unknown>, curren
     }
     return next !== norm(stored[k])
   })
+}
+
+// SCHEDCHATALLOW1208: the one narrowing of OWNEREXEC1109. A telegramChatId needs no owner when the value is already in
+// the Telegram allowFrom of the agent the task belongs to after this request. OWNEREXEC1109 gates the chat id so an
+// injected agent cannot send a task's output to a FOREIGN chat; an allowFrom entry is a chat the owner has already
+// paired with that very agent, and the plugin's own outbound check (assertAllowedChat) accepts exactly that list, so a
+// pin to one of them is no redirect. The access.json is the agent's own (agentChannelAccessDir, the dir the runner's
+// resolveBoundChannel reads), never another agent's. Fail closed, owner required as before, on: a non-string or empty
+// value, an unreadable stored task (PUT), an unknown agent, a delivery provider other than Telegram (the task's
+// channelProvider after the request, else the agent's own provider, as the runner resolves it), an unparseable
+// channelProvider in the body, and a missing, unreadable or malformed access.json or empty allowFrom. Exact string
+// match after trimming; only allowFrom (DM contacts), never groups. Every other owner field is unchanged.
+export function telegramChatIdPairedWithAgent(
+  data: Record<string, unknown>,
+  current: ScheduledTask | null,
+  opts: { create?: boolean } = {},
+): string | null {
+  try {
+    const raw = data.telegramChatId
+    if (typeof raw !== 'string') return null
+    const chatId = raw.trim()
+    if (!chatId || chatId === 'none') return null
+    if (!opts.create && !current) return null
+    // The agent the task has after this request, as writeScheduledTask and readScheduledTask resolve it: a body agent
+    // is written as sent and read back as `agent || MAIN_AGENT_ID`; the create writes `data.agent || MAIN_AGENT_ID`.
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(data, k)
+    const agentRaw = has('agent') ? (data.agent || MAIN_AGENT_ID) : (opts.create ? MAIN_AGENT_ID : current!.agent || MAIN_AGENT_ID)
+    if (typeof agentRaw !== 'string') return null
+    const agent = agentRaw
+    if (agent !== MAIN_AGENT_ID && !listAllAgentNames().includes(agent)) return null
+    // The task's channelProvider after this request: null clears it (writeScheduledTask), any other value must parse
+    // (an unparseable one is not written, so the stored one would stay: refuse rather than reason about it).
+    let explicitProvider: ReturnType<typeof parseChannelProvider>
+    if (has('channelProvider')) {
+      const v = data.channelProvider
+      if (v === null) explicitProvider = undefined
+      else {
+        explicitProvider = parseChannelProvider(v)
+        if (!explicitProvider) return null
+      }
+    } else {
+      explicitProvider = opts.create ? undefined : current?.channelProvider
+    }
+    if ((explicitProvider ?? resolveAgentProvider(agent)) !== 'telegram') return null
+    const access = JSON.parse(readFileSync(join(agentChannelAccessDir(agent, 'telegram'), 'access.json'), 'utf-8')) as unknown
+    if (!access || typeof access !== 'object' || Array.isArray(access)) return null
+    const allowFrom = (access as Record<string, unknown>).allowFrom
+    if (!Array.isArray(allowFrom)) return null
+    return allowFrom.some((e) => typeof e === 'string' && e.trim() === chatId) ? chatId : null
+  } catch {
+    return null
+  }
 }
 
 // Resolve a URL-supplied schedule name to an on-disk dir, blocking path
@@ -314,8 +369,11 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // The create below writes only type and targetSession of the owner fields; any other one with a value used to be
     // dropped behind a 200. Refuse it by name, so the caller sets it after creation instead of believing it is set.
     // telegramChatId 'none' is no delivery instruction, not a value: skipped here as in changedScheduleOwnerFields.
+    // SCHEDCHATALLOW1208: a telegramChatId already paired with the new task's agent is written, not refused.
+    const pairedChatId = telegramChatIdPairedWithAgent(data as Record<string, unknown>, null, { create: true })
     const unwritten = SCHEDULE_OWNER_FIELDS.filter((k) => {
       const v = (data as Record<string, unknown>)[k]
+      if (k === 'telegramChatId' && pairedChatId !== null) return false
       return k !== 'type' && k !== 'targetSession' && v != null && v !== '' && !(k === 'telegramChatId' && v === 'none')
     })
     if (unwritten.length > 0) {
@@ -348,6 +406,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       skipIfBusy: data.skipIfBusy === true,
       forceSend: data.forceSend === true,
       targetSession: data.targetSession || undefined,
+      telegramChatId: pairedChatId ?? undefined,
       once: data.once,
     })
     if (!registerAfterWrite(res, name, 'api:create', written, { noUnwrittenDirFiles: true })) return true
@@ -378,7 +437,16 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string
     }
     // OWNEREXEC1109: before any validation or write. Only a real change of an owner field needs the owner.
-    const execChanges = changedScheduleOwnerFields(data as Record<string, unknown>, readScheduledTask(name))
+    const current = readScheduledTask(name)
+    let execChanges = changedScheduleOwnerFields(data as Record<string, unknown>, current)
+    // SCHEDCHATALLOW1208: a chat id already paired with the task's (resulting) agent is no redirect; written trimmed.
+    if (execChanges.includes('telegramChatId')) {
+      const paired = telegramChatIdPairedWithAgent(data as Record<string, unknown>, current)
+      if (paired !== null) {
+        execChanges = execChanges.filter((k) => k !== 'telegramChatId')
+        ;(data as Record<string, unknown>).telegramChatId = paired
+      }
+    }
     if (execChanges.length > 0 && !mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, `Changing ${execChanges.join(', ')} of a scheduled task needs the dashboard login (an owner session).`, { fields: execChanges })
       return true

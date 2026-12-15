@@ -25,6 +25,7 @@ import { getLastInboundModality, setLastInboundModality } from '../voice-modalit
 import { buildTtsDirective, resolveAgentChannelStateDir, inboundIsAudio, parseTtsRequest } from '../voice-directive.js'
 import { PROJECT_ROOT, MAIN_AGENT_ID, RESERVED_AGENT_IDS } from '../../config.js'
 import { buildVoiceStyleFilter, readVoiceSampleRate } from '../voice-style.js'
+import { clearTelegramProgressForChat } from '../telegram-progress-pending.js'
 import type { RouteContext } from './types.js'
 
 const VOICE_DIR = join(homedir(), '.local', 'share', 'marveen-voice')
@@ -350,7 +351,9 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
     const unit = `marveen-stt-${process.pid}-${++_sttUnitSeq}`
     // NOTE on environment: a transient unit starts from the user manager's
     // environment, NOT the dashboard's. The variables _vtools.py reads on the
-    // transcribe path (MARVEEN_WHISPER_MODEL) and the proxy variables for the
+    // transcribe path (MARVEEN_WHISPER_MODEL, MARVEEN_WHISPER_DEVICE,
+    // MARVEEN_WHISPER_COMPUTE_TYPE; _vtools.py checks the last two against a
+    // closed list) and the proxy variables for the
     // Telegram download are forwarded by NAME with --setenv=NAME: systemd-run
     // copies the value from its own environment (it is our child), so the
     // value never reaches argv (a proxy URL can hold a password, and argv is
@@ -379,7 +382,7 @@ async function runSttWhisper(fileId: string, stateDir: string, deadline: number)
       // Unit-side time limit: a unit outlives a dashboard restart by at most ~10 s beyond the budget.
       '-p', `RuntimeMaxSec=${Math.ceil(budgetMs / 1000) + 10}`,
     ]
-    for (const name of ['MARVEEN_WHISPER_MODEL', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
+    for (const name of ['MARVEEN_WHISPER_MODEL', 'MARVEEN_WHISPER_DEVICE', 'MARVEEN_WHISPER_COMPUTE_TYPE', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
       if (process.env[name] !== undefined) unitArgs.push(`--setenv=${name}`)
     }
     unitArgs.push(`--unit=${unit}`, VENV_PY, VTOOLS_PY, 'transcribe', fileId, stateDir)
@@ -611,8 +614,14 @@ export async function tryHandleVoice(ctx: RouteContext): Promise<boolean> {
     // _vtools.py prints "ok=True id=12345" or "ok=False id=None"
     const okMatch = result.stdout.match(/ok=(\w+)/)
     const idMatch = result.stdout.match(/id=(\d+)/)
+    const sent = okMatch?.[1]?.toLowerCase() === 'true'
+    // VOICETTSPLACEHOLDER1207: the voice went out, so the chat's pending progress placeholder is answered. Before the
+    // reply, so the caller's turn cannot end (and its Stop hook ask for a text answer) while the entry is still there:
+    // the lists are trimmed inside this call, synchronously. The message deletes are not waited for, so a slow Bot API
+    // cannot push this answer past the helper's timeout after the voice already went out.
+    if (sent) void clearTelegramProgressForChat(stateDir, chatId)
     json(res, {
-      ok: okMatch?.[1]?.toLowerCase() === 'true',
+      ok: sent,
       message_id: idMatch ? parseInt(idMatch[1], 10) : null,
     })
     return true

@@ -28,11 +28,14 @@ function helperFor(dict: Record<string, string>) {
 /** Every reason the route sends, per branch (the router branch ends where the Claude token is read). */
 function routeReasons() {
   const step = ROUTE.slice(ROUTE.indexOf("if (path === '/api/onboarding/claude-auth' && method === 'POST') {"))
-  const rStart = step.indexOf('if (body.routerKey !== undefined) {')
+  const rStart = step.indexOf('if (body.routerKey !== undefined || body.useStoredRouterKey !== undefined) {')
   const cStart = step.indexOf('const token = (body.token')
   const cEnd = step.indexOf("if (path === '", cStart)
   const pick = (s: string) => [...new Set([...s.matchAll(/reason: (?:token \? )?'([a-z-]+)'(?: : '([a-z-]+)')?/g)].flatMap((m) => [m[1], m[2]].filter(Boolean)))]
-  return { router: pick(step.slice(rStart, cStart)), claude: pick(step.slice(cStart, cEnd > 0 ? cEnd : undefined)) }
+  // ONBSETUPTOKEN1208: the Claude branch's write, restart and swap part is storeClaudeCredential (shared with the
+  // wizard's login), so its reasons belong to the branch too.
+  const store = ROUTE.slice(ROUTE.indexOf('export async function storeClaudeCredential('), ROUTE.indexOf('export async function tryHandleOnboarding('))
+  return { router: pick(step.slice(rStart, cStart)), claude: [...new Set([...pick(step.slice(cStart, cEnd > 0 ? cEnd : undefined)), ...pick(store)])] }
 }
 
 describe('onboarding Claude step: errors in the UI language (HOSTINGERWIZERRI18N1122)', () => {

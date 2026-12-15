@@ -122,13 +122,17 @@ describe('canonical JSON, the hash and the owner text come from one object', () 
     }
     expect(renderAgentSpec(r.spec, hash, 'hu')).toContain('bot-token: beállítva (vault: TG-BOT-UJ)')
     expect(renderAgentSpec(r.spec, hash, 'en')).toContain('bot token: set (vault: TG-BOT-UJ)')
+    // HOSTINGERAUTOSTART1208 (Dani 6239899053): a version 1 approval ends in a start too, and its text says so.
+    expect(renderAgentSpec(r.spec, hash, 'hu')).toContain('- indulás: a létrehozás végén elindul')
+    expect(renderAgentSpec(r.spec, hash, 'en')).toContain('- start: it starts at the end of the create')
   })
 
   it('the text has one line per spec field (a new field without a line fails here)', async () => {
     const r = await canonicalAgentSpec({ ...base, channel: { provider: 'telegram', botToken: { vault_ref: 'TG-BOT-UJ' } } }, READ)
     if (!r.ok) throw new Error(r.error)
     expect(Object.keys(r.spec).sort()).toEqual(['channel', 'custom_provider', 'description', 'display_name', 'model', 'name', 'profile', 'spec_version'])
-    expect(renderAgentSpec(r.spec, specHash(r.spec), 'hu').split('\n').filter((l) => l.startsWith('- '))).toHaveLength(Object.keys(r.spec).length + 1)
+    // Two lines are not spec fields: the start line (HOSTINGERAUTOSTART1208) and the check code.
+    expect(renderAgentSpec(r.spec, specHash(r.spec), 'hu').split('\n').filter((l) => l.startsWith('- '))).toHaveLength(Object.keys(r.spec).length + 2)
   })
 
   it('the hash is the sha256 of the canonical JSON; any field change changes it', async () => {

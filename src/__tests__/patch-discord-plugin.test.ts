@@ -234,6 +234,13 @@ describe('patch-discord-plugin.py', () => {
     setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_JOIN_NOTICE: 'two\nlines' })
     expect(run().stderr).toContain('DISCORD_VOICE_JOIN_NOTICE is longer than 300 characters or not one line')
     expect(ext().voice.joinNotice).toBe('')
+    expect(ext().voice).toMatchObject({ bargeIn: true, bargeDuckPct: 25 })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_BARGE_IN: '0', DISCORD_VOICE_BARGE_DUCK_PCT: '10' })
+    run()
+    expect(ext().voice).toMatchObject({ bargeIn: false, bargeDuckPct: 10 })
+    setOverrides({ DISCORD_VOICE: '1', DISCORD_VOICE_BARGE_DUCK_PCT: '150' })
+    expect(run().stderr).toContain('DISCORD_VOICE_BARGE_DUCK_PCT is not a whole number from 0 to 100 -- using 25')
+    expect(ext().voice).toMatchObject({ bargeIn: true, bargeDuckPct: 25 })
   })
 
   it('the owner and the switch are overrides-only: a .env line never names an owner or turns the overlay off', () => {

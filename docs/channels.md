@@ -20,6 +20,8 @@ Hangüzenetet is megért (átírja szöveggé), képet és fájlt küld-fogad �
 
 A csatorna-integráció Claude Code **plugin**-ként fut (Telegram, Slack, Discord, WhatsApp és Teams plugin). Az inbound üzenetek `<channel source="..." chat_id="..." user="..." ts="...">` formátumban érkeznek; a válasz a `reply` tool-on megy vissza (a `chat_id`-vel). Kép: `image_path` attribútum → beolvasás; egyéb attachment: `download_attachment`.
 
+A fő session indítása már visz egy `--settings` fájlt (azt, amelyik a csatorna-pluginokat bekapcsolja). Saját beállítást olyan beállításfájlba írj, amelyet a session már betölt, például a telepítés `.claude/settings.local.json`-jába, és ne adj hozzá második `--settings` kapcsolót: kettőnél a Claude Code csak az utolsót tölti be, a másikat figyelmeztetés nélkül eldobja (mérve a Claude Code 2.1.346-on, horgokkal).
+
 ### Időkezelés
 
 A channel `ts` UTC-ben jön (Z-postfix); a megjelenítés mindig helyi időzónára (Europe/Budapest, CEST/CET) konvertálva. Bármilyen időpontos feladat első lépése a valós idő tisztázása.
@@ -50,7 +52,7 @@ részletek és a működés: [config-reference.md](config-reference.md#telegram_
 
 ### Slack-specifikum
 
-Socket Mode kapcsolat; flottában ügyelni kell hogy ne nyisson több ügynök párhuzamos kapcsolatot ugyanarra a workspace-re (különben az inbound event-ek "fele eltűnik"). A thread-reply auto-deliver opcionálisan kapcsolható.
+Socket Mode kapcsolat; flottában ügyelni kell hogy ne nyisson több ügynök párhuzamos kapcsolatot ugyanarra a workspace-re (különben az inbound event-ek "fele eltűnik"). A thread-reply auto-deliver opcionálisan kapcsolható. A Slack-plugin alapból minden bot-üzenetet eldob; csatornában egy megnevezett bot a csatorna `allowBotIds` listájával engedhető be, DM-ben a bot-üzenet mindig eldobva marad (forrás: a plugin `ACCESS.md`-je).
 
 ### WhatsApp-specifikum
 
@@ -128,6 +130,14 @@ Javítás: a claude.ai-os mezőben állítsd a `channelsEnabled` értékét `tru
 ```
 
 Ellenőrzés: a `/status` parancs Skipped sources sora. A dashboard Gromzo-kártyája is jelzi, ha az ügynök config-mappájában álló `remote-settings.json` (a szervezeti beállítás helyi gyorsítótára) kiveszi a Gromzo csatornát, vagy ha az ügynök legfrissebb Gromzo MCP-naplójában ott a `Channel notifications skipped: plugin gromzo-channel ... approved channels allowlist` sor.
+
+### Ha a lista kihagyja a fő csatornát (csatorna-őr)
+
+Ha a gépedi `managed-settings.json`-ban van `allowedChannelPlugins` lista, az felváltja az alapértelmezettet. Amelyik csatorna pluginja nincs rajta, annak a bejövő üzeneteit a Claude Code a session következő indulásától eldobja, miközben a bot fut és a válaszok kimennek. Ez akkor fordul elő, ha egy másik csatorna beállítása úgy hozza létre a listát, hogy a már használt csatornát nem veszi fel rá.
+
+A dashboard ezt három jelből veszi észre, és riasztást küld a tulajdonosnak: a lista kihagyja a fő csatorna pluginját; a session MCP-naplójában ott a „Channel notifications skipped” sor; vagy (Telegramon) a plugin naplózott egy üzenetet, de egy perc múlva sincs nyoma a session transcriptjében. A `channels.sh` induláskor ugyanezt kiírja. A riasztás tartalmazza a javító parancsot (`scripts/lib/managed-settings-write.py ... --add-plugin <plugin>@<marketplace>`, root joggal); utána indítsd újra a sessiont. Az őr csak jelez: nem ír a fájlba, és nem indít újra semmit.
+
+Az őr csak a fő session elsődleges csatornáját figyeli. Az ugyanazon a sessionön futó második csatorna pluginját (`CHANNEL_PLUGINS_EXTRA`) nem: ha a lista azt hagyja ki, nem megy riasztás, ezért kézzel nézd meg, hogy a `<plugin>@<marketplace>` eleme rajta van-e a listán.
 
 ### Parancsok a fő chatben (kör nélkül)
 

@@ -17,6 +17,7 @@ import { atomicWriteFileSync } from './atomic-write.js'
 export const HOSTINGER_ROUTER_PROVIDER_ID = 'hostinger-router'
 export const HOSTINGER_ROUTER_BASE_URL = 'https://router.hostinger.com'
 export const HOSTINGER_ROUTER_VAULT_KEY = 'hostinger-router-api-key'
+export const HOSTINGER_ROUTER_VAULT_LABEL = 'Hostinger AI Router key (main agent)'
 /** Dashed Anthropic ids: the ones our model tables and the context guard know (the router maps them, measured). */
 export const HOSTINGER_ROUTER_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'] as const
 export const HOSTINGER_ROUTER_DEFAULT_MODEL = 'claude-sonnet-5-5'
@@ -100,7 +101,7 @@ export function applyMainRouter(mainAgentId: string, newKey: string | null, mode
   // Created first, before anything is written.
   mkdirSync(agentDir(mainAgentId), { recursive: true })
   if (newKey) {
-    setSecret(HOSTINGER_ROUTER_VAULT_KEY, 'Hostinger AI Router key (main agent)', newKey.trim())
+    setSecret(HOSTINGER_ROUTER_VAULT_KEY, HOSTINGER_ROUTER_VAULT_LABEL, newKey.trim())
     clearRouterModelCache()
   }
   saveCustomProvider({

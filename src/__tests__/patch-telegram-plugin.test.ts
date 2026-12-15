@@ -282,7 +282,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(react).toBeGreaterThan(field)
     expect(text).not.toContain('one_time_keyboard')
     expect(text).not.toContain('resize_keyboard')
-    expect(text).toContain("callback_data: 'kbd:' + n")
+    expect(text).toContain("callback_data: 'kbd:' + (r * kbdColumns + k)")
     expect(syntaxErrors(text)).toEqual([])
   })
 
@@ -312,6 +312,54 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
         [{ text: 'C. Valami más lesz a megoldás', callback_data: 'kbd:2' }],
       ],
     })
+  })
+
+  // ISSUE3385GRID (marveen#3385): `columns` puts that many buttons in one row; the data stays kbd:<index>, counted
+  // across the rows, so the callback (which looks in inline_keyboard.flat()) needs nothing new.
+  it('columns: rows of that many buttons, the last row shorter, callback_data still the running index; default one per row', async () => {
+    run()
+    const text = readFileSync(server, 'utf-8')
+    expect(text).toContain("columns: { type: 'integer', minimum: 1, maximum: 4")
+    const h = replyHandler(text)
+    const labels = ['Rendelés', 'Számla', 'Időpont', 'Kapcsolat', 'Egyéb']
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: labels, columns: 2 })
+    expect(h.sent[0].opts.reply_markup).toEqual({
+      inline_keyboard: [
+        [{ text: 'Rendelés', callback_data: 'kbd:0' }, { text: 'Számla', callback_data: 'kbd:1' }],
+        [{ text: 'Időpont', callback_data: 'kbd:2' }, { text: 'Kapcsolat', callback_data: 'kbd:3' }],
+        [{ text: 'Egyéb', callback_data: 'kbd:4' }],
+      ],
+    })
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: labels.slice(0, 4), columns: 4 })
+    expect(h.sent[1].opts.reply_markup).toEqual({ inline_keyboard: [labels.slice(0, 4).map((t, i) => ({ text: t, callback_data: 'kbd:' + i }))] })
+    for (const columns of [undefined, null, 1]) {
+      const before = h.sent.length
+      await h.call({ chat_id: '42', text: 'Igen vagy nem?', buttons: ['Igen', 'Nem'], ...(columns === undefined ? {} : { columns }) })
+      expect(h.sent[before].opts.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Igen', callback_data: 'kbd:0' }], [{ text: 'Nem', callback_data: 'kbd:1' }]] })
+    }
+  })
+
+  it('columns: anything but an integer from 1 to 4 is a tool error BEFORE anything is sent', async () => {
+    run()
+    const h = replyHandler(readFileSync(server, 'utf-8'))
+    for (const columns of [0, 5, -1, 2.5, '2', true, [2], Number.NaN]) {
+      const res = await h.call({ chat_id: '42', text: 'Kérdés', buttons: ['A', 'B'], columns })
+      expect(res.isError, String(columns)).toBe(true)
+      expect(res.content[0].text).toBe('reply failed: columns: an integer from 1 to 4 (buttons per row)')
+    }
+    expect(h.sent).toHaveLength(0)
+  })
+
+  it('columns: a tap on a button of the grid delivers that button\'s label', async () => {
+    run()
+    const text = readFileSync(server, 'utf-8')
+    const h = replyHandler(text)
+    await h.call({ chat_id: '42', text: 'Miben segíthetek?', buttons: ['Rendelés', 'Számla', 'Időpont', 'Kapcsolat'], columns: 2 })
+    const markup = (h.sent[0].opts.reply_markup as { inline_keyboard: Btn[][] }).inline_keyboard
+    const c = callbackHarness(text)
+    const r = await c.press({ data: 'kbd:3', markup })
+    expect(r.edits).toEqual([{ reply_markup: { inline_keyboard: [[{ text: '✓ Kapcsolat', callback_data: 'kbd:-' }]] } }])
+    expect(c.delivered.map(d => d.text)).toEqual(['Kapcsolat'])
   })
 
   it('markdownv2: the parse_mode stays in the same options object as the keyboard', async () => {

@@ -15,7 +15,9 @@ import * as os from 'node:os'
 // os.cpus(): user + nice + sys + idle + irq), idleAll = its idle buckets (idle + iowait on
 // /proc/stat, idle on os.cpus()). Only the delta of two readings from the same source means
 // anything (computeBusyFrac).
-export interface CpuSnapshot { total: number; idleAll: number }
+// `source` is set by readCpuSnapshot (LAGBUSYSRC1209): computeBusyFrac refuses a delta
+// between two different sources, whose units differ (jiffies vs ms).
+export interface CpuSnapshot { total: number; idleAll: number; source?: 'proc' | 'os-cpus' }
 
 // Page size for the resident-pages -> MB conversion. os.pageSize() is newer than the
 // oldest Node this runs on (absent on 22.x builds), so use it when present and fall back
@@ -44,8 +46,9 @@ export function parseStatTotalLine(line: string): CpuSnapshot | null {
 // LAGBUSYFRAC1109: the portable CPU source where /proc/stat cannot be read (macOS, a large
 // share of installs): os.cpus() per-core times in milliseconds, summed. total = user + nice
 // + sys + idle + irq, idleAll = idle (os.cpus() has no iowait bucket). Its units (ms) differ
-// from /proc/stat's jiffies, but busyFrac is a ratio of two deltas from ONE source, and the
-// source does not change within a process (readCpuSnapshot picks it by what is readable).
+// from /proc/stat's jiffies, but busyFrac is a ratio of two deltas from ONE source:
+// readCpuSnapshot tags each snapshot with its source, and computeBusyFrac returns null when
+// the two differ (LAGBUSYSRC1209), so a source switch can never mix the units.
 // Empty input or a non-finite time -> null.
 export function snapshotFromOsCpus(
   cpus: ReadonlyArray<{ times: { user: number; nice: number; sys: number; idle: number; irq: number } }>,
@@ -73,20 +76,22 @@ export function readCpuSnapshot(
 ): CpuSnapshot | null {
   try {
     const fromProc = parseStatTotalLine(readStatLine())
-    if (fromProc) return fromProc
+    if (fromProc) return { ...fromProc, source: 'proc' }
   } catch { /* no /proc/stat (macOS): fall back to os.cpus() */ }
   try {
-    return snapshotFromOsCpus(osCpus())
+    const fromOs = snapshotFromOsCpus(osCpus())
+    return fromOs ? { ...fromOs, source: 'os-cpus' } : null
   } catch {
     return null
   }
 }
 
 // Busy fraction between two snapshots: 1 - dIdle/dTotal, rounded to 3 decimals. null when
-// the delta is unusable (no baseline, no movement, or an impossible idle delta -- the
-// counters are /proc and best-effort, never trusted enough to produce a bogus number).
+// the delta is unusable (no baseline, two different sources, no movement, or an impossible
+// idle delta -- the counters are best-effort, never trusted enough to produce a bogus number).
 export function computeBusyFrac(prev: CpuSnapshot | null, cur: CpuSnapshot | null): number | null {
   if (prev === null || cur === null) return null
+  if (prev.source !== cur.source) return null
   const dTotal = cur.total - prev.total
   const dIdle = cur.idleAll - prev.idleAll
   if (dTotal <= 0 || dIdle < 0 || dIdle > dTotal) return null
@@ -141,6 +146,8 @@ export function findTopRss(entries: Array<{ pid: number; residentPages: number }
 }
 
 export interface MachineState {
+  // CPU load of the LAST sampling window (since the previous lag sample, ~SAMPLE_MS), not a
+  // long-term average; 0..1, null without a usable baseline.
   busyFrac: number | null
   memAvailableMB: number | null
   swapUsedMB: number | null

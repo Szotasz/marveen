@@ -129,6 +129,31 @@ like the same write at the top level, and a `cd` to an unknown directory counts 
 not as code (`bash x.sh <<'E' ... E`), unless `-s` is given. The inner code is judged in the cwd the command started
 in, not the one an earlier `cd` of the same command moved to.
 
+**A reader, a rebound name or a script glob that runs a program** (READERRUNGAP1212). The segment rules judge `rg`,
+`less` and `cat` as readers. A command that also names the database or an install target (the gate's own reading, a
+glob included) is denied when a segment of it:
+- gives `rg` an option that runs a program, or searches compressed files under a `PATH` (or zsh `path`) the command sets;
+- runs `less` or `more` under a preprocessor, key file or option the command itself sets: on the command line (an
+  abbreviated long option included; any `k` or `K` in an option word fails closed, `-K`, `--no-keypad` and a `k` in a
+  prompt text included), in a variable (`MORE` and `LESS_IS_MORE` included), through a `HOME` or
+  `XDG_CONFIG_HOME` that moves the default key file, or by naming a default key file it may have written first;
+- binds a name with `hash` (the bash or the zsh form) or zsh's `commands` table to anything but that name's own system
+  program;
+- or runs, in a command that also writes a file, a script named by a glob, a brace group or a name known only at run
+  time.
+
+`rg` with a program option and no path operand searches its cwd, so it is denied from inside or above the install
+too; so is a path operand that is the install or one of its ancestors.
+
+The triggers are read from the gate's own words of each segment: a quoted or backslashed program name is the same name,
+and a heredoc body, a quoted message or an `echo` argument is text, never a trigger. It fails closed:
+- a segment the word parser cannot read is read loosely;
+- an entry the gate cannot read counts as a rebinding;
+- an install reading that throws counts as a hit.
+
+A form split over two Bash calls, or a name built at run time outside these shapes, is not seen here.
+A `PATH` the command sets before a plain reader (not `rg -z`) is not judged here either (PATHREADER1213).
+
 **The limit.** This is a text-based brake, not an OS boundary: it reads the command text, and a program that builds a
 statement or a path at run time (a script file written earlier, a string assembled in an interpreter) passes. A file
 written in an earlier Bash call (or with the Write tool) and run in a later one is not read either. What the caller's
@@ -177,7 +202,11 @@ Git-iras a telepitesben TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugyno
 
 ### Telepitesi kapu-fajlok
 
-Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a futo telepites .claude/settings.json, .claude/settings.local.json, scripts/hooks/, scripts/self-pace-gate.mjs, store/autonomy-config.json, store/agent-sender-role-gates.json, store/config-overrides.json, store/.owner-slack-target, store/.net-target-hosts.json, store/.extra-hooks-digest.json, store/custom-providers.json, store/context-guard.json es store/.dashboard-totp.json fajljat (GATEFILES1110, DOCKERHTTPS1119: ezeket az owner-kapus API-ut irja), sem a store/.dashboard-node fajlt (WDSANDBOXNODE1119: csak a dashboard inditasa irja), sem a store/extra-hooks.json fajlt es a local-hooks/ mappat, amig a gazda a store/config-overrides.json-ban nem kapcsolta be az EXTRA_HOOKS_MAIN_AGENT_WRITE kapcsolot (MAINEXTRAHOOKS1123: alapbol KI, ilyenkor a gazda irja kezzel; bekapcsolva csak a fo agens irhatja, sub-agens soha), sem a store/bash-sandbox/ es store/code-mode/ mappat (WDSANDBOXMARKER1119: ezeket csak a dashboard inditasa es a watchdog irja), sem BARMELY agens agents/<nev>/.claude/settings.json, settings.local.json es .claude-config/settings.json fajljat (ezeket csak a dashboard irja; Write/Edit, cp/mv/tee/>/sed -i/python, symlinken vagy ..-on at sem; tar -x/unzip/patch/cpio/7z celkonyvtar nelkul a telepites gyokereben vagy a scripts/-ben sem). Egy git worktree SAJAT masolata szabad: ott fejlessz, es PR-ral kerul a telepitesbe. Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet KOZVETLENUL futtatni is (python3 scripts/hooks/x.py); egy masik szkriptnek vagy ertelmezonek ARGUMENTUMKENT adott vedett ut viszont tilt, mert az irhat bele. Valtoztatas a gazda jovahagyasaval a fo ugynokon at. Ha egy feloldatlan valtozo utan vedett ut-veg all ($X/.claude/settings.json), azt nem tudom ellenorizni, ezert tiltom: kifejezett ut kell. Ha a parancs idezese nem bonthato fel (idezojeles parancs-behelyettesites) ES vedett utat emlit, tiltom. Egy fajlba irt szoveg, ami csak EMLITI a vedett utat (uzenet, komment), atmegy; az nem, amit ugyanaz a parancs utana futtat (egy szkript). Elrontott telepites helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz. (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)
+Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a futo telepites .claude/settings.json, .claude/settings.local.json, scripts/hooks/, scripts/self-pace-gate.mjs, store/autonomy-config.json, store/agent-sender-role-gates.json, store/agent-engine-boundary.json, store/config-overrides.json, store/.owner-slack-target, store/.net-target-hosts.json, store/.extra-hooks-digest.json, store/custom-providers.json, store/context-guard.json es store/.dashboard-totp.json fajljat (GATEFILES1110, DOCKERHTTPS1119: ezeket az owner-kapus API-ut irja), sem a store/.dashboard-node fajlt (WDSANDBOXNODE1119: csak a dashboard inditasa irja), sem a store/extra-hooks.json fajlt es a local-hooks/ mappat, amig a gazda a store/config-overrides.json-ban nem kapcsolta be az EXTRA_HOOKS_MAIN_AGENT_WRITE kapcsolot (MAINEXTRAHOOKS1123: alapbol KI, ilyenkor a gazda irja kezzel; bekapcsolva csak a fo agens irhatja, sub-agens soha), sem a store/bash-sandbox/ es store/code-mode/ mappat (WDSANDBOXMARKER1119: ezeket csak a dashboard inditasa es a watchdog irja), sem BARMELY agens agents/<nev>/.claude/settings.json, settings.local.json es .claude-config/settings.json fajljat (ezeket csak a dashboard irja; Write/Edit, cp/mv/tee/>/sed -i/python, symlinken vagy ..-on at sem; tar -x/unzip/patch/cpio/7z celkonyvtar nelkul a telepites gyokereben vagy a scripts/-ben sem). Egy git worktree SAJAT masolata szabad: ott fejlessz, es PR-ral kerul a telepitesbe. Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet KOZVETLENUL futtatni is (python3 scripts/hooks/x.py); egy masik szkriptnek vagy ertelmezonek ARGUMENTUMKENT adott vedett ut viszont tilt, mert az irhat bele. Valtoztatas a gazda jovahagyasaval a fo ugynokon at. Ha egy feloldatlan valtozo utan vedett ut-veg all ($X/.claude/settings.json), azt nem tudom ellenorizni, ezert tiltom: kifejezett ut kell. Ha a parancs idezese nem bonthato fel (idezojeles parancs-behelyettesites) ES vedett utat emlit, tiltom. Egy fajlba irt szoveg, ami csak EMLITI a vedett utat (uzenet, komment), atmegy; az nem, amit ugyanaz a parancs utana futtat (egy szkript). Elrontott telepites helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz. (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)
+
+### Eldonthetetlen idezes
+
+GATEUNDECMSG1213 (a DBGATEANSIC1212 kovetoje). A kapu a $'...' (ANSI-C) es $"..." idezest ugy is megiteli, ahogy a bash es a zsh tovabbadja. Ha az idezes nem bonthato fel egyertelmuen, a parancsot tiltja, mert nem tudja, milyen nevet kap a shell, es ezt a fajlnevtol fuggetlenul teszi: egy nem vedett fajlt nevezo parancsot is. Ilyen alak: egy \$ idezojel elott (\$' , \$\' , \$\", es backtickben vagy heredoc-torzsben \$"), egy $ es az idezojel kozotti backslash-ujsor, egy le nem zart $'..., es tobb idezes-valtozat, mint amennyit a kapu vegigolvas (8 halmaz, 256 szakasz). A visszajatszasban ez artalmatlan parancsokat erintett: grep-minta vagy Python-sztring \$-ral egy lezaro idezojel elott. Kiut: a mintaban [$] a \$ helyett (grep -n '[$]x'), sima idezes a $'...' helyett, vagy a minta, illetve a szkript fajlbol (grep -f minta.txt, python3 szkript.py). A dontes (tilt) a DBGATEANSIC1212 ota valtozatlan, csak az oka es a szovege sajat.
 
 ### ENVRELAXGATE1104
 

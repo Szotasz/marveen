@@ -172,6 +172,19 @@ describe('spec version 2: the owner\'s text and the hash', () => {
     expect(hu).toContain('kódos párosítás nem történt')
     expect(hu).toContain('a link csak a dashboardon látszik')
   })
+  // HOSTINGERAUTOSTART1208 (Dani 6239899053): the owner approves the start too, so the text says it, in both languages.
+  it('the text says the agent starts at the end, with its channel and MCP servers live at once', async () => {
+    const spec = await ok(full)
+    const hu = renderAgentSpec(spec, specHash(spec), 'hu')
+    const en = renderAgentSpec(spec, specHash(spec), 'en')
+    expect(hu).toContain('- indulás: a létrehozás végén elindul, a csatornája és az MCP-szerverei azonnal élnek; ha egy lépés (a meghívón kívül) nem a jóváhagyott szerint fut, nem indul el')
+    expect(en).toContain('- start: it starts at the end of the create, its channel and MCP servers are live at once; if a step (other than the invite) does not run as approved, it does not start')
+    // It stands before the check code, the text's last line.
+    for (const text of [hu, en]) {
+      const lines = text.split('\n')
+      expect(lines.findIndex((l) => l.startsWith('- indulás:') || l.startsWith('- start:'))).toBe(lines.length - 3)
+    }
+  })
   it('the hash changes with each v2 field', async () => {
     const spec = await ok(full)
     const h0 = specHash(spec)

@@ -113,6 +113,33 @@ describe('R1 seat config with TOML multi-line strings', () => {
     expect(() => assertCodexSeatConfigCompatible(home, ws, 'seat', opts)).toThrow(/multi-line string/)
   })
 
+  // CODEXSEATINLINE1213: a value spread over lines would put a required top-level line inside it.
+  it.each([
+    ['approval_policy = "never"', '{', '}'],
+    [`default_permissions = "${CODEX_RELAY_PERMISSION_PROFILE}"`, '{', '}'],
+    ['web_search = "disabled"', '{', '}'],
+    ['approval_policy = "never"', '[', ']'],
+  ])('refuses %s inside a value that opens with %s on the line before', (line, open, close) => {
+    const { root, ws } = fixture()
+    const home = join(root, 'seat-home')
+    mkdirSync(home)
+    const rendered = renderCodexConfig(ws, {}, { ...opts, codexHome: home })
+    expect(rendered.includes(line + '\n')).toBe(true)
+    writeFileSync(join(home, 'config.toml'), rendered.replace(line + '\n', `z0 = ${open}\n${line}\n${close}\n`))
+    expect(() => assertCodexSeatConfigCompatible(home, ws, 'seat', opts)).toThrow(/does not close on its own line \(z0 = [{[]\)/)
+  })
+
+  it('refuses a line that closes a value it did not open, and accepts brackets inside strings and comments', () => {
+    const { root, ws } = fixture()
+    const home = join(root, 'seat-home')
+    mkdirSync(home)
+    const rendered = renderCodexConfig(ws, {}, { ...opts, codexHome: home })
+    writeFileSync(join(home, 'config.toml'), rendered.replace('web_search = "disabled"\n', 'web_search = "disabled"\n}\n'))
+    expect(() => assertCodexSeatConfigCompatible(home, ws, 'seat', opts)).toThrow(/does not close on its own line \(\}\)/)
+    writeFileSync(join(home, 'config.toml'), `# a [comment {\nmodel = "x{[y"\nmodel_provider = 'p]}'\n${rendered.replace('web_search = "disabled"\n', 'web_search = "disabled" # {[\n')}`)
+    expect(() => assertCodexSeatConfigCompatible(home, ws, 'seat', opts)).not.toThrow()
+  })
+
   it('accepts the exact rendered config', () => {
     const { root, ws } = fixture()
     const home = join(root, 'seat-home')

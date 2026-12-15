@@ -29,9 +29,10 @@
 // `..` on a missing tail too, in every case fold; normalizePathSegments; globMatchesName; expandBraces;
 // splitSegments). Nothing in those files changes.
 
-import { readFileSync, realpathSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
@@ -57,6 +58,39 @@ export function supportTokenPaths() {
   return [join(homedir(), '.marveen', 'support', SUPPORT_TOKEN_NAME)]
 }
 
+// CODEXHOMESGATE1213 (Dani's review of #3514, Samu 96794): the per-agent Codex homes (agent-engine.ts codexHomeFor:
+// <install>/store/codex-homes/<name>), where a Codex agent's login (auth.json) lives. A Claude sub-agent has no reason
+// to name them: the dashboard writes the login, the Codex agent's own process reads it, and a relay-mode Codex box
+// hides the folder already. The same rules as for a run dir, read and write alike, with the folder as the protected
+// path. The install root is this file's own (scripts/hooks/ -> two up).
+// CODEXHOMESGATE2-1213 (Abel's second word on #3518): also every Codex home the owner set for an agent (codexConfigDir),
+// wherever it is. Read on every call from the engine boundary store (agent-engine-boundary.ts, the one file the
+// launcher takes it from; the agent's own agent-config.json is no owner word and the launcher ignores it there). A
+// missing or unreadable file, bad JSON or a value the launcher would refuse (resolveCodexConfigDir: absolute, the
+// config-dir whitelist, no `..` segment, no `~`) adds nothing. boundaryFile: tests only.
+export function codexHomesPaths(boundaryFile) {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const out = [join(root, 'store', 'codex-homes')]
+  let agents = null
+  try { agents = JSON.parse(readFileSync(boundaryFile ?? join(root, 'store', 'agent-engine-boundary.json'), 'utf-8'))?.agents } catch { /* adds nothing */ }
+  if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return out
+  for (const record of Object.values(agents)) {
+    const raw = record && typeof record === 'object' ? record.codexConfigDir : undefined
+    if (typeof raw !== 'string' || !isAbsolute(raw)) continue
+    const dir = raw.trim()
+    if (!/^[A-Za-z0-9_./~-]+$/.test(dir) || dir.split('/').includes('..') || dir.includes('~')) continue
+    if (!out.includes(dir)) out.push(dir)
+  }
+  return out
+}
+
+// CODEXGROMZOCH1213 (Dani, #3523 review 6322853427): the Gromzo bridge's spool (store/codex-gromzo/<agent>/spool),
+// where the owner's text waits between mxd's recv and the signed row. A Claude sub-agent has no reason to name it: the
+// dashboard writes and reads it. A net, not the boundary: a replayed entry is an owner row only with the server's HMAC.
+export function codexGromzoPaths() {
+  return [resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'codex-gromzo')]
+}
+
 // Caps: a command is read at most this deep and this wide; past them the narrowed raw rule decides (budgetRule).
 const MAX_DEPTH = 8
 const MAX_TEXTS = 400
@@ -66,14 +100,123 @@ const MAX_LEAVES = 20000
 
 class BudgetExceeded extends Error {}
 
+// PATHGATESLOWFS1210: a time budget for the real-path lookups. On a slow drive (an rclone FUSE mount with a cold cache)
+// one realpath can take seconds, and a few of them ran the gate into the launcher's deadline, which denies (rc=137).
+// The hook entry therefore resolves real paths in a CHILD process, against one deadline well inside the launcher's
+// limit, and the decision itself only reads what was resolved in time (gateDecisionAsync). Not in this process: a
+// lookup stuck in a blocking system call holds a libuv pool thread, and then process.exit itself does not return
+// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Past the deadline only the
+// real-path step is left out: every check that needs no filesystem (the written form with `..` resolved, the glob and
+// brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
+// `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
+// built at run time. Running out of time is no denial in itself. The count caps above (budgetRule) are unchanged.
+export const RESOLVE_BUDGET_MS = 2500
+
+// The real-path forms of a path. No resolver: pathKey, synchronously (gateDecision, the default). With one: only what it
+// has resolved; a path it has not is noted for the next round and read as null (the written form decides).
+function realKey(p, resolver) {
+  if (!resolver) return pathKey(p)
+  const real = resolver.done.get(p)
+  if (real !== undefined) return nameForms(real)
+  if (resolver.closed) resolver.unresolved.add(p)
+  else resolver.pending.add(p)
+  return null
+}
+
+// The resolver child, its source as written (a literal, so the code that runs is the code that is read): the paths as
+// JSON on stdin, one `[path, real]` JSON line on stdout per path as soon as it is resolved. realDeepAsync is
+// self-pace-gate.mjs realDeep step for step, on fs.promises: the real path, a dangling symlink followed (40 hops), a
+// missing tail kept, the written path back at the root. All paths at once, each on its own pool thread.
+export const RESOLVER_CHILD_SRC = `'use strict'
+const { basename, dirname, join, resolve } = require('node:path')
+const fs = require('node:fs').promises
+async function realDeepAsync(p) {
+  const tail = []
+  let cur = p
+  for (let hops = 0; ;) {
+    try {
+      const real = await fs.realpath(cur)
+      return tail.length ? join(real, ...tail.reverse()) : real
+    } catch {
+      try {
+        if (hops < 40 && (await fs.lstat(cur)).isSymbolicLink()) {
+          hops++
+          cur = resolve(dirname(cur), await fs.readlink(cur))
+          continue
+        }
+      } catch { /* missing: walk up */ }
+      const up = dirname(cur)
+      if (up === cur) return p
+      tail.push(basename(cur))
+      cur = up
+    }
+  }
+}
+let input = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (d) => { input += d }).on('end', () => {
+  for (const p of JSON.parse(input)) realDeepAsync(p).then((r) => { process.stdout.write(JSON.stringify([p, r]) + '\\n') })
+})
+`
+
+const RESOLVER_THREADS = 64
+
+// Resolve `paths` in a child until the deadline -> Map(path -> real path) of those it answered in time. The child is
+// killed (SIGKILL) when every path is in or the deadline passes, whichever comes first; it stays in this process group,
+// so the launcher's group kill reaches it too. A child that cannot start or dies leaves its paths unresolved. Past
+// RESOLVER_THREADS stuck lookups the ones queued behind them stay unresolved too.
+export function resolveInChild(paths, deadline) {
+  return new Promise((done) => {
+    const out = new Map()
+    let finished = false
+    let timer
+    let child
+    const finish = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      try { child?.kill('SIGKILL') } catch { /* gone */ }
+      try { child?.stdout?.destroy(); child?.unref() } catch { /* gone */ }
+      done(out)
+    }
+    try {
+      // One pool thread per path (up to RESOLVER_THREADS): libuv's default 4 would let four stuck lookups hold back
+      // every fast one queued behind them (Samu's measurement on #3469).
+      const threads = String(Math.min(Math.max(paths.length, 4), RESOLVER_THREADS))
+      child = spawn(process.execPath, ['-e', RESOLVER_CHILD_SRC], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, UV_THREADPOOL_SIZE: threads } })
+    } catch {
+      return finish()
+    }
+    timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+    let buf = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d) => {
+      buf += d
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        const line = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        try {
+          const [p, r] = JSON.parse(line)
+          if (typeof p === 'string' && typeof r === 'string') out.set(p, r)
+        } catch { /* not a result line */ }
+      }
+      if (out.size >= paths.length) finish()
+    })
+    child.on('error', finish)
+    child.stdout.on('close', finish)
+    child.stdin.on('error', () => { /* the child is gone: its paths stay unresolved */ })
+    child.stdin.end(JSON.stringify(paths))
+  })
+}
+
 // The run dirs as compared: every nameForms() of the literal AND of its real path (realDeep follows a symlinked
 // parent, so on macOS /var/run/... reads as /private/var/run/...). Computed per call so a test may pass its own.
-function runDirTable(runDirs) {
+function runDirTable(runDirs, resolver) {
   const keys = []
   const spellings = new Set()
   for (const d of runDirs) {
     const lexical = nameForms(d)
-    const real = pathKey(d)
+    const real = realKey(d, resolver) ?? []
     keys.push(lexical, real)
     for (const f of [...lexical, ...real]) spellings.add(f.toLowerCase())
   }
@@ -306,7 +449,7 @@ function candidates(v, cwds) {
 function literalPathVerdict(p, table, ctx) {
   if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
   const lexical = nameForms(resolve(p))
-  const real = pathKey(p)
+  const real = realKey(p, ctx.resolver) ?? []
   if (keyUnderRun(lexical, table) || keyUnderRun(real, table)) return 'under'
   if (keyAncestorOfRun(lexical, table) || keyAncestorOfRun(real, table)) return 'ancestor'
   return null
@@ -335,7 +478,7 @@ function patternVerdict(v, table, ctx, raw = v) {
     if (first > 0) {
       if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
       const prefix = segs.slice(0, first).join('/') || '/'
-      for (const f of pathKey(prefix)) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
+      for (const f of realKey(prefix, ctx.resolver) ?? []) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
     }
     for (const g of forms) {
       for (const rs of table.segs) {
@@ -634,31 +777,68 @@ function namesSupportToken(text) {
 }
 
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
-// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths: tests only.
+// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths, opts.codexGromzoPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
+  const homes = opts.codexHomesPaths ?? codexHomesPaths()
+  const codexBudgetRx = namesRx(homes)
   let texts
   try {
     texts = String(toolName ?? '') === 'Bash' ? [String(input.command ?? '')] : leaves(input)
   } catch (err) {
     if (!(err instanceof BudgetExceeded)) throw err
-    return SUPPORT_BUDGET_RX.test(JSON.stringify(input)) ? { deny: true, reason: 'budget' } : { deny: false }
+    // CODEXHOMESGATE2-1213 (Samu 42329): an input too large to read is judged by every later check's name rule, not
+    // the support token's alone.
+    const text = JSON.stringify(input)
+    return [SUPPORT_BUDGET_RX, codexBudgetRx, GROMZO_SPOOL_BUDGET_RX].some((rx) => rx.test(text)) ? { deny: true, reason: 'budget' } : { deny: false }
   }
   if (texts.some((t) => namesSupportToken(t))) return { deny: true, reason: 'support-token' }
   const token = decideFor(toolName, toolInput, opts, opts.supportTokenPaths ?? supportTokenPaths(), SUPPORT_BUDGET_RX)
-  if (!token.deny) return token
-  return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  if (token.deny) return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  const codex = decideFor(toolName, toolInput, opts, homes, codexBudgetRx)
+  if (codex.deny) return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
+  const spool = decideFor(toolName, toolInput, opts, opts.codexGromzoPaths ?? codexGromzoPaths(), GROMZO_SPOOL_BUDGET_RX)
+  if (!spool.deny) return spool
+  return { deny: true, reason: spool.reason === 'ancestor' ? 'gromzo-spool-ancestor' : spool.reason === 'budget' ? 'budget' : 'gromzo-spool' }
 }
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
+// CODEXHOMESGATE2-1213 (Samu 42329): the Codex homes' name rule for a command too deep to read, built from the list:
+// each folder's own name as a whole path part (escaped), so an owner-set home is caught by its relative name too, and
+// ~/.codex is ".codex", never the bare word "codex".
+function namesRx(paths) {
+  const names = [...new Set(paths.map((p) => basename(String(p))).filter((n) => n !== ''))]
+  if (names.length === 0) return /(?!)/
+  const alt = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  return new RegExp(`(?:^|[^A-Za-z0-9_.-])(?:${alt})(?:$|[^A-Za-z0-9_.-])`, 'i')
+}
+const GROMZO_SPOOL_BUDGET_RX = /codex-gromzo/i
+
+// PATHGATESLOWFS1210: the same decision with the real paths resolved in a child against one deadline. A first pass,
+// with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
+// early, it only makes it read on, so the second pass asks for no path the first did not). Those are resolved
+// together (resolveInChild), and the second pass decides: with every one resolved, its answer is the one gateDecision
+// gives; a path still missing is read in its written form only and counted.
+// -> { verdict, unresolved: number }. opts.resolveBudgetMs, opts.resolvePaths: tests only.
+export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
+  const deadline = Date.now() + (opts.resolveBudgetMs ?? RESOLVE_BUDGET_MS)
+  const resolvePaths = opts.resolvePaths ?? resolveInChild
+  const resolver = { done: new Map(), pending: new Set(), unresolved: new Set(), closed: false }
+  const first = gateDecision(toolName, toolInput, { ...opts, resolver })
+  if (resolver.pending.size === 0) return { verdict: first, unresolved: 0 }
+  for (const [p, real] of await resolvePaths([...resolver.pending], deadline)) resolver.done.set(p, real)
+  resolver.closed = true
+  const verdict = gateDecision(toolName, toolInput, { ...opts, resolver })
+  return { verdict, unresolved: resolver.unresolved.size }
+}
 
 function decideFor(toolName, toolInput, opts, protectedPaths, budgetRx) {
-  const table = runDirTable(protectedPaths)
+  const table = runDirTable(protectedPaths, opts.resolver)
   const cwd = typeof opts.cwd === 'string' && isAbsolute(opts.cwd) ? opts.cwd : null
   const cdpaths = new Set(String(process.env.CDPATH ?? '').split(':').filter((d) => isAbsolute(d)))
-  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, assigns: new Map(), arrays: new Map(), cdpaths }
+  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, assigns: new Map(), arrays: new Map(), cdpaths, resolver: opts.resolver }
   const name = String(toolName ?? '')
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
   try {
@@ -699,7 +879,38 @@ export const DENY_MSG = {
     'fajlnev helyett az allando nevere keress (SUPPORT_TOKEN_FILE).' + LIMIT,
   'support-ancestor': 'support-kapu: rekurziv olvasas (grep -r, rg, find, tar, cp -r, Grep eszkoz) a support-token ' +
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
+  'codex-home': 'codex-kapu (CODEXHOMESGATE1213): a hivas egy Codex-ugynok home-mappajat (store/codex-homes, vagy egy ' +
+    'ugynok egyedi Codex-mappajat) olvasna, ' +
+    'irna vagy mintaval erne el. Ott all a Codex-ugynok belepese (auth.json); sub-agensnek ide nincs ut: a belepest a ' +
+    'dashboard irja, a Codex-ugynok sajat folyamata olvassa. Ha egy Codex-ugynok allapota kell, kerd a fo agenst.' + LIMIT,
+  'codex-ancestor': 'codex-kapu (CODEXHOMESGATE1213): a keresett mappat perjellel add meg (grep -rn MINTA src/ vagy ' +
+    './src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, rg, find, tar, ' +
+    'cp -r, Grep eszkoz) a store/codex-homes egy szulo-mappajan, es perjel nelkuli mappa-argumentumnal a kapu a cwd ' +
+    'bejarasat latja: igy a Codex-belepesek is beolvasodnanak.' + LIMIT,
+  'gromzo-spool': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a hivas a Gromzo-hid spool-mappajat (store/codex-gromzo) ' +
+    'olvasna, irna vagy mintaval erne el. Ott var a gazda szovege a kezbesitesig; sub-agensnek ide nincs ut: a ' +
+    'dashboard irja es olvassa. Ha egy Codex-ugynok Gromzo-allapota kell, kerd a fo agenst.' + LIMIT,
+  'gromzo-spool-ancestor': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a keresett mappat perjellel add meg (grep -rn ' +
+    'MINTA src/ vagy ./src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, ' +
+    'rg, find, tar, cp -r, Grep eszkoz) a store/codex-gromzo egy szulo-mappajan: igy a gazda varakozo szovege is ' +
+    'beolvasodna.' + LIMIT,
 }
+// PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
+// Only on a denial a path decided: an env or entry-point denial reads no real path.
+const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor', 'gromzo-spool', 'gromzo-spool-ancestor'])
+export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
+
+// One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
+// never the payload, so a deliberate slowdown shows. HOOK_ERRLOG_PATH: as in hook_errlog.py (tests).
+export function logBudgetOverrun(toolName, unresolved, denied, env = process.env) {
+  const name = String(toolName ?? '')
+  const kind = name === 'Bash' ? 'Bash' : /^mcp__/i.test(name) ? 'mcp' : FILE_TOOLS.has(name) || name === 'Grep' || name === 'Glob' ? name : 'other'
+  const file = env.HOOK_ERRLOG_PATH || join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'hook-errors.log')
+  const line = `${new Date().toISOString()} [mxd-path-gate] time budget: ${kind} call, ${unresolved} path(s) not resolved ` +
+    `within ${RESOLVE_BUDGET_MS} ms (slow drive?), decided on the written form: ${denied ? 'deny' : 'allow'}\n`
+  try { appendFileSync(file, line) } catch { /* no log, the decision stands */ }
+}
+
 const FAIL_CLOSED_MSG = (why) => `mxd-kapu: belso hiba a vizsgalat kozben (${String(why).slice(0, 200)}). ` +
   'Fail-closed: TILTVA.' + LIMIT
 
@@ -730,8 +941,10 @@ if (isInvokedDirectly()) {
     process.exit(0) // not JSON: from the harness, not the agent
   }
   try {
-    const verdict = gateDecision(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
-    if (verdict.deny) deny(DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir'])
+    // PATHGATESLOWFS1210: real paths in a child against a deadline; this process never waits on a lookup.
+    const { verdict, unresolved } = await gateDecisionAsync(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
+    if (unresolved > 0) logBudgetOverrun(payload?.tool_name, unresolved, verdict.deny)
+    if (verdict.deny) deny((DENY_MSG[verdict.reason] ?? DENY_MSG['run-dir']) + (unresolved > 0 && PATH_REASONS.has(verdict.reason) ? UNRESOLVED_NOTE : ''))
     process.exit(0)
   } catch (err) {
     deny(FAIL_CLOSED_MSG(err?.message ?? err))

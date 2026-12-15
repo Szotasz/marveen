@@ -60,6 +60,23 @@ CHANNEL_RX = re.compile(
 # provider without a known sender attribute, an unparseable or repeated
 # attribute, a sender the channel marks unverified.
 CHANNEL_TAG_RE = re.compile(r"<channel\s+([^>]*)>")
+# WRAPPEDCHANNEL1207: a plugin delivery IS the whole prompt: nothing but whole
+# envelopes (measured 2026-12-07 over 90 days of 16 agents' transcripts: 4656 of
+# 4656 plugin deliveries were one envelope with nothing before or after it). Every
+# server path that types OTHER text into a pane puts its own fixed frame first
+# (the message router's sender line and preambles, the scheduler's preamble), so
+# an envelope a fleet agent or a federated peer writes INSIDE a message comes
+# with that frame. Without this rule such a forged envelope naming an
+# allowlisted id was stored as that person's inbound row, and the replay and the
+# send gates read it as their words. The rule does not lean on the frame being
+# first: any text outside the envelopes (before, after, or between two of them)
+# refuses the prompt. Fail-closed: a prompt with "<channel" in it that is not
+# whole envelopes stores nothing. One that does not even open and close like an
+# envelope is refused before the per-tag loop, whose CHANNEL_TAG_RE backtracks
+# quadratically on a long unclosed tag (an inter-agent message could stall the
+# hook up to its timeout).
+# Not covered: a same-uid process that types raw into a pane or writes the DB.
+WHOLE_PROMPT_WS = " \t\r\n"
 ATTR_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="([^"]*)"')
 ATTRS_FULL_RE = re.compile(r'(?:[A-Za-z_][A-Za-z0-9_]*="[^"]*"\s*)*')
 
@@ -238,9 +255,34 @@ def _googlechat_refusal(source, attrs, cache):
     return None
 
 
+def _delivery_shaped(prompt):
+    """Cheap first half of WRAPPEDCHANNEL1207: outer whitespace aside, the prompt
+    opens with "<channel" and closes with "</channel>"."""
+    body = prompt.strip(WHOLE_PROMPT_WS)
+    return body.startswith("<channel") and body.endswith("</channel>")
+
+
+def _only_envelopes(prompt):
+    """Second half: the prompt is nothing but whole envelopes (CHANNEL_RX), with
+    only WHOLE_PROMPT_WS around and between them."""
+    body = prompt.strip(WHOLE_PROMPT_WS)
+    pos = 0
+    for m in CHANNEL_RX.finditer(body):
+        if body[pos:m.start()].strip(WHOLE_PROMPT_WS):
+            return False
+        pos = m.end()
+    return pos == len(body)
+
+
 def _prompt_refusal(prompt):
     """None when every envelope in the prompt is from its channel's owner, else
     the reason (a fixed token, never the sender id or any text)."""
+    # WRAPPEDCHANNEL1207: the shape test runs first, so a framed prompt never
+    # reaches the per-tag loop; the envelope-only test runs after it, so a
+    # delivery-shaped prompt keeps the per-tag loop's own reason.
+    has_tag = "<channel" in prompt
+    if has_tag and not _delivery_shaped(prompt):
+        return "not-whole-prompt"
     cache = {}
     for match in CHANNEL_TAG_RE.finditer(prompt):
         raw = match.group(1).strip()
@@ -282,6 +324,8 @@ def _prompt_refusal(prompt):
             return "owner-undecidable"
         if _norm(provider, sender) not in allowed:
             return "sender-not-allowlisted"
+    if has_tag and not _only_envelopes(prompt):
+        return "not-whole-prompt"
     return None
 
 

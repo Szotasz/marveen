@@ -93,3 +93,23 @@ describe('the generic vault routes refuse a web-login password', () => {
     expect(reads).not.toContain(ID)
   })
 })
+
+describe('the generic vault routes refuse a web login\'s extra field value too', () => {
+  const EXTRA_ID = 'web-login-shop-example-com.extra'
+  it.each([['the owner', OWNER], ['an agent', AGENT]])('the value route: 403 for %s, nothing decrypted', async (_l, auth) => {
+    const r = await call('GET', `/api/vault/${EXTRA_ID}`, auth)
+    expect(r.statusCode).toBe(403)
+    expect(reads).not.toContain(EXTRA_ID)
+  })
+
+  it('resolve: refused with reason web-login, nothing decrypted', async () => {
+    const r = await call('POST', '/api/vault/resolve', OWNER, { ids: [EXTRA_ID] })
+    expect((JSON.parse(r.body) as { refused: unknown }).refused).toEqual([{ id: EXTRA_ID, reason: 'web-login' }])
+    expect(reads).not.toContain(EXTRA_ID)
+  })
+
+  it('a write over it is refused', async () => {
+    expect((await call('POST', '/api/vault', OWNER, { id: EXTRA_ID, value: 'x', label: 'x' })).statusCode).toBe(403)
+    expect(writes).toEqual([])
+  })
+})

@@ -221,6 +221,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     return { content: [{ type: 'text', text: `received ${workId}: held for ${Math.round(RECEIVED_HOLD_MS / 60000)} minutes; call work_received again to extend, work_complete when finished` }] }
   }
   received.delete(`${workId}.json`)
+  handOffs.delete(`${workId}.json`)
   let item = {}
   try { item = JSON.parse(readFileSync(src, 'utf8')) } catch { /* keep the ack even if the body is unreadable */ }
   item.result = typeof result === 'string' ? result : null
@@ -255,6 +256,9 @@ function deliverOne() {
   }
   try { renameSync(join(PENDING, name), join(ACTIVE, name)) } catch { return }
   handedAt.set(name, Date.now())
+  const handOff = (handOffs.get(name) ?? 0) + 1
+  handOffs.set(name, handOff)
+  if (handOff > 1) log(`item ${id} handed over again, hand-off ${handOff}`)
   received.delete(name) // a fresh hand-off is unconfirmed until the agent confirms it again
 
   const routed = hasRouterProvenance(item.meta)
@@ -275,6 +279,8 @@ function deliverOne() {
           // `work_id` (and acknowledge a different item), claim another `agent`,
           // or simply declare `provenance: 'router'` and undo this whole gate.
           work_id: id,
+          // Only a re-delivery carries it: a counter the agent can read, so an item that keeps coming back is visible.
+          delivery: handOff > 1 ? handOff : undefined,
           agent: AGENT,
           provenance: routed ? 'router' : 'unverified',
         }),
@@ -304,6 +310,8 @@ const handedAt = new Map()
 // item to an agent that is working on it would cost it a full turn every ACK_TIMEOUT_MS.
 // In memory like handedAt: after a restart nothing is confirmed, every active/ item comes back once.
 const received = new Map()
+// Hand-offs per item, until work_complete. shortcut: in memory, a restart starts the count again; persist it if a restart loop must count too.
+const handOffs = new Map()
 
 function requeueStale(now = Date.now()) {
   let names
