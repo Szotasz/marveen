@@ -47,6 +47,7 @@ make_agent cm-noiso
 rm -rf "$FX/agents/cm-noiso/.claude-config"
 : > "$FX/store/code-mode/cm-on.on"
 : > "$FX/store/code-mode/cm-noiso.on"
+: > "$FX/agents/cm-on/.exclude-dynamic-prompt"
 
 echo "watchdog Code Mode contract:"
 
@@ -111,6 +112,15 @@ else
   case "$(cmd_of cm-off)" in
     *"export $VAR=0 && cd "*) pass "relaunch command without a marker carries =0" ;;
     *) fail "relaunch command without a marker carries =0" "$(cmd_of cm-off)" ;;
+  esac
+  # PREFIXCACHE1213: the opt-in marker adds the exclude-dynamic flag, and only for the agent that has it.
+  case "$C_ON" in
+    *"--dangerously-skip-permissions --exclude-dynamic-system-prompt-sections --model "*) pass "relaunch with the .exclude-dynamic-prompt marker carries the flag" ;;
+    *) fail "relaunch with the .exclude-dynamic-prompt marker carries the flag" "$C_ON" ;;
+  esac
+  case "$(cmd_of cm-off)" in
+    *exclude-dynamic*) fail "relaunch without the marker has no exclude-dynamic flag" "$(cmd_of cm-off)" ;;
+    *) pass "relaunch without the marker has no exclude-dynamic flag" ;;
   esac
   case "$C_ON" in
     *--continue*) fail "the relaunch is fresh (no --continue), so a mode change never resumes" "$C_ON" ;;
