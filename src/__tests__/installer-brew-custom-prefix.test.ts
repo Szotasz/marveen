@@ -40,11 +40,15 @@ function run(
     const log = join(dir, 'calls.log')
     const sys = join(dir, 'sys')
     mkdirSync(sys)
+    // Names are tracked in a set, not with existsSync on the new link: existsSync follows the link, so a dangling
+    // system entry (seen on the GitHub runner: /usr/bin/grub-ntldr-img) looked absent and its /bin twin hit EEXIST.
+    const linked = new Set<string>()
     for (const sysDir of SYS_DIRS) {
       if (!existsSync(sysDir)) continue
       for (const name of readdirSync(sysDir)) {
-        if (HIDDEN.has(name) || existsSync(join(sys, name))) continue
+        if (HIDDEN.has(name) || linked.has(name)) continue
         symlinkSync(join(sysDir, name), join(sys, name))
+        linked.add(name)
       }
     }
     mkdirSync(stub)
