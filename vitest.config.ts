@@ -62,12 +62,17 @@ export default defineConfig({
     //    the session bus at a dead socket, so no test can daemon-reload or
     //    otherwise drive the developer's live systemd user manager
     //    (USERSYSTEMDSEAM1208). MARVEEN_TEST_REAL_USER_SYSTEMD=1 turns it off.
+    //  - tmpdir-seam: every worker gets its own TMPDIR, emptied before each test
+    //    file, so a test that mkdtemp()s without a teardown stops piling up
+    //    entries in the real /tmp (110k measured after weeks of runs, 2026-12-15).
+    //    MARVEEN_TEST_REAL_TMPDIR=1 turns it off.
     setupFiles: [
       './src/__tests__/setup/assert-not-live-install.ts',
       './src/__tests__/setup/assert-supported-node.ts',
       './src/__tests__/setup/default-ssh-dir-seam.ts',
       './src/__tests__/setup/embed-endpoint-seam.ts',
       './src/__tests__/setup/user-systemd-seam.ts',
+      './src/__tests__/setup/tmpdir-seam.ts',
     ],
   },
 })
