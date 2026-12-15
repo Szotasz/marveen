@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -9,8 +9,9 @@ vi.mock('../config.js', async original => ({
   get PROJECT_ROOT() { return root }, get STORE_DIR() { return join(root, 'store') },
 }))
 const { readAgentEngineConfig } = await import('../web/agent-config.js')
-const { writeAgentCodexLaunchOverride, codexLaunchOverridesPath } = await import('../web/agent-codex-launch-store.js')
-beforeEach(() => rmSync(codexLaunchOverridesPath(), { force: true, recursive: true }))
+const { validateAgentEngine } = await import('../web/agent-engine.js')
+const { writeEngineBoundaryRecord } = await import('../web/agent-engine-boundary.js')
+beforeEach(() => rmSync(join(root, 'store', 'agent-engine-boundary.json'), { force: true }))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 mkdirSync(join(root, 'agents', 'pilot'), { recursive: true })
 mkdirSync(join(root, 'store'))
@@ -49,18 +50,32 @@ it.each([null, 'relative', 42, { command: poisoned }])('ignores even malformed r
   expect(readAgentEngineConfig('pilot')).not.toHaveProperty('codexBinary')
 })
 
-it('protected selection wins over poison; resetting never imports the raw value', () => {
+it('the boundary record selects the binary; the raw file value stays ignored; clearing it resets', () => {
   config({ codexBinary: poisoned, keep: 'unrelated' })
-  writeAgentCodexLaunchOverride('pilot', trusted)
+  const record = { engine: 'codex', codexConfigDir: join(root, 'home'), codexSandbox: 'full-access', codexIdentity: 'seat', origin: 'api' } as const
+  writeEngineBoundaryRecord('pilot', { ...record, codexBinary: trusted })
   expect(launch()).toBe('default')
   expect(readAgentEngineConfig('pilot').codexBinary).toBe(trusted)
-  writeAgentCodexLaunchOverride('pilot', null)
-  expect(launch()).toBe('default')
+  writeEngineBoundaryRecord('pilot', record)
   expect(readAgentEngineConfig('pilot')).not.toHaveProperty('codexBinary')
 })
 
-it.each(['{', '[]', '{"pilot":{"codexBinary":"relative"}}'])('malformed protected data refuses launch, never trusting poison: %s', data => {
-  config({ codexBinary: poisoned })
-  writeFileSync(codexLaunchOverridesPath(), data)
-  expect(() => launch()).toThrow(/Invalid Codex launch overrides/)
+it('the launcher refuses an absolute MARVEEN_CODEX_BIN that is not an executable file, naming it', () => {
+  const missing = join(root, 'no such codex')
+  const r = spawnSync('/bin/bash', [resolve('scripts/codex-agent.sh'), join(root, 'home'), root], { env: { PATH: `${tools}:/usr/bin:/bin`, MARVEEN_CODEX_BIN: missing, MARVEEN_CODEX_SANDBOX: 'full-access' }, encoding: 'utf8' })
+  expect(r.status).toBe(1)
+  expect(r.stderr).toContain(`configured binary is not a regular executable file: ${missing}`)
+})
+
+describe('validateAgentEngine codexBinary', () => {
+  const base = { engine: 'codex', codexConfigDir: '/tmp/codex-home-x', codexSandbox: 'full-access' }
+  it.each([['relative path', 'bin/codex'], ['parent segment', '/opt/../bin/codex'], ['control character', '/opt/co\u0007dex']])('refuses %s', (_, value) => {
+    expect(() => validateAgentEngine({ ...base, codexBinary: value })).toThrow(/codexBinary/)
+  })
+  it('refuses a non-codex engine', () => {
+    expect(() => validateAgentEngine({ engine: 'claude', codexBinary: '/opt/codex' })).toThrow(/only valid for engine=codex/)
+  })
+  it('accepts an absolute path on codex', () => {
+    expect(validateAgentEngine({ ...base, codexBinary: '/opt/codex' }).codexBinary).toBe('/opt/codex')
+  })
 })

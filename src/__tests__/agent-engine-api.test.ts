@@ -295,6 +295,28 @@ it('T17b CODEXOPEN1214: a Codex create without codexSandbox is full-access with 
   }
 })
 
+it('T17c a create naming codexBinary needs the owner session; the owner value goes to the record only', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const bin = '/opt/canary/bin/codex'
+  try {
+    // The token passes the first-run create gate here, but may not name an executable.
+    const refused = await request('/api/agents', 'POST', { name: 't17c-token', description: 'x', engine: 'codex', codexBinary: bin }, { kind: 'token' } as RouteContext['auth'])
+    expect(refused.status).toBe(403)
+    expect(refused.body.code).toBe('owner_session_required')
+    expect(refused.body.fields).toEqual(['codexBinary'])
+    expect(existsSync(agentDir('t17c-token'))).toBe(false)
+    const owner = await request('/api/agents', 'POST', { name: 't17c-owner', description: 'x', engine: 'codex', codexBinary: bin })
+    expect(owner.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17c-owner').codexBinary).toBe(bin)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents['t17c-owner'].codexBinary).toBe(bin)
+    expect(JSON.parse(readFileSync(join(agentDir('t17c-owner'), 'agent-config.json'), 'utf-8'))).not.toHaveProperty('codexBinary')
+  } finally {
+    for (const name of ['t17c-token', 't17c-owner']) rmSync(agentDir(name), { recursive: true, force: true })
+  }
+})
+
 it('T18 creates a Codex agent with persisted engine config and synchronized instructions', async () => {
   const dir = agentDir('t18-codex')
   const home = join(sandbox, 't18-codex-home')
@@ -605,5 +627,40 @@ describe('Codex create from the form, model and effort', () => {
     const response = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5' }, { kind: 'token' } as RouteContext['auth'])
     expect(response.status).toBe(403)
     expect(response.body.fields).toEqual(['codexModel'])
+  })
+
+  describe('codexBinary (owner-only canary binary)', () => {
+    const bin = '/opt/canary/bin/codex'
+    it('the shared token cannot set it', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin }, { kind: 'token' } as RouteContext['auth'])
+      expect(response.status).toBe(403)
+      expect(response.body.fields).toEqual(['codexBinary'])
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+
+    it('the owner session sets it into the record, not agent-config.json; null removes it', async () => {
+      const set = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin })
+      expect(set.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form').codexBinary).toBe(bin)
+      expect(store()['codex-form'].codexBinary).toBe(bin)
+      const file = JSON.parse(readFileSync(join(agentDir('codex-form'), 'agent-config.json'), 'utf-8'))
+      expect(file).not.toHaveProperty('codexBinary')
+      const clear = await request('/api/agents/codex-form', 'PUT', { codexBinary: null })
+      expect(clear.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+      expect(store()['codex-form']).not.toHaveProperty('codexBinary')
+    })
+
+    it('a PUT while the agent runs answers 409 and changes nothing', async () => {
+      vi.mocked(isAgentRunning).mockReturnValue(true)
+      try {
+        const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin })
+        expect(response.status).toBe(409)
+        expect(String(response.body.error)).toMatch(/stop/i)
+        expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+      } finally {
+        vi.mocked(isAgentRunning).mockReturnValue(false)
+      }
+    })
   })
 })

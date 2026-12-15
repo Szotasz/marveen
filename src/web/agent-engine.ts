@@ -43,6 +43,8 @@ export interface AgentEngineConfig {
   /** CODEXUI1213: the model and reasoning effort a Codex agent starts with (`-m`, `-c model_reasoning_effort=`); absent = Codex's own default. */
   codexModel?: string
   codexEffort?: string
+  /** The owner's per-agent Codex executable (a canary); absolute path, held only in the boundary record. */
+  codexBinary?: string
 }
 
 // CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
@@ -70,6 +72,15 @@ export function codexLaunchValues(config: Record<string, unknown>, engine: Agent
   if (model !== undefined) out.codexModel = model
   if (effort !== undefined) out.codexEffort = effort
   return out
+}
+
+export function resolveCodexBinary(value: unknown, engine: AgentEngine): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !isAbsolute(value) || value.split('/').includes('..') || /[\x00-\x1f\x7f-\x9f]/.test(value)) {
+    throw new Error('codexBinary must be an absolute executable path without parent traversal or control characters')
+  }
+  if (engine !== 'codex') throw new Error('codexBinary is only valid for engine=codex')
+  return value
 }
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
@@ -118,6 +129,7 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   // (its writable workspace) never carries them, so a stale copy there cannot outlive a clear.
   delete persisted.codexModel
   delete persisted.codexEffort
+  delete persisted.codexBinary
   return persisted
 }
 
@@ -148,7 +160,7 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine) }
+  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine), ...(resolveCodexBinary(config.codexBinary, engine) !== undefined ? { codexBinary: resolveCodexBinary(config.codexBinary, engine) } : {}) }
 }
 
 // CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):

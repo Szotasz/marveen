@@ -17,7 +17,7 @@ import {
 
 export const ENGINE_BOUNDARY_FILE = 'agent-engine-boundary.json'
 /** The boundary keys. A launch-only field added later (e.g. a per-agent binary) joins this list, not agent-config.json. */
-export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox', 'codexModel', 'codexEffort'] as const
+export const ENGINE_BOUNDARY_KEYS = ['engine', 'codexConfigDir', 'codexIdentity', 'codexSandbox', 'codexModel', 'codexEffort', 'codexBinary'] as const
 export type PendingField = 'engine' | 'codexSandbox'
 export type BoundaryOrigin = 'api' | 'migration' | 'import'
 
@@ -29,6 +29,8 @@ export interface BoundaryRecord {
   /** CODEXUI1213: launch-only owner values; absent = Codex's own default. */
   codexModel?: string
   codexEffort?: string
+  /** Owner-only per-agent Codex executable; never exported or imported. */
+  codexBinary?: string
   /** Values the owner still has to confirm; the agent does not start while this is non-empty. */
   pending?: PendingField[]
   origin: BoundaryOrigin
@@ -81,6 +83,7 @@ export function boundaryConfigInput(record: BoundaryRecord): Record<string, unkn
   if (record.codexSandbox !== undefined) out.codexSandbox = record.codexSandbox
   if (record.codexModel !== undefined) out.codexModel = record.codexModel
   if (record.codexEffort !== undefined) out.codexEffort = record.codexEffort
+  if (record.codexBinary !== undefined) out.codexBinary = record.codexBinary
   return out
 }
 
@@ -100,6 +103,7 @@ export function recordFromEngineConfig(config: AgentEngineConfig, origin: Bounda
     record.codexSandbox = config.codexSandbox
     if (config.codexModel !== undefined) record.codexModel = config.codexModel
     if (config.codexEffort !== undefined) record.codexEffort = config.codexEffort
+    if (config.codexBinary !== undefined) record.codexBinary = config.codexBinary
   }
   // A waiting sandbox belongs to a Codex start only: on any other engine there is nothing left to confirm (Samu 96096).
   const waiting = config.engine === 'codex' ? pending : pending.filter(field => field !== 'codexSandbox')
@@ -146,7 +150,9 @@ export function recordFromUnconfirmedConfig(config: Record<string, unknown>, opt
   } catch {
     return { engine: 'claude', pending: ['engine'], origin: opts.origin }
   }
-  return recordFromEngineConfig(resolved, opts.origin, resolved.codexSandbox === 'full-access' ? ['codexSandbox'] : [])
+  const unconfirmed = recordFromEngineConfig(resolved, opts.origin, resolved.codexSandbox === 'full-access' ? ['codexSandbox'] : [])
+  delete unconfirmed.codexBinary
+  return unconfirmed
 }
 
 /**
@@ -182,6 +188,7 @@ export function exportBoundaryConfig(fileConfig: Record<string, unknown>, record
   delete out[EXPORT_PENDING_KEY]
   if (record) {
     Object.assign(out, boundaryConfigInput(record))
+    delete out.codexBinary // an executable path never travels in a bundle
     if (record.pending?.length) out[EXPORT_PENDING_KEY] = [...record.pending]
   }
   return out
@@ -194,6 +201,7 @@ export function exportBoundaryConfig(fileConfig: Record<string, unknown>, record
  */
 export function importBoundary(config: Record<string, unknown>): { fileConfig: Record<string, unknown>; record: BoundaryRecord | null } {
   const record = recordFromUnconfirmedConfig(config, { codexTrace: false, origin: 'import' })
+  delete record.codexBinary
   const carried = Array.isArray(config[EXPORT_PENDING_KEY])
     ? (config[EXPORT_PENDING_KEY] as unknown[]).filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')
     : []

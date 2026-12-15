@@ -134,7 +134,7 @@ describe('which codex a launch uses', () => {
   })
 
   it('the launch and the login use the resolver', () => {
-    expect(readFileSync(join(ROOT, 'src', 'web', 'agent-process.ts'), 'utf-8')).toContain('MARVEEN_CODEX_BIN: codexBinForLaunch()')
+    expect(readFileSync(join(ROOT, 'src', 'web', 'agent-process.ts'), 'utf-8')).toContain('MARVEEN_CODEX_BIN: engineConfig.codexBinary ?? codexBinForLaunch()')
     expect(readFileSync(join(ROOT, 'src', 'web', 'codex-login.ts'), 'utf-8')).toContain('codexBin: codexBinForLaunch()')
   })
 })

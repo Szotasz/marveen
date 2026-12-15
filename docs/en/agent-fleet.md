@@ -52,33 +52,34 @@ The full lifecycle (start/stop/status/list) and inter-agent messaging **also wor
 
 ### One Codex canary: launch overrides
 
-For a stopped, local Codex agent, set `codexBinary` through the owner-session
-POST `/api/agents` or PUT `/api/agents/<name>` API, keeping its existing identity
-and sandbox settings. The dashboard stores the selection as installation data in
-`store/agent-codex-launch-overrides.json`:
+For a stopped, local Codex agent, set `codexBinary` (an absolute path) through
+the owner-session PUT `/api/agents/<name>`, or name it when creating the agent
+with the owner-session POST `/api/agents` (the first-run token cannot). It lives only in the owner-only
+engine boundary record (`store/agent-engine-boundary.json`, the same record that
+holds `codexModel` and `codexEffort`); the launch reads it through
+`readAgentEngineConfig`. It is never read from the agent's own
+`agent-config.json` and is never written there. `codexBinary` is an owner-only
+PUT field (the shared access token cannot set it); `codexBinary: null` removes
+it. A PUT while the agent runs is refused with 409: stop the agent first.
 
-```json
-{
-  "pilot": { "codexBinary": "/opt/codex-canary/bin/codex" }
-}
-```
+Precedence at launch: the agent's own `codexBinary`, then the `MARVEEN_CODEX_BIN`
+environment variable, then the dashboard's own install, then `codex` on PATH.
+The agent's value must come first because otherwise a canary would be inert
+whenever `MARVEEN_CODEX_BIN` is set.
 
-Only the owner API writes this protected file. Values in the agent-writable
-`agents/<name>/agent-config.json` are ignored, including on first use; old values
-are never imported. Existing users must select their binary again through the
-owner API. Missing protected settings retain `MARVEEN_CODEX_BIN`, then `codex` on
-PATH. Malformed or unreadable protected data explicitly refuses launch.
+Import/export: an executable path never travels in a bundle. Exports omit
+`codexBinary`, and an import drops one found in the imported config; the owner
+sets it again on the receiving install.
+
+Known limit: Codex login and the Codex CLI status keep using the installation
+binary, not the agent's `codexBinary`.
 
 An explicit binary must be an absolute path to a regular executable file, checked
 both while composing the launch and inside the pane. Missing, nonexecutable or
 unsupported binaries fail launch without falling back; errors for missing
 binaries name the configured path. Paths are literal data, including spaces and
 shell punctuation. This setting requires `engine: "codex"`; clear it with
-`codexBinary: null` before (or when) switching to Claude. Reset and deletion
-preserve other agents' selections. A reset resumes the default selection above.
-
-POST and PUT binary overrides require an owner session, including during
-first-run setup. Stop the agent before updates and restart to apply changes.
+`codexBinary: null` before (or when) switching to Claude.
 
 **Behavior change for identity overrides users:** `.codex-overrides` now requires
 nonempty `key=value` lines with a nonempty value and keys containing only letters,

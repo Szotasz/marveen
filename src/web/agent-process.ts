@@ -3039,7 +3039,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
         // CODEXINSTALL1214: the binary the launcher checks and passes on: the owner's MARVEEN_CODEX_BIN, else the
         // dashboard's own install (.codex-cli), else codex on PATH.
-        env: { ...process.env, MARVEEN_CODEX_BIN: codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+        env: { ...process.env, MARVEEN_CODEX_BIN: engineConfig.codexBinary ?? codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
           MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.

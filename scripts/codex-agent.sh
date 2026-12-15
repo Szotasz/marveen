@@ -147,6 +147,10 @@ codex_home=${1:?CODEX_HOME directory is required}
 workspace=${2:?Agent workspace is required}
 overrides_file=${3:-}
 codex_bin=$(command -v "${MARVEEN_CODEX_BIN:-codex}" || true)
+if [[ "${MARVEEN_CODEX_BIN:-}" == /* ]] && { [ ! -f "$MARVEEN_CODEX_BIN" ] || [ ! -x "$MARVEEN_CODEX_BIN" ]; }; then
+  echo "Codex launch error: configured binary is not a regular executable file: $MARVEEN_CODEX_BIN" >&2
+  exit 1
+fi
 if [ -z "$codex_bin" ] || [ ! -f "$codex_bin" ] || [ ! -x "$codex_bin" ]; then
   echo "Codex launch error: binary is missing or not a regular executable file: ${MARVEEN_CODEX_BIN:-codex}; install >= 0.150 or set MARVEEN_CODEX_BIN" >&2
   exit 1
