@@ -27,6 +27,9 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
     '.claude-oauth-token', '.claude-oauth-token.bak.rotation.20261215T101529Z', '.dashboard-token',
     '.inbound-sig-key', '.vault-key.migrated', 'vault.json', 'agent-package-credential.json',
     '.launch-secrets/x', 'plan-token-launch/x', 'agent-tokens/fo-token', 'oauth-backup-20260813/claude-oauth-token.old',
+    '.channels-pane-auth', 'backups/vault-key-rescue-20260822/vault.json', 'internal/connectors-hu-secrets.txt',
+    'rollback/mainslack1006/env.bak', 'security-forensics/tmux-sendkeys.log',
+    'backups/claudeclaw-pre-dbsize-20261202-220745.db', 'internal/x',
   ]
 
   for (const f of SECRETS) {
@@ -37,10 +40,26 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
     })
   }
 
+  // Read rules are path globs: `**` any depth, `*` within one path segment.
+  const readDeny = p.filesystem.deny
+    .filter(r => r.startsWith('Read(${PROJECT_ROOT}/store/'))
+    .map(r => new RegExp('^' + r.slice('Read(${PROJECT_ROOT}/'.length, -1)
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$'))
+  for (const f of SECRETS) {
+    it(`denies store/${f} to the Read tool`, () => {
+      expect(readDeny.some(re => re.test(`store/${f}`))).toBe(true)
+    })
+  }
+
   it('every Read deny on store/ resolves to the absolute // form', () => {
     const reads = p.filesystem.deny.filter(r => r.startsWith('Read(${PROJECT_ROOT}/store/'))
-    expect(reads.length).toBeGreaterThanOrEqual(11)
+    expect(reads.length).toBeGreaterThanOrEqual(16)
     for (const r of reads) expect(resolveProfilePlaceholders(r, ctx)).toMatch(/^Read\(\/\/.+\/store\/.+\)$/)
+  })
+
+  it('denies the vault-key rescue copy and the connectors secrets by name, also from inside store/', () => {
+    expect(bashDenied('cat backups/vault-key-rescue-20260822/vault.json')).toBe(true)
+    expect(bashDenied('cat internal/connectors-hu-secrets.txt')).toBe(true)
   })
 
   it('denies a recursive grep over store/', () => {
