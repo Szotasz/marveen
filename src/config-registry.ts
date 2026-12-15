@@ -1133,7 +1133,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     default: 0,
     min: 0,
     max: 120,
-    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy körben dolgozza fel őket (kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
+    description: 'A fő ágenst a neki jött, NEM sürgős ügynök-üzenetek csak akkor ébresztik, ha a legrégebbi már ennyi perce vár: addig gyűlnek, és egy ébresztéssel legfeljebb 10 üzenetet kap meg (a többi a következő ébresztésnél jön; kevesebb kör, kevesebb token). A sürgős, a rendszer- és a gazda-üzenet, valamint a magas prioritású sor azonnal ébreszt. A gazda bármely üzenete közben is mindent felvesz. 0 = kikapcsolva (a korábbi viselkedés: kb. 10 másodperc után ébreszt).',
     module: 'system',
     secret: false,
     requiresRestart: false,
