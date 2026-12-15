@@ -208,7 +208,7 @@ describe('INBOX_NUDGE_BATCH_MINUTES at the tick: the setting reaches the 20 s bo
 
   it('B2 a row above normal (urgent, system) beside a young normal row nudges at once', async () => {
     m.batchMinutes = 15
-    m.pending = [{ ...row(6, 'tarsugynok', 30), urgent: 1 }, row(5, 'tarsugynok', 10 * MIN)]
+    m.pending = [Object.assign(row(6, 'tarsugynok', 30), { urgent: 1 }),row(5, 'tarsugynok', 10 * MIN)]
     await W.runInboxNudgeTick()
     expect(m.sends.length).toBe(1)
   })
