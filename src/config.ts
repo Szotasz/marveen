@@ -187,6 +187,9 @@ export const SLACK_CHANNEL_ID = env['SLACK_CHANNEL_ID'] ?? ''
 // text like "owner channels".
 export const OWNER_NAME_PLACEHOLDER = 'Owner'
 export const OWNER_NAME = env['OWNER_NAME'] ?? OWNER_NAME_PLACEHOLDER
+// HEARTBEATMAILCMD1215: the command the heartbeat round reads recent unread mail with, for an install that does
+// not use the search_emails MCP tool (e.g. its own OAuth script). Empty: the default MCP instruction.
+export const HEARTBEAT_MAIL_CHECK = (env['HEARTBEAT_MAIL_CHECK'] ?? '').trim()
 // Shared Google Drive folder ID the fleet writes deliverables into. Empty by
 // default (distribution-safe: no owner-specific folder is baked into a fresh
 // install's generated agent CLAUDE.md). The generator reads the setting through
