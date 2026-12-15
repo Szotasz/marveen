@@ -232,11 +232,20 @@ export async function postApprovalToTelegramBot(approval: Approval, lang: Approv
     const approveNonce = randomBytes(16).toString('hex')
     const rejectNonce = randomBytes(16).toString('hex')
     let sent: SentMessage
+    const send = () => deps.api(route.token, 'sendMessage', {
+      chat_id: route.owner, text,
+      reply_markup: { inline_keyboard: [[{ text: t.approve, callback_data: `a:${approveNonce}` }, { text: t.reject, callback_data: `r:${rejectNonce}` }]] },
+    }) as Promise<SentMessage>
     try {
-      sent = await deps.api(route.token, 'sendMessage', {
-        chat_id: route.owner, text,
-        reply_markup: { inline_keyboard: [[{ text: t.approve, callback_data: `a:${approveNonce}` }, { text: t.reject, callback_data: `r:${rejectNonce}` }]] },
-      }) as SentMessage
+      try {
+        sent = await send()
+      } catch (err) {
+        // A TypeError is fetch failing before Telegram answered (connect ETIMEDOUT), so nothing was sent and one retry
+        // cannot double the post. An API error or a timeout (the message may be out) is not retried.
+        if (!(err instanceof TypeError)) throw err
+        await new Promise((r) => setTimeout(r, 1000))
+        sent = await send()
+      }
     } catch (err) {
       logger.warn({ approvalId: approval.id, category: approval.category, err: errText(err) }, 'approval bot: the Telegram approval post failed (the dashboard decides)')
       return 'send_failed'

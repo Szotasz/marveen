@@ -36,11 +36,12 @@ function request(spec: AgentSpecV1 = SPEC, category = 'agent_create'): Approval 
 }
 
 type Call = { token: string; method: string; params: Record<string, unknown> }
-function fake(opts: { settings?: Record<string, string>; token?: string | null; mainToken?: string | null; sendFails?: boolean; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
+function fake(opts: { settings?: Record<string, string>; token?: string | null; mainToken?: string | null; sendFails?: boolean; networkFailsFirst?: number; agentTokens?: Array<{ agent: string; token: string }> } = {}) {
   const calls: Call[] = []
   const alerts: string[] = []
   const updates: Record<string, unknown>[] = []
   let nextMessageId = 500
+  let networkFailsLeft = opts.networkFailsFirst ?? 0
   const settings: Record<string, string> = { APPROVAL_TELEGRAM_BOT: 'on', APPROVAL_TELEGRAM_OWNER_ID: OWNER, ...opts.settings }
   const deps: TelegramApprovalDeps = {
     setting: (k) => settings[k] ?? '',
@@ -53,6 +54,7 @@ function fake(opts: { settings?: Record<string, string>; token?: string | null; 
       if (method === 'getMe') return { id: BOT, is_bot: true, username: 'approval_bot' }
       if (method === 'sendMessage') {
         if (opts.sendFails) throw new Error('Telegram API sendMessage 403: Forbidden: bot was blocked by the user')
+        if (networkFailsLeft > 0) { networkFailsLeft--; throw new TypeError('fetch failed') }
         return { message_id: nextMessageId++, chat: { id: Number(params.chat_id), type: 'private' }, from: { id: BOT, is_bot: true }, text: String(params.text), reply_markup: params.reply_markup }
       }
       if (method === 'getUpdates') return updates.filter((u) => (u.update_id as number) >= Number(params.offset))
@@ -225,6 +227,25 @@ describe('the post', () => {
     expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('send_failed')
     expect(getApprovalTelegramPost(a.id)).toBeUndefined()
     expect(getApproval(a.id)!.status).toBe('pending')
+  })
+  it('fetch failing before Telegram answered (TypeError) is retried once: one post, one row', async () => {
+    const f = fake({ networkFailsFirst: 1 })
+    const a = request()
+    expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('posted')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(2)
+    expect(getApprovalTelegramPost(a.id)).toBeDefined()
+  })
+  it('a second network failure is send_failed, with no row and no third try', async () => {
+    const f = fake({ networkFailsFirst: 2 })
+    const a = request()
+    expect(await postAgentCreateToTelegramBot(a, 'hu', f.deps)).toBe('send_failed')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(2)
+    expect(getApprovalTelegramPost(a.id)).toBeUndefined()
+  })
+  it('a Telegram API error is not retried', async () => {
+    const f = fake({ sendFails: true })
+    expect(await postAgentCreateToTelegramBot(request(), 'hu', f.deps)).toBe('send_failed')
+    expect(f.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(1)
   })
 })
 
