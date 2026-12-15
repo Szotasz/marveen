@@ -6,11 +6,21 @@
 //     cannot; when neither can tell, it is fail-closed;
 //   - a blocked install is told so in one line ONLY when the migration's dry run says "would-migrate";
 //   - no Linux channels unit (macOS, Docker) or every unit on always: the migration runs as before.
-import { describe, it, expect } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, afterAll } from 'vitest'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const UPDATE = readFileSync(join(__dirname, '..', '..', 'update.sh'), 'utf8')
 const A = UPDATE.indexOf('gromzo_channels_unit_restart() {')
@@ -27,7 +37,7 @@ interface Case {
 }
 
 function run(c: Case) {
-  const root = mkdtempSync(join(tmpdir(), 'gz-unitguard-'))
+  const root = trackTmp(mkdtempSync(join(tmpdir(), 'gz-unitguard-')))
   const home = join(root, 'home')
   const units = join(home, '.config', 'systemd', 'user')
   const inst = join(root, 'inst')

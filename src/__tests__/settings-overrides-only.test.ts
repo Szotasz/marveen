@@ -2,14 +2,24 @@
 // registry default. The .env can be written without the dashboard's owner check, so it must never loosen a control;
 // the owner's override still applies either way, a loosening one too (Samu 67933). The ignored lines and an unreadable
 // overrides file are made visible: the Settings page, the boot log, and one owner notice per overrides state change.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi, afterAll } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-const SANDBOX = mkdtempSync(join(tmpdir(), 'settings-overrides-only-'))
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const SANDBOX = trackTmp(mkdtempSync(join(tmpdir(), 'settings-overrides-only-')))
 const STORE = join(SANDBOX, 'store')
 const ROOT = join(__dirname, '..', '..')
 
@@ -304,7 +314,7 @@ describe('overrides health: one owner notice per state change (Samu 67962)', () 
 // The two script copies of the store order agree with the store, on real files in a tmp install.
 describe('script parity with the store', () => {
   function install(override: Record<string, string> | 'unreadable' | null, dotenv: Record<string, string>): string {
-    const root = mkdtempSync(join(tmpdir(), 'overrides-only-parity-'))
+    const root = trackTmp(mkdtempSync(join(tmpdir(), 'overrides-only-parity-')))
     mkdirSync(join(root, 'store'))
     if (override === 'unreadable') writeFileSync(join(root, 'store', 'config-overrides.json'), '{ bad')
     else if (override) writeFileSync(join(root, 'store', 'config-overrides.json'), JSON.stringify(override))
