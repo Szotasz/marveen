@@ -5804,8 +5804,9 @@ export function caughtItem(toolName, toolInput, opts = {}, reason = '', out) {
   return words.slice(0, 3).map((w) => w.slice(0, 120)).join(', ') + (strong.length ? '' : ' (vedett utat tartalmazo konyvtar)')
 }
 
-// The caught item goes right after the rule (the first sentence).
-export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${caught}. `) : msg)
+// The caught item goes right after the rule (the first sentence). A credentialed URL in the call (https://user:token@host)
+// is echoed without its userinfo, so a deny text never repeats a secret.
+export const withCaught = (msg, caught) => (caught ? msg.replace('. ', `. Elkapva: ${caught.replace(/(\w+:\/\/)[^\s/@]+@/g, '$1***@')}. `) : msg)
 
 function installFileTrigger(command, opts) {
   scriptDetail = null
