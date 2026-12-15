@@ -1697,6 +1697,8 @@ fi
 # ends ` && ` and carries no `;`, `&`, `|` or backtick between the two (the helper quotes its own output, so a
 # legitimate value never has them). A flag that is set but is not the literal 1 (e.g. a CRLF-saved `1`) logs one line.
 STATE_OBSERVER_ENV=""
+# _node_bin is unset above (line ~1523); resolve it again for this block.
+_node_bin="${_node_bin-$(command -v node || true)}"
 if [ -n "$MAIN_AGENT_STATE_OBSERVER" ] && [ "$MAIN_AGENT_STATE_OBSERVER" != "1" ]; then
   echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER is set but is not the literal 1 (a CRLF-saved .env line?) -- observer off." >> "$INSTALL_DIR/store/channels-failures.log"
 fi
