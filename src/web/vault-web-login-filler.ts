@@ -102,6 +102,12 @@ const OTP_SELECTOR = [
   'iframe[src*="challenges.cloudflare.com"]',
 ].join(', ')
 const OTP_TEXT = /two[- ]factor|2fa|verification code|security code|one[- ]time|ellenőrző kód|biztonsági kód|hitelesítő kód|kétlépcsős|captcha/i
+// A post-password interstitial that still needs the owner to act but shows neither a password field nor an OTP input,
+// so classifyAfterSubmit would otherwise read it as a finished login and close the tab too early (measured on
+// login.microsoftonline.com, Kutato 2026-12-06): a push/number-match approval ("open your Authenticator app and enter
+// the number") and the "Stay signed in?" (KMSI) prompt. Treated as a second factor: the tab is kept open so the owner
+// can approve on the phone and the agent can click through, and a cool-down (not a lock) guards a re-fill.
+const CONTINUE_TEXT = /stay signed in|keep me signed in|bejelentkezve (szeretne|kíván) maradni|maradjon bejelentkezve|approve (the |this )?(sign[- ]?in|request)|open (your |the )?(microsoft )?authenticator|enter the number shown|number shown in|tap the number|hagyja jóvá a bejelentkezési|nyissa meg (a |az )?(microsoft )?authenticator/i
 const ERROR_TEXT = /incorrect|invalid|wrong|failed|not match|hibás|helytelen|érvénytelen|nem megfelelő|sikertelen/i
 
 function originOf(url: string): string | null {
@@ -158,7 +164,7 @@ async function secondFactorShown(page: Page): Promise<boolean> {
     if (await firstVisible(frame, OTP_SELECTOR)) return true
   }
   const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')
-  return OTP_TEXT.test(text)
+  return OTP_TEXT.test(text) || CONTINUE_TEXT.test(text)
 }
 
 // VAULTFALSESUCCESS1211: words a page uses for a login that did not go through, after the form is gone: a failed sign-in,
