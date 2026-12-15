@@ -28,9 +28,15 @@ export function sanitizeAgentName(raw: string): string {
 // companion (agent-message-wrap.ts, 'companion-inbound'). Reserved like the other message-layer ids, so no agent can
 // be created under it.
 export const COMPANION_SENDER_ID = 'desktop-companion'
+// CODEXGROMZOCH1213: the Gromzo bridge's sender ids (gromzo-codex-bridge.ts), in-process only: the messages route
+// refuses both as `from`. GROMZO_OWNER_SENDER_ID is the verified owner's typed text in the owner DM, delivered as
+// 'gromzo-inbound' (the server builds the envelope and escapes the text, as for the companion); GROMZO_SENDER_ID is
+// every other Gromzo message, framed untrusted.
+export const GROMZO_OWNER_SENDER_ID = 'gromzo-owner'
+export const GROMZO_SENDER_ID = 'gromzo'
 
 export const MESSAGE_LAYER_RESERVED_AGENT_IDS: readonly string[] =
-  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID]
+  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID]
 
 // First path segments the agents API serves itself (AGENTROUTERESERVED1114):
 // GET /api/agents/activity, GET /api/agents/status, POST /api/agents/model-suggest,

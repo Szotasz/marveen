@@ -225,10 +225,14 @@ describe('which call site asks which predicate (source pin, every route file)', 
     expect(src('operator-access.ts')).toContain('!bridgeOwner(auth, req)')
   })
   it('the agent, channel, plan, provider and connector gates take the owner gate; only agent create, channel setup and a channel\'s first pairing approve take the first-run setup', () => {
-    for (const [f, owner, first] of [['agents.ts', 23, 3] /* MAINAUTHSWITCH1107: + the main auth switch; HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass) */, ['connectors.ts', 12, 0] /* MAINAUTH1107: + agent-*-api-key writes; VAULTWRITEGATE1204: + overwriting an existing secret, + deleting a secret */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
+    for (const [f, owner, first] of [['agents.ts', 27, 3] /* CODEXOPEN1214: + the Codex create default (full-access with the owner session, relay without); MAINAUTHSWITCH1107: + the main auth switch; HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass); CODEXCONFHATAR1212: + the engine boundary review (owner only, no first-run pass); CODEXLOGIN1213: + a Codex agent's login, the codex-login route (owner only, no first-run pass: sign-in material); CODEXMODELPICK1214: + the Codex model list (owner only, no first-run pass: it reads the owner's Codex folder) */, ['connectors.ts', 12, 0] /* MAINAUTH1107: + agent-*-api-key writes; VAULTWRITEGATE1204: + overwriting an existing secret, + deleting a secret */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, owner, first])
     }
     expect(src('agents.ts')).toContain("firstPairing ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'first-pairing') : mayActAsOwner(ctx.auth, req)")
+    // CODEXLOGIN1213: the Codex login route takes the plain owner gate, ahead of the agent lookup
+    // CODEXMODELPICK1214: the Codex model list takes the plain owner gate, before the agent name or any file is read
+    expect(src('agents.ts')).toMatch(/if \(path === '\/api\/codex\/models' && method === 'GET'\) \{\n\s+if \(!mayActAsOwner\(ctx\.auth, req\)\) \{\n\s+refuseOwner\(res, 'The Codex model list needs[^\n]*\n\s+return true\n\s+\}\n\s+let agentHome/)
+    expect(src('agents.ts')).toMatch(/if \(codexLoginMatch\) \{[\s\S]{0,600}?if \(!mayActAsOwner\(ctx\.auth, req\)\) \{\n\s+refuseOwner\(res, 'The Codex login of an agent needs[^\n]*\n\s+return true\n\s+\}\n\s+if \(isMainChannelsAgent\(name\)/)
   })
 })
 

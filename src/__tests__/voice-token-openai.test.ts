@@ -290,7 +290,7 @@ describe('the wiring', () => {
   it('the live issuer gives the adapters the call context, in the install\'s zone', async () => {
     const { readFileSync } = await import('node:fs')
     const live = readFileSync(new URL('../web/voice-token-live.ts', import.meta.url), 'utf8')
-    expect(live).toContain('issueVoiceToken(req, { ...base, fetch: providerFetch, call: callContext }),')
+    expect(live).toContain('issueVoiceToken(req, { ...base, fetch: providerFetch, call: callContext, savedVoice: (a) => elevenLabsSavedVoice(a, listDeps) }),')
     expect(live).toContain('buildCallContext(agent, { mainId: MAIN_AGENT_ID, botName: BOT_NAME, listAgents: listAgentNames, displayName: readAgentDisplayName, nowMs: Date.now(), timeZone: APP_TZ })')
   })
 })

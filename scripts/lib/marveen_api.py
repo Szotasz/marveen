@@ -162,6 +162,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   tts <agent> <chat-id> <text-file> [--voice-model <model>]
                 (a voice reply: the file's text, spoken, to the chat through the agent's own channel; exit 0 only when
                  the server confirms the send, and a failed send keeps the file)
+  broadcast <from> <content-file> [--priority high|normal] [--include-stopped] [--dry-run]
+                (the same text to every running agent of the dashboard's list, the sender excluded; the stopped ones are
+                 listed, not sent to, unless --include-stopped. Exit 0 only if every send was accepted; the failed ones
+                 are named: retry them one by one with message, never rerun broadcast)
 A <content-file> is a path, or - for stdin. Write it with your file tool first: never put the text on the command line.
 The keywords are text too: prefer --keywords-file over <keywords> on the command line."""
 
@@ -1015,7 +1019,10 @@ def verb_usage(verb):
             j = i + 1
             while j < len(lines) and lines[j].startswith('                ('):
                 j += 1
-            return '\n'.join(lines[i:j])
+            block = '\n'.join(lines[i:j])
+            # The closing sentence is the one rule a content-file verb's caller must see on a usage error.
+            note = next(l for l in lines if l.startswith('A <content-file>'))
+            return block + '\n' + note if '<content-file>' in block else block
     return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
 
 

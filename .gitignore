@@ -175,3 +175,8 @@ local-hooks/
 # PR 3497: the launch fallback's receipt beside a CLAUDE.md, and the temp files of the restore that writes them
 CLAUDE.md.api-helper-restore.json
 CLAUDE.md*.tmp
+
+# CODEXINSTALL1214: the Codex CLI the dashboard installs (npm ci from scripts/codex-cli), and its swap folders
+/.codex-cli/
+/.codex-cli.tmp-*/
+/.codex-cli.old-*/

@@ -1,10 +1,20 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, isSendInvocation, scriptRunSends } from '../../scripts/email-send-gate.mjs'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 // SCRIPTSENDGATE1020: the sub-agent hard gate recognised a Python sender only
 // by the file name send.py, so a self-written SMTP script under any other name
@@ -27,7 +37,7 @@ const TELETHON_SCRIPT = [
 ].join('\n')
 
 function workdir(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'script-send-gate-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'script-send-gate-')))
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), body)

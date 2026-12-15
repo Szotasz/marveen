@@ -7045,6 +7045,11 @@ def main():
         # Discord: a backslash is a literal the author typed, so no MarkdownV2
         # unescaping.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"gromzo.*__reply$", tool, re.I):
+        # CODEXGROMZOCH1213: a relay-mode Codex agent's Gromzo reply. The dashboard runs this gate itself before
+        # mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text is plain: no
+        # MarkdownV2 unescaping.
+        channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,
     # but this dispatch only ever recognised a tool NAME containing

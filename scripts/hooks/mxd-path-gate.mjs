@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  altReadings, expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -56,6 +56,39 @@ export const MXD_ENV_NAMES = Object.freeze(['MXD_AGENT', 'MXD_AGENT_TOKEN_FILE']
 export const SUPPORT_TOKEN_NAME = 'support-access.token'
 export function supportTokenPaths() {
   return [join(homedir(), '.marveen', 'support', SUPPORT_TOKEN_NAME)]
+}
+
+// CODEXHOMESGATE1213 (Dani's review of #3514, Samu 96794): the per-agent Codex homes (agent-engine.ts codexHomeFor:
+// <install>/store/codex-homes/<name>), where a Codex agent's login (auth.json) lives. A Claude sub-agent has no reason
+// to name them: the dashboard writes the login, the Codex agent's own process reads it, and a relay-mode Codex box
+// hides the folder already. The same rules as for a run dir, read and write alike, with the folder as the protected
+// path. The install root is this file's own (scripts/hooks/ -> two up).
+// CODEXHOMESGATE2-1213 (Abel's second word on #3518): also every Codex home the owner set for an agent (codexConfigDir),
+// wherever it is. Read on every call from the engine boundary store (agent-engine-boundary.ts, the one file the
+// launcher takes it from; the agent's own agent-config.json is no owner word and the launcher ignores it there). A
+// missing or unreadable file, bad JSON or a value the launcher would refuse (resolveCodexConfigDir: absolute, the
+// config-dir whitelist, no `..` segment, no `~`) adds nothing. boundaryFile: tests only.
+export function codexHomesPaths(boundaryFile) {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const out = [join(root, 'store', 'codex-homes')]
+  let agents = null
+  try { agents = JSON.parse(readFileSync(boundaryFile ?? join(root, 'store', 'agent-engine-boundary.json'), 'utf-8'))?.agents } catch { /* adds nothing */ }
+  if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return out
+  for (const record of Object.values(agents)) {
+    const raw = record && typeof record === 'object' ? record.codexConfigDir : undefined
+    if (typeof raw !== 'string' || !isAbsolute(raw)) continue
+    const dir = raw.trim()
+    if (!/^[A-Za-z0-9_./~-]+$/.test(dir) || dir.split('/').includes('..') || dir.includes('~')) continue
+    if (!out.includes(dir)) out.push(dir)
+  }
+  return out
+}
+
+// CODEXGROMZOCH1213 (Dani, #3523 review 6322853427): the Gromzo bridge's spool (store/codex-gromzo/<agent>/spool),
+// where the owner's text waits between mxd's recv and the signed row. A Claude sub-agent has no reason to name it: the
+// dashboard writes and reads it. A net, not the boundary: a replayed entry is an owner row only with the server's HMAC.
+export function codexGromzoPaths() {
+  return [resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'codex-gromzo')]
 }
 
 // Caps: a command is read at most this deep and this wide; past them the narrowed raw rule decides (budgetRule).
@@ -744,25 +777,49 @@ function namesSupportToken(text) {
 }
 
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
-// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths: tests only.
+// opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths, opts.codexGromzoPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
+  // GATEBSNEWLINE1212: the second readings of a backslash-newline (altReadings); a deny in any of them denies
+  for (const r of toolName === 'Bash' ? altReadings(toolInput?.command) : []) {
+    const alt = gateDecision(toolName, { ...toolInput, command: r }, opts)
+    if (alt.deny) return alt
+  }
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
+  const homes = opts.codexHomesPaths ?? codexHomesPaths()
+  const codexBudgetRx = namesRx(homes)
   let texts
   try {
     texts = String(toolName ?? '') === 'Bash' ? [String(input.command ?? '')] : leaves(input)
   } catch (err) {
     if (!(err instanceof BudgetExceeded)) throw err
-    return SUPPORT_BUDGET_RX.test(JSON.stringify(input)) ? { deny: true, reason: 'budget' } : { deny: false }
+    // CODEXHOMESGATE2-1213 (Samu 42329): an input too large to read is judged by every later check's name rule, not
+    // the support token's alone.
+    const text = JSON.stringify(input)
+    return [SUPPORT_BUDGET_RX, codexBudgetRx, GROMZO_SPOOL_BUDGET_RX].some((rx) => rx.test(text)) ? { deny: true, reason: 'budget' } : { deny: false }
   }
   if (texts.some((t) => namesSupportToken(t))) return { deny: true, reason: 'support-token' }
   const token = decideFor(toolName, toolInput, opts, opts.supportTokenPaths ?? supportTokenPaths(), SUPPORT_BUDGET_RX)
-  if (!token.deny) return token
-  return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  if (token.deny) return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
+  const codex = decideFor(toolName, toolInput, opts, homes, codexBudgetRx)
+  if (codex.deny) return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
+  const spool = decideFor(toolName, toolInput, opts, opts.codexGromzoPaths ?? codexGromzoPaths(), GROMZO_SPOOL_BUDGET_RX)
+  if (!spool.deny) return spool
+  return { deny: true, reason: spool.reason === 'ancestor' ? 'gromzo-spool-ancestor' : spool.reason === 'budget' ? 'budget' : 'gromzo-spool' }
 }
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
+// CODEXHOMESGATE2-1213 (Samu 42329): the Codex homes' name rule for a command too deep to read, built from the list:
+// each folder's own name as a whole path part (escaped), so an owner-set home is caught by its relative name too, and
+// ~/.codex is ".codex", never the bare word "codex".
+function namesRx(paths) {
+  const names = [...new Set(paths.map((p) => basename(String(p))).filter((n) => n !== ''))]
+  if (names.length === 0) return /(?!)/
+  const alt = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  return new RegExp(`(?:^|[^A-Za-z0-9_.-])(?:${alt})(?:$|[^A-Za-z0-9_.-])`, 'i')
+}
+const GROMZO_SPOOL_BUDGET_RX = /codex-gromzo/i
 
 // PATHGATESLOWFS1210: the same decision with the real paths resolved in a child against one deadline. A first pass,
 // with nothing resolved, notes every path the decision reads by its real path (a missing real path never ends a pass
@@ -827,10 +884,25 @@ export const DENY_MSG = {
     'fajlnev helyett az allando nevere keress (SUPPORT_TOKEN_FILE).' + LIMIT,
   'support-ancestor': 'support-kapu: rekurziv olvasas (grep -r, rg, find, tar, cp -r, Grep eszkoz) a support-token ' +
     'egy szulo-mappajan: igy a token is beolvasodna. Szukitsd a keresest egy konkret mappara.' + LIMIT,
+  'codex-home': 'codex-kapu (CODEXHOMESGATE1213): a hivas egy Codex-ugynok home-mappajat (store/codex-homes, vagy egy ' +
+    'ugynok egyedi Codex-mappajat) olvasna, ' +
+    'irna vagy mintaval erne el. Ott all a Codex-ugynok belepese (auth.json); sub-agensnek ide nincs ut: a belepest a ' +
+    'dashboard irja, a Codex-ugynok sajat folyamata olvassa. Ha egy Codex-ugynok allapota kell, kerd a fo agenst.' + LIMIT,
+  'codex-ancestor': 'codex-kapu (CODEXHOMESGATE1213): a keresett mappat perjellel add meg (grep -rn MINTA src/ vagy ' +
+    './src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, rg, find, tar, ' +
+    'cp -r, Grep eszkoz) a store/codex-homes egy szulo-mappajan, es perjel nelkuli mappa-argumentumnal a kapu a cwd ' +
+    'bejarasat latja: igy a Codex-belepesek is beolvasodnanak.' + LIMIT,
+  'gromzo-spool': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a hivas a Gromzo-hid spool-mappajat (store/codex-gromzo) ' +
+    'olvasna, irna vagy mintaval erne el. Ott var a gazda szovege a kezbesitesig; sub-agensnek ide nincs ut: a ' +
+    'dashboard irja es olvassa. Ha egy Codex-ugynok Gromzo-allapota kell, kerd a fo agenst.' + LIMIT,
+  'gromzo-spool-ancestor': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a keresett mappat perjellel add meg (grep -rn ' +
+    'MINTA src/ vagy ./src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, ' +
+    'rg, find, tar, cp -r, Grep eszkoz) a store/codex-gromzo egy szulo-mappajan: igy a gazda varakozo szovege is ' +
+    'beolvasodna.' + LIMIT,
 }
 // PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
 // Only on a denial a path decided: an env or entry-point denial reads no real path.
-const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor'])
+const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor', 'gromzo-spool', 'gromzo-spool-ancestor'])
 export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
 
 // One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,

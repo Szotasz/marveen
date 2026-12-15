@@ -2687,6 +2687,37 @@
             <textarea id="agentDesc" rows="4" placeholder="pl. Piackutatást végez, versenytársakat elemez, táblázatos összefoglalókat készít magyarul." data-i18n-placeholder="agents.create.desc_ph"></textarea>
           </div>
           <div class="form-group">
+            <label for="agentEngine" data-i18n="agents.engine.label">Motor</label>
+            <select id="agentEngine">
+              <option value="claude" data-i18n="agents.engine.claude">Claude Code</option>
+              <option value="codex" data-i18n="agents.engine.codex">Codex</option>
+            </select>
+          </div>
+          <div class="form-group" id="agentCodexGroup" hidden>
+            <!-- CODEXINSTALL1214: the Codex CLI on this machine, installed or updated from here (owner session) -->
+            <div class="info-box" id="agentCodexCliBox" style="margin-bottom:10px">
+              <div id="agentCodexCliState" role="status" aria-live="polite" data-i18n="agents.codexCli.checking">A Codex CLI ellenőrzése...</div>
+              <button type="button" class="btn-secondary btn-compact" id="agentCodexCliBtn" hidden style="margin-top:6px"></button>
+            </div>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="agentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="full-access" checked> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="agentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+            </fieldset>
+            <div class="info-box" id="agentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
+            <label for="agentCodexModel" id="agentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="agentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="agentCodexModelPick" hidden></select>
+            <label for="agentCodexEffort" id="agentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="agentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="agentCodexEffortPick" hidden></select>
+            <small id="agentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="agentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="agentCodexPickManual" hidden></button>
+          </div>
+          <div class="form-group" id="agentModelGroup">
             <label for="agentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="agentModel">
               <option value="inherit" data-i18n="agents.model.inherit">Öröklött (alapértelmezett)</option>
@@ -2888,7 +2919,7 @@
               vagy szólj az agent-nek Telegramon, hogy módosítsa.</span>
             </div>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="editAgentModelGroup">
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
@@ -2930,6 +2961,52 @@
               <span data-i18n="agents.deepseek_hint_pre">DeepSeek-V4-Pro nincs konfigurálva.</span> <a href="#" id="deepseekConfigLink" data-i18n="agents.deepseek_link">API kulcs hozzáadása</a> <span data-i18n="agents.deepseek_hint_post">a Vault oldalon.</span>
             </small>
             <div id="modelSuggestionResult" style="display:none;margin-top:8px;font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--surface-hover);color:var(--text-muted)"></div>
+          </div>
+          <div class="form-group" id="editAgentCodexGroup" hidden>
+            <!-- CODEXOPEN1214: the Codex agent's access, Open (full-access) or Closed (relay); the box below follows the choice -->
+            <fieldset class="codex-sandbox-pick" id="editAgentCodexSandboxPick">
+              <legend data-i18n="agents.engine.sandbox_label">Hozzáférés</legend>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="full-access"> <span data-i18n="agents.engine.sandbox_open">Nyitott</span></label>
+              <label class="codex-sandbox-option"><input type="radio" name="editAgentCodexSandbox" value="relay"> <span data-i18n="agents.engine.sandbox_closed">Zárt</span></label>
+              <small id="editAgentCodexSandboxRunning" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.sandbox_running">A hozzáférés csak leállított ügynöknél váltható: előbb állítsd le.</small>
+              <button type="button" class="btn-secondary btn-compact agent-save-section" id="saveCodexSandboxBtn" data-i18n="common.btn.save">Mentés</button>
+            </fieldset>
+            <div class="info-box" id="editAgentCodexLimits" role="note" data-i18n="agents.engine.codex_limits_relay">Zárt mód: az ügynök csak a saját munkamappájába írhat, internete nincs, és nem látja a telepítés titkait, beállításait és a többi ügynök mappáját. A gépen lévő ismert belépő mappákat is elrejtjük előle, de ez a lista nem teljes: más eszközök belépő fájljai olvashatók maradhatnak. A munkamappán belül futtatott parancsait nem ellenőrzi kapu.</div>
+            <label for="editAgentCodexModel" id="editAgentCodexModelLabel" data-i18n="agents.engine.codex_model_label">Codex-modell</label>
+            <input type="text" id="editAgentCodexModel" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="editAgentCodexModelPick" hidden></select>
+            <label for="editAgentCodexEffort" id="editAgentCodexEffortLabel" data-i18n="agents.engine.codex_effort_label" style="margin-top:8px">Gondolkodási szint (effort)</label>
+            <input type="text" id="editAgentCodexEffort" class="input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="A Codex alapértelmezése" data-i18n-placeholder="agents.engine.codex_default_ph">
+            <select id="editAgentCodexEffortPick" hidden></select>
+            <small id="editAgentCodexValueHint" class="codex-pick-note" style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.engine.codex_value_hint">Üresen hagyva a Codex alapértelmezése érvényes. Csak betű, szám, pont, kötőjel és aláhúzás, legfeljebb 64 karakter, és betűvel vagy számmal kezdődik.</small>
+            <!-- CODEXMODELPICK1214: where the drop-down list comes from, and the way back to typing a value -->
+            <small id="editAgentCodexPickSource" class="codex-pick-note" role="note" hidden style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px"></small>
+            <button type="button" class="codex-pick-manual" id="editAgentCodexPickManual" hidden></button>
+            <button class="btn-secondary btn-compact agent-save-section" id="saveCodexLaunchBtn" data-i18n="common.btn.save">Mentés</button>
+            <!-- CODEXLOGIN1213: the agent's own Codex login (device sign-in or an API key from the vault) -->
+            <div id="codexLoginBox" style="margin-top:14px">
+              <label data-i18n="agents.codexLogin.label">Codex-belépés</label>
+              <div id="codexLoginState" role="status" aria-live="polite" style="font-size:12.5px;margin:4px 0 8px;color:var(--text-muted)"></div>
+              <div class="info-box" id="codexLoginNext" role="note" hidden data-i18n="agents.codexLogin.next_step">Következő lépés: a Codex-belépés. Amíg nem lépsz be (böngészőben vagy API-kulccsal), az ügynök nem indul el.</div>
+              <div id="codexLoginDevice" class="info-box" hidden>
+                <div data-i18n="agents.codexLogin.device_steps">Nyisd meg a címet a böngésződben, és írd be ezt a kódot. A kód csak néhány percig érvényes.</div>
+                <a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer" style="display:block;margin:6px 0;word-break:break-all;color:var(--accent)"></a>
+                <code id="codexLoginCode" style="display:inline-block;font-size:16px;letter-spacing:1px;padding:2px 6px;user-select:all"></code>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button class="btn-secondary btn-compact" id="codexLoginDeviceBtn" data-i18n="agents.codexLogin.device_btn">Belépés böngészőben</button>
+                <button class="btn-secondary btn-compact" id="codexLoginCancelBtn" hidden data-i18n="common.btn.cancel">Mégse</button>
+                <button class="btn-secondary btn-compact" id="codexLoginLogoutBtn" hidden aria-describedby="codexLoginLogoutHint" data-i18n="agents.codexLogin.logout_btn">Kilépés</button>
+              </div>
+              <!-- no inline display here: it would override the hidden attribute and show the hint always -->
+              <div id="codexLoginLogoutHint" hidden style="margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.logout_running">A kilépéshez előbb állítsd le az ügynököt: futás közben megtarthatja a Codex-belépését.</div>
+              <label for="codexLoginApiKey" style="margin-top:10px" data-i18n="agents.codexLogin.key_label">API-kulcs</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <input type="password" id="codexLoginApiKey" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="sk-..." data-i18n-placeholder="agents.codexLogin.key_placeholder" style="flex:1;min-width:200px;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-family:monospace;font-size:13px">
+                <button class="btn-secondary btn-compact" id="codexLoginKeyBtn" data-i18n="agents.codexLogin.key_btn">Belépés API-kulccsal</button>
+              </div>
+              <small style="display:block;margin-top:4px;color:var(--text-muted);font-size:12px" data-i18n="agents.codexLogin.key_hint">A dashboard a kulcsot átadja a Codexnek, és a Codex a saját mappájában tárolja. A dashboard nem őrzi meg.</small>
+            </div>
           </div>
           <div class="form-group" id="autoRestartGroup">
             <label data-i18n="agents.settings.auto_restart_label">Automatikus újraindítás</label>
@@ -3025,6 +3102,7 @@
               <span data-i18n="agents.settings.ctx_guard_status_prefix">Állapot:</span> <strong id="cgPhaseDisplay">-</strong> &middot; <span data-i18n="agents.settings.ctx_guard_status_ctx">Kontextus:</span> <strong id="cgPctDisplay">-</strong>
             </div>
             <button class="btn-secondary btn-compact agent-save-section" id="saveContextGuardBtn" style="margin-top:10px" data-i18n="common.btn.save">Mentés</button>
+          </div>
           <div class="form-group" id="idleFlushGroup">
             <label data-i18n="agents.settings.idle_flush_label">Tétlen-ürítés</label>
             <p style="margin:4px 0 10px;font-size:12.5px;line-height:1.5;color:var(--text-muted)" data-i18n="agents.settings.idle_flush_desc">
@@ -3269,7 +3347,6 @@
             <textarea id="editMcpJson" class="code-textarea" rows="8"></textarea>
             <button class="btn-secondary btn-compact agent-save-section" id="saveMcpJsonBtn" data-i18n="common.btn.save">Mentés</button>
           </div>
-        </div>
         </div>
 
         <!-- Tab: Channel -->

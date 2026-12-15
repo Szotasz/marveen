@@ -20,6 +20,8 @@ It understands voice messages too (it transcribes them to text), and it sends an
 
 The channel integration runs as a Claude Code **plugin** (Telegram, Slack, Discord, WhatsApp and Teams plugin). Inbound messages arrive in the `<channel source="..." chat_id="..." user="..." ts="...">` format; the reply goes back through the `reply` tool (with the `chat_id`). Image: `image_path` attribute → read it; other attachment: `download_attachment`.
 
+The main session's launch already carries one `--settings` file (the one that enables the channel plugins). Put your own settings into a settings file the session already loads, such as the install's `.claude/settings.local.json`, and do not add a second `--settings` flag: with two, Claude Code loads only the last one and drops the other without a warning (measured on Claude Code 2.1.346 with hooks).
+
 ### Time handling
 
 The channel `ts` arrives in UTC (Z postfix); display is always converted to the local time zone (Europe/Budapest, CEST/CET). The first step of any time-bound task is to establish the real time.
@@ -50,7 +52,7 @@ details and how it works: [config-reference.md](config-reference.md#telegram_top
 
 ### Slack specifics
 
-Socket Mode connection; in a fleet, take care that several agents do not open parallel connections to the same workspace (otherwise "half" of the inbound events disappear). Thread-reply auto-deliver can optionally be switched on.
+Socket Mode connection; in a fleet, take care that several agents do not open parallel connections to the same workspace (otherwise "half" of the inbound events disappear). Thread-reply auto-deliver can optionally be switched on. The Slack plugin drops every bot message by default; in a channel, a named bot can be let in with the channel's `allowBotIds` list, while in a DM bot messages are always dropped (source: the plugin's `ACCESS.md`).
 
 ### WhatsApp specifics
 

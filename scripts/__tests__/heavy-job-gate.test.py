@@ -21,6 +21,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import signal
@@ -1267,6 +1268,7 @@ def main():
     short_lane()
     file_modes_and_cmd_cut()
     side_lane()
+    side_lane_nested()
     cap_hint()
 
     print()
@@ -2308,7 +2310,7 @@ def sl_switch_off(td, W, switch="0"):
     st = q.line("K", "start")
     ok = (k.returncode == 0 and bool(wl) and not q.ran_before("K", t) and bool(st)
           and "side_lane" not in st and len(tickets) == 1 and "side" not in tickets[0]
-          and not os.path.exists(q.E.lock + ".side"))
+          and not any(os.path.exists(q.E.lock + s) for s in (".side", ".side2", ".side3")))
     return ok, (q.runs(), t, wl, tickets, st, os.path.exists(q.E.lock + ".side"), k.returncode)
 
 
@@ -2379,20 +2381,47 @@ def sl_fifo(td, W):
     return ok, (q.runs(), t, [k1.returncode, k2.returncode])
 
 
-def sl_one_extra(td, W):
-    """At most ONE side job: K1 and K2 both fit, K1 runs 1 s beside the holder;
-    K2 waits for the side lock (not two side jobs at once), then runs beside the holder too."""
-    q = SL(td, W, avail_mb=6000)
+def sl_slots(td, W, avail_mb, names, sec=1.5):
+    """Small jobs (1G) arrive one by one beside the holder (headroom 1600), each runs `sec` seconds
+    (the cases that need several at once pass a longer one: a start takes up to ~0.9 s on a loaded host).
+    Returns (q, run table {name: (start, end)}) after the holder is released and all ended."""
+    q = SL(td, W, avail_mb=avail_mb)
     q.hold()
-    k1 = q.go("K1", SMALL, sec=1.0)
-    q.until(lambda: q.line("K1", "start"))
-    k2 = q.go("K2", SMALL)
-    q.until(lambda: q.line("K2", "finish"))
-    t = q.release_at(0.1)
-    finish([k1, k2])
-    ok = ([k1.returncode, k2.returncode] == [0, 0] and q.order() == ["K1", "K2"] and q.serial()
-          and q.ran_before("K2", t) and q.line("K2", "start").get("side_lane") is True)
-    return ok, (q.runs(), t, [k1.returncode, k2.returncode])
+    ps = []
+    for n in names:
+        ps.append(q.go(n, SMALL, sec=sec))
+        q.until(lambda n=n: q.line(n, "start") or q.line(n, "wait"))
+    q.until(lambda: all(q.line(n, "finish") for n in names), bound=15)
+    q.release_at(0.1)
+    finish(ps)
+    return q, {n: (s, e) for n, s, e in q.runs()}, [p.returncode for p in ps]
+
+
+def sl_three_beside(td, W):
+    """SIDE_SLOTS = 3: K1..K3 run at the same time beside the holder (K3 needs 1024 + 1600 + 2 x 1024 +
+    1000 = 5672 <= 8000); K4 has no free slot and starts only after one of them ended."""
+    q, r, rc = sl_slots(td, W, 8000, ["K1", "K2", "K3", "K4"], sec=4)
+    first_end = min(r["K1"][1], r["K2"][1], r["K3"][1]) if len(r) == 4 else 0
+    slots = sorted(q.line(n, "start").get("side_slot", 0) for n in ("K1", "K2", "K3"))
+    ok = (len(r) == 4 and rc == [0, 0, 0, 0] and max(r["K1"][0], r["K2"][0], r["K3"][0]) < first_end
+          and r["K4"][0] >= first_end and slots == [1, 2, 3] and q.line("K3", "start").get("need_mb") == 5672)
+    return ok, (r, rc, slots)
+
+
+def sl_memory_bounds_slots(td, W):
+    """Slots are not enough: with 4000 MB available K2 needs 1024 + 1600 + K1's 1024 + 1000 = 4648, so it
+    waits until K1 ended (a sibling's headroom counts, like the holder's)."""
+    q, r, rc = sl_slots(td, W, 4000, ["K1", "K2"])
+    ok = len(r) == 2 and rc == [0, 0] and r["K2"][0] >= r["K1"][1] and q.serial()
+    return ok, (r, rc)
+
+
+def sl_two_beside(td, W):
+    """The same two jobs with 4700 MB available (>= 4648): both run at once, in slots 1 and 2."""
+    q, r, rc = sl_slots(td, W, 4700, ["K1", "K2"], sec=4)
+    ok = (len(r) == 2 and rc == [0, 0] and r["K2"][0] < r["K1"][1]
+          and [q.line(n, "start").get("side_slot") for n in ("K1", "K2")] == [1, 2])
+    return ok, (r, rc)
 
 
 def sl_main_counts_side(td, W):
@@ -2425,7 +2454,7 @@ def side_lane():
         E = Env(td)
         p = E.run(["--", "true"], HEAVY_JOB_SIDE_LANE="1")
         check("side lane: a default call (2G) creates no side lock and runs as before",
-              p.returncode == 0 and not os.path.exists(E.lock + ".side")
+              p.returncode == 0 and not any(os.path.exists(E.lock + s) for s in (".side", ".side2", ".side3"))
               and "side_lane" not in [e for e in E.events() if e["event"] == "start"][-1], p.returncode)
     # --- headroom arithmetic: page cache is not counted as usage
     with tempfile.TemporaryDirectory() as td:
@@ -2451,7 +2480,10 @@ def side_lane():
         ("side lane: holder memory.stat unreadable -> not admitted beside", sl_unreadable, ("stat",)),
         ("side lane: MemAvailable unreadable -> not admitted beside", sl_unreadable, ("meminfo",)),
         ("side lane: FIFO: a younger small job that fits does not pass an older one", sl_fifo, ()),
-        ("side lane: at most one side job at a time", sl_one_extra, ()),
+        ("side lane: three slots: three small jobs run beside the holder at once, the fourth waits for a slot",
+         sl_three_beside, ()),
+        ("side lane: a sibling's headroom counts: the second job waits when memory is short", sl_memory_bounds_slots, ()),
+        ("side lane: two small jobs run at once when memory allows (slots 1 and 2)", sl_two_beside, ()),
         ("side lane: the main lane counts the side job's headroom (D waits for K)", sl_main_counts_side, ()),
     )
     for name, fn, args in checks:
@@ -2459,8 +2491,10 @@ def side_lane():
         check(name, ok, info)
 
     mutants = (
-        ("sl-no-headroom", "cap_mb + hr + max(SIDE_RESERVE_MB, reserve)", "cap_mb + max(SIDE_RESERVE_MB, reserve)",
+        ("sl-no-headroom", "cap_mb + hr + side_headroom_mb(skip=slot)", "cap_mb + side_headroom_mb(skip=slot)",
          sl_short, ()),
+        ("sl-ignores-siblings", " + side_headroom_mb(skip=slot)\n", "\n", sl_memory_bounds_slots, ()),
+        ("sl-one-slot", "SIDE_SLOTS = 3 ", "SIDE_SLOTS = 1 ", sl_three_beside, ()),
         ("sl-unreadable-usage-as-0", "    if cur is None or mx is None or file_b is None:\n        return None\n",
          "    if cur is None or mx is None or file_b is None:\n        return 0\n", sl_unreadable, ("stat",)),
         ("sl-unreadable-meminfo", "    if avail is None or need is None or avail < need:\n",
@@ -2571,6 +2605,55 @@ def hint_side_lane(td, py):
     ok = (side_st.get("side_lane") is True and "max_mem_hint" not in side_fin
           and "side_lane" not in q.line("M", "start") and main_fin.get("max_mem_hint") == "256M")
     return ok, (side_st, side_fin, main_fin)
+
+
+def side_lane_nested():
+    """A nested call whose outer job holds a SIDE slot (.side2) while the main lane is held by
+    someone else: verified by token + scope; a wrong token, or the side lane off, is not."""
+    unit, tok = "heavy-job-1-1", "cafe1234"
+    with tempfile.TemporaryDirectory() as td:
+        E = Env(td)
+        marker = os.path.join(td, "ran")
+        fds = []
+        for path, token in ((E.lock, "main0000"), (E.lock + ".side2", tok)):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.write(fd, ("token=%s pid=1 unit=%s since=x label=outer\n" % (token, unit)).encode())
+            fds.append(fd)
+
+        def call(token, side):
+            saved, saved_cg = dict(os.environ), gate.self_cgroup_parts
+            e = E.env(HEAVY_JOB_ACTIVE="1", HEAVY_JOB_TOKEN=token, HEAVY_JOB_SIDE_LANE=side)
+            os.environ.clear()
+            os.environ.update(e)
+            gate.self_cgroup_parts = lambda: ["user.slice", unit + ".scope"]
+            try:
+                rc = gate.main(["--wait-sec", "1", "--", "touch", marker])
+            finally:
+                gate.self_cgroup_parts = saved_cg
+                os.environ.clear()
+                os.environ.update(saved)
+            ev = [e for e in E.events() if e["event"].startswith("nested")]
+            return rc, ev[-1] if ev else None, os.path.exists(marker)
+        rc, ev, ran = call(tok, "1")
+        check("side lane nested: matching token + scope in the .side2 lock -> verified, command runs",
+              rc == 0 and ran and ev and ev["event"] == "nested", (rc, ev, ran))
+        if ran:
+            os.unlink(marker)
+        rc, ev, ran = call("deadbeef", "1")
+        check("side lane nested: a token no lock carries -> refused 73, nested_unverified, command not run",
+              rc == 73 and not ran and ev and ev["event"] == "nested_unverified", (rc, ev, ran))
+        rc, ev, ran = call(tok, "0")
+        check("side lane nested: the side lane off -> the .side2 lock is not read, refused 73",
+              rc == 73 and not ran and ev and ev["event"] == "nested_unverified", (rc, ev, ran))
+        for fd in fds:
+            os.close(fd)
+    # liveGatedJobs() in the dashboard lists the slot locks by hand: it must name the same ones
+    ts = open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "web", "heavy-job-owner.ts")).read()
+    ts_slots = re.findall(r"\$\{paths\.lock\}(\.side\d*)", ts)
+    gate_slots = [p[len(gate.lock_path()):] for p in gate.side_lock_paths()]
+    check("side lane: the dashboard's slot-lock list matches the gate's side_lock_paths()",
+          ts_slots == gate_slots, (ts_slots, gate_slots))
 
 
 def cap_hint():

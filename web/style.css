@@ -2877,6 +2877,18 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .input:focus { border-color: var(--accent); }
 
+/* CODEXMODELPICK1214: the Codex model and effort drop-downs' notes. Their inline display:block beats the UA [hidden]
+   rule and any class rule, so hidden is spelled out with !important; the "type a value instead" switch is a text button. */
+.codex-pick-note[hidden], .codex-pick-manual[hidden] { display: none !important; }
+.codex-pick-manual { display: block; background: none; border: 0; padding: 0; margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.codex-pick-manual:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+/* CODEXOPEN1214: the Open / Closed access choice of a Codex agent: two radios on one row, under a legend like a label. */
+.codex-sandbox-pick { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.codex-sandbox-pick legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; padding: 0; }
+.form-group .codex-sandbox-option { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; margin: 0 18px 0 0; cursor: pointer; }
+.codex-sandbox-option input[disabled] + span { color: var(--text-muted); }
+.codex-sandbox-pick .agent-save-section { display: block; margin-top: 8px; }
+
 .form-group input,
 .form-group textarea,
 .form-group select {
@@ -7640,6 +7652,10 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 8px 0 0;
 }
 .agent-reauth-reason { font-size: 11px; color: #ef4444; font-weight: 600; flex: 1; }
+/* CODEXCONFHATAR1212: the engine boundary banner wraps inside its card instead of running over the next one. */
+.agent-boundary-banner { flex-wrap: wrap; }
+.agent-boundary-banner .agent-reauth-reason { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.agent-boundary-banner .agent-boundary-confirm-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .agent-sharedenv-banner {
   background: color-mix(in srgb, var(--warning, #d4a52c) 12%, transparent);
   border: 1px solid var(--warning, #d4a52c);

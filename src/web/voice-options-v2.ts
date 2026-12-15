@@ -16,7 +16,10 @@
 //   - Gemini models: GET v1beta/models, those with bidiGenerateContent and none of "transcribe", "translate" or
 //     "robotics". Gemini voices: GET v1beta/voices?type=prebuilt, paged (2150 voices on 3 pages). The search word
 //     is matched HERE, on the read list, so it never reaches the provider (Dani 39526 F).
-//   - ElevenLabs: listen only (voice_choice false, no model), the list of voice-options.ts.
+//   - ElevenLabs: the list of voice-options.ts, no model. Listen only, except on a request that carries mxd's
+//     elevenlabs_voice flag (GVOICEELCHOICE1211, contract 42471, 42477, 42479) and only while every configured provider
+//     agent allows the tts.voice_id override (GET /v1/convai/agents/{id}; of its reply ONLY that one boolean is kept,
+//     Dani 42478): then the voices are choosable, in mxd's ElevenLabs shape, the saved one first.
 // Every read is cached for VOICE_LIST_CACHE_MS, bound to the key's fingerprint, and has VOICE_LIST_READ_MS for all its
 // pages; a failed or late read is that provider's error only. The model a request names does not narrow the voices: no provider measured binds a voice to a model.
 //
@@ -28,6 +31,7 @@ import { createHash } from 'node:crypto'
 
 import { logger } from '../logger.js'
 import {
+  ELEVENLABS_AGENT_ID_RE, ELEVENLABS_API, ELEVENLABS_KEY_HEADER, ELEVENLABS_VOICE_SETTING,
   GEMINI_API, GEMINI_KEY_HEADER, OPENAI_API, OPENAI_MODEL_RE, OPENAI_VOICE_RE, VOICE_FIELD_RE, VOICE_LIST_MAX,
   VoiceTokenError, liveVoiceProviders, openAiVoices, pickVoiceProvider,
   type VoiceFetch, type VoiceProviderAdapter, type VoiceTokenFailure,
@@ -73,7 +77,8 @@ export interface VoiceProviderOptionsV2 {
   transcribe_model?: string
 }
 export interface VoiceOptionsV2 { default: string | null; providers: VoiceProviderOptionsV2[] }
-export interface VoiceOptionsV2Request { provider?: string; model?: string; query?: string }
+/** `elevenlabsVoice`: mxd's flag for an app that can choose an ElevenLabs voice (a v3 list request, contract 42479 D0). */
+export interface VoiceOptionsV2Request { provider?: string; model?: string; query?: string; elevenlabsVoice?: boolean }
 
 /** The version 2 reads' cache: one entry per provider, list and key fingerprint. */
 export interface VoiceListsCache { entries: Map<string, { atMs: number; value: unknown }> }
@@ -376,22 +381,98 @@ async function geminiOptions(base: VoiceProviderOptionsV2, key: string | null, r
   return out
 }
 
+/** ElevenLabs' voices in mxd's ElevenLabs shape; what is out of it is counted on a fresh read only (Samu
+ *  6267588182, 2.: a new cache entry is one). Throws a VoiceTokenError. */
+async function elevenLabsFit(key: string, deps: VoiceOptionsV2Deps): Promise<VoiceOption[]> {
+  const before = deps.cache.entry
+  const all = await inTime(elevenLabsVoices(key, deps))
+  const fit = all.filter((v) => VOICE_LISTEN_ID_RE.test(v.id))
+  if (deps.cache.entry !== before) logLeft('elevenlabs', 'voices', { shape: all.length - fit.length, deprecated: 0 })
+  return fit
+}
+
+/** Whether a provider agent allows a client to override the TTS voice: ONLY
+ *  platform_settings.overrides.conversation_config_override.tts.voice_id, and only the boolean true. The rest of the
+ *  reply (the agent's prompt, tools, webhooks) is read past and kept nowhere (Dani 42478). Throws a VoiceTokenError. */
+async function readElevenLabsOverride(key: string, agentId: string, fetch: VoiceFetch): Promise<boolean> {
+  const body = await getJson(fetch, `${ELEVENLABS_API}/v1/convai/agents/${encodeURIComponent(agentId)}`, { [ELEVENLABS_KEY_HEADER]: key })
+  const at = (o: unknown, k: string): unknown => (o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>)[k] : undefined)
+  return at(at(at(at(at(body, 'platform_settings'), 'overrides'), 'conversation_config_override'), 'tts'), 'voice_id') === true
+}
+
+/** One provider agent's override permission: 'on', 'off' (false, missing, any other value, or an agent id out of
+ *  shape) or 'unknown' (the read failed). Only the boolean is cached. Never throws. */
+export async function elevenLabsOverride(key: string, agentId: string, deps: VoiceOptionsV2Deps): Promise<'on' | 'off' | 'unknown'> {
+  if (!ELEVENLABS_AGENT_ID_RE.test(agentId)) return 'off'
+  try {
+    return (await cached(deps, `elevenlabs-override-${agentId}`, key, () => readElevenLabsOverride(key, agentId, deps.fetch))) ? 'on' : 'off'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/** Whether the owner may choose an ElevenLabs voice: one voice serves both provider agents, so every configured one
+ *  must allow the override ('off' wins over 'unknown'). No agent configured: 'off'. Never throws. */
+async function elevenLabsChoosable(key: string, deps: VoiceOptionsV2Deps): Promise<'on' | 'off' | 'unknown'> {
+  const shared = deps.setting('VOICE_LIVE_ELEVENLABS_AGENT_ID').trim()
+  const main = deps.setting('VOICE_LIVE_ELEVENLABS_MAIN_AGENT_ID').trim()
+  if (shared === '') return 'off'
+  const states = await Promise.all((main === '' ? [shared] : [shared, main]).map((id) => elevenLabsOverride(key, id, deps)))
+  return states.includes('off') ? 'off' : states.includes('unknown') ? 'unknown' : 'on'
+}
+
 async function elevenLabsOptions(base: VoiceProviderOptionsV2, key: string | null, req: VoiceOptionsV2Request, deps: VoiceOptionsV2Deps): Promise<VoiceProviderOptionsV2> {
   const out: VoiceProviderOptionsV2 = { ...base }
   if (key === null) return out
+  const configured = deps.setting(ELEVENLABS_VOICE_SETTING).trim()
+  const [voices, choosable] = await Promise.allSettled([
+    elevenLabsFit(key, deps),
+    req.elevenlabsVoice === true ? elevenLabsChoosable(key, deps) : Promise.resolve('off' as const),
+  ])
   try {
-    const before = deps.cache.entry
-    const all = await inTime(elevenLabsVoices(key, deps))
-    const fit = all.filter((v) => VOICE_LISTEN_ID_RE.test(v.id))
-    // Counted on a fresh read only (Samu 6267588182, 2.): a new cache entry is one.
-    if (deps.cache.entry !== before) logLeft('elevenlabs', 'voices', { shape: all.length - fit.length, deprecated: 0 })
-    const picked = pick(fit, '', req.query)
+    if (voices.status === 'rejected') throw voices.reason
+    const fit = voices.value
+    const choice = choosable.status === 'fulfilled' && choosable.value === 'on' && fit.length > 0
+    const picked = pick(fit, choice ? configured : '', req.query)
     out.voices = picked.voices
     if (picked.more) out.voices_more = true
+    if (choice) {
+      out.voice_choice = true
+      // Only a saved voice that is on the live list is shown as chosen (Dani 42470): the call would not have another.
+      if (fit.some((v) => v.id === configured)) out.voice = configured
+    }
   } catch (err) {
     out.error = failure(err)
   }
   return out
+}
+
+/** GVOICEELCHOICE1211: why a saved ElevenLabs voice stayed out of a grant; the log line carries the code only. */
+export const ELEVENLABS_VOICE_SKIPS = ['bad_shape', 'not_on_list', 'list_unavailable', 'override_off', 'override_unknown'] as const
+
+/** The saved voice for one ElevenLabs grant (voice-token.ts ElevenLabsSavedVoice): the voice when it is in shape, on
+ *  the live list exactly, and the provider agent this token is for allows the override; else undefined, with one log
+ *  line naming the reason only (no voice, no name, no provider bytes; Dani 42470). The same caches as the list, one
+ *  read each, no retry. Never throws: the call goes on with the agent's own voice. */
+export async function elevenLabsSavedVoice(args: { key: string; agentId: string; voice: string }, deps: VoiceOptionsV2Deps): Promise<string | undefined> {
+  const skip = (reason: (typeof ELEVENLABS_VOICE_SKIPS)[number]): undefined => {
+    logger.info({ provider: 'elevenlabs', reason }, 'voice token: the saved voice is not used, the agent speaks with its own')
+    return undefined
+  }
+  if (!VOICE_LISTEN_ID_RE.test(args.voice)) return skip('bad_shape')
+  try {
+    const [voices, override] = await Promise.all([
+      elevenLabsFit(args.key, deps).then((v) => v, () => null),
+      elevenLabsOverride(args.key, args.agentId, deps),
+    ])
+    if (override === 'off') return skip('override_off')
+    if (override === 'unknown') return skip('override_unknown')
+    if (voices === null) return skip('list_unavailable')
+    if (!voices.some((v) => v.id === args.voice)) return skip('not_on_list')
+    return args.voice
+  } catch {
+    return skip('list_unavailable')
+  }
 }
 
 /** The answer to one version 2 options request. Throws VoiceTokenError('voice_off') when no provider has a key here
@@ -455,6 +536,12 @@ export async function providerLists(provider: string, key: string, deps: VoiceOp
       transcribe: null,
       voices: voices.status === 'fulfilled' ? voices.value.voices : null,
     }
+  }
+  if (provider === 'elevenlabs') {
+    // GVOICEELCHOICE1211: no model. A permission that cannot be read is list_unavailable, one that is off makes the
+    // list empty, so the save answers not_choosable (42477 (iii)).
+    const [voices, choosable] = await Promise.all([elevenLabsFit(key, deps).then((v) => v, () => null), elevenLabsChoosable(key, deps)])
+    return { models: null, transcribe: null, voices: choosable === 'off' ? [] : choosable === 'unknown' ? null : voices }
   }
   return { models: null, transcribe: null, voices: null }
 }

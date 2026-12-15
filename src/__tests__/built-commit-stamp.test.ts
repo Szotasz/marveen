@@ -3,12 +3,22 @@
 // no git HEAD or no dist/. Before this, only the install/update scripts wrote
 // the stamp, so every manual build left it lying -- and a hand-written stamp
 // is the one thing that can blind update.sh's "git=NEW + dist=OLD" self-heal.
-import { describe, it, expect } from 'vitest'
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, cpSync } from 'node:fs'
+import { describe, it, expect, afterAll } from 'vitest'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, cpSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..', '..')
@@ -17,7 +27,7 @@ const SCRIPT = join(ROOT, 'scripts', 'write-built-commit.cjs')
 // The script resolves the repo root from its OWN location (<root>/scripts/..),
 // so each case gets a throwaway root with the script copied under scripts/.
 function makeRoot(opts: { git: boolean; dist: boolean }): string {
-  const root = mkdtempSync(join(tmpdir(), 'built-stamp-'))
+  const root = trackTmp(mkdtempSync(join(tmpdir(), 'built-stamp-')))
   mkdirSync(join(root, 'scripts'))
   cpSync(SCRIPT, join(root, 'scripts', 'write-built-commit.cjs'))
   if (opts.dist) mkdirSync(join(root, 'dist'))
