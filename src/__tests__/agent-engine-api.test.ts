@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -631,6 +631,19 @@ describe('Codex create from the form, model and effort', () => {
 
   describe('codexBinary (owner-only canary binary)', () => {
     const bin = '/opt/canary/bin/codex'
+    // The boundary record file and every file of the agent's folder, as bytes: a refused PUT must leave all of them.
+    const snapshot = (agent = 'codex-form') => {
+      const files: Record<string, string> = {}
+      const walk = (d: string) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          const p = join(d, e.name)
+          if (e.isDirectory()) walk(p)
+          else if (e.isFile()) files[p] = readFileSync(p).toString('base64')
+        }
+      }
+      walk(agentDir(agent))
+      return { record: readFileSync(join(sandbox, 'store', 'agent-engine-boundary.json')).toString('base64'), files }
+    }
     it('the shared token cannot set it', async () => {
       const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin }, { kind: 'token' } as RouteContext['auth'])
       expect(response.status).toBe(403)
@@ -652,15 +665,35 @@ describe('Codex create from the form, model and effort', () => {
     })
 
     it('a PUT while the agent runs answers 409 and changes nothing', async () => {
+      const before = snapshot()
       vi.mocked(isAgentRunning).mockReturnValue(true)
       try {
         const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin })
         expect(response.status).toBe(409)
         expect(String(response.body.error)).toMatch(/stop/i)
         expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+        // With other fields in the same body: the refusal comes before their writes too.
+        const mixed = await request('/api/agents/codex-form', 'PUT', { codexBinary: bin, claudeMd: '# changed by a refused PUT\n', memoryIsolation: true })
+        expect(mixed.status).toBe(409)
+        expect(String(mixed.body.error)).toMatch(/codexBinary/)
       } finally {
         vi.mocked(isAgentRunning).mockReturnValue(false)
       }
+      expect(snapshot()).toEqual(before)
+    })
+
+    it.each([
+      ['a relative path', 'codex-form', 'bin/codex'],
+      ['a parent segment', 'codex-form', '/opt/../codex'],
+      ['a control character', 'codex-form', '/opt/co\u0007dex'],
+      ['a non-string', 'codex-form', 42],
+      ['a Claude agent', 'plain-form', bin],
+    ])('an invalid value (%s) answers 400 and changes nothing', async (_label, agent, value) => {
+      const before = snapshot(agent)
+      const response = await request(`/api/agents/${agent}`, 'PUT', { codexBinary: value, claudeMd: '# changed by a refused PUT\n' })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/codexBinary/)
+      expect(snapshot(agent)).toEqual(before)
     })
   })
 })

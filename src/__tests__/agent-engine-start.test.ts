@@ -116,12 +116,13 @@ afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 describe('Codex agent start behaviour', () => {
   it('ignores malformed agent-writable binary data on the real start path', async () => {
     vi.stubEnv('MARVEEN_CODEX_BIN', '/opt/default-codex')
-    const path = join(dir, 'agent-config.json')
-    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), codexBinary: { command: 'poison' } }))
-    expect(await startAgentProcess(name)).toMatchObject({ ok: true })
-    expect(launcherCalls()).toHaveLength(1)
-    expect(launcherCalls()[0].env?.MARVEEN_CODEX_BIN).toBe('/opt/default-codex')
-    vi.unstubAllEnvs()
+    try {
+      const path = join(dir, 'agent-config.json')
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), codexBinary: { command: 'poison' } }))
+      expect(await startAgentProcess(name)).toMatchObject({ ok: true })
+      expect(launcherCalls()).toHaveLength(1)
+      expect(launcherCalls()[0].env?.MARVEEN_CODEX_BIN).toBe('/opt/default-codex')
+    } finally { vi.unstubAllEnvs() }
   })
 
   it.each([undefined, '/opt/default-codex'])('router launches and restarts two agents without leaking options (global binary=%s)', async globalBinary => {
