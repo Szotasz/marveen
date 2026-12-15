@@ -277,6 +277,100 @@ export function measureOnly(command, measureHosts) {
   const q = url.indexOf('?')
   return { host: u.hostname, path: u.pathname, query: u.search !== '', queryLength: q === -1 ? 0 : url.length - q - 1 }
 }
+// EGRESSREAD1215: the OPEN READ posture (owner decision, per install). store/egress-allowlist.json
+// `"bash_read_posture": "open"` lets ONE plain fetch of a public host through the Bash gate, like the
+// quarantine-reader's open posture does for WebFetch. A missing file or key, a typo, any other value or type
+// and an unreadable file mean "off": today's behaviour, byte for byte. With it on, the command passes ONLY when
+// it is exactly this shape (anything else is judged by classify() as before):
+//   curl -q [-s -S -sS -Ss -f -I -i --compressed | -m N | --connect-timeout N | --retry N | -X GET|HEAD
+//            | -o /dev/null | -D - | -A <plain text> | -H '<Accept|Accept-Language|Accept-Encoding|User-Agent|
+//            Cache-Control|Range|If-None-Match|If-Modified-Since|Referer>: <plain text>']... <one http(s) URL>
+//   wget --no-config --max-redirect=0 (-O - | -qO- | --spider) [-q -nv -S -T N -t N -U <text> --header=<as above>]... <URL>
+// - the first word is the verb; `-q` / `--no-config` first, so ~/.curlrc / ~/.wgetrc cannot add a body, a header,
+//   a cookie or a config. No redirect is followed (curl without -L, wget with --max-redirect=0): a redirect's
+//   target is not checked, so following it could reach an internal address. No file is written (-o /dev/null only).
+// - headers are an ALLOW-list by name: Authorization, Cookie, X-API-Key, Proxy-Authorization, anything else fails.
+// - no body in any spelling, no -u/-K/-b/-c/-x/--resolve/-e/-w, no stdin, no `@file`.
+// - the shell's own syntax is refused (MEASURE_FORBIDDEN: $ ` ( ) < > | ; & \ { } [ ] * ~ newline): no second
+//   command, no expansion, no redirection. A word that names a secret store (vault, .env, token, secret,
+//   credential, password, key=, api key, bearer, auth, cookie, ssh, aws, pem) refuses the whole command.
+// - the URL is http(s), a plain DNS name (no IP literal, no port, no userinfo), not a private / local / metadata
+//   name (.local .internal .lan .localhost .home.arpa, and the wildcard-DNS services that resolve to any IP:
+//   nip.io, sslip.io, localtest.me ...), and no 32+ character hex/base64 run in the path or query (a token's shape).
+// shortcut: a public DNS name that points at a private IP is not seen (no DNS lookup here), and the token-shape
+// test is a heuristic; the secret-word and shell-syntax fences are the real ones. Upgrade: resolve and check the IP.
+export const READ_LOG = process.env.BASH_EGRESS_READ_LOG || join(ROOT, 'store', 'bash-egress-read.jsonl')
+export const READ_POSTURE_PATH = process.env.BASH_EGRESS_READ_POSTURE || join(ROOT, 'store', 'egress-allowlist.json')
+export function parseReadPosture(raw) {
+  return raw && typeof raw === 'object' && raw.bash_read_posture === 'open' ? 'open' : 'off'
+}
+export function loadReadPosture(path = READ_POSTURE_PATH) {
+  try { return parseReadPosture(JSON.parse(readFileSync(path, 'utf-8'))) } catch { return 'off' }
+}
+const READ_SECRET_WORD = /vault|\.env|token|secret|credential|passw|pwd|\.netrc|\.ssh|\.aws|id_rsa|\.pem|bearer|api[-_]?key|access[-_]?key|private[-_]?key|signature|jwt|session[-_]?id|cookie|(?:^|[^a-z])o?auth(?!or)|[?&;](?:[a-z0-9_-]*[-_])?key=/i
+const READ_URL = /^https?:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9._~!'+,=:@%/-]*)?(?:\?[A-Za-z0-9._~!'+,=:@%/?-]*)?$/
+const READ_DENY_SUFFIX = /\.(?:local|internal|lan|localhost|home\.arpa|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|traefik\.me)$/
+const READ_TOKEN_RUN = /[A-Za-z0-9_+/=]{32,}/g
+const READ_TOKEN_PREFIX = /(?:sk|pk|ghp|gho|ghs|github_pat|xox[abprs]|AKIA|eyJ)[-_A-Za-z0-9]{8,}/
+const READ_HEADER = /^(?:Accept|Accept-Language|Accept-Encoding|User-Agent|Cache-Control|Range|If-None-Match|If-Modified-Since|Referer): ?[A-Za-z0-9 ,;=./:_'+-]{0,200}$/i
+const READ_TEXT = /^[A-Za-z0-9 ._/:-]{1,80}$/
+const READ_N = /^\d{1,3}$/
+const READ_CURL_FLAGS = new Set(['-s', '-S', '-sS', '-Ss', '--silent', '--show-error', '-f', '--fail', '-fsS', '-fS', '-sf', '-I', '--head', '-i', '--include', '--compressed'])
+const READ_CURL_VALUES = new Map([
+  ['-m', (v) => READ_N.test(v)], ['--max-time', (v) => READ_N.test(v)], ['--connect-timeout', (v) => READ_N.test(v)], ['--retry', (v) => READ_N.test(v)],
+  ['-X', (v) => v === 'GET' || v === 'HEAD'], ['--request', (v) => v === 'GET' || v === 'HEAD'],
+  ['-o', (v) => v === '/dev/null'], ['--output', (v) => v === '/dev/null'], ['-D', (v) => v === '-'], ['--dump-header', (v) => v === '-'],
+  ['-A', (v) => READ_TEXT.test(v)], ['--user-agent', (v) => READ_TEXT.test(v)],
+  ['-H', (v) => READ_HEADER.test(v)], ['--header', (v) => READ_HEADER.test(v)],
+])
+const READ_WGET_FLAGS = new Set(['-q', '--quiet', '-nv', '--no-verbose', '-S', '--server-response', '--spider', '-O-', '-qO-', '--output-document=-', '--max-redirect=0'])
+const READ_WGET_VALUES = new Map([
+  ['-O', (v) => v === '-'], ['-T', (v) => READ_N.test(v)], ['-t', (v) => READ_N.test(v)], ['-U', (v) => READ_TEXT.test(v)],
+])
+function readUrlOk(url) {
+  if (!READ_URL.test(url)) return null
+  let u
+  try { u = new URL(url) } catch { return null }
+  if (u.username || u.password || u.port || !VENDOR_HOST.test(u.hostname) || READ_DENY_SUFFIX.test(u.hostname)) return null
+  let where
+  try { where = decodeURIComponent(u.pathname + u.search) } catch { return null }
+  // the secret words again on the DECODED text: %74oken= is token=
+  if (READ_TOKEN_PREFIX.test(where) || READ_SECRET_WORD.test(where)) return null
+  for (const run of where.match(READ_TOKEN_RUN) ?? []) if (/\d/.test(run) && /[A-Za-z]/.test(run)) return null
+  return u
+}
+// { host, path, queryLength } when the command is exactly the open-read shape, null otherwise.
+export function readOnlyFetch(command) {
+  if (typeof command !== 'string') return null
+  const text = command.trim()
+  if (text === '' || MEASURE_FORBIDDEN.test(text) || READ_SECRET_WORD.test(text)) return null
+  const w = shellWords(text)
+  const curl = w[0] === 'curl' && w[1] === '-q'
+  const wget = w[0] === 'wget' && w[1] === '--no-config'
+  if (!curl && !wget) return null
+  const flags = curl ? READ_CURL_FLAGS : READ_WGET_FLAGS
+  const values = curl ? READ_CURL_VALUES : READ_WGET_VALUES
+  let url = null
+  const seen = new Set()
+  for (let i = 2; i < w.length; i++) {
+    const a = w[i]
+    if (flags.has(a)) { seen.add(a); continue }
+    if (wget && a.startsWith('--header=') && READ_HEADER.test(a.slice(9))) continue
+    if (wget && a.startsWith('--user-agent=') && READ_TEXT.test(a.slice(13))) continue
+    if (wget && /^--(?:timeout|tries)=\d{1,3}$/.test(a)) continue
+    const check = values.get(a)
+    if (check) { if (i + 1 >= w.length || !check(w[i + 1])) return null; seen.add(a); i++; continue }
+    if (a.startsWith('-') || url !== null) return null
+    url = a
+  }
+  if (url === null) return null
+  // wget: stdout (or --spider, which writes nothing) and no redirect, else it writes a file / follows a redirect.
+  if (wget && !(seen.has('--max-redirect=0') && (seen.has('--spider') || seen.has('-O-') || seen.has('-qO-') || seen.has('--output-document=-') || seen.has('-O')))) return null
+  const u = readUrlOk(url)
+  if (!u) return null
+  const q = url.indexOf('?')
+  return { host: u.hostname, path: u.pathname, queryLength: q === -1 ? 0 : url.length - q - 1 }
+}
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // One-liner URL schemes: every network scheme libcurl speaks (minus file:, and ipfs:/ipns:, which
 // resolve through a gateway, not the literal host). A one-liner reaches all of them through a curl
@@ -2398,6 +2492,8 @@ const GATE_MSG =
   '(10/8, 172.16/12, 192.168/16, *.local) szabadok. Kulso tartalmat ' +
   'a quarantine-reader sub-ugynokon at kerj le; ha ez egy vendor-API hivas vagy jovahagyott letoltes, a hosztot ' +
   'a gazda veheti fel a store/egress-vendor-hosts.json listara.'
+// Only when the open read posture is on: what shape of plain fetch passes (see EGRESSREAD1215).
+const READ_HINT = ' Nyitott olvasas (bash_read_posture): EGY sima lekeres atmegy: curl -q [-sS -I -m N -A szoveg -H "Accept: ..."] <http(s) URL> vagy wget --no-config --max-redirect=0 -qO- <URL>; torzs, Authorization/Cookie fejlec, valtozo, titok-szo, port, IP, atiranyitas-koveto -L nelkul.'
 function isInvokedDirectly() {
   try { return realpathSync(fileURLToPath(import.meta.url)) === (process.argv[1] ? realpathSync(process.argv[1]) : '') } catch { return false }
 }
@@ -2435,6 +2531,16 @@ if (isInvokedDirectly()) {
       process.exit(0)
     } catch { /* not on record: fall through to classify(), which denies the measure host */ }
   }
+  // EGRESSREAD1215: with `"bash_read_posture": "open"` the plain-fetch shape passes, on record (host, path, query
+  // LENGTH). A log failure falls through to classify(), which denies an external host: no record, no pass.
+  const read = loadReadPosture() === 'open' ? readOnlyFetch(payload?.tool_input?.command) : null
+  if (read) {
+    try {
+      mkdirSync(dirname(READ_LOG), { recursive: true })
+      appendFileSync(READ_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: payload?.cwd ?? process.cwd(), session: payload?.session_id ?? null, host: read.host, path: read.path, query_len: read.queryLength }) + '\n')
+      process.exit(0)
+    } catch { /* not on record: judged below, as with the posture off */ }
+  }
   // The script-file switch is read from the OWNER's file only: an agent's own list cannot set it.
   setScriptFileMode(loadScriptFileMode())
   try {
@@ -2463,7 +2569,7 @@ if (isInvokedDirectly()) {
       appendFileSync(BLOCK_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: process.cwd(), reason: r.reason, hosts: r.hosts, ...(r.file ? { file: r.file } : {}) }) + '\n')
     } catch { /* the deny still stands; a log failure must not turn it into an allow */ }
     const fileNote = r.file ? ` A tiltas oka a(z) ${r.file} szkriptfajl TARTALMA (a benne vagy az argumentumaiban allo kulso URL), nem a parancssor szovege.` : ''
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG}${fileNote} (hoszt: ${r.hosts.join(', ')})` } }))
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG}${loadReadPosture() === 'open' ? READ_HINT : ''}${fileNote} (hoszt: ${r.hosts.join(', ')})` } }))
   }
   process.exit(0)
 }
