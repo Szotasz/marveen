@@ -134,6 +134,8 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
   mellék-sávot, amely alapból be van kapcsolva, lásd lent), `HEAVY_JOB_OLLAMA_UNLOAD=1` (memóriahiánynál
   egyszer kiüríti a betöltött ollama-modelleket; alapból ki van kapcsolva, és maradjon
   is, ha egy ügynök helyi ollama-modellen fut).
+- **`--local-ok TEXT`** (opcionális, 1-200 karakter): miért fut a feladat ezen a gépen; a
+  futás minden naplósorába bekerül `local_ok` mezőként. A kapu nem értelmezi.
 - **Sorrend a FIFO felett:** `--agent` (méltányosság: ugyanaz az ügynök nem veheti el
   kétszer egymás után a zárat, amíg más vár) és `--max-sec N`, N <= 300 (rövid sáv: a
   rövid feladat előzhet, de legfeljebb három egymás után egy várakozó hosszút).
