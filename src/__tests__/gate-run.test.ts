@@ -136,14 +136,18 @@ describe('gate-run.sh, switched ON', () => {
         expect(readFileSync(LOG(), 'utf-8')).toContain('fail-closed: hatarido')
       })
 
-      it('the deadline holds without coreutils timeout on the PATH (a stock macOS)', () => {
-        const PATH = '/usr/bin:/bin'
+      it('the deadline holds without coreutils timeout on the PATH (a macOS that ships none)', () => {
+        // An empty directory as the whole PATH, so no host can put a timeout on it: macOS 27.2.1 ships /usr/bin/timeout
+        // and a Linux has the coreutils one there, so "/usr/bin:/bin" shows this case only on a macOS without one. The
+        // tail, the launcher and this stand-in gate call every tool by its absolute path and need nothing from the PATH.
+        const PATH = join(base, 'empty-path')
+        mkdirSync(PATH, { recursive: true })
         const noTimeout = spawnSync('/bin/sh', ['-c', 'command -v timeout'], { env: { PATH } }).status !== 0
-        const r = run(shell, wired(gate('hang-nt.sh', 'cat >/dev/null; /bin/sleep 30')), '{}', { PATH })
+        const r = run(shell, wired(gate('hang-nt.sh', '/bin/cat >/dev/null; /bin/sleep 30')), '{}', { PATH })
         expect(r.rc).toBe(2)
         expect(r.ms).toBeLessThan((HOOK_TIMEOUT - 0.5) * 1000)
         expect(r.stderr).toContain('hatarido')
-        if (process.platform === 'darwin') expect(noTimeout).toBe(true) // the case this test exists for
+        expect(noTimeout).toBe(true) // the case this test exists for, now on every host
       })
 
       it('a hung gate with a child still answers in time: the child never holds the hook\'s pipe open', () => {

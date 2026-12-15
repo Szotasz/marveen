@@ -1,7 +1,8 @@
 import { readAgentCodexLaunchOverride, readCodexLaunchOverrides, writeAgentCodexLaunchOverride } from '../agent-codex-launch-store.js'
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
-import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
+import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
@@ -33,6 +34,8 @@ import { readUpdatingTrace } from '../agent-package/update.js'
 import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
+import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
+import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import {
@@ -191,7 +194,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { safeJoin } from '../sanitize.js'
+import { safeJoin, sanitizeAgentName } from '../sanitize.js'
 import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
@@ -1243,6 +1246,42 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
 export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
+  // CODEXCONFHATAR1212: the owner's review of the engine boundary store: the agents whose boundary waits for
+  // confirmation, and the values the one-time move carried over from the agents' old files. Names and values only.
+  if (path === '/api/engine-boundary/review' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The engine boundary review needs the dashboard login (an owner session).')
+      return true
+    }
+    const store = readEngineBoundaryStore()
+    if (!store.ok) { json(res, { error: 'The engine boundary store is unreadable' }, 500); return true }
+    json(res, engineBoundaryReview(store))
+    return true
+  }
+
+  // CODEXMODELPICK1214: the Codex models and efforts the agent forms offer as drop-downs. GET /api/codex/models, with
+  // ?agent=<name> from the editor: that agent's own Codex home first, else the dashboard's own (CODEX_HOME or ~/.codex).
+  // No path comes from the request; only the listed models' slug, name and efforts, the source kind and fetched_at
+  // leave the server (codex-models.ts). Owner-only: the install home is the owner's signed-in Codex folder.
+  if (path === '/api/codex/models' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex model list needs the dashboard login (an owner session).')
+      return true
+    }
+    let agentHome: string | null = null
+    const agent = url.searchParams.get('agent')
+    if (agent !== null && agent !== '') {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(agent) || isMainChannelsAgent(agent) || !existsSync(agentDir(agent))) {
+        json(res, { error: 'Agent not found' }, 404)
+        return true
+      }
+      const engineConfig = readAgentEngineConfigSafe(agent)
+      if (engineConfig.engine === 'codex' && engineConfig.codexConfigDir) agentHome = engineConfig.codexConfigDir
+    }
+    json(res, codexModelList(agentHome, installCodexHome()))
+    return true
+  }
+
   // Lists every model the dashboard is willing to serve up to an agent.
   // Claude IDs are static. DeepSeek is gated behind a vault secret because
   // the agent-process launcher reads the key from there at start time --
@@ -1653,10 +1692,17 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
-    const launchFields = ['codexBinary'].filter(field => data?.[field] !== undefined)
-    if (launchFields.length && !mayActAsOwner(ctx.auth, req)) {
-      json(res, { ...OWNER_SESSION_REQUIRED, error: 'Codex launch overrides need the dashboard login (an owner session).', fields: launchFields }, 403)
-      return true
+    // CODEXUI1213: the form never sends a Codex home path; without one, the server gives the agent its own
+    // (codexHomeFor, by the sanitized id createAgentFromSpec uses). An API caller's codexConfigDir still applies.
+    if (data && data.engine === 'codex' && data.codexConfigDir === undefined) {
+      const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+      if (id) data.codexConfigDir = codexHomeFor(id)
+    }
+    // CODEXOPEN1214 (owner decision 12-14): a new Codex agent is open by default. A create that names no codexSandbox
+    // gets 'full-access' with the owner's session, and 'relay' without it (the first-run token), so the owner-only rule
+    // below is unchanged. The record written is explicit, so an existing agent keeps its stored profile.
+    if (data && data.engine === 'codex' && (data.codexSandbox === undefined || data.codexSandbox === null)) {
+      data.codexSandbox = mayActAsOwner(ctx.auth, req) ? 'full-access' : 'relay'
     }
     let engineConfig
     try {
@@ -1664,8 +1710,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (launchFields.length) readCodexLaunchOverrides()
     }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
-    // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
+    // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
+    // without a sandbox, whether it asks for it or not.
     if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
       return true
@@ -2499,6 +2545,74 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
+  // CODEXLOGIN1213 (CODEXCHGATE1213 D): the Codex login of a Codex agent, in its own Codex home.
+  //   GET    /api/agents/:name/codex-login            -> { loggedIn, device }   (never a key, never auth.json content)
+  //   POST   /api/agents/:name/codex-login/device     -> starts device auth, { url, code } for the owner's browser
+  //   DELETE /api/agents/:name/codex-login/device     -> stops a waiting device login
+  //   POST   /api/agents/:name/codex-login/api-key    -> { apiKey }: the typed key goes to codex's stdin, never stored
+  //   DELETE /api/agents/:name/codex-login            -> `codex logout` in the home (CODEXLOGOUT1213); a stopped agent only
+  // Owner-only, before any lookup: the device code and the API key are sign-in material, and the login binds the agent
+  // to an account of the caller's choosing.
+  const CODEX_API_KEY_MAX = 1024
+  const codexLoginMatch = path.match(/^\/api\/agents\/([^/]+)\/codex-login(?:\/(device|api-key))?$/)
+  if (codexLoginMatch) {
+    const name = decodeURIComponent(codexLoginMatch[1])
+    const sub = codexLoginMatch[2] ?? ''
+    const allowed = (sub === '' && (method === 'GET' || method === 'DELETE')) || (sub === 'device' && (method === 'POST' || method === 'DELETE')) || (sub === 'api-key' && method === 'POST')
+    if (!allowed) { json(res, { error: 'Method not allowed' }, 405); return true }
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex login of an agent needs the dashboard login (an owner session).')
+      return true
+    }
+    if (isMainChannelsAgent(name) || !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    const engineConfig = readAgentEngineConfigSafe(name)
+    if (engineConfig.engine !== 'codex' || !engineConfig.codexConfigDir) {
+      json(res, { error: 'This agent does not run on Codex.' }, 400)
+      return true
+    }
+    // A shared seat (codexIdentity=overrides) is one home for several agents: a login there would sign them all in.
+    if (engineConfig.codexIdentity === 'overrides') {
+      json(res, { error: 'This agent uses a shared Codex home; its login is not changed from here.' }, 400)
+      return true
+    }
+    const home = engineConfig.codexConfigDir
+    try {
+      if (sub === '' && method === 'DELETE') {
+        // CODEXLOGOUT1213: a running Codex may keep its sign-in in memory, so "signed out" would not be true until it
+        // stops; the sign-out waits for a stopped agent.
+        if (isAgentRunning(name)) { json(res, { error: 'Stop the agent first: a running agent may keep its Codex login until it stops.' }, 409); return true }
+        const r = await codexLogout(home)
+        json(res, r.ok ? { ok: true, loggedIn: false } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+        return true
+      }
+      // CODEXLOGOUT1213 (Samu 97176): running tells the page BEFORE the click that the sign-out needs a stopped agent
+      if (sub === '') { json(res, { ...codexLoginStatus(home), running: isAgentRunning(name) }); return true }
+      if (sub === 'device' && method === 'DELETE') { json(res, { ok: true, cancelled: cancelCodexDeviceLogin(home) }); return true }
+      if (sub === 'device') {
+        const device = await startCodexDeviceLogin(home)
+        json(res, { ok: device.status === 'pending', device }, device.status === 'pending' ? 200 : 502)
+        return true
+      }
+      const raw = await readBodyOrRefuse(req, res)
+      if (raw === null) return true
+      let data: unknown
+      try { data = JSON.parse(raw.toString() || '{}') } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+      const fields = checkConfigPutFields(data, ['apiKey'])
+      if (!fields.ok) { json(res, { error: fields.message, rejected: fields.rejected, known: ['apiKey'] }, 400); return true }
+      // the key typed on the owner's page (Marveen 96823: as a Claude Code agent's key); no answer or log line names it
+      const given = (data as { apiKey?: unknown }).apiKey
+      const apiKey = typeof given === 'string' ? given.trim() : ''
+      if (!apiKey) { json(res, { error: 'apiKey is required: the Codex API key.' }, 400); return true }
+      if (apiKey.length > CODEX_API_KEY_MAX) { json(res, { error: `The API key is longer than ${CODEX_API_KEY_MAX} characters.` }, 400); return true }
+      const r = await codexApiKeyLogin(home, apiKey)
+      json(res, r.ok ? { ok: true, loggedIn: true } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+    } catch (err) {
+      logger.error({ name, err: (err as Error).message }, 'codex login failed')
+      json(res, { error: (err as Error).message }, 500)
+    }
+    return true
+  }
+
   // POST /api/agents/:name/auth/init -- trigger /login in the agent's tmux,
   // wait a few seconds for the auth URL to appear, then scrape it back.
   const authInitMatch = path.match(/^\/api\/agents\/([^/]+)\/auth\/init$/)
@@ -3068,8 +3182,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const body = await readBody(req)
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
-      engine?: AgentEngine; codexConfigDir?: string
-      codexBinary?: unknown
+      engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
+      codexModel?: unknown; codexEffort?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3132,39 +3246,47 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
+    let currentBoundary
+    try { currentBoundary = readAgentEngineConfig(name) } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
-      data.codexBinary !== undefined
-    if (engineUpdate && isAgentRunning(name)) {
-      json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true
-    }
+      data.codexSandbox !== undefined || data.codexIdentity !== undefined
     let nextEngineConfig
     try {
       nextEngineConfig = validateAgentEngineConfig(name, {
-        ...currentEngineConfig,
-        // Only installation data can supply the current binary; ignore raw agent fields.
-        codexBinary: engineUpdate ? readAgentCodexLaunchOverride(name).codexBinary : undefined,
-        codexIdentity: currentEngineConfig.codexIdentity === 'seat' ? undefined : currentEngineConfig.codexIdentity,
-        codexSandbox: currentEngineConfig.codexSandbox === 'relay' ? undefined : currentEngineConfig.codexSandbox,
+        ...withoutBoundaryKeys(currentEngineConfig),
+        ...boundaryConfigInput(recordFromEngineConfig(currentBoundary, 'api')),
         ...data,
       })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
     if (engineUpdate) {
+      if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
       if (nextEngineConfig.engine === 'codex') {
         try {
           const mcpJson = join(agentDir(name), '.mcp.json')
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
           const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
-          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
-      try { writeAgentCodexLaunchOverride(name, nextEngineConfig.codexBinary ?? null) }
-      catch (err) { json(res, { error: (err as Error).message }, 500); return true }
-      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({
-        ...currentEngineConfig, ...nextEngineConfig,
-        codexBinary: nextEngineConfig.codexBinary,
-      }), null, 2))
+      // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
+      // field (the owner's explicit confirmation); a PUT of another engine field leaves it pending.
+      const stillPending = (currentBoundary.pending ?? []).filter(field => data[field] === undefined)
+      // The record keeps its origin unless this PUT sets one of the values a move or an import carried (engine, home,
+      // identity): confirming only the sandbox leaves those values the move's, and the review list keeps showing them.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
+      atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
+    } else if (data.codexModel !== undefined || data.codexEffort !== undefined) {
+      // CODEXUI1213: the model and the effort are launch-only. They change no home, sandbox or identity, so no stop and
+      // no preflight: the store record takes them and the next start uses them. Pending and origin stay as they were.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, previous ?? 'api', currentBoundary.pending ?? []))
     }
 
     if (data.memoryIsolation !== undefined) {
@@ -3362,6 +3484,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       writeAgentCodexLaunchOverride(name, null)
       rmSync(dir, { recursive: true, force: true })
     })
+    // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
+    try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true

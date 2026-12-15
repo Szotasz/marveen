@@ -1,4 +1,6 @@
-import { CHANNEL_TOKEN_UNSET, codexRelayDir } from './agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, codexHomeLoggedIn, codexLoginMissingError, codexRelayDir } from './agent-engine.js'
+import { codexBinForLaunch } from './codex-cli.js'
+import { engineBoundaryPendingError } from './agent-engine-boundary.js'
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, mkdtempSync, unlinkSync, readlinkSync, openSync, fstatSync, readSync, closeSync, fchmodSync, constants, constants as fsConstants } from 'node:fs'
 import { encodeClaudeProjectDir, latestSession, projectDirHasSession } from '../claude-project-dir.js'
 import { join, dirname, resolve } from 'node:path'
@@ -45,7 +47,8 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -2506,6 +2509,22 @@ export function agentRunState(name: string): AgentRunState {
   }
 }
 
+// CODEXGROMZOCH1213: the bridge lives in the dashboard process, so a dashboard restart drops it while the Codex agent
+// keeps running. At boot every running Codex agent with Gromzo on (either profile, CODEXOPEN1214) gets its bridge
+// back; mxd kept the messages that came meanwhile in its queue.
+export function resumeGromzoCodexBridges(): void {
+  for (const name of listAgentNames()) {
+    try {
+      const engine = readAgentEngineConfig(name)
+      if (engine.engine === 'codex' && readAgentGromzo(name) && isAgentRunning(name)) {
+        startGromzoCodexBridge(name)
+      }
+    } catch (err) {
+      logger.warn({ err, name }, 'gromzo codex bridge: resume skipped for this agent')
+    }
+  }
+}
+
 export function isAgentRunning(name: string): boolean {
   return agentRunState(name) === 'running'
 }
@@ -2760,6 +2779,16 @@ export function rewriteAgentClaudeMdOnStart(name: string, profile: ProfileTempla
   ensureSoulSection(name)
 }
 
+// PREFIXCACHE1213: opt-in per agent (a marker file in its dir) for the CLI's --exclude-dynamic-system-prompt-sections, which moves
+// cwd/env/memory paths/git status out of the system prompt so a fresh session can read the prompt prefix from cache. A trial
+// switch: remove the file to go back. shortcut: the dashboard start path and the sub-agent respawn in scripts/watchdog.sh carry
+// it; these do not (add the flag there if the trial is kept): the remote launch (ssh-tmux.ts), the worker launch
+// (agent-worker.ts) and every main-session respawn (channel-monitor.ts, stuck-modal-guard.sh, channels.sh (two places) and
+// channel-watchdog.sh).
+export function excludeDynamicPromptFlag(name: string): string {
+  return existsSync(join(agentDir(name), '.exclude-dynamic-prompt')) ? '--exclude-dynamic-system-prompt-sections ' : ''
+}
+
 // CODEMODEFLAG1119: the launch piece for the per-agent Code Mode switch. Empty when off: the variable is then only
 // unset (unsetTokens in startAgentProcess), so an agent without codeMode launches exactly as before apart from that.
 export function codeModeLaunchEnv(enabled: boolean): string {
@@ -2977,12 +3006,22 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   // Dispatch before Claude authentication, plans, rotation or model resolution.
   try {
     const engineConfig = readAgentEngineConfig(name)
+    // CODEXCONFHATAR1212: a boundary value the owner has not confirmed stops the start, on both engines.
+    if (engineConfig.pending?.length) {
+      logger.warn({ name, pending: engineConfig.pending }, 'agent start refused: engine boundary waits for the owner')
+      return { ok: false, error: engineBoundaryPendingError(engineConfig.pending) }
+    }
     if (engineConfig.engine === 'codex') {
-      validateAgentEngineConfig(name, { ...readJsonObjectForWrite(join(dir, 'agent-config.json')), codexBinary: engineConfig.codexBinary })
+      validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
       if (name === MAIN_AGENT_ID || agentHasChannel(name) || readAgentExtraChannels(name).length) {
         return { ok: false, error: 'Codex agents cannot own channel bindings' }
       }
       if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+      // CODEXUI1213: no start without a login in the agent's Codex home (only the file's presence is checked).
+      if (!codexHomeLoggedIn(engineConfig.codexConfigDir!)) {
+        logger.warn({ name }, 'codex agent start refused: no Codex login in its home')
+        return { ok: false, error: codexLoginMissingError(engineConfig.codexConfigDir!) }
+      }
       // MCPJSON0600-1121: the Codex branch returns before the Claude-path narrowing below, and scaffoldAgentDir reads
       // this file's servers into the Codex home -- so a pre-fix 0644/0664 .mcp.json is narrowed here too, first.
       if (tightenMcpJsonMode(join(dir, '.mcp.json'))) {
@@ -2997,16 +3036,20 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         : [join(PROJECT_ROOT, 'scripts/codex-agent.sh'), engineConfig.codexConfigDir!, dir]
       const command = `${CHANNEL_TOKEN_UNSET} && ${execFileSync('bash', launcherArgs, {
         encoding: 'utf-8', timeout: 10000,
-        env: {
-          ...process.env,
-          ...(engineConfig.codexBinary ? { MARVEEN_CODEX_BIN: engineConfig.codexBinary } : {}),
-          MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
-        },
+        // CODEXUI1213: the model and the effort from the store record; empty = not set, so an inherited value never applies.
+        // CODEXINSTALL1214: the binary the launcher checks and passes on: the owner's MARVEEN_CODEX_BIN, else the
+        // dashboard's own install (.codex-cli), else codex on PATH.
+        env: { ...process.env, MARVEEN_CODEX_BIN: codexBinForLaunch(), MARVEEN_CODEX_SANDBOX: engineConfig.codexSandbox,
+          MARVEEN_CODEX_MODEL: engineConfig.codexModel ?? '', MARVEEN_CODEX_EFFORT: engineConfig.codexEffort ?? '' },
       }).trim()}`
       // Compose first: the launcher only prints and validates the binary/profile.
       // Then start the relay daemon and spool before tmux; readiness failure
       // refuses the start without leaving an agent session behind.
-      if (engineConfig.codexSandbox === 'relay') {
+      // CODEXOPEN1214: a full-access agent with Gromzo runs the relay shim too (its Gromzo reply path), so it gets the
+      // daemon as well.
+      const gromzo = readAgentGromzo(name)
+      const relayDaemon = engineConfig.codexSandbox === 'relay' || gromzo
+      if (relayDaemon) {
         const relay = await startDashboardRelayDaemon(name)
         if (!relay.ok) return { ok: false, error: relay.error }
       }
@@ -3014,7 +3057,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
       try {
         runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command], { timeout: 10000 })
       } catch (err) {
-        if (engineConfig.codexSandbox === 'relay') {
+        if (relayDaemon) {
           try {
             await stopDashboardRelay(name)
           } catch (stopErr) {
@@ -3023,6 +3066,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
         }
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
+      // CODEXGROMZOCH1213: Gromzo for a Codex agent is the dashboard's own mxd connection (gromzo-codex-bridge.ts),
+      // in either profile (CODEXOPEN1214).
+      if (gromzo) startGromzoCodexBridge(name)
       requeueAbandonedAndNotify(name)
       return { ok: true }
     }
@@ -4025,7 +4071,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
@@ -4262,6 +4308,7 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
     } catch (err) {
       logger.warn({ err, name }, 'relay daemon stop failed')
     }
+    stopGromzoCodexBridge(name)
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
   } catch (err) {

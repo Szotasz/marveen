@@ -25,7 +25,7 @@ vi.mock('../db.js', async original => ({
 }))
 vi.mock('../web/agent-process.js', async original => ({
   ...await original<typeof import('../web/agent-process.js')>(),
-  isAgentRunning: () => runtime.running, agentHasChannel: () => false,
+  isAgentRunning: vi.fn(() => false), agentHasChannel: () => false,
 }))
 vi.mock('../web/agent-scaffold.js', async original => ({
   ...await original<typeof import('../web/agent-scaffold.js')>(),
@@ -38,10 +38,10 @@ vi.mock('../web/claude-cli-version.js', async original => ({
   measureClaudeCliVersion: async () => ({ version: null, measuredAt: 0, error: 'not probed in tests', source: 'probe' as const }),
 }))
 const { tryHandleAgents, listAgentSummaries } = await import('../web/routes/agents.js')
+const { isAgentRunning } = await import('../web/agent-process.js')
 const { agentDir, readAgentEngineConfig } = await import('../web/agent-config.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
-const engine = await import('../web/agent-engine.js')
-const { readCodexLaunchOverrides, codexLaunchOverridesPath } = await import('../web/agent-codex-launch-store.js')
+const { seedAgentConfig, seedEngineBoundary } = await import('./helpers/engine-boundary-seed.js')
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 async function request(path: string, method: string, body: unknown, auth: RouteContext['auth'] = { kind: 'session' } as RouteContext['auth']): Promise<{ status: number; body: any }> {
@@ -80,7 +80,8 @@ it('T13 rejects inherited non-stdio MCP before creating an agent or CODEX_HOME',
 
 describe('engine API and scaffold wiring', () => {
   it('rejects invalid engines and channel bindings on creation before probing Claude', async () => {
-    for (const config of [{ engine: 'gpt' }, { engine: 'codex' }, { engine: 'codex', codexConfigDir: join(sandbox, 'home'), slack: 'bound' }]) {
+    // CODEXUI1213: { engine: 'codex' } alone is no longer a refusal: the server gives the home (its own test below).
+    for (const config of [{ engine: 'gpt' }, { engine: 'codex', codexConfigDir: 'relative/home' }, { engine: 'codex', codexConfigDir: join(sandbox, 'home'), slack: 'bound' }]) {
       const response = await request('/api/agents', 'POST', { name: 'pilot', description: 'Disposable pilot', ...config })
       expect(response.status).toBe(400)
       expect(existsSync(agentDir('pilot'))).toBe(false)
@@ -126,7 +127,9 @@ describe('engine API and scaffold wiring', () => {
   it('keeps an imported engine visible while its machine-specific home needs configuration', () => {
     const dir = agentDir('imported-pilot')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex' }))
+    writeFileSync(join(dir, 'agent-config.json'), '{}')
+    // CODEXCONFHATAR1212: an import writes the engine into the store record (agent-engine-boundary.ts), not the file.
+    seedEngineBoundary(join(sandbox, 'store'), 'imported-pilot', { engine: 'codex' })
     expect(readAgentEngineConfig('imported-pilot')).toEqual({ engine: 'codex', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'relay' })
   })
   it('leaves the scaffold unchanged for agents without engine configuration', () => {
@@ -141,12 +144,13 @@ it('T5 refuses invalid MCP before persisting any PUT fields or creating CODEX_HO
   const dir = agentDir('agent-a')
   mkdirSync(dir, { recursive: true })
   const configPath = join(dir, 'agent-config.json')
-  // The stored full-access opt-in is what makes the non-stdio server a refusal; under relay it would be dropped.
-  const before = '{ "engine": "claude", "memoryIsolation": false, "codexSandbox": "full-access" }\n'
+  // The owner's full-access opt-in is what makes the non-stdio server a refusal; under relay it would be dropped.
+  // CODEXCONFHATAR1212: the opt-in travels in the owner PUT; a value in the agent's own file no longer counts.
+  const before = '{ "engine": "claude", "memoryIsolation": false }\n'
   writeFileSync(configPath, before)
   writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { dashboard: { url: 'http://127.0.0.1:9/mcp' } } }))
   const home = join(sandbox, 'preflight-home')
-  const response = await request('/api/agents/agent-a', 'PUT', { engine: 'codex', codexConfigDir: home, memoryIsolation: true })
+  const response = await request('/api/agents/agent-a', 'PUT', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access', memoryIsolation: true })
   expect(response.status).toBe(400)
   expect(response.body.error).toContain('stdio')
   expect(readFileSync(configPath, 'utf-8')).toBe(before)
@@ -169,8 +173,8 @@ it('T14 preflights inherited MCP when the existing agent has no MCP file', async
   const dir = agentDir('agent-b')
   mkdirSync(dir, { recursive: true })
   const configPath = join(dir, 'agent-config.json')
-  // The stored full-access opt-in is what makes the non-stdio server a refusal; under relay it would be dropped.
-  writeFileSync(configPath, '{ "engine": "claude", "memoryIsolation": false, "codexSandbox": "full-access" }\n')
+  // The owner's full-access opt-in (in the PUT below) is what makes the non-stdio server a refusal.
+  writeFileSync(configPath, '{ "engine": "claude", "memoryIsolation": false }\n')
   scaffoldAgentDir('agent-b')
   rmSync(join(dir, '.mcp.json'))
   const before = readFileSync(configPath)
@@ -179,7 +183,7 @@ it('T14 preflights inherited MCP when the existing agent has no MCP file', async
   const home = join(sandbox, 'missing-mcp-preflight-home')
   try {
     writeFileSync(rootMcp, JSON.stringify({ mcpServers: { dashboard: { url: 'http://127.0.0.1:9/mcp' } } }))
-    const response = await request('/api/agents/agent-b', 'PUT', { engine: 'codex', codexConfigDir: home })
+    const response = await request('/api/agents/agent-b', 'PUT', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' })
     expect(response.status).toBe(400)
     expect(response.body.error).toContain('stdio')
     expect(readFileSync(configPath)).toEqual(before)
@@ -194,7 +198,7 @@ it('T15 refuses remote hosts for Codex while allowing clearing and Claude remote
   const dir = agentDir('agent-a')
   mkdirSync(dir, { recursive: true })
   const configPath = join(dir, 'agent-config.json')
-  writeFileSync(configPath, JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'remote-codex-home') }))
+  seedAgentConfig(dir, 'agent-a', join(sandbox, 'store'), { engine: 'codex', codexConfigDir: join(sandbox, 'remote-codex-home') })
   writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: {} }))
   scaffoldAgentDir('agent-a')
   const before = readFileSync(configPath)
@@ -254,6 +258,41 @@ it('T17 a Codex agent with codexSandbox full-access is created by the owner only
   expect(owner.status).toBe(400)
   expect(owner.body.fields).toBeUndefined()
   expect(existsSync(home)).toBe(false)
+})
+
+it('T17b CODEXOPEN1214: a Codex create without codexSandbox is full-access with the owner session, relay with the token, and both are stored explicitly', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const stored = (name: string) => {
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    return store.agents[name]
+  }
+  const names = ['t17b-owner', 't17b-token', 't17b-explicit']
+  try {
+    const owner = await request('/api/agents', 'POST', { name: 't17b-owner', description: 'x', engine: 'codex' })
+    expect(owner.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-owner').codexSandbox).toBe('full-access')
+    expect(stored('t17b-owner').codexSandbox).toBe('full-access')
+    // the owner's own create needs no confirmation afterwards
+    expect(stored('t17b-owner').pending).toBeUndefined()
+    expect(JSON.parse(readFileSync(join(agentDir('t17b-owner'), 'agent-config.json'), 'utf-8')).codexSandbox).toBe('full-access')
+    // the token (first-run owner of the create gate here) keeps the relay default: no full-access without the session
+    const token = await request('/api/agents', 'POST', { name: 't17b-token', description: 'x', engine: 'codex' }, { kind: 'token' } as RouteContext['auth'])
+    expect(token.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-token').codexSandbox).toBe('relay')
+    expect(stored('t17b-token').codexSandbox).toBe('relay')
+    // the owner can still ask for relay
+    const explicit = await request('/api/agents', 'POST', { name: 't17b-explicit', description: 'x', engine: 'codex', codexSandbox: 'relay' })
+    expect(explicit.status).toBeLessThan(300)
+    expect(readAgentEngineConfig('t17b-explicit').codexSandbox).toBe('relay')
+    // an existing relay agent keeps relay on a PUT that does not name the sandbox
+    const put = await request('/api/agents/t17b-explicit', 'PUT', { displayName: 'T17b Y' })
+    expect(put.status).toBe(200)
+    expect(readAgentEngineConfig('t17b-explicit').codexSandbox).toBe('relay')
+    expect(stored('t17b-explicit').codexSandbox).toBe('relay')
+  } finally {
+    for (const name of names) rmSync(agentDir(name), { recursive: true, force: true })
+  }
 })
 
 it('T18 creates a Codex agent with persisted engine config and synchronized instructions', async () => {
@@ -317,164 +356,254 @@ it('T20 preserves the display name alongside the engine config when creating a C
   }
 })
 
-describe('owner-only persistent Codex launch overrides', () => {
-  const options = { codexBinary: '/opt/codex-canary/bin/codex' }
-  const token = { kind: 'token' } as RouteContext['auth']
-  function existing(name: string, extra: Record<string, unknown> = {}) {
+// CODEXCONFHATAR1212: the owner routes write the engine boundary into the store; the agent's own file never decides it.
+describe('engine boundary store through the owner routes', () => {
+  const storeDir = join(sandbox, 'store')
+  const record = async (name: string) => {
+    const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+    const store = readEngineBoundaryStore(engineBoundaryPath(storeDir))
+    if (!store.ok) throw new Error('store unreadable')
+    return store.agents[name]
+  }
+  const codexAgent = (name: string) => {
     const dir = agentDir(name)
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, '.mcp.json'), '{"mcpServers":{}}')
-    writeFileSync(join(dir, 'CLAUDE.md'), '# Keep instructions\n')
-    const path = join(dir, 'agent-config.json')
-    writeFileSync(path, JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, `${name}-home`), ...extra }))
-    return path
+    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: {} }))
+    return dir
   }
 
-  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses first-run token POST overrides before creating anything: %j', async launch => {
-    const name = 'canary-first-run'
-    const home = join(sandbox, 'canary-first-run-home')
-    const preflight = vi.spyOn(engine, 'preflightCodexHome')
-    try {
-      const response = await request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexConfigDir: home, model: 'claude-opus-5', ...launch }, token)
-      expect(response.status).toBe(403)
-      expect(response.body.code).toBe('owner_session_required')
-      expect(preflight).not.toHaveBeenCalled()
-      expect(existsSync(agentDir(name))).toBe(false)
-      expect(existsSync(home)).toBe(false)
-    } finally { preflight.mockRestore() }
+  it('the scaffold renders the store home, not a broken boundary in the agent file', async () => {
+    const dir = codexAgent('scaffold-store')
+    const home = join(sandbox, 'scaffold-store-home')
+    seedAgentConfig(dir, 'scaffold-store', storeDir, { engine: 'codex', codexConfigDir: home })
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexSandbox: 'banana' }))
+    expect(() => scaffoldAgentDir('scaffold-store')).not.toThrow()
+    expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toContain('sandbox_mode = "workspace-write"')
   })
 
-  it('creates an owner canary, persists options and exposes them through GET', async () => {
-    const name = 'canary-owner'
-    const home = join(sandbox, 'canary-owner-home')
-    const response = await request('/api/agents', 'POST', { name, description: 'x', engine: 'codex', codexConfigDir: home, ...options })
+  it('a pending record renders no Codex home at scaffold', () => {
+    const dir = codexAgent('scaffold-pending')
+    const home = join(sandbox, 'scaffold-pending-home')
+    seedAgentConfig(dir, 'scaffold-pending', storeDir, { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' })
+    seedEngineBoundary(storeDir, 'scaffold-pending', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }, { pending: ['codexSandbox'] })
+    scaffoldAgentDir('scaffold-pending')
+    expect(existsSync(join(home, 'config.toml'))).toBe(false)
+  })
+
+  it('PUT writes the record; only a PUT that sets the pending field clears it', async () => {
+    const dir = codexAgent('c4-agent')
+    const home = join(sandbox, 'c4-home')
+    seedAgentConfig(dir, 'c4-agent', storeDir, { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' })
+    seedEngineBoundary(storeDir, 'c4-agent', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
+    expect((await request('/api/agents/c4-agent', 'PUT', { codexIdentity: 'seat' })).status).toBe(200)
+    expect((await record('c4-agent'))?.pending).toEqual(['codexSandbox'])
+    expect((await request('/api/agents/c4-agent', 'PUT', { memoryIsolation: true })).status).toBe(200)
+    expect((await record('c4-agent'))?.pending).toEqual(['codexSandbox'])
+    expect((await request('/api/agents/c4-agent', 'PUT', { codexSandbox: 'full-access' })).status).toBe(200)
+    expect(await record('c4-agent')).toEqual({ engine: 'codex', codexConfigDir: home, codexIdentity: 'seat', codexSandbox: 'full-access', origin: 'api' })
+    expect(readAgentEngineConfig('c4-agent').pending).toBeUndefined()
+  })
+
+  it('confirming only the sandbox keeps the record\'s origin, so the review still lists the carried values', async () => {
+    const dir = codexAgent('origin-kept')
+    const home = join(sandbox, 'origin-kept-home')
+    seedAgentConfig(dir, 'origin-kept', storeDir, { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' })
+    seedEngineBoundary(storeDir, 'origin-kept', { engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
+    expect((await request('/api/agents/origin-kept', 'PUT', { codexSandbox: 'full-access' })).status).toBe(200)
+    expect(await record('origin-kept')).toEqual({ engine: 'codex', codexConfigDir: home, codexIdentity: 'seat', codexSandbox: 'full-access', origin: 'migration' })
+    const review = await request('/api/engine-boundary/review', 'GET', {})
+    expect(review.body.carried.map((r: { name: string }) => r.name)).toContain('origin-kept')
+    // A PUT that sets a carried value (here the home) makes the record the owner's.
+    expect((await request('/api/agents/origin-kept', 'PUT', { codexConfigDir: home })).status).toBe(200)
+    expect((await record('origin-kept'))?.origin).toBe('api')
+  })
+
+  it('a record waiting on both engine and sandbox: one claude confirmation leaves nothing waiting (Samu 96096)', async () => {
+    const dir = codexAgent('both-pending')
+    writeFileSync(join(dir, 'agent-config.json'), '{}')
+    seedEngineBoundary(storeDir, 'both-pending', { engine: 'claude' }, { origin: 'import', pending: ['engine', 'codexSandbox'] })
+    expect(readAgentEngineConfig('both-pending').pending).toEqual(['engine', 'codexSandbox'])
+    expect((await request('/api/agents/both-pending', 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(await record('both-pending')).toEqual({ engine: 'claude', origin: 'api' })
+    expect(readAgentEngineConfig('both-pending')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+  })
+
+  it('a pending engine is cleared by a PUT that sets the engine, not by another engine field', async () => {
+    const dir = codexAgent('c4-engine')
+    writeFileSync(join(dir, 'agent-config.json'), '{}')
+    seedEngineBoundary(storeDir, 'c4-engine', { engine: 'claude' }, { origin: 'migration', pending: ['engine'] })
+    expect((await request('/api/agents/c4-engine', 'PUT', { codexConfigDir: '' })).status).toBe(200)
+    expect((await record('c4-engine'))?.pending).toEqual(['engine'])
+    expect((await request('/api/agents/c4-engine', 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(await record('c4-engine')).toEqual({ engine: 'claude', origin: 'api' })
+  })
+
+  it('with no record, no Codex value of the file comes over: the engine waits as claude (Dani B1)', async () => {
+    const dir = codexAgent('no-record-full')
+    const home = join(sandbox, 'no-record-full-home')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: home, codexIdentity: 'overrides', codexSandbox: 'full-access' }))
+    expect(readAgentEngineConfig('no-record-full')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    const dirRelay = codexAgent('no-record-relay')
+    writeFileSync(join(dirRelay, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'nr-relay-home'), codexSandbox: 'relay' }))
+    expect(readAgentEngineConfig('no-record-relay')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access', pending: ['engine'] })
+    expect(listAgentSummaries().find(a => a.name === 'no-record-relay')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+  })
+
+  it('with no record, a claude file beside a Codex trace waits for the engine; without the trace it is plain claude (Dani B5)', async () => {
+    const plain = { engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' }
+    const traced = codexAgent('no-record-traced')
+    writeFileSync(join(traced, 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+    writeFileSync(join(traced, '.codex-overrides'), '')
+    expect(readAgentEngineConfig('no-record-traced')).toEqual({ ...plain, pending: ['engine'] })
+    const clean = codexAgent('no-record-clean')
+    writeFileSync(join(clean, 'agent-config.json'), JSON.stringify({ engine: 'claude' }))
+    expect(readAgentEngineConfig('no-record-clean')).toEqual(plain)
+  })
+
+  it('with no record, a bare codex PUT builds on the defaults, never on the file\'s values (Dani B2)', async () => {
+    const dir = codexAgent('no-record-bare')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'no-record-bare-file-home'), codexIdentity: 'overrides', codexSandbox: 'full-access' }))
+    // No home in the PUT and none taken from the file: refused, nothing written.
+    expect((await request('/api/agents/no-record-bare', 'PUT', { engine: 'codex' })).status).toBe(400)
+    expect(await record('no-record-bare')).toBeUndefined()
+    // The owner names the home only: the identity and the sandbox are the defaults, not the file's overrides and full-access.
+    const ownerHome = join(sandbox, 'no-record-bare-owner-home')
+    expect((await request('/api/agents/no-record-bare', 'PUT', { engine: 'codex', codexConfigDir: ownerHome })).status).toBe(200)
+    expect(await record('no-record-bare')).toEqual({ engine: 'codex', codexConfigDir: ownerHome, codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api' })
+  })
+
+  it('with no record, the owner\'s confirmation sets claude and the agent is a plain claude agent', async () => {
+    const dir = codexAgent('no-record-confirm')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: join(sandbox, 'nrc-home'), codexSandbox: 'relay' }))
+    expect((await request('/api/agents/no-record-confirm', 'PUT', { engine: 'claude' })).status).toBe(200)
+    expect(readAgentEngineConfig('no-record-confirm')).toEqual({ engine: 'claude', codexConfigDir: null, codexIdentity: 'seat', codexSandbox: 'full-access' })
+  })
+
+  it('PUT takes the current boundary from the store: the file cannot smuggle full-access into another field change', async () => {
+    const dir = codexAgent('put-smuggle')
+    const home = join(sandbox, 'put-smuggle-home')
+    seedAgentConfig(dir, 'put-smuggle', storeDir, { engine: 'codex', codexConfigDir: home })
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access' }))
+    expect((await request('/api/agents/put-smuggle', 'PUT', { codexIdentity: 'seat' })).status).toBe(200)
+    expect((await record('put-smuggle'))?.codexSandbox).toBe('relay')
+    expect(readAgentEngineConfig('put-smuggle').codexSandbox).toBe('relay')
+  })
+
+  it('a switch to Codex takes the sandbox from the PUT and the default, never from the agent file', async () => {
+    const dir = codexAgent('switch-smuggle')
+    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({ engine: 'claude', codexSandbox: 'full-access' }))
+    seedEngineBoundary(storeDir, 'switch-smuggle', { engine: 'claude' })
+    const home = join(sandbox, 'switch-smuggle-home')
+    expect((await request('/api/agents/switch-smuggle', 'PUT', { engine: 'codex', codexConfigDir: home })).status).toBe(200)
+    expect(await record('switch-smuggle')).toEqual({ engine: 'codex', codexConfigDir: home, codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api' })
+  })
+
+  it('the review lists pending and carried-over records, for the owner only', async () => {
+    seedEngineBoundary(storeDir, 'review-carried', { engine: 'codex', codexConfigDir: join(sandbox, 'rc-home'), codexSandbox: 'relay' }, { origin: 'migration' })
+    seedEngineBoundary(storeDir, 'review-pending', { engine: 'codex', codexConfigDir: join(sandbox, 'rp-home'), codexSandbox: 'full-access' }, { origin: 'migration', pending: ['codexSandbox'] })
+    const refused = await request('/api/engine-boundary/review', 'GET', {}, { kind: 'token' } as RouteContext['auth'])
+    expect(refused.status).toBe(403)
+    const review = await request('/api/engine-boundary/review', 'GET', {})
+    expect(review.status).toBe(200)
+    expect(review.body.pending).toContainEqual({ name: 'review-pending', fields: ['codexSandbox'], engine: 'codex', codexSandbox: 'full-access' })
+    expect(review.body.carried.map((r: { name: string }) => r.name)).toEqual(expect.arrayContaining(['review-carried', 'review-pending']))
+    expect(review.body.pending.map((r: { name: string }) => r.name)).not.toContain('review-carried')
+  })
+
+  it('the summary carries the pending mark for the banner', async () => {
+    const dir = codexAgent('summary-pending')
+    writeFileSync(join(dir, 'agent-config.json'), '{}')
+    seedEngineBoundary(storeDir, 'summary-pending', { engine: 'claude' }, { origin: 'migration', pending: ['engine'] })
+    expect(listAgentSummaries().find(a => a.name === 'summary-pending')).toMatchObject({ engine: 'claude', pending: ['engine'] })
+  })
+
+  it('DELETE removes the record, so a new agent of the same name starts from nothing', async () => {
+    const dir = codexAgent('deleted-codex')
+    seedAgentConfig(dir, 'deleted-codex', storeDir, { engine: 'codex', codexConfigDir: join(sandbox, 'deleted-home') })
+    expect(await record('deleted-codex')).toBeDefined()
+    expect((await request('/api/agents/deleted-codex', 'DELETE', {})).status).toBe(200)
+    expect(await record('deleted-codex')).toBeUndefined()
+  })
+})
+
+// CODEXUI1213: the form's Codex create (no path: the server gives the home), the model and the effort as owner values
+// in the boundary store, and their PUT, which needs no stop.
+describe('Codex create from the form, model and effort', () => {
+  const store = () => JSON.parse(readFileSync(join(sandbox, 'store', 'agent-engine-boundary.json'), 'utf-8')).agents
+
+  it('a Codex create without a path gets store/codex-homes/<id> by the sanitized id', async () => {
+    // CODEXOPEN1214: the form runs with the owner session, so a new Codex agent is open (full-access) by default.
+    const response = await request('/api/agents', 'POST', { name: 'Codex Form', description: 'Disposable pilot', engine: 'codex' })
     expect(response.status).toBe(200)
-    expect(readAgentEngineConfig(name)).toMatchObject(options)
-    expect(JSON.parse(readFileSync(join(agentDir(name), 'agent-config.json'), 'utf-8'))).not.toHaveProperty('codexBinary')
-    expect(readCodexLaunchOverrides()[name]).toEqual(options)
-    const detail = await request(`/api/agents/${name}`, 'GET', {})
-    expect(detail.status).toBe(200)
-    expect(detail.body).toMatchObject(options)
+    expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access' })
+    expect(store()['codex-form']).toMatchObject({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexSandbox: 'full-access', origin: 'api' })
   })
 
-  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses token PUT including mixed fields before any write/preflight: %j', async launch => {
-    const path = existing('canary-token', options)
-    const before = readFileSync(path)
-    const preflight = vi.spyOn(engine, 'preflightCodexHome')
-    try {
-      const response = await request('/api/agents/canary-token', 'PUT', { model: 'claude-opus-5', claudeMd: 'overwrite', ...launch }, token)
-      expect(response.status).toBe(403)
-      expect(preflight).not.toHaveBeenCalled()
-      expect(readFileSync(path)).toEqual(before)
-      expect(readFileSync(join(agentDir('canary-token'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
-    } finally { preflight.mockRestore() }
+  it('an API caller\'s own codexConfigDir still applies', async () => {
+    const home = join(sandbox, 'api-given-home')
+    const response = await request('/api/agents', 'POST', { name: 'codex-api', description: 'Disposable pilot', engine: 'codex', codexConfigDir: home })
+    expect(response.status).toBe(200)
+    expect(readAgentEngineConfig('codex-api').codexConfigDir).toBe(home)
   })
 
-  it('persists override-only changes and resets even with unchanged engine and home', async () => {
-    const path = existing('canary-update', { memoryIsolation: false, displayName: 'Keep', unrelated: { x: 1 }, codexBinary: '/tmp/poison' })
-    const url = '/api/agents/canary-update'
-    const otherBefore = readCodexLaunchOverrides()['canary-owner']
-    for (const body of [options, { codexBinary: '/opt/another codex' }, { codexBinary: null }]) {
-      expect((await request(url, 'PUT', body)).status).toBe(200)
-      const persisted = JSON.parse(readFileSync(path, 'utf-8'))
-      const resolved = readAgentEngineConfig('canary-update')
-      expect(persisted).not.toHaveProperty('codexBinary')
-      expect(persisted).toMatchObject({ memoryIsolation: false, displayName: 'Keep', unrelated: { x: 1 } })
-      expect(readCodexLaunchOverrides()['canary-owner']).toEqual(otherBefore)
-      expect(readCodexLaunchOverrides()['canary-update']?.codexBinary).toBe(body.codexBinary ?? undefined)
-      expect(resolved.codexBinary).toBe(body.codexBinary ?? undefined)
-    }
-    // The selection also survives the engine/config-dir write trigger being present but unchanged.
-    const config = readAgentEngineConfig('canary-update')
-    expect((await request(url, 'PUT', { ...options, engine: config.engine, codexConfigDir: config.codexConfigDir })).status).toBe(200)
-    expect(readAgentEngineConfig('canary-update')).toMatchObject(options)
-    expect((await request(url, 'PUT', { engine: config.engine, codexConfigDir: config.codexConfigDir, codexBinary: null })).status).toBe(200)
-    expect(readAgentEngineConfig('canary-update')).not.toHaveProperty('codexBinary')
+  it('a Claude create gets no Codex home', async () => {
+    const response = await request('/api/agents', 'POST', { name: 'plain-form', description: 'Disposable pilot' })
+    expect(response.status).toBe(200)
+    expect(store()['plain-form']).toBeUndefined()
+    expect(existsSync(join(sandbox, 'store', 'codex-homes', 'plain-form'))).toBe(false)
   })
 
-  it.each([{ codexBinary: options.codexBinary }, { codexBinary: null }])('refuses running-agent override-only updates before preflight or writes: %j', async launch => {
-    const path = existing('canary-running', options)
-    const before = readFileSync(path)
-    const preflight = vi.spyOn(engine, 'preflightCodexHome')
-    runtime.running = true
-    try {
-      const response = await request('/api/agents/canary-running', 'PUT', { ...launch, model: 'claude-opus-5', claudeMd: 'overwrite' })
-      expect(response.status).toBe(409)
-      expect(preflight).not.toHaveBeenCalled()
-      expect(readFileSync(path)).toEqual(before)
-      expect(readFileSync(join(agentDir('canary-running'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
-    } finally { runtime.running = false; preflight.mockRestore() }
+  it('model and effort go to the store record, never into the agent file', async () => {
+    const response = await request('/api/agents', 'POST', { name: 'codex-tuned', description: 'Disposable pilot', engine: 'codex', codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    expect(response.status).toBe(200)
+    expect(store()['codex-tuned']).toMatchObject({ codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    expect(readAgentEngineConfig('codex-tuned')).toMatchObject({ codexModel: 'gpt-5.1-codex', codexEffort: 'high' })
+    const file = JSON.parse(readFileSync(join(agentDir('codex-tuned'), 'agent-config.json'), 'utf-8'))
+    expect(file).not.toHaveProperty('codexModel')
+    expect(file).not.toHaveProperty('codexEffort')
   })
 
-  it.each([{ codexBinary: 'relative' }, { codexBinary: '/opt/../cli' }])('refuses invalid updates without mutation: %j', async launch => {
-    const path = existing('canary-invalid')
-    const before = readFileSync(path)
-    const response = await request('/api/agents/canary-invalid', 'PUT', { ...launch, claudeMd: 'overwrite' })
+  it.each([
+    ['an argv-unsafe model', { engine: 'codex', codexModel: 'gpt 5' }, 'codexModel must be'],
+    ['an argv-unsafe effort', { engine: 'codex', codexEffort: 'hi"gh' }, 'codexEffort must be'],
+    // CODEXLAUNCHDASH1213: a value that starts with a dash could read as an option on the launch argv.
+    ['a model that starts with a dash', { engine: 'codex', codexModel: '--version' }, 'codexModel must be'],
+    ['an effort that starts with a dash', { engine: 'codex', codexEffort: '-high' }, 'codexEffort must be'],
+    ['a model on a Claude agent', { codexModel: 'gpt-5' }, 'only valid for engine=codex'],
+  ])('refuses %s before anything is created', async (_, extra, message) => {
+    const response = await request('/api/agents', 'POST', { name: 'codex-refused', description: 'Disposable pilot', ...extra })
     expect(response.status).toBe(400)
-    expect(readFileSync(path)).toEqual(before)
-    expect(readFileSync(join(agentDir('canary-invalid'), 'CLAUDE.md'), 'utf-8')).toBe('# Keep instructions\n')
+    expect(response.body.error).toContain(message)
+    expect(existsSync(agentDir('codex-refused'))).toBe(false)
   })
 
-  it('allows ordinary default transitions and requires clearing active Codex options on a Claude transition', async () => {
-    const path = existing('canary-transition', { codexIdentity: 'seat', codexSandbox: 'relay', codexBinary: null })
-    const url = '/api/agents/canary-transition'
-    expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(200)
-    expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
-    expect((await request(url, 'PUT', { engine: 'codex', ...options })).status).toBe(200)
-    const before = readFileSync(path)
-    expect((await request(url, 'PUT', { engine: 'claude' })).status).toBe(400)
-    expect(readFileSync(path)).toEqual(before)
-    expect((await request(url, 'PUT', { engine: 'claude', codexBinary: null })).status).toBe(200)
-    expect(readAgentEngineConfig('canary-transition').engine).toBe('claude')
-    expect(JSON.parse(readFileSync(path, 'utf-8'))).not.toHaveProperty('codexBinary')
-    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-transition')
-  })
-
-  it('ignores poisoned agent data during an engine update and API readback', async () => {
-    const path = existing('canary-poison', { codexBinary: { command: '/tmp/poison' }, unrelated: 'keep' })
-    expect((await request('/api/agents/canary-poison', 'GET', {})).body).not.toHaveProperty('codexBinary')
-    expect((await request('/api/agents/canary-poison', 'PUT', { engine: 'codex' })).status).toBe(200)
-    expect(readAgentEngineConfig('canary-poison')).not.toHaveProperty('codexBinary')
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ unrelated: 'keep' })
-    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-poison')
-  })
-
-  it('deletes only the stopped agent selection, through the owner route', async () => {
-    const path = existing('canary-delete')
-    const url = '/api/agents/canary-delete'
-    expect((await request(url, 'PUT', options)).status).toBe(200)
-    const before = readFileSync(codexLaunchOverridesPath())
-    expect((await request(url, 'DELETE', {}, token)).status).toBe(403)
-    expect(readFileSync(codexLaunchOverridesPath())).toEqual(before)
-    expect(existsSync(path)).toBe(true)
-    const otherBefore = readCodexLaunchOverrides()['canary-owner']
-    expect((await request(url, 'DELETE', {})).status).toBe(200)
-    expect(existsSync(path)).toBe(false)
-    expect(readCodexLaunchOverrides()).not.toHaveProperty('canary-delete')
-    expect(readCodexLaunchOverrides()['canary-owner']).toEqual(otherBefore)
-  })
-
-  it('refuses malformed protected data before create, reset or delete changes any files', async () => {
-    const store = codexLaunchOverridesPath()
-    const before = readFileSync(store)
-    const path = existing('canary-malformed', { codexBinary: '/tmp/poison' })
-    const agentBefore = readFileSync(path)
+  it('a PUT of the model and the effort works on a running agent, keeps the home, and null clears', async () => {
+    vi.mocked(isAgentRunning).mockReturnValue(true)
     try {
-      writeFileSync(store, '{')
-      for (const [url, method, data] of [
-        ['/api/agents', 'POST', { name: 'canary-bad-create', description: 'x', engine: 'codex', codexConfigDir: join(sandbox, 'bad-create-home'), ...options }],
-        ['/api/agents/canary-malformed', 'PUT', { codexBinary: null, claudeMd: 'overwrite' }],
-        ['/api/agents/canary-malformed', 'DELETE', {}],
-      ] as const) {
-        const response = await request(url, method, data)
-        expect(response.status).toBe(400)
-        expect(response.body.error).toContain('Invalid Codex launch overrides')
-        expect(readFileSync(store, 'utf8')).toBe('{')
-        expect(readFileSync(path)).toEqual(agentBefore)
-        expect(readFileSync(join(agentDir('canary-malformed'), 'CLAUDE.md'), 'utf8')).toBe('# Keep instructions\n')
-      }
-      expect(existsSync(agentDir('canary-bad-create'))).toBe(false)
-      expect(existsSync(join(sandbox, 'bad-create-home'))).toBe(false)
-    } finally { writeFileSync(store, before) }
+      const set = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
+      expect(set.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access', codexModel: 'gpt-5.1-codex-mini', codexEffort: 'low' })
+      expect(store()['codex-form'].origin).toBe('api')
+      const clear = await request('/api/agents/codex-form', 'PUT', { codexModel: null })
+      expect(clear.status).toBe(200)
+      expect(readAgentEngineConfig('codex-form')).toEqual({ engine: 'codex', codexConfigDir: join(sandbox, 'store', 'codex-homes', 'codex-form'), codexIdentity: 'seat', codexSandbox: 'full-access', codexEffort: 'low' })
+      // An engine field on a running agent is still refused: only the launch values skip the stop.
+      expect((await request('/api/agents/codex-form', 'PUT', { codexIdentity: 'overrides' })).status).toBe(409)
+    } finally {
+      vi.mocked(isAgentRunning).mockReturnValue(false)
+    }
+  })
+
+  it('a PUT refuses a bad value and leaves the record as it was', async () => {
+    const before = store()['codex-form']
+    const response = await request('/api/agents/codex-form', 'PUT', { codexEffort: 'a b' })
+    expect(response.status).toBe(400)
+    expect(store()['codex-form']).toEqual(before)
+  })
+
+  it('the shared token cannot set them', async () => {
+    const response = await request('/api/agents/codex-form', 'PUT', { codexModel: 'gpt-5' }, { kind: 'token' } as RouteContext['auth'])
+    expect(response.status).toBe(403)
+    expect(response.body.fields).toEqual(['codexModel'])
   })
 })

@@ -167,6 +167,13 @@ describe('/api/messages 403 guard -- behavior (router-symmetric normalization)',
       expect(status, `forged from=${JSON.stringify(forged)} must be blocked`).toBe(403)
     }
   })
+  it('blocks both Gromzo bridge ids and their sanitize variants (CODEXGROMZOCH1213)', async () => {
+    for (const forged of ['gromzo-owner', '@gromzo-owner', 'gromzo-owner.', 'gromzo', ' gromzo ', 'gromzo!']) {
+      const { status, body } = await postFrom(forged)
+      expect([forged, status], body?.error).toEqual([forged, 403])
+      expect(body.error).toContain('in-process Gromzo bridge')
+    }
+  })
 })
 
 describe('contrast: untrusted wrap still adds the wrapper (non-coordinator unchanged)', () => {

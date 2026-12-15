@@ -70,6 +70,13 @@ relay_hold() {
   done
 }
 
+# CODEXUI1213: the agent's Codex model and reasoning effort (MARVEEN_CODEX_MODEL, MARVEEN_CODEX_EFFORT) go on argv,
+# so both are held to an argv-safe shape here too, not only by the dashboard. Empty = not set (Codex's own default).
+codex_launch_value_ok() {
+  local re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+  [ -z "$1" ] || [[ "$1" =~ $re ]]
+}
+
 # Sanitize inside the pane as well: tmux may have retained a different env.
 if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
   [ "$#" -le 3 ] || { echo 'Codex launch error: unexpected internal arguments' >&2; exit 1; }
@@ -103,6 +110,11 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
         ;;
     esac
   fi
+  launch_args=()
+  codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
+  codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
+  [ -z "${MARVEEN_CODEX_MODEL:-}" ] || launch_args+=(-m "$MARVEEN_CODEX_MODEL")
+  [ -z "${MARVEEN_CODEX_EFFORT:-}" ] || launch_args+=(-c "model_reasoning_effort=\"$MARVEEN_CODEX_EFFORT\"")
   # Optional third argument: the .codex-overrides file (codexIdentity=overrides).
   # One `key=value` per line becomes one `-c key=value` argv element, in file
   # order; empty lines are skipped.
@@ -127,11 +139,9 @@ if [ "${1:-}" = --run ] || [ "${1:-}" = --run-relay ]; then
       echo "Codex launch error: overrides file is empty: $overrides_file" >&2
       exit 1
     fi
+    exec "$codex_bin" ${launch_args[@]+"${launch_args[@]}"} "${override_args[@]}"
   fi
-  if [ "${#override_args[@]}" -gt 0 ]; then
-    exec "$codex_bin" "${override_args[@]}"
-  fi
-  exec "$codex_bin"
+  exec "$codex_bin" ${launch_args[@]+"${launch_args[@]}"}
 fi
 codex_home=${1:?CODEX_HOME directory is required}
 workspace=${2:?Agent workspace is required}
@@ -171,6 +181,8 @@ case "${MARVEEN_CODEX_SANDBOX:-}" in
     exit 1
     ;;
 esac
+codex_launch_value_ok "${MARVEEN_CODEX_MODEL:-}" || { echo 'Codex launch error: MARVEEN_CODEX_MODEL must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
+codex_launch_value_ok "${MARVEEN_CODEX_EFFORT:-}" || { echo 'Codex launch error: MARVEEN_CODEX_EFFORT must be 1 to 64 letters, digits, ".", "-" or "_", starting with a letter or digit' >&2; exit 1; }
 # The overrides file decides this agent's identity, so it must be the file the
 # dashboard wrote: absolute, an existing regular file, and not a symlink pointed
 # somewhere else (a relative path would resolve inside the pane's cd target).
@@ -184,8 +196,11 @@ fi
 # Relay runs the bwrap check in the pane itself (#3490): that is the PATH Codex gets.
 run_mode=--run
 [ "${MARVEEN_CODEX_SANDBOX:-}" = relay ] && run_mode=--run-relay
+# CODEXUI1213: the model and the effort are always set in the pane, empty when not chosen, so a value the tmux server
+# kept in its own environment never reaches the launch.
+launch_env=$(printf 'MARVEEN_CODEX_MODEL=%q MARVEEN_CODEX_EFFORT=%q' "${MARVEEN_CODEX_MODEL:-}" "${MARVEEN_CODEX_EFFORT:-}")
 if [ -n "$overrides_file" ]; then
-  printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin" "$overrides_file"
+  printf 'export CODEX_HOME=%q %s && cd %q && exec bash %q %s %q %q\n' "$codex_home" "$launch_env" "$workspace" "$0" "$run_mode" "$codex_bin" "$overrides_file"
 else
-  printf 'export CODEX_HOME=%q && cd %q && exec bash %q %s %q\n' "$codex_home" "$workspace" "$0" "$run_mode" "$codex_bin"
+  printf 'export CODEX_HOME=%q %s && cd %q && exec bash %q %s %q\n' "$codex_home" "$launch_env" "$workspace" "$0" "$run_mode" "$codex_bin"
 fi

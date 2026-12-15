@@ -66,6 +66,8 @@ _guard_sender() {
 # token and fight over the same getUpdates slot, 409 Conflict in a loop.
 if [ -f "$INSTALL_DIR/.env" ]; then
   MAIN_AGENT_ID="$(grep -E '^MAIN_AGENT_ID=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
+  # MAINSTATEOBS1212: opt-in (default OFF) to load the agent-state-observer mod into this session; only the literal 1.
+  MAIN_AGENT_STATE_OBSERVER="$(grep -E '^MAIN_AGENT_STATE_OBSERVER=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
   # Read for _guard_sender() below: it decides whether this script's guard
   # alerts may be sent under the guard's own name or must use the main agent's
   # id. Same read shape as the keys around it, and NOT exported, for the reason
@@ -1684,6 +1686,46 @@ if [ "$CHANNEL_PROVIDER" = "teams" ]; then
   fi
 fi
 # TEAMSAPPROVECARD1118 end
+
+# MAINSTATEOBS1212: the agent-state-observer mod for the main session, so the dashboard's quota reading has a
+# mod-state file from the agent that spends the quota. Opt-in: MAIN_AGENT_STATE_OBSERVER=1 in .env (default OFF).
+# The prefix is the very text sub-agents get (stateObserverLaunchEnv, via scripts/main-agent-state-observer.mjs):
+# CLAUDE_CODE_PLUGIN_DIRS + MARVEEN_AGENT_ID + MARVEEN_STATE_OBSERVER_DIR. No other mod uses CLAUDE_CODE_PLUGIN_DIRS
+# in this command (measured by grep 2026-12-12), so there is nothing to append to. Flag off, CLI below 2.1.287 or
+# unmeasurable, no node/dist, or any helper failure: the prefix stays empty and the session starts as before. The
+# contract rides fd 3 (see main-agent-isolated-config.mjs). Accepted: ONE line that starts `export CLAUDE_CODE_PLUGIN_DIRS=`,
+# ends ` && ` and carries no `;`, `&`, `|` or backtick between the two (the helper quotes its own output, so a
+# legitimate value never has them). A flag that is set but is not the literal 1 (e.g. a CRLF-saved `1`) logs one line.
+STATE_OBSERVER_ENV=""
+# _node_bin is unset above (line ~1523); resolve it again for this block.
+_node_bin="${_node_bin-$(command -v node || true)}"
+if [ -n "$MAIN_AGENT_STATE_OBSERVER" ] && [ "$MAIN_AGENT_STATE_OBSERVER" != "1" ]; then
+  echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER is set but is not the literal 1 (a CRLF-saved .env line?) -- observer off." >> "$INSTALL_DIR/store/channels-failures.log"
+fi
+if [ "$MAIN_AGENT_STATE_OBSERVER" = "1" ]; then
+  if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/state-observer.js" ] && [ -f "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" ]; then
+    _so_raw="$(MARVEEN_CONTRACT_FD=3 "$_node_bin" "$INSTALL_DIR/scripts/main-agent-state-observer.mjs" "$MAIN_AGENT_STATE_OBSERVER" "${MAIN_AGENT_ID:-marveen}" "$CLAUDE" 3>&1 2>>"$INSTALL_DIR/store/channels-failures.log" 1>&2 || true)"
+    case "$_so_raw" in
+      "export CLAUDE_CODE_PLUGIN_DIRS="*" && ")
+        _so_core="${_so_raw#export CLAUDE_CODE_PLUGIN_DIRS=}"
+        _so_core="${_so_core% && }"
+        if [ "$(printf '%s\n' "$_so_raw" | wc -l | tr -d ' ')" = "1" ] && ! printf '%s' "$_so_core" | grep -q '[;&|`]'; then
+          STATE_OBSERVER_ENV="$_so_raw"
+        else
+          echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed a multi-line or command-separator value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
+        fi
+        ;;
+      "") ;;
+      *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent-state-observer.mjs printed an unexpected value -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log" ;;
+    esac
+    unset _so_raw _so_core
+    # Fold the prefix into STATE_DIR_ENV (the main session's env-export prefix, which the Teams block above already
+    # extends the same way): both launch commands and every source pin on them stay byte-identical.
+    STATE_DIR_ENV="${STATE_DIR_ENV}${STATE_OBSERVER_ENV}"
+  else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER=1 but node or the dist build is missing -- observer skipped." >> "$INSTALL_DIR/store/channels-failures.log"
+  fi
+fi
 
 # P1 FIX: put the Claude auth token into the tmux SERVER global env BEFORE
 # new-session. A new session inherits the tmux SERVER's global environment, not

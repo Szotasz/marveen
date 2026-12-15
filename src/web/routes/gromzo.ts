@@ -162,6 +162,8 @@ export function httpStatusFor(code: string): number {
     case 'not_running':
     case 'no_access':
     case 'forbidden':
+    // MXDHARDEN1213 (4): mxd refused dash.sock's token twice (the client read it again in between).
+    case 'bad_token':
       return 503
     case 'timeout': return 504
     case 'not_linked':

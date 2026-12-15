@@ -19,7 +19,10 @@
 
 import net from 'node:net'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { readEnvFile } from '../env.js'
+import { logger } from '../logger.js'
 
 /** mxd's dash.sock where the installers put it (the agent.sock sibling, see
  *  agent-extra-channels.ts MXD_AGENT_SOCK_DEFAULT). mxd's socket_dir has no default
@@ -49,6 +52,7 @@ export type MxdDashFailure =
   | 'closed' // the connection ended before a full line
   | 'io'
   | 'test_guard' // a test reached for the real socket
+  | 'bad_token' // MXDHARDEN1213 (4): mxd refused dash.sock's token twice, the second time after a fresh read
 
 /** A transport failure. The message is the code only: never reply bytes. */
 export class MxdDashError extends Error {
@@ -70,26 +74,126 @@ export type MxdDashReply = Record<string, unknown>
 export type MxdDashRequest = { verb: string } & Record<string, unknown>
 export type MxdDashCall = (request: MxdDashRequest) => Promise<MxdDashReply>
 
+// ---------------------------------------------------------------------------
+// MXDHARDEN1213 (4): dash.sock's own token, the TRANSITIONAL step.
+//
+// mxd writes a new random token at every start to <sockdir>/tokens/.dash.token (marveen-mxd agent_tokens.rs
+// DASH_FILE), before it binds dash.sock. A connection whose FIRST line is {"verb":"auth","token":...} with that token
+// is answered {"ok":true}; a wrong token is bad_token and the connection is closed. A connection without the auth is
+// still served in this step, but mxd counts and logs it (status.dash_tokenless); a later release refuses it.
+//
+// So the client, per call (Samu 97313 2, 97341):
+//   - reads the token FRESH from the file on every call, never keeps it in memory (mxd re-issues it at every start);
+//   - no readable file (an older mxd writes none): the call goes without auth;
+//   - bad_token: the file is read again and the call tried ONCE more (an mxd restart between the read and the
+//     connect), then it fails with bad_token;
+//   - exactly unknown_verb on the auth (an mxd before the auth verb, which closes the connection): ONE new connection
+//     without auth. Any other answer to the auth (the uid check's forbidden) is the call's answer, with no retry;
+//   - each fallback is logged once per process, on the change (and again when the auth works after one);
+//   - the token goes into the auth line only: never into a log line, an error, or a return value.
+// The closing step removes both fallbacks (no file, unknown_verb).
+
+/** The token file's name in mxd's tokens dir (marveen-mxd agent_tokens.rs DASH_FILE). */
+export const MXD_DASH_TOKEN_FILE = '.dash.token'
+
+/** Where mxd writes dash.sock's token: the `tokens` dir beside the socket. */
+export function mxdDashTokenPath(socketPath: string): string {
+  return join(dirname(socketPath), 'tokens', MXD_DASH_TOKEN_FILE)
+}
+
+/** mxd's tokens are 32 random bytes in unpadded base64url (43 characters); a little room either way. */
+const DASH_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/
+
+/** The token as the file holds it now, or null (no file, unreadable, or not a token's shape). Read per call. */
+export function readMxdDashToken(path: string): string | null {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+  const t = raw.trim()
+  return DASH_TOKEN_RE.test(t) ? t : null
+}
+
+/** How this process last reached dash.sock: with the token, without a token file, or past an mxd without auth. */
+export type MxdDashAuthState = 'auth' | 'no_token' | 'old_mxd'
+let dashAuthState: MxdDashAuthState | null = null
+
+function noteDashAuth(state: MxdDashAuthState, tokenPath: string): void {
+  if (state === dashAuthState) return
+  const before = dashAuthState
+  dashAuthState = state
+  if (state === 'no_token') {
+    logger.warn({ tokenPath }, 'mxd dash.sock: no readable token file, calling without auth (transitional; a later mxd refuses this)')
+  } else if (state === 'old_mxd') {
+    logger.warn('mxd dash.sock: this mxd has no auth verb (unknown_verb), calling without auth (transitional)')
+  } else if (before !== null) {
+    logger.info('mxd dash.sock: calling with the token again')
+  }
+}
+
+/** Tests only: the last state, and a reset so each test starts from "nothing logged yet". */
+export function mxdDashAuthStateForTest(): MxdDashAuthState | null {
+  return dashAuthState
+}
+export function resetMxdDashAuthStateForTest(): void {
+  dashAuthState = null
+}
+
 /**
- * Sends ONE request line to dash.sock and reads ONE reply line.
- * Resolves with the parsed reply object (ok:true or ok:false alike); rejects only
- * with an MxdDashError.
+ * Sends ONE request to dash.sock and reads ONE reply line (after the auth line and its answer, when there is a token).
+ * Resolves with the parsed reply object (ok:true or ok:false alike); rejects only with an MxdDashError.
  */
-export function mxdDashCall(request: MxdDashRequest, opts: MxdDashOptions = {}): Promise<MxdDashReply> {
+export async function mxdDashCall(request: MxdDashRequest, opts: MxdDashOptions = {}): Promise<MxdDashReply> {
   const socketPath = opts.socketPath ?? resolveMxdDashSock()
   const timeoutMs = opts.timeoutMs ?? MXD_DASH_TIMEOUT_MS
   const maxReply = opts.maxReply ?? MXD_DASH_MAX_REPLY
   // A unit test must never mint a real owner secret on the live controller: the
   // installed paths are refused under vitest whatever the caller passed.
   if (process.env.VITEST && (socketPath === MXD_DASH_SOCK_DARWIN || socketPath === MXD_DASH_SOCK_LINUX)) {
-    return Promise.reject(new MxdDashError('test_guard'))
+    throw new MxdDashError('test_guard')
   }
-  return new Promise<MxdDashReply>((resolve, reject) => {
+  const tokenPath = mxdDashTokenPath(socketPath)
+  const plain = async (): Promise<MxdDashReply> => {
+    const r = await dashExchange(socketPath, request, null, timeoutMs, maxReply)
+    if (!('reply' in r)) throw new MxdDashError('io') // unreachable: no auth line, no auth answer
+    return r.reply
+  }
+  for (let attempt = 0; ; attempt++) {
+    const token = readMxdDashToken(tokenPath)
+    if (token === null) {
+      noteDashAuth('no_token', tokenPath)
+      return plain()
+    }
+    const r = await dashExchange(socketPath, request, token, timeoutMs, maxReply)
+    if ('reply' in r) {
+      if (r.authed) noteDashAuth('auth', tokenPath)
+      return r.reply
+    }
+    if (r.refused === 'unknown_verb') {
+      noteDashAuth('old_mxd', tokenPath)
+      return plain()
+    }
+    // bad_token: mxd re-issued the token (a restart) after the read. One fresh read and one more try.
+    if (attempt >= 1) throw new MxdDashError('bad_token')
+  }
+}
+
+type DashExchange =
+  | { reply: MxdDashReply, authed: boolean }
+  | { refused: 'bad_token' | 'unknown_verb' }
+
+/** One connection: the auth line first when there is a token, then the request. */
+function dashExchange(socketPath: string, request: MxdDashRequest, token: string | null, timeoutMs: number, maxReply: number): Promise<DashExchange> {
+  return new Promise<DashExchange>((resolve, reject) => {
     let settled = false
     const chunks: Buffer[] = []
     let total = 0
+    // The next reply line is the request's (no token, or the auth was answered ok).
+    let authed = token === null
     const sock = net.createConnection({ path: socketPath })
-    const finish = (err: MxdDashError | null, value?: MxdDashReply) => {
+    const finish = (err: MxdDashError | null, value?: DashExchange) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -97,11 +201,11 @@ export function mxdDashCall(request: MxdDashRequest, opts: MxdDashOptions = {}):
       // Drop the buffered bytes: a reply may carry a secret.
       chunks.length = 0
       if (err) reject(err)
-      else resolve(value as MxdDashReply)
+      else resolve(value as DashExchange)
     }
     const timer = setTimeout(() => finish(new MxdDashError('timeout')), timeoutMs)
     sock.on('connect', () => {
-      sock.write(JSON.stringify(request) + '\n')
+      sock.write(JSON.stringify(token === null ? request : { verb: 'auth', token }) + '\n')
     })
     sock.on('data', (c: Buffer) => {
       if (settled) return
@@ -120,7 +224,19 @@ export function mxdDashCall(request: MxdDashRequest, opts: MxdDashOptions = {}):
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return finish(new MxdDashError('malformed'))
       }
-      finish(null, parsed as MxdDashReply)
+      const reply = parsed as MxdDashReply
+      if (authed) return finish(null, { reply, authed: token !== null })
+      // The auth's answer.
+      chunks.length = 0
+      total = 0
+      if (reply.ok === true) {
+        authed = true
+        sock.write(JSON.stringify(request) + '\n')
+        return
+      }
+      if (reply.error === 'bad_token' || reply.error === 'unknown_verb') return finish(null, { refused: reply.error })
+      // Any other refusal (the uid check's forbidden) is the call's answer, as it was before the auth.
+      finish(null, { reply, authed: false })
     })
     sock.on('end', () => finish(new MxdDashError('closed')))
     sock.on('close', () => finish(new MxdDashError('closed')))

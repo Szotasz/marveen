@@ -140,11 +140,12 @@ describe('the launch command (startAgentProcess)', () => {
     expect(`const unsetTokens = '${CHANNEL_TOKEN_UNSET}'`).toBe(UNSET_BEFORE)
   })
 
-  it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude', () => {
+  it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude (the pieces with their own pins stripped first)', () => {
     const line = lineAt('const buildLaunchCmd = ').trim()
+    // ${excludeDynamicPromptFlag(name)} after ${skipFlag} has its own pin (exclude-dynamic-prompt-flag.test.ts); it is '' without the marker.
     // ${disallowedToolsFlag()} after --model has its own pin (agent-disallowed-tools.test.ts).
     // ${connectorsHuEnv} has its own pin (connectors-hu-token-env.test.ts); it is '' for an agent without the flag.
-    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
+    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
     expect(line.split('${codeModeEnv}')).toHaveLength(2)
     expect(line.indexOf('${unsetTokens}')).toBeLessThan(line.indexOf('${codeModeEnv}'))
     expect(line.indexOf('${codeModeEnv}')).toBeLessThan(line.indexOf('cd "${launchCwd}"'))

@@ -41,9 +41,12 @@ const codexStub = writeScript(join(stubDir, 'codex-stub.sh'), '#!/bin/sh\necho "
 const argvEcho = writeScript(join(stubDir, 'argv-echo.sh'), '#!/bin/sh\nfor arg in "$@"; do printf \'%s\\n\' "$arg"; done')
 afterAll(() => rmSync(stubDir, { recursive: true, force: true }))
 
-function compose(home: string, workspace: string, overrides?: string) {
+function compose(home: string, workspace: string, overrides?: string, launchEnv: Record<string, string> = {}) {
   const args = overrides === undefined ? [home, workspace] : [home, workspace, overrides]
-  return spawnSync('bash', [launcher, ...args], { encoding: 'utf-8', env: { ...process.env, MARVEEN_CODEX_BIN: codexStub } })
+  return spawnSync('bash', [launcher, ...args], {
+    encoding: 'utf-8',
+    env: { ...process.env, MARVEEN_CODEX_BIN: codexStub, MARVEEN_CODEX_MODEL: '', MARVEEN_CODEX_EFFORT: '', ...launchEnv },
+  })
 }
 
 const WORKSPACE = '/srv/marveen/agents/pilot'
@@ -291,7 +294,7 @@ describe('scripts/codex-agent.sh compose mode', () => {
     const result = compose('/opt/codex-home', WORKSPACE)
     expect(result.status).toBe(0)
     expect(result.stdout).toBe(
-      `export CODEX_HOME=${shellQuote('/opt/codex-home')} && cd ${shellQuote(WORKSPACE)}`
+      `export CODEX_HOME=${shellQuote('/opt/codex-home')} MARVEEN_CODEX_MODEL='' MARVEEN_CODEX_EFFORT='' && cd ${shellQuote(WORKSPACE)}`
       + ` && exec bash ${shellQuote(launcher)} --run ${shellQuote(codexStub)}\n`)
   })
 
@@ -303,7 +306,7 @@ describe('scripts/codex-agent.sh compose mode', () => {
       const result = compose('/opt/codex-home', WORKSPACE, overrides)
       expect(result.status).toBe(0)
       expect(result.stdout).toBe(
-        `export CODEX_HOME=${shellQuote('/opt/codex-home')} && cd ${shellQuote(WORKSPACE)}`
+        `export CODEX_HOME=${shellQuote('/opt/codex-home')} MARVEEN_CODEX_MODEL='' MARVEEN_CODEX_EFFORT='' && cd ${shellQuote(WORKSPACE)}`
         + ` && exec bash ${shellQuote(launcher)} --run ${shellQuote(codexStub)} ${shellQuote(overrides)}\n`)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -338,6 +341,66 @@ describe('scripts/codex-agent.sh compose mode', () => {
       expect(result.stderr).toContain(link)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+// CODEXUI1213: the model and the effort ride on the pane's export and become -m / -c model_reasoning_effort on argv.
+describe('scripts/codex-agent.sh model and effort', () => {
+  const runEnv = (model: string, effort: string) => ({ ...process.env, MARVEEN_CODEX_MODEL: model, MARVEEN_CODEX_EFFORT: effort })
+
+  it('compose puts the chosen values into the pane export', () => {
+    const result = compose('/opt/codex-home', WORKSPACE, undefined, { MARVEEN_CODEX_MODEL: 'gpt-5.1-codex', MARVEEN_CODEX_EFFORT: 'high' })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe(
+      `export CODEX_HOME=${shellQuote('/opt/codex-home')} MARVEEN_CODEX_MODEL=gpt-5.1-codex MARVEEN_CODEX_EFFORT=high && cd ${shellQuote(WORKSPACE)}`
+      + ` && exec bash ${shellQuote(launcher)} --run ${shellQuote(codexStub)}\n`)
+  })
+
+  it.each([
+    ['MARVEEN_CODEX_MODEL', 'gpt 5'], ['MARVEEN_CODEX_MODEL', 'a"b'], ['MARVEEN_CODEX_MODEL', 'x;y'], ['MARVEEN_CODEX_MODEL', 'a'.repeat(65)],
+    ['MARVEEN_CODEX_EFFORT', 'hi=gh'], ['MARVEEN_CODEX_EFFORT', '$(x)'],
+    // CODEXLAUNCHDASH1213: a value that starts with a dash.
+    ['MARVEEN_CODEX_MODEL', '--version'], ['MARVEEN_CODEX_MODEL', '-m'], ['MARVEEN_CODEX_EFFORT', '-high'],
+  ])('compose refuses %s=%j and prints no command', (key, value) => {
+    const result = compose('/opt/codex-home', WORKSPACE, undefined, { [key]: value })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain(`Codex launch error: ${key} must be`)
+  })
+
+  it('--run adds -m and the effort override, and nothing for an empty value', () => {
+    const both = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: runEnv('gpt-5.1-codex', 'high') })
+    expect(both.status).toBe(0)
+    expect(both.stdout.split('\n')).toEqual(['-m', 'gpt-5.1-codex', '-c', 'model_reasoning_effort="high"', ''])
+    const model = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: runEnv('gpt-5.1-codex', '') })
+    expect(model.stdout.split('\n')).toEqual(['-m', 'gpt-5.1-codex', ''])
+    const effort = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: runEnv('', 'low') })
+    expect(effort.stdout.split('\n')).toEqual(['-c', 'model_reasoning_effort="low"', ''])
+    const none = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: runEnv('', '') })
+    expect(none.stdout).toBe('')
+  })
+
+  it('--run puts them before the overrides lines', () => {
+    const dir = scratch('codex-run-')
+    try {
+      const overrides = join(dir, '.codex-overrides')
+      writeFileSync(overrides, 'approval_policy="never"\n')
+      const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', env: runEnv('m1', 'e1') })
+      expect(result.status).toBe(0)
+      expect(result.stdout.split('\n')).toEqual(['-m', 'm1', '-c', 'model_reasoning_effort="e1"', '-c', 'approval_policy="never"', ''])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('--run checks the shape itself and does not start the binary on a bad value', () => {
+    for (const [key, value] of [['MARVEEN_CODEX_MODEL', 'a b'], ['MARVEEN_CODEX_EFFORT', 'x"y'],
+      ['MARVEEN_CODEX_MODEL', '--dangerously-bypass-approvals-and-sandbox'], ['MARVEEN_CODEX_EFFORT', '-x']]) {
+      const result = spawnSync('bash', [launcher, '--run', argvEcho], { encoding: 'utf-8', env: { ...runEnv('', ''), [key]: value } })
+      expect(result.status).toBe(1)
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toContain(`Codex launch error: ${key} must be`)
     }
   })
 })

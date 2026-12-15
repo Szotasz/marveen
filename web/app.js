@@ -4233,11 +4233,15 @@ function attachOverlayCloseGuard(overlay, check = () => confirmUnsavedInputClose
 // public status says whether this window can act as the owner: no login set up yet (the token is the owner then), a
 // browser login, or the owner's session cookie beside the token or the Bridge key. An unknown answer opens the
 // wizard anyway; the server's own gate still decides.
+// CODEXOPENNOLOGIN1214: the status this check read is kept for the wizard's Codex access preset (null: unread).
+let wizardAuthStatus = null
 async function canActAsOwnerNow() {
+  wizardAuthStatus = null
   try {
     const r = await fetch('/api/auth/status', { cache: 'no-store' })
     if (!r.ok) return true
     const s = await r.json()
+    wizardAuthStatus = s
     return Boolean(s && (s.setup_required || s.method === 'session' || s.owner_session === true))
   } catch {
     return true
@@ -4252,6 +4256,7 @@ addBtn.addEventListener('click', async () => {
     return
   }
   resetWizard()
+  presetWizardCodexSandbox(wizardAuthStatus) // CODEXOPENNOLOGIN1214: Closed without the owner's session
   openModal(agentWizardOverlay)
   setTimeout(() => agentName.focus(), 200)
 })
@@ -4454,6 +4459,16 @@ function resetWizard() {
     document.getElementById('agentProfileDesc'),
     'default',
   )
+  document.getElementById('agentEngine').value = 'claude'
+  document.getElementById('agentCodexModel').value = ''
+  document.getElementById('agentCodexEffort').value = ''
+  codexModelsSeq.agent++
+  codexModelLists.agent = undefined // CODEXMODELPICK1214: the list loads again when Codex is chosen
+  codexPickManual.agent = false
+  renderCodexPicker('agent')
+  setCodexSandboxPicked('agent', 'full-access') // CODEXOPEN1214: Open by default
+  renderCodexSandboxInfo('agent')
+  updateWizardEngineFields()
   updateWizardUI()
 }
 
@@ -4472,6 +4487,310 @@ function updateWizardUI() {
 
 // The model ID field shows with a custom provider, as in the agent editor.
 agentModel.addEventListener('change', () => updateCustomModelIdRow(agentModel))
+
+// CODEXUI1213: a Codex value travels on the launch argv; the server holds it to the same shape (CODEX_LAUNCH_VALUE_RE).
+const CODEX_LAUNCH_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+// CODEXUI1213: Codex shows its limits and its own model and effort fields; the Claude model picker does not apply to it.
+function updateWizardEngineFields() {
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  document.getElementById('agentCodexGroup').hidden = !codex
+  document.getElementById('agentModelGroup').hidden = codex
+  // CODEXMODELPICK1214: a new agent has no Codex home yet, so its list is the dashboard's own.
+  if (codex && codexModelLists.agent === undefined) loadCodexModels('agent')
+}
+document.getElementById('agentEngine').addEventListener('change', updateWizardEngineFields)
+
+// CODEXINSTALL1214: on the Codex engine choice the form checks the Codex CLI the launch would use, and offers the
+// pinned install (none found) or update (older than the pin). The server takes no version or path from the page.
+let codexCliInstalling = false
+function renderCodexCli(s, note) {
+  const state = document.getElementById('agentCodexCliState')
+  const btn = document.getElementById('agentCodexCliBtn')
+  const lines = []
+  if (note) lines.push(note)
+  if (!s) { state.textContent = lines.join(' ') || t('agents.codexCli.err_check'); btn.hidden = true; return }
+  if (s.installing || codexCliInstalling) lines.push(t('agents.codexCli.installing'))
+  // CODEXINSTFOLLOW1214: no pin in this installation, nothing to install or compare against; with MARVEEN_CODEX_BIN
+  // set the launch runs the owner's binary, so the env line says it (Samu 43186)
+  else if (s.pinned === null) { if (!s.canInstall) lines.push(t('agents.codexCli.env_set')); else if (!note) lines.push(t('agents.codexCli.err_pin_missing')) }
+  else if (!s.canInstall) lines.push(!s.found ? t('agents.codexCli.env_set') : s.current ? t('agents.codexCli.ok', { version: s.version }) : !s.version ? t('agents.codexCli.unknown_env') : t('agents.codexCli.old_env', { version: s.version, pinned: s.pinned }))
+  else if (s.current) { if (!note) lines.push(t('agents.codexCli.ok', { version: s.version })) }
+  else if (s.found && s.version) lines.push(t('agents.codexCli.old', { version: s.version, pinned: s.pinned }))
+  else if (s.found) lines.push(t('agents.codexCli.unknown'))
+  else lines.push(t('agents.codexCli.missing'))
+  state.textContent = lines.join(' ')
+  // no button at or above the pinned version (Dani 43064, D3); an unknown version is offered the install
+  const offer = s.canInstall && !s.current && s.pinned !== null
+  btn.hidden = !offer
+  btn.disabled = !!(s.installing || codexCliInstalling)
+  if (offer && s.pinned) btn.textContent = t(s.version ? 'agents.codexCli.update_btn' : 'agents.codexCli.install_btn', { pinned: s.pinned })
+}
+async function refreshCodexCliBox() {
+  try {
+    const res = await fetch('/api/codex-cli')
+    renderCodexCli(res.ok ? await res.json() : null)
+  } catch { renderCodexCli(null) }
+}
+document.getElementById('agentEngine').addEventListener('change', () => {
+  if (document.getElementById('agentEngine').value === 'codex') refreshCodexCliBox()
+})
+document.getElementById('agentCodexCliBtn').addEventListener('click', async () => {
+  if (codexCliInstalling) return
+  codexCliInstalling = true
+  renderCodexCli({ installing: true, canInstall: true })
+  let s = null
+  let note = ''
+  try {
+    const res = await fetch('/api/codex-cli/install', { method: 'POST' })
+    s = await res.json().catch(() => null)
+    if (res.status === 403) note = t('agents.codexCli.err_owner')
+    else if (res.status === 409) note = t('agents.codexCli.err_busy')
+    else if (s && s.lastError) note = t('agents.codexCli.err_' + s.lastError)
+    else if (s && s.found && s.current) note = t('agents.codexCli.installed', { version: s.version })
+    else if (!res.ok) note = t('agents.codexCli.err_check')
+  } catch { note = t('agents.codexCli.err_check') }
+  codexCliInstalling = false
+  // a refusal or a failed request carries no status: read it again, so the page shows what is on the machine now
+  if (!(s && s.pinned)) {
+    try { const r = await fetch('/api/codex-cli'); s = r.ok ? await r.json() : null } catch { s = null }
+  }
+  renderCodexCli(s, note)
+})
+
+// CODEXUI1213 (Samu 96654): the limits text an existing Codex agent's editor shows comes from its own sandbox:
+// the sandboxed-mode text only under relay, the full-access text (the confirmation's key) under full access.
+function codexLimitsKey(agent) {
+  if (!agent || agent.engine !== 'codex') return null
+  if (agent.codexSandbox === 'relay') return 'agents.engine.codex_limits_relay'
+  if (agent.codexSandbox === 'full-access') return 'agents.engineBoundary.dialog_full_access'
+  return null
+}
+
+// CODEXOPEN1214 (owner decision 12-14, Marveen 98394 / Samu 98395): a Codex agent's access, Open (full-access) or
+// Closed (relay). A new agent is Open by default and is created without a confirmation; in the editor, turning a
+// Closed agent Open asks first (the full-access text names what an open agent can read), Open to Closed does not.
+// The access changes only while the agent is stopped (the server answers 409 otherwise).
+const CODEX_SANDBOXES = ['full-access', 'relay']
+
+// Fixed selectors per form (no selector is built from a value)
+const CODEX_SANDBOX_RADIOS = { agent: 'input[name="agentCodexSandbox"]', editAgent: 'input[name="editAgentCodexSandbox"]' }
+
+function codexSandboxRadios(prefix) {
+  const selector = Object.prototype.hasOwnProperty.call(CODEX_SANDBOX_RADIOS, prefix) ? CODEX_SANDBOX_RADIOS[prefix] : null
+  return selector ? [...document.querySelectorAll(selector)] : []
+}
+
+function codexSandboxPicked(prefix) {
+  const r = codexSandboxRadios(prefix).find((x) => x.checked)
+  return r && CODEX_SANDBOXES.includes(r.value) ? r.value : null
+}
+
+function setCodexSandboxPicked(prefix, value) {
+  for (const r of codexSandboxRadios(prefix)) r.checked = r.value === value
+}
+
+// The box under the choice explains the picked access, with the same texts an existing agent's box uses.
+function renderCodexSandboxInfo(prefix) {
+  const key = codexLimitsKey({ engine: 'codex', codexSandbox: codexSandboxPicked(prefix) })
+  const box = document.getElementById(prefix + 'CodexLimits')
+  box.hidden = !key
+  if (key) { box.setAttribute('data-i18n', key); box.textContent = t(key) }
+}
+
+// CODEXOPENNOLOGIN1214 (Marveen 98604): Open needs the owner's session on the server (mayActAsOwner: a browser login,
+// or the owner's session cookie beside the token or a full Bridge key); the first-run token may create an agent, but
+// not an open one. The page reads the same from /api/auth/status. Unread or unknown counts as no session: the wizard
+// then offers Closed, which the server takes, and the owner can still pick Open.
+function codexOpenAllowed(authStatus) {
+  return Boolean(authStatus && (authStatus.method === 'session' || authStatus.owner_session === true))
+}
+
+function presetWizardCodexSandbox(authStatus) {
+  setCodexSandboxPicked('agent', codexOpenAllowed(authStatus) ? 'full-access' : 'relay')
+  renderCodexSandboxInfo('agent')
+}
+
+// The server's refusal of Open for want of the owner's session (create: 403 with fields ['codexSandbox']; editor:
+// 403 naming codexSandbox among the fields), said in the page's language. Null for any other answer.
+function codexOpenRefusal(status, body, value) {
+  if (value !== 'full-access' || status !== 403 || !body || body.code !== 'owner_session_required') return null
+  return Array.isArray(body.fields) && body.fields.includes('codexSandbox') ? t('agents.engine.sandbox_open_needs_login') : null
+}
+
+function codexSandboxPending(agent) {
+  return !!agent && Array.isArray(agent.pending) && agent.pending.includes('codexSandbox')
+}
+
+// The editor's choice: locked while the agent runs; Save only when the picked access differs from the stored one,
+// or when the stored full access still waits for the owner's confirmation.
+function renderEditCodexSandbox() {
+  const a = currentAgent
+  if (!a || a.engine !== 'codex') return
+  const running = !!a.running
+  for (const r of codexSandboxRadios('editAgent')) r.disabled = running
+  document.getElementById('editAgentCodexSandboxRunning').hidden = !running
+  const picked = codexSandboxPicked('editAgent')
+  document.getElementById('saveCodexSandboxBtn').disabled = running || !picked || (picked === a.codexSandbox && !codexSandboxPending(a))
+  renderCodexSandboxInfo('editAgent')
+}
+
+async function saveCodexSandbox() {
+  const a = currentAgent
+  if (!a || a.engine !== 'codex' || a.running) return
+  const name = a.name
+  const value = codexSandboxPicked('editAgent')
+  if (!value) return
+  if (value === 'full-access') {
+    const confirmed = await confirmDialog({
+      title: t('agents.engine.sandbox_open_confirm_title'),
+      message: t('agents.engineBoundary.dialog_full_access'),
+      okLabel: t('agents.engine.sandbox_open_confirm_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
+  }
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codexSandbox: value }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(codexOpenRefusal(res.status, err, value) || err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      return
+    }
+    if (currentAgent && currentAgent.name === name) {
+      currentAgent.codexSandbox = value
+      if (Array.isArray(currentAgent.pending)) currentAgent.pending = currentAgent.pending.filter((f) => f !== 'codexSandbox')
+      renderEditCodexSandbox()
+    }
+    showToast(t('agents.engine.codex_saved'), 'success')
+    loadAgents()
+  } catch { showToast(t('common.error_save'), 'error') }
+}
+
+for (const r of codexSandboxRadios('agent')) r.addEventListener('change', () => renderCodexSandboxInfo('agent'))
+for (const r of codexSandboxRadios('editAgent')) r.addEventListener('change', renderEditCodexSandbox)
+document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)
+
+// The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
+function readCodexLaunchInputs(modelEl, effortEl) {
+  const out = { codexModel: modelEl.value.trim(), codexEffort: effortEl.value.trim() }
+  for (const [el, v] of [[modelEl, out.codexModel], [effortEl, out.codexEffort]]) {
+    if (v && !CODEX_LAUNCH_VALUE_RE.test(v)) return { invalid: el }
+  }
+  return out
+}
+
+// CODEXMODELPICK1214: the Codex model and effort as drop-downs, from the Codex CLI's model cache (GET /api/codex/models:
+// the agent's own Codex home in the editor, else the dashboard's). The text inputs stay what the forms read and save;
+// the drop-downs write into them. No list (or "type a value instead") = the text inputs, as before. A saved value the
+// list does not name stays selectable, marked; the server still takes any value of the valid shape.
+// prefix: 'agent' (new agent form) or 'editAgent' (editor). A list is undefined while not loaded, null when none.
+const codexModelLists = { agent: undefined, editAgent: undefined }
+const codexPickManual = { agent: false, editAgent: false }
+const codexModelsSeq = { agent: 0, editAgent: 0 }
+
+function codexPickEls(prefix) {
+  const el = (s) => document.getElementById(prefix + s)
+  return {
+    model: el('CodexModel'), effort: el('CodexEffort'), modelPick: el('CodexModelPick'), effortPick: el('CodexEffortPick'),
+    modelLabel: el('CodexModelLabel'), effortLabel: el('CodexEffortLabel'), hint: el('CodexValueHint'),
+    source: el('CodexPickSource'), manual: el('CodexPickManual'),
+  }
+}
+
+function codexOption(value, label) {
+  const o = document.createElement('option')
+  o.value = value
+  o.textContent = label
+  return o
+}
+
+// The efforts the effort drop-down offers for a model: the model's own when the list names it, else (Codex's default
+// model, or a model the list does not name) every effort the list names.
+function codexEffortsFor(list, slug) {
+  const m = list.models.find((x) => x.slug === slug)
+  if (m) return { efforts: m.efforts, defaultEffort: m.defaultEffort }
+  const all = []
+  for (const x of list.models) for (const e of x.efforts) if (!all.includes(e)) all.push(e)
+  return { efforts: all, defaultEffort: null }
+}
+
+function fillCodexEffortPick(prefix) {
+  const els = codexPickEls(prefix)
+  const { efforts, defaultEffort } = codexEffortsFor(codexModelLists[prefix], els.model.value.trim())
+  const cur = els.effort.value.trim()
+  els.effortPick.replaceChildren(codexOption('', defaultEffort ? t('agents.engine.codex_default_named', { value: defaultEffort }) : t('agents.engine.codex_default_ph')))
+  for (const e of efforts) els.effortPick.append(codexOption(e, e))
+  if (cur && !efforts.includes(cur)) els.effortPick.append(codexOption(cur, t('agents.engine.codex_not_listed', { value: cur })))
+  els.effortPick.value = cur
+}
+
+function renderCodexPicker(prefix) {
+  const els = codexPickEls(prefix)
+  const list = codexModelLists[prefix]
+  const hasList = !!(list && Array.isArray(list.models) && list.models.length > 0)
+  const useList = hasList && !codexPickManual[prefix]
+  els.model.hidden = useList
+  els.effort.hidden = useList
+  els.hint.hidden = useList
+  els.modelPick.hidden = !useList
+  els.effortPick.hidden = !useList
+  els.modelLabel.htmlFor = useList ? els.modelPick.id : els.model.id
+  els.effortLabel.htmlFor = useList ? els.effortPick.id : els.effort.id
+  els.source.hidden = !useList
+  els.manual.hidden = !hasList
+  const manualKey = codexPickManual[prefix] ? 'agents.engine.codex_pick_from_list' : 'agents.engine.codex_type_instead'
+  els.manual.setAttribute('data-i18n', manualKey)
+  els.manual.textContent = t(manualKey)
+  if (!useList) return
+  const sourceKey = list.source === 'agent' ? 'agents.engine.codex_pick_source_agent' : 'agents.engine.codex_pick_source_install'
+  els.source.setAttribute('data-i18n', sourceKey)
+  els.source.textContent = t(sourceKey)
+  const cur = els.model.value.trim()
+  els.modelPick.replaceChildren(codexOption('', t('agents.engine.codex_default_ph')))
+  for (const m of list.models) els.modelPick.append(codexOption(m.slug, m.name === m.slug ? m.slug : `${m.name} (${m.slug})`))
+  if (cur && !list.models.some((m) => m.slug === cur)) els.modelPick.append(codexOption(cur, t('agents.engine.codex_not_listed', { value: cur })))
+  els.modelPick.value = cur
+  fillCodexEffortPick(prefix)
+}
+
+// A new model choice keeps the effort only when the new model offers it; otherwise the effort goes back to Codex's default.
+function onCodexModelPicked(prefix) {
+  const els = codexPickEls(prefix)
+  els.model.value = els.modelPick.value
+  const cur = els.effort.value.trim()
+  if (cur && !codexEffortsFor(codexModelLists[prefix], els.model.value).efforts.includes(cur)) els.effort.value = ''
+  fillCodexEffortPick(prefix)
+}
+
+async function loadCodexModels(prefix, agentName) {
+  const seq = ++codexModelsSeq[prefix]
+  codexModelLists[prefix] = null
+  codexPickManual[prefix] = false
+  renderCodexPicker(prefix)
+  let list = null
+  try {
+    const res = await fetch(agentName ? `/api/codex/models?agent=${encodeURIComponent(agentName)}` : '/api/codex/models')
+    if (res.ok) list = await res.json()
+  } catch { /* no list: the text inputs stay */ }
+  if (seq !== codexModelsSeq[prefix]) return
+  if (prefix === 'editAgent' && (!currentAgent || currentAgent.name !== agentName)) return
+  codexModelLists[prefix] = list && Array.isArray(list.models) ? list : null
+  renderCodexPicker(prefix)
+}
+
+for (const prefix of ['agent', 'editAgent']) {
+  const els = codexPickEls(prefix)
+  els.modelPick.addEventListener('change', () => onCodexModelPicked(prefix))
+  els.effortPick.addEventListener('change', () => { els.effort.value = els.effortPick.value })
+  els.manual.addEventListener('click', () => {
+    codexPickManual[prefix] = !codexPickManual[prefix]
+    renderCodexPicker(prefix)
+    ;(codexPickManual[prefix] ? els.model : els.modelPick).focus()
+  })
+}
 
 // Step 1 -> Step 2 (generate)
 document.getElementById('wizardNextBtn').addEventListener('click', async () => {
@@ -4493,7 +4812,14 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
   const customModelId = customProvider ? customModelInput.value.trim() : ''
   if (!name) { agentName.focus(); return }
   if (!desc) { agentDesc.focus(); return }
-  if (customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codex = document.getElementById('agentEngine').value === 'codex'
+  if (!codex && customProvider && !customModelId) { customModelInput.focus(); showToast(t('agents.model.custom_model_required'), 'warn'); return }
+  const codexLaunch = codex ? readCodexLaunchInputs(document.getElementById('agentCodexModel'), document.getElementById('agentCodexEffort')) : null
+  if (codexLaunch && codexLaunch.invalid) { codexLaunch.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  // CODEXUI1213: a Codex agent gets no Claude model and no home path: the server gives it its own home.
+  const engineFields = codex
+    ? { engine: 'codex', codexSandbox: codexSandboxPicked('agent') || 'full-access', ...(codexLaunch.codexModel ? { codexModel: codexLaunch.codexModel } : {}), ...(codexLaunch.codexEffort ? { codexEffort: codexLaunch.codexEffort } : {}) }
+    : { model: customProvider ? customModelId : modelVal, customProvider }
 
   wizardStep = 2
   updateWizardUI()
@@ -4509,14 +4835,16 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       body: JSON.stringify({
         name,
         description: desc,
-        model: customProvider ? customModelId : modelVal,
-        customProvider,
+        ...engineFields,
         profile: document.getElementById('agentProfile').value,
       }),
     })
 
     if (!res.ok) {
       const err = await res.json()
+      // CODEXOPENNOLOGIN1214: Open refused for want of the owner's session: the page's own sentence, as it is
+      const openRefused = codex ? codexOpenRefusal(res.status, err, engineFields.codexSandbox) : null
+      if (openRefused) throw Object.assign(new Error(openRefused), { plainToast: true })
       throw new Error(err.error || t('common.unknown'))
     }
 
@@ -4571,7 +4899,7 @@ document.getElementById('wizardNextBtn').addEventListener('click', async () => {
       updateWizardUI()
     }, 600)
   } catch (err) {
-    showToast(`${t('common.error')}: ${err.message}`, 'error')
+    showToast(err.plainToast ? err.message : `${t('common.error')}: ${err.message}`, 'error')
     // Back to step 1 only when the create POST itself failed. Once the agent exists, a later error (detail fetch,
     // avatar) goes on to its review: step 1 would only offer to create it again (#2845).
     if (wizardCreatedName) {
@@ -4639,13 +4967,15 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
 
     closeModal(agentWizardOverlay)
     if (notStarted === null) showToast(t('agents.wizard.created'), 'success')
-    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : notStarted }), { kind: 'warn', duration: 12000 })
+    else showToast(t('agents.wizard.created_not_started', { reason: notStarted.startsWith('no-claude-auth') ? t('agents.model.no_claude_auth') : engineStartErrorText(notStarted) }), { kind: 'warn', duration: 12000 })
     await loadAgents()
     // Drop the operator straight into the Telegram tab of the new agent so
     // the pairing step is in front of them -- easy to miss otherwise.
+    // CODEXAGENTUX1214: a Codex agent has no channel and starts only after its own Codex login: that is its next step.
     try {
       await openAgentDetail(name)
-      switchAgentTab('channel')
+      if (currentAgent && currentAgent.name === name && currentAgent.engine === 'codex') showCodexLoginStep()
+      else switchAgentTab('channel')
     } catch { /* detail open failed, list refresh already happened */ }
   } catch (err) {
     showToast(`${t('common.error')}: ${err.message}`, 'error')
@@ -5200,24 +5530,31 @@ function applyMarveenReadonlyMode(readOnly) {
   // a router-only install is never pushed toward a Claude login. A note says why.
   const agent = typeof currentAgent === 'undefined' ? null : currentAgent
   const onProvider = !readOnly && !!(agent && agent.role !== 'main' && agent.customProvider)
+  // CODEXAGENTUX1214: a Codex agent's start returns before every Claude launch input (startAgentProcess), so the
+  // Claude-only sections are not offered for it. Display only: each section keeps its own Save, the server is unchanged.
+  const onCodex = !readOnly && !!(agent && agent.engine === 'codex')
+  for (const id of ['editAgentModelGroup', 'autoRestartGroup', 'contextGuardGroup', 'idleFlushGroup']) {
+    const group = document.getElementById(id)
+    if (group) group.hidden = onCodex
+  }
   const providerNote = document.getElementById('agentProviderAuthNote')
-  if (providerNote) providerNote.hidden = !onProvider
+  if (providerNote) providerNote.hidden = !onProvider || onCodex
   const providerNoteText = document.getElementById('agentProviderAuthNoteText')
   if (onProvider && providerNoteText) providerNoteText.textContent = t('agents.plan_login.provider_note', { provider: agent.customProvider })
   const authModeGroup = document.getElementById('authModeGroup')
-  if (authModeGroup) authModeGroup.hidden = readOnly || onProvider
+  if (authModeGroup) authModeGroup.hidden = readOnly || onProvider || onCodex
   const memoryIsolationGroup = document.getElementById('memoryIsolationGroup')
-  if (memoryIsolationGroup) memoryIsolationGroup.hidden = readOnly
+  if (memoryIsolationGroup) memoryIsolationGroup.hidden = readOnly || onCodex
   // CODEMODEFLAG1119: sub-agents only (the main agent does not start through the launcher that reads it)
   const codeModeGroup = document.getElementById('codeModeGroup')
-  if (codeModeGroup) codeModeGroup.hidden = readOnly
+  if (codeModeGroup) codeModeGroup.hidden = readOnly || onCodex
   // #2727: the security profile and the Claude plan are per SUB-agent settings. openMarveenDetail never fills
   // their selects, so for the main agent they showed whatever the last opened sub-agent left there (or an empty
   // select on a fresh load), above a Save button that returns early for role 'main'. Hidden here, the one hook
   // both open paths run; openAgentDetail used to hide the plan group itself, which the main agent never reached.
   for (const id of ['securityProfileGroup', 'claudePlanGroup']) {
     const group = document.getElementById(id)
-    if (group) group.hidden = readOnly || (id === 'claudePlanGroup' && onProvider)
+    if (group) group.hidden = readOnly || (id === 'claudePlanGroup' && (onProvider || onCodex))
   }
 
   // MAINAUTHSWITCH1107: the main agent's own authentication switch, on the main agent card only
@@ -5284,6 +5621,49 @@ function attachTmuxCopyButtons(card, agent) {
   })
   row.appendChild(btn)
   card.appendChild(row)
+}
+
+// CODEXCONFHATAR1212 (Dani B3): the one PUT a confirmation sends. The banner and the dialog are chosen from this same
+// object, so what the owner reads is what is set: a waiting engine starts a plain claude agent ({engine: 'claude'}),
+// a waiting sandbox confirms the full access the card shows ({codexSandbox: 'full-access'}).
+function engineBoundaryConfirmBody(agent) {
+  const pending = Array.isArray(agent.pending) ? agent.pending : []
+  if (pending.includes('engine')) return { engine: 'claude' }
+  if (pending.includes('codexSandbox')) return { codexSandbox: agent.codexSandbox }
+  return null
+}
+
+// Which text the waiting engine boundary shows: the full-access one when confirming sets full access.
+function engineBoundaryFullAccess(agent) {
+  const body = engineBoundaryConfirmBody(agent)
+  return !!body && body.codexSandbox === 'full-access'
+}
+
+async function confirmEngineBoundary(agent) {
+  const body = engineBoundaryConfirmBody(agent)
+  if (!body) return
+  const fullAccess = engineBoundaryFullAccess(agent)
+  const confirmed = await confirmDialog({
+    title: t(fullAccess ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'),
+    message: t(fullAccess ? 'agents.engineBoundary.dialog_full_access' : 'agents.engineBoundary.dialog_engine', { name: agent.name }),
+    okLabel: t('agents.engineBoundary.confirm'),
+    danger: fullAccess,
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(agent.name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.unknown'), { kind: 'error', duration: 6000 })
+      return
+    }
+  } catch (err) {
+    showToast(String(err && err.message || err), { kind: 'error', duration: 6000 })
+    return
+  }
+  await loadAgents()
 }
 
 function renderAgents() {
@@ -5387,6 +5767,11 @@ function renderAgents() {
           <span class="agent-reauth-reason">${escapeHtml(agent.reauthReason || t('agents.reauth.reason'))}</span>
           <button class="btn-danger btn-compact agent-login-btn" data-phase="start">${t('agents.btn.login')}</button>
         </div>` : ''}
+      ${Array.isArray(agent.pending) && agent.pending.length ? `
+        <div class="agent-reauth-banner agent-boundary-banner" title="${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.tip' : 'agents.engineBoundary.tip_engine'))}">
+          <span class="agent-reauth-reason">${escapeHtml(t(engineBoundaryFullAccess(agent) ? 'agents.engineBoundary.label' : 'agents.engineBoundary.label_engine'))}</span>
+          <button class="btn-danger btn-compact agent-boundary-confirm-btn">${t('agents.engineBoundary.confirm')}</button>
+        </div>` : ''}
       ${Array.isArray(agent.sharedEnvAuthKeys) && agent.sharedEnvAuthKeys.length ? `
         <div class="agent-sharedenv-banner" title="${escapeHtml(t('agents.sharedEnvAuth.tip'))}">
           <span class="agent-sharedenv-text">${escapeHtml(t('agents.sharedEnvAuth.label'))}: ${escapeHtml(agent.sharedEnvAuthKeys.join(', '))}</span>
@@ -5403,6 +5788,11 @@ function renderAgents() {
       </div>
       <div class="agent-card-activity"></div>
     `
+    // CODEXCONFHATAR1212: the owner confirms a pending engine boundary value with the one PUT the dialog names
+    // (engineBoundaryConfirmBody); the server clears the mark only for a field the PUT sets.
+    card.querySelector('.agent-boundary-confirm-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation(); confirmEngineBoundary(agent)
+    })
     // Login button handler (start → confirm flow)
     card.querySelectorAll('.agent-login-btn').forEach(btn => {
       btn.addEventListener('click', (e) => { e.stopPropagation(); handleAgentLogin(agent.name, btn) })
@@ -5608,6 +5998,26 @@ async function openAgentDetail(agentName) {
 
   const chConnected = agentOwnChannelConnected(currentAgent)
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
+
+  // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  codexGroup.hidden = currentAgent.engine !== 'codex'
+  const limitsKey = codexLimitsKey(currentAgent)
+  const limitsBox = document.getElementById('editAgentCodexLimits')
+  limitsBox.hidden = !limitsKey
+  if (limitsKey) { limitsBox.setAttribute('data-i18n', limitsKey); limitsBox.textContent = t(limitsKey) }
+  // CODEXOPEN1214: the stored access, Closed when none is stored (the server's relay default for an existing agent)
+  setCodexSandboxPicked('editAgent', currentAgent.codexSandbox === 'full-access' ? 'full-access' : 'relay')
+  renderEditCodexSandbox()
+  document.getElementById('editAgentCodexModel').value = currentAgent.codexModel || ''
+  document.getElementById('editAgentCodexEffort').value = currentAgent.codexEffort || ''
+  // CODEXMODELPICK1214: the drop-downs, from this agent's own Codex home first
+  if (currentAgent.engine === 'codex') loadCodexModels('editAgent', currentAgent.name)
+  else { codexModelsSeq.editAgent++; codexModelLists.editAgent = null; renderCodexPicker('editAgent') }
+  // CODEXLOGIN1213: the agent's own Codex login state (signed in or not, a device sign-in in progress).
+  stopCodexLoginPoll()
+  renderCodexLogin(null)
+  if (currentAgent.engine === 'codex') { refreshCodexLogin(currentAgent.name); document.getElementById('codexLoginApiKey').value = '' }
 
   // Settings tab - load Ollama + DeepSeek + custom-provider models then set value
   loadAvailableModels()
@@ -6254,7 +6664,7 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}/start`, { method: 'POST' })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || t('agents.toast.start_failed'))
+      throw new Error(engineStartErrorText(err.error) || t('agents.toast.start_failed'))
     }
     showToast(t('agents.toast.started'), 'success')
     // Refresh
@@ -6262,6 +6672,8 @@ document.getElementById('agentStartBtn').addEventListener('click', async () => {
     if (detailRes.ok) {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
+      if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
+      if (currentAgent.engine === 'codex') renderEditCodexSandbox() // CODEXOPEN1214: the access choice follows the run state too
     }
     loadAgents()
   } catch (err) {
@@ -6294,6 +6706,8 @@ document.getElementById('agentStopBtn').addEventListener('click', async () => {
     if (detailRes.ok) {
       currentAgent = await detailRes.json()
       updateProcessControl(currentAgent)
+      if (currentAgent.engine === 'codex') refreshCodexLogin(currentAgent.name) // CODEXLOGOUT1213: the sign-out follows the run state
+      if (currentAgent.engine === 'codex') renderEditCodexSandbox() // CODEXOPEN1214: the access choice follows the run state too
     }
     loadAgents()
   } catch (err) {
@@ -7148,7 +7562,7 @@ async function agentCatalogStart(name, item, status, box) {
   }
   item.classList.add('ac-failed')
   status.className = 'ac-error'
-  status.textContent = t('agentCatalog.start_failed', { reason: ownerSessionText(r.body) || r.body.error || r.body.message || t('agentCatalog.err.generic') })
+  status.textContent = t('agentCatalog.start_failed', { reason: ownerSessionText(r.body) || engineStartErrorText(r.body.error) || r.body.message || t('agentCatalog.err.generic') })
   const again = acBtn('btn-secondary btn-compact', t('agentCatalog.start_btn'), async () => {
     again.remove()
     await agentCatalogStart(name, item, status, box)
@@ -7416,6 +7830,181 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
     }
     startModelRestartPolling(name, newModel, triggeredAt)
   } catch { showToast(t('common.error_save'), 'error') }
+})
+
+// CODEXUI1213: the model and the effort are launch-only: the server keeps them without a stop, the next start uses them.
+document.getElementById('saveCodexLaunchBtn').addEventListener('click', async () => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const modelEl = document.getElementById('editAgentCodexModel')
+  const effortEl = document.getElementById('editAgentCodexEffort')
+  const values = readCodexLaunchInputs(modelEl, effortEl)
+  if (values.invalid) { values.invalid.focus(); showToast(t('agents.engine.codex_value_invalid'), 'warn'); return }
+  const name = currentAgent.name
+  try {
+    const res = await fetch(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codexModel: values.codexModel || null, codexEffort: values.codexEffort || null }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('common.error_save'), { kind: 'error', duration: 6000 })
+      return
+    }
+    currentAgent.codexModel = values.codexModel || undefined
+    currentAgent.codexEffort = values.codexEffort || undefined
+    markFieldSaved(modelEl)
+    showToast(t('agents.engine.codex_saved'), 'success')
+    loadAgents()
+  } catch { showToast(t('common.error_save'), 'error') }
+})
+
+// CODEXLOGIN1213: a Codex agent's login, in its own Codex home. The sign-in address and the one-time code are shown
+// here only; the page never stores them. The API key is typed here and sent once; the page keeps no copy.
+let codexLoginPoll = null
+function codexLoginPath(name, sub = '') {
+  return `/api/agents/${encodeURIComponent(name)}/codex-login${sub ? `/${sub}` : ''}`
+}
+function stopCodexLoginPoll() {
+  if (codexLoginPoll) { clearTimeout(codexLoginPoll); codexLoginPoll = null }
+}
+// CODEXAGENTUX1214: the Settings tab at the Codex login, the next step after a Codex agent's create.
+function showCodexLoginStep() {
+  switchAgentTab('settings')
+  document.getElementById('codexLoginBox').scrollIntoView({ block: 'center' })
+  document.getElementById('codexLoginDeviceBtn').focus({ preventScroll: true })
+}
+function renderCodexLogin(st) {
+  const pending = !!(st && st.device && st.device.status === 'pending')
+  // CODEXAGENTUX1214: while there is no login, the box says it is the next step the agent waits for.
+  document.getElementById('codexLoginNext').hidden = !(st && !st.loggedIn && !pending)
+  document.getElementById('codexLoginState').textContent = st == null ? ''
+    : pending ? t('agents.codexLogin.waiting')
+    : st.loggedIn ? t('agents.codexLogin.logged_in') : t('agents.codexLogin.logged_out')
+  document.getElementById('codexLoginDevice').hidden = !pending
+  document.getElementById('codexLoginCancelBtn').hidden = !pending
+  // CODEXLOGOUT1213: sign-out only while signed in and no browser sign-in waits; a running agent is told BEFORE the
+  // click that it has to stop first (Samu 97176): the button is disabled and the hint line says why
+  const canLogout = !!(st && st.loggedIn && !pending)
+  const logoutBtn = document.getElementById('codexLoginLogoutBtn')
+  logoutBtn.hidden = !canLogout
+  logoutBtn.disabled = canLogout && st.running === true
+  document.getElementById('codexLoginLogoutHint').hidden = !(canLogout && st.running === true)
+  const link = document.getElementById('codexLoginUrl')
+  const url = pending ? String(st.device.url || '') : ''
+  link.textContent = url
+  link.href = safeHref(/^https:\/\//.test(url) ? url : '') || '#'
+  document.getElementById('codexLoginCode').textContent = pending ? String(st.device.code || '') : ''
+}
+// Returns the state it read (null when it read none), so the sign-out can measure its own result (CODEXLOGOUT1213).
+async function refreshCodexLogin(name, { announce = false } = {}) {
+  stopCodexLoginPoll()
+  if (!currentAgent || currentAgent.name !== name || currentAgent.engine !== 'codex') return null
+  let st = null
+  try {
+    const res = await fetch(codexLoginPath(name))
+    if (res.ok) st = await res.json()
+  } catch { /* the state line stays empty */ }
+  if (!currentAgent || currentAgent.name !== name) return null
+  renderCodexLogin(st)
+  const d = st && st.device
+  if (d && d.status === 'pending') {
+    codexLoginPoll = setTimeout(() => refreshCodexLogin(name, { announce: true }), 3000)
+    return st
+  }
+  if (!announce || !d) return st
+  if (d.status === 'done') showToast(t('agents.codexLogin.done'), 'success')
+  else if (d.status === 'expired') showToast(t('agents.codexLogin.expired'), 'warn')
+  else if (d.status === 'failed') showToast(codexLoginError(d.error), { kind: 'error', duration: 6000 })
+  return st
+}
+// CODEXAGENTUX1214: the engine start refusals come from the server in English (agent-engine.ts codexLoginMissingError,
+// agent-engine-boundary.ts engineBoundaryPendingError, the channel refusal in agent-process.ts and routes/agents.ts). The
+// page says them in its own language, without the Codex home's path; any other text is shown as it came.
+function engineStartErrorText(serverText) {
+  const text = String(serverText || '')
+  if (text.startsWith('The Codex agent has no login yet:')) return t('agents.engineStart.login_missing')
+  if (text === 'Codex agents cannot own channel bindings') return t('agents.engineStart.no_channel')
+  if (/^The agent's .+ waits? for the owner's confirmation \(engine boundary not set by the owner\)/.test(text)) return t('agents.engineStart.boundary_pending')
+  return text
+}
+// CODEXLOGIN1213: the server's error text is English; a page in another language leads with its own sentence and
+// keeps the server's text after it in brackets (Samu 96804)
+function codexLoginError(serverText, ownKey = 'agents.codexLogin.failed') {
+  const own = t(ownKey)
+  if (!serverText) return own
+  return window._lang === 'en' ? String(serverText) : `${own} (${serverText})`
+}
+document.getElementById('codexLoginDeviceBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  const btn = e.currentTarget
+  btn.disabled = true
+  try {
+    const res = await fetch(codexLoginPath(name, 'device'), { method: 'POST' })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      showToast(codexLoginError((body.device && body.device.error) || body.error), { kind: 'error', duration: 6000 })
+    }
+  } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { btn.disabled = false }
+  refreshCodexLogin(name, { announce: true })
+})
+document.getElementById('codexLoginCancelBtn').addEventListener('click', async () => {
+  if (!currentAgent) return
+  const name = currentAgent.name
+  stopCodexLoginPoll()
+  try { await fetch(codexLoginPath(name, 'device'), { method: 'DELETE' }) } catch { /* the refresh shows the state */ }
+  showToast(t('agents.codexLogin.cancelled'))
+  refreshCodexLogin(name)
+})
+document.getElementById('codexLoginKeyBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  // the typed key, as a Claude Code agent's key is typed (Marveen 96823); the field is emptied once it is sent
+  const input = document.getElementById('codexLoginApiKey')
+  const key = input.value.trim()
+  if (!key) { input.focus(); return }
+  const btn = e.currentTarget
+  btn.disabled = true
+  try {
+    const res = await fetch(codexLoginPath(name, 'api-key'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: key }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (res.ok && body.ok) showToast(t('agents.codexLogin.done'), 'success')
+    else showToast(codexLoginError(body.error), { kind: 'error', duration: 6000 })
+  } catch { showToast(t('agents.codexLogin.failed'), 'error') } finally { input.value = ''; btn.disabled = false }
+  refreshCodexLogin(name)
+})
+
+// CODEXLOGOUT1213: the sign-out, after the page's own confirmation; the server refuses it while the agent runs
+document.getElementById('codexLoginLogoutBtn').addEventListener('click', async (e) => {
+  if (!currentAgent || currentAgent.engine !== 'codex') return
+  const name = currentAgent.name
+  const btn = e.currentTarget
+  const confirmed = await confirmDialog({
+    title: t('agents.codexLogin.logout_title'),
+    message: t('agents.codexLogin.logout_confirm'),
+    okLabel: t('agents.codexLogin.logout_btn'),
+  })
+  if (!confirmed) return
+  btn.disabled = true
+  let failure = null
+  try {
+    const res = await fetch(codexLoginPath(name), { method: 'DELETE' })
+    const body = await res.json().catch(() => ({}))
+    // a 409 is a running agent (the page's state was stale): the hint's own sentence, not the generic failure
+    if (!(res.ok && body.ok)) failure = res.status === 409 ? t('agents.codexLogin.logout_running') : codexLoginError(body.error, 'agents.codexLogin.logout_failed')
+  } catch { failure = t('agents.codexLogin.logout_failed') }
+  // the render sets the button again from the state just read (running or not)
+  const st = await refreshCodexLogin(name)
+  if (failure) { showToast(failure, { kind: 'error', duration: 6000 }); return }
+  // "signed out" only when the home, measured again AFTER the sign-out, says so (Samu 97176)
+  if (st && st.loggedIn === false) showToast(t('agents.codexLogin.logout_done'), 'success')
+  else if (st && st.loggedIn === true) showToast(t('agents.codexLogin.logout_failed'), { kind: 'error', duration: 6000 })
+  else showToast(t('agents.codexLogin.logout_unverified'), { kind: 'warn', duration: 6000 })
 })
 
 document.getElementById('modelSuggestBtn').addEventListener('click', async () => {
@@ -8443,7 +9032,7 @@ document.getElementById('chConnectBtn').addEventListener('click', async () => {
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      throw new Error(err.error || t('channel.toast.connect_error'))
+      throw new Error(engineStartErrorText(err.error) || t('channel.toast.connect_error'))
     }
     const result = await res.json()
     // #1878 (6): on the main agent the save restarts the channels session; a failed
