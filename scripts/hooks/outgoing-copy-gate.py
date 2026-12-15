@@ -168,6 +168,15 @@ def _mail_prog_sends(rest) -> bool:
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
 _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
+# REPOMAILSEND930: the Bash-side recognition only looked at the names above, so an
+# install's own mail script run as `python3 scripts/gmail.py send --to ...` passed
+# BOTH gates (measured 2026-09-30 on an install, before such a command existed).
+# A script whose name says mail/smtp is a sender when its FIRST positional
+# argument is the `send` subcommand. The strict anchor is on purpose: `gmail.py
+# search ...` reads and `gmail-draft.py new ...` makes a draft, and those must not
+# be blocked -- the draft path exists so the right to send stays with the owner.
+# Twin: REPO_MAILPY in scripts/email-send-gate.mjs (same cases in send-invocation-cases.json).
+_REPO_MAILPY = re.compile(r"^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$", re.I)
 # A ket kapu (ez + scripts/email-send-gate.mjs) SZANDEKOSAN azonos
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
@@ -1487,6 +1496,14 @@ def _head_is_send(toks, depth: int) -> bool:
     if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
             script is not None and _SENDPY.match(_basename(script)) and any(_recipient_flag(t) for t in rest))):
         return True
+    # an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+    if any(_REPO_MAILPY.match(c) for c in candidates):
+        positional = [t for t in rest if not t.startswith("-")]
+        # After a runner the first positional is the script itself, not the subcommand.
+        if positional and _REPO_MAILPY.match(_basename(positional[0])):
+            positional = positional[1:]
+        if positional and positional[0].lower() == "send":
+            return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
         return True
