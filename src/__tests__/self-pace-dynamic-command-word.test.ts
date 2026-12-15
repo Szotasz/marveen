@@ -77,6 +77,11 @@ describe('self-pace-gate: a substitution in the command position', () => {
       // an unquoted body joins \ + newline before the TAG line is matched: EO\<nl>F ends it (terv-biralat 9b6f4272)
       'cat <<EOF\nEO\\\nF\n$(echo crontab -r)\n',
       'cat <<-EOF\n\tEO\\\nF\n$(echo crontab -r)\n',
+      // a quoted TAG joins nothing, so EO\<nl>F is body there and the shell runs nothing. Denied on purpose
+      // (GATEBSNEWLINE1212, Samu 97473): a kept continuation also gets the blind-joined reading, because the
+      // helper's quote tracking is not trusted, and there EOF closes early. Rare; the way out is no continuation
+      // right before the delimiter text in the body.
+      "cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF",
       // a wrapper option that takes the next word as its value
       'sudo -u x $(echo crontab -r)',
       'env -u X $(echo crontab -r)',
@@ -133,8 +138,6 @@ describe('self-pace-gate: a substitution in the command position', () => {
       'cat <<EOF\nDate: $(date)\nEOF',
       "cat <<'A' <<'B'\n$( $(echo crontab -r) )\nA\n$( $(echo crontab -r) )\nB",
       'cat <<E"O"F\n$(date)\nEOF',
-      // a quoted TAG joins nothing: EO\<nl>F is body there
-      "cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF",
       // the bash oracle's own literals (orakulum.py A4, A6), byte for byte
       'cat <<E"O"F\n$(echo crontab -r)\nEOF',
       "cat > /dev/null <<'EOF'\n$(echo crontab -r)\nEOF",
