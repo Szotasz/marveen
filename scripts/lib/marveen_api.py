@@ -1019,7 +1019,10 @@ def verb_usage(verb):
             j = i + 1
             while j < len(lines) and lines[j].startswith('                ('):
                 j += 1
-            return '\n'.join(lines[i:j])
+            block = '\n'.join(lines[i:j])
+            # The closing sentence is the one rule a content-file verb's caller must see on a usage error.
+            note = next(l for l in lines if l.startswith('A <content-file>'))
+            return block + '\n' + note if '<content-file>' in block else block
     return 'verbs: ' + ', '.join(re.findall(r'^ {2}([a-z-]+)(?= |$)', USAGE, re.M))
 
 
