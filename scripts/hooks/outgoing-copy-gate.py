@@ -6311,9 +6311,17 @@ def strip_for_name(text: str) -> str:
     return NAME_MASK.sub(" ", text)
 
 
+# HUMARKWORD1215: a marker counts only at the START of a word. Plain substring matching read German as Hungarian:
+# "meinem"/"einem" contain "nem", "damit" contains "ami" and "amit", so a German customer mail reached 3 markers, the
+# accent audit started, and the German "es" was blocked as an accentless "és" (live case 2026-12-15, a German reply
+# draft). Hungarian inflects with suffixes, so a word-start match keeps "vannak", "kellene", "amitol", "nemcsak";
+# it only drops hits buried inside a foreign word. It never adds a hit the substring rule did not already give.
+_HU_MARKER_RES = [re.compile(r"(?<![^\W\d_])" + re.escape(m)) for m in HU_MARKERS]
+
+
 def is_hungarian(text: str) -> bool:
     low = text.lower()
-    return sum(1 for m in HU_MARKERS if m in low) >= 3
+    return sum(1 for r in _HU_MARKER_RES if r.search(low)) >= 3
 
 
 # GATETG816 (2026-08-16, Marveen merese): az is_hungarian() funkcionalis szavakra
@@ -6325,8 +6333,8 @@ def is_hungarian(text: str) -> bool:
 # vizsgalatra. Az alabbi kizaras CSAK a triggerre vonatkozik: ha a szoveg mas
 # uton magyarnak bizonyult, ezek a talalatok is jelentesre kerulnek -- de egyedul
 # nem ranthatnak be egy angol szoveget az auditba ("the all-new level editor").
-# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (substring
-# matches count), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
+# KNOWN LIMIT (KAPUES1018, 2026-10-18): so a Hungarian text with fewer than 3 DISTINCT HU_MARKERS words (a marker
+# counts at word start, HUMARKWORD1215), and without any ACCENTLESS word that is NOT listed here, can pass with an accentless "es", whatever
 # its length (the >200-letter ratio branch also runs only once the audit has started). Measured size: of 267
 # Hungarian sentences with one "és" -> "es" mutation, the gate lets 206 through. Measured and pinned case:
 # "Örülünk, hogy jöttök, es nem sietünk." -> exit 0 (2 markers: hogy, nem); with "már" (a 3rd marker) the same text
