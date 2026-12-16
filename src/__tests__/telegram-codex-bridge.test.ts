@@ -399,6 +399,9 @@ describe('conflict alert, bot id, abort, failing entry', () => {
     const { deps } = makeDeps(agent, { alertMainAgent: (t) => { alerts.push(t) }, now: () => clock, sleep: () => new Promise<void>(r => setImmediate(r)), ...over })
     deps.getUpdates = async () => {
       calls++
+      // Past the budget the poll hangs, so the fake clock stops: on a slow runner the loop may spin far past
+      // minCalls before stop takes effect, and an unbounded clock would reach the hourly re-alert (#3572 CI).
+      if (calls > minCalls) return new Promise(() => {})
       clock += stepMs(calls)
       const k = script(calls)
       if (k === 'c') throw conflict()
@@ -437,6 +440,7 @@ describe('conflict alert, bot id, abort, failing entry', () => {
     const { deps } = makeDeps(agent, { alertMainAgent: (t) => { alerts.push(t) }, now: () => clock, sleep: () => new Promise<void>(r => setImmediate(r)) })
     deps.getUpdates = async () => {
       calls++
+      if (calls > 14) return new Promise(() => {}) // bounded clock, as in drive()
       clock += calls === 8 ? 61 * 60_000 : 30_000
       throw conflict()
     }
