@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync, existsSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -220,6 +220,30 @@ describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfig
     const { opt } = hopDirs('l')
     symlinkSync(join(root, 'hop-l', 'nowhere', 'codex'), join(opt, 'out'))
     expect(() => refuseAgentWritableCodexBinary(join(opt, 'out'), [ws, home])).not.toThrow()
+  })
+
+  it('CODEXBINCASE1216 the forms with a resolved parent do not refuse a binary outside both roots', () => {
+    const { opt: opt2 } = hopDirs('outside')
+    writeFileSync(join(opt2, 'codex'), '#!/bin/sh\n', { mode: 0o700 })
+    expect(() => refuseAgentWritableCodexBinary(join(opt2, 'codex'), [ws, home])).not.toThrow()
+  })
+
+  const caseInsensitive = existsSync(join(root, 'AGENTS'))
+  describe.runIf(process.platform === 'darwin' && caseInsensitive)('CODEXBINCASE1216 letter case on a case-insensitive file system', () => {
+    it('refuses a binary or a root written in another letter case', () => {
+      expect(() => refuseAgentWritableCodexBinary(join(root, 'AGENTS', 'pilot', 'codex'), [ws, home])).toThrow(refusal)
+      expect(() => refuseAgentWritableCodexBinary(join(ws, 'codex'), [join(root, 'AGENTS', 'pilot')])).toThrow(refusal)
+    })
+
+    it('refuses a symlink hop whose workspace link is named in another letter case', () => {
+      const { sysbin, opt } = hopDirs('case')
+      const link = join(ws, 'clink')
+      try {
+        symlinkSync(sysbin, link)
+        symlinkSync(join(root, 'AGENTS', 'pilot', 'clink'), join(opt, 'x'))
+        expect(() => refuseAgentWritableCodexBinary(join(opt, 'x', 'codex'), [ws, home])).toThrow(/must not be inside/)
+      } finally { rmSync(link, { force: true }) }
+    })
   })
 
   it('allows prefix siblings and the trusted binary', () => {

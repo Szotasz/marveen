@@ -96,7 +96,7 @@ function realPathThroughAncestors(p: string): string {
   let cur = p
   for (;;) {
     try {
-      return join(realpathSync(cur), ...rest)
+      return join(realpathSync.native(cur), ...rest)
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${cur})`)
@@ -156,10 +156,15 @@ export function refuseAgentWritableCodexBinary(binary: string | undefined, roots
   if (binary === undefined) return
   const real = realPathThroughAncestors(binary)
   const walk = walkSymlinks(binary)
-  const forms = [binary, real, ...walk.hops, ...(walk.missing !== undefined ? [walk.missing] : []), walk.end]
+  const baseForms = [binary, real, ...walk.hops, ...(walk.missing !== undefined ? [walk.missing] : []), walk.end]
+  // On a case-insensitive file system (macOS) the canonical letter case comes only from realpath(3), so each form
+  // also counts with its parent resolved, on the binary side and on the root side (CODEXBINCASE1216).
+  const withParent = (f: string): string => join(realPathThroughAncestors(dirname(f)), basename(f))
+  const forms = [...baseForms, ...baseForms.map(withParent)]
   for (const root of roots) {
     if (!root) continue
-    const rootForms = [root, realPathThroughAncestors(root), walkSymlinks(root).end]
+    const baseRootForms = [root, realPathThroughAncestors(root), walkSymlinks(root).end]
+    const rootForms = [...baseRootForms, ...baseRootForms.map(withParent)]
     if (forms.some(f => rootForms.some(r => isAtOrBelow(f, r)))) {
       throw new Error(`codexBinary must not be inside the agent's workspace or its codexConfigDir (${root}): the agent could replace it`)
     }
