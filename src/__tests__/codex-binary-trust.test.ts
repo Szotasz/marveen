@@ -208,6 +208,14 @@ describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfig
     expect(() => refuseAgentWritableCodexBinary(join(opt, 'up'), [ws, home])).toThrow(/must not be inside/)
   })
 
+  it('refuses a link naming a root that does not exist yet even when the rest climbs back out', () => {
+    const { opt } = hopDirs('m')
+    const newWs = join(root, 'hop-m', 'new-ws')
+    symlinkSync([newWs, '..', 'sysbin', 'codex'].join(sep), join(opt, 'back-out'))
+    // the missing entry is the workspace itself, not its parent: whoever creates it decides where '..' leads
+    expect(() => refuseAgentWritableCodexBinary(join(opt, 'back-out'), [newWs, home])).toThrow(/must not be inside/)
+  })
+
   it('allows a dangling symlink to a missing path outside both roots', () => {
     const { opt } = hopDirs('l')
     symlinkSync(join(root, 'hop-l', 'nowhere', 'codex'), join(opt, 'out'))
