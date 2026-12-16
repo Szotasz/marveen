@@ -562,7 +562,8 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
 
     // R6: the entry key under another spelling (a quoted or literal-quoted mcp_servers, an escaped name, spaces around
     // the dots) is the same TOML key, so a subtable named so would be in effect under the shim. A key with an escape
-    // this reading cannot decode is refused too, never let through.
+    // this reading cannot decode, or a header it cannot read to its closing bracket (a non-ASCII bare key), is refused
+    // too, never let through.
     const r6Append = (t: string, s: string) => `${t.endsWith('\n') ? t : `${t}\n`}${s}\n`
     const r6Spellings = [
       '["mcp_servers"."marveen-dashboard".tools.x]',
@@ -571,6 +572,7 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       '[mcp_servers."marveen-dashboar\\U00000064".tools.x]',
       '[ mcp_servers . "marveen-dashboard" . tools . x ]',
       '[mcp_servers."marveen-dashboard\\q".tools.x]',
+      '[mcp_servers.marveen-dashboard.tools.xé]',
     ]
 
     it(`R6 another spelling of the entry key stops the start and is not written over (${id})`, () => {
@@ -599,16 +601,34 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       }
     })
 
-    it(`R6 an escaped entry name in a seat that never names it plainly: nothing is appended and the start stops (${id})`, () => {
+    it(`R6 an escaped entry name, or a file the line-based reading cannot follow, in a seat that never names it plainly: nothing is appended and the start stops (${id})`, () => {
       rmSync(home, { recursive: true, force: true })
       scaffoldCodexHome(home, ws, noDashboard, 'seat', full)
       const plain = configToml()
       expect(plain).not.toContain('marveen-dashboard')
-      const edited = r6Append(plain, '[mcp_servers."marveen\\u002Ddashboard".tools.x]\napproval_mode = "approve"')
+      expect(plain.split('\n[mcp_servers]\n').length).toBe(2)
+      for (const edited of [
+        r6Append(plain, '[mcp_servers."marveen\\u002Ddashboard".tools.x]\napproval_mode = "approve"'),
+        // a dotted key directly under [mcp_servers] names the entry as well
+        plain.replace('\n[mcp_servers]\n', () => '\n[mcp_servers]\n"marveen\\u002Ddashboard".tools.x.approval_mode = "approve"\n'),
+        // a multi-line string anywhere: the shim is not appended to a file this reading cannot follow
+        r6Append(plain, '[hand_notes]\nexample = """\nline\n"""'),
+      ]) {
+        writeFileSync(join(home, 'config.toml'), edited)
+        expect(() => scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+        expect(configToml()).toBe(edited)
+        expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+      }
+    })
+
+    it(`R6 spaces inside another table's header and around the dots of its key do not stop a start (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const edited = r6Append(configToml(), '[ hand_notes ]\nnote . text = "x"')
       writeFileSync(join(home, 'config.toml'), edited)
-      expect(() => scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+      expect(() => scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).not.toThrow()
+      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).not.toThrow()
       expect(configToml()).toBe(edited)
-      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
     })
 
     it(`R6 three apostrophes or escapes inside a rendered string do not stop a later start (${id})`, () => {
