@@ -324,6 +324,30 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
     }
   })
 
+  it('R4-F8 a seat rendered before the servers named marveen-dashboard gets the shim section once, no table twice', () => {
+    for (const [, flag] of channels) {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', full)
+      const before = configToml()
+      expect(before).not.toContain('marveen-dashboard')
+      const servers = withInherited()
+      const fresh = renderCodexConfig(ws, servers, { ...full, codexHome: home, ...flag })
+      // the case: in the fresh render the shim sits before a server the file already holds
+      expect(fresh.indexOf(SHIM_HEADER)).toBeLessThan(fresh.indexOf('[mcp_servers."aiam-blog"]'))
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      const upgraded = configToml()
+      const headers = upgraded.split('\n').filter((line) => line.startsWith('['))
+      expect(new Set(headers).size).toBe(headers.length)
+      expect(upgraded.split('[mcp_servers."aiam-blog"]').length).toBe(2)
+      expect(upgraded.startsWith(before)).toBe(true)
+      expect(upgraded).toContain(`${SHIM_HEADER}\ncommand = "node"\n${shimArgs()}\n`)
+      expect(upgraded).not.toContain('/x/server.mjs')
+      expect(() => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      expect(configToml()).toBe(upgraded)
+    }
+  })
+
   it('R4-F7 an edited inherited entry stops the start with the remedy', () => {
     // An edited value, and a key added by hand after the inherited lines (a substring match would keep it, under
     // the shim's tables).

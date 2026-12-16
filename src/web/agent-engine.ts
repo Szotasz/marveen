@@ -467,7 +467,11 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
   let next: string
   let what: string
   if (!text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) {
-    next = `${text.endsWith('\n') ? text : `${text}\n`}${shim}`
+    // R4-F8: the shim section only. In a full-access render it can sit before other servers, which the file already
+    // holds: appending the render from the entry to its end wrote their tables a second time (invalid TOML).
+    const section = dashboardSection(rendered)
+    if (section === null) return false
+    next = `${text.endsWith('\n') ? text : `${text}\n`}${section.endsWith('\n') ? section : `${section}\n`}`
     what = 'added the relay shim entry for the agent\'s Gromzo or Telegram replies'
   } else {
     const olderShim = shim.replace(`\n${RELAY_SHIM_APPROVAL_LINE}\n`, '\n')
