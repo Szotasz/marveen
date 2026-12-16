@@ -332,6 +332,23 @@ it('T17d a create naming a codexBinary inside the new agent\'s workspace is refu
   }
 })
 
+it('T17e a create naming a codexBinary inside the codexConfigDir it gives is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  const home = join(sandbox, 't17e-home')
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17e-home', description: 'x', engine: 'codex', codexConfigDir: home, codexBinary: join(home, 'bin', 'codex') })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17e-home'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17e-home')
+  } finally {
+    rmSync(agentDir('t17e-home'), { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 it('T18 creates a Codex agent with persisted engine config and synchronized instructions', async () => {
   const dir = agentDir('t18-codex')
   const home = join(sandbox, 't18-codex-home')
