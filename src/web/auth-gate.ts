@@ -431,6 +431,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
   { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, why: 'a relay-mode Codex agent\'s Gromzo reply and typing notice, through its relay daemon (CODEXGROMZOCH1213); bound to the caller below' },
+  { methods: ['POST'], pattern: /^\/api\/telegram-relay\/(?:reply|typing)$/, why: 'a Codex agent\'s reply and typing notice in its own Telegram chat, through its relay daemon; bound to the caller below' },
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
   { methods: ['GET'], pattern: /^\/api\/vault$/, why: 'vault id list, names only' },
   { methods: ['GET'], pattern: /^\/api\/vault\/([^/]+)$/, check: (m, c) => isAgentVaultReadAllowed(c.agent, m[1]!, c.vaultAcl()), why: 'secret read, ONLY ids store/vault-acl.json lists for the caller' },
@@ -613,6 +614,7 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
     why: 'a sub-agent consumes only its own request or a row the main agent granted to it (for_agent), never another agent\'s' },
   { methods: ['POST'], pattern: /^\/api\/messages$/, bodyFields: ['from'], why: 'a message is sent as the caller' },
   { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, bodyFields: ['agent'], why: 'an agent speaks on its own Gromzo channel only (CODEXGROMZOCH1213)' },
+  { methods: ['POST'], pattern: /^\/api\/telegram-relay\/(?:reply|typing)$/, bodyFields: ['agent'], why: 'an agent speaks on its own Telegram channel only' },
   { methods: ['PUT'], pattern: /^\/api\/messages\/(\d+)$/, rowOwner: (m, lk) => lk.messageRecipient(Number(m[1])),
     why: 'only a message addressed to the caller can be closed by it' },
   { methods: ['GET', 'POST', 'DELETE'], pattern: /^\/api\/agent-taskstate\/([^/]+)(?:\/replay|\/consume)?$/, pathAgentGroup: 1,

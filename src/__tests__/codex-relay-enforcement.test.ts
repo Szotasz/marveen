@@ -365,6 +365,7 @@ describe('mcp-shim.mjs enforcement-side changes', () => {
         'marveen_kanban_query', 'marveen_kanban_comment_post', 'marveen_kanban_move', 'marveen_memory_save',
         'marveen_memory_search', 'marveen_memory_retract', 'marveen_daily_log_append', 'marveen_inter_agent_message',
         'marveen_promise_add', 'marveen_promise_close', 'marveen_promise_list', 'marveen_gromzo_reply', 'marveen_gromzo_typing',
+        'marveen_telegram_reply', 'marveen_telegram_typing',
       ])
       const search = await call('marveen_memory_search', { q: 'x', agent: 'other' })
       expect(new URLSearchParams(search.path.split('?')[1]).get('agent')).toBe('shim-agent')
@@ -741,6 +742,28 @@ describe('relay.mjs Gromzo rows', () => {
       }
       expect((await send('POST', '/api/gromzo-relay/reply', { agent: AGENT, text: '' })).status).toBe(400)
       expect((await send('GET', '/api/gromzo-relay/reply')).status).toBe(403)
+      expect(seen).toHaveLength(2)
+    })
+  }, T)
+})
+
+// TELEGRAMCODEX: the agent's Telegram reply and typing notice go to the dashboard as itself only, in their exact shape.
+describe('relay.mjs Telegram rows', () => {
+  it('T1 forwards a reply and a typing notice named as the agent, refuses another name and a bad shape', async () => {
+    await withRelay(async ({ send, seen }) => {
+      expect((await send('POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '123', text: 'Kész.' })).status).toBe(200)
+      expect((await send('POST', '/api/telegram-relay/typing', { agent: AGENT, chat_id: 123 })).status).toBe(200)
+      expect(seen.map(s => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+        ['POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '123', text: 'Kész.' }],
+        ['POST', '/api/telegram-relay/typing', { agent: AGENT, chat_id: 123 }],
+      ])
+      const other = await send('POST', '/api/telegram-relay/reply', { agent: 'other', chat_id: '1', text: 'x' })
+      expect([other.status, other.error]).toEqual([403, 'identity mismatch'])
+      for (const body of [{ agent: AGENT }, { agent: AGENT, chat_id: 'abc' }, { agent: AGENT, chat_id: 1.5 }, { agent: AGENT, chat_id: '1', text: 'x' }]) {
+        expect((await send('POST', '/api/telegram-relay/typing', body)).status, JSON.stringify(body)).toBe(400)
+      }
+      expect((await send('POST', '/api/telegram-relay/reply', { agent: AGENT, chat_id: '1', text: '' })).status).toBe(400)
+      expect((await send('GET', '/api/telegram-relay/reply')).status).toBe(403)
       expect(seen).toHaveLength(2)
     })
   }, T)

@@ -136,6 +136,7 @@ import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desk
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
 import { initGromzoConsentWatch, tryHandleGromzo } from './web/routes/gromzo.js'
 import { tryHandleGromzoRelay } from './web/routes/gromzo-relay.js'
+import { tryHandleTelegramRelay } from './web/routes/telegram-relay.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
@@ -374,6 +375,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleFleetFreeze(routeCtx)) return
       if (await tryHandleGromzo(routeCtx)) return
       if (await tryHandleGromzoRelay(routeCtx)) return
+      if (await tryHandleTelegramRelay(routeCtx)) return
       if (await tryHandleTokenUsage(routeCtx)) return
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
