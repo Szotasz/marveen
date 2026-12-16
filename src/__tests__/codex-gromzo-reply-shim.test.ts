@@ -429,4 +429,140 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       expect(configToml()).toBe(twice)
     }
   })
+
+  // R5: the R4-F7 substring checks did not see the TOML structure.
+  const headersOnce = (text: string) => {
+    const headers = text.split('\n').filter((line) => line.startsWith('['))
+    expect(new Set(headers).size).toBe(headers.length)
+  }
+
+  for (const [id, flag] of channels) {
+    it(`R5 a subtable of the inherited entry stops the start and is not written over (${id})`, () => {
+      const ARGS = 'args = ["/x/server.mjs"]'
+      const ENV = '[mcp_servers."marveen-dashboard".env]\nFOO = "bar"'
+      const TOOLS = '[mcp_servers."marveen-dashboard".tools.x]\napproval_mode = "approve"'
+      const append = (sub: string) => (t: string) => `${t.endsWith('\n') ? t : `${t}\n`}${sub}\n`
+      // [servers, scaffold options, edit]: (i)-(iii) on the inherited entry; (iv) a subtable appended to a seat that
+      // already holds the fresh shim section exactly once (only the rule "named only within the section" sees it).
+      const edits = [
+        [withInherited(), full, (t: string) => t.replace(ARGS, `${ARGS}\n${ENV}`)],
+        [withInherited(), full, (t: string) => t.replace(ARGS, `${ARGS}\n${TOOLS}`)],
+        [withInherited(), full, append(ENV)],
+        [noDashboard, { ...full, ...flag }, append(TOOLS)],
+      ] as const
+      for (const [servers, base, edit] of edits) {
+        rmSync(home, { recursive: true, force: true })
+        scaffoldCodexHome(home, ws, servers, 'seat', base)
+        const plain = configToml()
+        const edited = edit(plain)
+        expect(edited).not.toBe(plain)
+        writeFileSync(join(home, 'config.toml'), edited)
+        for (const go of [
+          () => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+          () => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+        ]) {
+          expect(go).toThrow(/Delete the file and start the agent/)
+          expect(configToml()).toBe(edited)
+          headersOnce(configToml())
+        }
+      }
+    })
+
+    it(`R5 the shim text inside a multi-line string, or a value over several lines, stops the start (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const fresh = configToml()
+      const at = fresh.indexOf(`\n${SHIM_HEADER}`)
+      expect(at).toBeGreaterThan(-1)
+      const section = fresh.slice(at)
+      const inString = `${fresh.slice(0, at)}\n[notice]\nexample = """${section}"""\n\n${SHIM_HEADER}\ncommand = "node"\nargs = ["/x/edited-server.mjs"]\n`
+      const overLines = fresh.replace('args = ["/x/blog.mjs"]', 'args = [\n"/x/blog.mjs"\n]')
+      expect(overLines).not.toBe(fresh)
+      for (const text of [inString, overLines]) {
+        writeFileSync(join(home, 'config.toml'), text)
+        for (const go of [
+          () => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag }),
+          () => scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag }),
+        ]) {
+          expect(go).toThrow(/multi-line string/)
+          expect(go).toThrow(/Delete the file and start the agent/)
+          expect(configToml()).toBe(text)
+        }
+      }
+    })
+
+    it(`R5 a key after the shim section stops the start (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const fresh = configToml()
+      expect(fresh.trimEnd().endsWith(fresh.slice(fresh.indexOf(`\n${SHIM_HEADER}`)).trimEnd())).toBe(true)
+      const text = `${fresh.endsWith('\n') ? fresh : `${fresh}\n`}NODE_OPTIONS = "--invalid"\n`
+      writeFileSync(join(home, 'config.toml'), text)
+      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/not the relay shim/)
+      expect(configToml()).toBe(text)
+    })
+
+    it(`R5 controls: a lookalike server, comments and a following table do not stop the start (${id})`, () => {
+      // (i) a lookalike server beside the shim
+      rmSync(home, { recursive: true, force: true })
+      const lookalike = { 'marveen-dashboard-dev': { command: 'node', args: ['/x/dev.mjs'] }, ...noDashboard }
+      scaffoldCodexHome(home, ws, lookalike, 'seat', { ...full, ...flag })
+      expect(configToml()).toContain(SHIM_HEADER)
+      expect(configToml()).toContain('[mcp_servers."marveen-dashboard-dev"]')
+      expect(() => preflightCodexHome(home, ws, lookalike, 'seat', { ...full, ...flag })).not.toThrow()
+      // (ii) a trailing comment that mentions a subtable
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const fresh = configToml()
+      const commented = `${fresh.endsWith('\n') ? fresh : `${fresh}\n`}# [mcp_servers."marveen-dashboard".env] FOO = "bar"\n`
+      writeFileSync(join(home, 'config.toml'), commented)
+      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).not.toThrow()
+      expect(configToml()).toBe(commented)
+      // (iii) another server's table follows the shim
+      rmSync(home, { recursive: true, force: true })
+      const servers = withInherited()
+      scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      const following = configToml()
+      expect(following.indexOf(SHIM_HEADER)).toBeGreaterThan(-1)
+      expect(following.indexOf(SHIM_HEADER)).toBeLessThan(following.indexOf('[mcp_servers."aiam-blog"]'))
+      expect(() => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
+    })
+
+    it(`R5 refusal shapes (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+      const fresh = configToml()
+      const at = fresh.indexOf(`\n${SHIM_HEADER}`)
+      // the shim as an inline table directly under the existing [mcp_servers] header, its section removed
+      expect(fresh.split('\n[mcp_servers]\n').length).toBe(2)
+      const inline = `${fresh.slice(0, at)}\n`.replace('\n[mcp_servers]\n', () => `\n[mcp_servers]\n"marveen-dashboard" = { command = "node", ${shimArgs()} }\n`)
+      expect(inline).not.toContain(SHIM_HEADER)
+      const shapes = [
+        fresh.split('\n').join('\r\n'),
+        inline,
+        fresh.replace(SHIM_HEADER, '[mcp_servers.marveen-dashboard]'),
+        fresh.replace(SHIM_HEADER, `${SHIM_HEADER} # the reply shim`),
+      ]
+      for (const text of shapes) {
+        expect(text).not.toBe(fresh)
+        writeFileSync(join(home, 'config.toml'), text)
+        expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+      }
+    })
+
+    it(`R5 a full-access seat whose config.toml is a link is refused with the full-access text (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      const servers = withInherited()
+      scaffoldCodexHome(home, ws, servers, 'seat', full)
+      const plain = configToml()
+      const target = join(root, `target-${id}.toml`)
+      writeFileSync(target, plain)
+      rmSync(join(home, 'config.toml'))
+      symlinkSync(target, join(home, 'config.toml'))
+      const go = () => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+      expect(go).toThrow(/codexSandbox=full-access refuses/)
+      expect(go).toThrow(/not a plain file/)
+      expect(readFileSync(target, 'utf8')).toBe(plain)
+    })
+  }
 })

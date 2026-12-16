@@ -488,13 +488,19 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
       if (inherited === null || fresh === null || inherited === fresh || text.split(inherited).length !== 2) return false
       // The match must be the whole entry: what follows it opens a new table or ends the file. A key added by hand
       // after the inherited lines would otherwise stay, under the shim's tables.
-      if (!/^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:\[|$)/.test(text.slice(text.indexOf(inherited) + inherited.length))) return false
+      const i = text.indexOf(inherited)
+      if (!SECTION_BOUNDARY.test(text.slice(i + inherited.length))) return false
+      // R5: the substring match does not see the TOML structure. A file this line-based reading cannot follow, or a
+      // line naming marveen-dashboard outside the matched entry (a hand-added subtable such as its .env or .tools.x,
+      // anywhere in the file), is not written over: the shim's own tables would appear twice, or the subtable would
+      // stay in effect under the shim. The start is then refused by assertCodexReplyShimSeat.
+      if (!lineBasedTomlReadable(text) || !namedOnlyWithin(text, i, i + inherited.length)) return false
       next = text.replace(inherited, () => fresh)
       what = 'replaced the inherited marveen-dashboard entry by the relay shim for the agent\'s Gromzo or Telegram replies (R4-F7)'
     }
   }
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo or Telegram replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=${opts.profile === 'relay' ? 'relay' : 'full-access'} refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo or Telegram replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
   }
   atomicWriteFileSync(configPath, next, { mode: 0o600 })
   logger.info({ agent: opts.agentName, configPath }, `codexSandbox=${opts.profile === 'relay' ? 'relay' : 'full-access'}: ${what} (CODEXGROMZOREPLY1214)`)
@@ -512,9 +518,14 @@ function dashboardSection(rendered: string): string | null {
 
 /**
  * R4-F7: a full-access seat of an agent with a Telegram bot or Gromzo needs the relay shim as its marveen-dashboard
- * entry, its only reply path. When the file, after the upgrade, does not hold the fresh render's shim section exactly
- * once (an edited inherited entry the upgrade could not replace, or no marveen-dashboard table at all because another
- * line only mentions the name, so the upgrade did not append), the start is refused with the remedy. The relay
+ * entry, its only reply path. After the upgrade the file must (R5):
+ *  a. be readable line by line: no TOML multi-line string (''' or """) and every value closes on its own line;
+ *  b. hold the fresh render's shim section exactly once;
+ *  c. have only blank or comment lines after that section, then a table header or the end of the file (a key added
+ *     after it would land in the shim's env table);
+ *  d. name marveen-dashboard as a key (a table header, a subtable, a dotted or plain key) only inside that section.
+ * Otherwise (an edited inherited entry the upgrade could not replace, a hand-added subtable, no marveen-dashboard
+ * table at all because another line only mentions the name) the start is refused with the remedy. The relay
  * profile is judged by assertCodexSeatConfigCompatible; the overrides identity gets the shim through -c overrides and
  * is not touched.
  */
@@ -523,9 +534,15 @@ export function assertCodexReplyShimSeat(home: string, workspace: string, server
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return
   const text = readFileSync(configPath, 'utf-8')
+  if (!lineBasedTomlReadable(text)) {
+    throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and the file has a TOML multi-line string or a value that does not close on its own line, which this line-based check cannot read, so it cannot confirm the relay shim entry. Delete the file and start the agent so it is re-rendered`)
+  }
   const fresh = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home }))
-  if (fresh !== null && text.split(fresh).length === 2) return
-  throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and its marveen-dashboard entry is not the relay shim, so it could not reply. Delete the file and start the agent so it is re-rendered`)
+  if (fresh !== null && text.split(fresh).length === 2) {
+    const i = text.indexOf(fresh)
+    if (SECTION_BOUNDARY.test(text.slice(i + fresh.length)) && namedOnlyWithin(text, i, i + fresh.length)) return
+  }
+  throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and its marveen-dashboard entry is missing or is not the relay shim, so it could not reply. Delete the file and start the agent so it is re-rendered`)
 }
 
 // Read at call time: PROJECT_ROOT may be a lazily mocked getter in tests, which an import-time read would break.
@@ -757,6 +774,36 @@ const DASHBOARD_ENTRY_MARKERS = ['[mcp_servers."marveen-dashboard"', '[mcp_serve
 // basic-quoted ("...") or literal-quoted ('...'); a comment line is not an
 // assignment, whatever it mentions.
 const DASHBOARD_ENTRY_ASSIGNMENT = /^\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*=/
+
+// R5: does a line (cut at its comment) NAME the marveen-dashboard entry as a key: a table header or array-of-tables
+// header naming mcp_servers.<name> or a subtable of it, or a dotted or plain key <name> / mcp_servers.<name> followed
+// by '.', '=' or ']'? <name> is the quoted, literal-quoted or bare marveen-dashboard; a longer name
+// (marveen-dashboard-dev) and a value that merely contains the word do not match.
+const DASHBOARD_ENTRY_KEY = /^(?:\[\[?\s*mcp_servers\s*\.\s*|mcp_servers\s*\.\s*)?(?:"marveen-dashboard"|'marveen-dashboard'|marveen-dashboard)\s*[.=\]]/
+function namesDashboardEntry(line: string): boolean {
+  return DASHBOARD_ENTRY_KEY.test(stripTomlComment(line).trim())
+}
+
+// R5: what may follow a whole marveen-dashboard section: only blank or comment lines, then a table header or the end
+// of the file. Shared by the R4-F7 upgrade and assertCodexReplyShimSeat.
+const SECTION_BOUNDARY = /^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:\[|$)/
+
+// R5: the limits of the line-based reading (the same two the relay check enforces): no TOML multi-line string, and
+// every line, cut at its comment, closes its braces and brackets on its own.
+function lineBasedTomlReadable(text: string): boolean {
+  if (text.includes("'''") || text.includes('"""')) return false
+  return text.split('\n').every((line) => tomlLineCloses(stripTomlComment(line).trim()))
+}
+
+// R5: does every line of text that names the marveen-dashboard entry start inside the character range [start, end)?
+function namedOnlyWithin(text: string, start: number, end: number): boolean {
+  let offset = 0
+  for (const line of text.split('\n')) {
+    if (namesDashboardEntry(line) && (offset < start || offset >= end)) return false
+    offset += line.length + 1
+  }
+  return true
+}
 
 // Cut a line at a TOML comment ('#' outside a string): what follows a value is
 // prose, never configuration, so a shim path mentioned only in a comment (a
