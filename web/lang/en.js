@@ -1881,6 +1881,7 @@ window._i18n.en = {
   'agents.model.newer_title_cli': 'A newer model is available: {label}, but the installed Claude CLI cannot start it yet. Update the CLI first.',
   'agents.model.newer_row': 'A newer model of this family is available: {label}.',
   'agents.model.newer_row_1m': 'A newer model of this family is available: {label}. This version has a 1M context.',
+  'agents.model.newer_row_no1m': 'A newer model of this family is available: {label}. Note: this version has no 1M context, the current one has.',
   'agents.model.newer_switch': 'Switch',
   'agents.model.newer_switch_hint': 'Selected. Save to apply it.',
   'agents.model.custom_model_broken': 'The agent\'s model is set wrong ("{model}"), so it does not start. On its Settings tab, pick the provider again and enter the model ID, or choose another model.',

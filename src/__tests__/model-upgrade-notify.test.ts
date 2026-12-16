@@ -37,12 +37,23 @@ describe('pendingModelUpgrades', () => {
     expect(pendingModelUpgrades(ROWS, { a: 'claude-sonnet-5-5' })).toEqual([])
   })
 
+  it('a model the CLI cannot start yet is not reported (nor recorded), until the CLI can', () => {
+    const tooOld: AgentModelRow[] = [{ name: 'a', model: 'claude-sonnet-4-6', newer: { ...SONNET55, cliTooOld: true } }]
+    expect(pendingModelUpgrades(tooOld, {})).toEqual([])
+    expect(pendingModelUpgrades(ROWS, {})).toHaveLength(1)
+  })
+
   it('a newer model than the one reported is reported again', () => {
     expect(pendingModelUpgrades(ROWS, { a: 'claude-sonnet-5' })).toHaveLength(1)
   })
 })
 
 describe('modelUpgradeMessage', () => {
+  it('a dated id reads as its model', () => {
+    const items = [{ name: 'x', from: 'claude-haiku-4-5-20251001', to: { id: 'claude-haiku-5-5', label: 'Haiku 5.5', cliTooOld: false } }]
+    expect(modelUpgradeMessage(items, 'hu')).toContain('• x: Haiku 4.5 → Haiku 5.5')
+  })
+
   it('Hungarian: one line per agent, old and new model, and where to switch', () => {
     const text = modelUpgradeMessage(pendingModelUpgrades(ROWS, {}), 'hu')
     expect(text).toContain('Újabb Claude-modell érhető el')
@@ -57,11 +68,6 @@ describe('modelUpgradeMessage', () => {
     expect(text).not.toContain('Újabb')
   })
 
-  it('says when the CLI has to be updated first', () => {
-    const items = [{ name: 'a', from: 'claude-sonnet-4-6', to: { ...SONNET55, cliTooOld: true } }]
-    expect(modelUpgradeMessage(items, 'hu')).toContain('előbb CLI-frissítés kell')
-    expect(modelUpgradeMessage(items, 'en')).toMatch(/CLI update/i)
-  })
 })
 
 describe('runModelUpgradeNotice', () => {

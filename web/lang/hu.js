@@ -728,6 +728,7 @@ window._i18n.hu = {
   'agents.model.newer_title_cli': 'Újabb modell érhető el: {label}, de a telepített Claude CLI még nem tudja elindítani. Előbb a CLI-t kell frissíteni.',
   'agents.model.newer_row': 'Újabb modell érhető el ebből a családból: {label}.',
   'agents.model.newer_row_1m': 'Újabb modell érhető el ebből a családból: {label}. Ez a változat 1M kontextusú.',
+  'agents.model.newer_row_no1m': 'Újabb modell érhető el ebből a családból: {label}. Figyelem: ez a változat nem 1M kontextusú, a mostani igen.',
   'agents.model.newer_switch': 'Átváltás',
   'agents.model.newer_switch_hint': 'Kiválasztottam, a Mentés gombbal lép életbe.',
   'agents.model.custom_model_broken': 'Az ügynök modellje hibásan van beállítva („{model}”), ezért nem indul el. A Beállítások fülön válaszd ki újra a szolgáltatót, és add meg a modell azonosítóját, vagy válassz másik modellt.',

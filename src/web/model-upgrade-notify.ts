@@ -23,19 +23,19 @@ export interface AgentModelRow { name: string; model: string; newer: NewerModel 
 export interface UpgradeItem { name: string; from: string; to: NewerModel }
 export type ModelUpgradeNoticeResult = 'disabled' | 'none' | 'sent' | 'failed'
 
-/** The agents with a newer model whose pair (agent -> that model) was not reported yet. */
+/**
+ * The agents with a newer model whose pair (agent -> that model) was not reported yet. A model the installed CLI
+ * cannot start yet is left out (and so not recorded): the message comes once the CLI can start it.
+ */
 export function pendingModelUpgrades(agents: AgentModelRow[], notified: Record<string, string>): UpgradeItem[] {
   return agents
-    .filter((a): a is AgentModelRow & { newer: NewerModel } => !!a.newer && notified[a.name] !== a.newer.id)
+    .filter((a): a is AgentModelRow & { newer: NewerModel } => !!a.newer && !a.newer.cliTooOld && notified[a.name] !== a.newer.id)
     .map(a => ({ name: a.name, from: a.model, to: a.newer }))
 }
 
 export function modelUpgradeMessage(items: UpgradeItem[], lang: 'hu' | 'en'): string {
   const en = lang === 'en'
-  const lines = items.map(i => {
-    const cli = i.to.cliTooOld ? (en ? ' (needs a CLI update first)' : ' (előbb CLI-frissítés kell)') : ''
-    return `• ${i.name}: ${humanModelLabel(i.from)} → ${i.to.label}${cli}`
-  })
+  const lines = items.map(i => `• ${i.name}: ${humanModelLabel(i.from.replace(/-\d{8}$/, ''))} → ${i.to.label}`)
   return [
     en ? 'ℹ️ A newer Claude model is available:' : 'ℹ️ Újabb Claude-modell érhető el:',
     ...lines,

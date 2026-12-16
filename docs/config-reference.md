@@ -182,7 +182,8 @@ dashboard modellválasztójában ugyanabból a családból (Opus, Sonnet, Haiku,
 az ügynök kártyáján egy „↑ Sonnet 5.5” jelvény jelenik meg, a beállításaiban pedig a modellválasztó
 alatt egy sor „Átváltás” gombbal. A gomb csak kiválasztja az újabb modellt, a mentés a meglévő
 Mentés gombbal megy. Ha a telepített Claude CLI az újabb modellt még nem tudja elindítani, a jelzés
-ezt mondja, és gombot nem kínál.
+ezt mondja, és gombot nem kínál; Telegram-üzenet ilyenkor nem megy, csak a CLI frissítése utáni
+első induláskor. Ha az újabb modell elveszítené a mostani 1M-es kontextust, a sor ezt is kimondja.
 
 Bekapcsolva (alapértelmezés) a dashboard indulása után két perccel egyetlen összesítő üzenet is
 megy a gazdának (`notifyOwner`, a tulajdonosi üzenetek nyelvén). Minden ügynök és új modell
@@ -192,7 +193,7 @@ még újabb modell jelenik meg, arról ismét szól. A kapcsoló csak az üzenet
 beállítások jelzését nem.
 
 Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
-modellű, a modellprofilt használó és az egyéni szolgáltatón futó ügynök. Semmi nem vált át
+modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. Semmi nem vált át
 magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
 
 **Registry -- Heartbeat modul:**

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 
 let SANDBOX = ''
 const LAGGING_DEFAULT = 'claude-opus-4-8[1m]'
-const NAMES = ['pinned', 'inherits', 'newest', 'provider', 'noconfig']
+const NAMES = ['pinned', 'inherits', 'newest', 'provider', 'noconfig', 'codex']
 
 vi.mock('../web/agent-config.js', async (orig) => {
   const actual = await orig<typeof import('../web/agent-config.js')>()
@@ -29,6 +29,7 @@ vi.mock('../web/agent-config.js', async (orig) => {
     resolveAgentModelDetailed: (name: string) => resolveAgentModelFromConfig(
       configOf(name), null, LAGGING_DEFAULT, (raw: string) => (raw === 'inherit' ? LAGGING_DEFAULT : actual.resolveModelId(raw)),
     ),
+    readAgentEngineConfigSafe: (name: string) => ({ ...actual.readAgentEngineConfigSafe(name), engine: configOf(name).engine === 'codex' ? 'codex' : 'claude' }),
     readAgentCustomProvider: (name: string) => {
       const id = configOf(name).customProvider
       return typeof id === 'string' && id ? id : null
@@ -81,6 +82,8 @@ beforeEach(() => {
   // A custom provider (e.g. an AI router) may serve a Claude-looking id; its list is not ours.
   writeConfig('provider', { model: 'claude-sonnet-4-6', customProvider: 'router' })
   writeConfig('noconfig', {})
+  // A Codex agent keeps a Claude `model` in its config, but has no Claude model picker and never runs it.
+  writeConfig('codex', { model: 'claude-sonnet-4-6', engine: 'codex' })
 })
 afterEach(() => {
   rmSync(SANDBOX, { recursive: true, force: true })
@@ -96,13 +99,14 @@ describe('newerModel in the agent API', () => {
     expect(byName.pinned).toEqual({ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cliTooOld: false })
   })
 
-  it('no hint for an inherited model, the newest model, a custom provider, or no model at all', async () => {
+  it('no hint for an inherited model, the newest model, a custom provider, a Codex agent, or no model at all', async () => {
     const rows = await get('/api/agents') as Array<Record<string, any>>
     const byName = Object.fromEntries(rows.map(r => [r.name, r.newerModel]))
     expect(byName.inherits).toBeNull()
     expect(byName.newest).toBeNull()
     expect(byName.provider).toBeNull()
     expect(byName.noconfig).toBeNull()
+    expect(byName.codex).toBeNull()
     // null, not a missing key: a client can tell "nothing newer" from an old server.
     for (const r of rows) expect(Object.prototype.hasOwnProperty.call(r, 'newerModel')).toBe(true)
   })
@@ -244,6 +248,12 @@ describe('the settings row', () => {
     expect(v.row.children[0].textContent).toBe('agents.model.newer_row|Opus 5.5 (1M)')
   })
 
+  it('warns when the newer model drops the 1M context the current one has', () => {
+    const u = ui()
+    u.api.renderNewerModelRow({ model: 'claude-sonnet-4-6[1m]', newerModel: SONNET55 })
+    expect(u.row.children[0].textContent).toBe('agents.model.newer_row_no1m|Sonnet 5.5')
+  })
+
   it('with a too old CLI it says so, and offers no button', () => {
     const u = ui()
     u.api.renderNewerModelRow({ model: 'claude-sonnet-4-6', newerModel: { ...SONNET55, cliTooOld: true } })
@@ -266,8 +276,41 @@ describe('the settings row', () => {
   })
 })
 
+describe('the row never shows another agent\'s hint', () => {
+  // Both open paths draw the row synchronously, right after their applyMarveenReadonlyMode call (currentAgent is
+  // set by then): the main agent never shows it, and a sub-agent never shows the previous agent's row while its
+  // model lists are still loading.
+  it('the main agent\'s settings clear the row, the sub-agent\'s draw their own at once', () => {
+    expect(APP).toMatch(/\n  applyMarveenReadonlyMode\(true\)\n  renderNewerModelRow\(null\)\n/)
+    expect(APP).toMatch(/\n  applyMarveenReadonlyMode\(false\)\n  renderNewerModelRow\(currentAgent\)\n/)
+  })
+
+  it('clearing hides a row a sub-agent left behind, button included', () => {
+    const u = ui()
+    u.api.renderNewerModelRow({ model: 'claude-sonnet-4-6', newerModel: SONNET55 })
+    expect(u.row.hidden).toBe(false)
+    u.api.renderNewerModelRow(null)
+    expect(u.row.hidden).toBe(true)
+    expect(u.row.children).toHaveLength(0)
+  })
+
+  it('a sub-agent with nothing newer hides the previous agent\'s row', () => {
+    const u = ui()
+    u.api.renderNewerModelRow({ model: 'claude-sonnet-4-6', newerModel: SONNET55 })
+    u.api.renderNewerModelRow({ model: 'claude-sonnet-5-5', newerModel: null })
+    expect(u.row.hidden).toBe(true)
+    expect(u.row.children).toHaveLength(0)
+  })
+
+  it('after saving the newer model the row goes away', () => {
+    const start = APP.indexOf("document.getElementById('saveModelBtn').addEventListener('click'")
+    const handler = APP.slice(start, APP.indexOf('\n})\n', start))
+    expect(handler).toMatch(/currentAgent\.model = newModel[\s\S]*currentAgent\.newerModel = null[\s\S]*renderNewerModelRow\(currentAgent\)/)
+  })
+})
+
 describe('the texts', () => {
-  const KEYS = ['newer_badge', 'newer_title', 'newer_title_cli', 'newer_row', 'newer_row_1m', 'newer_switch', 'newer_switch_hint']
+  const KEYS = ['newer_badge', 'newer_title', 'newer_title_cli', 'newer_row', 'newer_row_1m', 'newer_row_no1m', 'newer_switch', 'newer_switch_hint']
   it.each(KEYS)('agents.model.%s is in both languages', (k) => {
     expect(HU_SRC).toContain(`'agents.model.${k}':`)
     expect(EN_SRC).toContain(`'agents.model.${k}':`)
