@@ -147,6 +147,6 @@ describe('the reserved senders follow the message layer (conformance)', () => {
     // AGENT_MESSAGES_RESERVED_SENDERS in scripts/self-pace-gate.mjs (and to the reserved agent ids), then update this pin.
     const wrap = readFileSync(join(REPO, 'src', 'web', 'agent-message-wrap.ts'), 'utf8')
     const def = /const CHANNEL_COORDINATOR_AGENTS = new Set<string>\(\n([\s\S]*?)\n\)/.exec(wrap)
-    expect(def?.[1].trim()).toBe('VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID],')
+    expect(def?.[1].trim()).toBe('VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID, TELEGRAM_CODEX_SENDER_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, TELEGRAM_CODEX_SENDER_ID],')
   })
 })
