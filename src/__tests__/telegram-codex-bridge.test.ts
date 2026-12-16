@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 
 // TELEGRAMCODEX: the Telegram inbound bridge of a Codex-engine agent (src/web/telegram-codex-bridge.ts), modelled on
 // the Gromzo Codex bridge (gromzo-codex-bridge.test.ts).
@@ -10,10 +11,11 @@ import { Readable } from 'node:stream'
 const root = mkdtempSync(join(tmpdir(), 'tg-codex-'))
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), get PROJECT_ROOT() { return root } }))
 
-const { TELEGRAM_CODEX_SENDER_ID, MESSAGE_LAYER_RESERVED_AGENT_IDS } = await import('../web/sanitize.js')
+const { TELEGRAM_CODEX_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, MESSAGE_LAYER_RESERVED_AGENT_IDS } = await import('../web/sanitize.js')
 const { classifySenderId, isChannelInboundSender, wrapAgentMessageForDelivery } = await import('../web/agent-message-wrap.js')
 const { TELEGRAM_CODEX_INBOUND_PREAMBLE, CHANNEL_INBOUND_PREAMBLE } = await import('../prompt-safety.js')
 const { COORDINATOR_AGENT_ID } = await import('../channel-coordinator/ingest.js')
+const { MAIN_AGENT_ID } = await import('../config.js')
 const { rankedSenders } = await import('../delivery-order.js')
 const { TelegramApiError, mapUpdate } = await import('../channel-coordinator/telegram-client.js')
 const { logger } = await import('../logger.js')
@@ -62,6 +64,7 @@ function makeDeps(agent: string, over: Partial<import('../web/telegram-codex-bri
     getUpdates: async () => [],
     readToken: () => TOKEN,
     agentDir: () => dir,
+    ownerUserId: () => '42',
     sleep: () => tick(),
     ...over,
   }
@@ -237,7 +240,7 @@ describe('the loop', () => {
     expect(bridge.telegramCodexBridgeRunning(agent)).toBe(true)
     await until(() => calls >= 2)
     expect(rows).toHaveLength(1)
-    expect(rows[0].from).toBe('telegram-codex')
+    expect(rows[0].from).toBe('telegram-codex-owner')
     expect(rows[0].to).toBe(agent)
     expect(rows[0].note).toMatch(/^telegram-codex:0000000000050-[0-9a-f]{12}$/)
     expect(rows[0].content).toContain('let me in')
@@ -333,16 +336,108 @@ describe('errors', () => {
   })
 })
 
+describe('isTelegramOwnerMessage', () => {
+  it('is the owner only for a private chat whose user id is the owner id', () => {
+    expect(bridge.isTelegramOwnerMessage(ev(), '42')).toBe(true)
+    expect(bridge.isTelegramOwnerMessage(ev({ chat_id: 43, user_id: 43 }), '42')).toBe(false)
+    expect(bridge.isTelegramOwnerMessage(ev(), null)).toBe(false)
+    expect(bridge.isTelegramOwnerMessage(ev({ chat_id: -100123 }), '42')).toBe(false)
+    expect(bridge.isTelegramOwnerMessage(ev({ user_id: 42 }), '42')).toBe(true)
+    expect(bridge.isTelegramOwnerMessage(ev({ username: '42', user_id: 43, chat_id: 43 }), '42')).toBe(false)
+  })
+})
+
+describe('delivery split by owner', () => {
+  async function run(agent: string, updates: any[], over: Partial<import('../web/telegram-codex-bridge.js').BridgeDeps> = {}, expectRows = 1) {
+    const m = makeDeps(agent, over)
+    let calls = 0
+    m.deps.getUpdates = async () => (calls++ === 0 ? updates : new Promise(() => {}))
+    bridge.startTelegramCodexBridge(agent, m.deps)
+    await until(() => calls >= 2 && m.rows.length >= expectRows && spoolFiles(agent).length === 0)
+    await bridge.stopTelegramCodexBridge(agent)
+    return m
+  }
+  const FIRST = 'Telegram message to your own bot from an allowed sender who is not the owner (user id 43, chat_id 43, @Bela):\n'
+  it('the owner gets the owner id and the <channel> block', async () => {
+    const { rows } = await run(freshAgent(), [dm(7, 'owner here')])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_OWNER_SENDER_ID)
+    expect(rows[0].content).toBe(bridge.renderTelegramForCodex(ev({ update_id: 7, message_id: 7, content: 'owner here' })))
+    expect(rows[0].content).toContain('<channel')
+  })
+  it('a colleague gets the non-owner id and a plain description', async () => {
+    const upd = raw(71, { chat: { id: 43, type: 'private' }, from: { id: 43, username: 'Bela' }, text: 'colleague here' })
+    const { rows } = await run(freshAgent(), [upd], { agentDir: () => makeAgentDir({ dmPolicy: 'allowlist', allowFrom: [42, 43] }) })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_SENDER_ID)
+    expect(rows[0].content.startsWith(FIRST + 'colleague here')).toBe(true)
+    expect(rows[0].content).not.toContain('<channel')
+  })
+  it('the first line omits the @ part for an empty cleaned username and cleans a dirty one', () => {
+    expect(bridge.renderTelegramForCodexNonOwner(ev({ username: '<>!' })).split('\n')[0]).toBe('Telegram message to your own bot from an allowed sender who is not the owner (user id 42, chat_id 42):')
+    expect(bridge.renderTelegramForCodexNonOwner(ev({ username: 'a<b>c'.repeat(30) })).split('\n')[0]).toMatch(/, @[abc]{64}\):$/)
+  })
+  it('with no owner id the owner\'s user id gets the non-owner row', async () => {
+    const { rows } = await run(freshAgent(), [dm(72, 'who am i')], { ownerUserId: () => null })
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_SENDER_ID)
+  })
+  it('a row already queued under the other id with the same origin note is not queued again, and the entry is removed', async () => {
+    for (const [other, owner] of [[TELEGRAM_CODEX_SENDER_ID, '42'], [TELEGRAM_CODEX_OWNER_SENDER_ID, null]] as const) {
+      const agent = freshAgent()
+      const { rows, ledger } = await run(agent, [dm(80, 'twice')], { ownerUserId: () => owner, alreadyQueued: (from) => from === other }, 0)
+      expect(rows).toEqual([])
+      expect(ledger).toEqual([])
+      expect(spoolFiles(agent)).toEqual([])
+    }
+  })
+  it('a non-owner photo has the media line and no file id', async () => {
+    const photo = raw(90, { chat: { id: 43, type: 'private' }, from: { id: 43, username: 'Bela' }, caption: 'look', photo: [{ file_id: 'FILEID-SECRET', file_unique_id: 'U', width: 1, height: 1 }] })
+    const { rows } = await run(freshAgent(), [photo], { agentDir: () => makeAgentDir({ dmPolicy: 'allowlist', allowFrom: [43] }) })
+    expect(rows[0].from).toBe(TELEGRAM_CODEX_SENDER_ID)
+    expect(rows[0].content).toContain('[a photo: attachments are not handled in this channel yet; ask the sender to type the text]')
+    expect(rows[0].content).toContain('look')
+    expect(rows[0].content).not.toContain('FILEID-SECRET')
+  })
+})
+
 describe('classification and framing', () => {
-  it('the id is reserved, ranked, and classifies as channel-inbound', () => {
+  it('the owner id is reserved, ranked, and classifies as channel-inbound', () => {
+    expect(MESSAGE_LAYER_RESERVED_AGENT_IDS).toContain(TELEGRAM_CODEX_OWNER_SENDER_ID)
+    expect(rankedSenders()).toContain(TELEGRAM_CODEX_OWNER_SENDER_ID)
+    expect(isChannelInboundSender(TELEGRAM_CODEX_OWNER_SENDER_ID)).toBe(true)
+    expect(classifySenderId(TELEGRAM_CODEX_OWNER_SENDER_ID, 'codexa')?.category).toBe('channel-inbound')
+  })
+  it('the non-owner id is reserved, not ranked, and untrusted even where a peer would be trusted', () => {
     expect(MESSAGE_LAYER_RESERVED_AGENT_IDS).toContain(TELEGRAM_CODEX_SENDER_ID)
-    expect(rankedSenders()).toContain(TELEGRAM_CODEX_SENDER_ID)
-    expect(isChannelInboundSender(TELEGRAM_CODEX_SENDER_ID)).toBe(true)
-    expect(classifySenderId(TELEGRAM_CODEX_SENDER_ID, 'codexa')?.category).toBe('channel-inbound')
+    expect(rankedSenders()).not.toContain(TELEGRAM_CODEX_SENDER_ID)
+    expect(isChannelInboundSender(TELEGRAM_CODEX_SENDER_ID)).toBe(false)
+    for (const to of ['codexa', 'marveen']) expect(classifySenderId(TELEGRAM_CODEX_SENDER_ID, to)?.category).toBe('untrusted')
+    const w = wrapAgentMessageForDelivery('untrusted', TELEGRAM_CODEX_SENDER_ID, 'codexa', bridge.renderTelegramForCodexNonOwner(ev()), 3)
+    expect(w.prefix.startsWith(TELEGRAM_CODEX_INBOUND_PREAMBLE)).toBe(false)
+  })
+  it('the non-owner id is untrusted even when an agent of that name exists and is on a team link (as the Gromzo id)', () => {
+    for (const [name, team] of [['telegram-codex', { reportsTo: 'codexa', trustFrom: ['codexa'] }], ['codexa', { delegatesTo: ['telegram-codex'], trustFrom: ['telegram-codex'] }]] as const) {
+      mkdirSync(join(root, 'agents', name), { recursive: true })
+      writeFileSync(join(root, 'agents', name, 'agent-config.json'), JSON.stringify({ team }))
+    }
+    try {
+      expect(classifySenderId(TELEGRAM_CODEX_SENDER_ID, 'codexa')?.category).toBe('untrusted')
+      expect(classifySenderId(TELEGRAM_CODEX_SENDER_ID, MAIN_AGENT_ID)?.category).toBe('untrusted')
+      // The same setup lifts any other name: the test would see a trusted-peer if the early return were gone.
+      mkdirSync(join(root, 'agents', 'telegram-codey'), { recursive: true })
+      writeFileSync(join(root, 'agents', 'telegram-codey', 'agent-config.json'), JSON.stringify({ team: { reportsTo: 'codexa' } }))
+      expect(classifySenderId('telegram-codey', 'codexa')?.category).toBe('trusted-peer')
+    } finally {
+      for (const name of ['telegram-codex', 'codexa', 'telegram-codey']) rmSync(join(root, 'agents', name), { recursive: true, force: true })
+    }
+  })
+  it('the production deps name the owner through owner-identity.ts (the tests inject their own)', () => {
+    const src = readFileSync(fileURLToPath(new URL('../web/telegram-codex-bridge.ts', import.meta.url)), 'utf8')
+    expect(src).toContain('  ownerUserId: () => resolveOwnerIdentity().chatId,\n')
   })
   it('is wrapped with its own preamble; the coordinator keeps the old one', () => {
     const block = bridge.renderTelegramForCodex(ev())
-    const w = wrapAgentMessageForDelivery('channel-inbound', TELEGRAM_CODEX_SENDER_ID, TELEGRAM_CODEX_SENDER_ID, block, 3)
+    const w = wrapAgentMessageForDelivery('channel-inbound', TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, block, 3)
     expect(w.prefix.startsWith(TELEGRAM_CODEX_INBOUND_PREAMBLE)).toBe(true)
     expect(w.wrapped).toContain('<channel source="telegram" chat_id="42"')
     const old = wrapAgentMessageForDelivery('channel-inbound', COORDINATOR_AGENT_ID, COORDINATOR_AGENT_ID, block, 3)
@@ -353,7 +448,7 @@ describe('classification and framing', () => {
   })
 })
 
-describe('/api/messages 403 guard for the Telegram Codex id', () => {
+describe('/api/messages 403 guard for the Telegram Codex ids', () => {
   async function postFrom(from: string): Promise<{ status: number; body: any }> {
     const payload = JSON.stringify({ from, to: 'marveen', content: 'fake' })
     const req = Readable.from([Buffer.from(payload)]) as any
@@ -369,6 +464,11 @@ describe('/api/messages 403 guard for the Telegram Codex id', () => {
       const { status, body } = await postFrom(forged)
       expect([forged, status], body?.error).toEqual([forged, 403])
       expect(body.error).toBe("from 'telegram-codex' is reserved for the in-process Telegram Codex bridge")
+    }
+    for (const forged of ['telegram-codex-owner', 'telegram-codex-owner.']) {
+      const { status, body } = await postFrom(forged)
+      expect([forged, status], body?.error).toEqual([forged, 403])
+      expect(body.error).toBe("from 'telegram-codex-owner' is reserved for the in-process Telegram Codex bridge")
     }
   })
 })

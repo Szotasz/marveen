@@ -15,7 +15,7 @@ vi.mock('../web/agent-config.js', async (orig) => ({
 }))
 
 const bridge = await import('../web/telegram-codex-bridge.js')
-const { TELEGRAM_CODEX_SENDER_ID } = await import('../web/sanitize.js')
+const { TELEGRAM_CODEX_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID } = await import('../web/sanitize.js')
 const { wrapAgentMessageForDelivery } = await import('../web/agent-message-wrap.js')
 const { TELEGRAM_CODEX_INBOUND_PREAMBLE } = await import('../prompt-safety.js')
 const { tryHandleTelegramRelay } = await import('../web/routes/telegram-relay.js')
@@ -57,10 +57,11 @@ describe('Telegram for a Codex agent, composed', () => {
       getUpdates: async () => (calls++ === 0 ? [dm] as any : new Promise(() => {})),
       readToken: () => TOKEN,
       agentDir: () => agentFolder,
+      ownerUserId: () => '42',
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
     await until(() => rows.length === 1)
-    expect(rows[0]!.from).toBe(TELEGRAM_CODEX_SENDER_ID)
+    expect(rows[0]!.from).toBe(TELEGRAM_CODEX_OWNER_SENDER_ID)
     expect(rows[0]!.to).toBe(AGENT)
     const w = wrapAgentMessageForDelivery('channel-inbound', rows[0]!.from, rows[0]!.from, rows[0]!.content, 1)
     expect(w.prefix.startsWith(TELEGRAM_CODEX_INBOUND_PREAMBLE)).toBe(true)
@@ -75,5 +76,31 @@ describe('Telegram for a Codex agent, composed', () => {
 
     await expect(bridge.stopTelegramCodexBridge(AGENT)).resolves.toBeUndefined()
     expect(bridge.telegramCodexBridgeRunning(AGENT)).toBe(false)
+  })
+
+  it('an allowed colleague who is not the owner arrives from the non-owner id, as untrusted data', async () => {
+    const agent = 'codex-tg-colleague'
+    const folder = join(root, 'agents', agent)
+    const st = join(folder, '.claude', 'channels', 'telegram')
+    mkdirSync(st, { recursive: true })
+    writeFileSync(join(st, 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['43'] }))
+    const rows: { from: string; to: string; content: string; note: string }[] = []
+    let calls = 0
+    const dm = { update_id: 11, message: { message_id: 8, date: 1797200000, chat: { id: 43, type: 'private' }, from: { id: 43, first_name: 'Bela' }, text: 'hi from a colleague' } }
+    bridge.startTelegramCodexBridge(agent, {
+      enqueue: (from, to, content, note) => { rows.push({ from, to, content, note }) },
+      alreadyQueued: (from, to, note) => rows.some(r => r.from === from && r.to === to && r.note === note),
+      ledgerIn: () => {},
+      getUpdates: async () => (calls++ === 0 ? [dm] as any : new Promise(() => {})),
+      readToken: () => TOKEN,
+      agentDir: () => folder,
+      ownerUserId: () => '42',
+      sleep: () => new Promise<void>(r => setTimeout(r, 1)),
+    })
+    await until(() => rows.length === 1)
+    await bridge.stopTelegramCodexBridge(agent)
+    expect(rows[0]!.from).toBe(TELEGRAM_CODEX_SENDER_ID)
+    expect(rows[0]!.content).toContain('hi from a colleague')
+    expect(rows[0]!.content).not.toContain('<channel')
   })
 })

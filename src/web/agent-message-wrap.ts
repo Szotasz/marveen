@@ -22,7 +22,7 @@ import {
 } from '../prompt-safety.js'
 import { isTrustedPeer } from '../team-trust.js'
 import { MAIN_AGENT_ID, OWNER_NAME } from '../config.js'
-import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
 import { isKnownAgent, readAgentChannelProvider } from './agent-config.js'
 import { readAgentTeam } from './agent-team.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../channel-coordinator/ingest.js'
@@ -37,7 +37,7 @@ import { scan as scanInjection } from '../skill-scan.js'
 // never the attacker-influenceable from_agent string.
 // The voice channel id is null when its lane is off (VOICECHANNELID1022).
 const CHANNEL_COORDINATOR_AGENTS = new Set<string>(
-  VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID, TELEGRAM_CODEX_SENDER_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, TELEGRAM_CODEX_SENDER_ID],
+  VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID, TELEGRAM_CODEX_OWNER_SENDER_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, TELEGRAM_CODEX_OWNER_SENDER_ID],
 )
 
 // 'companion-inbound' (FIGURAKULCS1125): the owner typing on the desktop companion. The owner's voice like
@@ -238,6 +238,9 @@ export function classifySenderId(
   // CODEXGROMZOCH1213 (Samu, #3523 review 6322919761): the bridge's untrusted id is untrusted by itself, never through
   // isTrustedPeer: an agents/gromzo folder or a team link to it must not lift it to trusted-peer.
   if (safeFrom === GROMZO_SENDER_ID) return { category: 'untrusted', safeFrom }
+  // The Telegram Codex bridge's untrusted id (an allowed sender who is not the owner): untrusted by itself, never through
+  // isTrustedPeer, as GROMZO_SENDER_ID.
+  if (safeFrom === TELEGRAM_CODEX_SENDER_ID) return { category: 'untrusted', safeFrom }
   if (isTrustedPeer(fromAgent, toAgent, { mainAgentId: MAIN_AGENT_ID, isKnownAgent, readAgentTeam })) {
     return { category: 'trusted-peer', safeFrom }
   }
@@ -303,7 +306,7 @@ export function wrapAgentMessageForDelivery(
     // The Telegram Codex bridge's rows are a person writing to the agent's own bot: their own preamble.
     const preamble = safeFrom === VOICE_CHANNEL_AGENT_ID
       ? voiceChannelInboundPreamble(VOICE_CHANNEL_AGENT_ID)
-      : safeFrom === TELEGRAM_CODEX_SENDER_ID
+      : safeFrom === TELEGRAM_CODEX_OWNER_SENDER_ID
         ? TELEGRAM_CODEX_INBOUND_PREAMBLE
         : CHANNEL_INBOUND_PREAMBLE
     return { wrapped: wrapChannelInbound(content), prefix: `${preamble}\n${ownerRedelivery}` }

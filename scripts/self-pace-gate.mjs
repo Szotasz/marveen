@@ -2147,7 +2147,7 @@ export const SECURITY_SQL_WRITE_RX = new RegExp(
 // channel's default id and the one this install's .env names (VOICE_CHANNEL_ID). A NEW owner-voice sender is
 // reserved there too, and agent-messages-forge.test.ts fails until it is listed here as well: the desktop companion
 // (sanitize.ts COMPANION_SENDER_ID, FIGURAKULCS1125) is, and so is the Telegram Codex bridge (TELEGRAM_CODEX_SENDER_ID).
-export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion', 'gromzo-owner', 'gromzo', 'telegram-codex']
+export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion', 'gromzo-owner', 'gromzo', 'telegram-codex', 'telegram-codex-owner']
 const AGENT_MESSAGES_FLAG_COLUMNS = new Set(['stop_authorized', 'urgent', 'priority', 'affects_current_work'])
 const AM_IDENT = sqlIdent(['agent_messages'])
 const AM_ROW_WRITE_RX = new RegExp(

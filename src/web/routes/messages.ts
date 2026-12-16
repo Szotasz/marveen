@@ -15,7 +15,7 @@ import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
 import { rowSigOk } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
-import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../sanitize.js'
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
 import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
@@ -348,7 +348,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       return true
     }
     // The Telegram Codex bridge writes this id in-process; no caller can POST it.
-    if (gromzoFrom === TELEGRAM_CODEX_SENDER_ID) {
+    if (gromzoFrom === TELEGRAM_CODEX_SENDER_ID || gromzoFrom === TELEGRAM_CODEX_OWNER_SENDER_ID) {
       logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging the Telegram Codex bridge id')
       json(res, { error: `from '${gromzoFrom}' is reserved for the in-process Telegram Codex bridge` }, 403)
       return true

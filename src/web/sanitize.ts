@@ -34,12 +34,15 @@ export const COMPANION_SENDER_ID = 'desktop-companion'
 // every other Gromzo message, framed untrusted.
 export const GROMZO_OWNER_SENDER_ID = 'gromzo-owner'
 export const GROMZO_SENDER_ID = 'gromzo'
-// The Telegram Codex bridge's sender id (telegram-codex-bridge.ts), in-process only: the messages route refuses it as
-// `from`. It is a person's message to the agent's own Telegram bot, delivered as channel-inbound with its own preamble.
+// The Telegram Codex bridge's sender ids (telegram-codex-bridge.ts), both in-process only: the messages route refuses
+// both as `from`. The owner's message to the agent's own Telegram bot comes from TELEGRAM_CODEX_OWNER_SENDER_ID as
+// channel-inbound (with its own preamble); any other allowed sender's comes from TELEGRAM_CODEX_SENDER_ID as untrusted
+// data.
 export const TELEGRAM_CODEX_SENDER_ID = 'telegram-codex'
+export const TELEGRAM_CODEX_OWNER_SENDER_ID = 'telegram-codex-owner'
 
 export const MESSAGE_LAYER_RESERVED_AGENT_IDS: readonly string[] =
-  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_SENDER_ID]
+  ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, TELEGRAM_CODEX_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID]
 
 // First path segments the agents API serves itself (AGENTROUTERESERVED1114):
 // GET /api/agents/activity, GET /api/agents/status, POST /api/agents/model-suggest,

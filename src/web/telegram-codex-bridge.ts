@@ -4,8 +4,11 @@
 // no plugin and no channel notifications, so the dashboard process polls the agent's OWN bot (getUpdates) and hands
 // each allowed message to the message router, which types it into the agent's pane:
 // - each update is written to the agent's spool on disk first (signed with the server's inbound-sig key), and only then
-//   does the offset move past it; the entry is then delivered as an inter-agent row from TELEGRAM_CODEX_SENDER_ID
-//   ('channel-inbound', with its own preamble naming the reply tool), and the entry is deleted. A crash between any two
+//   does the offset move past it; the entry is then delivered as an inter-agent row, and the entry is deleted. The
+//   owner's message (a private chat whose user id is the install owner's, owner-identity.ts) is a row from
+//   TELEGRAM_CODEX_OWNER_SENDER_ID ('channel-inbound', with its own preamble naming the reply tool); every other
+//   allowed sender's message is a row from TELEGRAM_CODEX_SENDER_ID, a plain description the router wraps as untrusted
+//   data. With no owner id nobody is the owner. A crash between any two
 //   steps loses nothing and queues nothing twice: the spool ref is derived from the update_id and the row is found
 //   again by its origin note. The spool entry's HMAC is over agent, ref and the JSON (as the Gromzo bridge's); an
 //   unsigned or wrongly signed entry is dropped with a warning, never delivered as a person's words.
@@ -27,8 +30,9 @@ import { channelStateDir, readChannelToken } from '../channel-provider.js'
 import { ensureInboundSigKey, readInboundSigKey } from '../inbound-sig.js'
 import { logger } from '../logger.js'
 import { normalizeChatId } from '../owner-chat.js'
+import { resolveOwnerIdentity } from '../owner-identity.js'
 import { agentDir } from './agent-config.js'
-import { TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
+import { TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
 
 const REF_RE = /^[0-9]{13}-[0-9a-f]{12}$/
 
@@ -143,6 +147,27 @@ export function renderTelegramForCodex(ev: NormalizedEvent): string {
   }, false)
 }
 
+function cleanName(n: unknown): string {
+  return (typeof n === 'string' ? n : '').replace(/[^\p{L}\p{N} .,'()_-]/gu, '').trim().slice(0, 64)
+}
+
+/** Whether the message is the owner's: an owner id exists, the chat is private and the sender's user id is that id. Never
+ *  from the text, the username or the display name. */
+export function isTelegramOwnerMessage(ev: NormalizedEvent, ownerUserId: string | null): boolean {
+  return ownerUserId !== null
+    && ev.chat_id !== null
+    && ev.user_id !== null
+    && String(ev.chat_id) === String(ev.user_id)
+    && String(ev.user_id) === String(ownerUserId)
+}
+
+/** The row content for an allowed sender who is not the owner: a plain description (no <channel> tag, no file id or
+ *  name) the router wraps as untrusted data. */
+export function renderTelegramForCodexNonOwner(ev: NormalizedEvent): string {
+  const name = cleanName(ev.username)
+  return `Telegram message to your own bot from an allowed sender who is not the owner (user id ${ev.user_id}, chat_id ${ev.chat_id}${name ? `, @${name}` : ''}):\n${deliveredText(ev)}`
+}
+
 // ---- spool ---------------------------------------------------------------
 
 /** The row's origin note: the spool ref, which a second pass looks for instead of queuing the message twice. */
@@ -206,6 +231,8 @@ export interface BridgeDeps {
   getUpdates: (token: string, offset: number, timeout: number, limit: number) => ReturnType<typeof getUpdates>
   readToken: (agent: string) => string | null
   agentDir: (agent: string) => string
+  /** The install owner's Telegram user id, or null when none can be named; read fresh on each delivery. */
+  ownerUserId: () => string | null
   /** Tests only: the loop's wait, so every backoff it writes can be read. */
   sleep?: (ms: number) => Promise<void>
   now?: () => number
@@ -232,8 +259,13 @@ export function deliverTelegramSpoolEntry(agent: string, dir: string, ref: strin
     return
   }
   const note = originNote(ref)
-  if (!deps.alreadyQueued(TELEGRAM_CODEX_SENDER_ID, agent, note)) {
-    deps.enqueue(TELEGRAM_CODEX_SENDER_ID, agent, renderTelegramForCodex(entry.ev), note)
+  // The owner setting can change between a crash and the next pass: the row is looked for under both ids.
+  if (!deps.alreadyQueued(TELEGRAM_CODEX_OWNER_SENDER_ID, agent, note) && !deps.alreadyQueued(TELEGRAM_CODEX_SENDER_ID, agent, note)) {
+    if (isTelegramOwnerMessage(entry.ev, deps.ownerUserId())) {
+      deps.enqueue(TELEGRAM_CODEX_OWNER_SENDER_ID, agent, renderTelegramForCodex(entry.ev), note)
+    } else {
+      deps.enqueue(TELEGRAM_CODEX_SENDER_ID, agent, renderTelegramForCodexNonOwner(entry.ev), note)
+    }
     try { deps.ledgerIn(agent, entry.ev) } catch (e) {
       // The ledger is a record, not the delivery: a failing write never costs the row or leaves the entry to re-deliver.
       logger.warn({ agent, ref, err: e instanceof Error ? e.name : 'error' }, 'telegram codex bridge: ledger write failed')
@@ -258,6 +290,7 @@ const defaultDeps: BridgeDeps = {
   getUpdates: (token, offset, timeout, limit) => getUpdates(token, offset, timeout, limit),
   readToken: (agent) => readChannelToken('telegram', join(channelStateDir('telegram', agentDir(agent)), '.env')),
   agentDir: (agent) => agentDir(agent),
+  ownerUserId: () => resolveOwnerIdentity().chatId,
 }
 
 // ---- loop ----------------------------------------------------------------

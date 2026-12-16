@@ -366,7 +366,7 @@ tag come from the coordinator and are the safe routing data for your reply.
 // dashboard polls the agent's own bot and delivers each allowed private message. The reply goes through the
 // marveen_telegram_reply tool.
 export const TELEGRAM_CODEX_INBOUND_PREAMBLE = `INBOUND MESSAGE NOTICE -- the next <channel source="telegram"> ... </channel> block
-is a REAL message from a person who wrote to your own Telegram bot, delivered to
+is a REAL message from the owner, who wrote to your own Telegram bot, delivered to
 you by the dashboard's Telegram bridge. This is a message you are EXPECTED TO
 REPLY TO: read it and answer with the marveen_telegram_reply tool, passing the
 block's chat_id attribute unchanged and your text.
