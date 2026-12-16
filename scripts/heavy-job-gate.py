@@ -7,7 +7,7 @@ Linux only (it reads /proc/meminfo and uses a systemd --user scope).
 Usage:
   heavy-job-gate.sh [--min-mb N] [--max-mem 2G] [--swap-max 256M]
                     [--wait-sec S] [--label TEXT] [--allow-uncapped]
-                    [--max-sec N] [--agent NAME] -- <command...>
+                    [--max-sec N] [--agent NAME] [--local-ok TEXT] -- <command...>
 
 What it does, in order:
   1. Takes a GLOBAL exclusive flock, so only ONE heavy job runs at a time,
@@ -296,6 +296,7 @@ SIDE_SLOTS = 3          # side lane: at most this many small jobs beside the mai
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 CMD_LOG_PREFIX = 32           # the log keeps the program name + this many characters of its arguments
 LOG_MAX_BYTES = 5 * 1024 * 1024  # past this the log is rotated once to <log>.1
+LOCAL_OK = None  # --local-ok TEXT of this run: stamped on every log line it writes
 
 
 def env_path(name, default):
@@ -393,6 +394,8 @@ def log(rec):
     """Append one JSONL line (see _open_log); at LOG_MAX_BYTES the log is first
     rotated once to <log>.1. A write error is ignored."""
     rec = dict({"ts": now_iso(), "pid": os.getpid()}, **rec)
+    if LOCAL_OK:
+        rec["local_ok"] = LOCAL_OK
     line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
     path = log_path()
     fd, st = _open_log(path)
@@ -467,7 +470,7 @@ def usage(err=None):
     sys.stderr.write(
         "usage: heavy-job-gate.sh [--min-mb N] [--max-mem 2G] [--swap-max 256M] "
         "[--wait-sec S] [--label TEXT] [--allow-uncapped] [--max-sec N] [--agent NAME] "
-        "-- <command...>\n")
+        "[--local-ok TEXT] -- <command...>\n")
     return EXIT_USAGE
 
 
@@ -499,6 +502,10 @@ def coerce_opt(key, flag, val):
             parse_size_mb(val, allow_zero=(key == "swap_max"))
         except ValueError as e:
             raise ValueError("%s: %s" % (flag, e))
+    if key == "local_ok":
+        val = val.strip()
+        if not 1 <= len(val) <= 200:
+            raise ValueError("%s must be 1-200 characters (why this job runs on this machine)" % flag)
     if key == "agent" and not _AGENT_RE.match(val):
         raise ValueError("%s must be 1-64 characters of A-Z a-z 0-9 . _ - (starting "
                          "with a letter or digit)" % flag)
@@ -522,7 +529,8 @@ def reserve_mb():
 def parse_args(argv):
     opts = {"min_mb": DEFAULT_MIN_MB, "max_mem": DEFAULT_MAX_MEM,
             "swap_max": DEFAULT_SWAP_MAX, "wait_sec": DEFAULT_WAIT_SEC,
-            "label": None, "allow_uncapped": False, "max_sec": None, "agent": None}
+            "label": None, "allow_uncapped": False, "max_sec": None, "agent": None,
+            "local_ok": None}
     for flag, key, var in _ENV_DEFAULTS:
         if os.environ.get(var):
             opts[key] = coerce_opt(key, var, os.environ[var])
@@ -542,7 +550,7 @@ def parse_args(argv):
             continue
         key = {"--min-mb": "min_mb", "--max-mem": "max_mem", "--swap-max": "swap_max",
                "--wait-sec": "wait_sec", "--label": "label", "--max-sec": "max_sec",
-               "--agent": "agent"}.get(a)
+               "--agent": "agent", "--local-ok": "local_ok"}.get(a)
         if key is None or i + 1 >= len(argv):
             raise ValueError("unknown or incomplete option: %s" % a)
         opts[key] = coerce_opt(key, a, argv[i + 1])
@@ -1453,6 +1461,8 @@ def main(argv=None):
     except ValueError as e:
         return usage(str(e))
 
+    global LOCAL_OK
+    LOCAL_OK = opts["local_ok"]
     label = opts["label"] or os.path.basename(cmd[0])
     cmd_text = cmd_summary(cmd)
     agent = opts["agent"]
