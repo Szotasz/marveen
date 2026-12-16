@@ -17,6 +17,26 @@ Kifelé ennyit érnek el:
 
 Minden más hoszt kérdés nélkül tiltva van, nyers sockettel és proxy-megkerüléssel is.
 
+## Nyitott olvasás (opcionális, alapból kikapcsolva)
+
+A `store/egress-allowlist.json` hordozhatja a `"bash_read_posture": "open"` kulcsot (a quarantine-reader
+`quarantine_reader_posture` kulcsának Bash-párja). Ekkor a `scripts/hooks/bash-egress-parser.mjs` EGY sima lekérést
+átenged bármely publikus hosztra, mást nem: `curl -q [-sS -I -m N -H 'Accept: ...'] <http(s) URL>` vagy
+`wget --no-config --max-redirect=0 -qO- <URL>` (a `-q` / `--no-config` az első, így a `~/.curlrc` / `~/.wgetrc` nem
+tud törzset vagy fejlécet hozzátenni). Nincs törzs, nincs hitelesítő vagy süti fejléc (csak rögzített fejlécek: Accept*, Cache-Control, Range=bájt-szám;
+szabad szövegű fejléc és user-agent nincs), nincs `$változó`, backtick, `~`, cső, `;`, `&` vagy átirányítás, nincs titok-szó (vault,
+`.env`, token, secret, credential, password, `key=`, bearer, auth, cookie), nincs átirányítás-követő (`-L`), nincs
+írt fájl, nincs IP-cím, port vagy userinfo, nincs `.local`, `.internal`, `.lan`, `.localhost` vagy helyettesítő-DNS
+host, és az URL-ben nincs token alakú (32+ hex/base64) futam. Minden átengedés a `store/bash-egress-read.jsonl`-ba
+kerül (host, út, a query hossza, a szövege soha); ha ez nem írható, a parancsot úgy ítéli meg, mintha a kapcsoló ki
+lenne. Hiányzó kulcs, más érték vagy olvashatatlan fájl = "off": a viselkedés változatlan. Nem fedi: a publikus DNS-név,
+ami privát IP-re mutat (nincs feloldás), és a token-alak vizsgálat heurisztika.
+
+**Kockázat: `"open"` mellett az olvasás kimenő adatcsatorna.** Bármely ügynök, a fő is, tetszőleges adatot küldhet
+bármely publikus hosztra az URL útjában vagy al-domainjében, például prompt-injekció után. A token-alak vizsgálat csak
+a szó szerint másolt tokent fogja meg: ami újrakódolt (csak betű), darabolt vagy a host nevébe tett, átmegy. Az olvasási
+napló azt rögzíti, hová ment a kérés, nem akadályozza meg. A bekapcsolás a telepítés gazdájának kockázatvállalása.
+
 ## Bekapcsolás
 
 1. Beállítások: `BASH_SANDBOX_AGENTS = soma` (vesszővel vagy szóközzel több ágens is megadható).
