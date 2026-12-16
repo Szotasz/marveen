@@ -147,7 +147,8 @@ describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfig
     const { sysbin, opt } = hopDirs('c')
     const link = join(ws, 'rlink')
     try {
-      symlinkSync(sysbin, link)
+      // both targets relative: the link inside the workspace counts by its location, whatever its target's form
+      symlinkSync(relative(ws, sysbin), link)
       symlinkSync(relative(opt, link), join(opt, 'r'))
       expect(() => refuseAgentWritableCodexBinary(join(opt, 'r', 'codex'), [ws, home])).toThrow(/must not be inside/)
     } finally { rmSync(link, { force: true }) }
