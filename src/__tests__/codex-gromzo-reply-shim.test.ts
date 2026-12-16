@@ -560,6 +560,75 @@ describe('reply shim for an agent with its own Telegram bot (CODEXTGREPLY1216)',
       }
     })
 
+    // R6: the entry key under another spelling (a quoted or literal-quoted mcp_servers, an escaped name, spaces around
+    // the dots) is the same TOML key, so a subtable named so would be in effect under the shim. A key with an escape
+    // this reading cannot decode is refused too, never let through.
+    const r6Append = (t: string, s: string) => `${t.endsWith('\n') ? t : `${t}\n`}${s}\n`
+    const r6Spellings = [
+      '["mcp_servers"."marveen-dashboard".tools.x]',
+      "['mcp_servers'.marveen-dashboard.tools.x]",
+      '[mcp_servers."marveen\\u002Ddashboard".tools.x]',
+      '[mcp_servers."marveen-dashboar\\U00000064".tools.x]',
+      '[ mcp_servers . "marveen-dashboard" . tools . x ]',
+      '[mcp_servers."marveen-dashboard\\q".tools.x]',
+    ]
+
+    it(`R6 another spelling of the entry key stops the start and is not written over (${id})`, () => {
+      for (const header of r6Spellings) {
+        const sub = `${header}\napproval_mode = "approve"`
+        // (i) beside the inherited entry the upgrade would replace
+        rmSync(home, { recursive: true, force: true })
+        const servers = withInherited()
+        scaffoldCodexHome(home, ws, servers, 'seat', full)
+        const edited = r6Append(configToml(), sub)
+        writeFileSync(join(home, 'config.toml'), edited)
+        for (const go of [
+          () => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+          () => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag }),
+        ]) {
+          expect(go).toThrow(/Delete the file and start the agent/)
+          expect(configToml()).toBe(edited)
+        }
+        // (ii) after the fresh shim section
+        rmSync(home, { recursive: true, force: true })
+        scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })
+        const withShim = r6Append(configToml(), sub)
+        writeFileSync(join(home, 'config.toml'), withShim)
+        expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+        expect(configToml()).toBe(withShim)
+      }
+    })
+
+    it(`R6 an escaped entry name in a seat that never names it plainly: nothing is appended and the start stops (${id})`, () => {
+      rmSync(home, { recursive: true, force: true })
+      scaffoldCodexHome(home, ws, noDashboard, 'seat', full)
+      const plain = configToml()
+      expect(plain).not.toContain('marveen-dashboard')
+      const edited = r6Append(plain, '[mcp_servers."marveen\\u002Ddashboard".tools.x]\napproval_mode = "approve"')
+      writeFileSync(join(home, 'config.toml'), edited)
+      expect(() => scaffoldCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+      expect(configToml()).toBe(edited)
+      expect(() => preflightCodexHome(home, ws, noDashboard, 'seat', { ...full, ...flag })).toThrow(/Delete the file and start the agent/)
+    })
+
+    it(`R6 three apostrophes or escapes inside a rendered string do not stop a later start (${id})`, () => {
+      // the rendered key of the third server holds the escapes \" \\ and \u0007: each is decoded, none refused
+      const cases = [
+        [{ "notes'''server": { command: 'node', args: ['/x/n.mjs'] }, ...noDashboard }, "'''"],
+        [{ 'aiam-blog': { command: 'node', args: ["/x/it'''s.mjs", 'say "hi" \\ there'] } }, "'''"],
+        [{ 'dq"bs\\ctl\u0007': { command: 'node', args: ['/x/q.mjs'] }, ...noDashboard }, '[mcp_servers."dq\\"bs\\\\ctl\\u0007"]'],
+      ] as const
+      for (const [servers, marker] of cases) {
+        rmSync(home, { recursive: true, force: true })
+        scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })
+        const first = configToml()
+        expect(first).toContain(marker)
+        expect(() => scaffoldCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
+        expect(() => preflightCodexHome(home, ws, servers, 'seat', { ...full, ...flag })).not.toThrow()
+        expect(configToml()).toBe(first)
+      }
+    })
+
     it(`R5 a full-access seat whose config.toml is a link is refused with the full-access text (${id})`, () => {
       rmSync(home, { recursive: true, force: true })
       const servers = withInherited()

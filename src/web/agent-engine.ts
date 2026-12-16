@@ -471,6 +471,9 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
     // holds: appending the render from the entry to its end wrote their tables a second time (invalid TOML).
     const section = dashboardSection(rendered)
     if (section === null) return false
+    // R6: another spelling of the entry key (a quoted or escaped name) is not a mention of the plain name, so the
+    // file reached this branch; on a full-access seat it is not written, and the start is refused.
+    if (opts.profile !== 'relay' && (!lineBasedTomlReadable(text) || text.split('\n').some(namesDashboardEntry))) return false
     next = `${text.endsWith('\n') ? text : `${text}\n`}${section.endsWith('\n') ? section : `${section}\n`}`
     what = 'added the relay shim entry for the agent\'s Gromzo or Telegram replies'
   } else {
@@ -775,13 +778,70 @@ const DASHBOARD_ENTRY_MARKERS = ['[mcp_servers."marveen-dashboard"', '[mcp_serve
 // assignment, whatever it mentions.
 const DASHBOARD_ENTRY_ASSIGNMENT = /^\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*=/
 
-// R5: does a line (cut at its comment) NAME the marveen-dashboard entry as a key: a table header or array-of-tables
-// header naming mcp_servers.<name> or a subtable of it, or a dotted or plain key <name> / mcp_servers.<name> followed
-// by '.', '=' or ']'? <name> is the quoted, literal-quoted or bare marveen-dashboard; a longer name
-// (marveen-dashboard-dev) and a value that merely contains the word do not match.
-const DASHBOARD_ENTRY_KEY = /^(?:\[\[?\s*mcp_servers\s*\.\s*|mcp_servers\s*\.\s*)?(?:"marveen-dashboard"|'marveen-dashboard'|marveen-dashboard)\s*[.=\]]/
+// R5/R6: does a line (cut at its comment) NAME the marveen-dashboard entry as a key: a table header or
+// array-of-tables header whose key starts mcp_servers.<name>, or a key/value line whose dotted key starts <name> or
+// mcp_servers.<name>? The key is read segment by segment (R6), so a quoted, literal-quoted or escaped spelling of
+// either part is the same key; a longer name (marveen-dashboard-dev) and a value that merely contains the word do
+// not match. A key this reading cannot decode counts as naming the entry: the start is refused, never let through.
 function namesDashboardEntry(line: string): boolean {
-  return DASHBOARD_ENTRY_KEY.test(stripTomlComment(line).trim())
+  const read = tomlLineKey(stripTomlComment(line).trim())
+  if (read === null) return true
+  const { header, key } = read
+  if (key[0] === 'mcp_servers' && key[1] === DASHBOARD_MCP_SERVER) return true
+  return !header && key[0] === DASHBOARD_MCP_SERVER
+}
+
+// R6: the dotted key a line defines: a table or array-of-tables header's key, or the key before '=' of a key/value
+// line (an empty key for any other line); null when the line starts a key this reading cannot decode.
+const TOML_KEY_SEGMENT = /^[ \t]*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)[ \t]*/
+function tomlLineKey(line: string): { header: boolean, key: string[] } | null {
+  const header = line.startsWith('[')
+  let rest = header ? line.slice(line.startsWith('[[') ? 2 : 1) : line
+  const key: string[] = []
+  for (;;) {
+    const m = TOML_KEY_SEGMENT.exec(rest)
+    if (m === null) return header ? null : { header, key: [] }
+    const segment = tomlKeySegment(m[1])
+    if (segment === null) return null
+    key.push(segment)
+    rest = rest.slice(m[0].length)
+    if (!rest.startsWith('.')) break
+    rest = rest.slice(1)
+  }
+  if (header) return rest.startsWith(']') ? { header, key } : null
+  return rest.startsWith('=') ? { header, key } : { header, key: [] }
+}
+
+// R6: one key segment as TOML reads it: a bare key as written, a literal string without its quotes, a basic string
+// with its escapes decoded (\b \t \n \f \r \e \" \\ \xHH \uHHHH \UHHHHHHHH); null for any other escape.
+const TOML_SIMPLE_ESCAPES: Record<string, string> = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', e: '\x1b', '"': '"', '\\': '\\' }
+function tomlKeySegment(raw: string): string | null {
+  if (raw.startsWith("'")) return raw.slice(1, -1)
+  if (!raw.startsWith('"')) return raw
+  const body = raw.slice(1, -1)
+  let out = ''
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== '\\') {
+      out += body[i]
+      continue
+    }
+    const c = body[i + 1] ?? ''
+    const width = c === 'u' ? 4 : c === 'U' ? 8 : c === 'x' ? 2 : 0
+    if (width > 0) {
+      const hex = body.slice(i + 2, i + 2 + width)
+      if (!new RegExp(`^[0-9A-Fa-f]{${width}}$`).test(hex)) return null
+      const code = parseInt(hex, 16)
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null
+      out += String.fromCodePoint(code)
+      i += 1 + width
+    } else if (Object.prototype.hasOwnProperty.call(TOML_SIMPLE_ESCAPES, c)) {
+      out += TOML_SIMPLE_ESCAPES[c]
+      i += 1
+    } else {
+      return null
+    }
+  }
+  return out
 }
 
 // R5: what may follow a whole marveen-dashboard section: only blank or comment lines, then a table header or the end
@@ -789,10 +849,32 @@ function namesDashboardEntry(line: string): boolean {
 const SECTION_BOUNDARY = /^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:\[|$)/
 
 // R5: the limits of the line-based reading (the same two the relay check enforces): no TOML multi-line string, and
-// every line, cut at its comment, closes its braces and brackets on its own.
+// every line, cut at its comment, closes its braces and brackets on its own. R6: a multi-line string is one that
+// STARTS with ''' or """ outside another string; three apostrophes inside a rendered basic string (a server name or
+// argument) are text, and refusing them refused every start after the first.
 function lineBasedTomlReadable(text: string): boolean {
-  if (text.includes("'''") || text.includes('"""')) return false
-  return text.split('\n').every((line) => tomlLineCloses(stripTomlComment(line).trim()))
+  return text.split('\n').every((line) => {
+    const code = stripTomlComment(line).trim()
+    return !opensMultilineString(code) && tomlLineCloses(code)
+  })
+}
+
+// R6: does a ''' or """ start a string on this line (outside a basic or literal string)?
+function opensMultilineString(line: string): boolean {
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote === '"') {
+      if (ch === '\\') i++
+      else if (ch === '"') quote = ''
+    } else if (quote === "'") {
+      if (ch === "'") quote = ''
+    } else if (ch === '"' || ch === "'") {
+      if (line[i + 1] === ch && line[i + 2] === ch) return true
+      quote = ch
+    }
+  }
+  return false
 }
 
 // R5: does every line of text that names the marveen-dashboard entry start inside the character range [start, end)?
