@@ -4293,6 +4293,14 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
   const target = agentTmuxTarget(name)
   const host = target.host
 
+  // TELEGRAMCODEX: the bridge stops first, so no Telegram message is polled for a pane that is going away (an update
+  // not polled stays at Telegram for the next start), and a failing tmux kill below cannot leave it running.
+  try {
+    await stopTelegramCodexBridge(name)
+  } catch (err) {
+    logger.warn({ err, name }, 'telegram codex bridge stop failed')
+  }
+
   try {
     runTmux(target, ['kill-session', '-t', exactTmuxTarget(session)], { timeout: 5000 })
     // A LAUNCH-TITKOK NEM ELIK TUL A LEALLITAST. Enelkul egy rotalt kulcs REGI erteke a lemezen
@@ -4330,11 +4338,6 @@ export async function stopAgentProcess(name: string): Promise<{ ok: boolean; err
       logger.warn({ err, name }, 'relay daemon stop failed')
     }
     stopGromzoCodexBridge(name)
-    try {
-      await stopTelegramCodexBridge(name)
-    } catch (err) {
-      logger.warn({ err, name }, 'telegram codex bridge stop failed')
-    }
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
   } catch (err) {

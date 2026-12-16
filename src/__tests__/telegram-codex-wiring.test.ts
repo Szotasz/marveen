@@ -153,6 +153,30 @@ describe('codexTelegramChannel and the start/stop/resume wiring (1, 3)', () => {
     harness.stop.mockRejectedValueOnce(new Error('boom'))
     expect(await proc.stopAgentProcess('p1')).toEqual({ ok: true })
   })
+  it('3c2: the bridge stops before the tmux session is killed, and also when the kill throws', { timeout: 20000 }, async () => {
+    seed('p2', { channelProvider: 'telegram' }); token('p2'); harness.running.add('p2')
+    const killed = () => harness.calls.some(c => c.file === 'tmux' && c.args.includes('kill-session'))
+    let killedAtStop: boolean | undefined
+    harness.stop.mockImplementationOnce(async () => { killedAtStop = killed() })
+    expect(await proc.stopAgentProcess('p2')).toEqual({ ok: true })
+    expect(killedAtStop).toBe(false)
+    expect(killed()).toBe(true)
+    // A tmux kill that throws: the stop fails, the bridge is stopped all the same.
+    harness.stop.mockClear()
+    const cp = await import('node:child_process')
+    const fake = vi.mocked(cp.execFileSync)
+    const base = fake.getMockImplementation()!
+    fake.mockImplementation(((file: string, args: readonly string[] = []) => {
+      if (file === 'tmux' && args.includes('kill-session')) { harness.calls.push({ file, args: [...args] }); throw new Error('tmux down') }
+      return base(file, args)
+    }) as typeof base)
+    try {
+      expect((await proc.stopAgentProcess('p2')).ok).toBe(false)
+      expect(harness.stop).toHaveBeenCalledWith('p2')
+    } finally {
+      fake.mockImplementation(base)
+    }
+  })
   it('3d: resume starts the bridge only for running Codex agents with the channel', () => {
     seed('r1', { channelProvider: 'telegram' }); token('r1')
     seed('r2', { channelProvider: 'telegram' }); token('r2')
