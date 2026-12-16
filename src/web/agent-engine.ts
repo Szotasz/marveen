@@ -139,9 +139,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (!codexConfigDir) throw new Error('codexConfigDir is required for engine=codex')
     // CODEXGROMZOCH1213: a Codex agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
     // (gromzo-codex-bridge.ts) and the reply goes out through the relay shim. CODEXOPEN1214: in full-access mode too.
+    // The one other allowed channel is the agent's own Telegram bot (channelProvider: 'telegram', telegram-codex-bridge.ts).
     // Every other channel stays refused.
     const bindings = Object.entries(config).some(([key, value]) =>
       !(key === 'gromzo' && value === true) &&
+      !(key === 'channelProvider' && value === 'telegram') &&
       /channel|telegram|teams|slack|discord|googlechat|gromzo/i.test(key) &&
       value !== undefined && value !== null && value !== false && value !== '' &&
       !(Array.isArray(value) && value.length === 0))

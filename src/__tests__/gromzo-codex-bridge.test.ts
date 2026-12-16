@@ -340,10 +340,10 @@ describe('the channel ban keeps one exception: Gromzo on a Codex agent', () => {
     expect(() => validateAgentEngine({ ...base, gromzo: true })).not.toThrow()
     expect(() => validateAgentEngine({ ...base, codexSandbox: 'relay', gromzo: true })).not.toThrow()
     expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', gromzo: true })).not.toThrow()
-    expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', channelProvider: 'telegram' })).toThrow('Codex agents cannot own channel bindings')
+    expect(() => validateAgentEngine({ ...base, codexSandbox: 'full-access', channelProvider: 'telegram' })).not.toThrow()
   })
   it('refuses every other channel key and any other gromzo value, also in relay mode', () => {
-    for (const extra of [{ channelProvider: 'telegram' }, { extraChannels: ['slack'] }, { gromzo: 'yes' }, { gromzoScope: 'team' }]) {
+    for (const extra of [{ channelProvider: 'slack' }, { extraChannels: ['slack'] }, { gromzo: 'yes' }, { gromzoScope: 'team' }]) {
       expect(() => validateAgentEngine({ ...base, ...extra }), JSON.stringify(extra)).toThrow('Codex agents cannot own channel bindings')
     }
     expect(() => validateAgentEngine({ ...base, gromzo: true }, true)).toThrow('Codex agents cannot own channel bindings')

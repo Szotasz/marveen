@@ -1201,7 +1201,7 @@ export function writeAgentCustomProvider(name: string, id: string | null): void 
 export function validateAgentEngineConfig(name: string, config: Record<string, unknown>): AgentEngineConfig {
   const resolved = validateAgentEngine(config)
   if (resolved.engine === 'codex') {
-    const providers: ChannelProviderType[] = ['telegram', 'slack', 'discord', 'googlechat', 'teams', 'gromzo']
+    const providers: ChannelProviderType[] = ['slack', 'discord', 'googlechat', 'teams', 'gromzo']
     const hasChannel = name === MAIN_AGENT_ID || providers.some(provider =>
       readChannelToken(provider, join(channelStateDir(provider, agentDir(name)), '.env')) !== null)
     const validated = validateAgentEngine(config, hasChannel)

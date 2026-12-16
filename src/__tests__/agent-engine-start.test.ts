@@ -165,9 +165,11 @@ describe('Codex agent start behaviour', () => {
   })
 
   it('refuses a Codex agent that owns a channel binding before launching anything', async () => {
-    const channelDir = join(dir, '.claude', 'channels', 'telegram')
+    // Telegram is the one allowed channel of a Codex agent; a slack binding still refuses.
+    const channelDir = join(dir, '.claude', 'channels', 'slack')
     mkdirSync(channelDir, { recursive: true })
-    writeFileSync(join(channelDir, '.env'), 'TELEGRAM_BOT_TOKEN=fixture-token\n')
+    writeFileSync(join(channelDir, '.env'), 'SLACK_BOT_TOKEN=fixture-token\n')
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', channelProvider: 'slack' })
     // Config validation also rejects bindings. Bypass that redundant check so
     // this test pins the start-time channel guard and the real channel lookup.
     vi.spyOn(agentConfig, 'validateAgentEngineConfig').mockReturnValueOnce({ engine: 'codex', codexConfigDir, codexIdentity: 'seat', codexSandbox: 'full-access' })

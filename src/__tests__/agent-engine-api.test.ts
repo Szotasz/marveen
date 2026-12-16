@@ -101,7 +101,10 @@ describe('engine API and scaffold wiring', () => {
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf-8')).toBe('# Disposable pilot\n')
   })
   it('rejects channel assignment on an existing Codex agent', async () => {
-    const response = await request('/api/agents/pilot/channels/telegram', 'POST', {})
+    // TELEGRAMCODEX: its own Telegram bot needs an explicit allowFrom; every other provider stays refused.
+    const telegram = await request('/api/agents/pilot/channels/telegram', 'POST', {})
+    expect([telegram.status, telegram.body.error]).toEqual([400, "a Codex agent's Telegram channel needs allowFrom (the user ids that may write to it)"])
+    const response = await request('/api/agents/pilot/channels/slack', 'POST', {})
     expect(response.status).toBe(400)
     expect(response.body.error).toContain('channel bindings')
   })
