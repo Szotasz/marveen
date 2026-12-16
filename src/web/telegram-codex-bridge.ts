@@ -22,7 +22,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { PROJECT_ROOT } from '../config.js'
+import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { createAgentMessage, getDb } from '../db.js'
 import { buildHandoffContent } from '../channel-coordinator.js'
 import { getUpdates, mapUpdate, TelegramApiError, type NormalizedEvent } from '../channel-coordinator/telegram-client.js'
@@ -30,9 +30,8 @@ import { channelStateDir, readChannelToken } from '../channel-provider.js'
 import { ensureInboundSigKey, readInboundSigKey } from '../inbound-sig.js'
 import { logger } from '../logger.js'
 import { normalizeChatId } from '../owner-chat.js'
-import { resolveOwnerIdentity } from '../owner-identity.js'
+import { resolveOwnerIdentity, TELEGRAM_USER_ID_RX } from '../owner-identity.js'
 import { agentDir } from './agent-config.js'
-import { sendOwnerActionAlert } from './routine-alert.js'
 import { TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from './sanitize.js'
 
 const REF_RE = /^[0-9]{13}-[0-9a-f]{12}$/
@@ -123,7 +122,7 @@ export function readTelegramAllowlist(agentDirPath: string): TelegramAllowlist {
       if (typeof e === 'number' && !Number.isSafeInteger(e)) continue
       if (typeof e !== 'number' && typeof e !== 'string') continue
       const id = normalizeChatId(String(e))
-      if (id !== null && /^-?[0-9]+$/.test(id)) allowFrom.add(id)
+      if (id !== null && TELEGRAM_USER_ID_RX.test(id)) allowFrom.add(id)
     }
   }
   return { dmPolicy: typeof o.dmPolicy === 'string' ? o.dmPolicy : 'disabled', allowFrom }
@@ -244,8 +243,8 @@ export interface BridgeDeps {
   agentDir: (agent: string) => string
   /** The install owner's Telegram user id, or null when none can be named; read fresh on each delivery. */
   ownerUserId: () => string | null
-  /** Alerts the install owner (sendOwnerActionAlert in production, which has its own cooldown). */
-  alertOwner: (key: string, text: string) => void
+  /** Tells the main agent (an inter-agent row from 'system' in production). */
+  alertMainAgent: (text: string) => void
   /** Tests only: the loop's wait, so every backoff it writes can be read. */
   sleep?: (ms: number) => Promise<void>
   now?: () => number
@@ -304,7 +303,7 @@ const defaultDeps: BridgeDeps = {
   readToken: (agent) => readChannelToken('telegram', join(channelStateDir('telegram', agentDir(agent)), '.env')),
   agentDir: (agent) => agentDir(agent),
   ownerUserId: () => resolveOwnerIdentity().chatId,
-  alertOwner: (key, text) => { sendOwnerActionAlert(key, text) },
+  alertMainAgent: (text) => { createAgentMessage('system', MAIN_AGENT_ID, text) },
 }
 
 // ---- loop ----------------------------------------------------------------
@@ -325,6 +324,13 @@ function redact(msg: string, token: string | null): string {
   return token ? msg.split(token).join('<redacted>') : msg
 }
 
+const CONFLICT_WINDOW_MS = 10 * 60_000
+const CONFLICT_ALERT_COUNT = 3
+const CONFLICT_ALERT_MIN_SPAN_MS = 60_000
+const CONFLICT_ALERT_INTERVAL_MS = 60 * 60_000
+/** Per agent: when the main agent was last told about a conflict (survives a bridge restart in this process). */
+const lastConflictAlertAt = new Map<string, number>()
+
 async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
   const agent = b.agent
   const dir = telegramCodexSpoolDir(agent)
@@ -334,7 +340,7 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
   let transientMs = TRANSIENT_START_MS
   let conflictMs = CONFLICT_START_MS
   let tokenMissing = false
-  let conflictAlerted = false
+  const conflictTimes: number[] = []
   const deliverAll = () => {
     for (const ref of spoolEntries(dir)) {
       try {
@@ -371,7 +377,6 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
       if (updates === 'aborted' || b.stopped) break
       transientMs = TRANSIENT_START_MS
       conflictMs = CONFLICT_START_MS
-      conflictAlerted = false
       let accepted = 0
       for (const raw of updates) {
         const ev = mapUpdate(raw)
@@ -394,12 +399,15 @@ async function run(b: Bridge, deps: BridgeDeps): Promise<void> {
           await wait(ms)
         } else if (e.kind === 'conflict') {
           logger.warn({ agent, kind: e.kind, wait_ms: conflictMs }, 'telegram codex bridge: another poller holds this bot')
-          if (!conflictAlerted) {
-            conflictAlerted = true
-            try {
-              deps.alertOwner(`telegram-codex-conflict:${agent}`, telegramCodexConflictAlertText(agent))
-            } catch (e2) {
-              logger.warn({ agent, err: e2 instanceof Error ? e2.name : 'error' }, 'telegram codex bridge: owner alert failed')
+          const t = (deps.now ?? Date.now)()
+          conflictTimes.push(t)
+          while (conflictTimes.length > 0 && t - conflictTimes[0]! > CONFLICT_WINDOW_MS) conflictTimes.shift()
+          const last = lastConflictAlertAt.get(agent)
+          if (conflictTimes.length >= CONFLICT_ALERT_COUNT && t - conflictTimes[0]! >= CONFLICT_ALERT_MIN_SPAN_MS
+              && (last === undefined || t - last >= CONFLICT_ALERT_INTERVAL_MS)) {
+            lastConflictAlertAt.set(agent, t)
+            try { deps.alertMainAgent(telegramCodexConflictAlertText(agent)) } catch (e2) {
+              logger.warn({ agent, err: e2 instanceof Error ? e2.name : 'error' }, 'telegram codex bridge: main agent alert failed')
             }
           }
           await wait(conflictMs)

@@ -65,7 +65,7 @@ function makeDeps(agent: string, over: Partial<import('../web/telegram-codex-bri
     readToken: () => TOKEN,
     agentDir: () => dir,
     ownerUserId: () => '42',
-    alertOwner: () => {},
+    alertMainAgent: () => {},
     sleep: () => tick(),
     ...over,
   }
@@ -340,38 +340,86 @@ describe('errors', () => {
 describe('conflict alert, bot id, abort, failing entry', () => {
   const conflict = () => new TelegramApiError('conflict', 'Conflict: terminated by other getUpdates')
 
-  it('T1 one owner alert per conflict episode; a new episode after a successful poll alerts again', async () => {
-    const agent = freshAgent()
-    const alerts: Array<[string, string]> = []
-    const { deps } = makeDeps(agent, { alertOwner: (k, t) => { alerts.push([k, t]) } })
+  // Runs the loop with a fake clock advanced inside getUpdates; script(call) returns 'c' (conflict), 's' (success) or 'h' (hang).
+  async function drive(agent: string, script: (call: number) => 'c' | 's' | 'h', stepMs: (call: number) => number, minCalls: number,
+    over: Partial<import('../web/telegram-codex-bridge.js').BridgeDeps> = {}) {
+    const alerts: string[] = []
+    let clock = 1_000_000
     let calls = 0
+    const { deps } = makeDeps(agent, { alertMainAgent: (t) => { alerts.push(t) }, now: () => clock, sleep: () => new Promise<void>(r => setImmediate(r)), ...over })
     deps.getUpdates = async () => {
       calls++
-      if (calls <= 2 || calls === 4) throw conflict()
-      if (calls === 3) return []
+      clock += stepMs(calls)
+      const k = script(calls)
+      if (k === 'c') throw conflict()
+      if (k === 's') return []
       return new Promise(() => {})
     }
     bridge.startTelegramCodexBridge(agent, deps)
-    await until(() => calls >= 5)
+    await until(() => calls >= minCalls)
     await bridge.stopTelegramCodexBridge(agent)
-    expect(alerts).toHaveLength(2)
-    for (const [k, t] of alerts) {
-      expect(k).toBe(`telegram-codex-conflict:${agent}`)
-      expect(t).toBe(bridge.telegramCodexConflictAlertText(agent))
-      expect(k).not.toContain(TOKEN)
-      expect(t).not.toContain(TOKEN)
-    }
+    return { alerts, calls: () => calls, advance: (ms: number) => { clock += ms } }
+  }
+
+  it('C1 a persistent conflict alerts the main agent exactly once', async () => {
+    const agent = freshAgent()
+    const { alerts } = await drive(agent, () => 'c', () => 30_000, 10)
+    expect(alerts).toEqual([bridge.telegramCodexConflictAlertText(agent)])
   })
 
-  it('T2 a throwing alertOwner never stops the loop', async () => {
+  it('C2 alternating pollers: successes do not reset the count', async () => {
     const agent = freshAgent()
-    const { deps } = makeDeps(agent, { alertOwner: () => { throw new Error('alert down') } })
+    const { alerts } = await drive(agent, c => (c % 2 === 1 ? 'c' : 's'), () => 40_000, 12)
+    expect(alerts).toHaveLength(1)
+  })
+
+  it('C3 a transient conflict does not alert', async () => {
+    const agent = freshAgent()
+    const { alerts } = await drive(agent, c => (c <= 2 ? 'c' : c <= 6 ? 's' : 'h'), () => 30_000, 7)
+    expect(alerts).toHaveLength(0)
+  })
+
+  it('C4 alerts again after the interval', async () => {
+    const agent = freshAgent()
+    const alerts: string[] = []
+    let clock = 1_000_000
     let calls = 0
-    deps.getUpdates = async () => { calls++; if (calls === 1) throw conflict(); return new Promise(() => {}) }
+    const { deps } = makeDeps(agent, { alertMainAgent: (t) => { alerts.push(t) }, now: () => clock, sleep: () => new Promise<void>(r => setImmediate(r)) })
+    deps.getUpdates = async () => {
+      calls++
+      clock += calls === 8 ? 61 * 60_000 : 30_000
+      throw conflict()
+    }
     bridge.startTelegramCodexBridge(agent, deps)
-    await until(() => calls >= 2)
+    await until(() => calls >= 14)
     await bridge.stopTelegramCodexBridge(agent)
-    expect(calls).toBe(2)
+    expect(alerts).toHaveLength(2)
+  })
+
+  it('C5 a throwing alertMainAgent never stops the loop', async () => {
+    const agent = freshAgent()
+    let threw = 0
+    const { calls } = await drive(agent, () => 'c', () => 30_000, 6, { alertMainAgent: () => { threw++; throw new Error('alert down') } })
+    expect(threw).toBe(1)
+    expect(calls()).toBeGreaterThanOrEqual(6)
+  })
+
+  it('C6 the alert text names the agent and never contains the token', () => {
+    const agent = freshAgent()
+    const t = bridge.telegramCodexConflictAlertText(agent)
+    expect(t).toContain(agent)
+    expect(t).not.toContain('TOKEN')
+  })
+
+  it('C7 only positive user ids are allowed', () => {
+    const r = bridge.readTelegramAllowlist(makeAgentDir({ dmPolicy: 'allowlist', allowFrom: ['-1001234567890', '0', '007', 42, '43', -5] }))
+    expect([...r.allowFrom].sort()).toEqual(['42', '43'])
+  })
+
+  it('C8 the production deps send to the main agent', () => {
+    const src = readFileSync(fileURLToPath(new URL('../web/telegram-codex-bridge.ts', import.meta.url)), 'utf8')
+    expect(src).toContain("  alertMainAgent: (text) => { createAgentMessage('system', MAIN_AGENT_ID, text) },\n")
+    expect(src).not.toContain('sendOwnerActionAlert')
   })
 
   it('T3 telegramBotId', () => {

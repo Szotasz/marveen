@@ -65,7 +65,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => agentFolder,
       ownerUserId: () => '42',
-      alertOwner: () => {},
+      alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
     await until(() => rows.length === 1)
@@ -103,7 +103,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => folder,
       ownerUserId: () => '42',
-      alertOwner: () => {},
+      alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
     await until(() => rows.length === 1)
@@ -130,7 +130,7 @@ describe('Telegram for a Codex agent, composed', () => {
       readToken: () => TOKEN,
       agentDir: () => folder,
       ownerUserId: () => '42',
-      alertOwner: () => {},
+      alertMainAgent: () => {},
       sleep: () => new Promise<void>(r => setTimeout(r, 1)),
     })
     const children: ChildProcess[] = []
