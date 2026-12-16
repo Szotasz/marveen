@@ -12,6 +12,7 @@ Drives the script as a subprocess against an isolated DB (KARTYA_DB). Run:
     python3 scripts/__tests__/kartya-dispatch-lanc.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import os, re, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
