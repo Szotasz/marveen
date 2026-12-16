@@ -422,6 +422,24 @@ describe('conflict alert, bot id, abort, failing entry', () => {
     expect(src).not.toContain('sendOwnerActionAlert')
   })
 
+  it('C9 two conflicts spanning more than a minute do not alert (the count must reach three)', async () => {
+    const agent = freshAgent()
+    const { alerts } = await drive(agent, c => (c <= 2 ? 'c' : 'h'), () => 90_000, 3)
+    expect(alerts).toHaveLength(0)
+  })
+
+  it('C10 many conflicts within one minute do not alert (the span must reach a minute)', async () => {
+    const agent = freshAgent()
+    const { alerts } = await drive(agent, c => (c <= 5 ? 'c' : 'h'), () => 10_000, 6)
+    expect(alerts).toHaveLength(0)
+  })
+
+  it('C11 conflicts further apart than the window do not add up', async () => {
+    const agent = freshAgent()
+    const { alerts } = await drive(agent, c => (c <= 4 ? 'c' : 'h'), () => 6 * 60_000, 5)
+    expect(alerts).toHaveLength(0)
+  })
+
   it('T3 telegramBotId', () => {
     expect(bridge.telegramBotId('123:abc')).toBe('123')
     expect(bridge.telegramBotId('abc')).toBeNull()
