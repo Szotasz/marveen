@@ -81,6 +81,11 @@ binaries name the configured path. Paths are literal data, including spaces and
 shell punctuation. This setting requires `engine: "codex"`; clear it with
 `codexBinary: null` before (or when) switching to Claude.
 
+The binary may not lie inside the agent's workspace or its `codexConfigDir`: create, PUT and start refuse it,
+checking the path and its real path (a relay agent could otherwise replace it from its sandbox). Any agent
+that runs as the dashboard user (a full-access Codex agent, a Claude agent) can replace a file the dashboard user
+can write, so choose a binary the dashboard user cannot write.
+
 **Behavior change for identity overrides users:** `.codex-overrides` now requires
 nonempty `key=value` lines with a nonempty value and keys containing only letters,
 digits, `_`, `.`, `/` or `-`. Blank lines are skipped; control characters and

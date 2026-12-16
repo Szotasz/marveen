@@ -1,4 +1,4 @@
-import { validateAgentEngine, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
+import { validateAgentEngine, refuseAgentWritableCodexBinary, resolveAgentEngine, codexLaunchValues, resolveCodexBinary, resolveCodexConfigDir, resolveCodexIdentity, resolveCodexSandbox, type AgentEngineConfig, type CodexSandboxProfile } from './agent-engine.js'
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -1207,6 +1207,8 @@ export function validateAgentEngineConfig(name: string, config: Record<string, u
     const validated = validateAgentEngine(config, hasChannel)
     // The Codex CLI does not expand @ imports in AGENTS.md, so the package layer would silently not load.
     const dir = agentDir(name)
+    // CODEXBINWS1216: PUT, start and scaffold all pass here.
+    refuseAgentWritableCodexBinary(validated.codexBinary, [dir, validated.codexConfigDir])
     let hasPackageShell = false
     try { hasPackageShell = startsWithPackageShell(readFileSync(join(dir, 'CLAUDE.md'))) } catch { /* Unreadable means no shell. */ }
     if (hasPackageManifestFile(dir) || hasPackageShell) {
@@ -1230,13 +1232,18 @@ function resolveBoundaryRecord(name: string, record: BoundaryRecord): AgentEngin
   // the agent to claude, and the start refuses) instead of a silent default. The message names the agent.
   try {
     const engine = resolveAgentEngine(record.engine)
+    const codexConfigDir = resolveCodexConfigDir(record.codexConfigDir)
+    const codexIdentity = resolveCodexIdentity(record.codexIdentity, engine)
+    const codexSandbox = resolveCodexSandbox(record.codexSandbox, engine)
+    const launch = codexLaunchValues(record as unknown as Record<string, unknown>, engine)
+    const codexBinary = resolveCodexBinary(record.codexBinary, engine)
     const resolved: AgentEngineConfig = {
       engine,
-      codexConfigDir: resolveCodexConfigDir(record.codexConfigDir),
-      codexIdentity: resolveCodexIdentity(record.codexIdentity, engine),
-      codexSandbox: resolveCodexSandbox(record.codexSandbox, engine),
-      ...codexLaunchValues(record as unknown as Record<string, unknown>, engine),
-      ...(resolveCodexBinary(record.codexBinary, engine) !== undefined ? { codexBinary: resolveCodexBinary(record.codexBinary, engine) } : {}),
+      codexConfigDir,
+      codexIdentity,
+      codexSandbox,
+      ...launch,
+      ...(codexBinary !== undefined ? { codexBinary } : {}),
     }
     if (Array.isArray(record.pending) && record.pending.length) {
       resolved.pending = record.pending.filter((f): f is PendingField => f === 'engine' || f === 'codexSandbox')

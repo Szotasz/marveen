@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -9,7 +9,7 @@ vi.mock('../config.js', async original => ({
   get PROJECT_ROOT() { return root }, get STORE_DIR() { return join(root, 'store') },
 }))
 const { readAgentEngineConfig } = await import('../web/agent-config.js')
-const { validateAgentEngine } = await import('../web/agent-engine.js')
+const { validateAgentEngine, refuseAgentWritableCodexBinary } = await import('../web/agent-engine.js')
 const { writeEngineBoundaryRecord } = await import('../web/agent-engine-boundary.js')
 beforeEach(() => rmSync(join(root, 'store', 'agent-engine-boundary.json'), { force: true }))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -77,5 +77,63 @@ describe('validateAgentEngine codexBinary', () => {
   })
   it('accepts an absolute path on codex', () => {
     expect(validateAgentEngine({ ...base, codexBinary: '/opt/codex' }).codexBinary).toBe('/opt/codex')
+  })
+})
+
+describe('CODEXBINWS1216 a codexBinary inside the agent workspace or codexConfigDir is refused', () => {
+  const ws = join(root, 'agents', 'pilot')
+  const home = join(root, 'home')
+  mkdirSync(ws, { recursive: true })
+  mkdirSync(home, { recursive: true })
+  const refusal = /must not be inside the agent's workspace or its codexConfigDir/
+
+  it.each([join(ws, 'codex'), join(ws, 'bin', 'x', 'codex'), ws])('refuses %s', binary => {
+    expect(() => refuseAgentWritableCodexBinary(binary, [ws, home])).toThrow(refusal)
+  })
+
+  it('refuses a path inside the codexConfigDir', () => {
+    expect(() => refuseAgentWritableCodexBinary(join(home, 'codex'), [ws, home])).toThrow(refusal)
+  })
+
+  it('refuses a symlink outside both roots that points into the workspace', () => {
+    writeFileSync(join(ws, 'codex-real'), '#!/bin/sh\n', { mode: 0o700 })
+    const link = join(tools, 'to-ws')
+    symlinkSync(join(ws, 'codex-real'), link)
+    expect(() => refuseAgentWritableCodexBinary(link, [ws, home])).toThrow(refusal)
+  })
+
+  it('resolves a root reached through a symlink, in both directions', () => {
+    symlinkSync(ws, join(root, 'ws-link'))
+    expect(() => refuseAgentWritableCodexBinary(join(ws, 'codex'), [join(root, 'ws-link')])).toThrow(refusal)
+    expect(() => refuseAgentWritableCodexBinary(join(root, 'ws-link', 'codex'), [ws])).toThrow(refusal)
+  })
+
+  it('resolves a not-yet-existing path under a symlinked directory', () => {
+    symlinkSync(ws, join(tools, 'dirlink'))
+    expect(() => refuseAgentWritableCodexBinary(join(tools, 'dirlink', 'new', 'codex'), [ws, home])).toThrow(refusal)
+  })
+
+  it('allows prefix siblings and the trusted binary', () => {
+    for (const b of [join(root, 'agents', 'pilot-other', 'codex'), join(root, 'home2', 'codex'), trusted]) {
+      expect(() => refuseAgentWritableCodexBinary(b, [ws, home])).not.toThrow()
+    }
+  })
+
+  it('does nothing for an undefined binary or empty roots', () => {
+    expect(() => refuseAgentWritableCodexBinary(undefined, [ws, home])).not.toThrow()
+    expect(() => refuseAgentWritableCodexBinary(join(ws, 'codex'), [null, undefined, ''])).not.toThrow()
+  })
+
+  it.skipIf(process.getuid?.() === 0)('refuses a path that cannot be examined', () => {
+    const locked = join(root, 'locked')
+    mkdirSync(locked)
+    chmodSync(locked, 0o000)
+    try {
+      expect(() => refuseAgentWritableCodexBinary(join(locked, 'sub', 'codex'), [ws, home])).toThrow(/codexBinary cannot be examined/)
+    } finally { chmodSync(locked, 0o755) }
+  })
+
+  it('validateAgentEngine alone (no name) still accepts a path in the workspace', () => {
+    expect(validateAgentEngine({ engine: 'codex', codexConfigDir: home, codexSandbox: 'full-access', codexBinary: join(ws, 'codex') }).codexBinary).toBe(join(ws, 'codex'))
   })
 })

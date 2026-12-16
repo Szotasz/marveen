@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
@@ -83,6 +83,45 @@ export function resolveCodexBinary(value: unknown, engine: AgentEngine): string 
   return value
 }
 
+// CODEXBINWS1216 (the security review of #3499, 2026-12-16): a relay Codex agent writes its own workspace (its
+// sandbox's only writable root: /tmp and $TMPDIR are excluded) and its codexConfigDir is its Codex home. A codexBinary
+// inside either could be replaced by the agent itself, and the next start would run it outside the sandbox. The
+// literal path and the real path both count, for the binary and for each root; a path that does not exist (yet)
+// resolves through its deepest existing ancestor. A path that cannot be examined is refused.
+function realPathThroughAncestors(p: string): string {
+  const rest: string[] = []
+  let cur = p
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...rest)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${cur})`)
+      const parent = dirname(cur)
+      if (parent === cur) return p
+      rest.unshift(basename(cur))
+      cur = parent
+    }
+  }
+}
+
+function isAtOrBelow(path: string, root: string): boolean {
+  const r = relative(root, path)
+  return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
+}
+
+export function refuseAgentWritableCodexBinary(binary: string | undefined, roots: Array<string | null | undefined>): void {
+  if (binary === undefined) return
+  const forms = [binary, realPathThroughAncestors(binary)]
+  for (const root of roots) {
+    if (!root) continue
+    const rootForms = [root, realPathThroughAncestors(root)]
+    if (forms.some(f => rootForms.some(r => isAtOrBelow(f, r)))) {
+      throw new Error(`codexBinary must not be inside the agent's workspace or its codexConfigDir (${root}): the agent could replace it`)
+    }
+  }
+}
+
 export function resolveAgentEngine(value: unknown): AgentEngine {
   if (value === undefined || value === '' || value === 'claude') return 'claude'
   if (value === 'codex') return 'codex'
@@ -160,7 +199,11 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine), ...(resolveCodexBinary(config.codexBinary, engine) !== undefined ? { codexBinary: resolveCodexBinary(config.codexBinary, engine) } : {}) }
+  const codexIdentity = resolveCodexIdentity(config.codexIdentity, engine)
+  const codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+  const launch = codexLaunchValues(config, engine)
+  const codexBinary = resolveCodexBinary(config.codexBinary, engine)
+  return { engine, codexConfigDir, codexIdentity, codexSandbox, ...launch, ...(codexBinary !== undefined ? { codexBinary } : {}) }
 }
 
 // CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):

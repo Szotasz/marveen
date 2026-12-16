@@ -114,6 +114,14 @@ beforeEach(() => {
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
 
 describe('Codex agent start behaviour', () => {
+  it('refuses a stored codexBinary inside the agent workspace at start', async () => {
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir, codexSandbox: 'full-access', codexBinary: join(dir, 'codex') })
+    const result = await startAgentProcess(name)
+    expect(result).toMatchObject({ ok: false })
+    expect(String((result as { error?: string }).error)).toMatch(/must not be inside the agent's workspace/)
+    expect(launcherCalls()).toHaveLength(0)
+  })
+
   it('ignores malformed agent-writable binary data on the real start path', async () => {
     vi.stubEnv('MARVEEN_CODEX_BIN', '/opt/default-codex')
     try {

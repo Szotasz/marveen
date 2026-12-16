@@ -317,6 +317,21 @@ it('T17c a create naming codexBinary needs the owner session; the owner value go
   }
 })
 
+it('T17d a create naming a codexBinary inside the new agent\'s workspace is refused before anything is written', async () => {
+  const { readEngineBoundaryStore, engineBoundaryPath } = await import('../web/agent-engine-boundary.js')
+  try {
+    const response = await request('/api/agents', 'POST', { name: 't17d-ws', description: 'x', engine: 'codex', codexBinary: join(agentDir('t17d-ws'), 'codex') })
+    expect(response.status).toBe(400)
+    expect(String(response.body.error)).toMatch(/must not be inside/)
+    expect(existsSync(agentDir('t17d-ws'))).toBe(false)
+    const store = readEngineBoundaryStore(engineBoundaryPath(join(sandbox, 'store')))
+    if (!store.ok) throw new Error('store unreadable')
+    expect(store.agents).not.toHaveProperty('t17d-ws')
+  } finally {
+    rmSync(agentDir('t17d-ws'), { recursive: true, force: true })
+  }
+})
+
 it('T18 creates a Codex agent with persisted engine config and synchronized instructions', async () => {
   const dir = agentDir('t18-codex')
   const home = join(sandbox, 't18-codex-home')
@@ -695,5 +710,44 @@ describe('Codex create from the form, model and effort', () => {
       expect(String(response.body.error)).toMatch(/codexBinary/)
       expect(snapshot(agent)).toEqual(before)
     })
+
+    // CODEXBINWS1216
+    it('a binary inside the agent workspace is refused with 400', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: join(agentDir('codex-form'), 'bin', 'codex') })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/must not be inside the agent's workspace or its codexConfigDir/)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+
+    it('a binary inside the codexConfigDir is refused with 400', async () => {
+      const response = await request('/api/agents/codex-form', 'PUT', { codexBinary: join(readAgentEngineConfig('codex-form').codexConfigDir!, 'codex') })
+      expect(response.status).toBe(400)
+      expect(String(response.body.error)).toMatch(/must not be inside the agent's workspace or its codexConfigDir/)
+      expect(readAgentEngineConfig('codex-form')).not.toHaveProperty('codexBinary')
+    })
+  })
+})
+
+// CODEXBINWS1216: its own codex agent, so the engine switch leaves the 'codex-form' fixture alone.
+describe('codexBinary and an engine switch', () => {
+  const bin = '/opt/canary/bin/codex'
+  it('a switch to claude is refused while a binary is stored, and passes once the codex-only fields are cleared', async () => {
+    try {
+      expect((await request('/api/agents', 'POST', { name: 'codex-bin-switch', description: 'x', engine: 'codex' })).status).toBe(200)
+      expect((await request('/api/agents/codex-bin-switch', 'PUT', { codexBinary: bin })).status).toBe(200)
+      const refused = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude' })
+      expect(refused.status).toBe(400)
+      expect(String(refused.body.error)).toMatch(/is only valid for engine=codex/)
+      expect(readAgentEngineConfig('codex-bin-switch').codexBinary).toBe(bin)
+      const onlyBinary = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude', codexIdentity: null, codexSandbox: null })
+      expect(onlyBinary.status).toBe(400)
+      expect(String(onlyBinary.body.error)).toMatch(/codexBinary is only valid for engine=codex/)
+      expect(readAgentEngineConfig('codex-bin-switch').codexBinary).toBe(bin)
+      const switched = await request('/api/agents/codex-bin-switch', 'PUT', { engine: 'claude', codexBinary: null, codexIdentity: null, codexSandbox: null })
+      expect(switched.status, JSON.stringify(switched.body)).toBe(200)
+      const after = readAgentEngineConfig('codex-bin-switch')
+      expect(after.engine).toBe('claude')
+      expect(after).not.toHaveProperty('codexBinary')
+    } finally { rmSync(agentDir('codex-bin-switch'), { recursive: true, force: true }) }
   })
 })
